@@ -160,7 +160,8 @@ class AndroidReleaseTest {
             // "move-note", "quick-capture": desktop-only dialogs (searchable move-to list, Ctrl+Shift+N Inbox capture); the owner scoped this round to the Electron app.
             // "ai-provider": opens the desktop provider dialog; the tablet reaches provider and model through its AI screen ("ai-assistant").
             // "insert-pdf": inserting a PDF's pages into a note; desktop-only by the owner (the Android app already shows the pages).
-            .filterNot { it == "quit" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            // "open-fanote-files": native multi-select dialog for .fanote files; desktop-only (the tablet opens notes from its own file picker).
+            .filterNot { it == "quit" || it == "open-fanote-files" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().map { it.id }.toSet()

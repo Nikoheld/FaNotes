@@ -1142,8 +1142,12 @@ export type FaNotesApi = {
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
   takePendingShareOpen?: () => Promise<string>
   /** A fanotes://open link or search-index file asked for this note (vault-relative path, already checked by the main process). */
-  onNoteOpen?: (callback: (path: string) => void) => () => void
-  takePendingNoteOpen?: () => Promise<string>
+  onNoteOpen?: (callback: (paths: string[] | string) => void) => () => void
+  takePendingNoteOpen?: () => Promise<string[]>
+  /** Desktop only: asks for one or several .fanote files; each opens in its own tab. Resolves to the number chosen. */
+  pickFanoteFiles?: () => Promise<number>
+  /** Desktop only: opens dropped .fanote files (File objects of a drop), each in its own tab. */
+  openFanoteFiles?: (files: File[]) => Promise<number>
   syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean; deferred?: string[]; failed?: string[] }>
   setupOsSearch?: () => Promise<OsSearchSetupResult>
   getOsSearchStatus?: () => Promise<OsSearchStatus>

@@ -65,6 +65,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
+import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
@@ -2143,6 +2144,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const storedFolds = foldPath ? recallHeadingFolds(foldPath) : []
     let foldsReady = !storedFolds.length
     let foldTimer: number | null = null
+    let caretTimer: number | null = null
+    let caretToRemember: { anchor: number; head: number } | null = null
+    const persistCaret = () => {
+      if (caretTimer !== null) { window.clearTimeout(caretTimer); caretTimer = null }
+      if (caretToRemember && notePath) rememberNoteCaret(notePath, caretToRemember)
+      caretToRemember = null
+    }
     let foldView: EditorView | null = null
     const persistFolds = () => {
       foldTimer = null
@@ -2254,6 +2262,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           blur: () => { tabEscape = false },
         }),
         EditorView.updateListener.of((update) => {
+          if (update.selectionSet && notePath) {
+            // The caret is remembered per note on this device (not in the note file, no edit).
+            const { anchor, head } = update.state.selection.main
+            caretToRemember = { anchor, head }
+            if (caretTimer !== null) window.clearTimeout(caretTimer)
+            caretTimer = window.setTimeout(persistCaret, 400)
+          }
           if (update.view.hasFocus && (update.selectionSet || update.docChanged || update.focusChanged || update.transactions.some((transaction) => transaction.effects.length > 0))) {
             editorFormatStore.publish(activeActions(update.state))
           }
@@ -2283,8 +2298,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }
         }),
     ]
+    const remembered = notePath ? recallNoteCaret(notePath) : null
+    const rememberedSelection = remembered
+      ? EditorSelection.single(Math.min(remembered.anchor, content.length), Math.min(remembered.head, content.length))
+      : undefined
     const state = restoreHistoryState(notePath, content, stateExtensions)
-      ?? EditorState.create({ doc: content, extensions: stateExtensions })
+      ?? EditorState.create({ doc: content, selection: rememberedSelection, extensions: stateExtensions })
+    window.addEventListener('pagehide', persistCaret)
 
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
@@ -2300,6 +2320,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
     return () => {
       unregisterAnchor()
+      window.removeEventListener('pagehide', persistCaret)
+      persistCaret()
       if (foldTimer !== null) { window.clearTimeout(foldTimer); persistFolds() }
       changeScheduler.flush()
       changeSchedulerRef.current = null

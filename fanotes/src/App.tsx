@@ -292,7 +292,8 @@ import {
   overlaySessionForNote,
   type NoteOverlaySession,
 } from './lib/overlayInteract'
-import { readDocInputMode, writeDocInputMode } from './lib/docInputMode'
+import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
+import { remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
@@ -1058,6 +1059,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [cardsOpen, setCardsOpen] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
   const [focusToken, setFocusToken] = useState(0)
+  const noteOpenChainRef = useRef<Promise<void>>(Promise.resolve())
   /** Asks the file tree to start inline renaming of a freshly created note or folder. */
   const [renameRequest, setRenameRequest] = useState<{ path: string; token: number } | null>(null)
   const [fatalError, setFatalError] = useState<string | null>(null)
@@ -5149,6 +5151,8 @@ export default function App({ startupBootstrap }: AppProps) {
     movedPathsRef.current.delete(to)
     movedPathsRef.current.set(from, { to, at: Date.now() })
     remapSavedPaperViewMemory(from, to)
+    remapSavedNoteCarets(from, to)
+    remapDocInputModes(from, to)
     remapSavedPdfTurns(from, to)
     setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
     const nextHistory = remapNoteHistory(noteHistoryRef.current, from, to)
@@ -5815,10 +5819,17 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinkReady = Boolean(bootstrap?.vaultPath) && tree.length > 0
   useEffect(() => {
     if (!noteLinkReady || !window.fanotes.onNoteOpen) return undefined
-    const stop = window.fanotes.onNoteOpen((notePath) => { void openNote(notePath) })
-    void window.fanotes.takePendingNoteOpen?.().then((notePath) => { if (notePath) void openNote(notePath) }).catch(() => undefined)
+    // Several notes can arrive at once (a multi-file launch): one after the other, each in its own tab, the last one focused.
+    const openInOrder = (value: string[] | string) => {
+      const paths = (Array.isArray(value) ? value : [value]).filter((entry) => typeof entry === 'string' && entry)
+      noteOpenChainRef.current = noteOpenChainRef.current.then(async () => {
+        for (const notePath of paths) await openNoteRef.current(notePath).catch(() => false)
+      })
+    }
+    const stop = window.fanotes.onNoteOpen(openInOrder)
+    void window.fanotes.takePendingNoteOpen?.().then(openInOrder).catch(() => undefined)
     return stop
-  }, [noteLinkReady, openNote])
+  }, [noteLinkReady])
 
   // Shares made by an older version (no live binding yet, e.g. one stuck since its session ended): the owner's
   // notes join live again, and what changed locally meanwhile is uploaded. The share list is app-wide, so only
@@ -8079,6 +8090,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Ctrl Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
     { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Ctrl ⇧ X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
     { id: 'history', label: 'Versionsverlauf', detail: 'Frühere Stände dieser Notiz ansehen und wiederherstellen', group: 'Dateien', keywords: 'history version wiederherstellen', icon: <History size={15} />, run: () => void openHistory() },
+    ...(!isWeb && window.fanotes.pickFanoteFiles ? [{ id: 'open-fanote-files', label: 'Notizdateien öffnen …', detail: 'Eine oder mehrere .fanote-Dateien wählen, jede in einem eigenen Tab', group: 'Dateien', keywords: 'fanote datei öffnen mehrere extern open file', icon: <FolderOpen size={15} />, run: () => { void window.fanotes.pickFanoteFiles?.().catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) } }] : []),
     { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
     { id: 'nav-forward', label: 'Vorwärts', detail: 'Wieder zur nächsten Notiz im Verlauf', shortcut: 'Alt →', group: 'Navigation', keywords: 'vorwärts verlauf history', icon: <ArrowRight size={15} />, run: () => void navigateHistory(1) },
@@ -8727,6 +8739,14 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (isModalOpen()) return
       if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
+      const droppedFanotes = [...(event.dataTransfer?.files ?? [])].filter((file) => /\.fanote$/iu.test(file.name))
+      if (droppedFanotes.length && window.fanotes.openFanoteFiles) {
+        // .fanote files dropped on the window: each opens in its own tab (the files themselves are not copied).
+        event.preventDefault()
+        event.stopPropagation()
+        void window.fanotes.openFanoteFiles(droppedFanotes).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error'))
+        return
+      }
       if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
         // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
         event.preventDefault()

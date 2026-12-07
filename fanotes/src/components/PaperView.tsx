@@ -306,6 +306,12 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     let userOwned = false
     let gaveUp = false
     let pointerHeld = false
+    // A touch pan: the browser cancels the pointer events once it starts to scroll, so the finger is tracked by its
+    // touch events, and the momentum after it lifted still belongs to the pan. Taps never count.
+    let touchHeld = false
+    let touchPanned = false
+    let touchStartAt: { x: number; y: number } | null = null
+    let touchMomentumUntil = 0
     let scrollArm = false
     noteTextRef.current = null
     noteTextMissRef.current = false
@@ -525,14 +531,14 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       // frame does not measure either. Claiming the camera does not need
       // those rectangles.
       if (zoomGestureActiveRef.current || gesturePlane?.classList.contains('is-zoom-gesture')) {
-        const fromGesture = userAdjustedRef.current || gestureArm > 0 || (pointerHeld && scrollArm)
+        const fromGesture = userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
         if (userAdjustedRef.current) userAdjustedRef.current = false
         if (gestureArm > 0) gestureArm = 0
         if (fromGesture) claimUserCamera()
         return
       }
       sealEditorOnce()
-      const fromGesture = userAdjustedRef.current || gestureArm > 0 || (pointerHeld && scrollArm)
+      const fromGesture = userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
       if (userAdjustedRef.current) userAdjustedRef.current = false
       if (gestureArm > 0) gestureArm = 0
       // Scrollbar and touch pan: the button is still down on a later frame.
@@ -597,6 +603,24 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       if (!restoring || paperCameraLanded(scroller, lastProgrammatic)) userInteracted = true
     }
     const releasePointer = () => { pointerHeld = false }
+    const markTouchStart = (event: TouchEvent) => {
+      const point = event.touches[0]
+      touchStartAt = point ? { x: point.clientX, y: point.clientY } : null
+      touchPanned = false
+      touchHeld = true
+      markInteraction(event)
+    }
+    const markTouchMove = (event: TouchEvent) => {
+      const point = event.touches[0]
+      if (touchPanned || !touchStartAt || !point) return
+      if (Math.hypot(point.clientX - touchStartAt.x, point.clientY - touchStartAt.y) > 8) touchPanned = true
+    }
+    const markTouchEnd = () => {
+      touchHeld = false
+      touchStartAt = null
+      if (touchPanned) touchMomentumUntil = performance.now() + 2500
+      touchPanned = false
+    }
     const markWheel = () => { armGesture() }
     const markClick = () => { armGesture() }
     const markKeyInteraction = (event: KeyboardEvent) => {
@@ -611,7 +635,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     window.addEventListener('pointerdown', markInteraction, { passive: true, capture: true })
     window.addEventListener('pointerup', releasePointer, { passive: true, capture: true })
     window.addEventListener('pointercancel', releasePointer, { passive: true, capture: true })
-    window.addEventListener('touchstart', markInteraction, { passive: true, capture: true })
+    window.addEventListener('touchstart', markTouchStart, { passive: true, capture: true })
+    window.addEventListener('touchmove', markTouchMove, { passive: true, capture: true })
+    window.addEventListener('touchend', markTouchEnd, { passive: true, capture: true })
+    window.addEventListener('touchcancel', markTouchEnd, { passive: true, capture: true })
     window.addEventListener('keydown', markKeyInteraction, true)
     const applyOpenCamera = (force = false) => {
       const plane = scroller.querySelector<HTMLElement>('.paper-sheet-plane')
@@ -876,7 +903,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       window.removeEventListener('pointerdown', markInteraction, true)
       window.removeEventListener('pointerup', releasePointer, true)
       window.removeEventListener('pointercancel', releasePointer, true)
-      window.removeEventListener('touchstart', markInteraction, true)
+      window.removeEventListener('touchstart', markTouchStart, true)
+      window.removeEventListener('touchmove', markTouchMove, true)
+      window.removeEventListener('touchend', markTouchEnd, true)
+      window.removeEventListener('touchcancel', markTouchEnd, true)
       window.removeEventListener('keydown', markKeyInteraction, true)
       columnObserver?.disconnect()
       if (flingId) window.cancelAnimationFrame(flingId)
