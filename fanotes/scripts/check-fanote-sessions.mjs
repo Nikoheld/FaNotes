@@ -928,8 +928,14 @@ await test('M4: one hung pack does not stop the tick from packing the other note
   first.lastAccessAt = Date.now() + 1000 // ticked first
   const realPack = sessions.pack.bind(sessions)
   sessions.pack = (archivePath, options) => (archivePath === hung ? new Promise(() => {}) : realPack(archivePath, options))
-  await Promise.race([sessions.tick(), new Promise((resolve) => setTimeout(resolve, 3_000))])
-  assert.equal(await (await readArchive(other)).readText('note.md'), '# b\n\nedit\n', 'the other note was packed')
+  void sessions.tick()
+  // The tick must not wait for the hung pack. Poll instead of a fixed 3 s race: slow CI runners can need longer to pack.
+  let packed = ''
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    packed = await (await readArchive(other)).readText('note.md').catch(() => '')
+    if (packed === '# b\n\nedit\n') break
+  }
+  assert.equal(packed, '# b\n\nedit\n', 'the other note was packed')
   sessions.stop()
 })
 
