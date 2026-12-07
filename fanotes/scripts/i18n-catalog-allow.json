@@ -1,5 +1,5 @@
 {
-  "comment": "Allow-list for check-i18n-catalog. allowWords: single words (lower case) that are brand names or technical terms and stay German. allowStrings: exact strings. allowPatterns: regular expressions for whole strings that are not shown as UI text (prompts for language models, file templates, code samples). skipFiles: files that define the translations themselves. allowLocations: 'path:needle' entries for one-off findings. webOnlyFiles: modules that only run in the web build (the desktop-only scope leaves their messages untranslated). Vendored *.bundle.* files are never scanned. File names the app creates in the vault (Kopie.png, Name (bearbeitet).pdf) stay German on purpose.",
+  "comment": "Allow-list for check-i18n-catalog. allowWords: single words (lower case) that are brand names or technical terms and stay German. allowStrings: exact strings. allowPatterns: regular expressions for whole strings that are not shown as UI text (prompts for language models, file templates, code samples). skipFiles: files that define the translations themselves. allowLocations: 'path:needle' entries for one-off findings. webOnlyFiles: modules that only run in the web build (the desktop-only scope leaves their messages untranslated). Vendored *.bundle.* files are never scanned. File names the app creates in the vault (Kopie.png, Name (bearbeitet).pdf) stay German on purpose. The website viewer (src/siteViewer) has its own catalogs in fanotes-site/public/i18n/viewer.*.json, checked by scripts/check-site-viewer.mjs.",
   "allowWords": [
     "fanotes",
     "glyphenwerk",
@@ -28,7 +28,19 @@
     "src/lib/uiTemplates.ts",
     "src/lib/sync/logText.ts",
     "src/lib/templateText.ts",
-    "electron/i18n.cjs"
+    "electron/i18n.cjs",
+    "src/siteViewer/box.ts",
+    "src/siteViewer/entry.ts",
+    "src/siteViewer/i18n.ts",
+    "src/siteViewer/ink.ts",
+    "src/siteViewer/layers.ts",
+    "src/siteViewer/markdown.ts",
+    "src/siteViewer/note.ts",
+    "src/siteViewer/pages.ts",
+    "src/siteViewer/pdf.ts",
+    "src/siteViewer/story.ts",
+    "src/siteViewer/symbols.ts",
+    "src/siteViewer/viewer.ts"
   ],
   "allowLocations": [],
   "webOnlyFiles": [

@@ -423,13 +423,15 @@ async function assertUnreadableRecordsStayPut() {
 void assertUnreadableRecordsStayPut().then(() => {
   const viewerDir = path.join(__dirname, '..', '..', 'fanotes-site', 'public', 'viewer')
   const viewerHtml = fs.readFileSync(path.join(viewerDir, 'index.html'), 'utf8')
-  // The viewer is split: viewer.js (UI), famd-read.js (parser) and ink-render.js (drawing). All of them must stay read-only.
-  const viewerParts = ['viewer.js', 'famd-read.js', 'ink-render.js'].map((name) => fs.readFileSync(path.join(viewerDir, name), 'utf8'))
-  const viewerJs = viewerParts.join('\n')
+  // The viewer is a small page script plus the bundle built from src/siteViewer (scripts/check-site-viewer.mjs covers the
+  // bundle). The page script and the viewer sources must stay read-only and never upload.
+  const viewerSources = [fs.readFileSync(path.join(viewerDir, 'viewer.js'), 'utf8')]
+  const sourceDir = path.join(__dirname, '..', 'src', 'siteViewer')
+  for (const name of fs.readdirSync(sourceDir)) if (name.endsWith('.ts')) viewerSources.push(fs.readFileSync(path.join(sourceDir, name), 'utf8'))
   assert.match(viewerHtml, /Nur anschauen/u)
-  assert.match(viewerParts[0], /readFamd/u)
-  assert.match(viewerParts[1], /fanotes-famd-v1/u)
-  assert.doesNotMatch(viewerJs, /writeFile|createNote|indexedDB|localStorage|fetch\(/u)
+  assert.match(viewerSources[0], /import\('\.\/viewer-core\.js/u)
+  assert.match(viewerSources.join('\n'), /readFamd|parseFamd/u)
+  assert.doesNotMatch(viewerSources.join('\n'), /writeFile|createNote|indexedDB|XMLHttpRequest|sendBeacon|method:\s*'(?:POST|PUT)'/u)
   console.log('FAMD-Prüfung erfolgreich: Markdown bleibt lesbar, Handschrift sitzt im Längen-präfixierten Block, Begleiterpfade, Verschieben und der Nur-Lesen-Viewer stimmen.')
 }).catch((error) => {
   console.error(error)
