@@ -21,6 +21,8 @@ if (skipReason) { console.log(`pen marker electron: skipped (${skipReason})`); p
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('pen marker electron: skipped (no playwright-core)'); process.exit(0) }
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const reporter = createReporter()
+// A stuck app must fail the check, not hold the CI job.
+setTimeout(() => { console.error('pen marker electron: timed out'); process.exit(1) }, 420_000).unref()
 const check = (name, pass, detail = '') => reporter.ok(name, pass, detail)
 const shots = process.env.PEN_MARKER_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })

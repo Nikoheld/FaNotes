@@ -18,6 +18,9 @@ const server = await createServer({
   optimizeDeps: { noDiscovery: true },
   server: { host: '127.0.0.1', port: Number(process.env.PEN_MARKER_PORT) || 5352, strictPort: false, hmr: false, watch: null },
 })
+// A stuck browser must never hold a CI job: give the whole script a deadline.
+const deadline = setTimeout(() => { console.error('pen marker: timed out'); process.exit(1) }, 150_000)
+deadline.unref()
 await server.listen()
 let passed = 0
 const test = async (name, run) => {
@@ -82,10 +85,13 @@ try {
   if (!chromium || (!executablePath && !process.env.PLAYWRIGHT_BROWSERS_PATH)) {
     console.log('pen marker: canvas seam test skipped (no browser)')
   } else {
-    const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] })
+    console.log(`pen marker: canvas seam test in ${executablePath ?? 'the bundled browser'}`)
+    const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'], timeout: 30_000 })
     try {
       const page = await browser.newPage()
+      page.setDefaultTimeout(60_000)
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`, { waitUntil: 'commit' })
+      console.log('pen marker: page open, painting')
       const profiles = await page.evaluate(async () => {
         const paint = await import('/src/lib/inkStrokePaint.ts')
         const result = {}
