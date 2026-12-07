@@ -25,8 +25,8 @@ const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash', 'legacy-back
 const MAX_ENTRIES = 100_000
 const MAX_DEPTH = 40
 // The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
-// most 256 MiB); the host only has to be able to carry a file of that size.
-const MAX_FILE_BYTES = 256 * 1024 * 1024
+// most 1 GiB); the host only has to be able to carry a file of that size (Node's readFile stops at 2 GiB).
+const MAX_FILE_BYTES = 1024 * 1024 * 1024
 const FANOTE_PATH = /[^/]\.fanote$/iu
 const MAX_STATE_BYTES = 64 * 1024 * 1024
 const SECRETS_PREFIX_ENCRYPTED = 'safe1:'

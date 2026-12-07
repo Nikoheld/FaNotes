@@ -45,7 +45,7 @@ export const diskHasRoom = async (path, growBytes = 0) => {
   return entry.space.free - Math.max(0, Number(growBytes) || 0) >= minimumFree(entry.space.total)
 }
 
-// Upload bodies are written to a spool file before they are judged (a note of up to 256 MiB is never held in the
+// Upload bodies are written to a spool file before they are judged (a note of up to 1 GiB is never held in the
 // heap). While a body arrives, its declared size is reserved here, so many large uploads at once cannot together
 // take the disk. A spool, even one that will replace a note, must leave the smaller of half the reserve and 1 GiB.
 // Replacing a note stays possible while the disk is inside its reserve; it only needs that much room on top.

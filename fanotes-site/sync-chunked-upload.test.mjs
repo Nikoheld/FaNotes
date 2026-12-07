@@ -120,7 +120,7 @@ test('GET /limits advertises the single-request cap and the chunked upload', asy
   const limits = await call('GET', '/limits', { client: null })
   assert.equal(limits.status, 200)
   assert.equal(limits.json.maxSingleRequestBytes, MiB)
-  assert.deepEqual(limits.json.chunkedUpload, { minBytes: 256 * 1024, chunkBytes: 512 * 1024, maxChunkBytes: MiB, maxBytes: 256 * MiB, idleExpiryMs: 86_400_000, maxSessions: 32 })
+  assert.deepEqual(limits.json.chunkedUpload, { minBytes: 256 * 1024, chunkBytes: 512 * 1024, maxChunkBytes: MiB, maxBytes: 1024 * MiB, idleExpiryMs: 86_400_000, maxSessions: 32 })
 })
 
 test('a file goes up in chunks, resumes from GET, and commits like a PUT', async () => {

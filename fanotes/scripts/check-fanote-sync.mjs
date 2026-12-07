@@ -32,8 +32,8 @@ const nodeFetch = globalThis.fetch
 const MiB = 1024 * 1024
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanotes-fanote-sync-'))
 process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
-// The server of this phase allows 256 MiB per file (FANOTE-SERVER-API 2); the module reads it once at load.
-process.env.FANOTES_SYNC_MAX_FILE_BYTES = String(256 * MiB)
+// The server allows 1 GiB per file (256 MiB before 2026.12.1; FANOTE-SERVER-API 2); the module reads it once at load.
+process.env.FANOTES_SYNC_MAX_FILE_BYTES = String(1024 * MiB)
 const PORT = 19_600 + Math.floor(Math.random() * 300)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
@@ -725,6 +725,18 @@ try {
     assert.equal(large.wire.count((request) => request.method === 'PUT'), 0)
     assert.ok(!large.engine.getState().failed.some((item) => item.path === 'Gross.fanote'))
     large.engine.dispose()
+    // Above the old 256 MiB ceiling: the server says 1 GiB and a 300 MiB archive goes up in chunks.
+    const huge = createDevice('Limit1GiB')
+    await huge.engine.start()
+    await huge.engine.login('fanote-sync@example.com', PASSWORD)
+    huge.wire.maxSingleRequestBytes = 90 * MiB
+    huge.wire.chunkedUpload = CHUNKED
+    huge.host.put('Enorm.fanote', (await core.writeFanote({ kind: 'pdf', title: 'Enorm', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': new Uint8Array(300 * MiB) } })).bytes)
+    await syncOk(huge, 'a 300 MiB archive with a 1 GiB limit')
+    assert.equal(huge.wire.count((request) => /\/complete$/u.test(request.path)), 1, 'the 300 MiB archive was uploaded (in chunks)')
+    assert.equal(huge.wire.count((request) => request.method === 'PUT'), 0)
+    assert.ok(!huge.engine.getState().failed.some((item) => item.path === 'Enorm.fanote'))
+    huge.engine.dispose()
 
     // ── The proxy in front of the server (Cloudflare) refuses bodies over ~100 MB with an HTML 413: big files go in chunks ──
     const clock = Date.parse('2026-12-03T08:00:00.000Z')

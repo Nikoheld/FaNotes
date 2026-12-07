@@ -804,7 +804,7 @@ const server = createServer(async (request, response) => {
 
 server.keepAliveTimeout = 65_000
 server.headersTimeout = 70_000
-// Sync accepts a 256 MiB encrypted note (a .fanote of a large PDF). nginx only limits the pause between two reads
+// Sync accepts a 1 GiB encrypted note (a .fanote of a large PDF). nginx only limits the pause between two reads
 // of the body (client_body_timeout), so the whole body may take long on a slow link: 30 minutes is about 1.2 Mbit/s.
 // 30 s, and later 300 s, aborted slow uploads before they could be stored. FANOTES_REQUEST_TIMEOUT_MS overrides it.
 const REQUEST_TIMEOUT_MS = Number(process.env.FANOTES_REQUEST_TIMEOUT_MS)

@@ -32,7 +32,7 @@ These replace the open questions of phase 1. Where an older paragraph below diff
    marked stale (6.3).
 4. **Desktop (Electron Linux + Windows), the Android tablet app and Kanti+ read and edit** in the first version. The
    web app must keep working (read at least; edit where it edits notes today).
-5. **Server:** the per-file sync limit becomes 256 MiB and clients read it from the server
+5. **Server:** the per-file sync limit becomes 256 MiB (1 GiB since 2026.12.1) and clients read it from the server
    (`usage.maxFileBytes` in `GET /account`); the client capability header, per-device capability records, the
    per-account migration state with a leader lease, and 426 for clients without `.fanote` support once the
    account's conversion has started (11.2). The lead deploys the server **before** the first app release with
@@ -616,7 +616,7 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
    - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
 5. **Preview-only changes** lose silently (6.3).
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public
-   `GET /limits`, 256 MiB since the server deploy, decision 0.5). It counts **ciphertext**: plaintext + 28 bytes must
+   `GET /limits`, 1 GiB since 2026.12.1 (256 MiB before), decision 0.5). It counts **ciphertext**: plaintext + 28 bytes must
    fit. Without the field the old 100 MiB applies. A larger file is listed as not synced and never sent.
    - **One request** (review 2): a file must fit one request, `min(server limit, maxSingleRequestBytes)` (90 MiB when
      `/limits` does not say), unless the server advertises the chunked upload (`chunkedUpload` in `GET /limits`); then
@@ -772,7 +772,7 @@ including `/login` and `/register`:
   seenAt }` in `GET /account`), written only when it changes. The 426 gate is decided per request from that
   request's own header, never from the record.
 
-**Limits.** `GET /limits` (public): `{ maxFileBytes: 268435456, encryptionOverheadBytes: 28, maxFiles,
+**Limits.** `GET /limits` (public): `{ maxFileBytes: 1073741824, encryptionOverheadBytes: 28, maxFiles,
 quotaBytes, newAccountQuotaBytes, shareMaxFileBytes: 268435456 }`. `maxFileBytes` counts ciphertext and is also in
 `GET /account` → `usage.maxFileBytes`. The proxy in front of the public host takes less (8.6). A single request may
 run up to 30 minutes on the server.

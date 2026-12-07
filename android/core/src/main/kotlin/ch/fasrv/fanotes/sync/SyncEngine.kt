@@ -58,8 +58,8 @@ val TRANSIENT_RETRY_BACKOFF_MS = listOf(5_000L, 15_000L, 45_000L)
 const val MAX_FILE_BYTES = 100L * 1024L * 1024L
 
 /**
- * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (256 MiB since the
- * `.fanote` server release), [MAX_FILE_BYTES] before. Also bounds a download's body.
+ * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (1 GiB since 2026.12.1, capped
+ * here at 1 GiB; 256 MiB before), [MAX_FILE_BYTES] before. Also bounds a download's body.
  */
 @Volatile
 var syncMaxFileBytes: Long = MAX_FILE_BYTES
