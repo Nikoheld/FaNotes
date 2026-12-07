@@ -1,0 +1,237 @@
+// "The UI stalls every few seconds while I type": measures what continuous editing with autosave costs the Electron
+// MAIN process when the vault is large and signed in to sync (thousands of tracked files, a multi-hundred-KB sync state).
+// Real Electron under Xvfb with a temp profile, signed in to the real fanotes-site/server.mjs on a spare local port
+// (never production). A second device (the sync engine in this process) seeds the vault; the desktop downloads it,
+// then a note is typed into for FANOTES_AUTOSAVE_STALLS_SECONDS (default 60).
+// Recorded: main-process event-loop delay (perf_hooks.monitorEventLoopDelay read over the main inspector), renderer
+// long tasks, how often the sync state / tree cache / page stats / session files were rewritten, and the main
+// process CPU time. The check fails when the main loop is blocked for more than FANOTES_AUTOSAVE_STALLS_MAX_LOOP_MS (50).
+//   FANOTES_AUTOSAVE_STALLS_NOTES=3000       files seeded
+//   FANOTES_AUTOSAVE_STALLS_REPORT=1         print the table / top main-thread functions
+//   FANOTES_AUTOSAVE_STALLS_BASELINE=1       report only, do not assert
+//   FANOTES_AUTOSAVE_STALLS_PROFILE=<file>   also write the main-thread .cpuprofile of the typing phase
+// Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { createServer } from 'vite'
+import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skip) { console.log(`autosave main stalls: skipped (${skip})`); process.exit(0) }
+const baseline = process.env.FANOTES_AUTOSAVE_STALLS_BASELINE === '1'
+const report = process.env.FANOTES_AUTOSAVE_STALLS_REPORT === '1'
+const NOTES = Number(process.env.FANOTES_AUTOSAVE_STALLS_NOTES || 3000)
+const SECONDS = Number(process.env.FANOTES_AUTOSAVE_STALLS_SECONDS || 60)
+const MAX_LOOP_MS = Number(process.env.FANOTES_AUTOSAVE_STALLS_MAX_LOOP_MS || 50)
+const PASSWORD = 'korrektes pferd batterie'
+const USER = `autosave.${Date.now().toString(36)}`
+
+globalThis.window = Object.assign(Object.create(null), {
+  setTimeout: (...args) => setTimeout(...args), clearTimeout: (...args) => clearTimeout(...args),
+  addEventListener: () => undefined, removeEventListener: () => undefined,
+  fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' },
+})
+
+const FANOTE = process.env.FANOTES_AUTOSAVE_STALLS_FANOTE === '1'
+const profile = createProfile('autosave-stalls-', { syncAutomatic: true, experimentalFanoteFormat: FANOTE })
+const site = FANOTE ? null : await startSite(profile.temporary)
+const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
+const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+
+const tabletFiles = new Map()
+// FANOTES_AUTOSAVE_STALLS_FANOTE=1: every note is a .fanote archive (the owner's vault), otherwise a Markdown file.
+const fanoteStore = FANOTE ? createRequire(import.meta.url)(path.join(root, 'electron', 'fanote-store.cjs')) : null
+const fanoteCore = fanoteStore?.core ?? null
+const generator = fanoteStore?.generatorFor('0.0.0') ?? ''
+const noteBytes = async (title, body) => {
+  if (!FANOTE) return new Uint8Array(Buffer.from(body))
+  const now = new Date().toISOString()
+  // The preview belongs to the content (a note whose preview is current is not re-rendered, like a note in a real vault).
+  const text = new TextEncoder().encode(body)
+  const source = await fanoteCore.fanoteContentHash({ 'note.md': { sha256: createHash('sha256').update(text).digest('hex'), size: text.length } })
+  const { bytes } = await fanoteCore.writeFanote({ kind: 'markdown', title, created: now, modified: now, generator, entries: new Map([['note.md', text], ['preview.pdf', fanoteStore.placeholderPreviewPdf()]]), preview: { source } })
+  return new Uint8Array(bytes)
+}
+const extension = FANOTE ? 'fanote' : 'md'
+for (let index = 0; index < NOTES; index += 1) {
+  const folder = `Fach ${String(index % 40).padStart(2, '0')}/Thema ${String(Math.floor(index / 40) % 10)}`
+  const body = `# Notiz ${index}\n\n${`Zeile ${index} Lorem ipsum dolor sit amet. `.repeat(8)}\n`
+  tabletFiles.set(`${folder}/Notiz ${index}.${extension}`, { bytes: await noteBytes(`Notiz ${index}`, body), mtimeMs: Date.now() - 600_000 })
+}
+tabletFiles.set(`Eingang/Tippen.${extension}`, { bytes: await noteBytes('Tippen', '# Tippen\n\n'), mtimeMs: Date.now() - 600_000 })
+// FANOTES_AUTOSAVE_STALLS_FANOTE=1 has no sync account (a .fanote needs the account's format migration): the archives are
+// written straight into the vault, which measures the session layer and the watcher.
+if (FANOTE) {
+  for (const [file, item] of tabletFiles) { const target = path.join(profile.vault, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, item.bytes) }
+} else {
+  const tabletStore = { state: new Map(), secrets: new Map() }
+  const tablet = new SyncEngine(new SyncApi(site.origin))
+  tablet.attach({
+    async vaultId() { return 'vault-autosave-tablet' },
+    async scan() { return [...tabletFiles.entries()].map(([file, item]) => ({ path: file, size: item.bytes.byteLength, mtimeMs: item.mtimeMs })) },
+    async read(file) { const item = tabletFiles.get(file); if (!item) throw new Error('ENOENT'); return item.bytes },
+    async write(file, bytes, mtimeMs) { tabletFiles.set(file, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || Date.now() }); return { path: file, size: bytes.byteLength, mtimeMs: tabletFiles.get(file).mtimeMs } },
+    async remove(file) { tabletFiles.delete(file) },
+    async readState(id) { return tabletStore.state.get(id) ?? null },
+    async writeState(id, json) { if (json === null) tabletStore.state.delete(id); else tabletStore.state.set(id, json) },
+    async readSecrets(slot = 'account') { return tabletStore.secrets.get(slot) ?? null },
+    async writeSecrets(json, slot = 'account') { if (json === null) tabletStore.secrets.delete(slot); else tabletStore.secrets.set(slot, json) },
+  }, { platform: 'android', deviceName: () => 'Tablet', automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+  await tablet.start()
+  await tablet.createAccount({ username: USER, password: PASSWORD })
+  tablet.vaultSyncChanged()
+  // The server throttles a large first upload (1200 requests a minute); the engine pauses, the check goes on.
+  for (let round = 0; round < 40; round += 1) {
+    await tablet.syncNow('manual')
+    const state = tablet.getState()
+    if (state.status === 'idle') break
+    assert.equal(state.status, 'paused', `tablet: ${state.status} ${state.error}`)
+    await sleep(Math.max(1000, Math.min(60_000, (state.pausedUntil ?? 0) - Date.now())))
+  }
+  assert.equal(tablet.getState().status, 'idle', `tablet: ${tablet.getState().error}`)
+}
+
+const inspectPort = 20_500 + Math.floor(Math.random() * 90)
+const app = launch(profile, [`--inspect=${inspectPort}`])
+let browser = null
+let ws = null
+const result = {}
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const page = connected.page
+  if (site) await routeSyncTo(page, site)
+  await dismissNotices(page)
+  const list = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json()
+  ws = new WebSocket(list[0].webSocketDebuggerUrl)
+  await new Promise((resolve) => { ws.onopen = resolve })
+  let nextId = 0
+  const pending = new Map()
+  ws.onmessage = (message) => { const data = JSON.parse(message.data); pending.get(data.id)?.(data); pending.delete(data.id) }
+  const cdp = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })) })
+  const mainEval = (expression) => cdp('Runtime.evaluate', { expression, returnByValue: true })
+
+  if (!FANOTE) {
+    if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) page.on('console', (m) => { if (m.text().startsWith('RT')) console.log(`CON ${Date.now()} ${m.text().slice(0, 600)}`) })
+  await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
+    await page.keyboard.press('Control+,')
+    await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+    await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
+    await sleep(500)
+    await page.locator('.sync-mode-switch button', { hasText: 'Anmelden' }).click()
+    const form = page.locator('form.sync-form').first()
+    await form.locator('input[type=text]').first().fill(USER)
+    await form.locator('input[type=password]').first().fill(PASSWORD)
+    await form.locator('button[type=submit]').click()
+    await until(async () => (await page.locator('button', { hasText: 'Abmelden' }).count()) > 0, 'desktop signed in', 90_000)
+    const cloud = page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]')
+    if (await cloud.count() && (await cloud.getAttribute('aria-checked')) !== 'true') await cloud.click()
+    await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
+    await page.keyboard.press('Escape')
+    const filesOnDisk = () => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => f.endsWith(`.${extension}`)).length
+    await until(() => filesOnDisk() >= tabletFiles.size - 3, 'download', 900_000, 1000)
+  }
+  await sleep(FANOTE ? 15_000 : 8000)
+  const syncDir = path.join(profile.userData, 'sync')
+  const stateFiles = () => fs.existsSync(syncDir) ? fs.readdirSync(syncDir).filter((f) => /^state-.*\.json$/u.test(f)).map((f) => ({ f, size: fs.statSync(path.join(syncDir, f)).size })).sort((a, b) => b.size - a.size) : []
+  result.vaultStateBytes = stateFiles()[0]?.size ?? 0
+  result.stateFiles = stateFiles().length
+
+  // Open the note and type into it for SECONDS: autosave fires over and over.
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Eingang' }).first().click({ timeout: 10_000 }).catch(() => {})
+  await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Tippen' }).first().click({ timeout: 30_000 }).catch(() => undefined)
+  await page.locator('.note-tab-main', { hasText: 'Tippen' }).first().waitFor({ timeout: 30_000 }).catch(async (error) => {
+    if (process.env.FANOTES_AUTOSAVE_STALLS_SHOT) await page.screenshot({ path: process.env.FANOTES_AUTOSAVE_STALLS_SHOT })
+    throw error
+  })
+  await sleep(1500)
+  await page.locator('.cm-content, [contenteditable=true], textarea').first().click()
+  await page.keyboard.press('Control+End')
+  await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); globalThis.__cpu0 = process.cpuUsage(); globalThis.__t0 = Date.now(); 1`)
+  await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+  if (process.env.FANOTES_AUTOSAVE_STALLS_TRACE) {
+    // Who asks the main process for the whole tree while typing (stack heads of window.fanotes.getTree calls).
+    await page.evaluate(() => { window.__treeCalls = []; const original = window.fanotes.getTree.bind(window.fanotes); window.fanotes.getTree = (...args) => { window.__treeCalls.push({ at: Date.now(), args: JSON.stringify(args), stack: String(new Error().stack).split('\n').slice(2, 7).join('\n') }); return original(...args) } })
+  }
+  await cdp('Profiler.enable')
+  await cdp('Profiler.setSamplingInterval', { interval: 500 })
+  await cdp('Profiler.start')
+  for (const dir of ['tree-cache-v1', 'page-stats', 'fanote-work']) fs.mkdirSync(path.join(profile.userData, dir), { recursive: true })
+  fs.mkdirSync(path.join(profile.vault, '.fanotes', 'history'), { recursive: true })
+  const writes = new Map()
+  const seenSnapshots = new Set()
+  const count = (key, name = '') => {
+    // A snapshot file is written once; its name says how many there are (file events repeat).
+    if (key === 'history snapshot') { if (seenSnapshots.has(name)) return; seenSnapshots.add(name) }
+    writes.set(key, (writes.get(key) ?? 0) + 1); if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) console.log(`WRITE ${Date.now()} ${key}`) }
+  const watchers = []
+  const watch = (dir, label, recursive = false) => {
+    if (!fs.existsSync(dir)) return
+    const watcher = fs.watch(dir, { recursive }, (event, name) => { const leaf = String(name ?? ''); if (event === 'rename' && leaf && !/\.tmp$|\.tmp\./u.test(leaf)) count(label(leaf), leaf) })
+    watcher.on('error', () => undefined)
+    watchers.push(watcher)
+  }
+  watch(syncDir, (n) => (/^state-[0-9a-f]{32}\.json$/u.test(n) ? 'sync/vault-state' : /^state-/u.test(n) ? 'sync/merge-base-slot' : `sync/${n}`))
+  watch(path.join(profile.userData, 'tree-cache-v1'), () => 'tree-cache-v1')
+  watch(path.join(profile.userData, 'page-stats'), () => 'page-stats')
+  watch(path.join(profile.userData, 'fanote-work'), (n) => (/session\.json$/u.test(n) ? 'fanote-work/session.json' : 'fanote-work/other'), true)
+  watch(path.join(profile.vault, '.fanotes', 'history'), (n) => (/snapshot$|\.md$|\.famd$/u.test(n) ? 'history snapshot' : 'history index'), true)
+  // Typing the way people do: a burst of text, then a pause (autosave, the sync cycle that follows a quiet moment of
+  // 2.5 s, and for a .fanote the idle pack after 10 s all happen in the pauses).
+  const end = Date.now() + SECONDS * 1000
+  const pause = FANOTE ? 12_000 : 3500
+  while (Date.now() < end) {
+    const burstEnd = Date.now() + 4000
+    while (Date.now() < burstEnd && Date.now() < end) {
+      await page.keyboard.type('hello world the quick brown fox ', { delay: 25 })
+      await sleep(250)
+    }
+    await page.keyboard.press('Enter')
+    await sleep(Math.min(pause, Math.max(0, end - Date.now())))
+  }
+  await sleep(2500)
+  watchers.forEach((w) => w.close())
+  if (process.env.FANOTES_AUTOSAVE_STALLS_TRACE) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_TRACE, JSON.stringify(await page.evaluate(() => window.__treeCalls), null, 1))
+  const profileResult = await cdp('Profiler.stop')
+  const main = JSON.parse((await mainEval(`(() => { const h = __loop; const c = process.cpuUsage(__cpu0); return JSON.stringify({ max: Math.round(h.max / 1e6), p99: Math.round(h.percentile(99) / 1e6), p50: +(h.percentile(50) / 1e6).toFixed(1), cpuMs: Math.round((c.user + c.system) / 1000), wallMs: Date.now() - __t0 }) })()`)).result.result.value)
+  const tasks = await page.evaluate(() => window.__tasks.splice(0))
+  Object.assign(result, { notes: NOTES, seconds: SECONDS, mainLoopMaxMs: main.max, mainLoopP99Ms: main.p99, mainLoopP50Ms: main.p50, mainCpuPercent: Math.round((main.cpuMs / main.wallMs) * 100), longTasks: tasks.length, worstTaskMs: Math.max(0, ...tasks), writes: Object.fromEntries(writes) })
+  const nodes = new Map(profileResult.result.profile.nodes.map((node) => [node.id, node]))
+  const self = new Map()
+  const deltas = profileResult.result.profile.timeDeltas
+  profileResult.result.profile.samples.forEach((id, index) => { const f = nodes.get(id).callFrame; const key = `${f.functionName || '(anon)'} ${f.url.split('/').slice(-1)[0]}:${f.lineNumber}`; self.set(key, (self.get(key) ?? 0) + (deltas[index] ?? 0) / 1000) })
+  result.topMain = [...self.entries()].filter(([key]) => !/^\(idle\)|^\(program\)/u.test(key)).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([key, ms]) => `${Math.round(ms)} ms ${key}`)
+  if (process.env.FANOTES_AUTOSAVE_STALLS_PROFILE) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_PROFILE, JSON.stringify(profileResult.result.profile))
+  result.noteText = fs.readFileSync(path.join(profile.vault, 'Eingang', `Tippen.${extension}`), 'latin1').length
+  result.conflictCopies = fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => /Konflikt/u.test(f)).length
+} finally {
+  if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_APPLOG, app.output())
+  ws?.close()
+  await stop(app, browser)
+  await site?.stop()
+  await vite.close()
+  profile.dispose()
+}
+console.log(JSON.stringify(result))
+if (report) { console.table({ ...result, writes: undefined, topMain: undefined }); console.log(result.writes); console.log(result.topMain?.join('\n')) }
+if (!baseline) {
+  if (!FANOTE) assert.ok(result.noteText > 200, 'the typed text reached the note on disk')
+  assert.equal(result.conflictCopies, 0, 'typing created a conflict copy')
+  // What the main process writes while typing (fs events of files appearing or replaced; the limits are generous
+  // multiples of what the fixed code does, far under what the stuttering build did).
+  const written = (key) => result.writes[key] ?? 0
+  // One write per quiet moment (a sync cycle that uploaded the note), not three per cycle and not one per autosave.
+  assert.ok(written('sync/vault-state') <= Math.ceil(SECONDS / 7) + 1, `the sync state was written ${written('sync/vault-state')} times in ${SECONDS} s`)
+  assert.ok(written('history snapshot') <= 1, `${written('history snapshot')} history snapshots in ${SECONDS} s`)
+  assert.ok(written('tree-cache-v1') <= Math.ceil(SECONDS / 60) + 1, `the tree cache was written ${written('tree-cache-v1')} times`)
+  assert.ok(written('page-stats') <= Math.ceil(SECONDS / 10) + 2, `the page statistics were written ${written('page-stats')} times`)
+  assert.ok(result.mainLoopMaxMs <= MAX_LOOP_MS, `main event-loop delay of ${result.mainLoopMaxMs} ms while typing (limit ${MAX_LOOP_MS} ms)`)
+  console.log('autosave main stalls: ok')
+}
+process.exit(0)

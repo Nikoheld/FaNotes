@@ -10,7 +10,7 @@ const crypto = require('node:crypto')
  * edit does not create a `.famd` next to the note.
  * One JSON file per vault: { "<relative note path>": pageStats }.
  */
-function createLocalPageStats({ directory, atomicWrite, delayMs = 800 }) {
+function createLocalPageStats({ directory, atomicWrite, delayMs = 10_000 }) {
   const maps = new Map()
   const timers = new Map()
 
@@ -83,7 +83,11 @@ function createLocalPageStats({ directory, atomicWrite, delayMs = 800 }) {
     get: (vaultPath, notePath) => load(vaultPath).get(notePath) ?? null,
     set(vaultPath, notePath, stats) {
       if (!stats) return
-      load(vaultPath).set(notePath, stats)
+      const map = load(vaultPath)
+      // Every autosave reports the statistics again; the same numbers are not a change (no timer, no rewrite).
+      const known = map.get(notePath)
+      if (known && (known === stats || JSON.stringify(known) === JSON.stringify(stats))) return
+      map.set(notePath, stats)
       schedule(vaultPath)
     },
     remove(vaultPath, notePath) {

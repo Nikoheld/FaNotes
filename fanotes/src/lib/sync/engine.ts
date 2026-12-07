@@ -179,6 +179,8 @@ export type SyncEngineOptions = {
 
 const AUTO_INTERVAL_MS = 60_000
 const LOCAL_DEBOUNCE_MS = 2_500
+/** How often an otherwise unchanged sync state is written again, only to move `lastSyncAt` and `cursor`. */
+const LAST_SYNC_WRITE_MS = 5 * 60_000
 const OFFLINE_RETRY_MS = 30_000
 /**
  * A logout, vault switch or sign-in first lets the file in flight finish. A transfer that is still running after
@@ -1257,9 +1259,36 @@ export class SyncEngine {
     await this.host.writeSecrets(secrets ? JSON.stringify(secrets) : null)
   }
 
+  /** What the state file holds now (see `persistState`). */
+  private persisted: { state: PersistedState; vaultId: string; body: string; at: number } | null = null
+  private persistChain: Promise<void> = Promise.resolve()
+
+  /**
+   * Saves the sync state. A cycle calls this several times (after the push, after the pull, at its end), and every
+   * local save starts a cycle, so the multi-hundred-KB file used to be rewritten many times a minute. Now:
+   *  - a state that did not change is not written again. `lastSyncAt` (a display) and `cursor` (how far the change
+   *    list was read; a pull from an older cursor finds the same changes again and applies none of them twice) alone
+   *    do not count as a change: they are written when something else changed and at most every LAST_SYNC_WRITE_MS
+   *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes);
+   *  - writes go through one chain, so an older state can never land after a newer one.
+   */
   private async persistState() {
     if (!this.host || !this.state || !this.vaultId) return
-    await this.host.writeState(this.vaultId, JSON.stringify(this.state))
+    const host = this.host
+    const state = this.state
+    const vaultId = this.vaultId
+    const { cursor: _cursor, lastSyncAt: _lastSyncAt, ...rest } = state
+    const body = JSON.stringify(rest)
+    const last = this.persisted
+    const unchanged = last !== null && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
+    if (!unchanged) {
+      const json = JSON.stringify(state)
+      const write = this.persistChain.catch(() => undefined).then(() => host.writeState(vaultId, json))
+      this.persistChain = write
+      await write
+      // Only a state that reached the disk counts as written.
+      this.persisted = { state, vaultId, body, at: Date.now() }
+    }
     this.publishCounts()
   }
 
