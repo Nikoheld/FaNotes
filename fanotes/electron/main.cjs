@@ -481,6 +481,8 @@ const IPC = Object.freeze({
   shareOpenPending: 'fanotes:share-open-pending',
   noteOpen: 'fanotes:note-open',
   noteOpenPending: 'fanotes:note-open-pending',
+  pickFanoteFiles: 'fanotes:pick-fanote-files',
+  openFanotePaths: 'fanotes:open-fanote-paths',
   osSearchSync: 'fanotes:os-search-sync',
   osSearchSetup: 'fanotes:os-search-setup',
   getOsSearchStatus: 'fanotes:get-os-search-status',
@@ -5467,9 +5469,36 @@ function registerIpcHandlers() {
   })
   // A note link that started FaNotes waits here until the renderer asks.
   handle(IPC.noteOpenPending, (event) => {
-    if (!isTrustedIpcSender(event)) return ''
+    if (!isTrustedIpcSender(event)) return []
     noteOpenListening = true
-    return takePendingNoteOpenPath()
+    return takePendingNoteOpenPaths()
+  })
+  // "Notizdatei öffnen": one or several .fanote files, each in its own tab (outside the vault each is offered for import or viewing).
+  handle(IPC.pickFanoteFiles, async (event) => {
+    if (!isTrustedIpcSender(event)) return 0
+    await ensureBootstrap()
+    // Test harness only: the files the native dialog would return (path-delimited), since Xvfb has no one to click it.
+    const scripted = process.env.FANOTES_TEST_PICK_FILES
+    const picked = scripted
+      ? { canceled: false, filePaths: scripted.split(path.delimiter).filter(Boolean) }
+      : await dialog.showOpenDialog(mainWindow, localizedDialog({
+      title: 'FaNotes-Notizen öffnen',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'FaNotes-Notizen', extensions: ['fanote'] }],
+    }))
+    if (picked.canceled) return 0
+    const files = picked.filePaths.filter((file) => path.isAbsolute(file)).slice(0, 16)
+    for (const file of files) await handleFanoteLaunch(file, { showContents: false })
+    return files.length
+  })
+  // .fanote files dropped on the window: the renderer sends the paths it got from the files.
+  handle(IPC.openFanotePaths, async (event, paths) => {
+    if (!isTrustedIpcSender(event)) return 0
+    if (!Array.isArray(paths)) return 0
+    await ensureBootstrap()
+    const launch = fanoteOpen().parseLaunchArguments(paths.filter((entry) => typeof entry === 'string' && path.isAbsolute(entry)), { cwd: '' })
+    for (const file of launch.open) await handleFanoteLaunch(file, { showContents: false })
+    return launch.open.length
   })
 
   ipcMain.on(IPC.rendererReady, (event) => {
@@ -8905,24 +8934,33 @@ async function createWindow() {
 }
 
 let pendingShareOpenId = ''
-let pendingNoteOpenPath = ''
-// The vault the pending link was checked against: a link never opens a note of another vault.
+// Notes that wait for the renderer, in the order they were asked for (several .fanote files can arrive at once).
+let pendingNoteOpenPaths = []
+// The vault the pending notes were checked against: a link never opens a note of another vault.
 let pendingNoteOpenVault = ''
 let noteOpenListening = false
+const MAX_PENDING_NOTE_OPENS = 32
 
-/** The pending note path, or '' when there is none or the open vault changed since it was checked. */
-const takePendingNoteOpenPath = () => {
-  const notePath = pendingNoteOpenPath
+const queueNoteOpen = (notePath, vault) => {
+  if (!notePath || !vault) return
+  if (pendingNoteOpenVault !== vault) pendingNoteOpenPaths = []
+  pendingNoteOpenVault = vault
+  if (!pendingNoteOpenPaths.includes(notePath) && pendingNoteOpenPaths.length < MAX_PENDING_NOTE_OPENS) pendingNoteOpenPaths.push(notePath)
+}
+
+/** The pending note paths in order, or [] when there are none or the open vault changed since they were checked. */
+const takePendingNoteOpenPaths = () => {
+  const paths = pendingNoteOpenPaths
   const vault = pendingNoteOpenVault
-  pendingNoteOpenPath = ''
+  pendingNoteOpenPaths = []
   pendingNoteOpenVault = ''
-  return notePath && vault && vault === currentVaultPath ? notePath : ''
+  return paths.length && vault && vault === currentVaultPath ? paths : []
 }
 
 const deliverNoteOpen = () => {
-  if (!noteOpenListening || !pendingNoteOpenPath || !mainWindow || mainWindow.isDestroyed()) return
-  const notePath = takePendingNoteOpenPath()
-  if (notePath) mainWindow.webContents.send(IPC.noteOpen, notePath)
+  if (!noteOpenListening || !pendingNoteOpenPaths.length || !mainWindow || mainWindow.isDestroyed()) return
+  const paths = takePendingNoteOpenPaths()
+  if (paths.length) mainWindow.webContents.send(IPC.noteOpen, paths)
 }
 
 /** fanotes://open/<vault>/<note> or a .fnsearch sidecar: only a note inside the open vault is ever opened. */
@@ -8936,8 +8974,7 @@ async function queueNoteLinkFromArgv(argv) {
     const vault = currentVaultPath
     const resolved = await osSearch().resolveLink(link, vault)
     if (resolved.path) {
-      pendingNoteOpenPath = resolved.path
-      pendingNoteOpenVault = vault
+      queueNoteOpen(resolved.path, vault)
       deliverNoteOpen()
     } else if (mainWindow && !mainWindow.isDestroyed()) {
       const language = currentUiLanguage()
@@ -9017,8 +9054,7 @@ async function handleFanoteLaunch(file, { showContents }) {
     if (identity && !identity.startsWith('.fanotes/')) {
       const logical = layout.logicalPathFor(identity, loaded.archive.kind, loaded.archive.manifest.legacyExtension)
       if (logical) {
-        pendingNoteOpenPath = logical
-        pendingNoteOpenVault = vault
+        queueNoteOpen(logical, vault)
         deliverNoteOpen()
         return
       }
@@ -9052,8 +9088,7 @@ async function handleFanoteLaunch(file, { showContents }) {
       const identity = path.basename(target)
       const logical = layout.logicalPathFor(identity, loaded.archive.kind, loaded.archive.manifest.legacyExtension)
       if (logical && currentVaultPath === vault) {
-        pendingNoteOpenPath = logical
-        pendingNoteOpenVault = vault
+        queueNoteOpen(logical, vault)
         deliverNoteOpen()
       }
     } catch (error) {
@@ -9062,7 +9097,7 @@ async function handleFanoteLaunch(file, { showContents }) {
   }
 }
 
-/** .fanote paths in the launch arguments (first start and second-instance). Only the first plain open is acted on. */
+/** .fanote paths in the launch arguments (first start and second-instance): each plain open gets its own tab. */
 async function queueFanoteFilesFromArgv(argv, workingDirectory) {
   try {
     const launch = fanoteOpen().parseLaunchArguments(argv, { cwd: workingDirectory || process.cwd() })
@@ -9070,7 +9105,8 @@ async function queueFanoteFilesFromArgv(argv, workingDirectory) {
     await startupPreparationPromise
     await readConfig()
     for (const file of launch.showContents) await handleFanoteLaunch(file, { showContents: true })
-    if (launch.open.length) await handleFanoteLaunch(launch.open[0], { showContents: false })
+    // Every file opens in its own tab, in the order given; the last one ends up focused.
+    for (const file of launch.open) await handleFanoteLaunch(file, { showContents: false })
   } catch (error) {
     console.warn('FaNotes-Notizdatei:', error?.message ?? error)
   }

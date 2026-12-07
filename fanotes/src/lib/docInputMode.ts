@@ -1,6 +1,6 @@
 /** Remembers per document whether it was last used in pen or keyboard mode. */
 const STORAGE_KEY = 'fanotes.docInputMode.v1'
-const MAX_ENTRIES = 2000
+const MAX_ENTRIES = 500
 
 const readAll = (): Record<string, boolean> => {
   try {
@@ -29,5 +29,21 @@ export const writeDocInputMode = (path: string, pen: boolean) => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
   } catch {
     // Storage unavailable: the mode simply is not remembered.
+  }
+}
+
+/** A renamed or moved note (or folder) keeps its input mode. */
+export const remapDocInputModes = (from: string, to: string) => {
+  if (!from || !to || from === to) return
+  try {
+    const all = readAll()
+    const next: Record<string, boolean> = {}
+    let changed = false
+    for (const [key, value] of Object.entries(all)) {
+      if (key === from || key.startsWith(`${from}/`)) { next[`${to}${key.slice(from.length)}`] = value; changed = true } else next[key] = value
+    }
+    if (changed) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // Storage unavailable: nothing to move.
   }
 }

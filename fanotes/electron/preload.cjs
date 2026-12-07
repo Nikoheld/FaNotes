@@ -1,6 +1,6 @@
 'use strict'
 
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const CHANNELS = Object.freeze({
   diagnosticsRecord: 'fanotes:diagnostics-record',
@@ -178,6 +178,8 @@ const CHANNELS = Object.freeze({
   shareOpenPending: 'fanotes:share-open-pending',
   noteOpen: 'fanotes:note-open',
   noteOpenPending: 'fanotes:note-open-pending',
+  pickFanoteFiles: 'fanotes:pick-fanote-files',
+  openFanotePaths: 'fanotes:open-fanote-paths',
   osSearchSync: 'fanotes:os-search-sync',
   osSearchSetup: 'fanotes:os-search-setup',
   getOsSearchStatus: 'fanotes:get-os-search-status',
@@ -382,6 +384,13 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.noteOpen, listener)
   },
   takePendingNoteOpen: () => invoke(CHANNELS.noteOpenPending),
+  pickFanoteFiles: () => invoke(CHANNELS.pickFanoteFiles),
+  openFanoteFiles: (files) => {
+    const paths = (Array.isArray(files) ? files : []).flatMap((file) => {
+      try { const value = webUtils.getPathForFile(file); return typeof value === 'string' && value ? [value] : [] } catch { return [] }
+    })
+    return paths.length ? invoke(CHANNELS.openFanotePaths, paths) : Promise.resolve(0)
+  },
   syncOsSearch: (payload) => invoke(CHANNELS.osSearchSync, payload),
   setupOsSearch: () => invoke(CHANNELS.osSearchSetup),
   getOsSearchStatus: () => invoke(CHANNELS.getOsSearchStatus),
