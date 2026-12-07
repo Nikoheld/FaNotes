@@ -28,12 +28,16 @@ if (shots) fs.mkdirSync(shots, { recursive: true })
 const at = '2026-12-01T00:00:00.000Z'
 const profile = createProfile('pen-buttons-electron-', {
   theme: process.env.PEN_BUTTONS_THEME || 'dark',
-  tabletButtons: { 'pen-barrel': 'construction.toggle', 'pen-upper': 'color.next', 'pen-barrel-hold': 'app.palette' },
+  tabletButtons: { 'pen-barrel': 'construction.toggle', 'pen-upper': 'color.next', 'pen-barrel-hold': 'app.palette', 'tablet-1': 'construction.layerNext', 'tablet-2': 'construction.layerPrev' },
 })
 const notePath = path.join(profile.vault, 'Stifttasten.famd')
 fs.writeFileSync(notePath, serializeFamd('# Stifttasten\n\n', {
   ...emptyFamdPayload(at),
-  ink: { schemaVersion: 1, title: 'Stifttasten', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [] },
+  ink: {
+    schemaVersion: 1, title: 'Stifttasten', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [],
+    constructionLayers: [{ id: 'l1', name: 'Eins', visible: true, locked: false, order: 0 }, { id: 'l2', name: 'Zwei', visible: true, locked: false, order: 1 }],
+    activeConstructionLayer: 'l1',
+  },
   paperStyle: 'plain',
   textFields: [],
 }))
@@ -55,11 +59,11 @@ try {
     await mouse('mouseReleased', to.x, to.y, 'left', 0)
     await sleep(350)
   }
-  const press = async (x, y, button, buttons, holdMs = 60) => {
-    await mouse('mouseMoved', x, y, 'none', 0)
-    await mouse('mousePressed', x, y, button, buttons)
+  const press = async (x, y, button, buttons, holdMs = 60, pointerType = 'pen') => {
+    await mouse('mouseMoved', x, y, 'none', 0, pointerType)
+    await mouse('mousePressed', x, y, button, buttons, pointerType)
     await sleep(holdMs)
-    await mouse('mouseReleased', x, y, button, 0)
+    await mouse('mouseReleased', x, y, button, 0, pointerType)
     await sleep(250)
   }
   const readStrokes = async (expected, timeout = 12_000) => {
@@ -111,6 +115,22 @@ try {
   await page.keyboard.press('Escape')
   await sleep(300)
   // That hold also began with a short press, which toggled Konstruktionsmodus on; toggle it off again for a known state.
+  await press(spot.x, spot.y, 'right', 2)
+
+  // The palette took the focus: bring the pen mode back.
+  await page.keyboard.press('Control+d')
+  await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(700)
+  // Pad buttons 3 and 4 (back/forward) are bound to the construction layer commands: next and previous layer.
+  await press(spot.x, spot.y, 'right', 2)
+  await press(spot.x, spot.y, 'back', 8, 60, 'mouse')
+  await drag(...line(4))
+  strokes = await readStrokes(5)
+  check('a button bound to nextConstructionLayer moves the active layer (stroke lands on layer 2)', strokes.length === 5 && strokes[4].construction === true && strokes[4].layerId === 'l2', JSON.stringify(strokes.map((stroke) => stroke.layerId ?? null)))
+  await press(spot.x, spot.y, 'forward', 16, 60, 'mouse')
+  await drag(...line(5))
+  strokes = await readStrokes(6)
+  check('a button bound to previousConstructionLayer goes back (stroke lands on layer 1)', strokes.length === 6 && strokes[5].construction === true && (strokes[5].layerId ?? 'l1') === 'l1', JSON.stringify(strokes.map((stroke) => stroke.layerId ?? null)))
   await press(spot.x, spot.y, 'right', 2)
 
   // ---- Configurator -----------------------------------------------------------------------------------
@@ -194,14 +214,14 @@ try {
   await page.keyboard.press('Control+Shift+F5')
   await sleep(300)
   await drag(...line(6))
-  strokes = await readStrokes(5)
-  check('the learned ExpressKey combination runs its action (Konstruktionsmodus)', strokes.length >= 5 && strokes.at(-1).construction === true, JSON.stringify(strokes.map((stroke) => stroke.construction)))
+  strokes = await readStrokes(7)
+  check('the learned ExpressKey combination runs its action (Konstruktionsmodus)', strokes.length >= 7 && strokes.at(-1).construction === true, JSON.stringify(strokes.map((stroke) => stroke.construction)))
   // An unlearned combination is left alone.
   await page.keyboard.press('Control+Shift+F6')
   await sleep(200)
   await drag(...line(7))
-  strokes = await readStrokes(6)
-  check('an unlearned combination does not run any binding', strokes.length >= 6 && strokes.at(-1).construction === true)
+  strokes = await readStrokes(8)
+  check('an unlearned combination does not run any binding', strokes.length >= 8 && strokes.at(-1).construction === true)
   console.log(JSON.stringify({ strokes: strokes.length }))
 } finally {
   await stop(app, browser)

@@ -11552,8 +11552,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     'tool.laser': activateLaser,
     'tool.figures': toggleFigureLibrary,
     'tool.graph': toggleGraphPanel,
-    'construction.toggle': () => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode }),
-    'construction.showHide': () => updateDraftingSettings({ showConstruction: !draftingSettings.showConstruction }),
     'edit.undo': () => undoNowRef.current(),
     'edit.redo': () => redoNowRef.current(),
     'view.zoomIn': () => zoomBy(zoomStepFromSpeed(readSharedZoomSpeed())),

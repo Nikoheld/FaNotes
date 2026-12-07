@@ -3,10 +3,11 @@
  * that runs it.
  *
  * Other parts of the app register their commands with `registerPenCommands`; the bindings runtime and the
- * configurator only ever call `runPenCommand(id)`. The construction-layers feature plugs in by registering
- * `construction.layerNext`, `construction.layerPrev` and `construction.layerToggle` (the ids below); until a
- * handler exists, the action is listed as "not available yet" and does nothing.
+ * configurator only ever call `runPenCommand(id)`. The `construction.*` actions are forwarded to
+ * `runConstructionCommand` (lib/constructionCommands.ts), which the drawing board backs.
  */
+
+import { runConstructionCommand, type ConstructionCommandId } from './constructionCommands'
 
 /** Actions with held-button semantics, handled directly by the ink pointer path (see tabletButtons.ts). */
 export const LEGACY_PEN_ACTIONS = ['ink', 'eraser', 'undo', 'redo', 'pan', 'none', 'os'] as const
@@ -62,10 +63,10 @@ export const PEN_ACTIONS: readonly PenActionDef[] = [
   { id: 'tool.graph', label: 'Funktionsgraph einfügen', group: 'tools', icon: 'ChartSpline', keywords: 'graph funktion plot', board: true },
 
   { id: 'construction.toggle', label: 'Konstruktionsmodus ein/aus', group: 'construction', icon: 'PencilRuler', keywords: 'construction modus geometrie farbe', board: true },
-  { id: 'construction.showHide', label: 'Konstruktionslinien ein-/ausblenden', group: 'construction', icon: 'Eye', keywords: 'construction sichtbar anzeigen verstecken', board: true },
+  { id: 'construction.showHide', label: 'Alle Konstruktionslinien ein-/ausblenden', group: 'construction', icon: 'Eye', keywords: 'construction sichtbar anzeigen verstecken', board: true },
   { id: 'construction.layerNext', label: 'Nächste Konstruktionsebene', group: 'construction', icon: 'ChevronsUp', keywords: 'layer ebene schicht nächste', board: true },
   { id: 'construction.layerPrev', label: 'Vorherige Konstruktionsebene', group: 'construction', icon: 'ChevronsDown', keywords: 'layer ebene schicht vorherige', board: true },
-  { id: 'construction.layerToggle', label: 'Konstruktionsebene ein-/ausblenden', group: 'construction', icon: 'Layers', keywords: 'layer ebene schicht umschalten', board: true },
+  { id: 'construction.layerToggle', label: 'Aktive Konstruktionsebene ein-/ausblenden', group: 'construction', icon: 'Layers', keywords: 'layer ebene schicht umschalten', board: true },
 
   { id: 'edit.undo', label: 'Rückgängig (einmalig)', group: 'edit', icon: 'Undo2', keywords: 'undo' },
   { id: 'edit.redo', label: 'Wiederholen (einmalig)', group: 'edit', icon: 'Redo2', keywords: 'redo' },
@@ -150,6 +151,15 @@ export const penActionLabel = (id: string, paletteLabels?: ReadonlyMap<string, s
 export type PenCommandHandler = () => void
 type PaletteEntry = { id: string; label: string; group?: string; run: () => void }
 
+/** Pen actions that run a construction command of the drawing board. */
+const CONSTRUCTION_COMMANDS: Record<string, ConstructionCommandId> = {
+  'construction.toggle': 'toggleConstructionMode',
+  'construction.showHide': 'toggleAllConstructionVisibility',
+  'construction.layerNext': 'nextConstructionLayer',
+  'construction.layerPrev': 'previousConstructionLayer',
+  'construction.layerToggle': 'toggleActiveLayerVisibility',
+}
+
 const handlers = new Map<string, PenCommandHandler>()
 let paletteProvider: (() => PaletteEntry[]) | null = null
 const availabilityListeners = new Set<() => void>()
@@ -183,7 +193,7 @@ export const listPenPaletteEntries = (): PaletteEntry[] => {
 export const onPenCommandUnavailable = (callback: ((id: string) => void) | null) => { notAvailable = callback }
 
 export const isPenCommandAvailable = (id: string) => (
-  id.startsWith(PALETTE_ACTION_PREFIX) || isLegacyPenAction(id) || handlers.has(oneShotAction(id))
+  id.startsWith(PALETTE_ACTION_PREFIX) || isLegacyPenAction(id) || id in CONSTRUCTION_COMMANDS || handlers.has(oneShotAction(id))
 )
 
 export const subscribePenCommandAvailability = (listener: () => void) => {
@@ -200,6 +210,12 @@ export const runPenCommand = (rawId: string): boolean => {
     if (!entry) { notAvailable?.(id); return false }
     entry.run()
     return true
+  }
+  const construction = CONSTRUCTION_COMMANDS[id]
+  if (construction) {
+    if (runConstructionCommand(construction)) return true
+    notAvailable?.(id)
+    return false
   }
   const handler = handlers.get(id)
   if (!handler) { notAvailable?.(id); return false }

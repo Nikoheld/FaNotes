@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { AppSettings } from '../types'
 import { useModalFocus } from '../lib/useModalFocus'
 import {
-  isPenCommandAvailable,
   listPenPaletteEntries,
   PALETTE_ACTION_PREFIX,
   PEN_ACTION_GROUPS,
@@ -319,7 +318,7 @@ export function PenBindingsDialog({ settings, onChange, onClose }: Props) {
                       return (
                         <div key={group.id} role="group" aria-label={group.label}>
                           <h4>{group.label}</h4>
-                          {items.map((action) => renderAction(action.id, action.label, action.icon, action.id.startsWith('construction.layer') && !isPenCommandAvailable(action.id) ? 'folgt mit den Ebenen' : undefined))}
+                          {items.map((action) => renderAction(action.id, action.label, action.icon, undefined))}
                         </div>
                       )
                     })}

@@ -38,24 +38,29 @@ try {
   const ran = []
   const missing = []
   actions.onPenCommandUnavailable((id) => missing.push(id))
-  const off = actions.registerPenCommands({ 'construction.toggle': () => ran.push('construction.toggle'), 'edit.undo': () => ran.push('undo') })
-  assert.equal(actions.runPenCommand('construction.toggle'), true)
+  const construction = await server.ssrLoadModule('/src/lib/constructionCommands.ts')
+  const off = actions.registerPenCommands({ 'tool.pen': () => ran.push('tool.pen'), 'edit.undo': () => ran.push('undo') })
+  assert.equal(actions.runPenCommand('tool.pen'), true)
   assert.equal(actions.runPenCommand('undo'), true, 'a legacy hold action used as a one-shot maps to its command')
-  assert.equal(actions.runPenCommand('construction.layerNext'), false)
-  assert.deepEqual(missing, ['construction.layerNext'])
-  assert.equal(actions.isPenCommandAvailable('construction.toggle'), true)
-  assert.equal(actions.isPenCommandAvailable('construction.layerNext'), false)
+  assert.equal(actions.runPenCommand('tool.lasso'), false)
+  assert.deepEqual(missing, ['tool.lasso'])
+  assert.equal(actions.isPenCommandAvailable('tool.pen'), true)
+  assert.equal(actions.isPenCommandAvailable('tool.lasso'), false)
   assert.equal(actions.runPenCommand('none'), false)
-  const offLayers = actions.registerPenCommands({ 'construction.layerNext': () => ran.push('next') })
-  assert.equal(actions.runPenCommand('construction.layerNext'), true, 'the layers feature plugs in by registering its id')
-  offLayers()
-  assert.equal(actions.isPenCommandAvailable('construction.layerNext'), false)
+  // The construction actions forward to the drawing board's construction commands.
+  assert.equal(actions.runPenCommand('construction.layerNext'), false, 'without an open board there is nothing to run')
+  const offBoard = construction.registerConstructionCommands({
+    toggleConstructionMode: () => ran.push('mode'), nextConstructionLayer: () => ran.push('next'), previousConstructionLayer: () => ran.push('prev'),
+    toggleActiveLayerVisibility: () => ran.push('layer-vis'), toggleAllConstructionVisibility: () => ran.push('all-vis'),
+  })
+  for (const id of ['construction.toggle', 'construction.layerNext', 'construction.layerPrev', 'construction.layerToggle', 'construction.showHide']) assert.equal(actions.runPenCommand(id), true, id)
+  offBoard()
   const offPalette = actions.registerPenPaletteProvider(() => [{ id: 'save', label: 'Speichern', run: () => ran.push('palette-save') }])
   assert.equal(actions.runPenCommand('palette:save'), true)
   assert.equal(actions.runPenCommand('palette:gone'), false)
-  assert.deepEqual(ran, ['construction.toggle', 'undo', 'next', 'palette-save'])
+  assert.deepEqual(ran, ['tool.pen', 'undo', 'mode', 'next', 'prev', 'layer-vis', 'all-vis', 'palette-save'])
   offPalette(); off()
-  assert.equal(actions.runPenCommand('construction.toggle'), false)
+  assert.equal(actions.runPenCommand('tool.pen'), false)
   actions.onPenCommandUnavailable(null)
 
   // ---- Tablet catalogue ---------------------------------------------------------------------------------
