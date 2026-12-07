@@ -6,17 +6,17 @@
     <meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#14161b" media="(prefers-color-scheme: dark)" />
     <meta name="robots" content="noindex" />
-    <meta name="description" content="Nur-Lesen-Anzeige für FaNotes-.famd-Dateien. Die Datei bleibt auf diesem Gerät und wird nicht verändert." />
-    <title>FaNotes .famd-Viewer</title>
+    <meta name="description" content="Notizen anschauen: .fanote- und .famd-Dateien im Browser öffnen. Die Datei bleibt auf diesem Gerät und wird nicht verändert." />
+    <title>FaNotes Notiz-Viewer</title>
     <link rel="icon" href="/assets/favicon.ico" sizes="48x48" />
     <link rel="icon" href="/assets/fanotes.svg" type="image/svg+xml" />
     <link rel="preload" href="/assets/fonts/newsreader-latin-wght.v5-3-0.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fanotes-base.css?v=20261108.1" />
-    <link rel="stylesheet" href="viewer.css?v=20261108.1" />
+    <link rel="stylesheet" href="katex/katex.min.css?v=20261207.1" />
+    <link rel="stylesheet" href="viewer.css?v=20261207.1" />
     <script src="/fanotes-boot.js?v=20261108.1"></script>
-    <script src="famd-read.js?v=20261120.1" defer></script>
-    <script src="ink-render.js?v=20261120.1" defer></script>
-    <script src="viewer.js?v=20261120.1" defer></script>
+    <script src="/fanotes-i18n.js?v=20261108.1" data-catalog="/i18n/viewer.en.json?v=1"></script>
+    <script src="viewer.js?v=20261207.1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#stage">Zum Inhalt springen</a>
@@ -27,7 +27,7 @@
           <span>FaNotes</span>
         </a>
         <div class="viewer-title">
-          <strong>.famd-Viewer</strong>
+          <strong>Notiz-Viewer</strong>
           <span>Nur anschauen · Datei bleibt lokal · keine Änderung</span>
         </div>
         <div class="header-actions">
@@ -38,57 +38,76 @@
     </header>
 
     <main id="stage" class="stage" tabindex="-1">
-      <section class="drop wrap" data-drop hidden>
+      <section class="drop wrap" data-drop>
         <div class="drop-card">
-          <p class="kicker">Notfall-Anzeige</p>
-          <h1>Eine <span class="famd">.famd</span>-Notiz ansehen</h1>
-          <p class="lead">Falls die Desktop-App hängt, kannst du die Notizdatei hier nur lesen. Es wird nichts hochgeladen und nichts gespeichert.</p>
+          <p class="kicker">Nur lesen</p>
+          <h1>Eine <span class="famd">.fanote</span>-Notiz ansehen</h1>
+          <p class="lead">Text, Handschrift, PDFs mit Anmerkungen, Bilder und Anhänge: alles, was in einer Notiz steckt, wird hier angezeigt. Es wird nichts hochgeladen und nichts gespeichert.</p>
           <div class="drop-zone" data-zone>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v4h4M12 11v6m0 0-2.5-2.5M12 17l2.5-2.5" /></svg>
             <strong>Datei hierher ziehen</strong>
-            <span>oder eine lokale <code>.famd</code>-Datei wählen. <code>.md</code> geht ebenfalls, ohne Tinte.</span>
+            <span>oder eine lokale <code>.fanote</code>-Datei wählen. Ältere <code>.famd</code>- und <code>.md</code>-Dateien gehen ebenfalls.</span>
             <button type="button" class="btn btn-primary" data-open>Notiz öffnen</button>
           </div>
-          <p class="fine">Maximal 16&nbsp;MB. Arbeitsblätter und Bilder aus dem Vault sind in dieser Datei nicht enthalten.</p>
+          <p class="fine">Bis 384&nbsp;MB. Die Datei wird nur in diesem Browser-Tab gelesen, nie an einen Server gesendet.</p>
         </div>
       </section>
 
-      <section class="note wrap" data-note hidden>
-        <aside class="meta">
-          <p class="kicker">Geöffnete Datei</p>
-          <h1 class="meta-title" data-title>Notiz</h1>
-          <dl>
-            <div><dt>Datei</dt><dd data-filename>—</dd></div>
-            <div><dt>Aktualisiert</dt><dd data-updated>—</dd></div>
-            <div><dt>Text</dt><dd data-md-count>—</dd></div>
-            <div><dt>Tinte</dt><dd data-ink-count>—</dd></div>
-            <div><dt>Arbeitsblätter</dt><dd data-worksheets>—</dd></div>
-          </dl>
-          <p class="readonly">Diese Ansicht ändert die Datei nicht.</p>
-          <button type="button" class="btn btn-quiet" data-open>Andere Datei</button>
-        </aside>
-        <article class="sheet">
-          <div class="markdown" data-markdown></div>
-          <section class="ink-wrap" data-ink-wrap hidden>
-            <div class="ink-head">
-              <h2>Handschrift</h2>
-              <div class="ink-zoom" role="group" aria-label="Zoom">
-                <button type="button" class="btn btn-quiet" data-zoom="out" aria-label="Verkleinern">&minus;</button>
-                <output data-zoom-label aria-live="polite">100&nbsp;%</output>
-                <button type="button" class="btn btn-quiet" data-zoom="in" aria-label="Vergrössern">+</button>
-                <button type="button" class="btn btn-quiet" data-zoom="fit">Einpassen</button>
-              </div>
-            </div>
-            <div class="ink-scroll" data-ink-scroll tabindex="0" aria-label="Handschrift der Notiz">
-              <div class="ink-pages" data-ink-pages></div>
-            </div>
-          </section>
-        </article>
-      </section>
-
       <p class="error wrap" data-error hidden role="alert"></p>
+
+      <section class="vw-app" data-app hidden>
+        <div class="vw-toolbar" role="toolbar" aria-label="Werkzeuge">
+          <div class="vw-group" role="group" aria-label="Ansicht">
+            <button type="button" class="vw-btn vw-seg" data-mode="pages" aria-pressed="true" title="Seiten der Notiz">Notiz</button>
+            <button type="button" class="vw-btn vw-seg" data-mode="preview" aria-pressed="false" title="Fertige Vorschau (preview.pdf)">Vorschau</button>
+          </div>
+          <div class="vw-group" role="group" aria-label="Seiten">
+            <button type="button" class="vw-btn" data-nav="prev" aria-label="Vorherige Seite" title="Vorherige Seite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg></button>
+            <label class="vw-page-field"><span class="sr-only">Seite</span><input type="number" min="1" value="1" inputmode="numeric" data-page-input /><span class="vw-of" aria-hidden="true">/</span><output data-page-total>1</output></label>
+            <button type="button" class="vw-btn" data-nav="next" aria-label="Nächste Seite" title="Nächste Seite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg></button>
+          </div>
+          <div class="vw-group" role="group" aria-label="Zoom">
+            <button type="button" class="vw-btn" data-zoom="out" aria-label="Verkleinern" title="Verkleinern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg></button>
+            <output class="vw-zoom" data-zoom-label aria-live="polite">100 %</output>
+            <button type="button" class="vw-btn" data-zoom="in" aria-label="Vergrössern" title="Vergrössern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
+            <button type="button" class="vw-btn" data-zoom="fit-width" aria-label="Breite einpassen" title="Breite einpassen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4" /></svg></button>
+            <button type="button" class="vw-btn" data-zoom="fit-page" aria-label="Ganze Seite einpassen" title="Ganze Seite einpassen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg></button>
+          </div>
+          <div class="vw-group vw-end" role="group" aria-label="Weitere Werkzeuge">
+            <button type="button" class="vw-btn" data-act="download-pdf" aria-label="Als PDF herunterladen" title="Als PDF herunterladen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></svg></button>
+            <button type="button" class="vw-btn" data-act="print" aria-label="Drucken" title="Drucken"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M7 14h10v6H7z" /></svg></button>
+            <button type="button" class="vw-btn" data-act="theme" aria-label="Hell oder dunkel" title="Hell oder dunkel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z" /></svg></button>
+            <button type="button" class="vw-btn" data-act="info" aria-label="Info und Anhänge" title="Info und Anhänge" aria-expanded="false" aria-controls="vw-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button>
+            <button type="button" class="vw-btn" data-open aria-label="Andere Datei öffnen" title="Andere Datei öffnen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a1 1 0 0 1 1-1h4l2 2h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" /></svg></button>
+          </div>
+        </div>
+
+        <div class="vw-banner" data-banner hidden role="status">
+          <span data-banner-text></span>
+          <button type="button" class="btn btn-quiet" data-banner-action hidden></button>
+          <button type="button" class="btn btn-quiet" data-banner-remote hidden></button>
+        </div>
+
+        <div class="vw-body">
+          <div class="vw-scroll" data-scroll tabindex="0" aria-label="Seiten der Notiz">
+            <div class="vw-pages" data-pages></div>
+          </div>
+          <aside class="vw-info" id="vw-info" data-info hidden aria-label="Info und Anhänge">
+            <div class="vw-info-head">
+              <h2>Info</h2>
+              <button type="button" class="vw-btn" data-act="info-close" aria-label="Schliessen" title="Schliessen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+            </div>
+            <dl class="vw-meta" data-meta></dl>
+            <div data-info-notes></div>
+            <h3>Anhänge und Einträge</h3>
+            <ul class="vw-attachments" data-attachments></ul>
+            <p class="readonly">Diese Ansicht ändert die Datei nicht.</p>
+          </aside>
+        </div>
+        <p class="vw-status" data-status role="status" aria-live="polite"></p>
+      </section>
     </main>
 
-    <input id="file" class="sr-only" type="file" accept=".famd,.md,.markdown,text/markdown,text/plain" tabindex="-1" aria-hidden="true" />
+    <input id="file" class="sr-only" type="file" accept=".fanote,.famd,.md,.markdown,application/vnd.fasrv.fanote+zip,text/markdown,text/plain" tabindex="-1" aria-hidden="true" />
   </body>
 </html>
