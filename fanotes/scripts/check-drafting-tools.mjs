@@ -52,9 +52,15 @@ const {
   setSquareDrawingEdges,
   snapAngle,
   snapToDraftingTools,
+  penDownOnToolBody,
+  snapBandMm,
+  SNAP_INSIDE_MAX_MM,
   toolExtentMm,
   twoFingerTurn,
 } = await server.ssrLoadModule('/src/lib/draftingTools.ts')
+const construction = await server.ssrLoadModule('/src/lib/inkConstruction.ts')
+const { readSavedInkStrokes } = await server.ssrLoadModule('/src/lib/inkDocument.ts')
+const { emitStroke } = await server.ssrLoadModule('/src/lib/noteExport/inkGeometry.ts')
 
 const W = SOURCE_A4_PX
 const H = 1273
@@ -99,9 +105,10 @@ try {
   const wideBottom = normToLocalMm(rulerDrawingEdges(wideRuler, W, H)[1].ax, rulerDrawingEdges(wideRuler, W, H)[1].ay, wideRuler, W, H)
   near(wideTop.y, -20, 1e-6, 'a 40 mm ruler puts its top edge 20 mm above the centre')
   near(wideBottom.y, 20, 1e-6, 'a 40 mm ruler puts its bottom edge 20 mm below the centre')
-  const onWideBody = snapNear('ruler', wideRuler, 0, 16)
-  assert.ok(onWideBody, 'a pen on the extra width of a wide ruler still lands on an edge')
-  assert.equal(onWideBody.edgeIndex, 1, 'below the centre of a wide ruler it comes out on the bottom edge')
+  assert.equal(snapNear('ruler', wideRuler, 0, 16), null, 'a pen deep on the body of a wide ruler does not snap: the body is a handle')
+  const nearWideBottom = snapNear('ruler', wideRuler, 0, 19.2)
+  assert.ok(nearWideBottom, 'a pen just inside the rim of a wide ruler lands on the edge')
+  assert.equal(nearWideBottom.edgeIndex, 1, 'below the centre of a wide ruler it comes out on the bottom edge')
   const beforeTop = draftingLocalToNorm(0, -RULER_WIDTH_MM / 2, ruler, W, H)
   const widened = resizeRulerWidth(ruler, 20, W, H)
   assert.equal(widened.widthMm, 33, 'pulling the bottom edge to 20 mm local makes a 33 mm ruler')
@@ -148,9 +155,10 @@ try {
   assert.ok(strongSample, 'strong magnet reaches 5 mm')
   assert.equal(snapNear('ruler', ruler, 0, -RULER_HEIGHT_MM / 2 - 0.5, { thresholdMm: magnetThresholdMm('off') }), null, 'magnet off never snaps')
   assert.equal(magnetThresholdMm('off'), 0)
-  const underBody = snapNear('ruler', ruler, 20, 3, { thresholdMm: magnetThresholdMm('soft') })
-  assert.ok(underBody, 'a pen under the ruler body always comes out on an edge')
-  assert.equal(underBody.edgeIndex, 1, 'below the centre line it comes out on the bottom edge')
+  assert.equal(snapNear('ruler', ruler, 20, 3, { thresholdMm: magnetThresholdMm('soft') }), null, 'a pen under the ruler body does not snap')
+  const underRim = snapNear('ruler', ruler, 20, RULER_HEIGHT_MM / 2 - 0.4, { thresholdMm: magnetThresholdMm('soft') })
+  assert.ok(underRim, 'a pen at the very rim of the body comes out on the edge')
+  assert.equal(underRim.edgeIndex, 1, 'below the centre line it comes out on the bottom edge')
 
   // Locked edge keeps the stroke on it even when the pen wanders off.
   const lockedFar = snapToDraftingTools(
@@ -215,9 +223,10 @@ try {
   assert.ok(onRightLeg)
   assert.equal(onRightLeg.edgeIndex, 2, 'sample outside the right leg snaps to the right leg')
 
-  const insideNearBase = snapNear('setSquare', square, 0, -10)
+  assert.equal(snapNear('setSquare', square, 0, -10), null, 'a pen deep under the set square body does not snap')
+  const insideNearBase = snapNear('setSquare', square, 0, -0.8)
   assert.ok(insideNearBase)
-  assert.equal(insideNearBase.edgeIndex, 0, 'a pen under the body comes out on the nearest edge')
+  assert.equal(insideNearBase.edgeIndex, 0, 'a pen just inside the rim comes out on the nearest edge')
   near(insideNearBase.millimetres, 0, 0.5, 'centre mark reads 0')
 
   const flipped = { ...square, flipped: true }
@@ -350,6 +359,68 @@ try {
   const tall = keepPoseOnSheet('ruler', { ...ruler, x: 0.5, y: 0.9, rotation: Math.PI / 2 }, W, shortSheetHeight)
   assert.ok(tall.y > 0 && tall.y < 1, 'a tool taller than the sheet keeps its origin on the sheet')
   assert.ok(sheetWidthMm > RULER_LENGTH_MM, 'the A4 sheet is wider than the default ruler')
+
+  // ---- Construction strokes: flag, colour, visibility, exports ---------------------------------
+  {
+    const raw = [{ color: '#112233', construction: true, points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }, { color: '#112233', points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }]
+    const parsed = readSavedInkStrokes(raw, '#000000')
+    assert.equal(parsed[0].construction, true, 'the construction flag is read')
+    assert.equal(parsed[1].construction, undefined, 'an ordinary stroke has no flag')
+    assert.equal(normalizeDraftingSettings({ constructionMode: true }).constructionMode, false, 'construction mode never persists')
+    assert.equal(normalizeDraftingSettings({}).constructionColor, construction.DEFAULT_CONSTRUCTION_COLOR)
+    assert.equal(normalizeDraftingSettings({ constructionColor: 'red' }).constructionColor, construction.DEFAULT_CONSTRUCTION_COLOR, 'a bad colour falls back')
+    assert.equal(normalizeDraftingSettings({}).showConstruction, true)
+    const emit = (stroke) => { const out = []; emitStroke(out, { gs: () => 'G' }, stroke, 600, 800, 1); return out.join('\n') }
+    construction.setConstructionView({ visible: true, color: '#5b8def' })
+    assert.ok(emit(parsed[0]).includes('0.357 0.553 0.937'), 'a visible construction stroke exports in the construction colour')
+    construction.setConstructionView({ visible: false })
+    assert.equal(emit(parsed[0]), '', 'a hidden construction stroke stays out of exports')
+    assert.ok(emit(parsed[1]).length > 0, 'ordinary strokes always export')
+    construction.setConstructionView({ visible: true })
+  }
+
+  // ---- Ruler capture band: middle, inside the rim, at the edge, outside --------------------------
+  {
+    const top = -RULER_HEIGHT_MM / 2
+    const display = { width: W, height: H }
+    const at = (localY) => draftingLocalToNorm(20, localY, ruler, W, H)
+    const snapAt = (localY) => {
+      const point = at(localY)
+      return snapToDraftingTools(point.x, point.y, [{ kind: 'ruler', pose: ruler }], W, H, null, display)
+    }
+    const bodyAt = (localY) => {
+      const point = at(localY)
+      return penDownOnToolBody(point.x, point.y, [{ kind: 'ruler', pose: ruler }], W, H, display)
+    }
+    const band = snapBandMm(3.2, W, display)
+    assert.ok(band.outsideMm >= 3.2 && band.outsideMm <= 8, 'outside band is a few millimetres')
+    assert.ok(band.insideMm > 0 && band.insideMm <= SNAP_INSIDE_MAX_MM && band.insideMm < band.outsideMm / 2, 'inside band is a sliver, mostly outside')
+    // Middle of the body and 40% in: no snap, and the pen-down grabs the ruler instead of drawing.
+    for (const y of [0, top + RULER_HEIGHT_MM * 0.4, top + 5, top + 3]) {
+      assert.equal(snapAt(y), null, `local y ${y}: deep in the body there is no snap`)
+      assert.equal(bodyAt(y), true, `local y ${y}: a pen-down deep in the body grabs the ruler`)
+    }
+    // Inside rim: snaps to the edge and may draw.
+    const rim = snapAt(top + band.insideMm * 0.5)
+    assert.ok(rim && rim.edgeIndex === 0, 'a hair inside the edge snaps to it')
+    assert.equal(bodyAt(top + band.insideMm * 0.5), false, 'a hair inside the edge draws')
+    // At the edge.
+    const atEdge = snapAt(top)
+    assert.ok(atEdge && atEdge.edgeIndex === 0, 'on the edge snaps')
+    assert.equal(bodyAt(top), false, 'on the edge draws')
+    // Outside: within the band snaps, beyond it does not.
+    const outside = snapAt(top - band.outsideMm * 0.8)
+    assert.ok(outside && outside.edgeIndex === 0, 'a little outside the edge snaps to it')
+    assert.equal(snapAt(top - band.outsideMm * 1.5), null, 'far outside the edge there is no snap')
+    assert.equal(bodyAt(top - band.outsideMm * 0.8), false, 'outside the body never grabs')
+    // Magnet off: nothing snaps and the whole body is a handle.
+    const off = at(top + 0.5)
+    assert.equal(snapToDraftingTools(off.x, off.y, [{ kind: 'ruler', pose: ruler }], W, H, null, display, { thresholdMm: 0 }), null, 'magnet off does not snap')
+    assert.equal(penDownOnToolBody(off.x, off.y, [{ kind: 'ruler', pose: ruler }], W, H, display, { thresholdMm: 0 }), true, 'magnet off: the body is a handle')
+    // Zoomed far out the band keeps a usable screen size.
+    const small = { width: W / 4, height: H / 4 }
+    assert.ok(snapBandMm(3.2, W, small).outsideMm > band.outsideMm - 1e-9, 'zoomed out the outside band grows')
+  }
 
   // ---- Pen on the body: edge zone vs. handle --------------------------------------------
   const onEdge = draftingLocalToNorm(20, -RULER_HEIGHT_MM / 2 + 2, ruler, W, H)

@@ -45,6 +45,7 @@ export const readSavedInkStrokes = (
       opacity?: unknown
       textureSeed?: unknown
       keepColor?: unknown
+      construction?: unknown
       symbolId?: unknown
       symbolRotation?: unknown
       figureId?: unknown
@@ -89,6 +90,7 @@ export const readSavedInkStrokes = (
       opacity: clamp(Number(raw.opacity) || 1, 0.08, 1),
       textureSeed: Math.round(clamp(Math.abs(Number(raw.textureSeed) || 1), 1, 2_147_483_647)),
       keepColor: raw.keepColor === true ? true as const : undefined,
+      construction: raw.construction === true ? true as const : undefined,
       symbolId,
       symbolRotation: symbolId || figureId ? clamp(Number(raw.symbolRotation) || 0, -180, 180) : graph ? 0 : undefined,
       figureId,

@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
 import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
 import {
   MM_PER_INCH,
-  PEN_EDGE_ZONE_MM,
   angleStepRadians,
   angleToPoint,
   asCompassPose,
@@ -24,6 +23,7 @@ import {
   parallelEdgeLocalY,
   parallelOffsetMm,
   penEdgeZoneForWidth,
+  snapBandMm,
   pxPerMmOnDisplay,
   radiusMmBetween,
   resizeRulerWidth,
@@ -828,9 +828,10 @@ export function DraftingGuides({
   /** Pen on the body but close to a drawing edge: let the ink layer have it, it snaps onto that edge. */
   const penWantsEdge = (kind: DraftingKind, pose: DraftingPose, event: ReactPointerEvent<SVGElement>) => {
     if (event.pointerType !== 'pen' || kind === 'compass') return false
-    const { sourceWidth: width, sourceHeight: height } = latestRef.current
+    const { sourceWidth: width, sourceHeight: height, viewport: box } = latestRef.current
     const point = toNormFromClient(event.clientX, event.clientY)
-    const zone = kind === 'ruler' ? penEdgeZoneForWidth(rulerWidth(pose)) : PEN_EDGE_ZONE_MM
+    // The same sliver inside the rim the magnet reaches; any deeper the body is a handle.
+    const zone = snapBandMm(magnetThresholdMm(latestRef.current.settings.magnet), width, box).insideMm
     return distanceToDrawingEdgeMm(kind, pose, point.x, point.y, width, height) <= zone
   }
 
