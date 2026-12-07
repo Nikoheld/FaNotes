@@ -192,7 +192,7 @@ try {
     try { return await A.engine.uploadLimitBytes() } finally { limitsMode = null; A.engine.uploadLimitsCache = null }
   }
   const withoutChunks = await archiveLimit('strip')
-  const serverFileLimit = Math.min(256 * MiB, A.engine.getState().info?.usage?.maxFileBytes ?? 100 * MiB + 28)
+  const serverFileLimit = Math.min(1024 * MiB, A.engine.getState().info?.usage?.maxFileBytes ?? 100 * MiB + 28)
   assert.ok(serverFileLimit > oneRequest, `the server takes files above one request (${serverFileLimit} > ${oneRequest})`)
   assert.equal(withoutChunks, Math.min(serverFileLimit, oneRequest) - 28, 'no chunked upload advertised: min(server limit, one request) less the encryption overhead')
   assert.equal(await archiveLimit('advertise'), (CHUNKED_UPLOAD_CLIENT ? serverFileLimit : Math.min(serverFileLimit, oneRequest)) - 28,
