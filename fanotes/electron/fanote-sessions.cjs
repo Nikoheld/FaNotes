@@ -224,6 +224,9 @@ const archiveIsLarge = (entries) => {
   return stored > LARGE_STORED_BYTES
 }
 
+/** Packs that run while a note is being edited cut history snapshots at most every 10 min; any other pack (close, quit, vault switch, show contents, structure change, recovery) always keeps the version it replaces if it is new. */
+const PACED_PACK_REASONS = new Set(['idle', 'sync', 'preview'])
+
 class FanoteSessions {
   /**
    * @param {object} options
@@ -246,6 +249,8 @@ class FanoteSessions {
     this.onConflict = options.onConflict || (() => {})
     this.renderPreview = options.renderPreview || null
     this.snapshotPrevious = options.snapshotPrevious || null
+    /** Notes written since their last history snapshot because of the pace (see PACED_PACK_REASONS). */
+    this.pacedSkips = new Set()
     this.prepareEntries = options.prepareEntries || null
     this.log = options.log || (() => {})
     this.now = options.now || (() => Date.now())
@@ -748,7 +753,9 @@ class FanoteSessions {
       beforeReplace: onDisk && this.snapshotPrevious
         ? async () => {
           try {
-            await this.snapshotPrevious(archivePath, onDisk.bytes, onDisk.archive.manifest)
+            const kept = await this.snapshotPrevious(archivePath, onDisk.bytes, onDisk.archive.manifest, { force: !PACED_PACK_REASONS.has(reason) })
+            // The pace skipped a restore point: the note is kept once more when it is closed or the app quits.
+            if (kept?.paced) this.pacedSkips.add(this.keyOf(archivePath))
           } catch (error) {
             this.log('fanote: history snapshot failed', { error: String(error?.message || error) })
           }
@@ -1004,6 +1011,19 @@ class FanoteSessions {
     await this.discardDirectory(session.directory)
   }
 
+  /** Keeps the version on disk as a restore point when edits since the last snapshot were not kept because of the pace. */
+  async snapshotPaced(archivePath) {
+    const key = this.keyOf(archivePath)
+    if (!this.pacedSkips.has(key) || !this.snapshotPrevious) return
+    try {
+      const current = await store.readFanoteFile(archivePath)
+      await this.snapshotPrevious(archivePath, current.bytes, current.archive.manifest, { force: true })
+      this.pacedSkips.delete(key)
+    } catch (error) {
+      this.log('fanote: history snapshot failed', { error: String(error?.message || error) })
+    }
+  }
+
   /** Packs a dirty session, then removes the working copy. */
   close(archivePath, { pack = true } = {}) {
     return this.withLock(archivePath, async () => {
@@ -1015,6 +1035,7 @@ class FanoteSessions {
         const after = this.get(archivePath)
         if (after?.dirty) return { closed: false, result }
       }
+      if (!session.dirty) await this.snapshotPaced(archivePath)
       if (session.dirty) return { closed: false }
       await this.dropLocked(session)
       return { closed: true }
@@ -1046,6 +1067,7 @@ class FanoteSessions {
         try {
           await this.refreshDirty(session)
           if (session.dirty || session.needsRewrite) results.push({ archivePath: session.archivePath, ...(await this.pack(session.archivePath, { reason })) })
+          await this.snapshotPaced(session.archivePath)
         } catch (error) {
           results.push({ archivePath: session.archivePath, error: String(error?.message || error) })
         }

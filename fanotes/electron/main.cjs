@@ -8527,6 +8527,11 @@ function registerIpcHandlers() {
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
     beforeReplace: async (root, relativePath) => {
       if (root !== currentVaultPath) return
+      if (/\.fanote$/iu.test(relativePath)) {
+        // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
+        if (fanoteVaultInstance) await fanoteVaultInstance.snapshotBeforeReplace(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true })).catch(() => undefined)
+        return
+      }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
       await snapshotNoteHistory(relativePath)
     },

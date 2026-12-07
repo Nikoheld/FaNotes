@@ -135,7 +135,7 @@ class FanoteVault {
       onReloaded: (info) => this.options.onReloaded?.({ root: rootPath, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: rootPath, ...info }),
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
-      snapshotPrevious: (archivePath, bytes, manifest) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest),
+      snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
     })
     this.byRoot.set(key, sessions)
@@ -457,6 +457,13 @@ class FanoteVault {
     if (absorbed) this.rememberWorksheets(root, session, { scan: true })
   }
 
+  /** A sync pull is about to replace or remove this archive: its current version is kept in the history first (when new). */
+  async snapshotBeforeReplace(root, archivePath) {
+    const bytes = await fsp.readFile(archivePath)
+    const archive = core.openFanote(new Uint8Array(bytes))
+    await this.snapshotPrevious(root, archivePath, new Uint8Array(bytes), archive.manifest, { force: true })
+  }
+
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */
   async archiveChanged(root, archivePath) {
     const sessions = this.byRoot.get(this.rootKey(root))
@@ -491,14 +498,14 @@ class FanoteVault {
    * Previous version of an archive (7.4): a thin snapshot in `.fanotes/history/<sha1(archive path)>/`. It holds the
    * manifest and every entry except document.pdf and preview.pdf; the PDF is only kept when it changed. Local only.
    */
-  async snapshotPrevious(root, archivePath, bytes, manifest) {
+  async snapshotPrevious(root, archivePath, bytes, manifest, { force = false } = {}) {
     // An archive in a linked folder is kept under its vault path (`identityOf`), like a note inside the vault.
     const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
     const directory = path.join(root, '.fanotes', 'history', crypto.createHash('sha1').update(relative).digest('hex'))
     // The pace is checked before anything is read or zipped: most packs of a note being edited cut no snapshot.
     const lastAt = this.lastSnapshotAt.get(directory)
-    if (lastAt !== undefined && Date.now() - lastAt < HISTORY_MIN_INTERVAL_MS) return
+    if (!force && lastAt !== undefined && Date.now() - lastAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
     await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
     const indexPath = path.join(directory, 'fanote-index.json')
     let index = { v: 1, path: relative, snapshots: [] }
@@ -509,7 +516,7 @@ class FanoteVault {
     const newest = index.snapshots.at(-1)
     const newestAt = newest ? Date.parse(newest.at) : NaN
     if (Number.isFinite(newestAt)) this.lastSnapshotAt.set(directory, newestAt)
-    if (Number.isFinite(newestAt) && Date.now() - newestAt < HISTORY_MIN_INTERVAL_MS) return
+    if (!force && Number.isFinite(newestAt) && Date.now() - newestAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
     if (newest && newest.contentHash === manifest.contentHash && newest.documentSha256 === (manifest.entries['document.pdf']?.sha256 ?? null)) return
     const archive = core.openFanote(bytes)
     const documentSha = manifest.entries['document.pdf']?.sha256 ?? null

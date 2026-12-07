@@ -65,21 +65,39 @@ async function syncStateGc() {
   const stopped = await compactSyncStates({ directory, configuredVaultIds: new Set([liveVault]), now })
   assert.ok(stopped.skipped && fs.existsSync(orphan2), 'unknown references: nothing is removed')
 
-  // Hard cap: the least recently written bases go first.
+  // Over the size limit: nothing a tracked file can still use is deleted, it is only reported.
   const capDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'sync-gc-cap-'))
   const files = {}
   for (let index = 0; index < 5; index += 1) {
     files[`N${index}.famd`] = { id: `n${index}`, revision: 1, sha256: sha, size: 1, mtimeMs: 1 }
-    const file = path.join(capDir, `state-${slotName(accountId, liveVault, `n${index}`)}.json`)
-    fs.writeFileSync(file, base(`n${index}`, 1, sha, 1000))
-    const when = new Date(now - (10 - index) * DAY)
-    fs.utimesSync(file, when, when)
+    fs.writeFileSync(path.join(capDir, `state-${slotName(accountId, liveVault, `n${index}`)}.json`), base(`n${index}`, 1, sha, 1000))
   }
   fs.writeFileSync(path.join(capDir, `state-${liveVault}.json`), state(files))
   const capped = await compactSyncStates({ directory: capDir, configuredVaultIds: new Set([liveVault]), now, limits: { maxBaseBytes: 2500 } })
-  assert.equal(capped.removedSlots, 3)
-  assert.ok(fs.existsSync(path.join(capDir, `state-${slotName(accountId, liveVault, 'n4')}.json`)), 'the newest bases stay')
-  assert.ok(!fs.existsSync(path.join(capDir, `state-${slotName(accountId, liveVault, 'n0')}.json`)), 'the oldest base goes first')
+  assert.equal(capped.removedSlots, 0, 'tracked bases are never removed for size')
+  assert.ok(capped.overCapBytes > 0)
+
+  // Who is "in use": a vault is judged by when its state was last written, never by whether its disk is plugged in, and
+  // a slot is kept when ANY remaining vault state (configured or not, with notes in linked folders or not) tracks it.
+  const multi = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'sync-gc-multi-'))
+  const usb = hex('usb-vault', 32)
+  const lastWeek = hex('last-week-vault', 32)
+  const writeIn = (name, text, ageMs) => { const file = path.join(multi, name); fs.writeFileSync(file, text); const when = new Date(now - ageMs); fs.utimesSync(file, when, when); return file }
+  const linked = { 'Linked/Heft.famd': { id: 'u1', revision: 2, sha256: sha, size: 1, mtimeMs: 1 } }
+  // The configured vault is on an unplugged drive and was not written for a year: its state and bases stay.
+  writeIn(`state-${usb}.json`, state(linked), 400 * DAY)
+  const usbBase = writeIn(`state-${slotName(accountId, usb, 'u1')}.json`, base('u1', 2, sha), 400 * DAY)
+  // Another vault that is not configured but was used last week: stays, with its bases.
+  writeIn(`state-${lastWeek}.json`, state({ 'W.famd': { id: 'w1', revision: 1, sha256: sha, size: 1, mtimeMs: 1 } }), 7 * DAY)
+  const weekBase = writeIn(`state-${slotName(accountId, lastWeek, 'w1')}.json`, base('w1', 1, sha), 7 * DAY)
+  const configured = await compactSyncStates({ directory: multi, configuredVaultIds: new Set([usb]), now })
+  assert.equal(configured.removedVaultStates, 0)
+  assert.ok(fs.existsSync(usbBase) && fs.existsSync(weekBase), 'bases of offline and of recently used vaults stay')
+  // Even when it is no longer configured, a vault used less than the stale limit ago keeps everything.
+  const unconfigured = await compactSyncStates({ directory: multi, configuredVaultIds: new Set([lastWeek]), now, limits: { staleVaultMs: 500 * DAY } })
+  assert.equal(unconfigured.removedVaultStates, 0)
+  assert.ok(fs.existsSync(usbBase), 'last-used time decides, not whether the vault is available')
+  fs.rmSync(multi, { recursive: true, force: true })
   fs.rmSync(directory, { recursive: true, force: true })
   fs.rmSync(capDir, { recursive: true, force: true })
   console.log('sync state housekeeping checks passed')
@@ -181,6 +199,18 @@ async function historyPace() {
   const later = await make('# Note\n\nafter ten minutes\n')
   await vault.snapshotPrevious(root, archivePath, later, store.core.openFanote(later).manifest)
   assert.equal(count(), 2, 'a pack after the pace cuts the next snapshot')
+  // A pull that is about to replace the archive keeps its version at once, whatever the pace says (and only once).
+  const pulled = await make('# Note\n\nbefore the pull\n')
+  fs.writeFileSync(archivePath, pulled)
+  await vault.snapshotBeforeReplace(root, archivePath)
+  assert.equal(count(), 3, 'a pull keeps the version it replaces')
+  await vault.snapshotBeforeReplace(root, archivePath)
+  assert.equal(count(), 3, 'the same version is not kept twice')
+  // Forced snapshots (close, quit) pass the pace; the pace itself reports { paced: true }.
+  const typed = await make('# Note\n\ntyped\n')
+  assert.deepEqual(await vault.snapshotPrevious(root, archivePath, typed, store.core.openFanote(typed).manifest), { paced: true })
+  await vault.snapshotPrevious(root, archivePath, typed, store.core.openFanote(typed).manifest, { force: true })
+  assert.equal(count(), 4, 'a forced snapshot ignores the pace')
   fs.rmSync(root, { recursive: true, force: true })
   console.log('fanote history pace checks passed')
 }

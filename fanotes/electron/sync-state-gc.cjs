@@ -157,17 +157,10 @@ async function compactSyncStates(options) {
     }
   }
 
-  // Hard cap: the least recently written bases go first (a missing base only means a clash keeps both files).
-  let total = keep.reduce((sum, slot) => sum + slot.info.size, 0)
-  keep.sort((a, b) => a.info.mtimeMs - b.info.mtimeMs)
-  for (const slot of keep) {
-    if (total <= limits.maxBaseBytes) break
-    if (await remove(slot.file, slot.info)) {
-      total -= slot.info.size
-      report.removedSlots += 1
-      report.removedSlotBytes += slot.info.size
-    }
-  }
+  // There is no size cap that deletes a base a tracked file can still use: losing one turns a clean merge into two
+  // kept copies. Going over `maxBaseBytes` is only reported (the unreferenced ones are gone already).
+  const total = keep.reduce((sum, slot) => sum + slot.info.size, 0)
+  report.overCapBytes = Math.max(0, total - limits.maxBaseBytes)
   report.keptSlotBytes = total
   return report
 }

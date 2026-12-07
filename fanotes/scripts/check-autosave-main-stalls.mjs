@@ -118,7 +118,6 @@ try {
   const mainEval = (expression) => cdp('Runtime.evaluate', { expression, returnByValue: true })
 
   if (!FANOTE) {
-    if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) page.on('console', (m) => { if (m.text().startsWith('RT')) console.log(`CON ${Date.now()} ${m.text().slice(0, 600)}`) })
   await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
     await page.keyboard.press('Control+,')
     await page.waitForSelector('.settings-nav', { timeout: 15_000 })
@@ -155,10 +154,6 @@ try {
   await page.keyboard.press('Control+End')
   await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); globalThis.__cpu0 = process.cpuUsage(); globalThis.__t0 = Date.now(); 1`)
   await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
-  if (process.env.FANOTES_AUTOSAVE_STALLS_TRACE) {
-    // Who asks the main process for the whole tree while typing (stack heads of window.fanotes.getTree calls).
-    await page.evaluate(() => { window.__treeCalls = []; const original = window.fanotes.getTree.bind(window.fanotes); window.fanotes.getTree = (...args) => { window.__treeCalls.push({ at: Date.now(), args: JSON.stringify(args), stack: String(new Error().stack).split('\n').slice(2, 7).join('\n') }); return original(...args) } })
-  }
   await cdp('Profiler.enable')
   await cdp('Profiler.setSamplingInterval', { interval: 500 })
   await cdp('Profiler.start')
@@ -166,10 +161,12 @@ try {
   fs.mkdirSync(path.join(profile.vault, '.fanotes', 'history'), { recursive: true })
   const writes = new Map()
   const seenSnapshots = new Set()
+  const snapshotLog = []
+  const startedAt = Date.now()
   const count = (key, name = '') => {
     // A snapshot file is written once; its name says how many there are (file events repeat).
-    if (key === 'history snapshot') { if (seenSnapshots.has(name)) return; seenSnapshots.add(name) }
-    writes.set(key, (writes.get(key) ?? 0) + 1); if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) console.log(`WRITE ${Date.now()} ${key}`) }
+    if (key === 'history snapshot') { if (seenSnapshots.has(name)) return; seenSnapshots.add(name); snapshotLog.push(`${Math.round((Date.now() - startedAt) / 1000)}s ${name}`) }
+    writes.set(key, (writes.get(key) ?? 0) + 1) }
   const watchers = []
   const watch = (dir, label, recursive = false) => {
     if (!fs.existsSync(dir)) return
@@ -181,7 +178,7 @@ try {
   watch(path.join(profile.userData, 'tree-cache-v1'), () => 'tree-cache-v1')
   watch(path.join(profile.userData, 'page-stats'), () => 'page-stats')
   watch(path.join(profile.userData, 'fanote-work'), (n) => (/session\.json$/u.test(n) ? 'fanote-work/session.json' : 'fanote-work/other'), true)
-  watch(path.join(profile.vault, '.fanotes', 'history'), (n) => (/snapshot$|\.md$|\.famd$/u.test(n) ? 'history snapshot' : 'history index'), true)
+  watch(path.join(profile.vault, '.fanotes', 'history'), (n) => (/\.fanote-snapshot$/u.test(n) ? 'history snapshot' : /\.md$|\.famd$/u.test(n) ? 'history note snapshot' : 'history index'), true)
   // Typing the way people do: a burst of text, then a pause (autosave, the sync cycle that follows a quiet moment of
   // 2.5 s, and for a .fanote the idle pack after 10 s all happen in the pauses).
   const end = Date.now() + SECONDS * 1000
@@ -197,7 +194,6 @@ try {
   }
   await sleep(2500)
   watchers.forEach((w) => w.close())
-  if (process.env.FANOTES_AUTOSAVE_STALLS_TRACE) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_TRACE, JSON.stringify(await page.evaluate(() => window.__treeCalls), null, 1))
   const profileResult = await cdp('Profiler.stop')
   const main = JSON.parse((await mainEval(`(() => { const h = __loop; const c = process.cpuUsage(__cpu0); return JSON.stringify({ max: Math.round(h.max / 1e6), p99: Math.round(h.percentile(99) / 1e6), p50: +(h.percentile(50) / 1e6).toFixed(1), cpuMs: Math.round((c.user + c.system) / 1000), wallMs: Date.now() - __t0 }) })()`)).result.result.value)
   const tasks = await page.evaluate(() => window.__tasks.splice(0))
@@ -208,6 +204,7 @@ try {
   profileResult.result.profile.samples.forEach((id, index) => { const f = nodes.get(id).callFrame; const key = `${f.functionName || '(anon)'} ${f.url.split('/').slice(-1)[0]}:${f.lineNumber}`; self.set(key, (self.get(key) ?? 0) + (deltas[index] ?? 0) / 1000) })
   result.topMain = [...self.entries()].filter(([key]) => !/^\(idle\)|^\(program\)/u.test(key)).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([key, ms]) => `${Math.round(ms)} ms ${key}`)
   if (process.env.FANOTES_AUTOSAVE_STALLS_PROFILE) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_PROFILE, JSON.stringify(profileResult.result.profile))
+  result.snapshotLog = snapshotLog
   result.noteText = fs.readFileSync(path.join(profile.vault, 'Eingang', `Tippen.${extension}`), 'latin1').length
   result.conflictCopies = fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => /Konflikt/u.test(f)).length
 } finally {
@@ -228,6 +225,7 @@ if (!baseline) {
   const written = (key) => result.writes[key] ?? 0
   // One write per quiet moment (a sync cycle that uploaded the note), not three per cycle and not one per autosave.
   assert.ok(written('sync/vault-state') <= Math.ceil(SECONDS / 7) + 1, `the sync state was written ${written('sync/vault-state')} times in ${SECONDS} s`)
+  assert.ok(written('history note snapshot') <= 2, `${written('history note snapshot')} note history snapshots in ${SECONDS} s`)
   assert.ok(written('history snapshot') <= 1, `${written('history snapshot')} history snapshots in ${SECONDS} s`)
   assert.ok(written('tree-cache-v1') <= Math.ceil(SECONDS / 60) + 1, `the tree cache was written ${written('tree-cache-v1')} times`)
   assert.ok(written('page-stats') <= Math.ceil(SECONDS / 10) + 2, `the page statistics were written ${written('page-stats')} times`)
