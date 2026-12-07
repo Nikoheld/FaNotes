@@ -803,6 +803,9 @@ class DetailsWidget extends WidgetType {
     details.append(summary, edit, content)
     details.addEventListener('toggle', () => view.requestMeasure())
     shell.append(details)
+    // The block belongs to itself: a finger tap on its header must not reach the editor, which would move the
+    // caret into the block and swap the rendered block for its source before the tap toggles it.
+    for (const type of ['touchstart', 'touchend', 'pointerdown', 'mousedown']) shell.addEventListener(type, (event) => event.stopPropagation())
     this.root = createRoot(content)
     this.root.render(
       <Suspense fallback={<div className="cm-live-details-loading">Inhalt wird dargestellt …</div>}>

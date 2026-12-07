@@ -1,0 +1,386 @@
+// Tab switch speed and collapsible sections, in the real desktop app (Electron under Xvfb), on .fanote notes.
+//
+// 1. Switching between open notes (a long typed note, an ink-heavy note, a PDF note) shows the target within a time
+//    budget once the notes have been open (SWITCH_BUDGET_MS, default 200 ms for text and PDF; SWITCH_INK_BUDGET_MS,
+//    default 600 ms for 3000 strokes under Xvfb's software rendering, where the page bitmap is 34 MB). SWITCH_BENCH=1
+//    prints every timing.
+// 2. Collapsible sections open and close in keyboard mode, pen mode and touch: <details> blocks and ink section
+//    bands, with the mouse, with Enter and Space on the focused arrow, and without moving the caret.
+// Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
+// Set SWITCH_SHOTS=<dir> to keep screenshots. Synthetic vaults only.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const { convertFixtureVault } = await import('./lib/fanote-fixture.mjs')
+const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
+const xvfb = spawnSync('sh', ['-c', 'command -v Xvfb'], { encoding: 'utf8' }).stdout.trim()
+let playwright = null
+if (process.env.FANOTES_SKIP_BROWSER !== '1') {
+  try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { playwright = null }
+}
+const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no Xvfb'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(executable) ? 'no electron'
+        : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
+if (missing) {
+  console.log(`switch sections: skipped (${missing})`)
+  process.exit(0)
+}
+const chromium = playwright.chromium ?? playwright.default.chromium
+const shots = process.env.SWITCH_SHOTS || ''
+if (shots) fs.mkdirSync(shots, { recursive: true })
+
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-switch-sections-'))
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const until = async (check, timeout = 20_000) => {
+  const end = Date.now() + timeout
+  while (Date.now() < end) { if (await check()) return true; await sleep(150) }
+  return false
+}
+const results = []
+const ok = (name, pass, detail = '') => { results.push(pass); console.log(`${pass ? 'PASS' : 'FAIL'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 240)}` : ''}`) }
+const paragraph = (title, n) => `${title} Absatz ${n}: Der schnelle braune Fuchs springt über den faulen Hund und läuft weiter über die ganze Seite.`
+
+
+const require = createRequire(import.meta.url)
+const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const at = '2026-11-01T00:00:00.000Z'
+const strokesOf = (count, from = 0.02, span = 0.95) => Array.from({ length: count }, (_, i) => ({
+  color: '#1d4ed8', baseWidth: 3, pressureEnabled: false, brush: 'fineliner',
+  points: Array.from({ length: 40 }, (_, k) => ({ x: 0.1 + (k / 40) * 0.7, y: from + (i / count) * span + Math.sin(k / 4) * 0.004, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+}))
+const inkNote = (count, sections) => ({
+  ...emptyFamdPayload(at),
+  paperStyle: 'lines',
+  ink: {
+    schemaVersion: 1, title: 'Seite', paperStyle: 'lines', sourceWidth: 900, sourceHeight: 3600, createdAt: at, updatedAt: at,
+    strokes: strokesOf(count), ...(sections ? { sections } : {}),
+  },
+})
+const section = (id, top, bodyTop, extra = {}) => ({ id, top, bodyTop, collapsed: false, hidden: null, ...extra })
+const makePdf = (pages = 30) => {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${pages} >>`]
+  for (let i = 0; i < pages; i += 1) {
+    const text = `BT /F1 24 Tf 40 60 Td (Seite ${i + 1}) Tj ET`
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${3 + pages * 2} 0 R >> >> >>`)
+    objects.push(`<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
+  }
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  let out = '%PDF-1.4\n'
+  const offsets = []
+  objects.forEach((body, index) => { offsets.push(out.length); out += `${index + 1} 0 obj\n${body}\nendobj\n` })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+const detailsText = (title) => `# ${title}\n\n${paragraph(title, 1)}\n\n<details>\n<summary>Klappe eins</summary>\n\nVerborgener Inhalt eins.\n\n</details>\n\n${paragraph(title, 2)}\n\n<details open>\n<summary>Klappe zwei</summary>\n\nSichtbarer Inhalt zwei.\n\n</details>\n\n${Array.from({ length: 30 }, (_, i) => paragraph(title, i + 3)).join('\n\n')}\n`
+
+const display = `:${700 + Math.floor(Math.random() * 90)}`
+const display_ = spawn(xvfb, [display, '-screen', '0', '1440x900x24', '-nolisten', 'tcp'], { stdio: 'ignore' })
+const children = []
+const stopAll = () => {
+  for (const child of children) { try { process.kill(child.pid, 'SIGKILL') } catch { /* gone */ } }
+  try { display_.kill('SIGKILL') } catch { /* gone */ }
+}
+process.on('exit', stopAll)
+await sleep(800)
+
+async function makeProfile(label, extra) {
+  const dir = path.join(temporary, label)
+  const profile = { dir, home: path.join(dir, 'home'), configHome: path.join(dir, 'config'), runtime: path.join(dir, 'runtime'), vault: path.join(dir, 'home', 'Notizen') }
+  profile.userData = path.join(profile.configHome, 'FaNotes')
+  for (const directory of [profile.home, profile.configHome, profile.runtime, profile.vault, profile.userData]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  extra(profile)
+  await convertFixtureVault(profile.vault)
+  fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
+    version: 3,
+    vaultPath: profile.vault,
+    settings: { uiLanguage: 'de', experimentalFanoteFormat: true, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, reduceMotion: true },
+    onboarding: { version: 1, completed: true },
+  }, null, 2)}\n`, { mode: 0o600 })
+  return profile
+}
+const envFor = (profile) => ({ ...process.env, DISPLAY: display, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime })
+async function launch(profile) {
+  const port = 19_700 + Math.floor(Math.random() * 250)
+  const child = spawn(executable, [root, `--remote-debugging-port=${port}`, '--no-sandbox'], { env: envFor(profile), stdio: ['ignore', 'pipe', 'pipe'] })
+  children.push(child)
+  let output = ''
+  child.stdout.on('data', (chunk) => { output += chunk })
+  child.stderr.on('data', (chunk) => { output += chunk })
+  let browser = null
+  const deadline = Date.now() + 60_000
+  while (Date.now() < deadline && !browser) {
+    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-500)}`)
+  }
+  assert.ok(browser, 'Electron did not open a debugging port')
+  let page = null
+  for (let tries = 0; tries < 120 && !page; tries += 1) {
+    page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => !/^devtools|ocr-host|recognition\.html|fanotes-note-export/u.test(candidate.url())) ?? null
+    if (!page) await sleep(250)
+  }
+  assert.ok(page, 'no renderer page')
+  await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 60_000 })
+  const quit = async () => {
+    await browser.close().catch(() => {})
+    try { process.kill(child.pid, 'SIGTERM') } catch { /* gone */ }
+    await until(() => child.exitCode !== null || child.signalCode !== null, 15_000)
+    try { process.kill(child.pid, 'SIGKILL') } catch { /* gone */ }
+  }
+  return { page, quit }
+}
+const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+const openFromTree = async (page, stem) => {
+  await page.locator('.file-tree__row', { hasText: stem }).first().locator('.file-tree__entry-button').click()
+  await page.locator('.note-tab.active .note-tab-main', { hasText: stem }).waitFor({ timeout: 20_000 })
+  await sleep(2500)
+}
+const isPen = (page) => page.evaluate(() => Boolean(document.querySelector('.editor-toolbar.is-ink')))
+const setMode = async (page, pen) => {
+  if ((await isPen(page)) !== pen) { await page.keyboard.press('Control+d'); await sleep(900) }
+  assert.equal(await isPen(page), pen, 'mode switch')
+}
+
+// ---- Tab switch timing -------------------------------------------------------------------------------------------
+// Time from the pointerdown on the tab to the first frame in which the target note's content is on screen.
+const SWITCH_BUDGET_MS = Number(process.env.SWITCH_BUDGET_MS || 200)
+const SWITCH_INK_BUDGET_MS = Number(process.env.SWITCH_INK_BUDGET_MS || 600)
+const timeSwitch = (page, stem, kind) => page.evaluate(({ stem: target, kind: noteKind }) => new Promise((resolve) => {
+  const tab = [...document.querySelectorAll('.note-tab-main')].find((button) => (button.textContent ?? '').includes(target))
+  const ready = () => {
+    const active = document.querySelector('.note-tab.active .note-tab-main')
+    if (!active || !(active.textContent ?? '').includes(target)) return false
+    if (noteKind === 'text') return (document.querySelector('.cm-content')?.textContent ?? '').includes(`${target} Absatz`)
+    if (noteKind === 'ink') {
+      const canvas = [...document.querySelectorAll('.lw-drawing-board canvas')].find((candidate) => candidate.width > 100)
+      if (!canvas || !(document.querySelector('.cm-content')?.textContent ?? '').includes(`${target} Absatz`)) return false
+      // One thin row through the strokes (cheap): the canvas shows ink once any pixel in it is drawn.
+      const sample = canvas.getContext('2d')?.getImageData(0, Math.floor(canvas.height * 0.3), canvas.width, 4).data
+      if (!sample) return true
+      for (let i = 3; i < sample.length; i += 4) if (sample[i] !== 0) return true
+      return false
+    }
+    const painted = [...document.querySelectorAll('.pdf-note-view canvas, .pdf-page canvas, [class*="pdf"] canvas')].find((canvas) => canvas.width > 100 && canvas.getBoundingClientRect().height > 50)
+    return Boolean(painted)
+  }
+  let start = 0
+  tab.addEventListener('pointerdown', () => { start = performance.now() }, { once: true, capture: true })
+  const poll = () => {
+    if (start && ready()) { resolve(Math.round(performance.now() - start)); return }
+    if (start && performance.now() - start > 8000) { resolve(-1); return }
+    requestAnimationFrame(poll)
+  }
+  requestAnimationFrame(poll)
+}), { stem, kind })
+const bench = !!process.env.SWITCH_BENCH
+
+try {
+  // ---------- 1. Tab switch speed ----------
+  if (process.env.SWITCH_PART !== 'sections') {
+  const p1 = await makeProfile('speed', (profile) => {
+    fs.writeFileSync(path.join(profile.vault, 'Lang.md'), `# Lang\n\n${Array.from({ length: 400 }, (_, i) => `${paragraph('Lang', i + 1)} Mit **fett**, *kursiv*, \`Code\` und [Link](https://example.org).`).join('\n\n')}\n`)
+    fs.writeFileSync(path.join(profile.vault, 'Tinte.famd'), serializeFamd(`# Tinte\n\n${Array.from({ length: 12 }, (_, i) => paragraph('Tinte', i + 1)).join('\n\n')}\n\n<!-- fanotes-ink:tinte-fixture -->\n`, inkNote(Number(process.env.SWITCH_STROKES || 3000))))
+    fs.writeFileSync(path.join(profile.vault, 'Buch.pdf'), makePdf(40))
+  })
+  const app1 = await launch(p1)
+  const page1 = app1.page
+  
+  for (const stem of ['Lang', 'Tinte', 'Buch']) await openFromTree(page1, stem)
+  const profileSwitch = process.env.SWITCH_PROFILE
+  const kinds = { Lang: 'text', Tinte: 'ink', Buch: 'pdf' }
+  const samples = { Lang: [], Tinte: [], Buch: [] }
+  for (let round = 0; round < 4; round += 1) {
+    for (const stem of ['Lang', 'Tinte', 'Buch']) {
+      const pending = timeSwitch(page1, stem, kinds[stem])
+      await sleep(30)
+      const cdp = profileSwitch === stem && round === 2 ? await page1.context().newCDPSession(page1) : null
+      if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start') }
+      const traceChunks = []
+      if (cdp && process.env.SWITCH_TRACE) {
+        cdp.on('Tracing.dataCollected', (event) => traceChunks.push(...event.value))
+        await cdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,v8', transferMode: 'ReportEvents' })
+      }
+      await page1.locator('.note-tab-main', { hasText: stem }).first().click()
+      const ms = await pending
+      if (cdp && process.env.SWITCH_TRACE) {
+        const done = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve))
+        await cdp.send('Tracing.end'); await done
+        const totals = new Map()
+        for (const event of traceChunks) if (event.ph === 'X' && event.dur > 1500) totals.set(event.name, (totals.get(event.name) ?? 0) + event.dur)
+        console.log('TRACE', [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${Math.round(v / 1000)}ms ${k}`).join('\n'))
+      }
+      if (cdp) {
+        const { profile } = await cdp.send('Profiler.stop')
+        const self = new Map()
+        const byId = new Map(profile.nodes.map((node) => [node.id, node]))
+        profile.samples.forEach((id, index) => { const node = byId.get(id); const key = `${node.callFrame.functionName || '(anon)'} ${node.callFrame.url.split('/').pop()}:${node.callFrame.lineNumber}`; self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[index] ?? 0)) })
+        console.log('PROFILE', [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${Math.round(v / 1000)}ms ${k}`).join('\n'))
+      }
+      await sleep(1200)
+      if (round > 0) samples[stem].push(ms)
+    }
+  }
+  for (const stem of Object.keys(samples)) {
+    const list = samples[stem]
+    const worst = Math.max(...list)
+    const budget = kinds[stem] === 'ink' ? SWITCH_INK_BUDGET_MS : SWITCH_BUDGET_MS
+    if (bench) console.log(`BENCH ${stem}: ${list.join(' ')} ms`)
+    ok(`tab switch to ${stem} (${kinds[stem]}) within ${budget} ms`, list.every((value) => value >= 0) && worst <= budget, `${list.join(' ')} ms`)
+  }
+  await shot(page1, '1-after-switches')
+  await app1.quit()
+  }
+
+  // ---------- 2. Collapsible sections in every input mode ----------
+  if (process.env.SWITCH_PART !== 'speed') {
+  const p2 = await makeProfile('sections', (profile) => {
+    fs.writeFileSync(path.join(profile.vault, 'Klappe.md'), detailsText('Klappe'))
+    const sections = [section('s1', 0.08, 0.12), section('s2', 0.4, 0.44), section('s3', 0.7, 0.74, { parentId: 's2', width: 0.6, left: 0.2 })]
+    fs.writeFileSync(path.join(profile.vault, 'Bereiche.famd'), serializeFamd(`${detailsText('Bereiche')}\n\n<!-- fanotes-ink:bereiche-fixture -->\n`, inkNote(60, sections)))
+  })
+  const app2 = await launch(p2)
+  const page2 = app2.page
+  const caretOf = (page) => page.evaluate(() => {
+    const selection = window.getSelection()
+    const active = document.activeElement
+    return JSON.stringify({ text: selection?.anchorNode?.textContent?.slice(0, 40) ?? '', a: selection?.anchorOffset ?? -1, f: selection?.focusOffset ?? -1, collapsed: selection?.isCollapsed ?? null, editor: Boolean(active?.closest?.('.cm-content')) })
+  })
+  const placeCaret = async (page, text) => {
+    const line = page.locator('.cm-line', { hasText: text }).first()
+    await line.scrollIntoViewIfNeeded()
+    const box = await line.boundingBox()
+    await page.mouse.click(box.x + 60, box.y + box.height / 2)
+    await sleep(300)
+  }
+  // A real mouse click at the element's centre: whatever sits on top there receives it, as for a user (no actionability shortcuts).
+  const clickAt = async (locator, fromRight = 0) => {
+    await locator.scrollIntoViewIfNeeded()
+    const box = await locator.boundingBox()
+    await locator.page().mouse.click(fromRight ? box.x + box.width - fromRight : box.x + box.width / 2, box.y + box.height / 2)
+  }
+  const ARROW = 18 // the chevron of a <details> summary sits this far from the right edge
+  const detailsOpen = (page, index) => page.evaluate((i) => document.querySelectorAll('.cm-live-details')[i]?.open ?? null, index)
+  const modes = [['keyboard', false], ['pen', true]]
+
+  // 2a. <details> blocks, in a typed note and in a note with ink (the ink board lies over the text).
+  for (const stem of ['Klappe', 'Bereiche']) {
+    await openFromTree(page2, stem)
+    await page2.evaluate(() => { document.querySelector('.paper-view').scrollTop = 0 })
+    await page2.locator('.cm-live-details > summary').first().waitFor({ timeout: 15_000 })
+    await sleep(400)
+    for (const [name, pen] of modes) {
+      const label = `details in ${stem} (${name} mode)`
+      await setMode(page2, pen)
+      await placeCaret(page2, `${stem} Absatz 3`)
+      const caret = await caretOf(page2)
+      const summary = page2.locator('.cm-live-details > summary').first()
+      const before = await detailsOpen(page2, 0)
+      await clickAt(summary, ARROW)
+      await sleep(300)
+      ok(`${label}: clicking the arrow toggles it`, (await detailsOpen(page2, 0)) === !before, `${before} -> ${await detailsOpen(page2, 0)}`)
+      ok(`${label}: the click leaves the caret alone`, (await caretOf(page2)) === caret, `${caret} vs ${await caretOf(page2)}`)
+      await shot(page2, `2-details-${stem}-${name}-after-click`)
+      await summary.focus()
+      const beforeEnter = await detailsOpen(page2, 0)
+      await page2.keyboard.press('Enter')
+      await sleep(250)
+      ok(`${label}: Enter on the focused summary toggles it`, (await detailsOpen(page2, 0)) === !beforeEnter)
+      await page2.keyboard.press('Space')
+      await sleep(250)
+      ok(`${label}: Space on the focused summary toggles it`, (await detailsOpen(page2, 0)) === beforeEnter)
+      const second = page2.locator('.cm-live-details > summary').nth(1)
+      const secondBefore = await detailsOpen(page2, 1)
+      await clickAt(second, ARROW)
+      await sleep(250)
+      ok(`${label}: the second block toggles too`, (await detailsOpen(page2, 1)) === !secondBefore)
+      // Back to the start state for the next mode.
+      if ((await detailsOpen(page2, 0)) !== false) { await clickAt(summary, ARROW); await sleep(200) }
+      if ((await detailsOpen(page2, 1)) !== true) { await clickAt(second, ARROW); await sleep(200) }
+    }
+  }
+  // Touch on a <details> arrow, in both modes (real touch events at the chevron).
+  {
+    const touch = await page2.context().newCDPSession(page2)
+    for (const [name, pen] of modes) {
+      await setMode(page2, pen)
+      const summary = page2.locator('.cm-live-details > summary').first()
+      await summary.scrollIntoViewIfNeeded()
+      const box = await summary.boundingBox()
+      const point = { x: box.x + box.width - ARROW, y: box.y + box.height / 2, id: 1 }
+      const before = await detailsOpen(page2, 0)
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+      await sleep(60)
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await sleep(500)
+      ok(`details in Bereiche (touch, ${name} mode): a tap on the arrow toggles it`, (await detailsOpen(page2, 0)) === !before, `${before} -> ${await detailsOpen(page2, 0)}`)
+      if ((await detailsOpen(page2, 0)) !== before) { await clickAt(summary, ARROW); await sleep(300) }
+    }
+  }
+  // 2b. Ink section bands.
+  await openFromTree(page2, 'Bereiche')
+  const toggles = page2.locator('.lw-ink-section-toggle')
+  const expandedOf = (index) => toggles.nth(index).getAttribute('aria-expanded')
+  for (const [name, pen] of modes) {
+    await setMode(page2, pen)
+    ok(`ink sections (${name} mode): the bands are there`, (await toggles.count()) === 3, String(await toggles.count()))
+    if (!pen) await placeCaret(page2, 'Bereiche Absatz 3')
+    const caret = await caretOf(page2)
+    for (const index of [0, 1, 2]) {
+      const before = await expandedOf(index)
+      await clickAt(toggles.nth(index))
+      await sleep(500)
+      const after = await expandedOf(index)
+      ok(`ink sections (${name} mode): section ${index + 1} toggles by click`, after !== before, `${before} -> ${after}`)
+      await shot(page2, `3-ink-${name}-section-${index + 1}`)
+      await clickAt(toggles.nth(index))
+      await sleep(400)
+    }
+    if (!pen) ok(`ink sections (${name} mode): the clicks leave the caret alone`, (await caretOf(page2)) === caret, `${caret} vs ${await caretOf(page2)}`)
+    await toggles.nth(0).focus()
+    const kb = await expandedOf(0)
+    await page2.keyboard.press('Enter')
+    await sleep(400)
+    const afterEnter = await expandedOf(0)
+    ok(`ink sections (${name} mode): Enter on the focused arrow toggles`, afterEnter !== kb)
+    await page2.keyboard.press('Space')
+    await sleep(400)
+    ok(`ink sections (${name} mode): Space on the focused arrow toggles`, (await expandedOf(0)) !== afterEnter)
+  }
+  // Touch: a tap on the arrow (real touch events) in keyboard mode and in pen mode.
+  const cdp = await page2.context().newCDPSession(page2)
+  const tap = async (locator) => {
+    const box = await locator.boundingBox()
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await sleep(60)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await sleep(500)
+  }
+  for (const [name, pen] of modes) {
+    await setMode(page2, pen)
+    await toggles.nth(1).scrollIntoViewIfNeeded()
+    const before = await expandedOf(1)
+    await tap(toggles.nth(1))
+    ok(`ink sections (touch, ${name} mode): a tap on the arrow toggles`, (await expandedOf(1)) !== before, `${before} -> ${await expandedOf(1)}`)
+    await tap(toggles.nth(1))
+  }
+  await app2.quit()
+  }
+} catch (error) {
+  console.error(error)
+  ok('check ran without an error', false, error?.message)
+}
+process.exitCode = results.every(Boolean) ? 0 : 1
+console.log(`switch sections: ${results.filter(Boolean).length}/${results.length} passed`)
+stopAll()
+process.exit(process.exitCode)

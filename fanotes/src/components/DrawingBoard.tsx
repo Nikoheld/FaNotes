@@ -777,6 +777,22 @@ const forwardSectionTitlePointer = (event: ReactPointerEvent<HTMLInputElement>) 
 }
 
 /** Real hit under the cursor — ignores leftover pointer-capture retargeting. */
+/**
+ * The arrow of a collapsible `<details>` block under a point of the sheet. In pen mode the ink surface lies over the
+ * text, so the block's own summary never receives the press; the arrow zone (the right end of the summary, where
+ * the chevron sits) is found by position instead.
+ */
+const detailsArrowAt = (clientX: number, clientY: number): HTMLElement | null => {
+  // By position: the text layer does not take pointer events in pen mode, so hit testing never reaches the summary.
+  for (const summary of document.querySelectorAll<HTMLElement>('.cm-live-details > summary')) {
+    const rect = summary.getBoundingClientRect()
+    if (clientY < rect.top || clientY > rect.bottom || clientX > rect.right || clientX < rect.left) continue
+    const zone = 2.4 * (parseFloat(getComputedStyle(summary).fontSize) || 16)
+    return clientX >= rect.right - zone ? summary : null
+  }
+  return null
+}
+
 const hitTestChrome = (clientX: number, clientY: number) => (
   drawingChromeFromHit(elementFromPointSafe(clientX, clientY))
 )
@@ -3182,6 +3198,34 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inline,
       gradientInk ? Math.round(virtualHeight) : 0,
     ].join(':')
+    // A board that opens (a note switch back) at another slice top than its predecessor closed at - the camera
+    // restore scrolls after the first layout - takes the cached page and shifts it to its own slice (below, as any
+    // scroll does): only the new rows are painted, not the whole page. Only for the same page, by signature.
+    if (
+      inline
+      && !committedBitmapRef.current
+      && !activeStrokeRef.current
+      && !inkHydratingRef.current
+      && !inkPaintJobRef.current
+      && !committedPatchRef.current
+      && !growRemap
+    ) {
+      const reusable = inkBitmapCache.peekPage(drawingIdRef.current || loadedDrawingIdRef.current, contentKey)
+      if (
+        reusable
+        && reusable.topPx !== topPx
+        && reusable.bitmap.width === pixelWidth
+        && reusable.bitmap.height === pixelHeight
+        && inkWindowShift(reusable.topPx, topPx, pixelHeight)
+        && reusable.signature === inkModelSignature(paintStrokes())
+        && swapInkBuffer(committedCanvas, reusable.bitmap)
+      ) {
+        const coverage = reusable.coverage as MarkerCoverage | null
+        markerCoverageRef.current = coverage ? { ...coverage, mask: coverage.mask.slice() } : null
+        committedBitmapRef.current = { key: contentKey, topPx: reusable.topPx }
+        committedCanvasDirtyRef.current = false
+      }
+    }
     const held = committedBitmapRef.current
     // A provisional bitmap is reused only while the pen is down; after the
     // lift the page is repainted exactly (the heavy job on a heavy page).
@@ -6768,6 +6812,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!inkReadyRef.current || inkLoadFailedRef.current) return
     if (overlayInert(inline, inputActive) || !overlayHitEnabled(inputActive)) return
     if (hitTestChrome(event.clientX, event.clientY)) return
+    // The arrow of a collapsible block under the sheet opens or closes it, with a mouse press or a finger tap (never
+    // the stylus, which inks). A mouse press starts no stroke; a finger keeps its pan and toggles on a short, still lift.
+    if (event.pointerType !== 'pen') {
+      const arrow = detailsArrowAt(event.clientX, event.clientY)
+      if (arrow) {
+        const details = arrow.parentElement as HTMLDetailsElement
+        const downAt = { x: event.clientX, y: event.clientY, time: performance.now(), id: event.pointerId }
+        if (event.pointerType === 'mouse') {
+          if (event.button !== 0) return
+          event.preventDefault()
+          details.open = !details.open
+          return
+        }
+        const lift = (up: PointerEvent) => {
+          if (up.pointerId !== downAt.id) return
+          window.removeEventListener('pointerup', lift, true)
+          if (Math.hypot(up.clientX - downAt.x, up.clientY - downAt.y) < 10 && performance.now() - downAt.time < 500 && details.isConnected) details.open = !details.open
+        }
+        window.addEventListener('pointerup', lift, true)
+        window.addEventListener('pointercancel', () => window.removeEventListener('pointerup', lift, true), { once: true, capture: true })
+      }
+    }
     // Picking points for "through two points": a tap marks a point, it never inks or selects.
     if (draftingPickRef.current && handleDraftingPick(event)) return
     // A pen-down on the body of a ruler or set square never inks: the body is a handle.
@@ -11403,6 +11469,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     </>
   )
 
+  // The fold arrow, shared by the band (pen mode) and the paper portal (keyboard mode, where the board is inert).
+  // A pointer press does not take the focus (or start a selection) away from the text: the caret stays where it is.
+  // Enter and Space work on it as on any button, in both places.
+  const sectionToggleButton = (section: InkSection<InkStroke>, noun: string) => (
+    <button
+      type="button"
+      className="lw-ink-section-control lw-ink-section-toggle"
+      aria-expanded={!section.collapsed}
+      aria-label={section.collapsed ? `${noun} ausklappen` : `${noun} einklappen`}
+      title={section.collapsed ? `${noun} ausklappen` : `${noun} einklappen`}
+      onClick={() => sectionActions.current.toggleSection(section.id)}
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      {section.collapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
+    </button>
+  )
+
   // The move grip, shared by the band (pen mode) and the paper portal (keyboard mode).
   const sectionMoveHandle = (section: InkSection<InkStroke>, isSub: boolean) => (
     <button
@@ -11506,16 +11589,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 right: 'auto',
               }}
             >
-              <button
-                type="button"
-                className="lw-ink-section-control lw-ink-section-toggle"
-                aria-expanded={!section.collapsed}
-                aria-label={section.collapsed ? `${noun} ausklappen` : `${noun} einklappen`}
-                title={section.collapsed ? `${noun} ausklappen` : `${noun} einklappen`}
-                onClick={() => sectionActions.current.toggleSection(section.id)}
-              >
-                {section.collapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
-              </button>
+              {!(inline && !inputActive) && sectionToggleButton(section, noun)}
               {!(inline && !inputActive) && sectionMoveHandle(section, isSub)}
               {!(inline && !inputActive) && sectionTitleField(section, isSub)}
               {section.collapsed && <span className="lw-ink-section-badge" title={`${hiddenCount} Striche`}>Eingeklappt</span>}
@@ -11592,6 +11666,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 className={`lw-ink-section-title-slot${mergeIncluded ? (section.id === mergeKeeperId ? ' is-merge-keeper' : ' is-merge-picked') : ''}`}
                 style={bandStyle}
               >
+                {sectionToggleButton(section, section.parentId !== null ? 'Unterabschnitt' : 'Abschnitt')}
                 {sectionMoveHandle(section, section.parentId !== null)}
                 {sectionTitleField(section, section.parentId !== null)}
                 {mergePicking && <button
