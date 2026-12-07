@@ -1,5 +1,5 @@
 // Real Electron check (Xvfb, temp profile, synthetic vault) for the settings polish round:
-//  - a changed setting is marked (row marker, header count, sidebar dot) and its reset button restores the default
+//  - a changed tuning setting is marked (row marker, header count, sidebar dot) and its reset button restores the default
 //  - "Seite zurücksetzen" needs a second click and resets every changed setting of the page
 //  - Ctrl+F focuses the settings search, Escape first clears the search and only then closes the dialog,
 //    Enter opens the first result, ArrowDown/ArrowUp/Home/End walk the sidebar and open the page
@@ -30,7 +30,7 @@ const hasDot = (page, label) => navButton(page, label).locator('.settings-nav-ch
 const dialogOpen = (page) => page.locator('.settings-modal').count().then((count) => count > 0)
 const rowChanged = (page, title) => page.evaluate((name) => [...document.querySelectorAll('.setting-row')].find((row) => row.querySelector('.setting-copy > span > span')?.textContent === name)?.getAttribute('data-changed') === 'true', title)
 
-const profile = createProfile('qol-settings-', { editorFontSize: 20, lineHeight: 1.9, theme: 'dark' })
+const profile = createProfile('qol-settings-', { editorFontSize: 20, theme: 'dark', smoothing: 0.9, penOnly: true })
 fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), '# Notiz\n\nText.\n')
 const app = launch(profile)
 let browser
@@ -48,19 +48,26 @@ try {
   await page.waitForSelector('.settings-nav nav button', { timeout: 15_000 })
   await sleep(400)
   expect(await page.locator('.settings-content h2').textContent() === 'Darstellung', 'settings do not open on Darstellung')
-  expect(await hasDot(page, 'Darstellung'), 'no sidebar dot on Darstellung although two settings differ')
+  // Personal choices (theme, font size) have no default worth restoring: no marker, no dot, no reset button.
+  expect(!(await hasDot(page, 'Darstellung')), 'Darstellung has a dot although only personal choices changed')
+  expect(!(await rowChanged(page, 'Editor-Schriftgröße')), 'Editor-Schriftgröße must not be marked changed')
+  expect(!(await rowChanged(page, 'Farbschema')), 'Farbschema must not be marked changed')
+  expect(await page.locator('.setting-reset').count() === 0, 'the appearance page offers a reset button')
+  // Tuning (pen smoothing, pen only) keeps markers, dot and reset.
+  expect(await hasDot(page, 'Stift & Erkennung'), 'no sidebar dot on Stift & Erkennung although two settings differ')
   expect(!(await hasDot(page, 'Editor')), 'Editor has a dot although nothing changed there')
-  expect(await rowChanged(page, 'Editor-Schriftgröße'), 'Editor-Schriftgröße row is not marked changed')
-  expect(await rowChanged(page, 'Farbschema'), 'Farbschema (dark) should be marked changed')
+  await navButton(page, 'Stift & Erkennung').click()
+  await sleep(400)
+  expect(await rowChanged(page, 'Strichglättung'), 'Strichglättung row is not marked changed')
+  expect(await rowChanged(page, 'Nur Stift'), 'Nur Stift row is not marked changed')
   expect((await page.locator('.settings-content .settings-changed-count').textContent()).includes('geändert'), 'header shows no changed count')
   if (shots) await page.screenshot({ path: path.join(shots, 'settings-changed-dark.png') })
   const resetButtons = await page.locator('.setting-reset').count()
-  expect(resetButtons >= 3, `expected 3 reset buttons, found ${resetButtons}`)
-  const sizeRow = page.locator('.setting-row', { has: page.locator('span', { hasText: /^Editor-Schriftgröße$/u }) }).first()
+  expect(resetButtons >= 2, `expected 2 reset buttons, found ${resetButtons}`)
+  const sizeRow = page.locator('.setting-row', { has: page.locator('span', { hasText: /^Strichglättung$/u }) }).first()
   await sizeRow.locator('.setting-reset').click()
   await sleep(300)
-  expect(await sizeRow.locator('output').textContent() === '16 px', `font size not reset: ${await sizeRow.locator('output').textContent()}`)
-  expect(!(await rowChanged(page, 'Editor-Schriftgröße')), 'row still marked after reset')
+  expect(!(await rowChanged(page, 'Strichglättung')), 'row still marked after reset')
   // Page reset needs a confirming second click.
   const pageReset = page.locator('.settings-page-reset')
   await pageReset.click()
@@ -68,10 +75,10 @@ try {
   await pageReset.click()
   await sleep(400)
   expect(await page.locator('.settings-page-reset').count() === 0, 'page reset left changed settings behind')
-  expect(!(await hasDot(page, 'Darstellung')), 'Darstellung keeps its dot after the page reset')
+  expect(!(await hasDot(page, 'Stift & Erkennung')), 'Stift & Erkennung keeps its dot after the page reset')
 
   // --- keyboard
-  // The page reset also reset the language to "system", so compare against the labels as they are now.
+  // Read the labels as they are now.
   const labels = await page.locator('.settings-nav nav button').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))
   const title = () => page.locator('.settings-content h2').textContent()
   await page.keyboard.press('Control+f')
