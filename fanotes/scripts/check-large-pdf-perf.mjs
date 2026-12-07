@@ -84,6 +84,10 @@ try {
   assert.match(component, /const PdfPage = memo\(function PdfPage\(/u)
   assert.match(component, /quotes=\{pageQuotes\.get\(page\) \?\? NO_QUOTES\}/u, 'unmarked pages keep one quotes list')
   assert.match(component, /\}, SHOW_DELAY_MS\)/u, 'pages flown past are not painted')
+  // A page larger than the viewport has an intersection ratio below 1 %: threshold 0 keeps it "visible" at 800 % on a
+  // 2x screen, and a busy frame delivers several entries, the newest one counts.
+  assert.match(component, /threshold: \[0, 0\.01, /u, 'a huge zoomed page stays mounted while any of it is on screen')
+  assert.match(component, /const latest = entries\[entries\.length - 1\]/u, 'the newest intersection entry decides, so flown-past pages unmount')
   const motion = read('src', 'motion.css')
   assert.match(motion, /:root\.motion-off :is\(\.pdf-note-pages, \.pdf-note-pages \*, \.pdf-note-sidebar \*\) \{ transition-property: none !important; \}/u)
   assert.match(motion, /\.pdf-note-pages, \.pdf-note-pages \*, \.pdf-note-sidebar \* \{ transition-property: none !important; \}\n\}/u)
