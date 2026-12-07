@@ -153,7 +153,7 @@ try {
   await sleep(600)
   check('each layer shows its colour on the page', await pixels(GREY) > 30 && await pixels(ORANGE) > 30 && await pixels(BLUE) > 30, JSON.stringify([await pixels(GREY), await pixels(ORANGE), await pixels(BLUE)]))
   await shot('02-three-layers')
-  let ink = await wait(() => { const doc = savedInk(); return (doc.strokes?.length ?? 0) >= 4 ? doc : null }, 20_000) ?? savedInk()
+  let ink = await wait(() => { const doc = savedInk(); return (doc.strokes ?? []).filter((stroke) => stroke.construction === true).length >= 3 ? doc : null }, 20_000) ?? savedInk()
   const layerStrokes = (ink.strokes ?? []).filter((stroke) => stroke.construction === true)
   const ids = (ink.constructionLayers ?? []).map((layer) => layer.id)
   check('the note stores three layer definitions with names and colours', ids.length === 3 && ink.constructionLayers[1].name === 'Hilfslinien' && ink.constructionLayers[2].name === 'Lösung' && ink.constructionLayers[2].color === '#5b8def' && ink.constructionLayers[0].color === undefined, JSON.stringify(ink.constructionLayers))
