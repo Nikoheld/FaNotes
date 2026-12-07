@@ -11,7 +11,7 @@ export const WHATS_NEW_ICONS = [
 export type WhatsNewIcon = (typeof WHATS_NEW_ICONS)[number]
 
 /** Small built-in illustrations a spotlight page may show (drawn inline by the app, no network, no image files). */
-export const WHATS_NEW_ILLUSTRATIONS = ['collab', 'documents', 'layout', 'theme', 'fanote', 'ai', 'toolbar', 'pdf', 'storage', 'languages'] as const
+export const WHATS_NEW_ILLUSTRATIONS = ['collab', 'documents', 'layout', 'theme', 'fanote', 'toolbar', 'storage'] as const
 export type WhatsNewIllustration = (typeof WHATS_NEW_ILLUSTRATIONS)[number]
 
 export const WHATS_NEW_PLATFORMS = ['desktop', 'android', 'web'] as const
@@ -19,7 +19,7 @@ export type WhatsNewPlatform = (typeof WHATS_NEW_PLATFORMS)[number]
 
 export type WhatsNewHighlight = { icon: WhatsNewIcon; title: string; text: string; platforms?: WhatsNewPlatform[]; draft?: boolean }
 export type WhatsNewPage = { icon: WhatsNewIcon; headline: string; text: string; illustration?: WhatsNewIllustration; platforms?: WhatsNewPlatform[]; draft?: boolean }
-export type WhatsNewCard = { version: string; title: string; intro: string; highlights: WhatsNewHighlight[]; pages?: WhatsNewPage[] }
+export type WhatsNewCard = { version: string; title: string; intro: string; highlights: WhatsNewHighlight[]; pages?: WhatsNewPage[]; overview?: boolean }
 
 const STABLE = /^(\d+)\.(\d+)\.(\d+)$/u
 const ANY = /^(\d+)\.(\d+)\.(\d+)(?:-(?:beta\.\d+|alpha\.\d+|nightly\.\d{14}\.[a-f0-9]{7,40}))?$/u
@@ -102,7 +102,7 @@ export function validateCard(card: unknown, fileVersion: string, options: { rele
   const errors: string[] = []
   if (!card || typeof card !== 'object' || Array.isArray(card)) return ['card is not an object']
   const c = card as Record<string, unknown>
-  const allowed = new Set(['version', 'title', 'intro', 'highlights', 'pages'])
+  const allowed = new Set(['version', 'title', 'intro', 'highlights', 'pages', 'overview'])
   for (const key of Object.keys(c)) if (!allowed.has(key)) errors.push(`unknown field "${key}"`)
   if (c.version !== fileVersion) errors.push(`version "${String(c.version)}" must equal the file name (${fileVersion})`)
   if (!isStableVersion(fileVersion)) errors.push('file name must be <stable version>.json, e.g. 2026.11.6.json')
@@ -132,14 +132,18 @@ export function validateCard(card: unknown, fileVersion: string, options: { rele
     const platforms = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).platforms : undefined
     return platforms === undefined || (Array.isArray(platforms) && platforms.includes('desktop'))
   })) errors.push('highlights: at least one highlight must apply to desktop (no "platforms", or one that lists "desktop")')
+  if (c.overview !== undefined && typeof c.overview !== 'boolean') errors.push('overview: must be true or false')
+  // Hard owner rule: a card has at most 3 pages in total, counting the overview page (hero + highlight list) when it is shown.
+  const overviewShown = c.overview !== false
+  if (c.overview === false && (!Array.isArray(c.pages) || c.pages.length < 1)) errors.push('overview: false needs at least one page')
   if (c.pages !== undefined) {
-    if (!Array.isArray(c.pages) || c.pages.length > 8) errors.push('pages: at most 8 spotlight pages (one per headline feature of a big release)')
+    if (!Array.isArray(c.pages) || c.pages.length + (overviewShown ? 1 : 0) > 3) errors.push('pages: at most 3 pages in total, counting the overview page (set "overview": false to use all 3 for spotlight pages)')
     else c.pages.forEach((raw, i) => {
       const where = `pages[${i}]`
       if (!raw || typeof raw !== 'object') { errors.push(`${where}: not an object`); return }
       const item = raw as Record<string, unknown>
       checkCommon(where, item, ['icon', 'headline', 'text', 'illustration'])
-      if (!text(item.headline, 50)) errors.push(`${where}.headline: 1-50 characters`)
+      if (!text(item.headline, 60)) errors.push(`${where}.headline: 1-60 characters`)
       if (!text(item.text, 420)) errors.push(`${where}.text: 1-420 characters (2-3 sentences)`)
       if (item.illustration !== undefined && !oneOf(WHATS_NEW_ILLUSTRATIONS, item.illustration)) errors.push(`${where}.illustration must be one of ${WHATS_NEW_ILLUSTRATIONS.join(', ')}`)
     })
