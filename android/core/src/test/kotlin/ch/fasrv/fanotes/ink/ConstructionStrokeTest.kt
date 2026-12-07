@@ -30,4 +30,57 @@ class ConstructionStrokeTest {
         val again = assertNotNull(parseStroke(written))
         assertTrue(again.toJson().fields.containsKey("construction"))
     }
+
+    private fun layerDefinition(id: String, name: String, order: Int, visible: Boolean, locked: Boolean): JsonValue.Obj {
+        val obj = JsonValue.Obj()
+        obj.put("id", JsonValue.Str(id))
+        obj.put("name", JsonValue.Str(name))
+        obj.put("color", JsonValue.Str("#aa0000"))
+        obj.put("visible", JsonValue.Bool(visible))
+        obj.put("locked", JsonValue.Bool(locked))
+        obj.put("order", JsonValue.Num(order.toString(), order.toDouble()))
+        return obj
+    }
+
+    @Test
+    fun layerIdAndUnknownStrokeFieldsSurviveARoundTrip() {
+        val source = strokeJson()
+        source.put("layerId", JsonValue.Str("l1"))
+        val inner = JsonValue.Obj()
+        inner.put("a", JsonValue.Str("kept"))
+        source.put("futureField", inner)
+        val stroke = assertNotNull(parseStroke(source))
+        val written = stroke.toJson()
+        // construction stays next to layerId: an app without layers still shows a construction stroke.
+        assertEquals(JsonValue.Bool(true), written["construction"])
+        assertEquals(JsonValue.Str("l1"), written["layerId"])
+        assertEquals("kept", (written["futureField"] as JsonValue.Obj).string("a"))
+    }
+
+    @Test
+    fun layerDefinitionsOfTheDocumentPassThroughUnchanged() {
+        val document = JsonValue.Obj()
+        document.put("title", JsonValue.Str("Konstruktion"))
+        val strokes = JsonValue.Arr(mutableListOf<JsonValue>(strokeJson().also { it.put("layerId", JsonValue.Str("l1")) }))
+        document.put("strokes", strokes)
+        val layers = JsonValue.Arr(mutableListOf<JsonValue>(
+            layerDefinition("construction", "", 0, true, false),
+            layerDefinition("l1", "L\u00f6sung", 1, false, true),
+        ))
+        document.put("constructionLayers", layers)
+        document.put("activeConstructionLayer", JsonValue.Str("l1"))
+        val restored = parseInkDocument(document, "t", "blank", "2026-01-01T00:00:00.000Z")
+        val written = restored.toJson()
+        val kept = assertNotNull(written.array("constructionLayers"))
+        assertEquals(2, kept.items.size)
+        val second = kept.items[1] as JsonValue.Obj
+        assertEquals("l1", second.string("id"))
+        assertEquals("L\u00f6sung", second.string("name"))
+        assertEquals(JsonValue.Bool(false), second["visible"])
+        assertEquals(JsonValue.Bool(true), second["locked"])
+        assertEquals("l1", written.string("activeConstructionLayer"))
+        val stroke = (assertNotNull(written.array("strokes")).items[0]) as JsonValue.Obj
+        assertEquals("l1", stroke.string("layerId"))
+        assertEquals(JsonValue.Bool(true), stroke["construction"])
+    }
 }

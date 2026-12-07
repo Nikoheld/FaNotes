@@ -10,6 +10,34 @@ import {
 
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value))
 
+/**
+ * Every stroke key this parser reads or derives itself. Any other key of a saved stroke is kept as it is
+ * (see `readSavedInkStrokes`), so a field a newer app or another client adds survives a load and save here.
+ */
+const HANDLED_STROKE_KEYS: ReadonlySet<string> = new Set([
+  'synthesis', 'points', 'baseWidth', 'pressureEnabled', 'color', 'purpose', 'brush', 'colorEffect', 'opacity',
+  'textureSeed', 'keepColor', 'construction', 'layerId', 'symbolId', 'symbolRotation', 'symbolPaths', 'figureId',
+  'figureParams', 'figureLineWidth', 'figurePaths', 'graphExpression', 'graphXMin', 'graphXMax', 'graphPaths',
+])
+const MAX_EXTRA_STROKE_KEYS = 32
+const MAX_LAYER_ID = 64
+
+/** Stroke fields this parser does not know, copied from the saved object (JSON values only). */
+export const unknownStrokeFields = (raw: object): Record<string, unknown> | null => {
+  let extras: Record<string, unknown> | null = null
+  let count = 0
+  for (const key of Object.keys(raw)) {
+    if (HANDLED_STROKE_KEYS.has(key) || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    if (count >= MAX_EXTRA_STROKE_KEYS) break
+    const value = (raw as Record<string, unknown>)[key]
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue
+    extras ??= {}
+    extras[key] = value
+    count += 1
+  }
+  return extras
+}
+
 /** Thinnest saved stroke width. A pen goes down to 0.1. */
 const MIN_STROKE_WIDTH = 0.1
 
@@ -49,6 +77,7 @@ export const readSavedInkStrokes = (
       textureSeed?: unknown
       keepColor?: unknown
       construction?: unknown
+      layerId?: unknown
       symbolId?: unknown
       symbolRotation?: unknown
       figureId?: unknown
@@ -81,7 +110,10 @@ export const readSavedInkStrokes = (
     const figurePaths = figureId ? mathFigurePaths(figureId, figureParams) : undefined
     const brush = typeof raw.brush === 'string' && catalogs.brushIds.has(raw.brush) ? raw.brush : undefined
     const colorEffect = typeof raw.colorEffect === 'string' && catalogs.effectIds.has(raw.colorEffect) ? raw.colorEffect : 'solid'
+    const extras = unknownStrokeFields(raw)
+    const layerId = typeof raw.layerId === 'string' && raw.layerId.length > 0 && raw.layerId.length <= MAX_LAYER_ID ? raw.layerId : undefined
     return [{
+      ...extras,
       points,
       synthesis: raw.synthesis && typeof raw.synthesis === 'object' ? { engine: 2 as const } : undefined,
       baseWidth,
@@ -93,7 +125,9 @@ export const readSavedInkStrokes = (
       opacity: clamp(Number(raw.opacity) || 1, 0.08, 1),
       textureSeed: Math.round(clamp(Math.abs(Number(raw.textureSeed) || 1), 1, 2_147_483_647)),
       keepColor: raw.keepColor === true ? true as const : undefined,
-      construction: raw.construction === true ? true as const : undefined,
+      // A layer id always comes with the flag, so an app that does not know layers still draws a construction stroke.
+      construction: raw.construction === true || layerId ? true as const : undefined,
+      layerId,
       symbolId,
       symbolRotation: symbolId || figureId ? clamp(Number(raw.symbolRotation) || 0, -180, 180) : graph ? 0 : undefined,
       figureId,

@@ -35,6 +35,8 @@ export type InkPaintStroke = {
   keepColor?: boolean
   /** Helper line of a construction: painted in the construction colour, hidden with the view toggle. */
   construction?: boolean
+  /** Construction layer of a construction stroke (lib/constructionLayers.ts); missing means the default layer. */
+  layerId?: string
 }
 
 /** Device-pixel coverage of marker and Textmarker ink. 0 empty, 1 claimed. */

@@ -11,7 +11,7 @@ import { buildAnnotations, buildFloatingPicture, buildNoteLinks, buildPdfMarkLay
 import { cleanHtml, imageSourcesOf, isSafeImageData, placeWorksheetMarkers, prepareText, renderText, sheetImageSource, worksheetMarkerIds } from './markdown'
 import { ENTRY_CAPS, sniffImage, type PictureInfo, type ViewerNote } from './note'
 import { openPdf, pageAspect, paintPdfPage, pdfPageBlob, type PdfDocument, type PdfPage, type PdfPainter } from './pdf'
-import { INK_SMOOTHING, buildViewInk, paintPaper, paintStrokes, type ViewInk, type ViewStroke } from './ink'
+import { INK_SMOOTHING, adoptConstructionLayers, buildViewInk, paintPaper, paintStrokes, type ViewInk, type ViewStroke } from './ink'
 import { ART_SYMBOL_PATHS } from './symbols'
 import { buildStory } from './story'
 
@@ -462,7 +462,7 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
       sideOverlay.append(...buildNoteLinks(links, sideGeometry, (link) => link.page === number && Boolean(link.side)))
       addPictures(sideOverlay, true, sideGeometry)
       let sideStrokes: ViewStroke[] = []
-      try { sideStrokes = entry ? parseStrokes(entry.ink.strokes) : [] } catch { sideStrokes = [] }
+      try { if (entry) adoptConstructionLayers(entry.ink); sideStrokes = entry ? parseStrokes(entry.ink.strokes) : [] } catch { sideStrokes = [] }
       side = { box: sideBox, strokes: sideStrokes, paper: sidePaper, sourceWidth: entry?.ink.sourceWidth ?? W }
       const sideLabel = el('span', 'vw-side-label', t('Daneben'))
       row.append(sideBox.el)
@@ -554,7 +554,7 @@ export const buildSidePageSheets = (ctx: PageContext): PageItem[] => {
     const height = Math.max(240, entry.ink.sourceHeight)
     const box = new Box(width, height, 'vw-side')
     let strokes: ViewStroke[] = []
-    try { strokes = parseStrokes(entry.ink.strokes) } catch { strokes = [] }
+    try { adoptConstructionLayers(entry.ink); strokes = parseStrokes(entry.ink.strokes) } catch { strokes = [] }
     let stale = true
     return {
       el: box.el,
