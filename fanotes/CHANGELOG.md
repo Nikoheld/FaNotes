@@ -1,5 +1,35 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.7
+
+- Per-note caret and mode memory; open several .fanote files in separate tabs (#1741)
+- CI: desktop flows job gets 45 minutes (#1743)
+- Marker without seams, per-brush width memory, hairline pen widths, Marker in Mathe bar (#1740)
+- Lasso drag of heavy selections stays smooth; sections and pictures stay put at the first stroke near an edge (#1742)
+- Fix heap growth with uptime (App render scopes retained), add sync and render-churn stall checks (#1739)
+- UI cleanup: one touch menu, no focus mode, narrower reset, calm indicators, no top-bar logo, dark app icon (#1733)
+- Fix the site viewer under the production CSP (#1737)
+- AI providers: persistent keys, draggable AI card, default/fallback order, subscription CLIs (#1736)
+- Test: M4 session check polls for the packed note instead of a fixed 3 s race (#1738)
+- Calendar: Kanti+ timetable, exams and change notifications (#1732)
+- Rebuild the website note viewer for .fanote (#1735)
+- Formatting bar: compact table row with hover size grid; one x²/x₂ control (#1729)
+- Stop conflict copies from open/close: statistics are no edit; conflict view shows .fanote pages (#1734)
+- Toolbar customizer: live preview of the bar and "Mehr" menu with drag and drop (#1731)
+- Ruler capture band, compass construction colour and Konstruktionsmodus (#1730)
+- Whats-new 2026.12.1: 3 pages, no AI (#1728)
+- Whats-new card for 2026.12.1 (8 pages) and a 15 GiB default sync quota (#1727)
+- Fanote: pack linked notes before convert-back/export, bounded session tick, rename-based publish (#1726)
+- Desktop: importSubjectBook named the book with an undefined variable (ReferenceError) (#1725)
+- Android: keep a running Kanti+ save alive, and never let SAF recovery write old bytes over a newer save (#1724)
+- Sync: case-colliding names, share vault binding, share moves, stale-scan overwrites (#1723)
+- AI actions: tuned prompts from a real eval, plus the eval harness (#1722)
+- Add French and Italian UI translations (#1721)
+- Show the new logo after an update (Linux launcher, Windows shell cache, Android roundIcon) (#1720)
+- AI actions: open the menu inside the window when the note is scrolled
+- android: the user's first tap wins over the start (tablet tab restore, Kanti+ first load) (#1718)
+- android tablet test: make the open-note conversion test deterministic (#1717)
+
 ## 2026.12.1-beta.6
 
 - Convert .fanote notes in linked folders where they live; repair beta.5 (#1715)
