@@ -175,6 +175,8 @@ jobs:
         run: npm run check:qol-night-calendar-desktop || { echo "::warning::calendar qol check failed once; retrying"; npm run check:qol-night-calendar-desktop; }
       - name: Kanti+ schedule in the calendar and notifications (fake Kanti+ source)
         run: npm run check:school-kanti && (npm run check:school-kanti-desktop || { echo "::warning::kanti+ calendar check failed once; retrying"; npm run check:school-kanti-desktop; })
+      - name: Tab switch speed (text, ink, PDF within a time budget) and opening collapsible sections in every input mode
+        run: npm run check:switch-sections || { echo "::warning::switch sections check failed once; retrying"; npm run check:switch-sections; }
       - name: Close all notes (tab bar button, shortcut, restore)
         run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
       - name: Empty states (empty folder, search without results)

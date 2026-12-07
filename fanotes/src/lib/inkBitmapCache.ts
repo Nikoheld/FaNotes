@@ -122,6 +122,15 @@ export const createInkBitmapCache = <Bitmap extends InkBitmapLike = ImageBitmap,
       if (!drawingId) return null
       return entries.find((entry) => entry.drawingId === drawingId && entry.contentKey === contentKey && entry.topPx === topPx) ?? null
     },
+    /**
+     * The entry of this drawing painted for this key at any slice top (the board shifts it to its own),
+     * left in place. The exact slice is `peek`.
+     */
+    peekPage(drawingId: string | null | undefined, contentKey: string): InkBitmapEntry<Bitmap, Coverage> | null {
+      checkEnvironment()
+      if (!drawingId) return null
+      return entries.find((entry) => entry.drawingId === drawingId && entry.contentKey === contentKey) ?? null
+    },
     has: (drawingId: string | null | undefined) => Boolean(drawingId) && entries.some((entry) => entry.drawingId === drawingId),
     /** Removes the entry; the caller now owns its bitmap and mask. */
     take(entry: InkBitmapEntry<Bitmap, Coverage>): InkBitmapEntry<Bitmap, Coverage> | null {
