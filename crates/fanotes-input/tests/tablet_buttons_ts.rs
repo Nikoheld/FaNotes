@@ -6,6 +6,17 @@ use fanotes_input::{
     DEFAULT_TABLET_BUTTON_ACTIONS,
 };
 
+/// Controls of `tabletButtons.ts` that no pointer event carries (see `penBindingsRuntime.ts`).
+const GESTURE_IDS: [&str; 2] = ["pen-barrel-hold", "pen-barrel-double"];
+
+fn actions_ts() -> String {
+    let p = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fanotes/src/lib/penActions.ts"
+    );
+    std::fs::read_to_string(p).expect("penActions.ts")
+}
+
 fn ts() -> String {
     let p = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -36,7 +47,12 @@ fn defaults_match_typescript() {
     let block = &src[start..];
     let block = &block[block.find('{').unwrap() + 1..block.find('}').unwrap()];
     let ts_pairs = quoted_pairs(block);
-    assert_eq!(ts_pairs.len(), DEFAULT_TABLET_BUTTON_ACTIONS.len());
+    // The TypeScript table also lists the barrel-button gestures (hold, double press). They have no pointer identity,
+    // so the native side does not model them; their default is "none".
+    assert_eq!(ts_pairs.len(), DEFAULT_TABLET_BUTTON_ACTIONS.len() + GESTURE_IDS.len());
+    for gesture in GESTURE_IDS {
+        assert!(ts_pairs.contains(&(gesture.to_string(), "none".to_string())), "{gesture}");
+    }
     for (id, action) in DEFAULT_TABLET_BUTTON_ACTIONS {
         assert!(
             ts_pairs.contains(&(id.as_str().to_string(), action.as_str().to_string())),
@@ -48,7 +64,9 @@ fn defaults_match_typescript() {
 #[test]
 fn ids_and_actions_match_typescript() {
     let src = ts();
-    let actions = &src[src.find("TABLET_BUTTON_ACTIONS = [").unwrap()..];
+    // The held-button actions moved to LEGACY_PEN_ACTIONS (penActions.ts); tabletButtons.ts re-exports them.
+    let actions_src = actions_ts();
+    let actions = &actions_src[actions_src.find("LEGACY_PEN_ACTIONS = [").unwrap()..];
     let actions = &actions[actions.find('[').unwrap() + 1..actions.find(']').unwrap()];
     let ts_actions: Vec<&str> = actions
         .split(',')
@@ -59,7 +77,13 @@ fn ids_and_actions_match_typescript() {
     for id in TabletButtonId::ALL {
         assert!(src.contains(&format!("id: '{}'", id.as_str())), "{id:?}");
     }
-    assert_eq!(src.matches("{ id: '").count(), TabletButtonId::ALL.len());
+    for gesture in GESTURE_IDS {
+        assert!(src.contains(&format!("id: '{gesture}'")), "{gesture}");
+    }
+    assert_eq!(
+        src.matches("{ id: '").count(),
+        TabletButtonId::ALL.len() + GESTURE_IDS.len()
+    );
 }
 
 #[test]
