@@ -114,6 +114,10 @@ jobs:
         run: npm run check:select-lasso
       - name: Lasso box in the real app (grips, mirror, move, nudge, undo, saved note)
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
+      - name: Lasso drag of a heavy pasted selection stays smooth (long tasks, frames, one commit)
+        run: npm run check:lasso-paste-drag-electron || { echo "::warning::lasso paste drag check failed once; retrying"; npm run check:lasso-paste-drag-electron; }
+      - name: Inserted sections, text boxes, links and pictures stay put at the first stroke near an edge
+        run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)

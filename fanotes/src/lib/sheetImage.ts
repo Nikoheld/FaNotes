@@ -31,6 +31,28 @@ export const clampSheetPlacement = (placement: WorksheetPlacement): WorksheetPla
   }
 }
 
+/** Fired on the paper when its origin grew to the left or top (the first stroke near an edge): placed pictures follow. */
+export const SHEET_ORIGIN_GROW_EVENT = 'fanotes:sheet-origin-grow'
+
+/**
+ * A placed picture after the paper's origin moved by `pad` px (layout px at zoom 1). x and y are fractions of the
+ * paper width token (`--paper-width`), measured from the paper's top-left corner, so a left or top pad would slide
+ * the picture along with the new corner. Shifting it by the pad keeps it on the paper pixel it was on, the rule
+ * that already holds for ink and text boxes. A right or bottom grow keeps the corner: nothing to do. Null when
+ * nothing moves.
+ */
+export const sheetImageAfterOriginPad = (
+  placement: WorksheetPlacement,
+  pad: { x?: number; y?: number },
+  unitPx: number,
+): WorksheetPlacement | null => {
+  const padX = Math.max(0, Number.isFinite(pad.x) ? Number(pad.x) : 0)
+  const padY = Math.max(0, Number.isFinite(pad.y) ? Number(pad.y) : 0)
+  if (!(unitPx > 0) || (padX === 0 && padY === 0)) return null
+  const moved = clampSheetPlacement({ ...placement, x: placement.x + padX / unitPx, y: placement.y + padY / unitPx })
+  return { ...placement, x: moved.x, y: moved.y }
+}
+
 /** The bottom edge of a placed picture in paper widths. */
 export const sheetImageBottom = (placement: WorksheetPlacement, aspect: number) => placement.y + placement.width * clampSheetAspect(aspect)
 
