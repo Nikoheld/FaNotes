@@ -404,7 +404,7 @@
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",
     "check:live-collab": "node scripts/check-live-channel-gaps.mjs && node scripts/check-live-collab.mjs && node scripts/check-live-collab-editor.mjs && node scripts/check-live-collab-ink.mjs",
     "check:mcp": "node scripts/check-mcp.mjs",
-    "check:site-viewer": "node scripts/check-site-viewer-famd.mjs",
+    "check:site-viewer": "node scripts/check-site-viewer.mjs",
     "check:local-mcp": "node scripts/check-local-mcp.mjs",
     "check:spelling-suggest": "node scripts/check-spelling-suggest.mjs",
     "check:spell-wasm-parity": "node scripts/check-spell-wasm-parity.mjs",
