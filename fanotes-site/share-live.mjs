@@ -300,7 +300,7 @@ const recordStroke = (raw, maxPoints = 500) => {
   const opacity = finite(raw.opacity)
   return {
     color: typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/u.test(raw.color) ? raw.color : '#20222b',
-    width: width !== null ? Math.max(0.5, Math.min(48, width)) : 3.5,
+    width: width !== null ? Math.max(0.1, Math.min(48, width)) : 3.5,
     opacity: opacity !== null ? Math.max(0.08, Math.min(1, opacity)) : 1,
     points,
   }

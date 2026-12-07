@@ -272,6 +272,7 @@
   "<strong>Sauber vorbereitet</strong> – jeder Ordner erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "<strong>Prepared cleanly</strong> – each folder gets its own color and appears directly in the sidebar.",
   "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"1273\" viewBox=\"0 0 900 1273\"><rect width=\"900\" height=\"1273\" fill=\"#fff\"/><text x=\"70\" y=\"100\" font-family=\"sans-serif\" font-size=\"38\" font-weight=\"700\" fill=\"#242733\">Demo-Arbeitsblatt</text><text x=\"70\" y=\"154\" font-family=\"sans-serif\" font-size=\"20\" fill=\"#555\">Trage deine Antworten mit Tastatur oder Stift ein.</text>": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"1273\" viewBox=\"0 0 900 1273\"><rect width=\"900\" height=\"1273\" fill=\"#fff\"/><text x=\"70\" y=\"100\" font-family=\"sans-serif\" font-size=\"38\" font-weight=\"700\" fill=\"#242733\">Demo worksheet</text><text x=\"70\" y=\"154\" font-family=\"sans-serif\" font-size=\"20\" fill=\"#555\">Enter your answers using keyboard or pen.</text>",
   "| Thema | Notiz |\n| --- | --- |\n| {{selection}} | |": "| Topic | Note |\n| --- | --- |\n| {{selection}} | |",
+  "0,1–42 px": "0.1–42 px",
   "1 Änderung von einem anderen Gerät wartet": "1 change from another device is waiting",
   "1 Aufgabe": "1 task",
   "1 Datei": "1 file",

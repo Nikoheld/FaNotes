@@ -5,7 +5,7 @@ import { commitInkPointerSequence, type InkPointerLike } from './inkSampleMap'
 import { markdownInkPageBox } from './noteCanvas'
 import { decideNoteTextGesture } from './noteTextStay'
 
-/** A 3.5px pen must occupy at least this many backing-store pixels. */
+/** A 3.5px pen must occupy at least this many backing-store pixels. A pen thinner than that keeps its own width. */
 export const INK_MIN_BITMAP_PX = 1
 
 export type InkPaintPoint = {
@@ -150,12 +150,32 @@ const beginMarkerGuard = (
   y1: -1,
 })
 
+/**
+ * Mask byte: 0 empty, 1 solid ink, 2 painted by the stroke in progress, 3..255 a partly
+ * covered rim pixel (its alpha). The rim keeps a following keep-colour stroke from leaving
+ * a light seam: that stroke is cut out in proportion instead of all or nothing.
+ */
+export const markerCoverageFraction = (byte: number) => (byte === 1 ? 1 : byte >= 3 ? byte / 255 : 0)
+
+/**
+ * Share of a keep-colour stroke to cut out where earlier ink covers `byte`. Solid ink cuts
+ * all of it. A rim pixel cuts just enough that the two layers add up to the stroke's own
+ * alpha: an opaque pass (marker) needs none, a see-through one (Textmarker) a part.
+ */
+export const markerKnockoutFraction = (byte: number, passAlpha: number) => {
+  const covered = markerCoverageFraction(byte)
+  if (covered >= 1) return 1
+  if (covered <= 0) return 0
+  const under = passAlpha * covered
+  return Math.min(1, Math.max(0, 1 - (1 - covered) / Math.max(1e-6, 1 - under)))
+}
+
 const markerPixelBlocked = (guard: MarkerGuard, x: number, y: number) => {
   if (!guard.keep) return false
   const mx = Math.round(x) + guard.originX
   const my = Math.round(y) + guard.originY
   if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) return false
-  return guard.mask[my * guard.width + mx] === 1
+  return markerCoverageFraction(guard.mask[my * guard.width + mx]) >= MARKER_CLAIM_ALPHA / 255
 }
 
 const claimMarkerPixel = (guard: MarkerGuard, x: number, y: number) => {
@@ -164,7 +184,7 @@ const claimMarkerPixel = (guard: MarkerGuard, x: number, y: number) => {
   const my = Math.round(y) + guard.originY
   if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) return
   const index = my * guard.width + mx
-  if (guard.mask[index] !== 0) return
+  if (guard.mask[index] !== 0 && guard.mask[index] < 3) return
   guard.mask[index] = 2
   guard.touched = true
   if (mx < guard.x0) guard.x0 = mx
@@ -196,7 +216,7 @@ const markerBrush = (brush: string) => brush === 'marker' || brush === 'highligh
  * neither allocated, cleared nor shifted on scroll.
  */
 export const inkStrokeNeedsMarkerCoverage = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ) => markerBrush(inkBrushOf(stroke)) || inkStrokeIsTranslucent(stroke)
 
 type InkPaintContext = CanvasRenderingContext2D
@@ -270,7 +290,10 @@ export const inkStrokeBitmapWidth = (
   stroke: { baseWidth: number; pressureEnabled?: boolean },
   pressure: number,
   scale: number,
-) => Math.max(INK_MIN_BITMAP_PX, pressureWidth(stroke, pressure) * scale)
+) => {
+  const nib = pressureWidth(stroke, pressure)
+  return Math.max(Math.min(INK_MIN_BITMAP_PX, nib), nib * scale)
+}
 
 /**
  * How far (bitmap px) any paint of this stroke can reach from its points:
@@ -511,7 +534,9 @@ const brushPasses = (brush: string): readonly InkPaintPass[] => {
     case 'watercolor':
       return [{ widthFactor: 1.48, alpha: .11 }, { widthFactor: 1.14, alpha: .17 }, { widthFactor: .78, alpha: .27 }]
     case 'marker':
-      return [{ widthFactor: 1, alpha: .9 }]
+      // Fully opaque: two same-colour marker strokes that overlap or touch must read as one
+      // even surface. A pass alpha below 1 doubles up where they meet and shows as a line.
+      return OPAQUE_PASS
     default:
       return OPAQUE_PASS
   }
@@ -535,7 +560,7 @@ const inkOpacityOf = (stroke: Pick<InkPaintStroke, 'purpose' | 'opacity'>) => (
  * per pixel instead of stroking the whole mark again.
  */
 export const inkStrokeIsTranslucent = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ) => {
   if (stroke.purpose !== 'art') return false
   if (stroke.symbolPaths?.length) return false
@@ -545,12 +570,14 @@ export const inkStrokeIsTranslucent = (
   if (brush === 'spray') return false
   const opacity = inkOpacityOf(stroke)
   if (opacity < .999) return true
+  // An opaque marker that keeps the colour beneath is cut out of the coverage on a scratch layer.
+  if (brush === 'marker' && stroke.keepColor === true) return true
   return brushPasses(brush).some((pass) => pass.alpha < .999)
 }
 
 /** Per-pass alpha of a see-through stroke. Null when the stroke is opaque. */
 export const translucentPassAlphas = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ): readonly number[] | null => {
   if (!inkStrokeIsTranslucent(stroke)) return null
   const opacity = inkOpacityOf(stroke)
@@ -620,6 +647,7 @@ const knockOutCoveredMarker = (
   scratch: InkPaintContext,
   box: { x: number; y: number; w: number; h: number },
   guard: MarkerGuard,
+  passAlpha: number,
 ) => {
   const scratchCtx = scratch as CanvasRenderingContext2D
   if (typeof scratchCtx.getImageData !== 'function' || typeof scratchCtx.drawImage !== 'function') return
@@ -649,8 +677,9 @@ const knockOutCoveredMarker = (
     for (let x = 0; x < w; x += 1) {
       const mx = box.x + x + originX
       if (mx < 0 || mx >= width) continue
-      if (mask[my * width + mx] !== 1) continue
-      image.data[(y * w + x) * 4 + 3] = 255
+      const fraction = markerKnockoutFraction(mask[my * width + mx], passAlpha)
+      if (fraction <= 0) continue
+      image.data[(y * w + x) * 4 + 3] = Math.round(fraction * 255)
       covered += 1
     }
   }
@@ -663,6 +692,8 @@ const knockOutCoveredMarker = (
   scratchCtx.drawImage(canvas, 0, 0)
   scratchCtx.restore()
 }
+
+const MARKER_CLAIM_ALPHA = 245
 
 const stampScratchCoverage = (
   scratch: InkPaintContext,
@@ -677,7 +708,20 @@ const stampScratchCoverage = (
   const image = scratchCtx.getImageData(0, 0, w, h)
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
-      if (image.data[(y * w + x) * 4 + 3] < 8) continue
+      const alpha = image.data[(y * w + x) * 4 + 3]
+      if (alpha < 8) continue
+      // Solid pixels claim. A faint antialiased rim records its alpha instead, so the next
+      // keep-colour stroke is cut out by that share and no light seam stays along the edge.
+      if (alpha < MARKER_CLAIM_ALPHA) {
+        const mx = box.x + x + guard.originX
+        const my = box.y + y + guard.originY
+        if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) continue
+        const index = my * guard.width + mx
+        const current = guard.mask[index]
+        if (current === 0) guard.mask[index] = Math.max(3, alpha)
+        else if (current >= 3) guard.mask[index] = Math.max(current, alpha)
+        continue
+      }
       claimMarkerPixel(guard, box.x + x, box.y + y)
     }
   }
@@ -1107,7 +1151,7 @@ export const drawInkStroke = (
   passes.forEach((pass, passIndex) => {
     if (options?.flatPass != null && passIndex !== options.flatPass) return
     const alpha = options?.flatPass != null ? 1 : opacity * pass.alpha
-    const scratch = options?.flatPass == null && compositeBox && alpha < .999
+    const scratch = options?.flatPass == null && compositeBox && (alpha < .999 || guard?.keep === true)
       ? acquireScratch(compositeBox.w, compositeBox.h)
       : null
     if (scratch && compositeBox) {
@@ -1139,7 +1183,7 @@ export const drawInkStroke = (
         paintPassSegments(scratch, pass, passIndex, 1)
       }
       scratch.restore()
-      if (guard?.keep) knockOutCoveredMarker(scratch, box, guard)
+      if (guard?.keep) knockOutCoveredMarker(scratch, box, guard, alpha)
       const restoreTransform = context.getTransform()
       context.setTransform(1, 0, 0, 1, 0, 0)
       context.globalAlpha = alpha

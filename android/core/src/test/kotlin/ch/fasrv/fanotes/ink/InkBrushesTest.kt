@@ -127,4 +127,13 @@ class InkBrushesTest {
         assertTrue(firm > soft)
         assertEquals(5.0, strokeDotRadius(10.0, 0.5, false, 1.0), 1e-9)
     }
+
+    @Test
+    fun penUnderOnePixelKeepsItsOwnWidth() {
+        assertEquals(0.3, bitmapNibWidth(0.3, 1.0), 1e-9)
+        assertEquals(0.3, bitmapNibWidth(0.3, 0.5), 1e-9)
+        assertEquals(1.0, bitmapNibWidth(3.5, 0.1), 1e-9)
+        assertEquals(7.0, bitmapNibWidth(3.5, 2.0), 1e-9)
+        assertEquals(0.15, strokeDotRadius(0.3, 0.5, false, 1.0), 1e-9)
+    }
 }

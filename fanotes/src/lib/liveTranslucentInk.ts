@@ -4,6 +4,7 @@ import {
   createInkReadbackContext,
   drawInkStroke,
   inkStrokePaintMargin,
+  markerKnockoutFraction,
   translucentPassAlphas,
   type InkPaintOptions,
   type InkPaintPoint,
@@ -141,6 +142,7 @@ const punchKeepColor = (
   dirty: Rect,
   stroke: InkPaintStroke,
   options: InkPaintOptions | undefined,
+  passAlpha: number,
 ) => {
   if (stroke.keepColor !== true || !options?.coverage) return
   const readable = context as CanvasRenderingContext2D & {
@@ -158,10 +160,11 @@ const punchKeepColor = (
       const mx = dirty.x + col + ox
       const my = dirty.y + row + oy
       if (mx < 0 || my < 0 || mx >= width || my >= height) continue
-      if (mask[my * width + mx] !== 1) continue
+      const fraction = markerKnockoutFraction(mask[my * width + mx], passAlpha)
+      if (fraction <= 0) continue
       const index = (row * dirty.w + col) * 4 + 3
       if (image.data[index] === 0) continue
-      image.data[index] = 0
+      image.data[index] = fraction >= 1 ? 0 : Math.round(image.data[index] * (1 - fraction))
       changed = true
     }
   }
@@ -340,7 +343,7 @@ export const paintGrowingTranslucentStroke = (input: LiveTranslucentPaintInput) 
         drawInkStroke(patch.context, extensionStroke, input.pageWidth, input.pageHeight, input.smoothing, 1, input.sourceWidth, input.layoutWidth, extensionStroke.points.length, { ...input.options, flatPass: index })
       }
       patch.context.restore()
-      punchKeepColor(patch.context, dirty, input.stroke, input.options)
+      punchKeepColor(patch.context, dirty, input.stroke, input.options, alpha)
       input.target.context.save()
       input.target.context.setTransform(1, 0, 0, 1, 0, 0)
       input.target.context.globalCompositeOperation = composite
@@ -359,7 +362,7 @@ export const paintGrowingTranslucentStroke = (input: LiveTranslucentPaintInput) 
       const patch = makeLayer(dirty.w, dirty.h)
       patch.context.setTransform(1, 0, 0, 1, 0, 0)
       patch.context.drawImage(layer.canvas as CanvasImageSource, dirty.x, dirty.y, dirty.w, dirty.h, 0, 0, dirty.w, dirty.h)
-      punchKeepColor(patch.context, dirty, input.stroke, input.options)
+      punchKeepColor(patch.context, dirty, input.stroke, input.options, alpha)
       input.target.context.save()
       input.target.context.setTransform(1, 0, 0, 1, 0, 0)
       input.target.context.globalCompositeOperation = composite

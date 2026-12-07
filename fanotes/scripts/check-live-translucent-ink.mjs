@@ -36,13 +36,15 @@ const marker = (points) => ({
   purpose: 'art',
   brush: 'marker',
   colorEffect: 'solid',
-  opacity: 1,
+  // The marker is opaque at full opacity (no pass alpha); a see-through marker is the case that grows live.
+  opacity: 0.9,
 })
 
 const highlighterPoints = markerPoints.map((point) => ({ ...point, y: point.y * 0.5 + 0.08 }))
 const highlighter = (points) => ({
   ...marker(points),
   brush: 'highlighter',
+  opacity: 1,
   color: '#f5d33d',
   baseWidth: 22,
 })
