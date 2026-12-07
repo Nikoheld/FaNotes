@@ -26,7 +26,7 @@ const run = (command, args) => new Promise((resolve) => {
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex')
 
 /**
- * Linux (managed AppImage launcher only): copies the packaged icon over the installed hicolor icon when the bytes differ,
+ * Linux (managed AppImage launcher only): copies the packaged icon over the installed hicolor icon when the bytes differ (and removes leftover fanotes icons of other sizes),
  * points the managed .desktop entry at it and tells the desktop to re-read icons and menus. Returns true when something changed.
  */
 async function refreshLinuxLauncherIcon({ home, dataHome, packagedIconPath, runCommand = run } = {}) {
@@ -59,6 +59,18 @@ async function refreshLinuxLauncherIcon({ home, dataHome, packagedIconPath, runC
       await fs.promises.writeFile(temporary, source, { mode: 0o644 })
       await fs.promises.rename(temporary, installedIcon)
       changed = true
+    }
+
+    // Older launchers (or other tools) can leave fanotes icons in other hicolor sizes. The theme prefers the closest size
+    // over the 512px file above, so one stale old-logo file would keep the old icon in menus and docks: drop them.
+    for (const entry of await fs.promises.readdir(hicolor, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory()) continue
+      for (const name of ['fanotes.png', 'fanotes.svg']) {
+        const stale = path.join(hicolor, entry.name, 'apps', name)
+        if (stale === installedIcon) continue
+        const info = await fs.promises.lstat(stale).catch(() => null)
+        if (info?.isFile() && info.size <= MAX_ICON_BYTES) { await fs.promises.rm(stale, { force: true }); changed = true }
+      }
     }
 
     // A launcher written without a usable icon (copy failed once) names the theme icon; make it point at the file.

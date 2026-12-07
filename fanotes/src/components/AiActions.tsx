@@ -242,7 +242,8 @@ export function AiActions({
   useEffect(() => {
     if (!connected) return undefined
     const onContextMenu = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || event.target.closest(IGNORE) || !event.target.closest('.cm-editor, .markdown-preview, .pdf-note-text-layer, .textLayer')) return
+      // Another menu already answered (the editor's touch selection bar): never stack a second one.
+      if (event.defaultPrevented || !(event.target instanceof Element) || event.target.closest(IGNORE) || !event.target.closest('.cm-editor, .markdown-preview, .pdf-note-text-layer, .textLayer')) return
       const domSource = event.target.closest('.pdf-note-text-layer, .textLayer') ? 'pdf' : 'note'
       const anchor = { left: event.clientX, top: event.clientY, bottom: event.clientY }
       const target = captureTarget(anchor, domSource)

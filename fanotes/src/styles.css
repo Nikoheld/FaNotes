@@ -437,9 +437,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   gap: 2px;
   z-index: 20;
 }
-.ribbon-brand { display: flex; align-items: center; gap: 6px; margin-right: 6px; padding-right: 8px; border-right: 1px solid var(--border); color: var(--text); }
-.ribbon-brand > span { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 650; letter-spacing: 0; }
-.ribbon-brand strong { font-size: 13px; font-weight: 600; letter-spacing: -.02em; }
 .ribbon-spacer { flex: 1; }
 .ribbon button { height: 24px; padding: 0 7px; display: inline-flex; align-items: center; gap: 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; position: relative; font-size: 12px; font-weight: 500; }
 .ribbon button:hover { color: var(--text); background: var(--panel-hover); }
@@ -447,13 +444,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .ribbon button.active::before { content: none; }
 .ribbon-label { line-height: 1; }
 @media (max-width: 1180px) {
-  .ribbon-label, .ribbon-brand strong { display: none; }
+  .ribbon-label { display: none; }
   .ribbon button { width: 26px; padding: 0; justify-content: center; }
   .ribbon-status .save-status span,
   .ribbon-status .update-ready-button,
   .ribbon-status .sync-status-item { font-size: 0; }
   .ribbon-status .save-status span { display: none; }
-  .ribbon-brand { margin-right: 4px; padding-right: 8px; }
 }
 .ribbon button[data-tooltip]::after { position: absolute; z-index: 120; left: 50%; top: calc(100% + 8px); content: attr(data-tooltip); padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); background: var(--panel-strong); box-shadow: var(--shadow); font-size: 12px; font-weight: 500; line-height: 1; opacity: 0; pointer-events: none; transform: translate(-50%, -4px); transition: opacity .12s ease .25s, transform .12s ease .25s; white-space: nowrap; }
 .ribbon button[data-tooltip]:hover::after, .ribbon button[data-tooltip]:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
@@ -6063,3 +6059,17 @@ body[class*="app-theme-"] {
 .ai-order-row .icon-button.is-on { color: var(--accent-readable, var(--accent)); }
 .ai-order-row .icon-button.is-danger { color: var(--danger); }
 .secondary-button.is-on { border-color: var(--accent); color: var(--accent-readable, var(--accent)); }
+/* Settings: confirm dialog of the behaviour reset. */
+.settings-reset-dialog-backdrop { position: fixed; inset: 0; z-index: 260; display: grid; place-items: center; padding: 24px; background: rgba(5, 5, 9, .5); }
+.settings-reset-dialog { width: min(440px, 100%); display: grid; gap: 10px; padding: 16px 18px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--panel-strong, var(--panel)); color: var(--text); box-shadow: var(--shadow); }
+.settings-reset-dialog h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.settings-reset-dialog p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
+.settings-reset-dialog p b { color: var(--text); }
+.settings-reset-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* Routine sync and save states are a calm static icon; only errors, offline with unsent changes and conflicts get colour and text. */
+.ribbon-status button.is-calm.is-calm { color: var(--text-muted); opacity: .62; }
+.ribbon-status button.is-calm:hover { opacity: 1; }
+.ribbon-status .save-status.is-calm { padding: 0 4px; }
+.ribbon-status .sync-status-item.is-calm { padding: 0 4px; }
+

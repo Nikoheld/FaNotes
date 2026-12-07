@@ -31,6 +31,8 @@ on:
       - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-drafting-tools.mjs'
+      - 'fanotes/scripts/check-ui-cleanup-electron.mjs'
+      - 'fanotes/src/lib/touchInput.ts'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-desktop-shell.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
@@ -114,6 +116,8 @@ jobs:
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
+      - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)
+        run: npm run check:ui-cleanup-electron || { echo "::warning::ui cleanup check failed once; retrying"; npm run check:ui-cleanup-electron; }
       - name: Share presence avatars
         run: npm run check:share-presence
       - name: Note export (unit)

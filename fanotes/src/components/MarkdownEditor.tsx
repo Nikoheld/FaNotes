@@ -1034,10 +1034,13 @@ const buildLivePreviewDecorations = (view: EditorView) => {
     }
   }
 
-  const addPrefixDecorations = (info: LineInfo) => {
+  const addPrefixDecorations = (info: LineInfo, active: boolean) => {
     const prefix = info.prefix
     if (!prefix) return
     if (!wordMode) { syntax(prefix.from, prefix.to); return }
+    // The "#" of a heading stays subtly visible while the caret is on that line (otherwise it would look like plain
+    // text with a hidden toggle); on other lines the heading renders without it.
+    if (prefix.kind === 'heading' && active) { syntax(prefix.from, prefix.to); return }
     if (prefix.kind === 'bullet') hide(prefix.from, prefix.to, new TextWidget('• ', 'cm-live-bullet'))
     else if (prefix.kind === 'task') hide(prefix.from, prefix.to, new TaskWidget(prefix.checked, prefix.boxFrom))
     else if (prefix.kind === 'ordered') hide(prefix.from, prefix.to, new TextWidget(`${prefix.number} `, 'cm-live-number'))
@@ -1080,7 +1083,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
             decorations.push(Decoration.line({ attributes: { class: /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/u.test(line.text) ? 'cm-live-table-rule' : 'cm-live-table-row' } }).range(line.from))
           }
           if (!info.raw && !rule) {
-            addPrefixDecorations(info)
+            addPrefixDecorations(info, active)
             addInlineDecorations(info, active)
           }
         }

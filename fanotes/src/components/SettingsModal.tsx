@@ -1,6 +1,6 @@
 import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
 import { FanoteFormatSettings } from './FanoteFormatSettings'
-import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
+import { FULL_RESET_KEEPS_TEXT, FULL_RESET_RESETS_TEXT, SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
 import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
@@ -581,12 +581,13 @@ export function SettingsModal({
   const pageChangedKeys = changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[active] ?? [])
   const headingNote = active === 'conflicts' ? `${syncState?.openConflicts ?? 0} offen` : active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : ''
   const [pageResetArmed, setPageResetArmed] = useState(false)
-  const [fullResetArmed, setFullResetArmed] = useState(false)
+  const [fullResetOpen, setFullResetOpen] = useState(false)
   useEffect(() => {
-    if (!fullResetArmed) return
-    const timer = window.setTimeout(() => setFullResetArmed(false), 5000)
-    return () => window.clearTimeout(timer)
-  }, [fullResetArmed])
+    if (!fullResetOpen) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setFullResetOpen(false) } }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [fullResetOpen])
   useEffect(() => { setPageResetArmed(false) }, [active])
   useEffect(() => {
     if (!pageResetArmed) return
@@ -895,10 +896,23 @@ export function SettingsModal({
           </nav>
           <button
             type="button"
-            className={`reset-settings${fullResetArmed ? ' is-armed' : ''}`}
-            title="Setzt alle Einstellungen zurück, außer Sync-Umfang (ausgeschlossene Ordner, Cloud-Sync), Konto und Einwilligungen."
-            onClick={() => { if (fullResetArmed) { setFullResetArmed(false); onResetSettings() } else setFullResetArmed(true) }}
-          ><RotateCcw size={15} /> {fullResetArmed ? 'Wirklich zurücksetzen?' : 'Standard wiederherstellen'}</button>
+            className="reset-settings"
+            title="Setzt nur Verhaltens- und Feinabstimmungs-Optionen auf ihren Standard. Farbschema, Sprache, Konto, Sync, Pfade, KI-Zugänge, Werkzeugleisten und Fensteraufteilung bleiben."
+            onClick={() => setFullResetOpen(true)}
+          ><RotateCcw size={15} /> Verhalten zurücksetzen</button>
+                  {fullResetOpen && (
+            <div className="settings-reset-dialog-backdrop" role="presentation" onPointerDown={() => setFullResetOpen(false)}>
+              <div className="settings-reset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="settings-reset-title" onPointerDown={(event) => event.stopPropagation()}>
+                <h3 id="settings-reset-title"><RotateCcw size={15} /> Verhalten auf Standard zurücksetzen?</h3>
+                <p><b>Wird zurückgesetzt:</b> {FULL_RESET_RESETS_TEXT}</p>
+                <p><b>Bleibt unverändert:</b> {FULL_RESET_KEEPS_TEXT}</p>
+                <div className="settings-reset-dialog-actions">
+                  <button type="button" className="secondary-button" autoFocus onClick={() => setFullResetOpen(false)}>Abbrechen</button>
+                  <button type="button" className="primary-button" onClick={() => { setFullResetOpen(false); onResetSettings() }}>Zurücksetzen</button>
+                </div>
+              </div>
+            </div>
+          )}
         </aside>
 
         <div className="settings-content">

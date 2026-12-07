@@ -30,6 +30,27 @@ const OLD_LOGO = new Set([
   '3b6eb8188cd85c8bfbc46dd9115894e97e0a49e5232483a288f0efe6d79caf30', // site apple-touch-icon.png
 ])
 
+// sha256 of the desktop icon files while the default icon was still the light variant (before the dark default).
+const LIGHT_DESKTOP_LOGO = new Set([
+  '10e6a775430bff2f29f700f7a4baa1e3efe42a5c8dd609089f39f7f2c65e9c86', // build/icon.ico
+  '737f1935ad99492800cd3025a131eb2f4fec0a36d21ed486ef0d9c25d07370e3', // build/icon.png
+  '11a272dbe4d6230ba18a70350106ce7cd3caa698919a6a8175c79cb2a98e6008', // build/icon.svg, packaging/fanotes.svg, public/fanotes-app.svg
+  '589a25cf1ab3022edbb678220a6f691fdf9564357d4825132513fc707b26381e', // build/fanote.ico
+  '1d883b54cd50100fc6d43302353b0baefa234a2ed22c65636d60ac5c620e0307', '1436259360c60eb4494ff387f24bf0a02f67d0c872f15780e0f4ccaa20b78065',
+  '49d655b89c85b65b7c7abe9356928a0d688c630abb6bffb4f7bfc0e75c2373be', 'd8c3560344decc2526a56fbacd3d1bf82236e7c24a4cc14e452d6bca0001bc74',
+  'ec05a47b148b1133499299e56959590fdcc665b851fe1f089858d321e69bf165', '0b97f6b873c364932b09779c08cc0b2f2a17e2bf2ba29a4a810916a704533536',
+  '96261a95903e130f061a0d654edfa7aaabec65d01a10e964ec2bc0c0aa749f34', '633f7112db7862ef5d5cda8b70f9e74863c71fc00d96fce0bd16369a47154ed8', // build/icons/*.png
+])
+for (const file of ['fanotes/build/icon.ico', 'fanotes/build/icon.png', 'fanotes/build/icon.svg', 'fanotes/build/fanote.ico', 'fanotes/packaging/fanotes.svg', 'fanotes/public/fanotes-app.svg']) {
+  assert.ok(!LIGHT_DESKTOP_LOGO.has(sha(path.join(root, file))), `${file} is still the light icon; the desktop default is the dark variant`)
+}
+// The dark variant: one SVG with a dark background is the source of every desktop icon.
+const svgSource = fs.readFileSync(path.join(root, 'fanotes/build/icon.svg'), 'utf8')
+assert.match(svgSource, /<rect[^>]*fill="#14171C"/u, 'build/icon.svg has the dark background')
+assert.equal(fs.readFileSync(path.join(root, 'fanotes/packaging/fanotes.svg'), 'utf8'), svgSource, 'the Linux SVG is the same icon')
+assert.equal(fs.readFileSync(path.join(root, 'fanotes/public/fanotes-app.svg'), 'utf8'), svgSource)
+assert.match(fs.readFileSync(path.join(root, 'fanotes/packaging/fanotes.desktop'), 'utf8'), /^Icon=fanotes$/mu)
+
 const launcherFiles = [
   'android/app/src/main/res/drawable/ic_launcher_foreground.xml',
   'android/app/src/main/res/drawable/ic_stat_pen.xml',
@@ -109,6 +130,13 @@ async function linux() {
     assert.equal(fs.readFileSync(oldIcon, 'utf8'), 'new-logo')
     assert.deepEqual(calls, ['gtk-update-icon-cache', 'update-desktop-database', 'xdg-desktop-menu'])
     assert.equal(await refreshLinuxLauncherIcon({ dataHome: data, packagedIconPath: packaged, runCommand }), false, 'second start changes nothing')
+    // A leftover old-logo icon of another size is removed, so the theme cannot prefer it.
+    const staleDir = path.join(data, 'icons', 'hicolor', '128x128', 'apps')
+    fs.mkdirSync(staleDir, { recursive: true })
+    fs.writeFileSync(path.join(staleDir, 'fanotes.png'), 'old-logo')
+    assert.equal(await refreshLinuxLauncherIcon({ dataHome: data, packagedIconPath: packaged, runCommand }), true)
+    assert.ok(!fs.existsSync(path.join(staleDir, 'fanotes.png')), 'stale 128px icon removed')
+    assert.equal(fs.readFileSync(oldIcon, 'utf8'), 'new-logo')
     // A launcher without a usable Icon path gets the file path.
     fs.writeFileSync(desktop, '[Desktop Entry]\nName=FaNotes\nIcon=fanotes\nX-FaNotes-Managed=true\n')
     assert.equal(await refreshLinuxLauncherIcon({ dataHome: data, packagedIconPath: packaged, runCommand }), true)
