@@ -194,11 +194,28 @@ const typeLines = async (...lines) => {
     if (line) await page.keyboard.type(line)
   }
 }
+// Empties the box like a user would (select all, delete). A fill() right behind a list-ending Enter sometimes did not
+// stick (the box kept or got back the old text; once a 5 s timeout, once a stale value in CI), so wait until the value
+// stops changing first and try again if the box is not empty afterwards.
 const clear = async () => {
-  await area().focus()
-  await area().fill('')
-  await page.waitForFunction((id) => document.querySelector(`[data-note-text-field="${id}"]`)?.value === '', BOX, { timeout: 5000 })
-  await sleep(150)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    let previous = null
+    for (let tries = 0; tries < 40; tries += 1) {
+      const current = await value()
+      if (current === previous) break
+      previous = current
+      await sleep(100)
+    }
+    await area().focus()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Delete')
+    try {
+      await page.waitForFunction((id) => document.querySelector(`[data-note-text-field="${id}"]`)?.value === '', BOX, { timeout: 2000 })
+      await sleep(250)
+      if (await value() === '') return
+    } catch { /* try again */ }
+  }
+  assert.equal(await value(), '', 'the box could be emptied')
 }
 
 let failure = null
