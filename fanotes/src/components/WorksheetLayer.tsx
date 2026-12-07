@@ -5,7 +5,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdf
 import type { WorksheetDocument, WorksheetPlacement, WorksheetTextBox } from '../types'
 import { pdfJsDocumentOptions } from '../lib/pdfDocument'
 import { WORKSHEET_INKING_CLASS } from '../lib/pdfInkHit'
-import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, sheetImageBottom, takeFreshSheetImage } from '../lib/sheetImage'
+import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, SHEET_ORIGIN_GROW_EVENT, sheetImageAfterOriginPad, sheetImageBottom, takeFreshSheetImage } from '../lib/sheetImage'
 import { createPdfPagePainter, type PdfPagePainter } from '../lib/pdfPagePainter'
 import { clampPagePlacement, isPagePlacement, legacyPlacementBox, pagePlacementBox, pageRectFor, pdfPageRects, placementOnPages, type PdfPageRect } from '../lib/pdfSheetImage'
 import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
@@ -736,6 +736,23 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     freshRef.current = false
     applyPlacement(clamped)
   }, [applyPlacement, aspect, pdfPages, shownPlacement])
+
+  // The sheet grew to the left or top (the first stroke near an edge): the picture stays on its paper pixel.
+  useEffect(() => {
+    if (!isImage || pdfPages) return
+    const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!paper) return
+    const onGrow = (event: Event) => {
+      const detail = (event as CustomEvent<{ padX?: number; padY?: number }>).detail
+      const current = documentRef.current.placement
+      if (!detail || !current || isPagePlacement(current)) return
+      const frame = measurePaperFrame(paper)
+      const next = sheetImageAfterOriginPad(current, { x: detail.padX, y: detail.padY }, frame.unit / Math.max(0.01, frame.zoom))
+      if (next) applyPlacement(next)
+    }
+    paper.addEventListener(SHEET_ORIGIN_GROW_EVENT, onGrow)
+    return () => paper.removeEventListener(SHEET_ORIGIN_GROW_EVENT, onGrow)
+  }, [applyPlacement, isImage, pdfPages])
 
   /** Ctrl+Z / Ctrl+Shift+Z on a selected picture: its moves and resizes. Undo right after a paste takes the paste back. */
   const stepHistory = useCallback((redo: boolean) => {

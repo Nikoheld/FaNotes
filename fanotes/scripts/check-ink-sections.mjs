@@ -27,6 +27,7 @@ const {
   growBodyRoom,
   headerStrokeCount,
   insertSection,
+  keepSectionEdgesOnPage,
   nextSectionTop,
   planBodyRoom,
   planCollapse,
@@ -803,6 +804,24 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.match(mergeFn[0], /sectionsAfterMerge\(sectionsRef\.current/)
   assert.ok(mergeFn[0].indexOf('expandSection') < mergeFn[0].indexOf('sectionsAfterMerge'), 'a collapsed band is opened before it is dropped')
   assert.doesNotMatch(mergeFn[0], /foldHeading|contentWidth|shiftFrom/, 'merging does not rewrite the note text or slide the ink itself')
+}
+
+// ── Band edges follow a page grow ───────────────────────────────────────────
+// The ink is re-normalised x' = (x * prev + pad) / next when the sheet grows; the bands' edges take the same map,
+// including the bands parked in a collapsed body, so the first stroke near the left edge does not slide them.
+{
+  const band = (left, width, hidden = null) => ({ id: 'b', parentId: null, left, width, top: { x: 0, y: 0.2 }, bodyTop: { x: 0, y: 0.24 }, collapsed: false, title: '', hidden })
+  const parked = band(0.1, 0.7)
+  const sections = [band(0.1, 0.7, { widthPx: 900, heightPx: 400, strokes: [], sections: [parked] })]
+  assert.equal(keepSectionEdgesOnPage(sections, { prev: 900, next: 1000, pad: 100 }), true)
+  const px = (value) => value * 1000
+  assert.ok(Math.abs(px(sections[0].left) - (0.1 * 900 + 100)) < 1e-6, 'the left edge stays on its paper pixel after a left pad')
+  assert.ok(Math.abs(px(sections[0].width) - (0.7 * 900 + 100)) < 1e-6, 'the right edge stays on its paper pixel after a left pad')
+  assert.ok(Math.abs(parked.left - sections[0].left) < 1e-9 && Math.abs(parked.width - sections[0].width) < 1e-9, 'a parked band shares the edges')
+  const right = [band(0, 1)]
+  keepSectionEdgesOnPage(right, { prev: 900, next: 1200, pad: 0 })
+  assert.ok(Math.abs(right[0].width * 1200 - 900) < 1e-6 && right[0].left === 0, 'a right grow keeps the right edge on its paper pixel')
+  assert.equal(keepSectionEdgesOnPage([band(0, 1)], { prev: 900, next: 900, pad: 0 }), false, 'no grow, nothing moves')
 }
 
 await server.close()

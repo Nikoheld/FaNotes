@@ -161,6 +161,8 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
 import { cycleInkColor, stepPenWidth } from '../lib/penShortcuts'
 import { uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
+import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
+import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
@@ -322,6 +324,7 @@ import {
   deserializeSections,
   expandSection,
   growBodyRoom,
+  keepSectionEdgesOnPage,
   applyBodyResize,
   minBodyHeightPx,
   planBodyResize,
@@ -2316,7 +2319,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     handle: InkSelectHandle
     base: InkStroke[]
     target: InkSelectResize | null
+    /** The shift or resize the cached bitmap shows; committed once when the pointer lifts. */
+    shift: { dx: number; dy: number }
+    applied: InkSelectResize | null
+    /** The selection box element, moved directly while dragging (no React render per frame). */
+    box: HTMLElement | null
+    /** 'pending' until the first real movement; 'proxy' moves a cached bitmap; 'live' rebuilds the strokes per frame (light pages). */
+    mode: 'pending' | 'proxy' | 'live'
+    phase: 'painting' | 'hiding' | 'ready'
+    waited: number
   } | null>(null)
+  /** While a lasso drag moves a cached bitmap: the page without the selected strokes, which is all the repaint paints. */
+  const dragHideRef = useRef<{ rest: InkStroke[] } | null>(null)
+  const dragProxyRef = useRef<InkDragProxy | null>(null)
+  const pageOverlayRef = useRef<HTMLDivElement | null>(null)
+  /** The strokes the committed bitmap shows: the whole page, minus the selection while a drag moves it as a bitmap. */
+  const paintStrokes = useCallback(() => dragHideRef.current?.rest ?? strokesRef.current, [])
   const selectionOriginRef = useRef<InkStroke[] | null>(null)
   const nudgeBurstRef = useRef(false)
   const nudgeBurstTimerRef = useRef(0)
@@ -2844,7 +2862,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const scene = viewportSceneRef.current
     const stale = scene.width !== layoutWidth || scene.height !== layoutHeight || scene.smoothing !== settings.smoothing
     if (!committedCanvasDirtyRef.current && !stale) return
-    raster.setScene(layoutWidth, layoutHeight, settings.smoothing, strokesRef.current)
+    raster.setScene(layoutWidth, layoutHeight, settings.smoothing, paintStrokes())
     viewportSceneRef.current = { width: layoutWidth, height: layoutHeight, smoothing: settings.smoothing }
     committedCanvasDirtyRef.current = false
   }, [settings.smoothing])
@@ -3142,7 +3160,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // long as the rows per layout px hold, which the pixel budget can change
     // on a tall sheet. Gradient inks anchor to the paint height, so they do
     // force a repaint.
-    const gradientInk = strokesRef.current.some((stroke) => stroke.colorEffect && stroke.colorEffect !== 'solid')
+    const gradientInk = paintStrokes().some((stroke) => stroke.colorEffect && stroke.colorEffect !== 'solid')
     const contentKey = [
       pixelWidth,
       pixelHeight,
@@ -3168,7 +3186,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // A job without a queued frame is dead: it must not stand in for a repaint.
     const samePaint = keepsInkPaintJob(painting, {
       key: contentKey,
-      strokes: strokesRef.current,
+      strokes: paintStrokes(),
       dirty: committedCanvasDirtyRef.current,
       activeStroke: Boolean(activeStrokeRef.current),
     })
@@ -3206,7 +3224,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (committedCanvas.height !== pixelHeight) committedCanvas.height = pixelHeight
       markerCoverageRef.current = renderDocument(
         committedCanvas,
-        strokesRef.current,
+        paintStrokes(),
         paperStyle,
         settings.smoothing,
         pixelWidth,
@@ -3228,7 +3246,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       && !erasePatch
       && !eraseOutside
       && !activeStrokeRef.current
-      && inkPageIsHeavy(strokesRef.current)
+      && inkPageIsHeavy(paintStrokes())
     const heavyRepaint = heavyPaint && !openPaintRef.current
     // The opening page's one pass, at the layout its first frame shows.
     const openPaintLater = heavyPaint && openPaintRef.current && !openPaintNowRef.current
@@ -3247,7 +3265,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       && !inkPaintJobRef.current
       && committedCanvas.width === growRemap.from.width
       && committedCanvas.height === growRemap.from.height
-      && inkPageIsHeavy(strokesRef.current)
+      && inkPageIsHeavy(paintStrokes())
       ? planHeldInkRemap(growRemap.from, { width: pixelWidth, height: pixelHeight, virtualHeight, topPx }, growRemap.x, growRemap.y)
       : null
     // A page this board's drawing showed before a note switch, unchanged:
@@ -3266,7 +3284,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const cachedInk = cachedCandidate
       && cachedCandidate.bitmap.width === pixelWidth
       && cachedCandidate.bitmap.height === pixelHeight
-      && cachedCandidate.signature === inkModelSignature(strokesRef.current)
+      && cachedCandidate.signature === inkModelSignature(paintStrokes())
       ? cachedCandidate
       : null
     const restoreCachedInk = (entry: NonNullable<typeof cachedInk>) => {
@@ -3312,7 +3330,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       for (const band of plan.bands) {
         coverage = renderDocument(
           committedCanvas,
-          strokesRef.current,
+          paintStrokes(),
           paperStyle,
           settings.smoothing,
           pixelWidth,
@@ -3369,7 +3387,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
         markerCoverageRef.current = renderDocument(
           committedCanvas,
-          strokesRef.current,
+          paintStrokes(),
           paperStyle,
           settings.smoothing,
           pixelWidth,
@@ -3389,7 +3407,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       cancelInkPaint()
       markerCoverageRef.current = renderDocument(
         committedCanvas,
-        strokesRef.current,
+        paintStrokes(),
         paperStyle,
         settings.smoothing,
         pixelWidth,
@@ -3417,7 +3435,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // The same page as before the note switch: shown from the cache.
     } else if (heavyRepaint) {
       cancelInkPaint()
-      const strokes = strokesRef.current
+      const strokes = paintStrokes()
       committedCanvasDirtyRef.current = false
       const slice: InkPaintSlice = {
         strokes,
@@ -3458,7 +3476,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         inkPaintJobRef.current = job
         const host: InkRepaintHost<MarkerCoverage, InkPaintJob> = {
           isCurrent: (running) => inkPaintJobRef.current === running,
-          strokes: () => strokesRef.current,
+          strokes: () => paintStrokes(),
           size: () => canvasPixelSizeRef.current,
           dirty: () => committedCanvasDirtyRef.current,
           paint: (running, from) => paintInkBudgetSlice(running.buffer, slice, running.coverage, from),
@@ -4929,6 +4947,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     // Ink of a collapsed section is 0–1 of the sheet it was folded on: a left pad moves it with the paper too.
     if (addX > 0) keepHiddenSectionInkOnPage(sectionsRef.current, addX)
+    // The bands' left and right edges are x fractions of the sheet too: they follow the same remap as the ink.
+    if (remapX && keepSectionEdgesOnPage(sectionsRef.current, remapX)) setSections([...sectionsRef.current])
     const remapPose = <T extends DraftingPose>(pose: T | null): T | null => {
       if (!pose) return pose
       return mapDraftingPoints(pose, (x, y) => ({
@@ -4982,6 +5002,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       textFieldsRef.current = remappedFields
       onTextFieldsExtentRef.current?.(remappedFields)
     }
+    // Placed pictures (WorksheetLayer) keep their paper pixel the same way.
+    if (placedFollowInk && paper) paper.dispatchEvent(new CustomEvent(SHEET_ORIGIN_GROW_EVENT, { detail: { padX: addX, padY: addY } }))
     const afterBox = scroller
       ? {
         left: scroller.getBoundingClientRect().left,
@@ -9463,6 +9485,98 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const inkMovePendingRef = useRef({ dx: 0, dy: 0 })
   const inkMoveFrameRef = useRef<number | null>(null)
+  const inkProxyFrameRef = useRef(0)
+
+  /** Selections below this many points are cheap to repaint every frame; heavier ones move as a cached bitmap. */
+  const INK_DRAG_PROXY_POINTS = 1500
+
+  /** Puts the cached bitmap and the selection box where the pointer is (only once the page below is repainted). */
+  const applyInkDragProxy = useCallback((drag: NonNullable<typeof inkDragRef.current>) => {
+    const proxy = dragProxyRef.current
+    if (!proxy) return
+    let rect: SelectionRect = drag.origin
+    if (drag.kind === 'move') {
+      const shift = clampProxyShift(proxy.bounds, drag.shift.dx, drag.shift.dy)
+      proxy.translate(shift.dx, shift.dy)
+      rect = { ...drag.origin, x: drag.origin.x + shift.dx, y: drag.origin.y + shift.dy }
+    } else if (drag.applied) {
+      proxy.scale(drag.applied.anchorX, drag.applied.anchorY, drag.applied.scaleX, drag.applied.scaleY)
+      rect = drag.applied.rect
+    }
+    const style = drag.box?.style
+    if (style) {
+      style.left = `${rect.x * 100}%`
+      style.top = `${rect.y * 100}%`
+      style.width = `${rect.width * 100}%`
+      style.height = `${rect.height * 100}%`
+    }
+  }, [])
+
+  /**
+   * One animation frame of a bitmap drag: paint the selected strokes into the cache (in short slices), repaint
+   * the page without them once, then only move the cache. The page repaint of a heavy page runs as its usual
+   * sliced job, so no task of the drag grows with the number of strokes.
+   */
+  const stepInkDragProxy = useCallback(() => {
+    inkProxyFrameRef.current = 0
+    const drag = inkDragRef.current
+    const proxy = dragProxyRef.current
+    if (!drag || !proxy || drag.mode !== 'proxy') return
+    if (drag.phase === 'painting') {
+      if (!proxy.step()) { inkProxyFrameRef.current = requestAnimationFrame(stepInkDragProxy); return }
+      const hidden = new Set(selectedStrokeIndexesRef.current)
+      dragHideRef.current = { rest: strokesRef.current.filter((_, index) => !hidden.has(index)) }
+      proxy.show()
+      committedCanvasDirtyRef.current = true
+      redraw()
+      drag.phase = 'hiding'
+      inkProxyFrameRef.current = requestAnimationFrame(stepInkDragProxy)
+      return
+    }
+    if (drag.phase === 'hiding') {
+      drag.waited += 1
+      if ((committedCanvasDirtyRef.current || inkPaintJobRef.current || drawFrameRef.current !== null) && drag.waited < 120) {
+        inkProxyFrameRef.current = requestAnimationFrame(stepInkDragProxy)
+        return
+      }
+      drag.phase = 'ready'
+    }
+    applyInkDragProxy(drag)
+  }, [applyInkDragProxy, redraw])
+
+  const scheduleInkDragProxy = useCallback(() => {
+    if (!inkProxyFrameRef.current) inkProxyFrameRef.current = requestAnimationFrame(stepInkDragProxy)
+  }, [stepInkDragProxy])
+
+  /** The first real movement of a heavy selection: builds the bitmap cache. False keeps the per-frame path. */
+  const beginInkDragProxy = useCallback((drag: NonNullable<typeof inkDragRef.current>): boolean => {
+    const indexes = selectedStrokeIndexesRef.current
+    let points = 0
+    for (const stroke of strokesRef.current) points += stroke.points.length
+    const host = pageOverlayRef.current
+    if (!host || points < INK_DRAG_PROXY_POINTS) return false
+    dragProxyRef.current?.dispose()
+    const smoothing = settings.smoothing
+    const proxy = createInkDragProxy({
+      host,
+      strokes: strokesRef.current,
+      indexes,
+      scale: (window.devicePixelRatio || 1) * Math.max(0.5, viewZoomRef.current),
+      draw: (context, stroke: InkStroke, pageWidth, pageHeight, layoutWidth, coverage) => {
+        drawInkStroke(context, stroke, pageWidth, pageHeight, smoothing, 1, sourceWidthRef.current, layoutWidth, stroke.points.length, coverage ? { coverage, stamp: true } : undefined)
+      },
+      needsCoverage: (stroke: InkStroke) => inkStrokeNeedsMarkerCoverage(stroke),
+      createCoverage: createMarkerCoverage,
+    })
+    if (!proxy) return false
+    dragProxyRef.current = proxy
+    drag.phase = 'painting'
+    drag.waited = 0
+    inkMovePendingRef.current = { dx: 0, dy: 0 }
+    scheduleInkDragProxy()
+    return true
+  }, [scheduleInkDragProxy, settings.smoothing])
+
   const flushInkMove = useCallback(() => {
     if (inkMoveFrameRef.current !== null) {
       cancelAnimationFrame(inkMoveFrameRef.current)
@@ -9471,7 +9585,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const { dx, dy } = inkMovePendingRef.current
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     const drag = inkDragRef.current
-    if (!drag) return
+    if (!drag || drag.mode === 'proxy') return
     if (drag.kind === 'scale') {
       const next = drag.target
       if (!next) return
@@ -9486,9 +9600,57 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect({ ...drag.origin, x: clamp(drag.origin.x), y: clamp(drag.origin.y, 0, 8) })
   }, [commitTransformedInk])
 
+  /** Keeps the bitmap of a finished drag up until the repainted page shows the ink, so nothing blinks. */
+  const releaseInkDragProxy = useCallback((proxy: InkDragProxy) => {
+    let frames = 0
+    const wait = () => {
+      frames += 1
+      const painting = committedCanvasDirtyRef.current || inkPaintJobRef.current || drawFrameRef.current !== null
+      if (painting && frames < 120) { requestAnimationFrame(wait); return }
+      // One more frame lets the swapped bitmap reach the screen before the cache goes.
+      requestAnimationFrame(() => {
+        proxy.dispose()
+        if (dragProxyRef.current === proxy) dragProxyRef.current = null
+      })
+    }
+    requestAnimationFrame(wait)
+  }, [])
+
+  useEffect(() => () => {
+    if (inkProxyFrameRef.current) cancelAnimationFrame(inkProxyFrameRef.current)
+    dragHideRef.current = null
+    dragProxyRef.current?.dispose()
+    dragProxyRef.current = null
+  }, [])
+
   /** Ends a move or resize drag: the box shrinks back around the ink, so the next resize starts from the real edges. */
   const endInkDrag = useCallback((box: HTMLElement) => {
     const drag = inkDragRef.current
+    const proxy = dragProxyRef.current
+    if (drag?.mode === 'proxy' && proxy) {
+      if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
+      inkDragRef.current = null
+      box.style.cursor = ''
+      const indexes = selectedStrokeIndexesRef.current
+      dragHideRef.current = null
+      // The one commit of the drag: the full transform on the real strokes.
+      let rect: SelectionRect | null = null
+      if (drag.kind === 'move') {
+        const shift = clampProxyShift(proxy.bounds, drag.shift.dx, drag.shift.dy)
+        commitTransformedInk(moveInkSelection(strokesRef.current, indexes, shift.dx, shift.dy), true)
+        rect = { ...drag.origin, x: clamp(drag.origin.x + shift.dx), y: clamp(drag.origin.y + shift.dy, 0, 8) }
+      } else if (drag.applied) {
+        commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, indexes, drag.applied), true)
+        rect = boundsOfInkIndexes(strokesRef.current, indexes)
+      } else {
+        committedCanvasDirtyRef.current = true
+        scheduleRedraw()
+      }
+      if (rect) setSelectionRect(rect)
+      releaseInkDragProxy(proxy)
+      fitPageToInk()
+      return
+    }
     flushInkMove()
     inkDragRef.current = null
     box.style.cursor = ''
@@ -9499,7 +9661,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (bounds) setSelectionRect(bounds)
     }
     fitPageToInk()
-  }, [bumpInkRevision, fitPageToInk, flushInkMove])
+  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, releaseInkDragProxy, scheduleRedraw])
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -12130,7 +12292,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             )}
             {sectionBands}
             {sectionTitleBands}
-            <div className="lw-page-overlay">
+            <div className="lw-page-overlay" ref={pageOverlayRef}>
             {selectionLoop.length > 1 && selectionPurpose === 'edit' && <svg className="lw-selection-loop" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
               <polygon points={selectionLoop.map((point) => `${point.x},${point.y}`).join(' ')} />
             </svg>}
@@ -12165,6 +12327,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   handle: isInkSelectHandle(grip) ? grip : 'se',
                   base: strokesRef.current.slice(),
                   target: null,
+                  shift: { dx: 0, dy: 0 },
+                  applied: null,
+                  box: event.currentTarget,
+                  mode: 'pending',
+                  phase: 'painting',
+                  waited: 0,
                 }
               }}
               onPointerMove={(event) => {
@@ -12186,7 +12354,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   drag.committed = true
                   updateHistoryState()
                 }
+                if (drag.mode === 'pending' && drag.committed) drag.mode = beginInkDragProxy(drag) ? 'proxy' : 'live'
+                if (drag.mode === 'proxy') {
+                  // A cached bitmap of the selection moves; the strokes change once, on pointerup.
+                  if (drag.kind === 'move') {
+                    drag.shift = { dx, dy }
+                  } else {
+                    drag.applied = resizeInkRect(drag.origin, drag.handle, dx, dy, {
+                      keepProportions: event.shiftKey,
+                      pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
+                    })
+                    event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.applied.scaleX, drag.applied.scaleY)
+                  }
+                  if (drag.phase === 'ready') scheduleInkDragProxy()
+                  return
+                }
                 if (drag.kind === 'move') {
+                  if (!drag.committed) return
                   // Coalesce pointer moves into one stroke rebuild + render per animation frame.
                   const pending = inkMovePendingRef.current
                   pending.dx += dx

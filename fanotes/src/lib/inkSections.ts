@@ -573,6 +573,36 @@ export const keepHiddenSectionInkOnPage = <S extends SectionStroke>(sections: re
   return moved
 }
 
+/**
+ * A page grow on the x axis (a left pad, or a different painted width) re-normalises every stroke so the ink
+ * stays on its paper pixel: x' = (x * prev + pad) / next. The band edges are fractions of the same sheet, so they
+ * take the same map, or the bands slide with the new sheet while the ink and text boxes stay put (the first pen
+ * stroke near the left edge moved the section to the left). Bands parked in a collapsed body share the edges.
+ * Mutates in place; returns whether anything moved.
+ */
+export const keepSectionEdgesOnPage = <S extends SectionStroke>(
+  sections: readonly InkSection<S>[],
+  map: { prev: number; next: number; pad: number },
+): boolean => {
+  if (!(map.prev > 0) || !(map.next > 0) || !Number.isFinite(map.pad)) return false
+  let moved = false
+  const remap = (value: number) => (value * map.prev + map.pad) / map.next
+  const visit = (list: readonly InkSection<S>[]) => {
+    for (const section of list) {
+      const left = Number.isFinite(section.left) ? section.left : 0
+      const right = Number.isFinite(section.width) ? section.width : 1
+      const nextLeft = remap(left)
+      const nextRight = remap(right)
+      if (Math.abs(nextLeft - left) > 1e-9 || Math.abs(nextRight - right) > 1e-9) moved = true
+      section.left = nextLeft
+      section.width = nextRight
+      if (section.hidden) visit(section.hidden.sections)
+    }
+  }
+  visit(sections)
+  return moved
+}
+
 export type RoomPlan<S extends SectionStroke> = {
   /** Sheet px the page grows by; everything from the next header down moves by it. */
   growPx: number
