@@ -6,6 +6,7 @@ import { FormattingToolbar } from './FormattingToolbar'
 import type { MarkdownFormatAction } from './MarkdownEditor'
 import { applySimpleLatexButton, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import { formatTextFieldText, type TextFieldEdit } from '../lib/noteTextFieldFormat'
+import { backspaceInTextField, enterInTextField, indentInTextField } from '../lib/noteTextFieldKeys'
 import { noteLinkMarkerCss } from '../lib/noteLink'
 import {
   noteTextFieldYOnSheet,
@@ -127,8 +128,10 @@ function runTextFieldFormat(
   const edit = makeEdit(area)(start, end)
   if (edit.text.length > NOTE_TEXT_FIELD_MAX_CHARS) return
   if (!area || !replaceThroughEditor(area, edit.text)) onText(field.id, edit.text)
+  if (area && area.value === edit.text) area.setSelectionRange(edit.start, edit.end)
   requestAnimationFrame(() => {
-    if (!area) return
+    // Typed on meanwhile (fast typing, key repeat): the caret is already where that text put it.
+    if (!area || area.value !== edit.text) return
     area.focus({ preventScroll: true })
     area.setSelectionRange(edit.start, edit.end)
   })
@@ -327,7 +330,13 @@ export function NoteTextFieldLayer({
     const host = paper ?? layer
     const layoutWidth = host.offsetWidth
     const layoutHeight = host.offsetHeight
-    const zoom = readUsedSheetZoom(host)
+    // The scale the sheet is painted at right now: the sheet's zoom plus a pinch / wheel preview transform that
+    // is still on the plane. A measure that runs during a zoom (the PDF re-lays its pages on every step) must
+    // divide the rects by this, not by the zoom value written to the CSS: the two differ for frames, and a box
+    // laid out with the wrong one flew off its page for as long as the next measure took.
+    const usedZoom = readUsedSheetZoom(host)
+    const paintedZoom = !host.closest('.is-view-rotated') && layoutWidth > 1 ? host.getBoundingClientRect().width / layoutWidth : 0
+    const zoom = Number.isFinite(paintedZoom) && paintedZoom > 0.01 ? paintedZoom : usedZoom
     const paperBox = {
       layoutWidth,
       layoutHeight,
@@ -378,7 +387,7 @@ export function NoteTextFieldLayer({
         width: Math.max(96, field.width * pageWidth),
         pageWidth,
         scale: pdf && pageRect ? pageWidth / NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH : 1,
-        inverse: 1 / Math.max(zoom, 0.05),
+        inverse: 1 / Math.max(usedZoom, 0.05),
       }
     })
     setLayout((current) => (
@@ -614,6 +623,24 @@ export function NoteTextFieldLayer({
       event.stopPropagation()
       finish(event.currentTarget)
       return
+    }
+    // Lists, checklists and quotes continue like in the note editor: Enter adds the next item (an empty item
+    // ends the list), Backspace behind a marker removes it, Tab / Shift+Tab indent or outdent list items.
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+      const area = event.currentTarget
+      const [start, end] = [area.selectionStart, area.selectionEnd]
+      const plain = !event.shiftKey
+      const keyEdit = event.key === 'Enter' && plain ? (text: string) => enterInTextField(text, start, end)
+        : event.key === 'Backspace' && plain ? (text: string) => backspaceInTextField(text, start, end)
+          : event.key === 'Tab' ? (text: string) => indentInTextField(text, start, end, event.shiftKey)
+            : null
+      const edit = keyEdit?.(area.value)
+      if (edit && edit.text.length <= NOTE_TEXT_FIELD_MAX_CHARS) {
+        event.preventDefault()
+        event.stopPropagation()
+        runTextFieldFormat(field, () => () => edit, onText, area)
+        return
+      }
     }
     // Worksheets: Tab / Shift+Tab walks through the answer boxes in reading order. Before the first
     // and after the last box Tab keeps its normal meaning.

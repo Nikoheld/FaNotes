@@ -50,6 +50,8 @@ on:
       - 'fanotes/scripts/check-ink-grow-electron.mjs'
       - 'fanotes/scripts/check-text-field-position.mjs'
       - 'fanotes/scripts/check-text-field-toolbar.mjs'
+      - 'fanotes/scripts/check-text-field-zoom.mjs'
+      - 'fanotes/scripts/check-text-field-markdown.mjs'
       - 'fanotes/scripts/check-zoom-ink-registration.mjs'
       - 'fanotes/scripts/check-zoom-sections-perf.mjs'
       - '.github/workflows/famd-open-stable.yml'
@@ -100,6 +102,10 @@ jobs:
         run: npm run check:text-field-position
       - name: Text boxes use the document formatting toolbar
         run: npm run check:text-field-toolbar
+      - name: Text boxes stay visible and in place in every frame of a zoom
+        run: npm run check:text-field-zoom
+      - name: Text boxes continue lists and keep empty lines like the note editor
+        run: npm run check:text-field-markdown
       - name: Zooming keeps the handwriting on the paper in every frame
         run: npm run check:zoom-ink-registration
       - name: A pinch paints the handwriting once, not twice

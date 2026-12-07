@@ -200,11 +200,8 @@ try {
   await page.mouse.click(rect.x + rect.w * 0.2, rect.y + rect.h * 0.2)
   await settle()
   const source = '# Titel\nEin **fett** und *kursiv* mit `code` und [Web](https://example.org)\n\n- Punkt\n- [ ] Aufgabe\n\n1. eins\n2. zwei'
-  // type line by line: Enter inside the box must stay a newline
-  for (const [index, line] of source.split('\n').entries()) {
-    if (index) await page.keyboard.press('Enter')
-    if (line) await page.keyboard.type(line)
-  }
+  // Entered as one text: the Enter key continues a typed list (check-text-field-markdown.mjs), this check is about the rendering.
+  await page.keyboard.insertText(source)
   await settle()
   let now = await state()
   assert.equal(now.value, source, 'the box keeps the raw Markdown')

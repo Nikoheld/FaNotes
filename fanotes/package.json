@@ -100,6 +100,8 @@
     "check:markdown-table": "node scripts/check-markdown-table.mjs",
     "check:note-text-markdown": "node scripts/check-note-text-markdown.mjs",
     "check:text-field-toolbar": "node scripts/check-text-field-toolbar.mjs",
+    "check:text-field-zoom": "node scripts/check-text-field-zoom.mjs",
+    "check:text-field-markdown": "node scripts/check-text-field-markdown.mjs",
     "check:simple-latex": "node scripts/check-simple-latex.mjs",
     "check:note-export": "node scripts/check-note-export.mjs",
     "check:qol-night-pen-3-electron": "node scripts/check-qol-night-pen-3-electron.mjs",

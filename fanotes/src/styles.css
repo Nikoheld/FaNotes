@@ -917,6 +917,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   transition: border-color .12s ease;
 }
 .note-text-field:hover .note-text-field-render { border-color: color-mix(in srgb, var(--tf-line) 45%, transparent); }
+.note-text-field-render .note-text-md-gap { height: 1.35em; margin: 0; }
 .note-text-field-render > :first-child { margin-top: 0; }
 .note-text-field-render > :last-child { margin-bottom: 0; }
 .note-text-field-render :is(p, ul, ol, blockquote, pre, table, hr) { margin: 0 0 .45em; }

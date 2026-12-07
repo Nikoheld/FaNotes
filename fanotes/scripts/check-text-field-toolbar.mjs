@@ -176,7 +176,7 @@ try {
   const apply = async (label, run, expected) => {
     await area.focus()
     await page.keyboard.press('Control+End')
-    await page.keyboard.type('\nabc')
+    await page.keyboard.insertText('\nabc')
     const base = (await value()).slice(0, -3)
     await area.evaluate((node) => node.setSelectionRange(node.value.length - 3, node.value.length))
     await run()
