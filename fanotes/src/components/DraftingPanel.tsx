@@ -54,6 +54,8 @@ type DraftingPanelProps = {
   onHide: (kind: DraftingKind) => void
   onRecentre: (kind: DraftingKind) => void
   onCompassDraw: (event: CompassDrawEvent) => void
+  /** Opens the construction layer panel. */
+  onOpenLayers?: () => void
   onClose: () => void
   /** Desktop only: parallel shift and "through two points". */
   parallelTools?: boolean
@@ -258,6 +260,7 @@ export function DraftingPanel({
   onHide,
   onRecentre,
   onCompassDraw,
+  onOpenLayers,
   onClose,
   parallelTools = false,
   pickKind = null,
@@ -662,6 +665,7 @@ export function DraftingPanel({
             value={settings.constructionColor}
             onChange={(event) => onSettingsChange({ constructionColor: event.target.value })}
           />
+          {onOpenLayers && <button type="button" className="lw-construction-layers-open" title="Konstruktionsebenen: mehrere Ebenen für Hilfslinien anlegen, ein- und ausblenden, sperren und färben" onClick={onOpenLayers}>Ebenen</button>}
         </div>
       </ToolSectionPlain>
 

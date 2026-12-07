@@ -30,6 +30,8 @@ on:
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
+      - 'fanotes/scripts/check-construction-layers.mjs'
+      - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-pen-marker-electron.mjs'
       - 'fanotes/scripts/check-drafting-tools.mjs'
       - 'fanotes/scripts/check-ui-cleanup-electron.mjs'
@@ -124,6 +126,8 @@ jobs:
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
+      - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
+        run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; })
       - name: Marker seams, width memory and hairline pen widths
         run: npm run check:pen-marker && (npm run check:pen-marker-electron || { echo "::warning::pen marker check failed once; retrying"; npm run check:pen-marker-electron; })
       - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)

@@ -1,5 +1,7 @@
 // Ink of a note page for the website viewer: reads the saved drawing the way the app does (readSavedInkStrokes,
 // sections, symbol and figure paths) and paints it with the app's own pen code (drawInkStroke, drawPaperBackground).
+import { readConstructionLayers } from '../lib/constructionLayers'
+import { getConstructionView, setConstructionView } from '../lib/inkConstruction'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { deserializeSections, expandSection, type InkSection } from '../lib/inkSections'
 import { createMarkerCoverage, drawInkStroke, inkStrokeNeedsMarkerCoverage, FILL_BRUSH, type InkPaintStroke } from '../lib/inkStrokePaint'
@@ -85,11 +87,27 @@ const openSections = (strokes: ViewStroke[], sections: InkSection<ViewStroke>[],
   return { strokes: live, height: sheetHeight }
 }
 
+/**
+ * The layers of a drawing document, as the note's author left them: a hidden layer stays hidden and a layer keeps its
+ * colour. The viewer has no layer panel, so the saved visibility is what a reader sees. Layers of several documents
+ * (the page and its side pages) are merged by id, the first one wins.
+ */
+export const adoptConstructionLayers = (raw: unknown) => {
+  const saved = raw && typeof raw === 'object' ? (raw as { constructionLayers?: unknown }).constructionLayers : undefined
+  if (!Array.isArray(saved) || !saved.length) return
+  const known = getConstructionView().layers
+  const fresh = readConstructionLayers(saved)
+    .filter((layer) => !known.some((have) => have.id === layer.id))
+    .map((layer) => ({ id: layer.id, visible: layer.visible, color: layer.color }))
+  if (fresh.length) setConstructionView({ layers: [...known, ...fresh] })
+}
+
 /** The page's drawing document -> strokes ready to paint. Never throws: a bad document gives null. */
 export const buildViewInk = (raw: unknown, paperStyle?: unknown): ViewInk | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const doc = raw as Record<string, unknown>
   if (!Array.isArray(doc.strokes)) return null
+  adoptConstructionLayers(doc)
   if (doc.strokes.length > MAX_STROKES) throw new Error('Zu viele Striche')
   let width = clamp(finite(doc.sourceWidth, 900), 100, 8000)
   let height = clamp(finite(doc.sourceHeight, 1273), 100, 40_000)

@@ -1126,3 +1126,33 @@ Checks (`.github/workflows/fanote-desktop.yml`): `check-fanote-sessions.mjs --bi
 recovery, merges, conflict copies, 50 MB PDF timings), `check-fanote-readers.mjs` (ranged reads, AI access) and
 `check-fanote-desktop-app.mjs` (the real app under Xvfb with the flag on: tree, open/edit/pack, preview, search,
 stories, new notes, rename, reload on external change, quit and crash recovery).
+
+## Appendix A. Construction layers (ink document, 2026-12-07)
+
+Helper lines of a geometry drawing (stroke field `construction: true`, see `src/lib/inkConstruction.ts`) can be grouped
+into layers, like the layers of an image editor. All fields live in the ink (drawing) document of a page, inside
+`note.famd`, so they travel in `.fanote` archives, sync and exports without a format change.
+
+- Document fields (both missing in a note that never used layers; a plain note's file does not change):
+  - `constructionLayers`: array of `{ id, name, color?, visible, locked, order }`. `id` is a string of at most 64
+    characters, `name` at most 60 (empty = the default name), `color` is `#rrggbb` (missing = the construction colour
+    of the drafting settings), `visible` is the default a viewer starts with, `locked` stops erasing and selecting,
+    `order` is the position in the panel. At most 32 layers.
+  - `activeConstructionLayer`: the layer id new construction strokes go to.
+- Stroke field `layerId`: the layer of a construction stroke. `construction: true` is always written next to it, so an
+  app or version that does not know layers (Android, older desktop versions) still shows and keeps the stroke as an
+  ordinary construction stroke. Android keeps both fields (unknown stroke and document fields pass through,
+  `ConstructionStrokeTest`).
+- Migration: a construction stroke without `layerId` belongs to the default layer `construction` (created on demand,
+  not stored while it is the only layer, unnamed, uncoloured, visible and unlocked). A `layerId` the list lacks (an older
+  app saved the strokes without the list) gets an implicit layer with that id.
+- Visibility is a view state. Toggling it never modifies or saves the note; the desktop keeps it per note on the
+  device (`localStorage`, key `fanotes.constructionLayerView.v1`) and applies it over the saved `visible`. The saved
+  `visible` is written from the current state whenever the note is saved for another reason, so it carries the
+  author's choice to viewers (the website viewer) and to devices that never toggled the layer. It is not synced on its
+  own, so hiding a layer never causes a sync conflict.
+- Hidden layers are not painted, not exported (PDF, images, DOCX) and not hit by the eraser or the lasso; neither are
+  locked layers. Colours: a layer colour wins over the global construction colour; the stroke's own `color` is only the
+  fallback for apps that do not know layers.
+- Unknown stroke fields now survive a load and save on the desktop (`readSavedInkStrokes` keeps every key it does not
+  handle itself).

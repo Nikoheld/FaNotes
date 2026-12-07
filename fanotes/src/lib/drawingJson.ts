@@ -11,10 +11,16 @@ import { inkGeometryEpoch } from './strokeBounds'
  * the same two running sums over every sample. Any difference writes that
  * stroke again, so a missed in-place change costs time, not ink.
  */
-type CachedStroke = { epoch: number; length: number; sumA: number; sumB: number; json: string }
+type CachedStroke = { epoch: number; length: number; sumA: number; sumB: number; json: string; meta: string }
 
 const cache = new WeakMap<object, CachedStroke>()
 const STROKES_KEY = '"strokes":[]'
+
+/** Fields a tool changes without touching the points (the layer of a construction stroke, its colour). */
+const strokeMeta = (stroke: object) => {
+  const { construction, layerId, color } = stroke as { construction?: unknown; layerId?: unknown; color?: unknown }
+  return `${construction === true ? 1 : 0}|${typeof layerId === 'string' ? layerId : ''}|${typeof color === 'string' ? color : ''}`
+}
 
 type JsonPoint = { x?: unknown; y?: unknown; t?: unknown; pressure?: unknown }
 
@@ -38,13 +44,14 @@ export const strokeJson = (stroke: unknown): string => {
   if (!Array.isArray(points)) return JSON.stringify(stroke)
   const epoch = inkGeometryEpoch()
   const { sumA, sumB } = pointSums(points as JsonPoint[])
+  const meta = strokeMeta(stroke)
   const cached = cache.get(points)
   // `===`: a NaN sum (a missing time or pressure) never counts as the same.
-  if (cached && cached.epoch === epoch && cached.length === points.length && cached.sumA === sumA && cached.sumB === sumB) {
+  if (cached && cached.epoch === epoch && cached.length === points.length && cached.sumA === sumA && cached.sumB === sumB && cached.meta === meta) {
     return cached.json
   }
   const json = JSON.stringify(stroke)
-  cache.set(points, { epoch, length: points.length, sumA, sumB, json })
+  cache.set(points, { epoch, length: points.length, sumA, sumB, json, meta })
   return json
 }
 

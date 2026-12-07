@@ -4,6 +4,7 @@ import {
   Calculator,
   ChartSpline,
   Compass,
+  Layers,
   PencilRuler,
   Eye,
   EyeOff,
@@ -76,6 +77,34 @@ import { MARKER_BRUSH, brushHasKeepColor, inkColorForBrush } from '../lib/inkOpt
 import { findEnclosedFill } from '../lib/inkFill'
 import { fillCellsToSheet, fillRasterWindow, insertFillStroke, sheetToFillCell } from '../lib/inkFillInsert'
 import { getConstructionView, setConstructionView, subscribeConstructionView } from '../lib/inkConstruction'
+import {
+  addLayer,
+  applyLayerView,
+  assignStrokesToLayer,
+  constructionLayerFields,
+  countStrokesPerLayer,
+  defaultConstructionLayer,
+  DEFAULT_CONSTRUCTION_LAYER_ID,
+  dropLayerStrokes,
+  eraseSkippingProtected,
+  layerIdOfStroke,
+  layersProtectAnything,
+  layerVisibility,
+  moveLayer,
+  neighbourLayerId,
+  patchLayer,
+  readConstructionLayers,
+  readLayerView,
+  reconcileConstructionLayers,
+  removeLayer,
+  selectableIndexes,
+  setAllVisible,
+  strokeIsProtected,
+  writeLayerView,
+  type ConstructionLayer,
+} from '../lib/constructionLayers'
+import { registerConstructionCommands } from '../lib/constructionCommands'
+import { ConstructionLayersPanel, layerLabel } from './ConstructionLayersPanel'
 import { midpointMarkSegments, midpointMarkWidth, midpointOf, snapMidpointTap } from '../lib/inkMidpoint'
 import { ART_COLOR_CHOICES, PEN_COLOR_CHOICES, QUICK_ART_COLOR_CHOICES, migratePenColor, migrateRecentColors } from '../lib/inkPalette'
 import { mountPenPointer } from '../lib/penPointer'
@@ -159,7 +188,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   console.groupEnd()
 }
 import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
-import { uiText } from '../i18n'
+import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
@@ -854,6 +883,8 @@ type InkStroke = Stroke & {
   keepColor?: boolean
   /** Helper line of a construction (compass, construction mode): coloured and hidden by the construction view. */
   construction?: boolean
+  /** Construction layer id (lib/constructionLayers.ts). Always set together with `construction`. */
+  layerId?: string
   symbolId?: ArtSymbolId
   symbolRotation?: number
   /** Configured math stamp. Paths are rebuilt from these, so a reload keeps the same figure. */
@@ -945,6 +976,9 @@ type DrawingDocument = {
   inkHistory?: EncodedInkHistory<InkStroke>
   /** PDF notes: the page column the ink was placed against (lib/pdfInkSheet.ts, lib/pdfInkLayout.ts). */
   pdfLayout?: PdfSheetLayoutRecord
+  /** Construction layers (lib/constructionLayers.ts). Missing in a note that never used layers. */
+  constructionLayers?: ConstructionLayer[]
+  activeConstructionLayer?: string
 }
 
 export type DrawingSavePayload = {
@@ -2275,8 +2309,40 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [draftingSettings.showConstruction, draftingSettings.constructionColor])
   useEffect(() => subscribeConstructionView(() => {
     committedCanvasDirtyRef.current = true
+    // An export picture drawn before the change would still show the old layers.
+    exportCacheRef.current = null
     redrawRef.current(true)
   }), [])
+
+  // Construction layers of this note. Names, colours, locks, order and the active layer are saved with the page;
+  // which layers this device shows is a per-device view state (lib/constructionLayers.ts).
+  const [constructionLayers, setConstructionLayersState] = useState<ConstructionLayer[]>(() => [defaultConstructionLayer()])
+  const [activeLayerId, setActiveLayerIdState] = useState(DEFAULT_CONSTRUCTION_LAYER_ID)
+  const [layersPanelOpen, setLayersPanelOpen] = useState(false)
+  const layersRef = useRef(constructionLayers)
+  const activeLayerRef = useRef(activeLayerId)
+  const layerNoteKeyRef = useRef('')
+  useEffect(() => {
+    setConstructionView({
+      layers: constructionLayers.map((layer) => ({ id: layer.id, visible: layer.visible, color: layer.color })),
+    })
+  }, [constructionLayers])
+  // The view is a module singleton: a board that goes away leaves no layers behind for the next note.
+  useEffect(() => () => setConstructionView({ layers: [] }), [])
+  const ensureLayerVisibleRef = useRef<() => void>(() => {})
+  /** What a new construction stroke is tagged with: the construction flag, the active layer and that layer's colour. */
+  const constructionStrokeFields = () => {
+    const layer = layersRef.current.find((candidate) => candidate.id === activeLayerRef.current) ?? layersRef.current[0]
+    ensureLayerVisibleRef.current()
+    return {
+      construction: true as const,
+      layerId: layer?.id ?? DEFAULT_CONSTRUCTION_LAYER_ID,
+      color: layer?.color ?? draftingSettingsRef.current.constructionColor,
+    }
+  }
+  /** Eraser and lasso leave construction strokes of hidden or locked layers (and all of them while construction is hidden) alone. */
+  const constructionProtects = () => layersProtectAnything(layersRef.current, draftingSettingsRef.current.showConstruction)
+  const strokeIsLayerProtected = (stroke: InkStroke) => strokeIsProtected(stroke, layersRef.current, draftingSettingsRef.current.showConstruction)
 
   /** One setter for all three tools; keeps the refs in step so pointer code sees the pose immediately. */
   const updateDraftingPick = useCallback((next: DraftingPick | null) => {
@@ -3938,6 +4004,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     ) => {
       if (cancelled || token !== inkOpenTokenRef.current) return
       strokesRef.current = strokes
+      // Construction layers: the saved list (missing in a note that never used layers), one for every layer id a
+      // stroke uses that the list lacks, and what this device chose to show.
+      layerNoteKeyRef.current = sourceId ?? ''
+      const loadedLayers = applyLayerView(
+        reconcileConstructionLayers(readConstructionLayers(raw.constructionLayers), strokes),
+        readLayerView(sourceId ?? ''),
+      )
+      const loadedActive = typeof raw.activeConstructionLayer === 'string' && loadedLayers.some((layer) => layer.id === raw.activeConstructionLayer)
+        ? raw.activeConstructionLayer
+        : loadedLayers[0].id
+      layersRef.current = loadedLayers
+      activeLayerRef.current = loadedActive
+      setConstructionLayersState(loadedLayers)
+      setActiveLayerIdState(loadedActive)
       sectionsRef.current = loadedSections
       setSections(loadedSections)
       setSectionPlacing(null)
@@ -5629,13 +5709,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const anchor = eraserAnchorRef.current
     const samples = anchor ? [anchor, ...points] : points
     const before = strokesRef.current
-    const next = (eraserMode === 'stroke' ? applyStrokeErase : applyToolErase)(
-      strokesRef.current,
+    const eraseWith = (list: InkStroke[]) => (eraserMode === 'stroke' ? applyStrokeErase : applyToolErase)(
+      list,
       samples,
       eraserSize,
       sourceWidthRef.current,
       sourceHeightRef.current,
     )
+    const next = constructionProtects()
+      ? eraseSkippingProtected(strokesRef.current, strokeIsLayerProtected, eraseWith)
+      : eraseWith(strokesRef.current)
     const last = points.at(-1)
     if (last) eraserAnchorRef.current = last
     const foreign = foreignEraseRef.current
@@ -7234,7 +7317,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       // Konstruktionsmodus: the stroke is a helper line in the construction colour.
       if (draftingSettingsRef.current.constructionMode) {
-        activeStrokeRef.current = { ...activeStrokeRef.current, construction: true, color: draftingSettingsRef.current.constructionColor }
+        activeStrokeRef.current = { ...activeStrokeRef.current, ...constructionStrokeFields() }
       }
       // The live slice has to sit under the visible sheet before the first
       // sample paints; a scroll since the last plan may have left it behind.
@@ -7532,7 +7615,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (selectionPurpose === 'math-correction') setMathCorrectorEnabled(false)
         return
       }
-      const loopIndexes = strokesTouchingLasso(strokesRef.current, editLoop)
+      const touched = strokesTouchingLasso(strokesRef.current, editLoop)
+      const loopIndexes = constructionProtects()
+        ? selectableIndexes(strokesRef.current, touched, layersRef.current, draftingSettingsRef.current.showConstruction)
+        : touched
       if (!loopIndexes.length) {
         setSelectionMode(selectionPurpose === 'edit')
         setSelectionRect(null)
@@ -7727,7 +7813,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const withConstruction = (stroke: InkStroke): InkStroke => {
     const drafting = draftingSettingsRef.current
     return drafting.compassConstruction || drafting.constructionMode
-      ? { ...stroke, construction: true, color: drafting.constructionColor }
+      ? { ...stroke, ...constructionStrokeFields() }
       : stroke
   }
 
@@ -8757,6 +8843,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       sections: sectionsRef.current.length ? serializeSections(sectionsRef.current) : undefined,
       ...(inkHistory ? { inkHistory } : {}),
       ...(pdfLayout ? { pdfLayout } : {}),
+      ...constructionLayerFields(layersRef.current, activeLayerRef.current, strokesRef.current),
     }
     return {
       id: drawingIdRef.current,
@@ -9817,6 +9904,112 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The focused button vanishes with the selection; keep keyboard shortcuts alive.
     queueMicrotask(() => boardRef.current?.focus({ preventScroll: true }))
   }, [bumpInkRevision, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+
+  // ── Construction layers ────────────────────────────────────────────────────────────────────────
+  /**
+   * Takes a new layer list. A change of what this device shows (`view`) is stored on the device only; any other
+   * change (names, colours, locks, order, the active layer, adding, deleting) is part of the note and is saved.
+   */
+  const commitLayers = useCallback((next: ConstructionLayer[], options: { active?: string; scope: 'view' | 'note' }) => {
+    layersRef.current = next
+    setConstructionLayersState(next)
+    if (options.active !== undefined && options.active !== activeLayerRef.current) {
+      activeLayerRef.current = options.active
+      setActiveLayerIdState(options.active)
+    }
+    writeLayerView(drawingIdRef.current || layerNoteKeyRef.current, layerVisibility(next))
+    if (options.scope === 'note') {
+      setDirty(true)
+      bumpInkRevision({ redrawCommitted: false, updateTranscript: false })
+    }
+  }, [bumpInkRevision, setDirty])
+
+  const layerColorOf = useCallback((id: string) => (
+    layersRef.current.find((layer) => layer.id === id)?.color ?? draftingSettingsRef.current.constructionColor
+  ), [])
+
+  const setLayerVisible = useCallback((id: string, visible: boolean) => {
+    commitLayers(patchLayer(layersRef.current, id, { visible }), { scope: 'view' })
+  }, [commitLayers])
+
+  ensureLayerVisibleRef.current = () => {
+    const active = layersRef.current.find((layer) => layer.id === activeLayerRef.current)
+    if (active && !active.visible) setLayerVisible(active.id, true)
+  }
+
+  const pushInkUndo = useCallback(() => {
+    undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+      ? selectionOriginRef.current
+      : inkEditUndoSnapshot(strokesRef.current))
+    if (undoRef.current.length > 80) undoRef.current.shift()
+    redoRef.current = []
+  }, [])
+
+  const addConstructionLayer = useCallback(() => {
+    const word = translateUiText('Konstruktion')
+    let number = layersRef.current.length + 1
+    while (layersRef.current.some((layer) => layer.name === `${word} ${number}`)) number += 1
+    const created = addLayer(layersRef.current, `${word} ${number}`)
+    if (created) commitLayers(created.layers, { active: created.id, scope: 'note' })
+  }, [commitLayers])
+
+  const deleteConstructionLayer = useCallback((id: string, moveTo: string | null) => {
+    const layers = layersRef.current
+    if (layers.length < 2 || !layers.some((layer) => layer.id === id)) return
+    const target = moveTo && moveTo !== id && layers.some((layer) => layer.id === moveTo) ? moveTo : null
+    const before = strokesRef.current
+    const next = dropLayerStrokes(before, layers, id, target ? { id: target, color: layerColorOf(target) } : null)
+    const changed = next.length !== before.length || next.some((stroke, index) => stroke !== before[index])
+    if (changed) {
+      pushInkUndo()
+      selectionOriginRef.current = null
+      selectionMovedRef.current = true
+      noteErasedInkRef.current(before, next)
+      strokesRef.current = next
+      selectedStrokeIndexesRef.current = []
+      setSelectionRect(null)
+      committedCanvasDirtyRef.current = true
+      scheduleRedraw()
+      updateHistoryState()
+    }
+    const remaining = removeLayer(layers, id)
+    commitLayers(remaining, {
+      active: activeLayerRef.current === id ? (target ?? remaining[0].id) : activeLayerRef.current,
+      scope: 'note',
+    })
+    if (changed) bumpInkRevision()
+  }, [bumpInkRevision, commitLayers, layerColorOf, pushInkUndo, scheduleRedraw, updateHistoryState])
+
+  /** Lasso action: puts the selected strokes on a layer (and makes them construction strokes). */
+  const moveSelectedInkToLayer = useCallback((layerId: string) => {
+    const indexes = selectedStrokeIndexesRef.current
+    if (!indexes.length || !layersRef.current.some((layer) => layer.id === layerId)) return
+    pushInkUndo()
+    selectionOriginRef.current = null
+    selectionMovedRef.current = true
+    strokesRef.current = assignStrokesToLayer(strokesRef.current, indexes, layerId, layerColorOf(layerId))
+    if (layersRef.current.find((layer) => layer.id === layerId)?.visible === false) setLayerVisible(layerId, true)
+    committedCanvasDirtyRef.current = true
+    scheduleRedraw()
+    setDirty(true)
+    updateHistoryState()
+    bumpInkRevision()
+  }, [bumpInkRevision, layerColorOf, pushInkUndo, scheduleRedraw, setDirty, setLayerVisible, updateHistoryState])
+
+  const [layerMoveOpen, setLayerMoveOpen] = useState(false)
+  const layerCounts = layersPanelOpen ? countStrokesPerLayer(strokesRef.current, constructionLayers) : {}
+
+  // Commands for pen buttons and shortcuts (lib/constructionCommands.ts).
+  useEffect(() => registerConstructionCommands({
+    toggleConstructionMode: () => updateDraftingSettings({ constructionMode: !draftingSettingsRef.current.constructionMode }),
+    nextConstructionLayer: () => commitLayers(layersRef.current, { active: neighbourLayerId(layersRef.current, activeLayerRef.current, 1), scope: 'view' }),
+    previousConstructionLayer: () => commitLayers(layersRef.current, { active: neighbourLayerId(layersRef.current, activeLayerRef.current, -1), scope: 'view' }),
+    toggleActiveLayerVisibility: () => {
+      const active = layersRef.current.find((layer) => layer.id === activeLayerRef.current)
+      if (active) setLayerVisible(active.id, !active.visible)
+    },
+    toggleAllConstructionVisibility: () => updateDraftingSettings({ showConstruction: !draftingSettingsRef.current.showConstruction }),
+  }), [commitLayers, setLayerVisible, updateDraftingSettings])
 
   /** Arrow keys move the selected ink by a small step (Shift: bigger); one undo step per burst of key presses. */
   const nudgeSelectedInk = useCallback((dx: number, dy: number) => {
@@ -11288,6 +11481,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     graph: { icon: ChartSpline, label: 'Funktionsgraph einfügen', title: 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', active: graphPanelOpen, onClick: toggleGraphPanel },
     midpoint: { icon: Diameter, label: 'Mittelpunkt', title: 'Mittelpunkt: zwei Punkte antippen, die Mitte wird markiert', active: tapTool === 'midpoint', onClick: toggleMidpoint },
     constructionMode: { icon: PencilRuler, label: 'Konstruktionsmodus', title: 'Konstruktionsmodus: Alles, was du mit dem Stift zeichnest, wird in der Konstruktionsfarbe gezeichnet', active: draftingSettings.constructionMode, toggle: true, onClick: () => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode }) },
+    constructionLayers: { icon: Layers, label: 'Konstruktionsebenen', title: 'Konstruktionsebenen: mehrere Ebenen für Hilfslinien anlegen, ein- und ausblenden, sperren und färben', active: layersPanelOpen, onClick: () => setLayersPanelOpen((open) => !open) },
     constructionVisible: { icon: draftingSettings.showConstruction ? Eye : EyeOff, label: 'Konstruktion anzeigen', title: 'Konstruktionslinien ein- oder ausblenden (nur die Ansicht: nichts wird gelöscht; Exporte folgen der Einstellung)', active: draftingSettings.showConstruction, toggle: true, onClick: () => updateDraftingSettings({ showConstruction: !draftingSettings.showConstruction }) },
     laser: { icon: Crosshair, label: 'Laserpointer', title: 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', active: tool === 'laser', onClick: activateLaser },
     mathSolver: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: Calculator, label: 'Mathe-Löser', title: 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', active: mathSolverEnabled, onClick: toggleMathSolver } : null,
@@ -11761,7 +11955,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           {barInkTools.map(([id, entry]) => {
             const Icon = entry.icon
             return (
-              <button key={id} type="button" className={entry.active ? 'is-active' : ''} aria-pressed={entry.active} title={entry.title} aria-label={entry.label} disabled={entry.disabled} onClick={entry.onClick}>
+              <button key={id} type="button" className={entry.active ? 'is-active' : ''} aria-pressed={entry.active} title={entry.title} aria-label={entry.label} data-ink-tool={id} disabled={entry.disabled} onClick={entry.onClick} onContextMenu={id === 'constructionMode' ? (event) => { event.preventDefault(); setLayersPanelOpen(true) } : undefined}>
                 <Icon size={16} /> <span className="lw-tool-label">{entry.label}</span>
               </button>
             )
@@ -11997,8 +12191,52 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           onResetParallel={resetParallelShift}
           onParallelStep={stepParallelShift}
           onCompassDraw={handleCompassDraw}
+          onOpenLayers={() => setLayersPanelOpen(true)}
           onClose={() => updateDraftingSettings({ panelOpen: false })}
         />,
+      )}
+
+      {layersPanelOpen && (!inline || inputActive) && createPortal(
+        <ConstructionLayersPanel
+          layers={constructionLayers}
+          activeId={activeLayerId}
+          counts={layerCounts}
+          defaultColor={draftingSettings.constructionColor}
+          constructionMode={draftingSettings.constructionMode}
+          onActive={(id) => commitLayers(layersRef.current, { active: id, scope: 'view' })}
+          onVisible={setLayerVisible}
+          onLocked={(id, locked) => commitLayers(patchLayer(layersRef.current, id, { locked }), { scope: 'note' })}
+          onColor={(id, color) => {
+            commitLayers(patchLayer(layersRef.current, id, { color: color ?? undefined }), { scope: 'note' })
+            // Strokes keep a fallback colour for other apps: follow the layer.
+            const fallback = layerColorOf(id)
+            const next = strokesRef.current.map((stroke) => (
+              stroke.construction === true && layerIdOfStroke(layersRef.current, stroke) === id && stroke.color !== fallback
+                ? { ...stroke, color: fallback }
+                : stroke
+            ))
+            if (next.some((stroke, index) => stroke !== strokesRef.current[index])) {
+              pushInkUndo()
+              strokesRef.current = next
+              committedCanvasDirtyRef.current = true
+              scheduleRedraw()
+              updateHistoryState()
+              bumpInkRevision()
+            }
+          }}
+          onRename={(id, name) => {
+            const layer = layersRef.current.find((candidate) => candidate.id === id)
+            if (layer && name.trim() !== (layer.name || layerLabel(layer, layersRef.current.indexOf(layer)))) commitLayers(patchLayer(layersRef.current, id, { name }), { scope: 'note' })
+          }}
+          onAdd={addConstructionLayer}
+          onDelete={deleteConstructionLayer}
+          onReorder={(id, toIndex) => commitLayers(moveLayer(layersRef.current, id, toIndex), { scope: 'note' })}
+          onShowAll={() => { updateDraftingSettings({ showConstruction: true }); commitLayers(setAllVisible(layersRef.current, true), { scope: 'view' }) }}
+          onHideAll={() => commitLayers(setAllVisible(layersRef.current, false), { scope: 'view' })}
+          onToggleMode={() => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode })}
+          onClose={() => setLayersPanelOpen(false)}
+        />,
+        document.body,
       )}
 
       {graphPanelOpen && (!inline || inputActive) && (inline ? (node: ReactNode) => createPortal(node, document.body) : (node: ReactNode) => node)(
@@ -12494,6 +12732,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
                   {aiAskOn && <button type="button" className="lw-ai-ask" onClick={(event) => askAiAboutStrokes(selectedStrokeIndexesRef.current, event.currentTarget)} title={uiText('Mit AI beantworten: die Handschrift als Bild an deinen AI-Anbieter senden', 'Answer with AI: send the handwriting to your AI provider as a picture')} aria-label={uiText('Mit AI beantworten', 'Answer with AI')}><Sparkles size={14} /></button>}
+                  {(constructionLayers.length > 1 || layersPanelOpen || draftingSettings.constructionMode) && (
+                    <span className="lw-layer-move">
+                      <button type="button" aria-haspopup="menu" aria-expanded={layerMoveOpen} onClick={() => setLayerMoveOpen((open) => !open)} title="Auswahl auf eine Konstruktionsebene verschieben" aria-label="Auf Ebene verschieben" data-layer-move><Layers size={14} /></button>
+                      {layerMoveOpen && (
+                        <span className="lw-layer-move-menu" role="menu" aria-label="Ebene wählen">
+                          {constructionLayers.map((layer, index) => (
+                            <button key={layer.id} type="button" role="menuitem" data-layer-move-to={layer.id} onClick={() => { moveSelectedInkToLayer(layer.id); setLayerMoveOpen(false) }}>
+                              <i style={{ background: layer.color ?? draftingSettings.constructionColor }} /><span data-i18n-ignore>{layerLabel(layer, index)}</span>
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                    </span>
+                  )}
                   <button type="button" onClick={copySelectedInk} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
                   <button type="button" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
                   <button type="button" className="lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
@@ -13066,7 +13318,7 @@ const drawingBoardStyles = `
 .lw-drafting-group-actions .lw-draw-icon.is-active{color:#fff;background:#c45b2d}
 .lw-drafting-rows{display:flex;flex-direction:column;gap:6px}
 .lw-drafting-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
-.lw-construction-colour{gap:6px}.lw-construction-colour>span{font-size:12px;color:var(--text-muted)}.lw-construction-swatch{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--border-strong);padding:0;cursor:pointer}.lw-construction-swatch.is-active{outline:2px solid var(--accent);outline-offset:1px}.lw-construction-colour input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--border-strong);border-radius:6px;background:none;cursor:pointer}
+.lw-construction-layers-open{border:1px solid var(--border-strong);background:var(--panel);color:var(--text);border-radius:6px;height:24px;padding:0 8px;cursor:pointer;font:inherit;font-size:12px}.lw-layer-move{position:relative;display:inline-flex}.lw-layer-move-menu{position:absolute;top:100%;left:0;z-index:5;display:flex;flex-direction:column;min-width:150px;margin-top:4px;padding:4px;background:var(--panel-strong,var(--panel));border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow)}.lw-layer-move-menu button{display:flex;align-items:center;gap:6px;justify-content:flex-start;height:26px;padding:0 8px;white-space:nowrap}.lw-layer-move-menu i{width:10px;height:10px;border-radius:50%;border:1px solid var(--border-strong)}.lw-construction-colour{gap:6px}.lw-construction-colour>span{font-size:12px;color:var(--text-muted)}.lw-construction-swatch{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--border-strong);padding:0;cursor:pointer}.lw-construction-swatch.is-active{outline:2px solid var(--accent);outline-offset:1px}.lw-construction-colour input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--border-strong);border-radius:6px;background:none;cursor:pointer}
 .lw-drafting-segment{display:flex;align-items:center;gap:6px}
 .lw-drafting-segment>span,.lw-drafting-field>span{color:var(--text-muted,#9999a7);font-size: 12px;white-space:nowrap}
 .lw-drafting-panel .lw-segmented{display:flex;padding:2px;border-radius:9px}

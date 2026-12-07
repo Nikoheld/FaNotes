@@ -63,7 +63,7 @@ export const BUILTIN_PROFILES: readonly BuiltinProfile[] = [
     aliases: ['mathematik', 'mathe', 'math', 'maths', 'mathematics', 'm', 'amat', 'anwendungen der mathematik', 'angewandte mathematik', 'applied mathematics', 'algebra', 'geometrie', 'analysis'],
     surfaces: {
       format: { bar: [...FORMAT_TEXT, 'highlight', 'superscript', 'subscript', 'mathBlock', ...LISTS], more: ['latex', 'table', 'strike', 'inlineCode', 'link', 'checklist', 'quote'] },
-      ink: { bar: ['write', 'draw', 'eraser', 'lasso', 'figures', 'ruler', 'setSquare', 'compass', 'constructionMode', 'graph'], more: ['constructionVisible', 'fill', 'midpoint', 'mathSolver', 'mathChecker', 'textToHandwriting'] },
+      ink: { bar: ['write', 'draw', 'eraser', 'lasso', 'figures', 'ruler', 'setSquare', 'compass', 'constructionMode', 'graph'], more: ['constructionLayers', 'constructionVisible', 'fill', 'midpoint', 'mathSolver', 'mathChecker', 'textToHandwriting'] },
       pdf: { bar: ['search', 'thumbs', 'sidePages'], more: ['markSelection'] },
     },
   },
@@ -72,7 +72,7 @@ export const BUILTIN_PROFILES: readonly BuiltinProfile[] = [
     aliases: ['physik', 'phys', 'phy', 'ph', 'physics'],
     surfaces: {
       format: { bar: [...FORMAT_TEXT, 'highlight', 'superscript', 'subscript', 'mathBlock', ...LISTS], more: ['latex', 'table', 'strike', 'link', 'checklist', 'quote'] },
-      ink: { bar: ['write', 'draw', 'eraser', 'lasso', 'figures', 'ruler', 'setSquare', 'graph'], more: ['compass', 'constructionMode', 'constructionVisible', 'midpoint', 'fill', 'mathSolver', 'mathChecker', 'textToHandwriting'] },
+      ink: { bar: ['write', 'draw', 'eraser', 'lasso', 'figures', 'ruler', 'setSquare', 'graph'], more: ['compass', 'constructionMode', 'constructionLayers', 'constructionVisible', 'midpoint', 'fill', 'mathSolver', 'mathChecker', 'textToHandwriting'] },
       pdf: { bar: ['search', 'thumbs', 'sidePages'], more: ['markSelection'] },
     },
   },
