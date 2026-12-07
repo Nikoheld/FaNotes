@@ -581,13 +581,19 @@ const brushPasses = (brush: string): readonly InkPaintPass[] => {
     case 'watercolor':
       return [{ widthFactor: 1.48, alpha: .11 }, { widthFactor: 1.14, alpha: .17 }, { widthFactor: .78, alpha: .27 }]
     case 'marker':
-      // Fully opaque: two same-colour marker strokes that overlap or touch must read as one
-      // even surface. A pass alpha below 1 doubles up where they meet and shows as a line.
-      return OPAQUE_PASS
+      return [{ widthFactor: 1, alpha: .9 }]
     default:
       return OPAQUE_PASS
   }
 }
+
+/**
+ * The passes this renderer paints. `brushPasses` is the table shared with the Rust raster
+ * (checked against it by the width vectors); the Marker is painted fully opaque here: two
+ * same-colour marker strokes that overlap must read as one even surface, and a pass alpha
+ * below 1 doubles up where they meet and shows as a line.
+ */
+const paintPasses = (brush: string): readonly InkPaintPass[] => (brush === 'marker' ? OPAQUE_PASS : brushPasses(brush))
 
 const inkBrushOf = (stroke: Pick<InkPaintStroke, 'purpose' | 'brush'>) => (
   stroke.purpose === 'art' ? stroke.brush ?? 'fineliner' : 'fineliner'
@@ -619,7 +625,7 @@ export const inkStrokeIsTranslucent = (
   if (opacity < .999) return true
   // An opaque marker that keeps the colour beneath is cut out of the coverage on a scratch layer.
   if (brush === 'marker' && stroke.keepColor === true) return true
-  return brushPasses(brush).some((pass) => pass.alpha < .999)
+  return paintPasses(brush).some((pass) => pass.alpha < .999)
 }
 
 /** Per-pass alpha of a see-through stroke. Null when the stroke is opaque. */
@@ -628,7 +634,7 @@ export const translucentPassAlphas = (
 ): readonly number[] | null => {
   if (!inkStrokeIsTranslucent(stroke)) return null
   const opacity = inkOpacityOf(stroke)
-  return brushPasses(inkBrushOf(stroke)).map((pass) => opacity * pass.alpha)
+  return paintPasses(inkBrushOf(stroke)).map((pass) => opacity * pass.alpha)
 }
 
 /**
@@ -642,7 +648,7 @@ export const inkBrushPlan = (
   return {
     brush,
     opacity: inkOpacityOf(stroke),
-    passes: brush === 'calligraphy' || brush === FILL_BRUSH ? OPAQUE_PASS : brushPasses(brush),
+    passes: brush === 'calligraphy' || brush === FILL_BRUSH ? OPAQUE_PASS : paintPasses(brush),
     markerLike: markerBrush(brush),
   }
 }
@@ -1165,7 +1171,7 @@ export const drawInkStroke = (
     noteInkSegments(to - from)
   }
 
-  const passes = brush === 'calligraphy' ? OPAQUE_PASS : brushPasses(brush)
+  const passes = brush === 'calligraphy' ? OPAQUE_PASS : paintPasses(brush)
   const constantWidth = !stroke.pressureEnabled
   const translucent = inkStrokeIsTranslucent(stroke)
   let compositeBox: { x: number; y: number; w: number; h: number; ex: number; ey: number } | null = null
