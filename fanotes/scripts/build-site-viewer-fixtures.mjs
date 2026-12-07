@@ -173,6 +173,8 @@ const richFamd = famd.serializeFamd(richMarkdown, payload(inkDoc, {
   textFields: [
     { id: 'tf-1', page: 1, x: 0.55, y: 0.12, width: 0.38, text: 'Typed **box** with $x^2$ and a [[link]]', fontSize: 18, color: '#2563c9', aspect: 1.4146 },
     { id: 'tf-2', page: 1, x: 0.1, y: 0.86, width: 0.4, text: 'Second box, bold', fontSize: 16, bold: true, aspect: 1.4146 },
+    // Empty lines: two between the lines, one more at the end (the app shows each of them).
+    { id: 'tf-3', page: 1, x: 0.55, y: 0.3, width: 0.38, text: 'First line\n\n\nAfter two blank lines\n- item\n- item two\n', fontSize: 16, aspect: 1.4146 },
   ],
   annotations: [
     { kind: 'callout', id: 'an-1', page: 1, ax: 0.2, ay: 0.3, lx: 0.55, ly: 0.2, text: 'Look here', color: '#1d4ed8', num: 1 },
