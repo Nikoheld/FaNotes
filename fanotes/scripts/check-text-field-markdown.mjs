@@ -194,7 +194,12 @@ const typeLines = async (...lines) => {
     if (line) await page.keyboard.type(line)
   }
 }
-const clear = async () => { await area().focus(); await page.keyboard.press('Control+A'); await page.keyboard.press('Delete') }
+const clear = async () => {
+  await area().focus()
+  await area().fill('')
+  await page.waitForFunction((id) => document.querySelector(`[data-note-text-field="${id}"]`)?.value === '', BOX, { timeout: 5000 })
+  await sleep(150)
+}
 
 let failure = null
 try {
