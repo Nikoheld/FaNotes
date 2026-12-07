@@ -9,6 +9,7 @@ import { translateSyncLogText } from '../lib/sync/logText'
 import type { ProfilePort } from '../lib/sync/profile'
 import type { AppSettings } from '../types'
 import { ProfileSettingsCard } from './ProfileSettingsCard'
+import { SchoolSettingsCard } from './SchoolSettingsCard'
 
 type Props = {
   engine: SyncEngine
@@ -389,6 +390,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
           {logOpen && <ul className="sync-log">{syncState.log.slice().reverse().slice(0, 40).map((entry) => <li key={`${entry.at}-${entry.text}`} className={`is-${entry.level}`}><time>{formatWhen(entry.at)}</time><span data-i18n-ignore>{translateSyncLogText(entry.text)}</span></li>)}</ul>}
         </div>
       )}
+      <SchoolSettingsCard settings={settings} onChange={update} />
     </>
   )
 }

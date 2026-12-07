@@ -3847,6 +3847,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-row, .cal-list form { display: flex; align-items: center; gap: 6px; }
 .cal-row i { width: 8px; height: 8px; border-radius: 99px; flex: none; }
 .cal-row input[type="text"], .cal-list input, .cal-search input, .cal-editor input, .cal-editor select, .cal-editor textarea { width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); }
+.cal-row input[type="checkbox"] { width: auto; flex: none; margin: 0; }
 .cal-list form { padding: 4px; border: 1px solid var(--border); border-radius: 8px; }
 .cal-file { margin-top: auto; padding: 8px 10px; text-align: left; }
 .cal-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -3890,6 +3891,26 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-agenda header button, .cal-editor-actions button { background: transparent; }
 .cal-agenda-item { display: grid; grid-template-columns: 8px auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .cal-agenda-item i { width: 8px; height: 8px; border-radius: 99px; }
+.cal-agenda-item.is-school { grid-template-columns: 8px auto minmax(0, 1fr) auto auto; }
+/* Kanti+ layer: read-only lessons, exams and school events next to the own calendars. */
+.cal-row-school span { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-event.is-school { cursor: pointer; border-left-width: 3px; }
+.cal-event.is-exam { border-left-width: 4px; }
+.cal-event.is-cancelled, .cal-chip.is-cancelled, .cal-agenda-item.is-cancelled { opacity: 0.62; background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--text-muted) 16%, transparent) 6px 7px); }
+.cal-event.is-cancelled b, .cal-chip.is-cancelled, .cal-agenda-item.is-cancelled strong { text-decoration: line-through; text-decoration-thickness: 1px; }
+.cal-event.is-substituted, .cal-event.is-moved, .cal-event.is-changed, .cal-event.is-added { border-style: dashed; }
+.cal-badge { display: inline-block; margin-top: 1px; padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 650; line-height: 16px; letter-spacing: 0.02em; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel-strong)); white-space: nowrap; }
+.is-cancelled .cal-badge, .cal-badge.is-state { background: color-mix(in srgb, var(--danger) 22%, var(--panel-strong)); }
+.is-exam .cal-badge { background: color-mix(in srgb, var(--danger) 18%, var(--panel-strong)); }
+.cal-event .cal-badge { margin: 0 0 0 4px; }
+.cal-event b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-school-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-school-card { gap: 8px; }
+.cal-school-card header { display: flex; align-items: center; gap: 8px; }
+.cal-school-card header strong { flex: 1; min-width: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-school-card header i { width: 10px; height: 10px; border-radius: 99px; flex: none; }
+.cal-school-card p { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-muted); font-size: 13px; }
+.cal-school-card .cal-primary { align-self: flex-start; margin-top: 4px; }
 .cal-empty, .cal-status, .cal-error, .cal-loading { padding: 8px 14px; }
 .cal-error { color: var(--danger); }
 .cal-status { display: flex; align-items: center; gap: 10px; }

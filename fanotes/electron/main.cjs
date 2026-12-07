@@ -44,7 +44,7 @@ const {
 // Ozone is chosen in Chromium C++ before most JS runs. Mutate argv/env first.
 applyLinuxOzoneLaunchEnvironment()
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
 // QA only (never in a packaged build): lets an e2e run pretend to be another version, e.g. to test the "Was ist neu" card after an upgrade.
 if (!app.isPackaged && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(process.env.FANOTES_QA_VERSION ?? '')) app.getVersion = () => process.env.FANOTES_QA_VERSION
 const crypto = require('node:crypto')
@@ -165,6 +165,7 @@ const {
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
+const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
@@ -471,6 +472,9 @@ const IPC = Object.freeze({
   revealInFolder: 'fanotes:reveal-in-folder',
   showFanoteContents: 'fanotes:fanote-show-contents',
   openExternal: 'fanotes:open-external',
+  schoolFetch: 'fanotes:school-fetch',
+  schoolNotify: 'fanotes:school-notify',
+  schoolOpen: 'fanotes:school-open',
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
   shareOpenPending: 'fanotes:share-open-pending',
@@ -534,6 +538,11 @@ const DEFAULT_SETTINGS = Object.freeze({
   osSearchEnabled: true,
   syncHandwritingModel: false,
   syncNoteHistory: false,
+  schoolNotify: true,
+  schoolNotifyGrades: true,
+  schoolNotifyTimetable: true,
+  schoolNotifyExams: true,
+  schoolNotifyShowGrade: false,
   syncAttachments: true,
   shareMode: 'copy',
   shareRecent: '',
@@ -8413,6 +8422,11 @@ function registerIpcHandlers() {
   })
 
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))
+  {
+    const school = createSchoolBridge({ Notification, getWindow: () => mainWindow, env: process.env, packaged: app.isPackaged })
+    handle(IPC.schoolFetch, school.schoolFetch)
+    handle(IPC.schoolNotify, school.schoolNotify)
+  }
   registerAddonIpc(handle, createAddonStore(path.join(app.getPath('userData'), 'addons')))
   registerSyncIpc(handle, createSyncHost({
     // .fanote archives: settled working copies are packed before a scan; an archive the sync wrote or removed
