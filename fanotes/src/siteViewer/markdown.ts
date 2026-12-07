@@ -11,6 +11,7 @@ const FORBIDDEN_TAGS = new Set([
   'audio', 'video', 'source', 'track', 'canvas', 'dialog', 'template', 'noscript', 'portal', 'slot',
 ])
 const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'srcset', 'data', 'background', 'ping'])
+const STYLE_CARRIER = 'data-vw-style'
 const WORKSHEET_MARKER = /^\s*<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->\s*$/u
 
 export type MarkdownImageSource = { source: string; url: string | null; remote: boolean }
@@ -85,7 +86,11 @@ const safeUrl = (value: string, allowRemote: boolean): boolean => {
  * every tag and attribute that can run code or load something, and return the nodes. Nothing here trusts the first pass.
  */
 export const cleanHtml = (html: string, options: { allowRemoteImages: boolean }): DocumentFragment => {
-  const parsed = new DOMParser().parseFromString(`<!doctype html><body>${html}`, 'text/html')
+  // DOMParser documents inherit the page's policy, so a style attribute in the markup is reported even though the
+  // document is inert. The attribute is renamed in the string (attribute values are quoted and never hold a quote) and
+  // applied through the CSSOM below.
+  const carried = html.replace(/(<[a-zA-Z][^<>]*?\s)style=("[^"]*")/giu, `$1${STYLE_CARRIER}=$2`)
+  const parsed = new DOMParser().parseFromString(`<!doctype html><body>${carried}`, 'text/html')
   const fragment = document.createDocumentFragment()
   const walk = (element: Element) => {
     for (const child of [...element.children]) {
@@ -110,7 +115,7 @@ export const cleanHtml = (html: string, options: { allowRemoteImages: boolean })
       for (const attribute of [...child.attributes]) {
         const name = attribute.name.toLowerCase()
         const value = attribute.value
-        if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+        if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction' || name === 'style') {
           child.removeAttribute(attribute.name)
         } else if (URL_ATTRIBUTES.has(name)) {
           const ok = name === 'href'
@@ -119,8 +124,14 @@ export const cleanHtml = (html: string, options: { allowRemoteImages: boolean })
               ? safeUrl(value, options.allowRemoteImages)
               : false
           if (!ok) child.removeAttribute(attribute.name)
-        } else if (name === 'style' && /url\s*\(|expression|@import|javascript:|behavior|-moz-binding/iu.test(value)) {
+        } else if (name === STYLE_CARRIER) {
           child.removeAttribute(attribute.name)
+          // The page's policy has style-src 'self': a style attribute that arrives as markup is blocked (and reported),
+          // one set through the CSSOM is not. The declarations are parsed by the browser; anything that can load or run
+          // is dropped first.
+          if (!/url\s*\(|expression|@import|javascript:|behavior|-moz-binding|image-set|\\/iu.test(value)) {
+            ;(child as HTMLElement).style.cssText = value
+          }
         }
       }
       if (tag === 'a') {

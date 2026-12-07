@@ -18,7 +18,7 @@
     if (!file) return
     document.body.dataset.viewerState = 'loading'
     try {
-      core ||= await import('./viewer-core.js?v=20261207.1')
+      core ||= await import('./viewer-core.js?v=20261207.2')
     } catch {
       fail('Der Viewer konnte nicht geladen werden.')
       document.body.dataset.viewerState = 'error'

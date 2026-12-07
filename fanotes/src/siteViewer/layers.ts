@@ -26,7 +26,10 @@ const color = (value: unknown, fallback: string) => (typeof value === 'string' &
 
 const svgElement = <K extends keyof SVGElementTagNameMap>(name: K, attributes: Record<string, string | number>) => {
   const element = document.createElementNS(SVG, name)
-  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value))
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key === 'style') throw new Error('Style attributes are set through the CSSOM')
+    element.setAttribute(key, String(value))
+  }
   return element
 }
 
@@ -217,7 +220,10 @@ export const buildPdfMarkLayer = (
       const [a, b] = [shape.points[0], shape.points[1]]
       svg.append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: '#c48a12', 'stroke-width': 1.6 }))
     } else {
-      svg.append(svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: '#ffd65a', 'fill-opacity': 0.55, style: 'mix-blend-mode:multiply' }))
+      const polygon = svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: '#ffd65a', 'fill-opacity': 0.55 })
+      // The page's policy forbids a style attribute set as text; the CSSOM is allowed.
+      polygon.style.mixBlendMode = 'multiply'
+      svg.append(polygon)
     }
   }
   return svg
@@ -247,6 +253,6 @@ export const buildSandboxedHtml = (html: string): HTMLIFrameElement => {
   frame.setAttribute('loading', 'lazy')
   frame.title = 'Importierte Seite'
   const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; font-src data:">'
-  frame.srcdoc = `<!doctype html><meta charset="utf-8">${policy}<base target="_blank"><style>body{margin:12px;font:14px/1.5 system-ui,sans-serif;color:#222;background:#fff}img{max-width:100%}</style>${html}`
+  frame.srcdoc = `<!doctype html><meta charset="utf-8">${policy}<base target="_blank">${html}`
   return frame
 }

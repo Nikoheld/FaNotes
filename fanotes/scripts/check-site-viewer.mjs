@@ -78,6 +78,22 @@ if (!chromium || !playwright) {
   process.exit(0)
 }
 
+// Response headers exactly as production sends them: nginx adds them (fanotes-site/deploy/fanotes-fasrv.conf), the Node
+// server does not. A location's own add_header set replaces the server-level one, as in nginx.
+const nginx = readFileSync(path.resolve(app, '../fanotes-site/deploy/fanotes-fasrv.conf'), 'utf8')
+const httpsServer = nginx.slice(nginx.indexOf('listen 443 ssl'))
+const headerLines = (block) => [...block.matchAll(/^\s*add_header\s+(\S+)\s+"([^"]*)"/gmu)].map((m) => [m[1].toLowerCase(), m[2]])
+const locationBlock = (prefix) => {
+  const start = httpsServer.indexOf(`location ^~ ${prefix} {`)
+  if (start < 0) return null
+  const end = httpsServer.indexOf('\n    }', start)
+  return httpsServer.slice(start, end)
+}
+const serverHeaders = headerLines(httpsServer.slice(0, httpsServer.indexOf('location ')))
+const headersFor = (pathname) => {
+  const own = pathname.startsWith('/viewer/') ? locationBlock('/viewer/') : null
+  return Object.fromEntries(own ? headerLines(own) : serverHeaders)
+}
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.wasm': 'application/wasm' }
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
@@ -85,7 +101,7 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(publicDir)) { res.writeHead(403).end(); return }
   if (url.pathname.endsWith('/')) file = path.join(file, 'index.html')
   if (!existsSync(file)) { res.writeHead(404).end(); return }
-  res.writeHead(200, { 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file))
+  res.writeHead(200, { ...headersFor(url.pathname), 'content-type': types[path.extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file))
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const base = `http://127.0.0.1:${server.address().port}`
@@ -99,6 +115,8 @@ try {
     const problems = []
     const outside = []
     page.on('pageerror', (error) => problems.push(String(error)))
+    page.on('console', (message) => { if (/Content Security Policy|violates the following|Refused to/iu.test(message.text())) problems.push(`${message.text().slice(0, 160)} @ ${message.location().url}:${message.location().lineNumber}`) })
+    await page.addInitScript(() => { document.addEventListener('securitypolicyviolation', (event) => { (window.__csp ??= []).push(`${event.violatedDirective} ${event.blockedURI} ${event.sourceFile}:${event.lineNumber}:${event.columnNumber} ${event.sample}`) }) })
     page.on('request', (request) => { if (!request.url().startsWith(base) && !request.url().startsWith('blob:') && !request.url().startsWith('data:')) outside.push(request.method() + ' ' + request.url()) })
     await page.goto(`${base}/viewer/`)
     await page.setInputFiles('#file', path.join(fixtures, name))
@@ -107,10 +125,12 @@ try {
     const state = await page.evaluate(() => document.body.dataset.viewerState)
     assert.equal(state, expectError ? 'error' : 'ready', `${name}: state ${state}`)
     assert.deepEqual(problems, [], `${name}: page errors`)
+    assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], `${name}: content security policy violations`)
     assert.deepEqual(outside, [], `${name}: requests leaving the page`)
     assert.equal(await page.evaluate(() => window.__pwned), undefined, `${name}: a script of the note ran`)
     return page
   }
+  const noViolations = async (page, name) => assert.deepEqual(await page.evaluate(() => window.__csp ?? []), [], `${name}: policy violations after use`)
   const inkPixels = (page, selector = '.vw-ink') => page.evaluate((sel) => {
     let count = 0
     for (const canvas of document.querySelectorAll(sel)) {
@@ -128,6 +148,7 @@ try {
     const html = await page.evaluate(() => document.querySelector('.vw-text').innerHTML)
     for (const needle of ['<table', '<strong', 'katex', '<sup', '<sub', '<blockquote', '<li']) assert.ok(html.includes(needle), `rich note html has ${needle}`)
     assert.ok(!/<script|\sonerror=|href="javascript:/iu.test(html), 'rich note html is clean')
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.vw-text .katex *')].some((element) => element.style.length > 0)), 'math keeps its sizes (styles set through the CSSOM)')
     assert.ok(!html.includes('tracker.invalid'), 'remote image blocked by default')
     assert.ok(await page.locator('.vw-field').count() >= 2, 'text fields')
     assert.ok(await page.locator('.vw-callout, .vw-stamp, .vw-legend').count() >= 2, 'annotations')
@@ -148,10 +169,10 @@ try {
     await page.click('[data-act="theme"]')
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.vw-page')).backgroundColor), 'rgb(251, 252, 255)')
-    // remote images load only on request
-    await page.click('[data-banner-remote]')
-    await page.waitForTimeout(300)
+    // remote images are never loaded (the page policy allows only the archive's own pictures)
+    assert.ok((await page.locator('[data-banner-text]').innerText()).length > 5, 'blocked remote image is reported')
     if (shots) await page.screenshot({ path: path.join(shots, 'desktop-rich-dark.png') })
+    await noViolations(page, 'rich-note')
     await page.close()
   }
   // PDF note with annotations on the right pages, side pages, preview toggle
@@ -171,6 +192,7 @@ try {
     await next.click()
     await page.waitForTimeout(900)
     assert.equal(await page.inputValue('[data-page-input]'), '2')
+    await noViolations(page, 'pdf-note')
     await page.close()
   }
   for (const [name, check] of [
