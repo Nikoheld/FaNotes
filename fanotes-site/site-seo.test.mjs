@@ -126,6 +126,24 @@ test('origin gzip covers sitemap and svg and varies on the encoding', () => {
   }
 })
 
+test('only the note viewer may compile WebAssembly, and no page gets unsafe-eval', () => {
+  const fanotes = readFileSync(join(root, 'deploy/fanotes-fasrv.conf'), 'utf8')
+  const policies = [...fanotes.matchAll(/add_header Content-Security-Policy "([^"]*)"/gu)].map((match) => match[1])
+  for (const policy of policies) assert.doesNotMatch(policy, /'unsafe-eval'/u)
+  const viewer = fanotes.split(/\n    location /u).find((block) => block.startsWith('^~ /viewer/ {'))
+  assert.ok(viewer, 'location ^~ /viewer/ exists')
+  const policy = /add_header Content-Security-Policy "([^"]*)"/u.exec(viewer)?.[1] ?? ''
+  const scriptSrc = /(?:^|; )script-src ([^;]*)/u.exec(policy)?.[1] ?? ''
+  assert.equal(scriptSrc, "'self' 'wasm-unsafe-eval'")
+  assert.match(policy, /(?:^|; )style-src 'self'(?:;|$)/u, 'no inline styles, not even for the viewer')
+  assert.match(policy, /(?:^|; )img-src 'self' data: blob:(?:;|$)/u)
+  assert.match(policy, /(?:^|; )frame-ancestors 'none'(?:;|$)/u)
+  assert.match(viewer, /proxy_pass http:\/\/127\.0\.0\.1:18185;/u)
+  // The server-level policy and every other API location keep the strict script policy.
+  const others = policies.filter((candidate) => candidate !== policy && /script-src 'self' 'wasm-unsafe-eval'/u.test(candidate))
+  assert.equal(others.length, 1, 'only /notes/ (the web app) shares the wasm allowance')
+})
+
 test('server maps .xml and serves the HTML 404 to crawlers', () => {
   const server = readFileSync(join(root, 'server.mjs'), 'utf8')
   assert.ok(server.includes("['.xml', 'application/xml; charset=utf-8']"))

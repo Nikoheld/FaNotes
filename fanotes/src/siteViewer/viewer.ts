@@ -334,10 +334,8 @@ export class NoteViewer {
     const note = this.note
     const text = q<HTMLElement>('[data-banner-text]', this.banner)
     const action = q<HTMLButtonElement>('[data-banner-action]', this.banner)
-    const remote = q<HTMLButtonElement>('[data-banner-remote]', this.banner)
     const messages: string[] = []
     action.hidden = true
-    remote.hidden = true
     if (note && this.mode === 'preview') {
       if (note.readOnly) messages.push(t('Diese Datei braucht eine neuere FaNotes-Version. Angezeigt wird die Vorschau (preview.pdf).'))
       else messages.push(t('Angezeigt wird die Vorschau (preview.pdf), nicht die Seiten der Notiz.'))
@@ -355,8 +353,6 @@ export class NoteViewer {
     if (note?.broken.size) messages.push(t('Das Archiv enthält beschädigte Einträge: {names}.', { names: [...note.broken].slice(0, 4).join(', ') }))
     if (this.blocked.count && this.mode === 'pages') {
       messages.push(t('{n} externe Bilder wurden nicht geladen.', { n: this.blocked.count }))
-      remote.hidden = false
-      remote.textContent = t('Externe Bilder laden')
     }
     this.banner.hidden = messages.length === 0
     text.textContent = messages.join(' ')
@@ -582,10 +578,6 @@ export class NoteViewer {
     })
     q<HTMLButtonElement>('[data-banner-action]', this.banner).addEventListener('click', () => {
       this.mode = this.mode === 'preview' ? 'pages' : 'preview'
-      void this.rebuild()
-    })
-    q<HTMLButtonElement>('[data-banner-remote]', this.banner).addEventListener('click', () => {
-      this.allowRemote = true
       void this.rebuild()
     })
     this.pageInput.addEventListener('change', () => this.goTo((Number(this.pageInput.value) || 1) - 1))
