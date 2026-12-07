@@ -398,7 +398,7 @@ try {
   assert.match(mainSource, /spellcheck:\s*false/u, 'Die lokale FaNotes-Prüfung darf Chromiums native Wörterbuchprozesse beim Start nicht laden.')
   assert.doesNotMatch(mainSource, /setSpellCheckerLanguages|configureSpellChecker/u, 'Native Chromium-Wörterbücher würden CPU und I/O doppelt zur lokalen Prüfung verbrauchen.')
   assert.match(mainSource, /const updaterTimer = setTimeout\(\(\) => \{[\s\S]*?\}, 5_000\)/u, 'Der Auto-Updater muss weit außerhalb des interaktiven Startfensters bleiben.')
-  assert.match(mainSource, /protectedSettingsOnDisk/u, 'Geschützte AI-Schlüssel dürfen den Linux-Keyring nicht während des normalen Starts wecken.')
+  assert.match(mainSource, /secretSettings\(\)\.fromDisk/u, 'Geschützte AI-Schlüssel dürfen den Linux-Keyring nicht während des normalen Starts wecken.')
   assert.match(mainSource, /handle\(IPC\.loadSecureSettings/u, 'Geschützte AI-Schlüssel werden erst beim Öffnen des AI-Menüs geladen.')
   assert.match(mainSource, /async function readFastTreeDirectory/u)
   assert.match(mainSource, /function treeCachePath/u)

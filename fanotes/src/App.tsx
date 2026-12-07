@@ -6233,6 +6233,15 @@ export default function App({ startupBootstrap }: AppProps) {
     if (settingsRef.current.experimentalHomeworkApi) void loadSecureSettings()
   }, [bootstrap?.vaultPath, loadSecureSettings])
 
+  // The AI actions and "Answer with AI" need the saved key: read the protected secrets shortly after start once an AI
+  // provider is set up (not for everyone: on Linux this wakes the keyring).
+  const aiProviderSetUp = hasConnectedAiProvider(settings)
+  useEffect(() => {
+    if (!bootstrap?.vaultPath || !aiProviderSetUp || window.fanotes.platform === 'web') return undefined
+    const timer = window.setTimeout(() => { void loadSecureSettings().catch(() => undefined) }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [bootstrap?.vaultPath, aiProviderSetUp, loadSecureSettings])
+
   // Document search: one local index per vault, filled in the background.
   // It starts only after the file tree is on screen and the renderer is idle: opening the index
   // (IndexedDB, a second tree scan, the OCR host) used to compete with the first paint on slow machines.
@@ -6316,9 +6325,10 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Opens the AI actions where the text is: the selection menu (or the action named by `actionId`). */
   const openAiActions = useCallback((actionId?: string) => {
+    void loadSecureSettings().catch(() => undefined)
     setPaletteOpen(false)
     setAiActionsRequest((current) => ({ token: (current?.token ?? 0) + 1, ...(actionId ? { actionId } : {}) }))
-  }, [])
+  }, [loadSecureSettings])
 
   /** Changes the open note without the editor (handwriting selections). Returns an undo for the toast. */
   const transformActiveNote = useCallback((change: (doc: string) => string) => {

@@ -459,6 +459,7 @@ const IPC = Object.freeze({
   aiCancel: 'fanotes:ai-cancel',
   aiStream: 'fanotes:ai-stream',
   aiCapabilities: 'fanotes:ai-capabilities',
+  aiCli: 'fanotes:ai-cli',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -608,6 +609,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   lmStudioModel: '',
   lmStudioApiToken: '',
   aiProvider: 'lmstudio',
+  aiProviderOrder: '',
+  aiCliProviders: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: '',
   ollamaApiToken: '',
@@ -642,15 +645,17 @@ const SECRET_SETTING_KEYS = Object.freeze([
   'openCodePassword',
   'homeworkApiSecret',
 ])
-const ENCRYPTED_SETTING_PREFIX = 'fanotes-secret-v1:'
-let plaintextSecretsNeedScrub = false
-
-function encryptionAvailable() {
-  try {
-    return safeStorage.isEncryptionAvailable()
-  } catch {
-    return false
-  }
+// API keys survive restarts, updates and a settings reset: system keyring first, a private-file fallback otherwise
+// (secret-settings.cjs). The AI provider setup is what a full reset keeps.
+const AI_SECRET_SETTING_KEYS = Object.freeze(['lmStudioApiToken', 'ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword'])
+const AI_KEPT_SETTING_KEYS = Object.freeze([
+  ...AI_SECRET_SETTING_KEYS, 'aiProvider', 'aiProviderOrder', 'aiCliProviders', 'lmStudioBaseUrl', 'lmStudioModel', 'ollamaBaseUrl', 'ollamaModel',
+  'openAiModel', 'geminiModel', 'anthropicModel', 'grokModel', 'grokUsage', 'grokBuildExpiresAt', 'openCodeBaseUrl', 'openCodeModel', 'openCodeUsername',
+])
+let secretSettingsInstance = null
+function secretSettings() {
+  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, keys: SECRET_SETTING_KEYS, warn: (message) => console.warn(message) })
+  return secretSettingsInstance
 }
 
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.famd'])
@@ -872,9 +877,7 @@ let aiProviderModule = null
 let grokBuildLogin = null
 let postStartupWorkStarted = false
 let appDataResetInProgress = false
-let protectedSettingsLoaded = false
 let protectedSettingsLoadPromise = null
-const protectedSettingsOnDisk = new Map()
 const fileWriteQueues = new Map()
 const logicalFileWriteQueues = new Map()
 const fileMutationBarriers = new Map()
@@ -1164,74 +1167,26 @@ function applyExperimentalHandwritingGate(settings) {
 }
 
 function settingsForDisk(settings, { preserveProtectedSecrets = true } = {}) {
-  const encoded = { ...settings }
-  for (const key of SECRET_SETTING_KEYS) {
-    const value = encoded[key]
-    if (typeof value === 'string' && value) {
-      if (encryptionAvailable()) {
-        encoded[key] = `${ENCRYPTED_SETTING_PREFIX}${safeStorage.encryptString(value).toString('base64')}`
-      } else if (preserveProtectedSecrets && protectedSettingsOnDisk.has(key)) {
-        encoded[key] = protectedSettingsOnDisk.get(key)
-      } else {
-        encoded[key] = ''
-        console.warn(`FaNotes: „${key}“ wird ohne verfügbaren Systemschlüsselbund nicht gespeichert.`)
-      }
-      continue
-    }
-    if (preserveProtectedSecrets && !protectedSettingsLoaded && protectedSettingsOnDisk.has(key)) {
-      encoded[key] = protectedSettingsOnDisk.get(key)
-    }
-  }
-  return encoded
+  return secretSettings().forDisk(settings, { preserve: preserveProtectedSecrets })
 }
 
 function settingsFromDisk(candidate) {
-  if (!isPlainObject(candidate)) return candidate
-  const decoded = { ...candidate }
-  for (const key of SECRET_SETTING_KEYS) {
-    const value = decoded[key]
-    if (typeof value !== 'string' || !value) continue
-    if (!value.startsWith(ENCRYPTED_SETTING_PREFIX)) {
-      plaintextSecretsNeedScrub = true
-      if (encryptionAvailable()) continue
-      decoded[key] = ''
-      console.warn(`FaNotes: Der unverschlüsselte Schlüssel „${key}“ wurde verworfen, weil kein Systemschlüsselbund verfügbar ist.`)
-      continue
-    }
-    // Linux safeStorage may wake the desktop keyring and D-Bus service. Keep
-    // that work completely outside ordinary note startup and preserve the
-    // encrypted value across unrelated setting writes.
-    protectedSettingsOnDisk.set(key, value)
-    decoded[key] = ''
-  }
-  return decoded
+  return isPlainObject(candidate) ? secretSettings().fromDisk(candidate) : candidate
 }
 
 function secureSettingsSnapshot() {
   return Object.fromEntries(SECRET_SETTING_KEYS.map((key) => [key, currentSettings[key] ?? '']))
 }
 
+// Linux safeStorage may wake the desktop keyring and D-Bus service, so the stored secrets are read on demand (the AI
+// settings, the AI actions) and not during ordinary note startup. A save before that keeps the stored values.
 async function loadSecureSettings() {
   await readConfig()
-  if (protectedSettingsLoaded || !protectedSettingsOnDisk.size) {
-    protectedSettingsLoaded = true
-    return secureSettingsSnapshot()
-  }
-  if (!safeStorage.isEncryptionAvailable()) return secureSettingsSnapshot()
   protectedSettingsLoadPromise ??= Promise.resolve().then(() => {
-    const secrets = {}
-    for (const key of SECRET_SETTING_KEYS) {
-      const value = protectedSettingsOnDisk.get(key)
-      if (!value) continue
-      try {
-        secrets[key] = safeStorage.decryptString(Buffer.from(value.slice(ENCRYPTED_SETTING_PREFIX.length), 'base64'))
-      } catch {
-        secrets[key] = ''
-        console.warn(`FaNotes: Der geschützte AI-Schlüssel „${key}“ konnte nicht entschlüsselt werden und wurde verworfen.`)
-      }
-    }
-    currentSettings = { ...currentSettings, ...secrets }
-    protectedSettingsLoaded = true
+    const { secrets } = secretSettings().load()
+    // A value typed or saved in this session wins over the stored one.
+    const fresh = Object.fromEntries(Object.entries(secrets).filter(([key]) => !currentSettings[key]))
+    currentSettings = { ...currentSettings, ...fresh }
     protectedSettingsLoadPromise = null
     return secureSettingsSnapshot()
   }).catch((error) => {
@@ -1834,8 +1789,7 @@ function readConfig() {
           const migrated = currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
-          if (plaintextSecretsNeedScrub || migrated) {
-            plaintextSecretsNeedScrub = false
+          if (secretSettings().takeNeedsRewrite() || migrated) {
             void persistConfig().catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
           }
         }
@@ -8253,6 +8207,16 @@ function registerIpcHandlers() {
     aiProviderModule.cancelAiRequest(requestId)
   })
 
+  // Subscription CLIs: installed / signed-in state and the CLI's own login in a terminal window.
+  handle(IPC.aiCli, async (_event, request) => {
+    aiProviderModule ??= require('./ai-provider.cjs')
+    const aiCli = require('./aiCli.cjs')
+    const provider = request && typeof request === 'object' ? request.provider : ''
+    if (!aiCli.isCliProvider(provider)) throw new Error('Unbekannter AI-Anbieter.')
+    if (request.action === 'login') return aiCli.startCliLogin(provider)
+    return aiCli.cliStatus(provider)
+  })
+
   handle(IPC.aiCapabilities, async (_event, provider) => {
     aiProviderModule ??= require('./ai-provider.cjs')
     return aiProviderModule.CAPABILITIES[provider] ?? null
@@ -8288,23 +8252,23 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
       const previousSettings = { ...currentSettings }
-      const nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
+      let nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
       const clearProtectedSecrets = options?.clearProtectedSecrets === true
+      if (clearProtectedSecrets) {
+        // "Standard wiederherstellen" wipes the other protected secrets but never the AI provider setup and its keys.
+        nextSettings = { ...nextSettings, ...Object.fromEntries(AI_KEPT_SETTING_KEYS.map((key) => [key, previousSettings[key]]).filter(([, value]) => value !== undefined)) }
+        secretSettings().clear(AI_SECRET_SETTING_KEYS)
+      } else if (options?.secretsLoaded !== true) {
+        // The renderer had not read the secrets yet (its copy is blank): a blank value is not a request to delete.
+        for (const key of SECRET_SETTING_KEYS) if (nextSettings[key] === '' && previousSettings[key]) nextSettings[key] = previousSettings[key]
+      }
       try {
-        await persistConfig({
-          vaultPath: currentVaultPath,
-          settings: nextSettings,
-          preserveProtectedSecrets: !clearProtectedSecrets,
-        })
+        await persistConfig({ vaultPath: currentVaultPath, settings: nextSettings, preserveProtectedSecrets: true })
         currentSettings = nextSettings
         diagnosticsService()?.applySettings(currentSettings)
         applyThemeToShell(currentSettings.theme)
         void localMcpHost().apply(currentSettings).catch(() => {})
         void applyOsSearch()
-        if (clearProtectedSecrets) {
-          protectedSettingsOnDisk.clear()
-          protectedSettingsLoaded = true
-        }
       } catch (error) {
         currentSettings = previousSettings
         throw error

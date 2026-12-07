@@ -290,6 +290,10 @@ export type AppSettings = {
   lmStudioModel: string
   lmStudioApiToken: string
   aiProvider: AiProviderId
+  /** Comma-separated provider ids: the first connected one is the default, the rest are fallbacks. */
+  aiProviderOrder: string
+  /** Comma-separated subscription CLI provider ids that are switched on. */
+  aiCliProviders: string
   ollamaBaseUrl: string
   ollamaModel: string
   ollamaApiToken: string
@@ -658,7 +662,10 @@ export type LmStudioTransformResult = {
   }
 }
 
-export type AiProviderId = 'lmstudio' | 'ollama' | 'openai' | 'gemini' | 'anthropic' | 'grok' | 'opencode'
+export type AiProviderId = 'lmstudio' | 'ollama' | 'openai' | 'gemini' | 'anthropic' | 'grok' | 'opencode' | 'claudecli' | 'codexcli' | 'geminicli'
+
+/** State of a subscription CLI; `loggedIn` is null when it could not be determined. */
+export type AiCliState = { installed: boolean; path: string; loggedIn: boolean | null; label: string; install: string; docs: string }
 
 export type AiConnection = {
   provider: AiProviderId
@@ -687,7 +694,7 @@ export type AiModel = LmStudioModel & {
 export type AiErrorCode =
   | 'unreachable' | 'unauthorized' | 'noCredit' | 'rateLimit' | 'modelMissing' | 'noModel' | 'loadFailed'
   | 'timeout' | 'stalled' | 'cancelled' | 'contextTooLong' | 'notVision' | 'badResponse' | 'empty'
-  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl'
+  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl' | 'cliMissing' | 'cliLoggedOut' | 'cliFailed'
 
 /** What a provider can do; the UI and the callers read this instead of branching on the provider id. */
 export type AiCapabilities = {
@@ -724,6 +731,8 @@ export type AiChatRequest = {
   temperature?: number
   /** Id chosen by the caller; `onAiStream` events and `aiCancel` use it. */
   requestId?: string
+  /** Other connected providers, in order: tried when the main one fails for network, login, rate-limit or 5xx reasons. */
+  fallbacks?: AiConnection[]
 }
 
 export type AiChatResult = {
@@ -734,6 +743,8 @@ export type AiChatResult = {
   stats: { inputTokens?: number; outputTokens?: number }
   /** True when the model stopped at the token limit. */
   truncated: boolean
+  /** Set when a fallback provider answered: the provider that failed first. */
+  fallbackFrom?: AiProviderId
 }
 
 /** Progress of a request that has a `requestId`; sent from the main process while the call is running. */
@@ -763,9 +774,10 @@ export type AiAskPayload = {
   requestId?: string
   /** The whole note or PDF text, as context; long documents are cut around the selection. */
   context?: string
+  fallbacks?: AiConnection[]
 }
 
-export type AiAskResult = { answer: string; provider: AiProviderId; model: string }
+export type AiAskResult = { answer: string; provider: AiProviderId; model: string; fallbackFrom?: AiProviderId }
 
 export type ServerBackupState = {
   supported: boolean
@@ -1045,6 +1057,8 @@ export type FaNotesApi = {
   onAiStream?: (callback: (event: AiStreamEvent) => void) => () => void
   /** Static capabilities of a provider. */
   aiCapabilities?: (provider: AiProviderId) => Promise<AiCapabilities>
+  /** Subscription CLI (Claude Code, Codex, Gemini CLI): state, or its own login in a terminal window. Desktop only. */
+  aiCli?: (request: { action: 'status' | 'login'; provider: AiProviderId }) => Promise<AiCliState | { started: boolean; reason?: string }>
   grokBuild: (request: {
     action: 'start' | 'status' | 'take' | 'cancel' | 'refresh'
     refreshToken?: string

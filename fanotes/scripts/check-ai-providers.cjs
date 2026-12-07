@@ -257,7 +257,7 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   for (const key of ['ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword']) assert.match(browserApi, new RegExp(`delete safeSettings\\.${key}`, 'u'))
   assert.match(browserProvider, /connection\.grokUsage === 'build'/u)
   assert.match(browserProvider, /Desktop-App/u)
-  assert.match(main, /safeStorage\.encryptString/u)
+  assert.match(require('node:fs').readFileSync(path.join(__dirname, '..', 'electron', 'secret-settings.cjs'), 'utf8'), /safeStorage\.encryptString/u)
   assert.match(main, /'grokApiKey'/)
   assert.match(main, /'grokBuildAccessToken'/)
   assert.match(main, /'grokBuildRefreshToken'/)

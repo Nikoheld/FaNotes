@@ -123,7 +123,11 @@ const SETTINGS_SCHEMA = Object.freeze({
   lmStudioBaseUrl: { type: 'string', max: 2048 },
   lmStudioModel: { type: 'string', max: 500 },
   lmStudioApiToken: { type: 'string', max: 4096 },
-  aiProvider: { type: 'enum', values: ['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode'] },
+  aiProvider: { type: 'enum', values: ['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode', 'claudecli', 'codexcli', 'geminicli'] },
+  // Provider order: the first connected one is the default, the others are the fallbacks. Comma-separated provider ids.
+  aiProviderOrder: { type: 'string', max: 200 },
+  // Subscription CLIs the user switched on (the CLI itself keeps the login). Comma-separated provider ids.
+  aiCliProviders: { type: 'string', max: 100 },
   ollamaBaseUrl: { type: 'string', max: 2048 },
   ollamaModel: { type: 'string', max: 500 },
   ollamaApiToken: { type: 'string', max: 4096 },

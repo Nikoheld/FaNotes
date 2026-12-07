@@ -124,6 +124,7 @@ const CHANNELS = Object.freeze({
   aiCancel: 'fanotes:ai-cancel',
   aiStream: 'fanotes:ai-stream',
   aiCapabilities: 'fanotes:ai-capabilities',
+  aiCli: 'fanotes:ai-cli',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -198,6 +199,7 @@ const CHANNELS = Object.freeze({
 })
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+let secretsDelivered = false
 
 const api = Object.freeze({
   bootstrap: () => invoke(CHANNELS.bootstrap),
@@ -331,6 +333,7 @@ const api = Object.freeze({
   aiChat: (request) => invoke(CHANNELS.aiChat, request),
   aiCancel: (requestId) => invoke(CHANNELS.aiCancel, requestId),
   aiCapabilities: (provider) => invoke(CHANNELS.aiCapabilities, provider),
+  aiCli: (request) => invoke(CHANNELS.aiCli, request),
   onAiStream: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, message) => callback(message)
@@ -339,8 +342,9 @@ const api = Object.freeze({
   },
   grokBuild: (request) => invoke(CHANNELS.grokBuild, request),
   mcpLocal: (request) => invoke(CHANNELS.mcpLocal, request),
-  loadSecureSettings: () => invoke(CHANNELS.loadSecureSettings),
-  saveSettings: (settings, options) => invoke(CHANNELS.saveSettings, settings, options),
+  loadSecureSettings: () => invoke(CHANNELS.loadSecureSettings).then((secrets) => { secretsDelivered = true; return secrets }),
+  // Once the protected secrets reached this renderer, its copy is complete and a blank key means "deleted".
+  saveSettings: (settings, options) => invoke(CHANNELS.saveSettings, settings, secretsDelivered ? { ...options, secretsLoaded: true } : options),
   resetAppData: () => invoke(CHANNELS.resetAppData),
   getUpdateState: () => invoke(CHANNELS.updateGetState),
   checkForUpdates: () => invoke(CHANNELS.updateCheck),
