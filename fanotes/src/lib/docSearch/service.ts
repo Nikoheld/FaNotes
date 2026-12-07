@@ -5,13 +5,11 @@
  */
 import type { DocIndex, DocRecord, SearchResult } from './docIndex'
 import { createBrowserExtractor, listSearchDocuments, OCR_ENGINE_ID, type DocSearchHostApi } from './extract'
-import { useExtendedDesktopOcrModel } from '../resourceLimits'
 import { DocIndexer, type IndexerProgress } from './indexer'
 import { openDocSearchStore, vaultKeyFor } from './store'
-import { openOcrCache, type OcrCacheStore } from './ocrCache'
+import { waitForQuietInput, watchInput } from '../inputQuiet'
+import { noteOcrDemand, ocrEngineKey, ocrHostWorkers, recognizeLine, setOcrHostWorkers, sharedOcrCache } from './ocrShared'
 
-/** Input this recent means "the user is working"; indexing waits. */
-const QUIET_MS = 1500
 const CHANGE_DEBOUNCE_MS = 1500
 
 /** Mirrors to the system-search sidecars at most this often, in documents per call. */
@@ -21,19 +19,6 @@ const OS_SYNC_BATCH = 25
 const OS_SYNC_RETRY_MS = 3000
 
 type Listener = (progress: IndexerProgress) => void
-
-let lastInput = 0
-let activityInstalled = false
-const installActivityTracking = () => {
-  if (activityInstalled || typeof window === 'undefined') return
-  activityInstalled = true
-  const mark = () => { lastInput = performance.now() }
-  for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart'] as const) window.addEventListener(type, mark, { capture: true, passive: true })
-  // A pen or a pressed mouse moving across a page is writing.
-  window.addEventListener('pointermove', (event) => { if (event.buttons || event.pointerType === 'pen') mark() }, { capture: true, passive: true })
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms) })
 
 const LOW_BATTERY_LEVEL = 0.2
 type BatteryLike = EventTarget & { charging: boolean; level: number }
@@ -76,31 +61,6 @@ const idle = () => new Promise<void>((resolve) => {
 /** Changes on every app start, so each story is read once per session even if it changed while the app was closed. */
 const SESSION = Math.random().toString(36).slice(2, 10)
 
-/** Lines read in parallel by the OCR host (1 until the host reports its worker count). */
-let hostWorkers = 1
-let hostBrokenUntil = 0
-let cachePromise: Promise<OcrCacheStore | null> | null = null
-const ocrCache = () => (cachePromise ??= openOcrCache().catch(() => null))
-
-/** Part of every cache key: the model that reads the page changes the text. */
-const ocrEngineKey = (platform: string) => `${OCR_ENGINE_ID}/${platform === 'web' ? 'web' : useExtendedDesktopOcrModel() ? 'desktop-extended' : 'desktop-compact'}`
-
-/**
- * Background OCR reads lines in the desktop OCR host (own low-priority process). If the host cannot run,
- * this window's own worker does it, as before.
- */
-const recognizeLine = async (pixels: Uint8ClampedArray, width: number, height: number) => {
-  const host = window.fanotes?.recognizeIndexLine
-  if (host && Date.now() >= hostBrokenUntil) {
-    try {
-      return await host({ pixels, width, height })
-    } catch {
-      hostBrokenUntil = Date.now() + 60_000
-    }
-  }
-  return (await import('../trocrClient')).recognizeTrocrLine(pixels, width, height)
-}
-
 class DocSearchService {
   private indexer: DocIndexer | null = null
   private storyVersions = new Map<string, number>()
@@ -123,11 +83,11 @@ class DocSearchService {
   /** Opens (or switches to) the index of one vault and starts a pass. */
   async start(input: { api: DocSearchHostApi; platform: string; vaultPath: string; version?: string }) {
     if (typeof indexedDB === 'undefined') return
-    installActivityTracking()
+    watchInput()
     const key = await vaultKeyFor(input.platform, input.vaultPath)
     if (key === this.vaultKey && this.indexer) { this.scheduleSoon(0); return }
     this.stop()
-    void input.api.getOcrIndexInfo?.().then((info) => { hostWorkers = Math.max(1, Math.min(4, info.workers)) }).catch(() => undefined)
+    void input.api.getOcrIndexInfo?.().then((info) => { setOcrHostWorkers(info.workers) }).catch(() => undefined)
     const generation = ++this.generation
     const store = await openDocSearchStore(key)
     if (generation !== this.generation) { store.close(); return }
@@ -141,19 +101,16 @@ class DocSearchService {
         api,
         // The TrOCR client (ONNX runtime glue) loads on the first scanned page, not at startup.
         recognize: recognizeLine,
-        cache: () => ocrCache(),
+        cache: () => sharedOcrCache(),
         engine: ocrEngineKey(input.platform),
-        concurrency: () => hostWorkers,
+        concurrency: () => ocrHostWorkers(),
         producer: `fanotes-${input.platform}/${input.version ?? 'dev'} doc-search/1`,
       }),
       gate: async () => {
-        // Background work only while the user is not typing or writing.
-        for (;;) {
-          if (generation !== this.generation) return
-          const quietFor = performance.now() - lastInput
-          if (quietFor >= QUIET_MS || document.hidden) break
-          await sleep(QUIET_MS - quietFor + 50)
-        }
+        // Background work only while the user is not scrolling, zooming, typing or writing. (Reading scanned pages
+        // also waits for mains power; see extract.ts.)
+        if (generation !== this.generation) return
+        await waitForQuietInput(() => generation !== this.generation)
         await idle()
         if (generation === this.generation) await waitForPower()
       },
@@ -287,6 +244,8 @@ class DocSearchService {
 
   search(query: string): SearchResult[] {
     const started = performance.now()
+    // Someone is searching while documents are still unread: reading may go on even on battery power.
+    if (query.trim().length >= 2 && (this.latest ?? this.indexer?.progress())?.pending) noteOcrDemand()
     const results = this.indexer?.index.search(query) ?? []
     // Visible in the performance timeline (and to the search performance check).
     try { performance.measure('fanotes:doc-search', { start: started, end: performance.now() }) } catch { /* no timeline */ }

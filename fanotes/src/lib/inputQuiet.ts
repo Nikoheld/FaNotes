@@ -4,7 +4,8 @@
  * input it made every scroll and pen stroke late.
  */
 
-export const INPUT_QUIET_MS = 1_200
+/** Idle time before background recognition continues: long enough to scroll, zoom or think, short enough to finish. */
+export const INPUT_QUIET_MS = 3_000
 
 let lastInput = 0
 let installed = false
@@ -15,12 +16,18 @@ const install = () => {
   const mark = () => { lastInput = performance.now() }
   // The action that started the work (opening the document) counts as input.
   mark()
-  for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart', 'touchmove', 'scroll'] as const) {
+  for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart', 'touchmove', 'scroll', 'input', 'compositionupdate', 'gesturechange'] as const) {
     window.addEventListener(type, mark, { capture: true, passive: true })
   }
   // A pen or a pressed mouse moving across a page is writing.
   window.addEventListener('pointermove', (event) => { if (event.buttons || event.pointerType === 'pen') mark() }, { capture: true, passive: true })
 }
+
+/** Starts watching input (idempotent); the document index and the open PDF share this one clock. */
+export const watchInput = () => install()
+
+/** Milliseconds since the last scroll, zoom, key, touch or pen/mouse drag; the time since the app started watching otherwise. */
+export const msSinceInput = () => { install(); return performance.now() - lastInput }
 
 /** How long to keep waiting at `now`; 0 once the input has been quiet long enough. */
 export const inputQuietWait = (now: number, last: number, quietMs = INPUT_QUIET_MS) => Math.max(0, quietMs - (now - last))

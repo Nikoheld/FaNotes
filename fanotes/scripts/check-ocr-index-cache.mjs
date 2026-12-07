@@ -180,22 +180,23 @@ try {
   })
 
   // ---- the OCR host: worker bound, priority, protocol, idle shutdown, no polling ----
-  await test('worker count is bounded to half the cores, never all', () => {
+  await test('worker count is one by default, and never more than cores - 2', () => {
     const GB = 1024 ** 3
-    assert.equal(host.workerCount(NaN, 8, 16 * GB), 2)
-    assert.equal(host.workerCount(NaN, 8, 8 * GB), 1, 'under 12 GB')
-    assert.equal(host.workerCount(NaN, 8, 16 * GB, true), 1, 'on battery')
-    assert.equal(host.workerCount(NaN, 8, 16 * GB, false, 2 * GB), 1, 'little free memory')
-    assert.equal(host.workerCount(NaN, 8, 16 * GB, false, 6 * GB), 2, 'enough free memory')
+    assert.equal(host.workerCount(NaN, 8, 16 * GB), 1, 'automatic: one worker')
+    assert.equal(host.workerCount(0, 32, 64 * GB), 1, 'automatic on a big machine')
+    assert.equal(host.workerCount(2, 8, 16 * GB, false, 6 * GB), 2, 'raised by the user')
+    assert.equal(host.workerCount(2, 8, 8 * GB), 1, 'under 12 GB')
+    assert.equal(host.workerCount(2, 8, 16 * GB, true), 1, 'on battery')
+    assert.equal(host.workerCount(2, 8, 16 * GB, false, 2 * GB), 1, 'little free memory')
     assert.equal(host.workerCount(4, 16, 32 * GB, true), 1)
     assert.equal(host.workerCount(NaN, 8), host.workerCount(NaN, 8, os.totalmem()))
-    assert.equal(host.workerCount(NaN, 4, 16 * GB), 2)
-    assert.equal(host.workerCount(NaN, 2, 16 * GB), 1)
-    assert.equal(host.workerCount(NaN, 1, 16 * GB), 1)
+    assert.equal(host.workerCount(4, 4, 32 * GB), 2, 'cores - 2')
+    assert.equal(host.workerCount(4, 3, 32 * GB), 1)
+    assert.equal(host.workerCount(4, 2, 32 * GB), 1)
+    assert.equal(host.workerCount(4, 1, 16 * GB), 1)
     assert.equal(host.workerCount(4, 16, 32 * GB), 4)
-    assert.equal(host.workerCount(4, 4, 32 * GB), 2)
     assert.equal(host.workerCount(9, 64, 64 * GB), 4)
-    for (const cores of [1, 2, 3, 4, 6, 8, 12, 16, 32]) assert.ok(host.workerCount(NaN, cores, 32 * GB) <= Math.max(1, cores / 2))
+    for (const cores of [1, 2, 3, 4, 6, 8, 12, 16, 32]) assert.ok(host.workerCount(4, cores, 32 * GB) <= Math.max(1, cores - 2))
   })
 
   await test('host: lowers its process priority, answers requests, closes when idle', async () => {
@@ -227,10 +228,44 @@ try {
     } finally { child.kill() }
   })
 
+  await test('shared page slot: one page at a time, the open note before the vault index, pages are remembered', async () => {
+    const shared = await server.ssrLoadModule('/src/lib/docSearch/ocrShared.ts')
+    const order = []
+    let running = 0
+    let peak = 0
+    const job = (name, ms) => async () => {
+      running += 1
+      peak = Math.max(peak, running)
+      await new Promise((resolve) => setTimeout(resolve, ms))
+      order.push(name)
+      running -= 1
+      return name
+    }
+    const all = [
+      shared.runOcrPageSlot(job('index-1', 15)),
+      shared.runOcrPageSlot(job('index-2', 5)),
+      shared.runOcrPageSlot(job('index-3', 5)),
+      shared.runOcrPageSlot(job('note-1', 5), true),
+      shared.runOcrPageSlot(job('note-2', 5), true),
+    ]
+    assert.deepEqual(await Promise.all(all), ['index-1', 'index-2', 'index-3', 'note-1', 'note-2'])
+    assert.equal(peak, 1, 'two pages were read at the same time')
+    assert.deepEqual(order, ['index-1', 'note-1', 'note-2', 'index-2', 'index-3'])
+    await assert.rejects(shared.runOcrPageSlot(async () => { throw new Error('x') }), /x/)
+    assert.equal(await shared.runOcrPageSlot(async () => 'after a failure'), 'after a failure', 'a failed page frees the slot')
+    const key = shared.ocrDocKey('A/Scan.pdf', 10, 'abcdef01')
+    assert.equal(shared.recalledOcrPage(key, 3, 'index'), undefined)
+    shared.rememberOcrPage(key, 3, { text: 'Seite drei', confidence: 0.8 }, 'note')
+    assert.deepEqual(shared.recalledOcrPage(key, 3, 'index'), { text: 'Seite drei', confidence: 0.8, by: 'note' })
+    assert.equal(shared.recalledOcrPage(key, 3, 'note'), undefined, 'a reader does not reuse its own text')
+    assert.equal(shared.recalledOcrPage(shared.ocrDocKey('A/Scan.pdf', 11, 'abcdef01'), 3, 'index'), undefined, 'another version of the file')
+  })
+
   await test('no polling: the indexer gate and the host use events and one-shot timers only', () => {
     const service = fs.readFileSync(new URL('../src/lib/docSearch/service.ts', import.meta.url), 'utf8')
     const hostSource = fs.readFileSync(new URL('../electron/ocr-host.cjs', import.meta.url), 'utf8')
-    for (const source of [service, hostSource]) assert.ok(!/setInterval/u.test(source))
+    const shared = fs.readFileSync(new URL('../src/lib/docSearch/ocrShared.ts', import.meta.url), 'utf8')
+    for (const source of [service, hostSource, shared]) assert.ok(!/setInterval/u.test(source))
     assert.ok(!/LOW_BATTERY_RECHECK/u.test(service))
     assert.ok(/addEventListener\('chargingchange'/u.test(service))
     assert.ok(/PRIORITY_BELOW_NORMAL/u.test(hostSource))

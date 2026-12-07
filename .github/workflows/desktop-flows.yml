@@ -54,6 +54,11 @@ on:
       - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-large-pdf-perf.mjs'
       - 'fanotes/scripts/check-pdf-render-perf.mjs'
+      - 'fanotes/scripts/check-ocr-throttle.mjs'
+      - 'fanotes/scripts/lib/scan-pdf-fixture.mjs'
+      - 'fanotes/src/lib/docSearch/ocrShared.ts'
+      - 'fanotes/src/lib/pdfOcrRun.ts'
+      - 'fanotes/electron/ocr-host.cjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
@@ -173,6 +178,8 @@ jobs:
         run: |
           npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
           npm run check:zoom-max-migration
+      - name: Background text recognition stays gentle (at most about one core, no long tasks while scrolling, second open reads nothing)
+        run: npm run check:ocr-throttle || { echo "::warning::ocr throttle check failed once; retrying"; npm run check:ocr-throttle; }
       - name: Text in deine Handschrift (dialog, empty state, insert, undo)
         run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)

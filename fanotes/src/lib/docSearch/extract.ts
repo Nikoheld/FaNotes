@@ -15,10 +15,11 @@ import type { DocExtractor, DocSource, ExtractContext, ExtractOutcome } from './
 import { letterCount, type RecognizeLine } from './ocrOrientation'
 import { preparePageInWorker } from './ocrPrep'
 import { recognizePageCached, type OcrCacheStore } from './ocrCache'
+import { OCR_ENGINE_ID, ocrDocKey, recalledOcrPage, rememberOcrPage, runOcrPageSlot, waitForOcrPower } from './ocrShared'
 import { storySearchUnits } from '../../writing/searchUnits'
 import { buildPageTextRecord, ocrPageTextMayBeCut, PAGE_TEXT_MAX_DOCUMENT_BYTES, PAGE_TEXT_MAX_PAGE_CHARS, pageTextOf, pageTextRecordMatches, sanitizePageTextRecord, type PageTextPage, type PageTextRecord } from './pageText'
 
-export const OCR_ENGINE_ID = 'fanotes-trocr-v1'
+export { OCR_ENGINE_ID }
 const NOTE_CHUNK_CHARS = 6000
 const MAX_NOTE_CHARS = 2_000_000
 const MAX_WORKSHEETS = 40
@@ -164,7 +165,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
     prepare: preparePageInWorker,
     concurrency: deps.concurrency?.() ?? 1,
     shouldStop: context.shouldStop,
-    pause: () => context.pause(),
+    pause: async () => { await context.pause(); await waitForOcrPower(context.shouldStop) },
   })
 
   /** The text layer of a worksheet's PDF, page by page, with a turn for typing between pages. */
@@ -334,21 +335,31 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
         batch = []
         ocrPages = 0
       }
+      const docKey = ocrDocKey(source.path, size, stamp)
       const recognizePdfPage = async (pageNumber: number) => {
         await context.pause()
-        // Lowest render lane: a page the reader is looking at always goes first.
-        const bitmap = await enqueuePdfRender(async () => {
-          const page = await pdf!.getPage(pageNumber)
-          try {
-            // Loaded on the first scanned page: keeps pdf.js and the OCR glue out of startup.
-            const { renderPdfPageForOcr } = await import('../pdfOcrRun')
-            return await renderPdfPageForOcr(page)
-          } finally {
-            page.cleanup?.()
-          }
-        }, 'thumbnail')
-        if (!bitmap) throw new Error('Seite konnte nicht gerendert werden')
-        return ocrBitmap(bitmap, context)
+        await waitForOcrPower(context.shouldStop)
+        // The open note may have read this page a moment ago.
+        const recalled = recalledOcrPage(docKey, pageNumber, 'index')
+        if (recalled) return { text: recalled.text, confidence: recalled.confidence, lines: 0, rotation: 0 as const }
+        // One page bitmap at a time, shared with the open note: the page is dropped as soon as its lines are read.
+        const result = await runOcrPageSlot(async () => {
+          // Lowest render lane: a page the reader is looking at always goes first.
+          const bitmap = await enqueuePdfRender(async () => {
+            const page = await pdf!.getPage(pageNumber)
+            try {
+              // Loaded on the first scanned page: keeps pdf.js and the OCR glue out of startup.
+              const { renderPdfPageForOcr } = await import('../pdfOcrRun')
+              return await renderPdfPageForOcr(page)
+            } finally {
+              page.cleanup?.()
+            }
+          }, 'thumbnail')
+          if (!bitmap) throw new Error('Seite konnte nicht gerendert werden')
+          return ocrBitmap(bitmap, context)
+        })
+        if (!context.shouldStop() && result.text.trim()) rememberOcrPage(docKey, pageNumber, { text: result.text, confidence: result.confidence }, 'index')
+        return result
       }
       for (let pageNumber = Math.max(1, context.resumePage); pageNumber <= pageCount; pageNumber += 1) {
         if (context.shouldStop()) {

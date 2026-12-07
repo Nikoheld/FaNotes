@@ -5,7 +5,8 @@
 // the window the user types in:
 //   - the process priority is lowered (below normal on Windows, nice 10 on Linux), so typing, pen input
 //     and every other program come first;
-//   - the number of OCR workers is bounded to at most half of the cores (see `workerCount`);
+//   - the number of OCR workers is one by default and never more than cores - 2 (see `workerCount`); each
+//     worker runs the model on one thread;
 //   - the process is closed again a while after the last request, which returns its memory.
 // Requests are event driven (IPC); nothing here polls.
 
@@ -19,16 +20,18 @@ const MAX_LINE_PIXELS = 4096 * 1024 * 4
 const READY_TIMEOUT_MS = 30_000
 const REQUEST_TIMEOUT_MS = 120_000
 
-/** At most half of the cores, never more than 2 automatically (a configured limit can raise it to 4); 1 below 12 GB RAM or on battery. */
+/**
+ * One worker, one ONNX thread, unless the user raised "OCR-Rechenkerne": then that many workers, never more than
+ * cores - 2 (min 1) or 4. Below 12 GB RAM, with little free memory or on battery it is always one.
+ */
 const SMALL_MEMORY_BYTES = 12 * 1024 ** 3
 /** Every worker holds its own copy of the model (~450 MB resident); a second one needs this much free on top. */
 const MIN_FREE_FOR_SECOND_WORKER = 3 * 1024 ** 3
 const workerCount = (configured, cores = os.cpus().length, totalMemory = os.totalmem(), onBattery = false, freeMemory = Infinity) => {
-  // One worker keeps memory near the single-worker level and draws less power.
   if (onBattery || totalMemory < SMALL_MEMORY_BYTES || freeMemory < MIN_FREE_FOR_SECOND_WORKER) return 1
-  const half = Math.max(1, Math.floor(cores / 2))
-  const wanted = Number.isSafeInteger(configured) && configured >= 1 ? Math.min(4, configured) : 2
-  return Math.max(1, Math.min(wanted, half))
+  const ceiling = Math.max(1, Math.min(4, cores - 2))
+  const wanted = Number.isSafeInteger(configured) && configured >= 1 ? Math.min(4, configured) : 1
+  return Math.max(1, Math.min(wanted, ceiling))
 }
 
 /**
