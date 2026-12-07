@@ -165,7 +165,7 @@ const runOnce = () => {
   assert.match(board, /planInkWindow\(\{/)
   assert.match(board, /placeInkWindow\(layoutWindow, layoutHeight, nextSize\.height\)/)
   assert.match(board, /shiftInkWindowBitmap\(committedCanvas, shift\.dy\)/)
-  assert.match(board, /renderDocument\(\s*committedCanvas,\s*strokesRef\.current/)
+  assert.match(board, /renderDocument\(\s*committedCanvas,\s*(?:strokesRef\.current|paintStrokes\(\))/)
 
   return { brushStats, stamp: stampStats.opaque }
 }
