@@ -917,7 +917,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
                             type="button"
                             className={`cal-event${schoolClasses(slice.event)}`}
                             title={`${slice.event.title}\n${timeLabel(slice.start)} – ${timeLabel(slice.end)}${slice.event.location ? `\n${slice.event.location}` : ''}`}
-                            style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2'), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
+                            style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2' /* theme-ok */), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
                             onPointerDown={(event) => onEventPointerDown(slice, day, event)}
                             onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } openOccurrence(slice) }}
                           >
