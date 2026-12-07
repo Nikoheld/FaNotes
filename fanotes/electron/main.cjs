@@ -166,7 +166,7 @@ const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
-const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
+const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -2727,7 +2727,7 @@ async function fanoteFlushArchive(archiveAbsolutePath) {
 }
 
 /** A new text note as `<stem>.fanote` (kind markdown, placeholder preview), returned under its logical path. */
-async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName) {
+async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null) {
   const extension = path.extname(desiredName)
   const legacyExtension = extension.toLocaleLowerCase('en-US') === '.md' ? undefined : extension
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -2736,7 +2736,7 @@ async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalize
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
-    const entries = new Map([['note.md', new TextEncoder().encode(`# ${title}\n\n`)], ['preview.pdf', fanoteStore.placeholderPreviewPdf()]])
+    const entries = new Map([['note.md', new TextEncoder().encode(typeof initialText === 'string' ? initialText : `# ${title}\n\n`)], ['preview.pdf', fanoteStore.placeholderPreviewPdf()]])
     const { bytes } = await fanoteStore.core.writeFanote({
       kind: 'markdown',
       title,
@@ -2760,6 +2760,46 @@ async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalize
     return { relativePath: logical, entry }
   }
   throw new Error('Es konnte kein eindeutiger Notizname erzeugt werden.')
+}
+
+/**
+ * A new PDF note as `<stem>.fanote` (kind pdf: document.pdf and a placeholder preview), returned under its logical
+ * `.pdf` path. The handwriting sidecar is created by the first save, as for every archive note.
+ */
+async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalizedParent, desiredStem, source) {
+  // `desiredStem`: one stem, or stems in the order they are taken (`Name`, `Name (Word)`, ...).
+  const stems = Array.isArray(desiredStem) ? desiredStem : [desiredStem]
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const occupied = await siblingNames(occupiedRoots)
+    const exact = stems.find((stem) => freeFanoteName(stem, occupied) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
+    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied)
+    const absolutePath = path.join(parentTarget, archiveName)
+    if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
+    const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    const now = new Date().toISOString()
+    const entries = new Map([[fanoteLayout.ENTRY.documentPdf, new Uint8Array(source)], [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
+    const { bytes } = await fanoteStore.core.writeFanote({
+      kind: 'pdf',
+      title,
+      created: now,
+      modified: now,
+      generator: fanoteStore.generatorFor(app.getVersion()),
+      entries,
+      preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE },
+    })
+    try {
+      await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue
+      throw error
+    }
+    const info = await fsp.lstat(absolutePath)
+    const archiveEntry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, archiveName)
+    const logical = fanoteLayout.logicalPathFor(archiveEntry.relativePath, 'pdf')
+    const entry = { ...archiveEntry, name: path.posix.basename(logical), relativePath: logical, extension: 'pdf', archivePath: archiveEntry.relativePath }
+    return { relativePath: logical, entry }
+  }
+  throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
 }
 
 /** True when nothing exists at the path (a legacy file of that name would win over an archive). */
@@ -5830,7 +5870,7 @@ function registerIpcHandlers() {
     else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
 
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
-    if (fanoteFormatEnabled() && newNoteAsArchive(root, normalizedParent)) {
+    if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
       // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
       // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
       return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName)
@@ -7399,6 +7439,11 @@ function registerIpcHandlers() {
     const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
     const stem = splitName(path.basename(rawName)).stem
     const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()), { hidden: 'strip' })
+    if (isText && fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
+      const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
+      const created = await createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName, decodeImportedText(Buffer.from(bytes)))
+      return { relativePath: created.relativePath, kind: 'note' }
+    }
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
@@ -7425,6 +7470,11 @@ function registerIpcHandlers() {
       asContent: true,
     })
     const title = safeEntryName(splitName(fileNameHint).stem, localizeText('PDF-Notiz', currentUiLanguage()), { hidden: 'strip' })
+    // With the new format on, a PDF note is born as one .fanote (nothing for the next straggler pass to convert).
+    if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
+      const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
+      return createFanotePdfNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, title, source)
+    }
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -7566,6 +7616,15 @@ function registerIpcHandlers() {
 
   /** Removes a PDF note this conversion just wrote when its link could not be stored (no unlinked leftover). */
   async function discardOfficePdf(pdfRelativePath) {
+    // A note created as an archive (`X.pdf` is its logical path): the archive goes, after its working copy.
+    const archiveRelative = `${pdfRelativePath.slice(0, -'.pdf'.length)}${fanoteLayout.FANOTE_EXTENSION}`
+    try {
+      const { target } = await resolveVaultPath(archiveRelative, { allowMissing: true, expected: 'file' })
+      if (await fsp.lstat(target).then(() => true, () => false)) {
+        await releaseFanoteSessions(currentVaultPath, target).catch(() => {})
+        await queueFileWrite(target, () => fsp.rm(target, { force: true }))
+      }
+    } catch { /* best effort */ }
     for (const rel of [pdfRelativePath, companionNotePath(pdfRelativePath, '.famd')]) {
       try {
         const { target } = await resolveVaultPath(rel, { allowMissing: true, expected: 'file' })
@@ -7581,6 +7640,13 @@ function registerIpcHandlers() {
     assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
     const { root, target: parentTarget } = await resolveVaultPath(folder, { allowRoot: true, expected: 'directory', asContent: true })
     assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
+    if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, folder)) {
+      assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
+      const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, folder)
+      const stems = Array.from({ length: OFFICE_NAME_SLOTS }, (_unused, index) => officePdfName(stem, format, index).slice(0, -'.pdf'.length))
+      const created = await createFanotePdfNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, folder, stems, pdf)
+      return created.entry
+    }
     const occupied = await siblingNames(parentTarget)
     const keyOf = (name) => name.normalize('NFC').toLocaleLowerCase('de-DE')
     for (let index = 0; index < OFFICE_NAME_SLOTS; index += 1) {

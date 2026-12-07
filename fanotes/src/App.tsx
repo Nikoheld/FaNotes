@@ -1113,7 +1113,20 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     if (!settingsLoaded) return
     // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
-    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, { sharedRoots: () => userShares.sharedRoots() })
+    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
+      sharedRoots: () => userShares.sharedRoots(),
+      // Only when a pass really converted something new, and naming the device the old-format files came from.
+      onStragglers: ({ converted, from }) => {
+        const device = from.length ? from.join(', ') : ''
+        const de = device
+          ? `${converted === 1 ? '1 Notiz' : `${converted} Notizen`} von „${device}“ ${converted === 1 ? 'wurde' : 'wurden'} ins neue Format umgewandelt.`
+          : `${converted === 1 ? '1 Notiz' : `${converted} Notizen`} im alten Format ${converted === 1 ? 'wurde' : 'wurden'} ins neue Format umgewandelt.`
+        const en = device
+          ? `${converted === 1 ? '1 note' : `${converted} notes`} from “${device}” converted to the new format.`
+          : `${converted === 1 ? '1 note' : `${converted} notes`} in the old format converted to the new format.`
+        syncDepsRef.current.toast(uiText(de, en), 'info')
+      },
+    })
     void fanoteMigration.maybeStart()
   }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
@@ -3641,7 +3654,11 @@ export default function App({ startupBootstrap }: AppProps) {
       appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
-      onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
+      onApplied: (change) => {
+        void syncDepsRef.current.applyRemoteChanges(change)
+        // Old-format files that arrive from another device are converted in place, silently, a few seconds later.
+        fanoteMigration.noteApplied(change)
+      },
       onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
     })

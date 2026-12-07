@@ -38,7 +38,22 @@ export type FanoteMigrationOptions = {
   busyWaitMs?: number
   /** When a device that lost the lease looks again (another device converts or converts back). */
   recheckMs?: number
+  /** Milliseconds to wait after legacy files arrived before they are converted in place (default 8 s; tests shorten it). */
+  stragglerDelayMs?: number
+  /** Milliseconds between sweeps for legacy files created here by something else (default 10 min; 0 turns it off). */
+  sweepMs?: number
+  /**
+   * A straggler pass converted something that was new (never called for a pass that found nothing). `from` names the
+   * other devices whose files arrived since the last pass, when known.
+   */
+  onStragglers?: (info: { converted: number; from: string[] }) => void
 }
+
+const STRAGGLER_DELAY_MS = 8_000
+const SWEEP_MS = 10 * 60_000
+const ARCHIVE_HINT_SPACING_MS = 60_000
+/** A file a pass can convert: a legacy note file (never `.fanote`, never the app's own `.fanotes/` data). */
+export const isLegacyNotePath = (path: string) => !path.startsWith('.fanotes/') && (/\.(?:md|markdown|famd|pdf)$/iu.test(path) || /\.story\//iu.test(path))
 
 const BATCH = 50
 const BUSY_RETRIES = 3
@@ -71,6 +86,12 @@ export class FanoteMigrationController {
   /** The user asked for this run (turned the flag on, "Erneut prüfen"): notes converted back or given up are included. */
   private explicit = false
   private recheckTimer: ReturnType<typeof setTimeout> | null = null
+  private stragglerTimer: ReturnType<typeof setTimeout> | null = null
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null
+  private stragglerBusy = false
+  private lastPassAt = 0
+  /** Devices whose legacy files arrived since the last straggler pass. */
+  private arrivedFrom = new Set<string>()
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -92,9 +113,81 @@ export class FanoteMigrationController {
     this.engine = engine
     this.enabled = enabled
     this.options = options
-    if (!this.host) { this.set({ phase: 'off' }); return }
+    if (!this.host) { this.set({ phase: 'off' }); this.clearSweep(); return }
     if (!enabled && !this.running) this.set({ phase: 'off' })
+    this.scheduleSweep()
     void this.refresh()
+  }
+
+  /**
+   * Legacy note files that arrive from another device (an older client, a device with the format off) or that something
+   * else wrote here are converted in place a few seconds later, silently: nothing is shown unless something was converted.
+   * Without this they waited for the next app start, and every start converted (and announced) them again.
+   */
+  noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[] }) {
+    if (!this.host || !(this.enabled || this.state.status?.enabled)) return
+    const legacy = change.written.some(isLegacyNotePath)
+    // A converted note arriving can meet a legacy file edited here (the other device deleted its old name): that file
+    // is merged into the archive by the next pass. Archives are frequent, so these hints are spaced out.
+    const archive = !legacy && change.written.some((path) => /\.fanote$/iu.test(path))
+    if (!legacy && !archive) return
+    const delay = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
+    if (archive && Date.now() - this.lastPassAt < ARCHIVE_HINT_SPACING_MS) return
+    for (const name of legacy ? change.from ?? [] : []) this.arrivedFrom.add(name)
+    this.scheduleStragglerPass(delay)
+  }
+
+  private scheduleStragglerPass(delayMs: number) {
+    if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+    this.stragglerTimer = setTimeout(() => {
+      this.stragglerTimer = null
+      void this.stragglerPass()
+    }, delayMs)
+  }
+
+  private scheduleSweep() {
+    this.clearSweep()
+    const every = this.options.sweepMs ?? SWEEP_MS
+    if (!(every > 0)) return
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null
+      void this.stragglerPass().finally(() => { if (this.host) this.scheduleSweep() })
+    }, every)
+    ;(this.sweepTimer as { unref?: () => void }).unref?.()
+  }
+
+  private clearSweep() {
+    if (this.sweepTimer !== null) clearTimeout(this.sweepTimer)
+    this.sweepTimer = null
+  }
+
+  /** One pass over the vault for legacy notes, once the account is converted (or the vault is local and converted). */
+  async stragglerPass(): Promise<number> {
+    const host = this.host
+    if (!host || this.running || this.stragglerBusy) return 0
+    if (!(this.enabled || this.state.status?.enabled) || !this.engine || this.engine.getState().status === 'unavailable') return 0
+    // Only after the conversion itself ran in this session (a started conversion handles everything it finds).
+    if (this.state.phase !== 'finished') return 0
+    this.stragglerBusy = true
+    this.lastPassAt = Date.now()
+    try {
+      const mode = await this.mode()
+      if (mode === 'blocked') return 0
+      if (mode === 'synced') {
+        const view = await this.engine.fanoteFormatState()
+        if (view.state !== 'converted') return 0
+      }
+      const from = [...this.arrivedFrom]
+      this.arrivedFrom.clear()
+      const converted = await this.stragglers(host)
+      if (converted > 0) {
+        await this.refresh()
+        this.options.onStragglers?.({ converted, from })
+      }
+      return converted
+    } finally {
+      this.stragglerBusy = false
+    }
   }
 
   /** Called when the flag changes or the sync account changes: starts the conversion when it is due. */
@@ -138,19 +231,25 @@ export class FanoteMigrationController {
     if (!host?.setNewNotePolicy) return
     if (!force && Date.now() - this.policyAt < POLICY_MAX_AGE_MS) return
     this.policyAt = Date.now()
-    let policy: FanoteNewNotePolicy = { archives: false, excluded: [] }
+    // `unknown`: the server could not be asked (offline, signed out). Main keeps the policy it had (and, before it ever
+    // had one, the vault's own journal decides) instead of turning new notes into legacy files.
+    let policy: FanoteNewNotePolicy = { archives: false, excluded: [], unknown: true }
     try {
-      if (this.enabled || this.state.status?.enabled) {
+      if (!(this.enabled || this.state.status?.enabled)) policy = { archives: false, excluded: [] }
+      else {
         const mode = await this.mode()
         if (mode === 'local') policy = { archives: true, excluded: [] }
         else if (mode === 'synced' && this.engine) {
           const view = await this.engine.fanoteFormatState()
           this.set({ server: view })
-          const shared = view.state === 'converted' && this.options.sharedRoots ? await this.options.sharedRoots() : []
-          if (view.state === 'converted' && shared !== null) policy = { archives: true, excluded: shared }
+          if (view.state !== 'converted') policy = { archives: false, excluded: [] }
+          else {
+            const shared = this.options.sharedRoots ? await this.options.sharedRoots() : []
+            if (shared !== null) policy = { archives: true, excluded: shared }
+          }
         }
       }
-    } catch { /* unknown: legacy notes */ }
+    } catch { /* unknown: main keeps its policy */ }
     try { unwrap(await host.setNewNotePolicy(policy)) } catch { /* main keeps creating legacy notes */ }
   }
 
@@ -294,8 +393,9 @@ export class FanoteMigrationController {
     let view = await this.engine.fanoteFormatState()
     this.set({ server: view })
     if (view.state === 'converted') {
-      await this.stragglers(host)
+      const converted = await this.stragglers(host)
       this.set({ phase: 'finished' })
+      if (converted > 0) this.options.onStragglers?.({ converted, from: [] })
       return
     }
     if (view.state === 'reverting' && !view.youAreLeader) throw new StopSilently('idle', 'Ein Gerät macht die Umwandlung gerade rückgängig.', true)
@@ -358,15 +458,19 @@ export class FanoteMigrationController {
   }
 
   /** Legacy notes that show up after the conversion (11.4); never while the account is reverting. */
-  private async stragglers(host: FanoteConvertHostApi) {
+  private async stragglers(host: FanoteConvertHostApi): Promise<number> {
+    let converted = 0
     try {
-      const options = await this.runOptions(true)
+      const options = await this.runOptions(this.isSynced())
       const run = async () => {
         const result = unwrap(await host.stragglers(options))
         this.markRemoved(result.removedPaths)
+        // A legacy copy of a note that is an archive already is only removed: nothing new, so nothing to announce.
+        converted = Math.max(0, (Number(result.converted) || 0) - (Number(result.duplicates) || 0))
       }
       await (this.engine ? this.engine.whileQuiet(run) : run())
-    } catch { /* retried on the next start */ }
+    } catch { /* retried on the next pass or start */ }
+    return converted
   }
 
   /**

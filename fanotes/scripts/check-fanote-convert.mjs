@@ -361,6 +361,8 @@ await test('stragglers: a duplicate is removed (backup first), a different legac
   await write(root, 'Neu.md', utf8('# Neu\n'), 0)
   const result = await converter.convertStragglers(root)
   assert.equal(result.finished, true)
+  assert.equal(result.converted, 3)
+  assert.equal(result.duplicates, 1, 'the returning copy (Hausaufgaben.md) is reported as a duplicate, not as a new conversion')
   const after = await snapshot(root)
   assert.equal(after['Hausaufgaben.md'], undefined)
   assert.equal(after['Hausaufgaben.fanote'], before['Hausaufgaben.fanote'])

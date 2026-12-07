@@ -237,6 +237,19 @@ try {
   await B.controller.updateNotePolicy(true)
   assert.equal(convert.newNoteAsArchive(B.root, ''), true, 'B: the account is converted')
 
+  // New notes never fall back to legacy files because the server could not be asked (offline, signed out, the first
+  // seconds of a session): an unknown answer keeps the policy, and without any policy the vault's finished journal decides.
+  assert.deepEqual(await A.ipc.setNewNotePolicy({ archives: false, excluded: [], unknown: true }), { ok: true, kept: true })
+  assert.equal(convert.newNoteAsArchive(A.root, ''), true, 'an unknown answer keeps the last known policy')
+  {
+    const fresh = path.join(temporary, 'journal-only')
+    fs.mkdirSync(path.join(fresh, '.fanotes'), { recursive: true })
+    assert.equal(await convert.newNoteAsArchiveFor(fresh, ''), false, 'no policy and no journal: legacy')
+    fs.copyFileSync(path.join(A.root, '.fanotes/fanote-migration.json'), path.join(fresh, '.fanotes/fanote-migration.json'))
+    assert.equal(await convert.newNoteAsArchiveFor(fresh, ''), true, 'no policy yet, but a finished conversion here: archives')
+    assert.equal(await convert.newNoteAsArchiveFor(fresh, 'Mit mir geteilt/Ben'), false, 'never in the shared inbox')
+  }
+
   // ── Blocker 1: no legacy note comes back, on A or B, over several cycles and starts ──
   for (let round = 0; round < 2; round += 1) {
     await syncOk(A, `A cycle ${round}`)
@@ -267,6 +280,82 @@ try {
   await syncOk(B, 'B pulls')
   assert.equal(has(B.root, 'Neu.md'), false)
   assert.equal(has(B.root, 'Neu.fanote'), true)
+
+  let leftoverLegacy = []
+  // ── Leftovers: a legacy note arrives after the conversion (a device that still wrote the old format) ──
+  // The owner's report: "old file types are converted again and again". The legacy file is converted in place right
+  // after the sync that brought it (no app restart needed), with one notice that names the device, a second pass has
+  // nothing to say, the legacy file's deletion reaches the other device, and no content is lost.
+  {
+    const notices = []
+    A.attachOptions.onStragglers = (info) => notices.push({ at: 'A', ...info })
+    B.attachOptions.onStragglers = (info) => notices.push({ at: 'B', ...info })
+    await A.controller.maybeStart()
+    await B.controller.maybeStart()
+    assert.equal(A.controller.getState().phase, 'finished')
+    assert.equal(B.controller.getState().phase, 'finished')
+    notices.length = 0
+    // B writes the old format (an Android note created before the fix, a device with the format off).
+    put(B.root, 'Alt/Vom Tablet.md', '# Vom Tablet\n\nneu auf B\n', 0)
+    await syncOk(B, 'B uploads a legacy note')
+    // Delivered as the sync engine does: the files it wrote and the devices they came from.
+    const appliedOnA = []
+    A.engine.options.onApplied = (change) => { appliedOnA.push(change); A.controller.noteApplied(change) }
+    A.attachOptions.stragglerDelayMs = 20
+    await syncOk(A, 'A pulls the legacy note')
+    assert.ok(appliedOnA.some((change) => change.written.includes('Alt/Vom Tablet.md')), 'the legacy file arrived on A')
+    assert.deepEqual(appliedOnA.flatMap((change) => change.from ?? []), ['Tablet'], 'the sync names the device the file came from')
+    const until = async (check, label) => { for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => { setTimeout(resolve, 25) }); assert.ok(check(), label) }
+    await until(() => has(A.root, 'Alt/Vom Tablet.fanote') && !has(A.root, 'Alt/Vom Tablet.md'), 'A converted it in place, without a restart')
+    await until(() => notices.length === 1, 'one notice')
+    assert.deepEqual(notices[0], { at: 'A', converted: 1, from: ['Tablet'] }, 'the notice says where it came from')
+    assert.ok(!notes(A.root).some((file) => file.endsWith('.md') && file.startsWith('Alt/')), 'only .fanote remains on A')
+    const text = (await core.openFanote(fs.readFileSync(path.join(A.root, 'Alt/Vom Tablet.fanote')))).readText?.('note.md')
+    assert.match(String(await text), /neu auf B/u, "B's content is intact in the archive")
+    // A second pass finds nothing: no repeated notice.
+    assert.equal(await A.controller.stragglerPass(), 0)
+    assert.equal(notices.length, 1, 'no second notice')
+    await syncOk(A, 'A uploads the archive and the delete')
+    await syncOk(B, 'B pulls them')
+    assert.equal(has(B.root, 'Alt/Vom Tablet.md'), false, 'the legacy file is deleted on B too')
+    assert.equal(has(B.root, 'Alt/Vom Tablet.fanote'), true)
+    await syncOk(A, 'A again')
+    assert.equal(has(A.root, 'Alt/Vom Tablet.md'), false, 'nothing comes back on A')
+    assert.equal(notices.length, 1, 'syncing again announces nothing')
+    // The old copy comes back (a device re-uploads the legacy file unchanged): removed silently, a backup exists.
+    const before = fs.readFileSync(path.join(A.root, 'Alt/Vom Tablet.fanote'))
+    put(A.root, 'Alt/Vom Tablet.md', '# Vom Tablet\n\nneu auf B\n', 0)
+    assert.equal(await A.controller.stragglerPass(), 0, 'a copy of an archived note is not "new"')
+    assert.equal(has(A.root, 'Alt/Vom Tablet.md'), false)
+    assert.deepEqual(fs.readFileSync(path.join(A.root, 'Alt/Vom Tablet.fanote')), before, 'the archive is untouched')
+    assert.equal(notices.length, 1, 'a returning duplicate is no notice')
+    await syncOk(A, 'A deletes the duplicate on the server')
+    await syncOk(B, 'B pulls')
+    assert.equal(has(B.root, 'Alt/Vom Tablet.md'), false)
+    // A legacy note B edited after A converted it: its edit must not resurrect the old name; it is merged as a conflict archive.
+    put(A.root, 'Alt/Rechnen.md', '# Rechnen\n\nA\n', 0)
+    await syncOk(A, 'A uploads Rechnen.md')
+    await syncOk(B, 'B pulls Rechnen.md')
+    await A.controller.stragglerPass()
+    await syncOk(A, 'A uploads the archive')
+    put(B.root, 'Alt/Rechnen.md', '# Rechnen\n\nA und Änderung von B\n', 0)
+    await syncOk(B, 'B pulls the conversion while it has a local edit')
+    assert.ok(has(B.root, 'Alt/Rechnen.md') && has(B.root, 'Alt/Rechnen.fanote'), 'B keeps its edit next to the archive for now')
+    await syncOk(A, 'A after B')
+    assert.equal(has(A.root, 'Alt/Rechnen.md'), false, "B's edit did not bring the old file back to A")
+    B.attachOptions.stragglerDelayMs = 20
+    assert.ok(await B.controller.stragglerPass() >= 1, "B merges its edit into a conflict archive")
+    assert.equal(has(B.root, 'Alt/Rechnen.md'), false)
+    const konflikt = notes(B.root).filter((file) => /^Alt\/Rechnen \(Konflikt .*\)\.fanote$/u.test(file))
+    assert.equal(konflikt.length, 1, "B's edit survives as a conflict archive")
+    await syncOk(B, 'B uploads the conflict archive')
+    await syncOk(A, 'A pulls it')
+    assert.equal(has(A.root, 'Alt/Rechnen.md'), false, 'only .fanote on A')
+    leftoverLegacy = ['Alt/Rechnen.md', 'Alt/Vom Tablet.md', konflikt[0].replace(/\.fanote$/u, '.md')]
+    A.engine.options.onApplied = undefined
+    A.attachOptions.stragglerDelayMs = undefined
+    B.attachOptions.stragglerDelayMs = undefined
+  }
 
   // ── Blocker 8: a vault that synced before is never converted as local ──
   {
@@ -316,7 +405,7 @@ try {
   await syncOk(B, 'B pulls it')
   const lockable = process.getuid?.() !== 0
   if (lockable) { fs.chmodSync(path.join(A.root, 'Fest'), 0o555); lockedDirs.push(path.join(A.root, 'Fest')) }
-  const legacyAfterUndo = ['Bio/Zelle.famd', 'Bio/Zelle.md', 'Fach/Skript.pdf', 'Fest/Sperre.md', 'Geteilt/Projekt.md', 'Lokal.md', 'Mathe.md', 'Nativ.md', 'Neu.md', 'Tablet.md']
+  const legacyAfterUndo = [...leftoverLegacy, 'Bio/Zelle.famd', 'Bio/Zelle.md', 'Fach/Skript.pdf', 'Fest/Sperre.md', 'Geteilt/Projekt.md', 'Lokal.md', 'Mathe.md', 'Nativ.md', 'Neu.md', 'Tablet.md'].sort()
 
   // ── Undo with an account: the flag stays on for the steps, every archive converts back, on both devices (review 2, H2) ──
   if (lockable) {

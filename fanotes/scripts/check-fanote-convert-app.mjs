@@ -84,6 +84,25 @@ try {
   ok('story reads', (await page.evaluate(() => window.fanotes.storyRead('Deutsch/Roman.story/story.json')))?.includes('Roman'))
   ok('PDF document reads', (await page.evaluate(async () => (await window.fanotes.readAssetBytes('Mathe/Blatt.pdf'))?.byteLength ?? 0)) > 100)
 
+  // Every way a NEW note is created makes an archive once the vault is converted: nothing is left for the next
+  // straggler pass to convert (the owner's "old file types keep getting converted").
+  fs.mkdirSync(path.join(profile.vault, 'Neu'), { recursive: true })
+  const policyOn = await until(async () => (await page.evaluate(() => window.fanotes.createNote('Neu', 'Probe.md')))?.relativePath === 'Neu/Probe.md' && fs.existsSync(path.join(profile.vault, 'Neu', 'Probe.fanote')), 'new-note policy', 20_000, 500).catch(() => false)
+  ok('createNote creates a .fanote (also with the calendar/daily-note name pattern)', policyOn && !fs.existsSync(path.join(profile.vault, 'Neu', 'Probe.md')))
+  const dated = await page.evaluate(() => window.fanotes.createNote('Neu', '2026-12-07 Mathe.md'))
+  ok('a note named like the calendar hour note is an archive', dated?.relativePath === 'Neu/2026-12-07 Mathe.md' && fs.existsSync(path.join(profile.vault, 'Neu', '2026-12-07 Mathe.fanote')) && !fs.existsSync(path.join(profile.vault, 'Neu', '2026-12-07 Mathe.md')), JSON.stringify(dated))
+  const pdfBytes = [...makePdf(['[0 0 595 842]'], 'Import')]
+  const pdfNote = await page.evaluate((bytes) => window.fanotes.createPdfNoteFromBytes({ bytes: new Uint8Array(bytes), name: 'Import.pdf', parentPath: 'Neu' }), pdfBytes)
+  ok('a PDF note is a .fanote, with no .pdf or .famd beside it', pdfNote?.relativePath === 'Neu/Import.pdf' && fs.existsSync(path.join(profile.vault, 'Neu', 'Import.fanote')) && !fs.existsSync(path.join(profile.vault, 'Neu', 'Import.pdf')) && !fs.existsSync(path.join(profile.vault, 'Neu', 'Import.famd')), JSON.stringify(pdfNote))
+  ok('the new PDF note reads under its old path', (await page.evaluate(async () => (await window.fanotes.readAssetBytes('Neu/Import.pdf'))?.byteLength ?? 0)) > 100)
+  const dropped = await page.evaluate(() => window.fanotes.importDroppedFile({ name: 'Notizen.txt', parentPath: 'Neu', bytes: new TextEncoder().encode('Hallo aus einer Textdatei\n') }))
+  ok('a dropped text file becomes a .fanote with its text', dropped?.relativePath === 'Neu/Notizen.md' && fs.existsSync(path.join(profile.vault, 'Neu', 'Notizen.fanote')) && !fs.existsSync(path.join(profile.vault, 'Neu', 'Notizen.md')) && (await page.evaluate(() => window.fanotes.readFile('Neu/Notizen.md'))).includes('Hallo aus einer Textdatei'), JSON.stringify(dropped))
+  fs.writeFileSync(path.join(profile.vault, 'Neu', 'Bild.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  const office = await page.evaluate((bytes) => window.fanotes.importOfficeDocument('Neu/Bild.png', { pdf: new Uint8Array(bytes) }), [...makePdf(['[0 0 200 200]'], 'Bild')])
+  ok('a picture converted to a PDF note is a .fanote', office?.created === true && fs.existsSync(path.join(profile.vault, 'Neu', 'Bild.fanote')) && !fs.existsSync(path.join(profile.vault, 'Neu', 'Bild.pdf')), JSON.stringify(office))
+  await new Promise((resolve) => { setTimeout(resolve, 3000) })
+  ok('no legacy note file is left anywhere after the imports', (() => { const out = []; const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { if (entry.name.startsWith('.')) continue; const full = path.join(dir, entry.name); if (entry.isDirectory()) { if (!/\.story$/u.test(entry.name)) walk(full) } else if (/\.(md|famd|pdf)$/iu.test(entry.name) && dir.endsWith(`${path.sep}Neu`)) out.push(full) } }; walk(path.join(profile.vault, 'Neu')); return out.length === 0 })())
+
   // An edit after the conversion is packed into the archive...
   await page.evaluate(() => window.fanotes.writeFile('Mathe/Vektoren.md', '# Vektoren\n\nSkalarprodukt und Kreuzprodukt\n'))
   const store = await import('../electron/fanote-store.cjs')
