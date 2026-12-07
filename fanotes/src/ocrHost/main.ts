@@ -13,6 +13,8 @@ type Bridge = {
 
 const bridge = (window as unknown as { fanotesOcrHost?: Bridge }).fanotesOcrHost
 if (bridge) {
+  // Each worker reads on one thread: the number of workers is the number of cores this window may use.
+  document.documentElement.dataset.fanotesOcrThreads = '1'
   setTrocrMaxWorkers(bridge.workers)
   bridge.onLine((id, payload) => {
     const pixels = new Uint8ClampedArray(payload.pixels.buffer, payload.pixels.byteOffset, payload.pixels.byteLength)

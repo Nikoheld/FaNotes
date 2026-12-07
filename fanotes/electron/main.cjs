@@ -8305,7 +8305,10 @@ function registerIpcHandlers() {
 
   handle(IPC.recognizeInkLine, async (_event, request) => recognizeInkLine(request))
   handle(IPC.recognizeIndexLine, async (_event, request) => getOcrIndexHost().recognize(request))
-  handle(IPC.getOcrIndexInfo, async () => ({ workers: getOcrIndexHost().workers() }))
+  handle(IPC.getOcrIndexInfo, async () => ({
+    workers: getOcrIndexHost().workers(),
+    onBattery: (() => { try { return powerMonitor.isOnBatteryPower() } catch { return false } })(),
+  }))
   handle(IPC.inkPersonalModel, async (_event, request) => {
     const action = isPlainObject(request) ? request.action : null
     const service = getInkOcr()

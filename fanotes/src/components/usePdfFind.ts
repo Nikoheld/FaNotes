@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { pdfTextLeafSpans } from '../lib/pdfMarkErase'
 import { pageNeedsLocalOcr } from '../lib/pdfOcr'
+import { noteOcrDemand } from '../lib/docSearch/ocrShared'
 import { parseTranscriptLine } from '../lib/searchInkAnchor'
 import { resolvePaperZoomScroller } from '../lib/paperView'
 import { announcePaperCameraMoved } from '../lib/paperViewMemory'
@@ -330,6 +331,8 @@ export function usePdfFind(options: Options) {
       paint()
       return
     }
+    // Looking for a word counts as asking for the unread scanned pages: they are read even on battery power.
+    noteOcrDemand()
     // A pattern that ran over its page budget is shown like an invalid one: no hits, red field.
     const runaway = () => {
       patternRef.current = 'invalid'

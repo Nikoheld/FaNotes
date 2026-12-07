@@ -1075,6 +1075,7 @@ export function PdfNoteView({
       size: identity.size,
       stamp: identity.stamp,
       signal: { cancelled: () => signal.cancelled },
+      focusPage: () => currentPageRef.current,
       onPages: (pages) => {
         if (!signal.cancelled) setOcrPages(pages)
       },
