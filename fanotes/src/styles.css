@@ -2330,6 +2330,11 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   -webkit-user-select: none;
   user-select: none;
 }
+/* Pen mode: the keyboard's active line, caret and selection highlights are not shown (they return with the keyboard). */
+.unified-note-view.is-inking .markdown-editor :is(.cm-activeLine, .cm-activeLineGutter, .cm-selectionBackground, .cm-selectionMatch, .cm-dropCursor) { background: transparent !important; }
+.unified-note-view.is-inking .markdown-editor :is(.cm-cursorLayer, .cm-selectionLayer, .cm-cursor) { visibility: hidden !important; }
+.unified-note-view.is-inking .markdown-editor .cm-content ::selection,
+.unified-note-view.is-inking .markdown-editor .cm-content::selection { background: transparent !important; }
 .unified-note-view.is-inking .markdown-editor .cm-content,
 .unified-note-view.is-inking .markdown-editor .cm-line {
   pointer-events: none;

@@ -11,6 +11,8 @@ on:
       - 'fanotes/src/components/FormattingToolbar.tsx'
       - 'fanotes/src/lib/wordFormat.ts'
       - 'fanotes/src/lib/wordEditing.ts'
+      - 'fanotes/src/lib/inkMarkers.ts'
+      - 'fanotes/scripts/check-editor-ink-marker.mjs'
       - 'fanotes/src/lib/htmlToMarkdown.ts'
       - 'fanotes/src/lib/cmLinkOpening.ts'
       - 'fanotes/src/lib/cmWikiLinkParser.ts'
@@ -57,6 +59,11 @@ jobs:
       - name: Randomized edits with more seeds
         run: |
           for seed in 11 23 99; do WORD_FUZZ_SEED=$seed WORD_FUZZ_ROUNDS=200 FANOTES_SKIP_BROWSER=1 node scripts/check-word-format.mjs; done
+      - name: Ink anchor never visible or split, no highlight in pen mode
+        run: node scripts/check-editor-ink-marker.mjs
+      - name: Ink anchor randomized edits with more seeds
+        run: |
+          for seed in 3 41 77; do INK_FUZZ_SEED=$seed INK_FUZZ_ROUNDS=150 FANOTES_SKIP_BROWSER=1 node scripts/check-editor-ink-marker.mjs; done
       - run: node scripts/check-markdown.mjs
       - run: node scripts/check-markdown-table.mjs
       - run: node scripts/check-html-paste.mjs

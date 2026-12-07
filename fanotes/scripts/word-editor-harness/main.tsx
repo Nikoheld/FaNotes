@@ -21,10 +21,13 @@ w.__head = () => view().state.selection.main.head
 
 function Harness() {
   const [showMarks, setShowMarks] = useState(params.get('marks') === '1')
+  // Pen mode, as the app marks it: the note view carries `is-inking` (scripts/check-editor-ink-marker.mjs).
+  const [inking, setInking] = useState(false)
+  w.__setInking = setInking
   let editor: MarkdownEditorHandle | null = null
   w.__setMarks = setShowMarks
   return (
-    <div className={`app-shell theme-${theme}`} style={{ width: 900, margin: '0 auto', padding: 24 }}>
+    <div className={`app-shell theme-${theme} unified-note-view${inking ? ' is-inking' : ''}`} style={{ width: 900, margin: '0 auto', padding: 24 }}>
       <div className="editor-toolbar is-type" style={{ display: 'flex', marginBottom: 8 }}>
         <FormattingToolbar
           trackActive

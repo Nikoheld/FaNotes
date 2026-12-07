@@ -103,6 +103,7 @@ import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { minimalReplacement } from '../lib/textReplacement'
+import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers } from '../lib/inkMarkers'
 import { uiText } from '../i18n'
 import { analyzeLine, noteMarkdownExtensions, type FormatKind, type LineInfo } from '../lib/wordFormat'
 import {
@@ -2214,6 +2215,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // Before the other handlers: a click on a link opens it instead of moving the caret.
         onOpenLinkRef.current ? linkOpening : [],
         livePreview,
+        // The ink anchors are hidden, atomic and protected wherever they sit (never visible, never split).
+        inkMarkerExtension(),
         tablePaste,
         bulkInsert,
         EditorView.lineWrapping,
@@ -2312,6 +2315,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
+    // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
+    // change travels the normal way, so the repaired text is what autosave writes.
+    const repairedOnOpen = repairInkMarkers(state.doc.toString())
+    if (repairedOnOpen !== state.doc.toString()) {
+      const span = minimalReplacement(state.doc.toString(), repairedOnOpen)
+      view.dispatch({ changes: { from: span.from, to: span.to, insert: span.insert }, annotations: [Transaction.addToHistory.of(false), inkMarkerBypass.of(true)] })
+    }
     applyStoredFolds()
     bindPaperNoteText(resolvePaperCaretScroller(host), state.doc.toString())
     // The paper camera remembers the text under the viewport edge, not a
@@ -2402,11 +2412,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       return
     }
 
-    const span = minimalReplacement(current, content)
+    // Text from outside (sync merge, file reload) may carry a damaged ink anchor: repair it on the way in.
+    const repaired = repairInkMarkers(content)
+    const span = minimalReplacement(current, repaired)
     const kept = commitEditorTextInsert(current, span.from, span.to, span.insert)
     if (kept.hide || kept.unmount || kept.fullClear) return
     if (!kept.note.startsWith(kept.prefix) || !kept.note.endsWith(kept.suffix)) return
-    syncingExternalContent.current = true
+    syncingExternalContent.current = repaired === content
     try {
       view.dispatch({
         // Replace only the span that differs. CodeMirror maps the selection
@@ -2414,10 +2426,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // is instead of being clamped to the new document length.
         changes: { from: span.from, to: span.to, insert: span.insert },
         // React owns this replacement. It must not become an undo step itself.
-        annotations: Transaction.addToHistory.of(false),
+        annotations: [Transaction.addToHistory.of(false), inkMarkerBypass.of(true)],
       })
       bindPaperNoteText(resolvePaperCaretScroller(view.dom), kept.note)
-      lastEmittedContentRef.current = content
+      if (repaired === content) lastEmittedContentRef.current = content
     } finally {
       syncingExternalContent.current = false
     }
