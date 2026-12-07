@@ -6040,5 +6040,5 @@ body[class*="app-theme-"] {
 .ai-order-row .icon-button { width: 26px; height: 26px; }
 .ai-order-row .icon-button:disabled { opacity: .35; cursor: default; }
 .ai-order-row .icon-button.is-on { color: var(--accent-readable, var(--accent)); }
-.ai-order-row .icon-button.is-danger { color: #d64545; }
+.ai-order-row .icon-button.is-danger { color: var(--danger); }
 .secondary-button.is-on { border-color: var(--accent); color: var(--accent-readable, var(--accent)); }
