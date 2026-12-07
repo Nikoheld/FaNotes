@@ -49,6 +49,39 @@ const results = []
 const ok = (name, pass, detail = '') => { results.push(pass); console.log(`${pass ? 'PASS' : 'FAIL'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 240)}` : ''}`) }
 const paragraph = (title, n) => `${title} Absatz ${n}: Der schnelle braune Fuchs springt über den faulen Hund und läuft weiter über die ganze Seite.`
 
+
+// ---- Fixtures for the idle-close case: a typed note, an ink-heavy handwriting note and a PDF note.
+const require = createRequire(import.meta.url)
+const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const at = '2026-11-01T00:00:00.000Z'
+const inkNote = () => ({
+  ...emptyFamdPayload(at),
+  paperStyle: 'lines',
+  ink: {
+    schemaVersion: 1, title: 'Seite', paperStyle: 'lines', sourceWidth: 900, sourceHeight: 3600, createdAt: at, updatedAt: at,
+    strokes: Array.from({ length: 220 }, (_, i) => ({
+      color: '#1d4ed8', baseWidth: 3, pressureEnabled: false, brush: 'fineliner',
+      points: Array.from({ length: 40 }, (_, k) => ({ x: 0.1 + (k / 40) * 0.7, y: 0.02 + (i / 220) * 0.95 + Math.sin(k / 4) * 0.004, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+    })),
+  },
+})
+const makePdf = (pages = 30) => {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${pages} >>`]
+  for (let i = 0; i < pages; i += 1) {
+    const text = `BT /F1 24 Tf 40 60 Td (Seite ${i + 1}) Tj ET`
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${3 + pages * 2} 0 R >> >> >>`)
+    objects.push(`<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
+  }
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  let out = '%PDF-1.4\n'
+  const offsets = []
+  objects.forEach((body, index) => { offsets.push(out.length); out += `${index + 1} 0 obj\n${body}\nendobj\n` })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+
 const display = `:${700 + Math.floor(Math.random() * 90)}`
 const display_ = spawn(xvfb, [display, '-screen', '0', '1440x900x24', '-nolisten', 'tcp'], { stdio: 'ignore' })
 const children = []
@@ -61,7 +94,7 @@ process.on('exit', stopAll)
 await sleep(800)
 
 /** A profile with a converted vault of `names` (each a long typed note). Returns the paths. */
-async function makeProfile(label, names) {
+async function makeProfile(label, names, extra = () => {}) {
   const dir = path.join(temporary, label)
   const profile = { dir, home: path.join(dir, 'home'), configHome: path.join(dir, 'config'), runtime: path.join(dir, 'runtime'), vault: path.join(dir, 'home', 'Notizen') }
   profile.userData = path.join(profile.configHome, 'FaNotes')
@@ -69,6 +102,7 @@ async function makeProfile(label, names) {
   for (const name of names) {
     fs.writeFileSync(path.join(profile.vault, `${name}.md`), `# ${name}\n\n${Array.from({ length: 80 }, (_, i) => paragraph(name, i + 1)).join('\n\n')}\n`)
   }
+  extra(profile)
   await convertFixtureVault(profile.vault)
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
     version: 3,
@@ -173,6 +207,11 @@ try {
   let page = app.page
   await openFromTree(page, 'Alpha', 'Alpha Absatz')
   const alphaOpen = await state(page)
+  if (process.env.PROBE) console.log('PROBE', JSON.stringify(await page.evaluate(() => {
+    const v = document.querySelector('.paper-view'); const plane = document.querySelector('.paper-sheet-plane'); const paper = document.querySelector('.unified-paper')
+    const cm = document.querySelector('.cm-scroller'); const content = document.querySelector('.cm-content')
+    return { st: v.scrollTop, sh: v.scrollHeight, ch: v.clientHeight, room: plane?.style.getPropertyValue('--paper-scroll-room'), paperTop: paper?.getBoundingClientRect().top, viewTop: v.getBoundingClientRect().top, paperH: paper?.offsetHeight, cmScrollTop: cm?.scrollTop, firstLine: content?.querySelector('.cm-line')?.getBoundingClientRect().top, lines: content?.querySelectorAll('.cm-line').length, contentH: content?.offsetHeight }
+  })))
   await page.mouse.move(700, 450)
   await page.mouse.wheel(0, 1500)
   await sleep(900)
@@ -205,16 +244,33 @@ try {
   // Typing at the end of a long note: where it was left comes back too.
   await openFromTree(page, 'Gamma', 'Gamma Absatz')
   if ((await state(page)).pen) await togglePen(page)
-  await clickVisibleLine(page, 0)
-  await page.keyboard.press('Control+End')
-  await page.keyboard.type(' Ende.')
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, 1500)
+  await sleep(900)
+  const gammaWheel = await state(page)
+  await clickVisibleLine(page, 1)
+  // Typed lines push the caret below the screen; the sheet follows it without any wheel or scroll key.
+  await page.keyboard.press('End')
+  await page.keyboard.type(`\n${Array.from({ length: 40 }, (_, i) => `Neue Zeile ${i + 1}`).join('\n')}`)
   await sleep(1500)
   const gamma = await state(page)
-  ok('setup: Gamma followed the caret to its end by typing', gamma.topLine !== '' && /Absatz (6|7|8)\d/u.test(gamma.topLine), JSON.stringify(gamma))
+  ok('setup: Gamma followed the typed caret', /Zeile \d+/u.test(gamma.topLine) && gamma.topLine !== gammaWheel.topLine, JSON.stringify(gamma))
   await switchTab(page, 'Beta', 'Beta Absatz')
   await switchTab(page, 'Gamma', 'Gamma Absatz')
   const gammaBack = await state(page)
   ok('tab switch: Gamma is back where typing left it', same(gammaBack, gamma), `${JSON.stringify(gammaBack)} vs ${JSON.stringify(gamma)}`)
+  // The archive is replaced from outside while Alpha sits in a background tab (a sync download, another program):
+  // the tab reloads quietly and the view stays where it was.
+  await switchTab(page, 'Beta', 'Beta Absatz')
+  const alphaFile = p1.archive('Alpha')
+  const bytes = fs.readFileSync(alphaFile)
+  const replacement = `${alphaFile}.tmp`
+  fs.writeFileSync(replacement, bytes)
+  fs.renameSync(replacement, alphaFile)
+  await sleep(6000)
+  await switchTab(page, 'Alpha', 'Alpha Absatz')
+  const alphaReloaded = await state(page)
+  ok('archive replaced from outside: Alpha keeps mode, position and selection', !alphaReloaded.pen && same(alphaReloaded, alpha) && alphaReloaded.selection === alpha.selection, `${JSON.stringify(alphaReloaded)} vs ${JSON.stringify(alpha)}`)
   // Leave Alpha as the last active note with Beta in pen mode; restart.
   await switchTab(page, 'Alpha', 'Alpha Absatz')
   await sleep(1200)
@@ -235,8 +291,116 @@ try {
   const betaRestart = await state(page)
   ok('restart: Beta reopens in pen mode at its scroll position', betaRestart.pen && same(betaRestart, beta), JSON.stringify(betaRestart))
   await shot(page, '5-beta-after-restart')
+  // Close the tab and open the note again from the tree (and switch to an open tab through the tree).
+  await page.locator('.note-tab', { hasText: 'Beta' }).first().locator('button[aria-label*="schließen"], .note-tab-close').first().click()
+  await sleep(800)
+  ok('close: the Beta tab is gone', !(await tabsOf(page)).some((tab) => tab.includes('Beta')))
+  await openFromTree(page, 'Beta', 'Beta Absatz')
+  await sleep(2000)
+  const betaReopened = await state(page)
+  ok('reopen after closing the tab: Beta is back in pen mode at its position', betaReopened.pen && same(betaReopened, beta), `${JSON.stringify(betaReopened)} vs ${JSON.stringify(beta)}`)
+  await openFromTree(page, 'Alpha', 'Alpha Absatz')
+  await sleep(2000)
+  const alphaViaTree = await state(page)
+  ok('switch through the tree: Alpha is back in keyboard mode at its position', !alphaViaTree.pen && same(alphaViaTree, alpha), `${JSON.stringify(alphaViaTree)} vs ${JSON.stringify(alpha)}`)
   await app.quit()
   ok('after the restart the notes still hold the same text', await sha(p1.archive('Alpha')) === before.alpha && await sha(p1.archive('Beta')) === before.beta)
+
+
+  // ---------- 3. Idle-close: the app packs and closes the note sessions while the tabs stay open ----------
+  // Short session timings (test only): a dirty note packs after 1.5 s idle, a clean session closes after 3 s,
+  // and at most one clean session stays open. Everything must still come back after the sessions are gone.
+  const p5 = await makeProfile('idle', ['Lang', 'Zweit'], (profile) => {
+    fs.writeFileSync(path.join(profile.vault, 'Skizze.famd'), serializeFamd(`# Skizze\n\n${Array.from({ length: 12 }, (_, i) => paragraph('Skizze', i + 1)).join('\n\n')}\n`, inkNote()))
+    fs.writeFileSync(path.join(profile.vault, 'Buch.pdf'), makePdf())
+  })
+  const timings = JSON.stringify({ idleMs: 1500, closeCleanAfterMs: 3000, maxCleanSessions: 1, tickMs: 500 })
+  const sceneState = (page) => page.evaluate(() => {
+    const view = document.querySelector('.paper-view')
+    return {
+      scroll: view ? Math.round(view.scrollTop) : -1,
+      zoom: view?.getAttribute('data-paper-zoom') ?? '',
+      pen: Boolean(document.querySelector('.editor-toolbar.is-ink')),
+    }
+  })
+  const near = (a, b) => a.pen === b.pen && a.zoom === b.zoom && Math.abs(a.scroll - b.scroll) <= 40
+  app = await launch(p5, { env: { FANOTES_FANOTE_TEST_TIMINGS: timings } })
+  page = app.page
+  // Lang: typed note, keyboard mode, scrolled, text typed (so it is packed while idle).
+  await openFromTree(page, 'Lang', 'Lang Absatz')
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, 2200)
+  await sleep(900)
+  await clickVisibleLine(page, 1)
+  await page.keyboard.type(' bearbeitet')
+  await sleep(700)
+  const lang = await state(page)
+  // Skizze: handwriting note in pen mode, scrolled into the ink.
+  await openFromTree(page, 'Skizze', 'Skizze Absatz')
+  if (!(await state(page)).pen) await togglePen(page)
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, 900)
+  await sleep(1200)
+  const skizze = await sceneState(page)
+  ok('idle setup: Skizze (ink) is in pen mode and scrolled', skizze.pen && skizze.scroll > 300, JSON.stringify(skizze))
+  // Buch: PDF note, scrolled to a later page.
+  await page.locator('.file-tree__row', { hasText: 'Buch' }).first().locator('.file-tree__entry-button').click()
+  await page.locator('.note-tab.active .note-tab-main', { hasText: 'Buch' }).waitFor({ timeout: 20_000 })
+  await sleep(3500)
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, 2600)
+  await sleep(1500)
+  const buch = await sceneState(page)
+  ok('idle setup: Buch (PDF) is scrolled', buch.scroll > 800, JSON.stringify(buch))
+  await shot(page, '9-idle-setup-pdf')
+  // Zweit: scrolled by a touch drag with momentum (no wheel, no scroll key), as on a touch laptop or tablet.
+  await openFromTree(page, 'Zweit', 'Zweit Absatz')
+  if ((await state(page)).pen) await togglePen(page)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 700, y: 700, id: 1 }] })
+  for (let step = 1; step <= 25; step += 1) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 700, y: 700 - step * 24, id: 1 }] })
+    await sleep(16)
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await sleep(2500)
+  await sleep(500)
+  const zweit = await state(page)
+  ok('idle setup: Zweit was scrolled by a touch drag', zweit.scroll > 600, JSON.stringify(zweit))
+  // Wait well past the idle pack and the session close (several ticks).
+  await sleep(12_000)
+  await switchTab(page, 'Lang', 'Lang Absatz')
+  const langBack = await state(page)
+  ok('idle-closed: the typed note is back in keyboard mode at its position', !langBack.pen && same(langBack, lang), `${JSON.stringify(langBack)} vs ${JSON.stringify(lang)}`)
+  await switchTab(page, 'Zweit', 'Zweit Absatz')
+  const zweitBack = await state(page)
+  ok('idle-closed: the touch-scrolled note is back at its position', same(zweitBack, zweit), `${JSON.stringify(zweitBack)} vs ${JSON.stringify(zweit)}`)
+  await page.locator('.note-tab-main', { hasText: 'Skizze' }).first().click()
+  await sleep(3500)
+  await sleep(3000)
+  const skizzeBack = await sceneState(page)
+  ok('idle-closed: the ink note is back in pen mode at its position', near(skizzeBack, skizze), `${JSON.stringify(skizzeBack)} vs ${JSON.stringify(skizze)}`)
+  await shot(page, '10-idle-skizze-restored')
+  await page.locator('.note-tab-main', { hasText: 'Buch' }).first().click()
+  await sleep(4000)
+  const buchBack = await sceneState(page)
+  ok('idle-closed: the PDF note is back at its position', near(buchBack, buch), `${JSON.stringify(buchBack)} vs ${JSON.stringify(buch)}`)
+  await shot(page, '11-idle-pdf-restored')
+  // Restart after the sessions were closed: the same.
+  await app.quit()
+  app = await launch(p5, { env: { FANOTES_FANOTE_TEST_TIMINGS: timings } })
+  page = app.page
+  await sleep(5000)
+  const buchRestart = await sceneState(page)
+  ok('idle + restart: the PDF note reopens at its position', near(buchRestart, buch), `${JSON.stringify(buchRestart)} vs ${JSON.stringify(buch)}`)
+  await page.locator('.note-tab-main', { hasText: 'Skizze' }).first().click()
+  await sleep(3500)
+  const skizzeRestart = await sceneState(page)
+  ok('idle + restart: the ink note reopens in pen mode at its position', near(skizzeRestart, skizze), `${JSON.stringify(skizzeRestart)} vs ${JSON.stringify(skizze)}`)
+  await switchTab(page, 'Lang', 'Lang Absatz')
+  const langRestart = await state(page)
+  ok('idle + restart: the typed note reopens in keyboard mode at its position', !langRestart.pen && same(langRestart, lang), `${JSON.stringify(langRestart)} vs ${JSON.stringify(lang)}`)
+  await app.quit()
 
   // ---------- 2a. Second-instance arguments ----------
   const names = ['Eins', 'Zwei', 'Drei']
