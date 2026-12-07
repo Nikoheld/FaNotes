@@ -49,9 +49,15 @@ fn defaults_match_typescript() {
     let ts_pairs = quoted_pairs(block);
     // The TypeScript table also lists the barrel-button gestures (hold, double press). They have no pointer identity,
     // so the native side does not model them; their default is "none".
-    assert_eq!(ts_pairs.len(), DEFAULT_TABLET_BUTTON_ACTIONS.len() + GESTURE_IDS.len());
+    assert_eq!(
+        ts_pairs.len(),
+        DEFAULT_TABLET_BUTTON_ACTIONS.len() + GESTURE_IDS.len()
+    );
     for gesture in GESTURE_IDS {
-        assert!(ts_pairs.contains(&(gesture.to_string(), "none".to_string())), "{gesture}");
+        assert!(
+            ts_pairs.contains(&(gesture.to_string(), "none".to_string())),
+            "{gesture}"
+        );
     }
     for (id, action) in DEFAULT_TABLET_BUTTON_ACTIONS {
         assert!(
