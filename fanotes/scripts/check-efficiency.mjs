@@ -42,7 +42,8 @@ try {
     readFile(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8'),
   ])
   assert.match(drawingSource, /committedCanvasRef/u)
-  assert.match(drawingSource, /renderDocument\(\s*committedCanvas,\s*strokesRef\.current/u)
+  // The committed bitmap is painted from the stroke list (paintStrokes() is strokesRef.current, minus strokes hidden while a drag is under way).
+  assert.match(drawingSource, /renderDocument\(\s*committedCanvas,\s*(?:strokesRef\.current|paintStrokes\(\))/u)
   assert.match(drawingSource, /lw-tablet-canvas-committed/u)
   assert.match(drawingSource, /commitStrokeToCanvas\(activeStroke\)/u)
   assert.match(drawingSource, /activeRenderedPointCountRef/u)
@@ -56,7 +57,12 @@ try {
   assert.match(drawingSource, /requestIdleCallback/u)
   assert.match(drawingSource, /transcriptRevision === 0/u)
   assert.match(drawingSource, /bumpInkRevision\(\{ updateTranscript: false \}\)/u)
-  assert.match(drawingSource, /previousStrokeCount - 24/u)
+  // An append run re-reads only the strokes near the newest ink: planTranscriptRun (lib/transcriptUpdate.ts) starts a
+  // band TRANSCRIPT_APPEND_TAIL (24) strokes before the last indexed one, and the board asks it for the plan.
+  const transcriptPlanSource = await readFile(new URL('../src/lib/transcriptUpdate.ts', import.meta.url), 'utf8')
+  assert.match(transcriptPlanSource, /TRANSCRIPT_APPEND_TAIL = 24/u)
+  assert.match(transcriptPlanSource, /previousStrokeCount - TRANSCRIPT_APPEND_TAIL/u)
+  assert.match(drawingSource, /planTranscriptRun\(\{/u)
   assert.match(drawingSource, /BACKGROUND_RECOGNITION_CHUNK = 24/u)
   assert.match(drawingSource, /const measureInkWindow/u)
   assert.match(drawingSource, /applyInkWindowToCanvases/u)
@@ -72,13 +78,15 @@ try {
   assert.match(editorSource, /createTrailingValueScheduler/u)
   assert.match(editorSource, /flushChanges/u)
   assert.match(appSource, /fanotes-energy-idle/u)
-  assert.match(appSource, /lmStudioOpen \? \[\.\.\.filePaths\(tree\)\]/u)
-  assert.match(appSource, /lmStudioOpen && activeTab/u)
+  // The AI panel no longer gets a note list or the active tab (it used to build `[...filePaths(tree)]` only while open).
+  // What is left to protect: its code is a lazy chunk and it is only mounted while it is open.
+  assert.match(appSource, /const AiPanel = lazy\(\(\) => import\('\.\/components\/AiPanel'\)/u)
+  assert.match(appSource, /\{lmStudioOpen && <Suspense fallback=\{null\}><AiPanel /u)
   assert.match(appSource, /StableWorksheetLayer/u)
   assert.match(appSource, /SafeBoundary/u)
   assert.match(appSource, /activePathRef\.current[\s\S]*tabsRef\.current\.find/u)
   assert.match(appSource, /const NoteTabButton = memo/u)
-  assert.match(fileTreeSource, /sortedEntryCache = new WeakMap/u)
+  assert.match(fileTreeSource, /sortedEntryCache = \{[^\n]*new WeakMap/u)
   assert.match(mainSource, /backgroundThrottling: true/u)
   assert.match(mainSource, /configureDesktopGpu\(app\)/u)
   assert.match(mainSource, /ready-to-show/u)

@@ -17,8 +17,8 @@ const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 // Mirrors fanotes-site/reserved-usernames.mjs (the server's one list): keep them equal.
 const RESERVED_USERNAMES = new Set([
   'about', 'abuse', 'admin', 'administrator', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
-  'help', 'index', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
-  'profile', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
+  'help', 'index', 'index.html', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
+  'profile', 'profile.css', 'profile.js', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
   'system', 'team', 'undefined', 'user', 'users', 'viewer', 'webmaster', 'www',
 ])
 

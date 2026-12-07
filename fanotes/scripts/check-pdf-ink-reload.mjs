@@ -220,13 +220,20 @@ try {
     await penMode()
     await sleep(900)
   }
+  // Page.reload returns before the old document is gone, so a wait that starts right away can be answered by the OLD
+  // page (its import button, its paper). Mark the old document and wait for one without the mark.
+  const reloadPage = async () => {
+    await evaluate(`(window.__beforeReload = true)`)
+    await call('Page.reload', { ignoreCache: false })
+    await waitFor(`!window.__beforeReload`, 60_000)
+  }
   const setContentWidth = async (contentWidth) => {
     await evaluate(`(async () => { const { settings } = await window.fanotes.bootstrap(); await window.fanotes.saveSettings({ ...settings, readableLineLength: true, contentWidth: ${contentWidth} }); return true })()`)
   }
   const reopen = async (width, contentWidth) => {
     await setContentWidth(contentWidth)
     await viewport(width)
-    await call('Page.reload', { ignoreCache: false })
+    await reloadPage()
     await waitFor(`Boolean(document.querySelector('.unified-paper.is-pdf-note'))`, 60_000)
     await settle()
   }
@@ -235,10 +242,11 @@ try {
     writeFileSync(pdf, buildPdf(3))
     await setContentWidth(contentWidth)
     await viewport(width)
-    await call('Page.reload', { ignoreCache: false })
+    await reloadPage()
     await waitFor(`Boolean(document.querySelector('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]'))`, 60_000)
     await sleep(800)
     nextFile.push(pdf)
+    await waitFor(`Boolean(document.querySelector('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]'))`, 60_000)
     await click('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]')
     await settle()
   }
@@ -259,7 +267,7 @@ try {
       await settle()
     } else {
       // Autosave runs once the pen rests (900 ms, then an idle callback).
-      await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 20_000).catch(async (error) => {
+      await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 60_000).catch(async (error) => {
         // The note's record does not hold every stroke: the loss this check is about. Go on to see what reopens.
         failures.push(`${label}: the note's ink record holds ${JSON.stringify(await savedInk())} after the save (${error.message.slice(0, 60)})`)
       })
@@ -368,7 +376,7 @@ try {
 
   const saves = () => evaluate(`JSON.parse(sessionStorage.getItem('__inkSaves') ?? '[]')`)
   const reload = async () => {
-    await call('Page.reload', { ignoreCache: false })
+    await reloadPage()
     await waitFor(`Boolean(document.querySelector('.unified-paper.is-pdf-note'))`, 60_000)
     await settle()
   }

@@ -148,8 +148,9 @@ assert.match(browser, /writePdfOcr:/)
 assert.match(surfaces, /export const pageNeedsLocalOcr/)
 
 const writeHandler = main.slice(main.indexOf('handle(IPC.writePdfOcr'), main.indexOf('handle(IPC.search'))
-assert.match(writeHandler, /atomicWrite\(destination/)
-assert.doesNotMatch(writeHandler, /atomicWrite\(target/)
+// The sidecar goes through writeDataFileIfChanged (atomic, and skipped when the data is unchanged) to the sidecar path in the OCR directory.
+assert.match(writeHandler, /writeDataFileIfChanged\(destination/)
+assert.doesNotMatch(writeHandler, /writeDataFileIfChanged\(target/)
 assert.doesNotMatch(writeHandler, /setting-row/)
 
 console.log('pdf-ocr ok')

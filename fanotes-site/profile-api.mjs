@@ -13,6 +13,7 @@ import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const PROFILE_ROOT = resolve(process.env.FANOTES_PROFILE_DIR || '/var/lib/fanotes-profiles')
 const PAGE_PATH = fileURLToPath(new URL('./public/user/index.html', import.meta.url))
+const PAGE_ASSETS = new Set(['index.html', 'profile.js', 'profile.css'])
 const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/u
 const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
@@ -476,7 +477,8 @@ const serveProfilePage = async (request, response) => {
 export const handleProfileRequest = async (request, response, url) => {
   const { pathname } = url
   const isApi = pathname === '/api/v1/profile' || pathname.startsWith('/api/v1/profile/')
-  const isPage = pathname === '/user' || (pathname.startsWith('/user/') && USERNAME_PATTERN.test(pathname.slice('/user/'.length)))
+  // The page's own files (/user/profile.js, /user/profile.css) look like valid usernames; they are static assets, not profiles.
+  const isPage = pathname === '/user' || (pathname.startsWith('/user/') && USERNAME_PATTERN.test(pathname.slice('/user/'.length)) && !PAGE_ASSETS.has(pathname.slice('/user/'.length)))
   if (!isApi && !isPage) return false
   try {
     if (isPage) {
