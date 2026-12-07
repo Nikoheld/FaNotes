@@ -3892,8 +3892,8 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-event.is-cancelled b, .cal-chip.is-cancelled, .cal-agenda-item.is-cancelled strong { text-decoration: line-through; text-decoration-thickness: 1px; }
 .cal-event.is-substituted, .cal-event.is-moved, .cal-event.is-changed, .cal-event.is-added { border-style: dashed; }
 .cal-badge { display: inline-block; margin-top: 1px; padding: 0 6px; border-radius: 99px; font-size: 10.5px; font-weight: 650; line-height: 16px; letter-spacing: 0.02em; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel-strong)); white-space: nowrap; }
-.is-cancelled .cal-badge, .cal-badge.is-state { background: color-mix(in srgb, #d9534f 22%, var(--panel-strong)); } /* theme-ok */
-.is-exam .cal-badge { background: color-mix(in srgb, #d9534f 18%, var(--panel-strong)); } /* theme-ok */
+.is-cancelled .cal-badge, .cal-badge.is-state { background: color-mix(in srgb, var(--danger) 22%, var(--panel-strong)); }
+.is-exam .cal-badge { background: color-mix(in srgb, var(--danger) 18%, var(--panel-strong)); }
 .cal-event .cal-badge { margin: 0 0 0 4px; }
 .cal-event b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-school-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
