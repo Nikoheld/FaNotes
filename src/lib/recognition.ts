@@ -12,33 +12,35 @@ import {
   lexicalWordEvidence,
   normalizedWord,
 } from './recognition/lexicon'
+import {
+  SOURCE_WIDTH,
+  SOURCE_HEIGHT,
+  OUTPUT_SIZE,
+  OUTPUT_MARGIN,
+  FEATURE_SIZE,
+  ANALYSIS_SIZE,
+  HOG_CELLS,
+  HOG_BINS,
+  DIRECTION_BINS,
+  TRAJECTORY_POINTS,
+  MAX_EXAMPLES_PER_LABEL,
+  MAX_FEATURE_EXAMPLES_PER_LABEL,
+  MAX_CLASSIFIER_EXAMPLES_PER_LABEL,
+  MAX_BASE_CLASSIFIER_EXAMPLES_PER_LABEL,
+  MAX_CONTEXT_EXAMPLES_PER_LABEL,
+  MAX_TEXT_SEGMENTATION_HYPOTHESES,
+  PERSONAL_SAMPLE_DISTANCE_BONUS,
+  PERSONAL_PROTOTYPE_WEIGHT,
+  clamp,
+  strokeBounds,
+  combinedBounds,
+  median,
+} from './recognition/shared'
 export {
   installRecognitionProperNameMembership,
   installRecognitionWordCandidateProvider,
   installRecognitionWordMembership,
 } from './recognition/lexicon'
-
-const SOURCE_WIDTH = 900
-const SOURCE_HEIGHT = 560
-const OUTPUT_SIZE = 256
-const OUTPUT_MARGIN = 26
-const FEATURE_SIZE = 24
-const ANALYSIS_SIZE = 96
-const HOG_CELLS = 3
-const HOG_BINS = 6
-const DIRECTION_BINS = 8
-const TRAJECTORY_POINTS = 24
-const MAX_EXAMPLES_PER_LABEL = 96
-const MAX_FEATURE_EXAMPLES_PER_LABEL = 1_024
-const MAX_CLASSIFIER_EXAMPLES_PER_LABEL = 48
-// Three deliberately spread generic styles are enough to measure an
-// independent baseline beside a trained class without re-running the full
-// generic catalogue for every segment of a connected word.
-const MAX_BASE_CLASSIFIER_EXAMPLES_PER_LABEL = 3
-const MAX_CONTEXT_EXAMPLES_PER_LABEL = 16
-const MAX_TEXT_SEGMENTATION_HYPOTHESES = 18
-const PERSONAL_SAMPLE_DISTANCE_BONUS = 0.058
-const PERSONAL_PROTOTYPE_WEIGHT = 0.92
 
 type FeatureVector = {
   raster: Float32Array
@@ -247,8 +249,6 @@ export const createEmptyRecognitionModel = (): RecognitionModel => {
   model.evaluatedSamples = 0
   return model
 }
-
-const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value))
 
 export type PersonalBaseEvidenceCalibration = {
   authority: number
@@ -1011,18 +1011,6 @@ export const publishRecognitionFusionFromTypeScript = (entries: RecognitionModel
   }
 }
 
-const strokeBounds = (stroke: Stroke) => {
-  const points = stroke.points
-  const paddingX = Math.max(0.0015, stroke.baseWidth / SOURCE_WIDTH)
-  const paddingY = Math.max(0.0025, stroke.baseWidth / SOURCE_HEIGHT)
-  return {
-    minX: Math.max(0, minBy(points, (point) => point.x) - paddingX),
-    minY: Math.max(0, minBy(points, (point) => point.y) - paddingY),
-    maxX: Math.min(1, maxBy(points, (point) => point.x) + paddingX),
-    maxY: Math.min(1, maxBy(points, (point) => point.y) + paddingY),
-  }
-}
-
 const isRadicalContainer = (
   candidate: { stroke: Stroke; bounds: ReturnType<typeof strokeBounds> },
   others: { stroke: Stroke; bounds: ReturnType<typeof strokeBounds> }[],
@@ -1136,16 +1124,6 @@ const resemblesStraightHorizontalAccessoryStroke = (
     verticalTravel <= Math.max(14, horizontalTravel * 0.42)
   )
 }
-
-const combinedBounds = (
-  first: ReturnType<typeof strokeBounds>,
-  second: ReturnType<typeof strokeBounds>,
-) => ({
-  minX: Math.min(first.minX, second.minX),
-  minY: Math.min(first.minY, second.minY),
-  maxX: Math.max(first.maxX, second.maxX),
-  maxY: Math.max(first.maxY, second.maxY),
-})
 
 type TextCutCandidate = {
   x: number
@@ -4765,13 +4743,6 @@ const isLetterLabel = (label?: LabelDefinition) => Boolean(label && (
 ))
 
 const isDigitLabel = (label?: LabelDefinition) => label?.category === 'digits'
-
-const median = (values: number[]) => {
-  if (values.length === 0) return 0
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
-}
 
 type TextLine = {
   tokens: RecognitionToken[]
