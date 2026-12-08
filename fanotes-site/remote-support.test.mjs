@@ -85,3 +85,16 @@ test('the number of sessions is capped and the result route is rate limited', as
   for (let index = 0; index < 125; index += 1) statuses.push((await call('POST', '/result', { token, body: { id: 'rs1', result: {} }, address: '192.0.2.77' })).status)
   assert.ok(statuses.includes(429))
 })
+
+test('one client cannot fill the relay: it keeps a few sessions and its oldest goes first', async () => {
+  resetRemoteSupportRelayForTests()
+  const tokens = Array.from({ length: 12 }, newToken)
+  for (const token of tokens) assert.equal((await call('PUT', '/session', { token, body: { token }, address: '198.51.100.7' })).status, 200)
+  assert.equal(remoteSupportRelayUsage().sessions, 8)
+  assert.equal((await call('GET', '/poll', { token: tokens[0], address: nextAddress() })).status, 401, 'oldest evicted')
+  assert.equal((await call('GET', '/poll', { token: tokens[11], address: nextAddress() })).status, 200)
+  // Another client is not affected.
+  const other = newToken()
+  assert.equal((await call('PUT', '/session', { token: other, body: { token: other }, address: '198.51.100.8' })).status, 200)
+  assert.equal(remoteSupportRelayUsage().sessions, 9)
+})

@@ -499,15 +499,21 @@ const withAccountLock = async (accountId, task) => {
   const previous = locks.get(accountId) ?? Promise.resolve()
   let release
   const current = new Promise((resolveLock) => { release = resolveLock })
-  locks.set(accountId, previous.then(() => current))
+  // The map holds the tail of the queue; the entry goes when nobody queued behind this task (it used to compare with
+  // `current`, never equal to the stored tail, so every account that ever synced kept an entry).
+  const tail = previous.then(() => current)
+  locks.set(accountId, tail)
   await previous
   try {
     return await task()
   } finally {
     release()
-    if (locks.get(accountId) === current) locks.delete(accountId)
+    if (locks.get(accountId) === tail) locks.delete(accountId)
   }
 }
+
+/** Test hook: accounts that currently hold or wait for their lock. */
+export const accountLockCountForTests = () => locks.size
 
 // ── Storage ─────────────────────────────────────────────────────────────────
 

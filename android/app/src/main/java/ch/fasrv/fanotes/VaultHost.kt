@@ -60,6 +60,14 @@ class IoSyncHost(
         }
     }
 
+    // Merge bases are small records beside the sync state, one file per note (sealed with the sync key by the engine).
+    override suspend fun readMergeBase(slot: String): String? = stateFile("merge-base:$slot").takeIf { it.isFile }?.readText()
+
+    override suspend fun writeMergeBase(slot: String, json: String?) {
+        val file = stateFile("merge-base:$slot")
+        if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.toByteArray())
+    }
+
     override suspend fun readSecrets(): String? = secrets.read()
 
     override suspend fun writeSecrets(json: String?) {

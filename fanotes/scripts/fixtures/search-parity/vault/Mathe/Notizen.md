@@ -1,3 +1,0 @@
-# Notizen
-
-Vektor und Matrix.

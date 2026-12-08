@@ -418,6 +418,24 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     },
   }), [saveNow])
 
+  const onNotifyRef = useRef(onNotify)
+  onNotifyRef.current = onNotify
+  const failedSaveRef = useRef(false)
+  /** Saves after a pause. A failed save is told to the user once and tried again, never dropped silently. */
+  const runAutosave = useCallback(() => {
+    saveNow().then(() => { failedSaveRef.current = false }, () => {
+      if (!failedSaveRef.current) {
+        failedSaveRef.current = true
+        onNotifyRef.current?.('Das Arbeitsblatt ließ sich nicht speichern. Es wird erneut versucht.', 'error')
+      }
+      if (saveTimerRef.current !== null || !dirtyRef.current) return
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null
+        runAutosave()
+      }, 4000)
+    })
+  }, [saveNow])
+
   const updateDocument = useCallback((update: (current: WorksheetDocument) => WorksheetDocument) => {
     const next = update(documentRef.current)
     documentRef.current = next
@@ -427,9 +445,9 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null
-      void saveNow().catch(() => undefined)
+      runAutosave()
     }, 650)
-  }, [saveNow, setDirty])
+  }, [runAutosave, setDirty])
 
   useEffect(() => {
     let alive = true

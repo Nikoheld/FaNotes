@@ -46,3 +46,7 @@ assert.match(glyphenWerk, /Standardmodell aktiv · Training optional/u)
 assert.match(glyphenWerk, /Sofort bereit, passt sich dir an/u)
 
 console.log('Standarderkennung geprüft: Offline-Basismodell, Text-/Mathematikvorlagen, Personalisierungs-Priorität und Oberfläche sind verbunden.')
+
+// The baseline cache keeps only the newest label set and forgets failed builds.
+assert.match(standard, /cache\.clear\(\)\s*\n\s*cache\.set\(signature, pending\)/u)
+assert.match(standard, /pending\.catch\(\(\) => \{ if \(cache\.get\(signature\) === pending\) cache\.delete\(signature\) \}\)/u)

@@ -31,7 +31,7 @@ import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { FEED_PATH, buildReleaseFeed } from './release-feed.mjs'
 import { readReleaseShare } from './release-list.mjs'
-import { FAVICON_TARGET, clientAddress, cleanPageFile, createPublicLimiter, publicCacheControl } from './public-http.mjs'
+import { FAVICON_TARGET, clientAddress, countsAsDownload, cleanPageFile, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
   DELTA_ROUTE_PATTERN,
   DOWNLOAD_ROUTE_PATTERN,
@@ -480,6 +480,14 @@ const deltaDownload = async (request, response, platform, currentVersion, channe
 
 const PACKAGE_DOWNLOAD_KINDS = new Set(['appimage', 'portable', 'windows-installer', 'windows-portable'])
 
+/** A package fetch counts once, for the request that downloads it: a HEAD (a link check, a resume probe) is not a download. */
+const countDownload = async (request, artifact, version) => {
+  if (!countsAsDownload(request.method)) return
+  await analytics.recordDownload(request, { artifact, version }).catch((error) => {
+    console.warn('FaNotes-Downloadstatistik konnte nicht gespeichert werden:', error?.message ?? error)
+  })
+}
+
 const releaseDownload = async (request, response, kind, channel = 'stable') => {
   if (PACKAGE_DOWNLOAD_KINDS.has(kind)) {
     let redirect = null
@@ -489,11 +497,7 @@ const releaseDownload = async (request, response, kind, channel = 'stable') => {
       console.warn('GitHub-Release konnte nicht gelesen werden:', error?.message ?? error)
     }
     if (redirect) {
-      if ((request.method || 'GET') === 'GET') {
-        await analytics.recordDownload(request, { artifact: kind, version: redirect.version }).catch((error) => {
-          console.warn('FaNotes-Downloadstatistik konnte nicht gespeichert werden:', error?.message ?? error)
-        })
-      }
+      await countDownload(request, kind, redirect.version)
       response.writeHead(302, {
         Location: redirect.url,
         'Cache-Control': 'no-store',
@@ -522,18 +526,14 @@ const releaseDownload = async (request, response, kind, channel = 'stable') => {
   const fullPath = join(RELEASE_DIR, target.fileName)
   const stats = await fs.lstat(fullPath)
   if (!stats.isFile() || stats.isSymbolicLink()) throw new Error('Download nicht gefunden.')
-  if (['appimage', 'portable', 'windows-installer', 'windows-portable'].includes(kind)) {
+  if (PACKAGE_DOWNLOAD_KINDS.has(kind)) {
     await assertTrustedPackage(target.fileName, target.sha256)
   } else if (kind === 'checksums') {
     await trustedChecksumMap()
   }
   const downloadName = target.fileName.replaceAll('"', '')
   const releaseVersion = kind.startsWith('windows') ? releases.windows?.version ?? releases.linux.version : releases.linux.version
-  if (['appimage', 'portable', 'windows-installer', 'windows-portable'].includes(kind)) {
-    await analytics.recordDownload(request, { artifact: kind, version: releaseVersion }).catch((error) => {
-      console.warn('FaNotes-Downloadstatistik konnte nicht gespeichert werden:', error?.message ?? error)
-    })
-  }
+  if (PACKAGE_DOWNLOAD_KINDS.has(kind)) await countDownload(request, kind, releaseVersion)
   response.statusCode = 200
   response.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`)
   response.setHeader('Content-Type', kind === 'appimage'
@@ -647,6 +647,25 @@ const serveNotFoundPage = async (request, response) => {
 
 const limitPublic = createPublicLimiter()
 
+// Modules that own a route family, asked in this order; the first that answers wins. A handler must return false for
+// every path that is not its own (route-prefix.test.mjs).
+const API_HANDLERS = [
+  handleBackupRequest,
+  handleSyncRequest,
+  (request, response, url) => mensa.handle(request, response, url),
+  (request, response, url) => schulnetz.handle(request, response, url),
+  (request, response, url) => kantiWeb.handle(request, response, url),
+  handleHomeworkRequest,
+  handleShareRequest,
+  handleProfileRequest,
+  handleRemoteSupportRequest,
+  handleBugReportRequest,
+  handleSendDataRequest,
+  handleDiagnosticsRequest,
+  handleWorkRequestsRequest,
+  handleAiProxyRequest,
+]
+
 const server = createServer(async (request, response) => {
   try {
     response.fanotesLanguage = languageForRequest(request)
@@ -665,20 +684,7 @@ const server = createServer(async (request, response) => {
       response.end()
       return
     }
-    if (await handleBackupRequest(request, response, url)) return
-    if (await handleSyncRequest(request, response, url)) return
-    if (await mensa.handle(request, response, url)) return
-    if (await schulnetz.handle(request, response, url)) return
-    if (await kantiWeb.handle(request, response, url)) return
-    if (await handleHomeworkRequest(request, response, url)) return
-    if (await handleShareRequest(request, response, url)) return
-    if (await handleProfileRequest(request, response, url)) return
-    if (await handleRemoteSupportRequest(request, response, url)) return
-    if (await handleBugReportRequest(request, response, url)) return
-    if (await handleSendDataRequest(request, response, url)) return
-    if (await handleDiagnosticsRequest(request, response, url)) return
-    if (await handleWorkRequestsRequest(request, response, url)) return
-    if (await handleAiProxyRequest(request, response, url)) return
+    for (const handle of API_HANDLERS) if (await handle(request, response, url)) return
     if (url.pathname === '/api/v1/analytics/event') {
       if (request.method !== 'POST') {
         json(response, 405, { error: 'Nur POST ist für Statistikereignisse erlaubt.' }, { Allow: 'POST' })

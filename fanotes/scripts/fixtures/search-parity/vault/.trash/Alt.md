@@ -1,1 +1,0 @@
-Photosynthese im Papierkorb

@@ -2,10 +2,7 @@
 resolver = "2"
 members = [
     "crates/fanotes-paper",
-    "crates/fanotes-ink",
     "crates/fanotes-wasm",
-    "crates/fanotes-famd",
-    "crates/fanotes-input",
     "crates/fanotes-raster",
     "crates/fanotes-raster-wasm",
     "crates/fanotes-ort",
@@ -13,15 +10,6 @@ members = [
     "crates/fanotes-recog-wasm",
     "crates/fanotes-spell",
     "crates/fanotes-spell-wasm",
-    "crates/fanotes-host",
-    "crates/fanotes-pdf",
-    "crates/fanotes-sync",
-    "crates/fanotes-index",
-    "crates/fanotes-story",
-    "crates/fanotes-updater",
-    "crates/fanotes-gpu",
-    "apps/paper-proto",
-    "fanotes/src-tauri",
 ]
 
 [workspace.lints.clippy]

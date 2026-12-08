@@ -717,7 +717,7 @@ fun findDetailsBlocks(text: String): List<DetailsBlock> {
             summaryNumber = lines[index + 1].number
         }
         if (summary.isEmpty()) summary = "Details"
-        val summaryIndex = lines.indexOfFirst { it.number == summaryNumber }
+        val summaryIndex = if (summaryNumber == line.number) index else index + 1
         var depth = 1
         var closing = -1
         var candidate = summaryIndex + 1
@@ -968,8 +968,17 @@ fun codeFenceBlocks(text: String): List<CodeFenceBlock> {
 }
 
 private fun isClosingFence(line: String, char: Char, length: Int): Boolean {
-    val match = Regex("""^ {0,3}(${Regex.escape(char.toString())}{$length,})\s*$""").matchEntire(line) ?: return false
-    return match.groupValues[1].all { it == char }
+    // `^ {0,3}<char>{length,}\s*$`, without compiling a Regex for every line of a fenced block.
+    var index = 0
+    while (index < line.length && index < 3 && line[index] == ' ') index += 1
+    val run = index
+    while (index < line.length && line[index] == char) index += 1
+    if (index - run < length) return false
+    while (index < line.length) {
+        if (!line[index].isWhitespace()) return false
+        index += 1
+    }
+    return true
 }
 
 private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})[^`~]*$""")

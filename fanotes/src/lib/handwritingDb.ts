@@ -80,6 +80,9 @@ const VALID_CATEGORIES = new Set<CategoryId>([
 
 let cachedResources: RecognitionResources | null = null
 let pendingResources: Promise<RecognitionResources> | null = null
+// Bumped by every change of the stored training data. A load that started under an older value read data that is
+// outdated by now, so it must neither fill the cache nor clear a newer pending load.
+let resourcesGeneration = 0
 
 export type GlyphenWerkImportResult = {
   importedSamples: number
@@ -190,14 +193,51 @@ const readStoreBatch = (
   transaction.onabort = () => reject(transaction.error ?? new Error('Bisherige Handschriftdaten konnten nicht gelesen werden.'))
 })
 
-const writeStoreBatch = (database: IDBDatabase, storeName: string, values: unknown[]): Promise<void> => new Promise((resolve, reject) => {
-  const transaction = database.transaction(storeName, 'readwrite')
-  const store = transaction.objectStore(storeName)
-  for (const value of values) store.put(value)
+const writeStoreBatch = (database: IDBDatabase, storeName: string, values: unknown[]): Promise<void> => (
+  settleTransaction(
+    database.transaction(storeName, 'readwrite'),
+    (transaction) => { const store = transaction.objectStore(storeName); for (const value of values) store.put(value) },
+    'Handschriftdaten konnten nicht migriert werden.',
+  )
+)
+
+/**
+ * Runs `work` on a transaction and settles once it committed (or rejects with its error). A throw inside `work`
+ * aborts the transaction, so a half-built batch is never committed.
+ */
+const settleTransaction = (
+  transaction: IDBTransaction,
+  work: (transaction: IDBTransaction) => void,
+  aborted: string,
+  failed = aborted,
+): Promise<void> => new Promise<void>((resolve, reject) => {
+  try {
+    work(transaction)
+  } catch (error) {
+    transaction.abort()
+    reject(error)
+    return
+  }
   transaction.oncomplete = () => resolve()
-  transaction.onabort = () => reject(transaction.error ?? new Error('Handschriftdaten konnten nicht migriert werden.'))
-  transaction.onerror = () => reject(transaction.error ?? new Error('Handschriftdaten konnten nicht migriert werden.'))
+  transaction.onabort = () => reject(transaction.error ?? new Error(aborted))
+  transaction.onerror = () => reject(transaction.error ?? new Error(failed))
 })
+
+/** Opens the database for one transaction over `storeNames` and always closes it again. */
+const inTransaction = async (
+  storeNames: string | string[],
+  mode: IDBTransactionMode,
+  work: (transaction: IDBTransaction) => void,
+  aborted: string,
+  failed = aborted,
+) => {
+  const database = await openDatabase()
+  try {
+    await settleTransaction(database.transaction(storeNames, mode), work, aborted, failed)
+  } finally {
+    database.close()
+  }
+}
 
 const copyStore = async (source: IDBDatabase, target: IDBDatabase, storeName: string) => {
   let afterKey: IDBValidKey | undefined
@@ -288,52 +328,32 @@ const writeTrainingBatch = async ({
   layouts?: MathLayoutExample[]
 }) => {
   if (samples.length === 0 && labels.length === 0 && layouts.length === 0) return
-  const database = await openDatabase()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(
-        [SAMPLE_STORE, LABEL_STORE, LAYOUT_STORE],
-        'readwrite',
-      )
-      try {
-        const sampleStore = transaction.objectStore(SAMPLE_STORE)
-        const labelStore = transaction.objectStore(LABEL_STORE)
-        const layoutStore = transaction.objectStore(LAYOUT_STORE)
-        samples.forEach((sample) => sampleStore.put(sample))
-        labels.forEach((label) => labelStore.put(label))
-        layouts.forEach((layout) => layoutStore.put(layout))
-      } catch (error) {
-        transaction.abort()
-        reject(error)
-        return
-      }
-      transaction.oncomplete = () => resolve()
-      transaction.onabort = () => reject(transaction.error ?? new Error('Trainingsimport wurde vollständig zurückgerollt.'))
-      transaction.onerror = () => reject(transaction.error ?? new Error('Trainingsimport konnte nicht gespeichert werden.'))
-    })
-  } finally {
-    database.close()
-  }
+  await inTransaction(
+    [SAMPLE_STORE, LABEL_STORE, LAYOUT_STORE],
+    'readwrite',
+    (transaction) => {
+      const sampleStore = transaction.objectStore(SAMPLE_STORE)
+      const labelStore = transaction.objectStore(LABEL_STORE)
+      const layoutStore = transaction.objectStore(LAYOUT_STORE)
+      samples.forEach((sample) => sampleStore.put(sample))
+      labels.forEach((label) => labelStore.put(label))
+      layouts.forEach((layout) => layoutStore.put(layout))
+    },
+    'Trainingsimport wurde vollständig zurückgerollt.',
+    'Trainingsimport konnte nicht gespeichert werden.',
+  )
 }
 
 const deleteSamples = async (ids: string[]) => {
   if (ids.length === 0) return
-  const database = await openDatabase()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(SAMPLE_STORE, 'readwrite')
-      const store = transaction.objectStore(SAMPLE_STORE)
-      ids.forEach((id) => store.delete(id))
-      transaction.oncomplete = () => resolve()
-      transaction.onabort = () => reject(transaction.error ?? new Error('Beschädigte Trainingsdaten konnten nicht isoliert werden.'))
-      transaction.onerror = () => reject(transaction.error ?? new Error('Beschädigte Trainingsdaten konnten nicht isoliert werden.'))
-    })
-  } finally {
-    database.close()
-  }
+  await inTransaction(SAMPLE_STORE, 'readwrite', (transaction) => {
+    const store = transaction.objectStore(SAMPLE_STORE)
+    ids.forEach((id) => store.delete(id))
+  }, 'Beschädigte Trainingsdaten konnten nicht isoliert werden.')
 }
 
 const invalidateModel = () => {
+  resourcesGeneration += 1
   cachedResources = null
   pendingResources = null
 }
@@ -910,12 +930,14 @@ const deduplicateLayouts = (layouts: MathLayoutExample[], existing: MathLayoutEx
   return unique
 }
 
+/** Sorts stored records by `createdAt`, newest first. Records with a missing or invalid stamp go last. */
+const newestFirst = <T extends { createdAt?: unknown }>(records: T[]) => records.sort((first, second) => (
+  limitedString(second?.createdAt, 64).localeCompare(limitedString(first?.createdAt, 64))
+))
+
 export const getHandwritingSamples = async (): Promise<Sample[]> => {
   const samples = await withStore<Sample[]>(SAMPLE_STORE, 'readonly', (store) => store.getAll())
-  return samples.sort((first, second) => (
-    limitedString((second as Partial<Sample>)?.createdAt, 64)
-      .localeCompare(limitedString((first as Partial<Sample>)?.createdAt, 64))
-  ))
+  return newestFirst(samples)
 }
 
 /**
@@ -926,32 +948,26 @@ const getHandwritingSamplesInBatches = async (): Promise<Sample[]> => {
   const database = await openDatabase()
   const samples: Sample[] = []
   try {
-  let after: IDBValidKey | null = null
-  for (;;) {
-    const range: IDBKeyRange | undefined = after === null ? undefined : IDBKeyRange.lowerBound(after, true)
-    const transaction = database.transaction(SAMPLE_STORE, 'readonly')
-    const batch = await requestResult(transaction.objectStore(SAMPLE_STORE).getAll(range, 64)) as Sample[]
-    if (!batch.length) break
-    samples.push(...batch)
-    after = batch[batch.length - 1].id
-    if (batch.length < 64) break
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0))
-  }
+    let after: IDBValidKey | null = null
+    for (;;) {
+      const range: IDBKeyRange | undefined = after === null ? undefined : IDBKeyRange.lowerBound(after, true)
+      const transaction = database.transaction(SAMPLE_STORE, 'readonly')
+      const batch = await requestResult(transaction.objectStore(SAMPLE_STORE).getAll(range, 64)) as Sample[]
+      if (!batch.length) break
+      samples.push(...batch)
+      after = batch[batch.length - 1].id
+      if (batch.length < 64) break
+      await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0))
+    }
   } finally {
     database.close()
   }
-  return samples.sort((first, second) => (
-    limitedString((second as Partial<Sample>)?.createdAt, 64)
-      .localeCompare(limitedString((first as Partial<Sample>)?.createdAt, 64))
-  ))
+  return newestFirst(samples)
 }
 
 export const getMathLayoutExamples = async (): Promise<MathLayoutExample[]> => {
   const examples = await withStore<MathLayoutExample[]>(LAYOUT_STORE, 'readonly', (store) => store.getAll())
-  return examples.sort((first, second) => (
-    limitedString((second as Partial<MathLayoutExample>)?.createdAt, 64)
-      .localeCompare(limitedString((first as Partial<MathLayoutExample>)?.createdAt, 64))
-  ))
+  return newestFirst(examples)
 }
 
 export const getImportedLabels = async (): Promise<LabelDefinition[]> => (
@@ -1029,39 +1045,21 @@ export const replaceManagedMathLayoutExamples = async (
   const previousIdSet = new Set(validatedPreviousIds)
   const existing = (await getMathLayoutExamples()).filter((layout) => !previousIdSet.has(layout.id))
   const unique = deduplicateLayouts(normalized, existing)
-  const database = await openDatabase()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(LAYOUT_STORE, 'readwrite')
-      const store = transaction.objectStore(LAYOUT_STORE)
-      validatedPreviousIds.forEach((id) => store.delete(id))
-      unique.forEach((layout) => store.put(layout))
-      transaction.oncomplete = () => resolve()
-      transaction.onabort = () => reject(transaction.error ?? new Error('GlyphenWerk-Layouts konnten nicht synchronisiert werden.'))
-      transaction.onerror = () => reject(transaction.error ?? new Error('GlyphenWerk-Layouts konnten nicht synchronisiert werden.'))
-    })
-  } finally {
-    database.close()
-  }
+  await inTransaction(LAYOUT_STORE, 'readwrite', (transaction) => {
+    const store = transaction.objectStore(LAYOUT_STORE)
+    validatedPreviousIds.forEach((id) => store.delete(id))
+    unique.forEach((layout) => store.put(layout))
+  }, 'GlyphenWerk-Layouts konnten nicht synchronisiert werden.')
   if (validatedPreviousIds.length || unique.length) invalidateModel()
   return unique.map((layout) => layout.id)
 }
 
 export const clearHandwritingTraining = async () => {
-  const database = await openDatabase()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction([SAMPLE_STORE, LAYOUT_STORE, LABEL_STORE], 'readwrite')
-      transaction.objectStore(SAMPLE_STORE).clear()
-      transaction.objectStore(LAYOUT_STORE).clear()
-      transaction.objectStore(LABEL_STORE).clear()
-      transaction.oncomplete = () => resolve()
-      transaction.onabort = () => reject(transaction.error ?? new Error('Trainingsdaten konnten nicht gelöscht werden.'))
-      transaction.onerror = () => reject(transaction.error ?? new Error('Trainingsdaten konnten nicht gelöscht werden.'))
-    })
-  } finally {
-    database.close()
-  }
+  await inTransaction([SAMPLE_STORE, LAYOUT_STORE, LABEL_STORE], 'readwrite', (transaction) => {
+    transaction.objectStore(SAMPLE_STORE).clear()
+    transaction.objectStore(LAYOUT_STORE).clear()
+    transaction.objectStore(LABEL_STORE).clear()
+  }, 'Trainingsdaten konnten nicht gelöscht werden.')
   invalidateModel()
 }
 
@@ -1271,7 +1269,8 @@ export const loadRecognitionResources = async (force = false): Promise<Recogniti
   if (cachedResources) return cachedResources
   if (pendingResources) return pendingResources
 
-  pendingResources = (async () => {
+  const generation = resourcesGeneration
+  const pending: Promise<RecognitionResources> = (async () => {
     const [storedSamples, importedLabels, storedLayoutExamples] = await Promise.all([
       getHandwritingSamplesInBatches(),
       getImportedLabels(),
@@ -1336,7 +1335,7 @@ export const loadRecognitionResources = async (force = false): Promise<Recogniti
         console.warn('Beschädigte Handschriftbeispiele wurden ignoriert, konnten aber nicht gelöscht werden.', error)
       })
     }
-    const resources = {
+    const resources: RecognitionResources = {
       model,
       samples,
       labels,
@@ -1346,15 +1345,19 @@ export const loadRecognitionResources = async (force = false): Promise<Recogniti
       baselineSampleCount: baselineSamples.length,
       modelClassCount: new Set(model.map((entry) => entry.labelId)).size,
     }
-    cachedResources = resources
-    pendingResources = null
     return resources
-  })().catch((error) => {
-    pendingResources = null
+  })().then((resources) => {
+    if (generation === resourcesGeneration) {
+      cachedResources = resources
+      pendingResources = null
+    }
+    return resources
+  }, (error: unknown) => {
+    if (pendingResources === pending) pendingResources = null
     throw error
   })
-
-  return pendingResources
+  pendingResources = pending
+  return pending
 }
 
 type FractionGlyphRole = 'numerator' | 'denominator'
@@ -1675,6 +1678,57 @@ const alignCorrectionGlyphs = (
   return mapping.every(Boolean) ? mapping as RecognitionToken[] : null
 }
 
+type LearnedSampleSource = {
+  strokes: RecognitionToken['strokes']
+  imageData: string
+  bbox: RecognitionToken['bbox']
+}
+
+/**
+ * The training sample for one recognized token that the user (or the word context) confirmed as `target`.
+ * Returns null when the token has no usable ink or image, or when the result would not pass the store's own checks.
+ */
+const learnedSample = async (
+  token: LearnedSampleSource,
+  target: LabelDefinition,
+  origin: { idPrefix: string; writerId: string; sessionId: string; createdAt: string },
+  index: number,
+): Promise<Sample | null> => {
+  const strokes = normalizeStrokes(token.strokes)
+  if (!token.imageData || !strokes) return null
+  let image: Awaited<ReturnType<typeof validatedImageFromDataUrl>>
+  try {
+    image = await validatedImageFromDataUrl(token.imageData)
+  } catch {
+    return null
+  }
+  const sample: Sample = {
+    id: `${origin.idPrefix}-${Date.now()}-${index}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2)}`,
+    labelId: target.id,
+    label: target.char,
+    labelName: target.name,
+    latex: target.latex,
+    category: target.category,
+    writerId: origin.writerId,
+    sessionId: origin.sessionId,
+    createdAt: origin.createdAt,
+    imageData: token.imageData,
+    imageWidth: image.width || 256,
+    imageHeight: image.height || 256,
+    sourceCanvas: {
+      width: 900,
+      height: 560,
+      devicePixelRatio: Math.min(typeof devicePixelRatio === 'number' ? devicePixelRatio : 1, 3),
+    },
+    bbox: token.bbox.map((value) => boundedNumber(value, 0, 1)) as Sample['bbox'],
+    strokes,
+    strokeCount: strokes.length,
+    pointCount: strokes.reduce((sum, stroke) => sum + stroke.points.length, 0),
+    schemaVersion: 1,
+  }
+  return isStoredSampleSafe(sample) ? sample : null
+}
+
 export const learnFromRecognitionCorrection = async (
   tokens: RecognitionToken[],
   correction: string,
@@ -1705,42 +1759,11 @@ export const learnFromRecognitionCorrection = async (
 
   const now = new Date().toISOString()
   const sampleCandidates: Sample[] = []
+  const origin = { idPrefix: 'fanotes-correction', writerId: 'fanotes-user', sessionId: 'recognized-corrections', createdAt: now }
   for (let index = 0; index < mappedTokens.length; index += 1) {
-    const token = mappedTokens[index]
     const target = targets[index]
-    const strokes = normalizeStrokes(token.strokes)
-    if (!target || !token.imageData || !strokes) continue
-    let image: Awaited<ReturnType<typeof validatedImageFromDataUrl>>
-    try {
-      image = await validatedImageFromDataUrl(token.imageData)
-    } catch {
-      continue
-    }
-    const sample: Sample = {
-      id: `fanotes-correction-${Date.now()}-${index}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2)}`,
-      labelId: target.id,
-      label: target.char,
-      labelName: target.name,
-      latex: target.latex,
-      category: target.category,
-      writerId: 'fanotes-user',
-      sessionId: 'recognized-corrections',
-      createdAt: now,
-      imageData: token.imageData,
-      imageWidth: image.width || 256,
-      imageHeight: image.height || 256,
-      sourceCanvas: {
-        width: 900,
-        height: 560,
-        devicePixelRatio: Math.min(typeof devicePixelRatio === 'number' ? devicePixelRatio : 1, 3),
-      },
-      bbox: token.bbox.map((value) => boundedNumber(value, 0, 1)) as Sample['bbox'],
-      strokes,
-      strokeCount: strokes.length,
-      pointCount: strokes.reduce((sum, stroke) => sum + stroke.points.length, 0),
-      schemaVersion: 1,
-    }
-    if (isStoredSampleSafe(sample)) sampleCandidates.push(sample)
+    const sample = target ? await learnedSample(mappedTokens[index], target, origin, index) : null
+    if (sample) sampleCandidates.push(sample)
   }
 
   const targetByTokenId = new Map(mappedTokens.map((token, index) => [token.id, targets[index]]))
@@ -1848,44 +1871,17 @@ export const learnFromContextualRecognition = async (
 
   const now = new Date().toISOString()
   const candidates: Array<{ sample: Sample; changed: boolean }> = []
+  const origin = {
+    idPrefix: 'fanotes-context',
+    writerId: 'fanotes-local-context',
+    sessionId: `fanotes-context-${language}`,
+    createdAt: now,
+  }
   for (let index = 0; index < selected.length; index += 1) {
     const token = selected[index]
     const target = labelMap.get(token.labelId)
-    const strokes = normalizeStrokes(token.strokes)
-    if (!target || !token.imageData || !strokes) continue
-    let image: Awaited<ReturnType<typeof validatedImageFromDataUrl>>
-    try {
-      image = await validatedImageFromDataUrl(token.imageData)
-    } catch {
-      continue
-    }
-    const sample: Sample = {
-      id: `fanotes-context-${Date.now()}-${index}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2)}`,
-      labelId: target.id,
-      label: target.char,
-      labelName: target.name,
-      latex: target.latex,
-      category: target.category,
-      writerId: 'fanotes-local-context',
-      sessionId: `fanotes-context-${language}`,
-      createdAt: now,
-      imageData: token.imageData,
-      imageWidth: image.width || 256,
-      imageHeight: image.height || 256,
-      sourceCanvas: {
-        width: 900,
-        height: 560,
-        devicePixelRatio: Math.min(typeof devicePixelRatio === 'number' ? devicePixelRatio : 1, 3),
-      },
-      bbox: token.bbox.map((value) => boundedNumber(value, 0, 1)) as Sample['bbox'],
-      strokes,
-      strokeCount: strokes.length,
-      pointCount: strokes.reduce((sum, stroke) => sum + stroke.points.length, 0),
-      schemaVersion: 1,
-    }
-    if (isStoredSampleSafe(sample)) {
-      candidates.push({ sample, changed: Boolean(token.context?.changed) })
-    }
+    const sample = target ? await learnedSample(token, target, origin, index) : null
+    if (sample) candidates.push({ sample, changed: Boolean(token.context?.changed) })
   }
 
   const samples = deduplicateSamples(candidates.map((candidate) => candidate.sample), existingSamples)

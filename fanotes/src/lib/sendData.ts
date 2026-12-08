@@ -52,6 +52,8 @@ export type SendDataTickDecision = {
   hash?: string
 }
 
+const utf8ByteLength = (text: string) => new TextEncoder().encode(text).byteLength
+
 const envText = (env: Record<string, unknown> | undefined, key: string) => {
   const value = env?.[key]
   return typeof value === 'string' ? value : ''
@@ -212,7 +214,8 @@ export const decideSendDataTick = (input: {
   const maxBytes = typeof input.maxBytes === 'number' && Number.isFinite(input.maxBytes)
     ? Math.max(1, input.maxBytes)
     : SEND_DATA_MAX_BYTES
-  if (body.length > maxBytes) return { send: false, reason: 'oversized' }
+  // The server limit counts bytes; `body.length` counts UTF-16 units and misses every umlaut or emoji.
+  if (utf8ByteLength(body) > maxBytes) return { send: false, reason: 'oversized' }
   const hash = sendDataBodyHash(body)
   if (input.lastBodyHash && input.lastBodyHash === hash) {
     return { send: false, reason: 'duplicate' }

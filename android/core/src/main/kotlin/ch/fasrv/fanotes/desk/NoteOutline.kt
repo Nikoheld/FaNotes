@@ -101,13 +101,14 @@ fun revealScrollTop(lineTop: Int, paddingTop: Int, marginPx: Int = REVEAL_LINE_M
 
 /** Character offset where [line] starts. A line outside the note is clamped. */
 fun revealLineStart(markdown: String, line: Int): Int {
-    val text = markdown.replace("\r\n", "\n").replace('\r', '\n')
-    val parts = text.split('\n')
-    val count = parts.size.coerceAtLeast(1)
-    val clamped = line.coerceIn(1, count)
+    val text = if (markdown.indexOf('\r') < 0) markdown else markdown.replace("\r\n", "\n").replace('\r', '\n')
     var offset = 0
-    for (index in 0 until clamped - 1) {
-        offset += parts[index].length + 1
+    var current = 1
+    while (current < line) {
+        val next = text.indexOf('\n', offset)
+        if (next < 0) break
+        offset = next + 1
+        current += 1
     }
     return offset
 }
@@ -129,28 +130,58 @@ fun sectionIndexForHeading(markdown: String, line: Int): Int =
  */
 data class HeadingFold(val from: Int, val to: Int)
 
-fun headingFoldRange(markdown: String, line: Int): HeadingFold? {
-    val text = normalizeNewlines(markdown)
-    val headings = parseNoteOutline(text)
-    val current = headings.find { it.line == line } ?: return null
-    val lineStart = revealLineStart(text, current.line)
-    val lineEnd = lineStart + text.substring(lineStart).substringBefore('\n').length
-    val bodyStart = if (lineEnd < text.length && text[lineEnd] == '\n') lineEnd + 1 else lineEnd
-    val next = headings.firstOrNull { it.line > current.line && it.level <= current.level }
-    var end = if (next == null) text.length else revealLineStart(text, next.line)
-    if (end > bodyStart && text[end - 1] == '\n') end -= 1
-    if (bodyStart >= end) return null
-    return HeadingFold(bodyStart, end)
+fun headingFoldRange(markdown: String, line: Int): HeadingFold? = FoldIndex(normalizeNewlines(markdown)).range(line)
+
+/**
+ * The outline of one note, its line starts and, for each heading, the next heading that ends its body, computed once.
+ * Every fold question used to parse the whole note and split it into lines again, once per folded heading: a note with
+ * a hundred folds paid a hundred full parses per keystroke.
+ */
+private class FoldIndex(val text: String) {
+    val headings: List<NoteOutlineHeading> = parseNoteOutline(text)
+    private val lineStarts: IntArray
+    private val indexOfLine = HashMap<Int, Int>(headings.size * 2)
+    private val nextEnding = IntArray(headings.size) { -1 }
+
+    init {
+        var count = 1
+        for (index in text.indices) if (text[index] == '\n') count += 1
+        lineStarts = IntArray(count)
+        var slot = 1
+        for (index in text.indices) if (text[index] == '\n') lineStarts[slot++] = index + 1
+        headings.forEachIndexed { index, heading -> indexOfLine[heading.line] = index }
+        // The next heading of the same or a higher level: one pass with a stack of the headings still waiting for it.
+        val waiting = ArrayDeque<Int>()
+        for (index in headings.indices) {
+            while (waiting.isNotEmpty() && headings[waiting.last()].level >= headings[index].level) nextEnding[waiting.removeLast()] = index
+            waiting.addLast(index)
+        }
+    }
+
+    fun lineStart(line: Int): Int = lineStarts[line.coerceIn(1, lineStarts.size) - 1]
+
+    fun range(line: Int): HeadingFold? {
+        val position = indexOfLine[line] ?: return null
+        val current = headings[position]
+        val lineStart = lineStart(current.line)
+        val lineEnd = if (current.line < lineStarts.size) lineStarts[current.line] - 1 else text.length
+        val bodyStart = if (lineEnd < text.length && text[lineEnd] == '\n') lineEnd + 1 else lineEnd
+        val next = nextEnding[position]
+        var end = if (next < 0) text.length else lineStart(headings[next].line)
+        if (end > bodyStart && text[end - 1] == '\n') end -= 1
+        if (bodyStart >= end) return null
+        return HeadingFold(bodyStart, end)
+    }
 }
 
 /** The outermost folded heading whose body contains [line]. */
 fun foldedHeadingHidingLine(markdown: String, foldedLines: Set<Int>, line: Int): Int? {
     if (foldedLines.isEmpty() || line <= 0) return null
-    val text = normalizeNewlines(markdown)
-    val lineStart = revealLineStart(text, line)
+    val index = FoldIndex(normalizeNewlines(markdown))
+    val lineStart = index.lineStart(line)
     var found: Int? = null
     for (heading in foldedLines) {
-        val range = headingFoldRange(text, heading) ?: continue
+        val range = index.range(heading) ?: continue
         if (lineStart >= range.from && lineStart < range.to && (found == null || heading < found)) found = heading
     }
     return found
@@ -301,13 +332,14 @@ fun unfoldHeadingAtCursor(markdown: String, foldedLines: Set<Int>, visibleOffset
  */
 fun foldAllHeadings(markdown: String, foldedLines: Set<Int>): Set<Int>? {
     val text = normalizeNewlines(markdown)
-    val headings = parseNoteOutline(text)
+    val folds = FoldIndex(text)
+    val headings = folds.headings
     val next = foldedLines.toMutableSet()
     var changed = false
     var index = 0
     while (index < headings.size) {
         val heading = headings[index]
-        val range = headingFoldRange(text, heading.line)
+        val range = folds.range(heading.line)
         if (range == null) {
             index += 1
             continue
@@ -317,7 +349,7 @@ fun foldAllHeadings(markdown: String, foldedLines: Set<Int>): Set<Int>? {
             changed = true
         }
         index += 1
-        while (index < headings.size && revealLineStart(text, headings[index].line) < range.to) index += 1
+        while (index < headings.size && folds.lineStart(headings[index].line) < range.to) index += 1
     }
     return if (changed) next else null
 }
@@ -394,8 +426,9 @@ fun sourceOffsetForVisible(source: String, foldedLines: Set<Int>, visibleOffset:
 
 private fun hiddenMask(text: String, foldedLines: Set<Int>): BooleanArray {
     val hidden = BooleanArray(text.length)
+    val index = FoldIndex(text)
     for (line in foldedLines) {
-        val range = headingFoldRange(text, line) ?: continue
+        val range = index.range(line) ?: continue
         val start = range.from.coerceIn(0, text.length)
         val end = range.to.coerceIn(start, text.length)
         for (index in start until end) hidden[index] = true

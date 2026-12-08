@@ -1,5 +1,5 @@
 // Pure calendar-version rules shared by check-release-policy.mjs, the shared
-// updater fixtures and the Rust port (crates/fanotes-updater/src/release_policy.rs).
+// updater fixtures (scripts/fixtures/updater/vectors.json).
 // No network and no clock in here: the caller passes the Europe/Zurich month
 // and the existing release tags.
 

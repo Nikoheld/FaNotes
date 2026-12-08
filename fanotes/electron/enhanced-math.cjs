@@ -226,7 +226,9 @@ function createEnhancedMathService({
         })
         if (!response?.ok || !response.body) throw new Error(`Modell-Download fehlgeschlagen (${response?.status ?? 'Netzwerk'}).`)
         assertModelDownloadUrl(descriptor.url, response.url || descriptor.url)
-        const declaredLength = Number(response.headers?.get?.('content-length'))
+        // Number(null) is 0, so a missing header (chunked transfer) must not be read as "0 bytes".
+        const rawLength = response.headers?.get?.('content-length')
+        const declaredLength = rawLength == null || rawLength === '' ? NaN : Number(rawLength)
         if (Number.isFinite(declaredLength) && declaredLength !== descriptor.size) {
           throw new Error('Der Modellserver meldet eine unerwartete Dateigrösse.')
         }

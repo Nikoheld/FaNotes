@@ -118,10 +118,6 @@ export const templatesForProfile = (profile: NoteProfileId) => (
   NOTE_TEMPLATES.filter((template) => template.profile === profile || template.profile === 'school' && profile === 'university')
 )
 
-export const templateById = (id: string) => NOTE_TEMPLATES.find((template) => template.id === id) ?? null
-
-export const templatePath = (template: NoteTemplate) => `${TEMPLATES_FOLDER}/${template.fileName}.md`
-
 /** Seed only while the template folder is still absent. */
 export const templatesToSeed = (existingPaths: readonly string[], profile: NoteProfileId = 'school') => {
   if (existingPaths.some((path) => path === TEMPLATES_FOLDER || path.startsWith(`${TEMPLATES_FOLDER}/`))) return []

@@ -13,6 +13,21 @@ import { SUPPLEMENTAL_CANONICAL_PROPER_NAMES } from '../data/supplementalProperN
 import { isStandardRecognitionSample } from './standardRecognition'
 import { normalizeGermanSharpS, preservedReadingCharacters } from './orthography'
 
+/**
+ * `Math.min(...items.map(fn))` without the argument spread and the temporary array: spreading the points of
+ * a long connected ink group (125k+) overflows the call stack. Same result, including NaN and the empty case.
+ */
+const minBy = <T,>(items: readonly T[], value: (item: T, index: number) => number) => {
+  let result = Infinity
+  for (let index = 0; index < items.length; index += 1) result = Math.min(result, value(items[index], index))
+  return result
+}
+const maxBy = <T,>(items: readonly T[], value: (item: T, index: number) => number) => {
+  let result = -Infinity
+  for (let index = 0; index < items.length; index += 1) result = Math.max(result, value(items[index], index))
+  return result
+}
+
 const SOURCE_WIDTH = 900
 const SOURCE_HEIGHT = 560
 const OUTPUT_SIZE = 256
@@ -520,10 +535,10 @@ const geometryFromStrokes = (strokes: Stroke[]): StrokeGeometry => {
   }
   const pixelX = (x: number) => x * SOURCE_WIDTH
   const pixelY = (y: number) => y * SOURCE_HEIGHT
-  const minX = Math.min(...points.map((point) => pixelX(point.x)))
-  const maxX = Math.max(...points.map((point) => pixelX(point.x)))
-  const minY = Math.min(...points.map((point) => pixelY(point.y)))
-  const maxY = Math.max(...points.map((point) => pixelY(point.y)))
+  const minX = minBy(points, (point) => pixelX(point.x))
+  const maxX = maxBy(points, (point) => pixelX(point.x))
+  const minY = minBy(points, (point) => pixelY(point.y))
+  const maxY = maxBy(points, (point) => pixelY(point.y))
   const diagonal = Math.max(1, Math.hypot(maxX - minX, maxY - minY))
   const centerX = (minX + maxX) / 2
   const centerY = (minY + maxY) / 2
@@ -589,12 +604,12 @@ const physicalInkAspect = (strokes: Stroke[]) => {
   const points = strokes.flatMap((stroke) => stroke.points)
   if (!points.length) return 1
   const width = (
-    Math.max(...points.map((point) => point.x)) -
-    Math.min(...points.map((point) => point.x))
+    maxBy(points, (point) => point.x) -
+    minBy(points, (point) => point.x)
   ) * SOURCE_WIDTH
   const height = (
-    Math.max(...points.map((point) => point.y)) -
-    Math.min(...points.map((point) => point.y))
+    maxBy(points, (point) => point.y) -
+    minBy(points, (point) => point.y)
   ) * SOURCE_HEIGHT
   return clamp(width / Math.max(1, height), 0.035, 12)
 }
@@ -1011,10 +1026,10 @@ const strokeBounds = (stroke: Stroke) => {
   const paddingX = Math.max(0.0015, stroke.baseWidth / SOURCE_WIDTH)
   const paddingY = Math.max(0.0025, stroke.baseWidth / SOURCE_HEIGHT)
   return {
-    minX: Math.max(0, Math.min(...points.map((point) => point.x)) - paddingX),
-    minY: Math.max(0, Math.min(...points.map((point) => point.y)) - paddingY),
-    maxX: Math.min(1, Math.max(...points.map((point) => point.x)) + paddingX),
-    maxY: Math.min(1, Math.max(...points.map((point) => point.y)) + paddingY),
+    minX: Math.max(0, minBy(points, (point) => point.x) - paddingX),
+    minY: Math.max(0, minBy(points, (point) => point.y) - paddingY),
+    maxX: Math.min(1, maxBy(points, (point) => point.x) + paddingX),
+    maxY: Math.min(1, maxBy(points, (point) => point.y) + paddingY),
   }
 }
 
@@ -1168,10 +1183,10 @@ const clusterFromStrokes = (strokes: Stroke[]): StrokeCluster | null => {
   const bounds = usable.map(strokeBounds)
   return {
     strokes: usable,
-    minX: Math.min(...bounds.map((entry) => entry.minX)),
-    minY: Math.min(...bounds.map((entry) => entry.minY)),
-    maxX: Math.max(...bounds.map((entry) => entry.maxX)),
-    maxY: Math.max(...bounds.map((entry) => entry.maxY)),
+    minX: minBy(bounds, (entry) => entry.minX),
+    minY: minBy(bounds, (entry) => entry.minY),
+    maxX: maxBy(bounds, (entry) => entry.maxX),
+    maxY: maxBy(bounds, (entry) => entry.maxY),
   }
 }
 
@@ -1591,10 +1606,10 @@ const twoPartStrokeOwnershipVariants = (
 const textCutCandidates = (cluster: StrokeCluster): TextCutCandidate[] => {
   const points = cluster.strokes.flatMap((stroke) => stroke.points)
   if (points.length < 8) return []
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const width = Math.max(0.0001, maxX - minX)
   const physicalWidth = width * SOURCE_WIDTH
   const physicalHeight = Math.max(1, (maxY - minY) * SOURCE_HEIGHT)
@@ -1667,8 +1682,8 @@ const textCutCandidates = (cluster: StrokeCluster): TextCutCandidate[] => {
     .map((stroke) => {
       const radius = Math.max(0.5, stroke.baseWidth / 2) / SOURCE_WIDTH
       return {
-        min: Math.min(...stroke.points.map((point) => point.x)) - radius,
-        max: Math.max(...stroke.points.map((point) => point.x)) + radius,
+        min: minBy(stroke.points, (point) => point.x) - radius,
+        max: maxBy(stroke.points, (point) => point.x) + radius,
       }
     })
     .sort((first, second) => first.min - second.min)
@@ -2225,10 +2240,10 @@ export const connectedTextSegmentationHypotheses = (
   if (points.length < 4 || (points.length < 8 && preferredParts === undefined)) {
     return [[cluster], ...temporalPartitions]
   }
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const physicalWidth = (maxX - minX) * SOURCE_WIDTH
   const physicalHeight = Math.max(1, (maxY - minY) * SOURCE_HEIGHT)
   const aspect = physicalWidth / physicalHeight
@@ -3064,8 +3079,8 @@ export const groupRecognitionLines = (strokes: Stroke[]): RecognitionInkLine[] =
 
   const componentBounds = (indexes: number[]) => {
     const selected = indexes.map((index) => entries[index])
-    const minY = Math.min(...selected.map((entry) => entry.minY))
-    const maxY = Math.max(...selected.map((entry) => entry.maxY))
+    const minY = minBy(selected, (entry) => entry.minY)
+    const maxY = maxBy(selected, (entry) => entry.maxY)
     return {
       indexes,
       minY,
@@ -3116,10 +3131,10 @@ const renderCluster = (cluster: StrokeCluster) => {
   const strokes = cluster.strokes
   const points = strokes.flatMap((stroke) => stroke.points)
   const widestStroke = Math.max(...strokes.map((stroke) => stroke.baseWidth * 1.5), 1)
-  const minX = Math.max(0, Math.min(...points.map((point) => point.x * SOURCE_WIDTH)) - widestStroke)
-  const maxX = Math.min(SOURCE_WIDTH, Math.max(...points.map((point) => point.x * SOURCE_WIDTH)) + widestStroke)
-  const minY = Math.max(0, Math.min(...points.map((point) => point.y * SOURCE_HEIGHT)) - widestStroke)
-  const maxY = Math.min(SOURCE_HEIGHT, Math.max(...points.map((point) => point.y * SOURCE_HEIGHT)) + widestStroke)
+  const minX = Math.max(0, minBy(points, (point) => point.x * SOURCE_WIDTH) - widestStroke)
+  const maxX = Math.min(SOURCE_WIDTH, maxBy(points, (point) => point.x * SOURCE_WIDTH) + widestStroke)
+  const minY = Math.max(0, minBy(points, (point) => point.y * SOURCE_HEIGHT) - widestStroke)
+  const maxY = Math.min(SOURCE_HEIGHT, maxBy(points, (point) => point.y * SOURCE_HEIGHT) + widestStroke)
   const boxWidth = Math.max(maxX - minX, widestStroke * 2)
   const boxHeight = Math.max(maxY - minY, widestStroke * 2)
   const scale = Math.min(
@@ -3466,8 +3481,8 @@ const buildClassPrototypes = (entries: RecognitionModelEntry[]) => {
       },
       variants: [],
       standard: personal.length === 0,
-      trust: personal.length ? Math.max(...personal.map((entry) => entry.trust)) : 0,
-      createdAt: personal.length ? Math.max(...personal.map((entry) => entry.createdAt)) : 0,
+      trust: personal.length ? maxBy(personal, (entry) => entry.trust) : 0,
+      createdAt: personal.length ? maxBy(personal, (entry) => entry.createdAt) : 0,
     })
   })
   return prototypes
@@ -3499,7 +3514,7 @@ const buildClassPrototypeSets = (
         .filter((candidate) => !selected.includes(candidate))
         .map((candidate) => ({
           candidate,
-          distance: Math.min(...selected.map((prototype) => weightedDistance(
+          distance: minBy(selected, (prototype) => weightedDistance(
             channelDistances(
               candidate,
               prototype,
@@ -3509,7 +3524,7 @@ const buildClassPrototypeSets = (
               prototype.strokeCount,
             ),
             weights,
-          ))),
+          )),
         }))
         .sort((first, second) => (
           second.distance - first.distance ||
@@ -3685,7 +3700,7 @@ const buildLabelStats = (
   groups.forEach((group, labelId) => {
     const withinDistances = group.flatMap((entry) => {
       const peers = group.filter((candidate) => candidate !== entry)
-      return peers.length ? [Math.min(...peers.map((peer) => directEntryDistance(entry, peer, weights)))] : []
+      return peers.length ? [minBy(peers, (peer) => directEntryDistance(entry, peer, weights))] : []
     })
     const radius = withinDistances.length
       ? clamp(percentile(withinDistances, 0.86) * 1.3 + 0.018, 0.055, 0.42)
@@ -3883,10 +3898,10 @@ const LARGE_OPERATOR_IDS = new Set([
 const resemblesProductOperatorStrokes = (strokes: Stroke[]) => {
   const points = strokes.flatMap((stroke) => stroke.points)
   if (points.length < 4) return false
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const widthPixels = Math.max(1, (maxX - minX) * SOURCE_WIDTH)
   const heightPixels = Math.max(1, (maxY - minY) * SOURCE_HEIGHT)
   if (widthPixels < 18 || heightPixels < 34) return false
@@ -4339,10 +4354,10 @@ const resemblesUppercaseT = (cluster: StrokeCluster) => {
 const resemblesOpenE = (cluster: StrokeCluster) => {
   if (cluster.strokes.length !== 1 || cluster.strokes[0].points.length < 6) return false
   const points = cluster.strokes[0].points
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const width = Math.max(0.0001, maxX - minX)
   const height = Math.max(0.0001, maxY - minY)
   const bar = points.slice(1).some((point, index) => {
@@ -4368,8 +4383,8 @@ const resemblesOpenE = (cluster: StrokeCluster) => {
 const resemblesLowerS = (cluster: StrokeCluster) => {
   if (cluster.strokes.length !== 1 || cluster.strokes[0].points.length < 5) return false
   const points = cluster.strokes[0].points
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const height = Math.max(0.0001, maxY - minY)
   const shelves = points.slice(1).flatMap((point, index) => {
     const previous = points[index]
@@ -4419,10 +4434,10 @@ const resemblesIntegralStroke = (stroke: Stroke) => {
   const points = stroke.points
   const first = points[0]
   const last = points.at(-1)!
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const rawWidth = Math.max(0.0001, maxX - minX)
   const rawHeight = Math.max(0.0001, maxY - minY)
   const pathLength = points.slice(1).reduce((length, point, index) => {
@@ -4446,10 +4461,10 @@ const resemblesIntegralStroke = (stroke: Stroke) => {
 const resemblesSigmaStroke = (stroke: Stroke) => {
   const points = stroke.points
   if (points.length < 5) return false
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const width = Math.max(0.0001, maxX - minX)
   const height = maxY - minY
   if (height < width * 1.2) return false
@@ -4541,8 +4556,8 @@ const mathGeometryAdjustment = (labelId: string, cluster: StrokeCluster) => {
     cluster.strokes.filter((stroke) => stroke.points.length <= 2).length >= 2
   const primaryStroke = cluster.strokes.length === 1 ? cluster.strokes[0] : null
   const primaryPoints = primaryStroke?.points ?? []
-  const rawMinX = primaryPoints.length ? Math.min(...primaryPoints.map((point) => point.x)) : 0
-  const rawMaxX = primaryPoints.length ? Math.max(...primaryPoints.map((point) => point.x)) : 0
+  const rawMinX = primaryPoints.length ? minBy(primaryPoints, (point) => point.x) : 0
+  const rawMaxX = primaryPoints.length ? maxBy(primaryPoints, (point) => point.x) : 0
   const rawWidth = Math.max(0.0001, rawMaxX - rawMinX)
   const firstPoint = primaryPoints[0]
   const lastPoint = primaryPoints.at(-1)
@@ -4556,8 +4571,8 @@ const mathGeometryAdjustment = (labelId: string, cluster: StrokeCluster) => {
   const endpointMeanX = firstPoint && lastPoint ? (firstPoint.x + lastPoint.x) / 2 : 0
   const endpointSeparation = firstPoint && lastPoint ? Math.abs(firstPoint.x - lastPoint.x) / rawWidth : 0
   const middleBulge = (middleX - endpointMeanX) / rawWidth
-  const rawMinY = primaryPoints.length ? Math.min(...primaryPoints.map((point) => point.y)) : 0
-  const rawMaxY = primaryPoints.length ? Math.max(...primaryPoints.map((point) => point.y)) : 0
+  const rawMinY = primaryPoints.length ? minBy(primaryPoints, (point) => point.y) : 0
+  const rawMaxY = primaryPoints.length ? maxBy(primaryPoints, (point) => point.y) : 0
   const rawHeight = Math.max(0.0001, rawMaxY - rawMinY)
   const bottomPoint = primaryPoints.reduce<Stroke['points'][number] | null>((lowest, point) => (
     !lowest || point.y > lowest.y ? point : lowest
@@ -4691,10 +4706,10 @@ const mathGeometryAdjustment = (labelId: string, cluster: StrokeCluster) => {
 const resemblesInfinityStroke = (stroke: Stroke) => {
   const points = stroke.points
   if (points.length < 8) return false
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   const width = Math.max(0.0001, maxX - minX)
   const height = Math.max(0.0001, maxY - minY)
   // The shared math sample box is taller than the lemniscate, so a true
@@ -4723,7 +4738,7 @@ const resemblesInfinityStroke = (stroke: Stroke) => {
       return side === 'left' ? normalizedX <= 0.38 : normalizedX >= 0.62
     })
     if (subset.length < 2) return 0
-    return (Math.max(...subset.map((point) => point.y)) - Math.min(...subset.map((point) => point.y))) / height
+    return (maxBy(subset, (point) => point.y) - minBy(subset, (point) => point.y)) / height
   }
   return lobeHeight('left') >= 0.55 && lobeHeight('right') >= 0.55
 }
@@ -4799,8 +4814,8 @@ const analyzeTextGaps = (
     const points = token.strokes.flatMap((stroke) => stroke.points)
     if (!points.length) return null
     return {
-      left: Math.min(...points.map((point) => point.x)),
-      right: Math.max(...points.map((point) => point.x)),
+      left: minBy(points, (point) => point.x),
+      right: maxBy(points, (point) => point.x),
     }
   }
   const pairGaps = lineTokens.slice(1).map((token, index) => {
@@ -5378,10 +5393,10 @@ const textGeometryCandidateScore = (
 const strokeInkBounds = (strokes: Stroke[]) => {
   const points = strokes.flatMap((stroke) => stroke.points)
   if (!points.length) return null
-  const minX = Math.min(...points.map((point) => point.x))
-  const maxX = Math.max(...points.map((point) => point.x))
-  const minY = Math.min(...points.map((point) => point.y))
-  const maxY = Math.max(...points.map((point) => point.y))
+  const minX = minBy(points, (point) => point.x)
+  const maxX = maxBy(points, (point) => point.x)
+  const minY = minBy(points, (point) => point.y)
+  const maxY = maxBy(points, (point) => point.y)
   return {
     minX,
     maxX,
@@ -6200,7 +6215,7 @@ export const recognizeExpression = (
       if (!entry.standard && !personalShortlist.has(entry.labelId)) return
       const distances = byLabel.get(entry.labelId) ?? []
       distances.push({
-        distance: Math.min(...recognitionVariants.map((variant, index) => (
+        distance: minBy(recognitionVariants, (variant, index) => (
           featureDistance(
             variant.feature,
             entry,
@@ -6208,7 +6223,7 @@ export const recognizeExpression = (
             variant.geometry,
             model.weights,
           ) + (index === 0 ? 0 : 0.004)
-        ))) + (entry.standard ? 0 : (1 - entry.trust) * 0.082),
+        )) + (entry.standard ? 0 : (1 - entry.trust) * 0.082),
         standard: entry.standard,
         trust: entry.trust,
         createdAt: entry.createdAt,
@@ -8275,10 +8290,10 @@ export const recognizeAutomaticExpression = (
     textReasons.push('gemeinsame Textgrundlinie')
   }
   const inkPoints = strokes.flatMap((stroke) => stroke.points)
-  const inkMinX = inkPoints.length ? Math.min(...inkPoints.map((point) => point.x)) : 0
-  const inkMaxX = inkPoints.length ? Math.max(...inkPoints.map((point) => point.x)) : 0
-  const inkMinY = inkPoints.length ? Math.min(...inkPoints.map((point) => point.y)) : 0
-  const inkMaxY = inkPoints.length ? Math.max(...inkPoints.map((point) => point.y)) : 0
+  const inkMinX = inkPoints.length ? minBy(inkPoints, (point) => point.x) : 0
+  const inkMaxX = inkPoints.length ? maxBy(inkPoints, (point) => point.x) : 0
+  const inkMinY = inkPoints.length ? minBy(inkPoints, (point) => point.y) : 0
+  const inkMaxY = inkPoints.length ? maxBy(inkPoints, (point) => point.y) : 0
   const inkAspectRatio = (inkMaxX - inkMinX) / Math.max(0.0001, inkMaxY - inkMinY)
   const automaticPrefix = stablePrefixCharacters(textPrefixHint ?? '')
   const confirmedPrefix = stablePrefixCharacters(confirmedTextPrefixHint ?? '')
