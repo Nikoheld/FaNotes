@@ -118,6 +118,7 @@ test('a hidden folder whose name starts with two dots is still a hidden home fol
   const win = { home: 'C:\\Users\\Lena', userData: 'C:\\Users\\Lena\\AppData\\Roaming\\FaNotes', platform: 'win32', env: { SystemRoot: 'C:\\Windows' } }
   assert.ok(locations.sensitiveLocationReason('C:\\Users\\Lena\\..cache', win), '..cache is hidden on Windows too')
   assert.equal(locations.sensitiveLocationReason('C:\\Users\\Lena\\Schule', win), null)
+})
 
 test('a move across devices keeps the modification time and never deletes an unverified source', async () => {
   const { dir, extra, other } = scratch()
