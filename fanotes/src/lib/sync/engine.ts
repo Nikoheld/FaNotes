@@ -2158,7 +2158,7 @@ export class SyncEngine {
 
   /** The host's compare-and-swap: `local` is the snapshot the decision was made on (null: the file was not there). */
   private async writeGuarded(path: string, bytes: Uint8Array, mtimeMs: number, local: { bytes: Uint8Array } | null): Promise<SyncScanEntry> {
-    if (!this.host) throw new Error('Kein Host.')
+    if (!this.host) throw new Error('No host.')
     try {
       return await this.host.write(path, bytes, mtimeMs, undefined, { sha256: local ? await sha256Hex(local.bytes) : null })
     } catch (error) {
