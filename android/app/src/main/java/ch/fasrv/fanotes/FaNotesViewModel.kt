@@ -3385,7 +3385,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val created = withContext(Dispatchers.IO) {
-                    graph.store.createMarkdown(ch.fasrv.fanotes.desk.linkedNoteParent(source.path), ch.fasrv.fanotes.desk.linkedNotePreferredName(source.path))
+                    ch.fasrv.fanotes.desk.createLinkedNote(graph.store, source.path)
                 }
                 // The note was created off the main thread; the link goes to the note it was placed on.
                 val current = open.value
@@ -3410,7 +3410,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 noteChanged()
                 refreshTree()
                 message.value = "Verlinkung gesetzt."
-            } catch (error: IllegalArgumentException) {
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Verlinkung konnte nicht gesetzt werden.")
             }
         }
