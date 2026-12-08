@@ -129,7 +129,7 @@ import type {
   RecognitionResources,
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
-import { decodeInkHistory, encodeInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
+import { decodeInkHistory, encodeInkHistory, pushInkUndoStep, trimUnreplayableHistory, type EncodedInkHistory } from '../lib/inkHistory'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile, snapStrokeToShape } from '../lib/shapeSnap'
 import {
@@ -6580,7 +6580,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     section.title = next
     commitSections([...sectionsRef.current])
     setDirty(true)
-  }, [commitSections, setDirty])
+    // A title bumps no ink revision. Without this the debounced autosave never arms, and a write already in
+    // flight would see an unchanged revision and mark the page clean without the new title.
+    bumpRevision()
+  }, [bumpRevision, commitSections, setDirty])
 
   /** Right edge only. Every band takes the same edges. Ink, the page and the note text stay where they are. */
   const setSubsectionWidth = useCallback((id: string, width: number) => {
@@ -8814,7 +8817,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     const now = new Date().toISOString()
-    const inkHistory = encodeInkHistory(strokesRef.current, undoRef.current, redoRef.current)
+    // Section moves and resizes are replayed from an in-memory step that a reopened note does not have: keep
+    // only the history after the newest one, so Ctrl+Z never spends a step that moves nothing.
+    const replayable = trimUnreplayableHistory(undoRef.current, redoRef.current, (entry) => resizeStepsRef.current.has(entry))
+    const inkHistory = encodeInkHistory(strokesRef.current, replayable.undo, replayable.redo)
     // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
     // where the loaded page had it, so is its layout.
     const pdfSaved = pdfSavedInkRef.current
@@ -8931,6 +8937,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
     if (!paper || !scroller) return null
     const clone = <T,>(value: T): T => structuredClone(value)
+    // The clones below are new arrays, so the WeakMaps keyed on the old history entries would forget their steps.
+    const stepsOf = (stack: InkStroke[][]) => stack.map((entry) => ({
+      resize: resizeStepsRef.current.get(entry),
+      foreign: foreignStepsRef.current.get(entry),
+    }))
+    const undoSteps = stepsOf(undoRef.current)
+    const redoSteps = stepsOf(redoRef.current)
     const saved = (() => {
       try {
         return {
@@ -8994,6 +9007,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       sectionsRef.current = saved.sections
       undoRef.current = saved.undo
       redoRef.current = saved.redo
+      const rekey = (stack: InkStroke[][], steps: typeof undoSteps) => stack.forEach((entry, index) => {
+        const step = steps[index]
+        if (!step) return
+        if (step.resize) resizeStepsRef.current.set(entry, step.resize)
+        if (step.foreign !== undefined) foreignStepsRef.current.set(entry, step.foreign)
+      })
+      rekey(saved.undo, undoSteps)
+      rekey(saved.redo, redoSteps)
       sourceWidthRef.current = saved.width
       sourceHeightRef.current = saved.height
       sourceOriginXRef.current = saved.originX
@@ -9916,8 +9937,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision()
   }, [bumpInkRevision, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
 
+  /** The selection minus strokes whose layer was locked or hidden after the lasso closed. */
+  const actionableSelection = () => {
+    const selected = selectedStrokeIndexesRef.current
+    if (!selected.length || !constructionProtects()) return selected
+    const allowed = selectableIndexes(strokesRef.current, selected, layersRef.current, draftingSettingsRef.current.showConstruction)
+    if (allowed.length !== selected.length) selectedStrokeIndexesRef.current = allowed
+    return allowed
+  }
+
   const deleteSelectedInk = useCallback(() => {
-    const indexes = new Set(selectedStrokeIndexesRef.current)
+    const indexes = new Set(actionableSelection())
     if (!indexes.size) return
     pushInkUndo()
     selectionOriginRef.current = null
@@ -10042,7 +10072,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** Arrow keys move the selected ink by a small step (Shift: bigger); one undo step per burst of key presses. */
   const nudgeSelectedInk = useCallback((dx: number, dy: number) => {
-    const indexes = selectedStrokeIndexesRef.current
+    const indexes = actionableSelection()
     if (!indexes.length) return
     if (!selectionMovedRef.current || !nudgeBurstRef.current) {
       pushInkUndo()

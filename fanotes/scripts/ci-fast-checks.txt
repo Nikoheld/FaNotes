@@ -41,6 +41,8 @@ check-graphics-contrast.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
+check-ink-beta8-fixes.mjs
+check-pdf-rotate-turn.mjs
 check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
