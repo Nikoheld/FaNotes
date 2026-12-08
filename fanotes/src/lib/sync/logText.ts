@@ -67,6 +67,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.', '“{p1}” was deleted here but changed on another device in the meantime. The newer version is back.'],
   ['Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „{p1}“ synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with the account “{p1}”. Cloud sync stays off until you turn it on for this account.'],
   ['Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with another account. Cloud sync stays off until you turn it on for this account.'],
+  ['Der Sync-Zustand konnte nicht gespeichert werden ({c1}).', 'The sync state could not be saved ({c1}).'],
+  ['Für „{p1}“ ist keine freie Konfliktkopie möglich.', 'No free name for a conflict copy of “{p1}” is left.'],
 ]
 
 const COMPILED = compileTemplateRules(RULES)
