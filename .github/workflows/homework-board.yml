@@ -1,0 +1,38 @@
+name: Homework board
+
+# Browser check of the homework board's save queue and undo history (real Chromium, in-memory vault).
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/components/HomeworkBoard.tsx'
+      - 'fanotes/src/lib/homework*.ts'
+      - 'fanotes/scripts/check-homework-board-browser.mjs'
+      - 'fanotes/scripts/homework-harness/**'
+      - '.github/workflows/homework-board.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  homework-board:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          npx playwright-core install --with-deps chromium
+      - run: npm run check:homework-board-browser
