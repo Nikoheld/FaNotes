@@ -68,6 +68,7 @@ check-long-down-stay.mjs
 check-markdown-code.mjs
 check-marker-compact.mjs
 check-marker.mjs
+check-mcp-calendar-parity.mjs
 check-math-corrector.mjs
 check-math-figures.mjs
 check-math-solver.mjs

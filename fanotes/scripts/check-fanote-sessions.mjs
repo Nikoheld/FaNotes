@@ -270,6 +270,54 @@ await test('both sides changed the same entry: both versions are kept (conflict 
   sessions.stop()
 })
 
+await test('an edit typed while a pack writes is not overwritten by the entry taken from the archive', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Tippen.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('basis'), 'extra.md': utf8('eins') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'extra.md'), 'lokal geaendert')
+  await sessions.markEdited(file)
+  // Sync replaced the archive: note.md changed remotely, the working copy's note.md still is the merge base.
+  await makeArchive(file, { entries: { 'note.md': utf8('remote neu'), 'extra.md': utf8('eins') } })
+  const realWrite = store.writeFanoteFile
+  store.writeFanoteFile = async (...args) => {
+    // The editor writes note.md while the archive is being written.
+    await fsp.writeFile(sessions.entryPath(session, 'note.md'), 'getippt waehrend des Packens')
+    return realWrite(...args)
+  }
+  try {
+    const packed = await sessions.pack(file)
+    assert.equal(packed.written, true)
+  } finally {
+    store.writeFanoteFile = realWrite
+  }
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.md'))), 'getippt waehrend des Packens', 'the typed text stays in the working copy')
+  assert.equal(session.dirty, true, 'the session stays dirty so the edit is packed next')
+  const next = await sessions.pack(file)
+  assert.equal(next.written, true)
+  const archive = await readArchive(file)
+  assert.equal(await archive.readText('note.md'), 'getippt waehrend des Packens', 'the typed text reaches the archive')
+  assert.equal(await archive.readText('extra.md'), 'lokal geaendert', 'the other local edit is kept')
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.md'))), 'getippt waehrend des Packens')
+  sessions.stop()
+})
+
+await test('without a concurrent edit the entry taken from the archive still reaches the working copy', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Remote.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('basis'), 'extra.md': utf8('eins') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'extra.md'), 'lokal geaendert')
+  await sessions.markEdited(file)
+  await makeArchive(file, { entries: { 'note.md': utf8('remote neu'), 'extra.md': utf8('eins') } })
+  await sessions.pack(file)
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.md'))), 'remote neu')
+  assert.equal(session.dirty, false)
+  sessions.stop()
+})
+
 const famdModule = require('../electron/famd.cjs')
 const famdWith = (markdown, stats, ink = { strokes: [{ id: 'a' }], sourceWidth: 100, sourceHeight: 100 }) => famdModule.serializeFamd(markdown, { updatedAt: `2026-12-07T08:${String(stats.opens % 60).padStart(2, '0')}:00.000Z`, ink, pageStats: { version: 1, createdAt: '2026-12-01T08:00:00.000Z', modifiedAt: '2026-12-07T08:00:00.000Z', firstOpenedAt: '2026-12-01T08:00:00.000Z', lastOpenedAt: '2026-12-07T08:00:00.000Z', lastClosedAt: null, lastSavedAt: null, openCount: stats.opens, saveCount: 0, dwellMs: stats.opens * 1000, focusMs: 0, longestSessionMs: 0, lastSessionMs: 0, activeDays: [], opensByHour: Array.from({ length: 24 }, () => 0) } }, 'v2')
 
