@@ -37,6 +37,18 @@ class FamdParityTest {
     }
 
     @Test
+    fun aProseLineStartingWithABraceBeforeTheSidecarIsKept() {
+        val json = """{"schema":"fanotes-famd-v1","updatedAt":"x","ink":null,"worksheets":[]}"""
+        val prose = "Intro\n{ a set }\nmore text\n{\"x\": 1}\nend"
+        assertEquals(prose, stripFamdPayload("$prose\n$json\n"))
+        // Many brace lines in front still find the sidecar (64 candidates are tried from the end).
+        val many = buildString { repeat(40) { append("{ line $it }\n") } } + "tail"
+        assertEquals(many, stripFamdPayload("$many\n$json"))
+        // Without a sidecar the text is unchanged.
+        assertEquals("a\n{ x }\nb }", stripFamdPayload("a\n{ x }\nb }"))
+    }
+
+    @Test
     fun v2RoundTripStillLocatesTheHeaderInABigNote() {
         val body = "x".repeat(200_000)
         val payload = emptyFamdPayload("2026-01-02T03:04:05.000Z")

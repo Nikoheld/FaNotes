@@ -83,6 +83,8 @@ const transact = async <T>(
       transaction.onabort = () => reject(transaction.error ?? new Error('Speichervorgang wurde abgebrochen.'))
       transaction.onerror = () => reject(transaction.error ?? new Error('Speichervorgang ist fehlgeschlagen.'))
     })
+    // When `action` throws first, `done` may reject later with nobody awaiting it: mark it handled.
+    done.catch(() => undefined)
     const result = await action(transaction)
     await done
     return result
@@ -157,14 +159,25 @@ export const countInkLineSamples = async () => transact([LINE_STORE], 'readonly'
   requestResult(transaction.objectStore(LINE_STORE).count())
 ))
 
+/**
+ * Ids of the oldest stored lines to delete so `incoming` fits under `MAX_INK_LINE_SAMPLES`. `existing` is oldest
+ * first. A line that is only updated (same id) or listed twice takes room once, not again: counting it per entry
+ * pushed out older lines that still fitted.
+ */
+export const inkLineSamplesToDrop = (existing: readonly { id: string }[], incoming: readonly { id: string }[]) => {
+  const incomingIds = new Set(incoming.map((sample) => sample.id))
+  const stored = existing.filter((sample) => !incomingIds.has(sample.id))
+  const overflow = Math.max(0, stored.length + incomingIds.size - MAX_INK_LINE_SAMPLES)
+  return stored.slice(0, overflow).map((sample) => sample.id)
+}
+
 /** Stores samples; the oldest beyond `MAX_INK_LINE_SAMPLES` are dropped. */
 export const putInkLineSamples = async (samples: InkLineSample[]) => {
   if (!samples.length) return
-  const existing = await listInkLineSamples()
-  const overflow = Math.max(0, existing.length + samples.length - MAX_INK_LINE_SAMPLES)
+  const dropIds = inkLineSamplesToDrop(await listInkLineSamples(), samples)
   await transact([LINE_STORE], 'readwrite', (transaction) => {
     const store = transaction.objectStore(LINE_STORE)
-    existing.slice(0, overflow).forEach((sample) => store.delete(sample.id))
+    dropIds.forEach((id) => store.delete(id))
     samples.forEach((sample) => store.put(sample))
   })
 }

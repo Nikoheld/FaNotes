@@ -101,8 +101,6 @@ function unwrapMarkdown(value) {
   return output
 }
 
-
-const MAX_STREAM_ID = 64
 const requestIdOf = (value) => (typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value) ? value : '')
 
 /** Running requests that can be cancelled: requestId -> AbortController. */
@@ -119,17 +117,18 @@ function createRequestHooks(requestId, send) {
   let lastSent = 0
   let pending = null
   let timer = null
+  let finished = false
   const flush = () => { clearTimeout(timer); timer = null; if (pending !== null && id && send) { const text = pending; pending = null; lastSent = Date.now(); send({ requestId: id, kind: 'text', text }) } }
   return {
     signal: controller.signal,
     onText(text) {
-      if (!id || !send) return
+      if (!id || !send || finished) return
       pending = text
       if (Date.now() - lastSent >= 60) flush()
       else if (!timer) timer = setTimeout(flush, 60)
     },
-    onStatus(status) { if (id && send) send({ requestId: id, kind: 'status', status }) },
-    finish() { flush(); if (id && running.get(id) === controller) running.delete(id) },
+    onStatus(status) { if (id && send && !finished) send({ requestId: id, kind: 'status', status }) },
+    finish() { flush(); finished = true; if (id && running.get(id) === controller) running.delete(id) },
   }
 }
 
@@ -184,7 +183,7 @@ async function runWithFallback(primary, rawPayload, hooks, run) {
   throw firstError
 }
 
-/** Errors the user sees are AiErrors with static text; anything else is passed on unchanged. */
+/** The one pseudo-model of a subscription CLI: the CLI picks its own model. */
 const cliModels = (provider) => [{ key: 'default', displayName: `${aiCli.CLI_PROVIDERS[provider].label} · Abo`, publisher: aiCli.CLI_PROVIDERS[provider].label, quantization: null, params: null, loaded: true, maxContextLength: null, provider }]
 
 async function listAiModels(rawConnection, hooks) {
@@ -272,12 +271,12 @@ async function askAi(rawPayload, hooks) {
   if (!isObject(rawPayload)) throw new Error('Die AI-Frage ist ungültig.')
   const primary = validateConnection(rawPayload.connection, { requireModel: true })
   return runWithFallback(primary, rawPayload, hooks, async (connection) => {
-  const request = validateAskRequest(rawPayload, { contextChars: askContextBudget(connection.provider) })
-  const fitted = await fitMessagesToContext(connection, [{ role: 'user', content: buildAskPrompt(request), ...(request.image ? { images: [request.image.dataUrl] } : {}) }], ASK_MAX_OUTPUT_TOKENS + 256, hooks)
-  const messages = [{ role: 'system', content: ASK_SYSTEM_PROMPT }, ...fitted.messages]
-  const maxTokens = fitted.contextTokens ? clampOutputTokens(ASK_MAX_OUTPUT_TOKENS, fitted.contextTokens, messages.reduce((sum, message) => sum + estimateTokens(message.content), 0)) : ASK_MAX_OUTPUT_TOKENS
-  const result = await chat(connection, { messages, maxTokens, temperature: 0.2 }, hooks)
-  return { answer: cleanAskAnswer(result.text), model: connection.model, provider: connection.provider, ...(connection.provider !== primary.provider ? { fallbackFrom: primary.provider } : {}) }
+    const request = validateAskRequest(rawPayload, { contextChars: askContextBudget(connection.provider) })
+    const fitted = await fitMessagesToContext(connection, [{ role: 'user', content: buildAskPrompt(request), ...(request.image ? { images: [request.image.dataUrl] } : {}) }], ASK_MAX_OUTPUT_TOKENS + 256, hooks)
+    const messages = [{ role: 'system', content: ASK_SYSTEM_PROMPT }, ...fitted.messages]
+    const maxTokens = fitted.contextTokens ? clampOutputTokens(ASK_MAX_OUTPUT_TOKENS, fitted.contextTokens, messages.reduce((sum, message) => sum + estimateTokens(message.content), 0)) : ASK_MAX_OUTPUT_TOKENS
+    const result = await chat(connection, { messages, maxTokens, temperature: 0.2 }, hooks)
+    return { answer: cleanAskAnswer(result.text), model: connection.model, provider: connection.provider, ...(connection.provider !== primary.provider ? { fallbackFrom: primary.provider } : {}) }
   })
 }
 
