@@ -425,7 +425,8 @@ class DocSearchService(private val context: Context, private val graph: Companio
 class DocIndexWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val graph = (applicationContext as CompanionApplication).graph
-        val remaining = runCatching { graph.docSearch.runPass(android.os.SystemClock.elapsedRealtime() + 8 * 60_000L) }.getOrDefault(true)
+        // A cold process has no account until boot finished: an early pass would wipe the index as "signed out".
+        val remaining = runIndexPassAfterBoot({ graph.awaitBoot() }) { graph.docSearch.runPass(android.os.SystemClock.elapsedRealtime() + 8 * 60_000L) }
         return if (remaining && !graph.docSearch.status.value.paused) Result.retry() else Result.success()
     }
 
@@ -440,3 +441,9 @@ class DocIndexWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 }
 
+
+/** Waits for the app to boot, then runs one pass; true (more work left) when the pass could not run. */
+internal suspend fun runIndexPassAfterBoot(awaitBoot: suspend () -> Unit, pass: suspend () -> Boolean): Boolean {
+    try { awaitBoot() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { return true }
+    return try { pass() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { true }
+}
