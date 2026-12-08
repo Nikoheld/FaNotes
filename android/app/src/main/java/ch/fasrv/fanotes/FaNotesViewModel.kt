@@ -359,9 +359,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         )
         synchronized(graph.remoteListeners) { graph.remoteListeners += remoteListener }
         viewModelScope.launch {
-            glyphSamples.value = withContext(Dispatchers.IO) {
-                runCatching { decodeGlyphLibrary(graph.readGlyphLibrary()) }.getOrDefault(emptyList())
+            val load = withContext(Dispatchers.IO) {
+                runCatching { graph.loadGlyphLibrary() }.getOrDefault(ch.fasrv.fanotes.ink.GlyphLibraryLoad(emptyList()))
             }
+            glyphSamples.value = load.samples
+            load.keptAside?.let { message.value = "Die gespeicherten Schriftzeichen waren beschädigt. Die Datei wurde als ${it.name} beiseitegelegt." }
         }
 
         // Dispatched (not Main.immediate): this start must not run inside the constructor. A fast vault read would let it
@@ -2671,13 +2673,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The bytes behind a picked document, or null (with a notice) when the provider refuses, vanished or ran dry. */
-    fun readUri(uri: Uri): ByteArray? = try {
-        getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-    } catch (error: Exception) {
-        reportFileFailure()
-        null
-    }
-
     fun reportFileFailure() {
         message.value = "Die Datei konnte nicht gelesen oder geschrieben werden."
     }
@@ -5365,6 +5360,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun calendarIcs(): String = exportIcs(calendar.value)
+
+    /** Writes the calendar as `.ics` to [uri] off the main thread (the provider may be a slow network drive). */
+    fun exportCalendarIcsTo(uri: Uri) {
+        val bytes = calendarIcs().toByteArray(Charsets.UTF_8)
+        viewModelScope.launch {
+            val written = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } != null
+                }.getOrDefault(false)
+            }
+            if (!written) reportFileFailure()
+        }
+    }
 
     /** The calendar on disk, with the tasks applied, and the text it was read from. */
     private suspend fun calendarWithHomework(): Triple<ch.fasrv.fanotes.desk.CalendarDocument, ch.fasrv.fanotes.desk.CalendarDocument, String?> {

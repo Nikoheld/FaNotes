@@ -240,21 +240,15 @@ class MainActivity : ComponentActivity() {
     }
     private val importAddon = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val text = model.readUri(uri)?.toString(Charsets.UTF_8) ?: return@registerForActivityResult
-        model.installAddonManifest(text)
+        model.readUriInBackground(uri) { bytes -> model.installAddonManifest(bytes.toString(Charsets.UTF_8)) }
     }
     private val importIcs = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val text = model.readUri(uri)?.toString(Charsets.UTF_8) ?: return@registerForActivityResult
-        model.importCalendarIcs(text)
+        model.readUriInBackground(uri) { bytes -> model.importCalendarIcs(bytes.toString(Charsets.UTF_8)) }
     }
     private val exportIcs = registerForActivityResult(ActivityResultContracts.CreateDocument("text/calendar")) { uri ->
         if (uri == null) return@registerForActivityResult
-        runCatching {
-            contentResolver.openOutputStream(uri, "wt")?.use { stream ->
-                stream.write(model.calendarIcs().toByteArray(Charsets.UTF_8))
-            }
-        }.onFailure { model.reportFileFailure() }
+        model.exportCalendarIcsTo(uri)
     }
     private val exportNotePdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) model.exportOpenNotePdf(uri)
@@ -491,6 +485,15 @@ class MainActivity : ComponentActivity() {
         model.pauseAccountStats()
         model.saveInBackground()
         super.onPause()
+    }
+
+    /**
+     * A pen stroke the system cancels as the app goes away is committed after [onPause] has saved, and the autosave waits
+     * a moment: save again when the window is no longer visible, before the system may kill the process.
+     */
+    override fun onStop() {
+        model.saveInBackground()
+        super.onStop()
     }
 
     companion object {
