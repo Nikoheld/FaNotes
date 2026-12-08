@@ -327,11 +327,15 @@ const createAddonStore = (rootDir) => {
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('addons.json ist ungültig.')
       if (info.size > MAX_RECORDS_FILE_BYTES) throw new Error('Die Add-on-Liste ist zu groß.')
       const parsed = JSON.parse(await fsp.readFile(recordsFile, 'utf8'))
-      return Array.isArray(parsed) ? parsed : []
+      if (Array.isArray(parsed)) return parsed
+      throw new SyntaxError('addons.json is not a list')
     } catch (error) {
       if (error && error.code === 'ENOENT') return []
       if (error instanceof SyntaxError) {
+        // The next save replaces the file, so a damaged list is moved aside first (the add-on files stay on disk).
         console.warn('addons.json ist beschädigt und wird neu angelegt:', error?.message ?? error)
+        const copy = `${recordsFile}.corrupt-${new Date().toISOString().replace(/[:.]/gu, '-')}`
+        await fsp.rename(recordsFile, copy).catch(() => {})
         return []
       }
       throw error

@@ -233,7 +233,8 @@ function sensitiveLocationReason(real, { home = '', userData = '', platform = pr
     if (!root) return false
     const relative = pathModule.relative(root, candidate)
     const folded = platform === 'win32' ? relative.toLowerCase() : relative
-    return folded === '' || (!folded.startsWith('..') && !pathModule.isAbsolute(folded))
+    // A folder named "..cache" is inside; only ".." itself or "../x" leaves the root.
+    return folded === '' || (folded !== '..' && !folded.startsWith(`..${pathModule.sep}`) && !pathModule.isAbsolute(folded))
   }
   const resolved = pathModule.resolve(real)
   const uncShare = platform === 'win32' && resolved.startsWith('\\\\')
