@@ -24,6 +24,7 @@ check-clipboard-image.mjs
 check-convert-standard.mjs
 check-corner-stay.mjs
 check-crypto-tools.mjs
+check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
 check-drafting-tools.mjs
@@ -31,6 +32,7 @@ check-drawing-mode.cjs
 check-editor-find.mjs
 check-embedded-json-comment.mjs
 check-eraser-modes.mjs
+check-fix9-lib.mjs
 check-fast-scroll-text.mjs
 check-final-main.mjs
 check-flashcards.mjs
@@ -41,10 +43,16 @@ check-graphics-contrast.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
+check-ink-beta8-fixes.mjs
+check-pdf-rotate-turn.mjs
 check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
 check-ink-autosave.mjs
+check-merge-golden.mjs
+check-pdf-adopt-hold.mjs
+check-pdf-rotate-turn.mjs
+check-personalized-recognition-core.mjs
 check-qol-ink.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
@@ -114,6 +122,7 @@ check-scroll-text.mjs
 check-select-lasso.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
+check-serial-queue.mjs
 check-shape-snap-hold.mjs
 check-shape-snap-rough.mjs
 check-sheet-write.mjs

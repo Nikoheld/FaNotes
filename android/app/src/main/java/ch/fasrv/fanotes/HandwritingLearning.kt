@@ -43,7 +43,7 @@ class HandwritingLearning(private val context: Context, private val graph: AppGr
             for (path in paths) {
                 val stem = path.substringBeforeLast('.', path)
                 pending.removeAll { it.substringBefore('\t').substringBeforeLast('.') == stem }
-                for (extension in listOf(".famd", ".md", ".markdown")) pending += "$stem$extension\t${java.util.UUID.randomUUID()}"
+                for (extension in listOf(".fanote", ".famd", ".md", ".markdown")) pending += "$stem$extension\t${java.util.UUID.randomUUID()}"
             }
             preferences.edit().putStringSet("dirty-$id", pending).apply()
         }

@@ -105,11 +105,21 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         finally { saving = false }
     }
 
+    /** Stores the unsaved text in the app's own storage and tells the user; false when even that failed. */
+    private suspend fun keepUnsaved(): Boolean {
+        val kept = withContext(NonCancellable + Dispatchers.IO) { runCatching { graph.textRecovery.write(path, text) }.isSuccess }
+        if (kept) graph.notices.tryEmit(t(R.string.text_file_unsaved_kept, path.substringAfterLast('/')))
+        return kept
+    }
+
     /** Saves what is left and lets sync touch the file again. */
     fun close() {
         debounce.cancel()
         scope.launch {
-            do { if (!save()) break } while (dirty)
+            var saved = true
+            do { if (!save().also { saved = it }) break } while (dirty)
+            // The page is gone and so is its banner: keep the text that could not be written and say so.
+            if (!saved && dirty && !keepUnsaved()) return@launch
             graph.busy.clear(busyOwner)
         }
     }

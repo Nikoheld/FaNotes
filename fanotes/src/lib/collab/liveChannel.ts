@@ -288,6 +288,10 @@ export class LiveChannel {
         }
         return 'lost'
       }
+      // The seed is not in the outbox (SEED_ORIGIN), so without this the retry would only fetch and later
+      // updates would depend on text the server never got. Queue the full state as an ordinary update.
+      const state = Y.encodeStateAsUpdate(this.doc)
+      this.outbox = this.outbox ? Y.mergeUpdates([state, this.outbox]) : state
       this.armRetry()
       return 'skipped'
     }

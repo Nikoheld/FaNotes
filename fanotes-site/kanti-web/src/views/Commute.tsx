@@ -1,6 +1,6 @@
 // Pendeln: the live board per route, the trip details and the route management.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { browseRequest, clockOf, emptyRoute, isoWeekday, MAX_ROUTES, mergeTrips, moveRoute, relevantRoute, routeLabel, routeVias, THRESHOLDS, upsertRoute } from '../lib/commute'
+import { browseRequest, clockOf, createSaveGate, emptyRoute, isoWeekday, MAX_ROUTES, mergeTrips, moveRoute, relevantRoute, routeLabel, routeVias, THRESHOLDS, upsertRoute } from '../lib/commute'
 import { useCommuteLive } from '../lib/useCommuteLive'
 import { useKanti } from '../state'
 import type { CommuteRoute, Trip } from '../types'
@@ -33,6 +33,8 @@ export const Commute = () => {
   const [editing, setEditing] = useState<{ route: CommuteRoute; isNew: boolean; pickDay?: number } | null>(null)
   const [deleting, setDeleting] = useState<CommuteRoute | null>(null)
   const [error, setError] = useState('')
+  const gate = useRef(createSaveGate()).current
+  const [saving, setSaving] = useState(false)
   const [extra, setExtra] = useState<Record<string, Trip[]>>({})
   const [busy, setBusy] = useState<'' | 'earlier' | 'later'>('')
   const [browse, setBrowse] = useState<{ failed: boolean; none: boolean }>({ failed: false, none: false })
@@ -69,9 +71,14 @@ export const Commute = () => {
     kanti.navigate('commute', { strecke: repickId }, true)
   }, [repickId, commute.loaded]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // One save at a time: the buttons are disabled while it runs, and a second one is refused, not sent with the old list.
+  const saveOnce = async (task: () => Promise<void>) => {
+    setSaving(true)
+    try { await gate.run(task) } finally { setSaving(gate.busy()) }
+  }
   const persist = async (next: CommuteRoute[], settings?: { delayThreshold: number }) => {
     setError('')
-    try { await commute.save(next, settings) } catch (failure) { setError(failure instanceof Error && failure.message ? `${t.commuteSaveFailed} (${failure.message})` : t.commuteSaveFailed); throw failure }
+    try { await saveOnce(() => commute.save(next, settings)) } catch (failure) { setError(failure instanceof Error && failure.message ? `${t.commuteSaveFailed} (${failure.message})` : t.commuteSaveFailed); throw failure }
   }
   const openTrip = (trip: Trip, back = false) => {
     if (!selected) return
@@ -171,10 +178,10 @@ export const Commute = () => {
                     <small className="muted">{scheduleSummary(route, t)}{route.pins.length ? ` · ${t.pinnedBadge}` : ''}</small>
                   </button>
                   <div className="route-actions">
-                    <IconButton icon="up" label={`${t.commuteMoveUp}: ${routeLabel(route)}`} disabled={index === 0} onClick={() => void persist(moveRoute(routes, index, -1)).catch(() => undefined)} />
-                    <IconButton icon="down" label={`${t.commuteMoveDown}: ${routeLabel(route)}`} disabled={index === routes.length - 1} onClick={() => void persist(moveRoute(routes, index, 1)).catch(() => undefined)} />
+                    <IconButton icon="up" label={`${t.commuteMoveUp}: ${routeLabel(route)}`} disabled={saving || index === 0} onClick={() => void persist(moveRoute(routes, index, -1)).catch(() => undefined)} />
+                    <IconButton icon="down" label={`${t.commuteMoveDown}: ${routeLabel(route)}`} disabled={saving || index === routes.length - 1} onClick={() => void persist(moveRoute(routes, index, 1)).catch(() => undefined)} />
                     <IconButton icon="edit" label={`${t.commuteEdit}: ${routeLabel(route)}`} onClick={() => setEditing({ route, isNew: false })} />
-                    <IconButton icon="delete" label={`${t.commuteDelete}: ${routeLabel(route)}`} onClick={() => setDeleting(route)} />
+                    <IconButton icon="delete" label={`${t.commuteDelete}: ${routeLabel(route)}`} disabled={saving} onClick={() => setDeleting(route)} />
                   </div>
                 </div>
               ))}
@@ -182,7 +189,7 @@ export const Commute = () => {
             <Card className="form commute-global">
               <label className="field">
                 <span className="field-label">{t.commuteGlobalThreshold}</span>
-                <select value={commute.settings.delayThreshold} onChange={(event) => void persist(routes, { delayThreshold: Number(event.target.value) }).catch(() => undefined)}>
+                <select value={commute.settings.delayThreshold} disabled={saving} onChange={(event) => void persist(routes, { delayThreshold: Number(event.target.value) }).catch(() => undefined)}>
                   {[...new Set([...THRESHOLDS, commute.settings.delayThreshold])].sort((a, b) => a - b).map((minutes) => <option key={minutes} value={minutes}>{t.commuteThresholdMin(minutes)}</option>)}
                 </select>
               </label>
@@ -203,7 +210,7 @@ export const Commute = () => {
           t={t}
           onClose={() => setEditing(null)}
           onSave={async (route) => {
-            await commute.save(upsertRoute(routes, route))
+            await saveOnce(() => commute.save(upsertRoute(routes, route)))
             setEditing(null)
             if (editing.isNew) choose(route.id)
           }}

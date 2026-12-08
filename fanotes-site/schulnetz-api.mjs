@@ -939,11 +939,15 @@ export const createSchulnetzRuntime = (options = {}) => {
     }, form)
     let json = {}
     try { json = JSON.parse(response.body) } catch { json = {} }
+    const accessToken = typeof json.access_token === 'string' ? json.access_token : ''
+    const oauthError = typeof json.error === 'string' ? json.error : ''
     return {
-      accessToken: typeof json.access_token === 'string' ? json.access_token : '',
+      accessToken,
       refreshToken: typeof json.refresh_token === 'string' ? json.refresh_token : '',
       expiresIn: Number(json.expires_in) || 0,
-      error: typeof json.error === 'string' ? json.error : (response.status === 200 ? '' : `http-${response.status}`),
+      error: oauthError || (response.status === 200 ? '' : `http-${response.status}`),
+      // No token and no verdict from the school (a 5xx, 429 or an HTML page): the sign-in was not rejected, try again later.
+      transient: !accessToken && !oauthError && response.status !== 400 && response.status !== 401,
     }
   }
 
@@ -955,7 +959,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       'User-Agent': USER_AGENT,
     })
     if (response.status === 401) return { unauthorized: true, body: '' }
-    if (response.status >= 400) return { unauthorized: false, body: '' }
+    if (response.status >= 400) return { unauthorized: false, failed: true, body: '' }
     return { unauthorized: false, body: response.body }
   }
 
@@ -1402,6 +1406,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     if (!access) {
       const tokens = await refreshTokens(baseUrl, refreshToken, link.deviceId)
+      if (!tokens.accessToken && tokens.transient) return { skipped: true, transient: true }
       if (!tokens.accessToken) {
         link.needsReauth = true
         link.lastError = tokens.error === 'biometric_required' ? 'biometric_required' : 'reauth'
@@ -1415,6 +1420,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     const span = { start: String(previous?.weekSpanStart || ''), end: String(previous?.weekSpanEnd || '') }
     const needPlan = !(span.start && span.end) && !hasFetchedWeeks(previous?.weekFetched)
     const raw = {}
+    // Lists whose read failed (HTTP error): an empty body there is not an empty list, the stored list stays.
+    const failedReads = new Set()
     let eventMin = ''
     let eventMax = ''
     const paths = [
@@ -1449,6 +1456,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       const response = await readCollection(baseUrl, access, path)
       if (response.unauthorized) {
         const tokens = await refreshTokens(baseUrl, refreshToken, link.deviceId)
+        if (!tokens.accessToken && tokens.transient) return { skipped: true, transient: true }
         if (!tokens.accessToken) {
           link.needsReauth = true
           link.lastError = 'reauth'
@@ -1459,8 +1467,10 @@ export const createSchulnetzRuntime = (options = {}) => {
         await storeRefresh(tokens)
         const retry = await readCollection(baseUrl, access, path)
         raw[name] = retry.body
+        if (retry.failed) failedReads.add(name)
       } else {
         raw[name] = response.body
+        if (response.failed) failedReads.add(name)
       }
       if (name === 'planHtml') {
         const found = parseWeekSpan(String(raw.planHtml || ''))
@@ -1472,6 +1482,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     let snapshot
     try { snapshot = parseRawSnapshot(raw, now().toISOString()) } catch (error) { throw tagErrorStage('parse-rest', error) }
+    for (const [read, key] of [['absences', 'absences'], ['lateness', 'absences'], ['homework', 'homework'], ['messages', 'messages'], ['vacations', 'vacations']]) {
+      if (failedReads.has(read)) snapshot[key] = previous?.[key] || []
+    }
     const readGrades = snapshot.grades
     snapshot.grades = keepLoadedGrades(previous?.grades, readGrades, trustedGradeRead(snapshot))
     const gradesTaken = snapshot.grades === readGrades
@@ -1709,10 +1722,10 @@ export const createSchulnetzRuntime = (options = {}) => {
     started = true
     const tickMs = Number(options.tickMs || 15_000)
     const loop = async () => {
-      const acquired = await acquireLock()
-      if (!acquired) {
-        log('info', 'Poller übersprungen, eine andere Instanz hält die Sperre.')
-        return
+      // A lock that is held right now may be released later (the holder stops, or it turns out stale): ask again.
+      for (let waited = false; !(await acquireLock()); waited = true) {
+        if (!waited) log('info', 'Poller wartet, eine andere Instanz hält die Sperre.')
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, Number(options.lockRetryMs || 5 * 60_000)))
       }
       commuteLoop().catch((error) => log('warn', `Pendel-Prüfung gestoppt (${error?.name || 'error'})`))
       for (;;) {
@@ -1753,7 +1766,20 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
       const pid = Number(recorded)
       // After a reboot the service can get the pid the old lock names: a lock this runtime never took is stale.
-      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) return false
+      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) {
+        // Another live process holds that pid. It only holds the lock if it was already running when the lock was written.
+        // A process that started later got a reused pid (after a reboot, or a restart in the same boot): the lock is stale.
+        let written = 0
+        try { written = (await fs.stat(lockPath)).mtimeMs } catch { return false }
+        const started = await processStartMs(pid)
+        if (!started || started <= written + LOCK_START_SLACK_MS) return false
+      }
+      // Remove only the lock we judged: a competing starter that already replaced it keeps its fresh lock.
+      try {
+        if ((await fs.readFile(lockPath, 'utf8')) !== recorded) return false
+      } catch (readError) {
+        if (readError?.code !== 'ENOENT') return false
+      }
       await fs.rm(lockPath, { force: true })
       return acquireLock()
     }
@@ -2154,6 +2180,22 @@ export const createSchulnetzRuntime = (options = {}) => {
 }
 
 const eventsPath = (min, max) => `/rest/v1/me/events?min_date=${min}&max_date=${max}`
+
+const LOCK_START_SLACK_MS = 3000
+
+/** When the process with this pid started (epoch ms), or 0 where /proc does not say (then the lock stays trusted). */
+const processStartMs = async (pid) => {
+  try {
+    const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8')
+    // Field 22 is the start time in clock ticks since boot; the name in field 2 may contain spaces and brackets.
+    const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19])
+    const boot = /^btime (\d+)$/m.exec(await fs.readFile('/proc/stat', 'utf8'))
+    if (!Number.isFinite(ticks) || !boot) return 0
+    return Number(boot[1]) * 1000 + (ticks / 100) * 1000
+  } catch {
+    return 0
+  }
+}
 
 const alive = (pid) => {
   try {
