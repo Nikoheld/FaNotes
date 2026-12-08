@@ -4197,7 +4197,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var lastStrokeEndedAtMs: Long? = null
     private var reveal: Pair<String, Double>? = null
     private var boxesNeedSave = false
-    val aiReply = MutableStateFlow("")
     val aiPreview = MutableStateFlow<String?>(null)
     /** The note [aiPreview] was generated from; the preview is applied to that note only. */
     private var aiPreviewPath: String? = null
@@ -6369,7 +6368,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun wordCountNow() = ch.fasrv.fanotes.desk.statusWordCount(settledMarkdown.value)
-    fun linksNow() = wikiTargets(markdown.value)
 
     fun applyProfile(profile: String, names: Set<String>? = null) {
         viewModelScope.launch {
@@ -6664,36 +6662,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
         .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
         .build()
-
-    fun askAi(prompt: String) {
-        val settings = deskSettings.value
-        val base = settings["ai-url"].orEmpty().ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
-        val key = settings["ai-key"].orEmpty()
-        val modelName = settings["ai-model"].orEmpty().ifBlank { "gpt-4o-mini" }
-        if (key.isBlank()) {
-            aiReply.value = "Kein API-Schlüssel. Trag ihn unter Einstellungen ein. Der Schlüssel bleibt auf diesem Tablet."
-            return
-        }
-        viewModelScope.launch {
-            aiReply.value = withContext(Dispatchers.IO) {
-                runCatching {
-                    val body = """{"model":${ch.fasrv.fanotes.json.escapeJson(modelName)},"messages":[{"role":"user","content":${ch.fasrv.fanotes.json.escapeJson(prompt.take(12000))}}]}"""
-                    val request = okhttp3.Request.Builder()
-                        .url("$base/chat/completions")
-                        .header("Authorization", "Bearer $key")
-                        .post(body.toByteArray().toRequestBody("application/json".toMediaType()))
-                        .build()
-                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
-                        val text = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) "Der Anbieter antwortete mit ${response.code}."
-                        else Regex(""""content"\s*:\s*"((?:\\.|[^"])*)"""").find(text)?.groupValues?.get(1)
-                            ?.replace("\\n", "\n")?.replace("\\\"", "\"")
-                            ?: text.take(2000)
-                    }
-                }.getOrElse { it.message ?: "Die Anfrage ist fehlgeschlagen." }
-            }
-        }
-    }
 
     /**
      * What a screen's in-memory copy of `Hausaufgaben.md` / `Kalender.md` was read from: the file text (null: not read)

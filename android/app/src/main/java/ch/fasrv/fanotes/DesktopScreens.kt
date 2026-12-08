@@ -277,10 +277,6 @@ private val LocalSettingsRangeFillsWidth = staticCompositionLocalOf { false }
  */
 private val LocalRangeSettingValueFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 
-private val StatusLineStyle = TextStyle(
-    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-)
-
 /**
  * Soft fade at the end of a scroller that still has content beyond the edge, so a clipped
  * last row or button reads as "scrolls" instead of "cut off".
