@@ -1889,6 +1889,11 @@ export const schulnetzCallAllowed = (method, url, body = '') => {
   const query = parsed.search.replace(/^\?/, '').toLowerCase()
   if (blocked(`${path}?${query}`) || blocked(String(body || '').toLowerCase())) return false
   if (path.endsWith('/authorize.php')) return false
+  // The server decodes parameter names before it reads them: "act%69on=confirm" is an action, and when a name
+  // repeats, PHP keeps the last value while the checks below read the first.
+  const params = new URLSearchParams(query)
+  if ([...params.keys()].some((key) => key.trim().toLowerCase() === 'action')) return false
+  if (params.getAll('pageid').length > 1) return false
   if (verb === 'POST') return tokenPostAllowed(path, body)
   if (path.endsWith('/token.php') || path.endsWith('/loginto.php')) return !query.includes('action=')
   const restIndex = path.indexOf('/rest/v1/')
@@ -2165,8 +2170,7 @@ export const parseSchedulerXml = (xml) => {
   const events = []
   for (const block of String(xml).matchAll(/<event\b([^>]*)>([\s\S]*?)<\/event>/giu)) {
     const id = /id=["']([^"']+)["']/u.exec(block[1])?.[1] || ''
-    const decodeXml = (value) => String(value || '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
-    const field = (name) => decodeXml(cleanSchulnetzText(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'iu').exec(block[2])?.[1] || ''))
+    const field = (name) => decodeHtmlEntities(cleanSchulnetzText(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'iu').exec(block[2])?.[1] || ''))
     const start = schedulerStamp(field('start_date'), field('vdatum'), field('vzeit'))
     if (!start) continue
     const end = schedulerStamp(field('end_date'), field('bdatum'), field('bzeit')) || start

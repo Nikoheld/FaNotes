@@ -18,3 +18,19 @@ test('statement rows and start messages show decoded text, not entities', () => 
   const card = '<a href="index.php?pageid=1">x</a><div>Abwesende Lehrpersonen: Frau M&uuml;ller<br>Herr G&#246;tz<br>---</div>'
   assert.deepEqual(parseTeacherAbsences(card).absent, ['Frau Müller', 'Herr Götz'])
 })
+
+test('the read-only allow-list rejects encoded action names and repeated page ids', async () => {
+  const { schulnetzCallAllowed } = await import('./schulnetz-logic.mjs')
+  const base = 'https://www.schulnetz-ag.ch/aksa/index.php'
+  assert.equal(schulnetzCallAllowed('GET', `${base}?pageid=21311&id=abc&transid=def`), true)
+  assert.equal(schulnetzCallAllowed('GET', `${base}?pageid=21311&act%69on=confirm`), false)
+  assert.equal(schulnetzCallAllowed('GET', `${base}?pageid=21311&%41ction=confirm`), false)
+  assert.equal(schulnetzCallAllowed('GET', `${base}?pageid=21311&pageid=2%33118`), false)
+  assert.equal(schulnetzCallAllowed('GET', `${base}?pageid=21311&pageid=1`), false)
+})
+
+test('scheduler fields decode numeric and umlaut entities too', async () => {
+  const { parseSchedulerXml } = await import('./schulnetz-logic.mjs')
+  const xml = '<data><event id="7"><start_date>2026-11-10 08:15</start_date><end_date>2026-11-10 09:00</end_date><text>K&#252;nste &amp;amp; Gestaltung &amp; M&#xE4;rchen</text><fachkuerzel>KUG</fachkuerzel></event></data>'
+  assert.equal(parseSchedulerXml(xml)[0].text, 'Künste &amp; Gestaltung & Märchen')
+})
