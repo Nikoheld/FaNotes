@@ -1021,6 +1021,8 @@ export async function refreshLiveShares(input: {
     if (revision !== liveRefreshGeneration) return
     if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId)) continue
     const collected = collectShareNotes(input.entries, share.rootPath)
+    // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
+    if (!collected.notes.length) continue
     const payload: SharePayload = {
       schemaVersion: 1,
       id: share.id,

@@ -74,7 +74,7 @@ export const prepareRun = (input: RunInput): PreparedRun => {
   const fail = (error: string): PreparedRun => ({ system: '', prompt: '', temperature: 0, maxTokens: 0, spans: [], kind, error })
   const limit = kind === 'edit' ? MAX_EDIT_CHARS : MAX_READ_CHARS
   if (!input.text.trim() && !input.hasImage) return fail('empty')
-  if (input.text.length > limit && input.scope === 'note' && kind === 'edit') return fail('too-long')
+  if (input.text.length > limit && kind === 'edit') return fail('too-long')
   const body = input.text.length > limit ? input.text.slice(0, limit) : input.text
   const masked = kind === 'edit' || kind === 'marks' || kind === 'insert' ? maskProtected(body) : { text: body.replace(/<!--[\s\S]*?-->/gu, ''), spans: [] as string[] }
   const optionChoice = def.option?.choices.find((choice) => choice.value === (input.option ?? def.option?.fallback)) ?? def.option?.choices[0]
