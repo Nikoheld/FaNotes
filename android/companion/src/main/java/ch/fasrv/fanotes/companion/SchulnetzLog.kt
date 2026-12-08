@@ -50,7 +50,8 @@ class SchulnetzLog(directory: File) {
             message.contains("render process")
 
     private fun write(line: String, durable: Boolean) {
-        val flat = line.replace("\r", " ").replace("\n", "\\n")
+        // One line is capped: a single huge message otherwise stays inside the kept lines and the file never shrinks below its limit.
+        val flat = line.replace("\r", " ").replace("\n", "\\n").take(MAX_LINE_CHARS)
         if (!durable && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) io.execute { append(flat, false) }
         else append(flat, durable)
     }
@@ -103,6 +104,7 @@ class SchulnetzLog(directory: File) {
     companion object {
         private const val MAX_BYTES = 1_500_000
         private const val MAX_LINES = 2000
+        private const val MAX_LINE_CHARS = 8000
     }
 }
 
