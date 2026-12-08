@@ -10,6 +10,10 @@ const RESULT_TTL_MS = 10 * 60 * 1000
 // Everything the relay holds is bounded: sessions, the size of one command and one result, what one session
 // buffers, and what all sessions together buffer (the relay shares its process with sync and the website).
 const MAX_SESSIONS = 200
+// Registration needs no account, so one client must not be able to fill every slot: it keeps a few sessions (its
+// oldest goes first), and when the relay is full a session nobody has ever polled or commanded makes room.
+const MAX_SESSIONS_PER_CLIENT = 8
+const UNUSED_SESSION_GRACE_MS = 5 * 60 * 1000
 const MAX_COMMAND_BYTES = 32 * 1024
 const MAX_RESULT_BYTES = 256 * 1024
 const MAX_RESULTS = 64
@@ -146,21 +150,45 @@ const requireSession = (token) => {
     dropSession(tokenKey(token))
     fail(401, 'Anmeldung fehlgeschlagen.')
   }
+  session.used = true
   sweepResults(session)
   return session
 }
 
-const registerSession = (token) => {
+/** Drops the oldest session for which `matches` holds; true when one was dropped. */
+const evictOldest = (matches) => {
+  let oldestKey = null
+  let oldestAt = Infinity
+  for (const [key, session] of sessions) {
+    if (matches(session) && session.createdAt < oldestAt) {
+      oldestKey = key
+      oldestAt = session.createdAt
+    }
+  }
+  if (oldestKey === null) return false
+  dropSession(oldestKey)
+  return true
+}
+
+const registerSession = (token, owner = '') => {
   if (!TOKEN_PATTERN.test(token)) fail(400, 'Der Sitzungscode ist ungültig.')
   const now = Date.now()
   const key = tokenKey(token)
   const existing = sessions.get(key)
+  if (!existing && owner) {
+    let held = 0
+    for (const session of sessions.values()) if (session.owner === owner) held += 1
+    if (held >= MAX_SESSIONS_PER_CLIENT) evictOldest((session) => session.owner === owner)
+  }
   if (!existing && sessions.size >= MAX_SESSIONS) {
     sweepSessions(now)
+    if (sessions.size >= MAX_SESSIONS) evictOldest((session) => !session.used && now - session.createdAt > UNUSED_SESSION_GRACE_MS)
     if (sessions.size >= MAX_SESSIONS) fail(503, 'Remote Support ist gerade ausgelastet. Bitte später erneut versuchen.')
   }
   const next = {
     token,
+    owner: existing?.owner ?? owner,
+    used: existing?.used ?? false,
     createdAt: existing?.createdAt || now,
     expiresAt: now + SESSION_TTL_MS,
     pending: existing?.pending || [],
@@ -247,7 +275,7 @@ export const handleRemoteSupportRequest = async (request, response, url) => {
       rateLimit(`rs-reg:${clientAddress(request)}`, 20, 60_000)
       const body = await readJsonBody(request)
       const token = extractRemoteSupportToken(request, body)
-      registerSession(token)
+      registerSession(token, clientAddress(request))
       writeJson(response, 200, { ok: true })
       return true
     }
