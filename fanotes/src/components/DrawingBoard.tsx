@@ -331,6 +331,7 @@ import {
   sameLiveInkSlice,
 } from '../lib/inkWindowPlan'
 import { mapClientToSheet } from '../lib/paperCanvas'
+import { watchPointerLift } from '../lib/tapLift'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -4900,7 +4901,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         cancelAnimationFrame(visualGrowFrameRef.current)
         visualGrowFrameRef.current = null
       }
-      if (pendingSolverTapRef.current) window.clearTimeout(pendingSolverTapRef.current.timer)
     }
   }, [flushPaintedLayoutGrow, paperView, planInkWindowNow, redraw, resolvePaperElement, syncInkWindow, zoomInFlight])
 
@@ -6866,13 +6866,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           details.open = !details.open
           return
         }
-        const lift = (up: PointerEvent) => {
-          if (up.pointerId !== downAt.id) return
-          window.removeEventListener('pointerup', lift, true)
+        watchPointerLift(window, downAt.id, (up) => {
           if (Math.hypot(up.clientX - downAt.x, up.clientY - downAt.y) < 10 && performance.now() - downAt.time < 500 && details.isConnected) details.open = !details.open
-        }
-        window.addEventListener('pointerup', lift, true)
-        window.addEventListener('pointercancel', () => window.removeEventListener('pointerup', lift, true), { once: true, capture: true })
+        })
       }
     }
     // Picking points for "through two points": a tap marks a point, it never inks or selects.
@@ -7388,6 +7384,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const flushBeautify = useCallback((batch?: InkStroke[]) => {
+    // Deferred flushes (the 0 and 300 ms timers) can fire after the board closed; they must not touch the page of
+    // a board that is gone, nor tell the host that a note it no longer shows is dirty.
+    if (!mountedRef.current) return
     const live = beautifyLiveRef.current
     const pending = batch ?? beautifyPendingRef.current
     if (!batch) {
@@ -9241,6 +9240,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A pen still on the sheet while the note switches or the app closes:
       // commit that stroke first so the written page contains it.
       if (activePointerRef.current !== null || activeStrokeRef.current) forceEndActivePointerRef.current('blur')
+      // A dot in its double-tap window is part of the page the caller wants written.
+      commitPendingSolverTap()
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
       // Strokes drawn while a write is in flight bump the revision; only a
@@ -9318,7 +9319,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportPdfNoteMarks,
     finishCanvasExport,
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-  }), [drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+
+  // The board closes (note switch, app close) while a dot still waits out its double-tap window (a full stop, an
+  // i-dot): the dot belongs to the page, so it joins the strokes before the unmount save below writes them. This
+  // effect has no dependencies, so it only runs at unmount, and it is declared before that save.
+  useEffect(() => () => {
+    const tap = pendingSolverTapRef.current
+    if (!tap) return
+    window.clearTimeout(tap.timer)
+    pendingSolverTapRef.current = null
+    pushInkUndoStep(undoRef.current, tap.snapshot)
+    redoRef.current = []
+    strokesRef.current.push(tap.stroke)
+    dirtyRef.current = true
+  }, [])
 
   useEffect(() => () => {
     if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
