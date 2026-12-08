@@ -28,7 +28,7 @@ export const MARKDOWN_NOTE_EXTENSIONS = ['.md', '.markdown', '.famd'] as const
 export const NOTE_FILE_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf'] as const
 
 const V1_MARKER_TEXT = 'fanotes-famd:v1'
-const FAMD_HEADER = /(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n/u
+const FAMD_HEADER = /(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u
 const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 
 export type FamdPayload = {

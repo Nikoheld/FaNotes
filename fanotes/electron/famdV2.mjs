@@ -351,7 +351,7 @@ const locateV2 = (source) => {
   const start = source.lastIndexOf('<!--', tokenAt)
   if (start < 0) throw new FamdCorruptError('truncated famd v2 header')
   const slice = source.slice(start)
-  const match = /^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n/u.exec(slice)
+  const match = /^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n/u.exec(slice)
   if (!match) throw new FamdCorruptError('truncated famd v2 header')
   const length = Number(match[1])
   if (!Number.isSafeInteger(length) || length < 2 || length > MAX_PAYLOAD_CHARS) {
