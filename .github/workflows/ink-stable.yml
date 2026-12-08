@@ -19,6 +19,8 @@ on:
       - 'fanotes/scripts/ci-fast-checks.txt'
       - 'fanotes/scripts/i18n-catalog-allow.json'
       - 'fanotes/scripts/lib/**'
+      - 'fanotes/scripts/gen-merge-golden.mjs'
+      - 'fanotes/scripts/fixtures/*merge-golden.json'
       - 'fanotes-site/public/viewer/**'
       - 'fanotes/vite.config.ts'
       - 'fanotes/package-lock.json'

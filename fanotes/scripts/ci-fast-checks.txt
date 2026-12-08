@@ -38,6 +38,7 @@ check-function-graph.mjs
 check-ghost-ink.mjs
 check-ghost-report.mjs
 check-graphics-contrast.mjs
+check-handwriting-db.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
@@ -45,6 +46,10 @@ check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
 check-ink-autosave.mjs
+check-merge-golden.mjs
+check-pdf-adopt-hold.mjs
+check-pdf-rotate-turn.mjs
+check-personalized-recognition-core.mjs
 check-qol-ink.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
@@ -108,12 +113,14 @@ check-pen-quick-menu.mjs
 check-pen-text-stay.mjs
 check-personal-handwriting.mjs
 check-recognition-fusion.mjs
+check-recognition-pin.mjs
 check-scribble-erase.mjs
 check-scroll-bound-to-text.mjs
 check-scroll-text.mjs
 check-select-lasso.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
+check-serial-queue.mjs
 check-shape-snap-hold.mjs
 check-shape-snap-rough.mjs
 check-sheet-write.mjs
