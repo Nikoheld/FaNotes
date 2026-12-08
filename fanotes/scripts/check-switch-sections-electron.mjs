@@ -274,11 +274,19 @@ try {
   await hold(true)
   await goTo('Tinte', 0)
   const shownAgain = (await overlayCount()) === 1
+  // The picture is held, so the live note mounts and paints underneath. Press only once it is ready: a click that lands while the
+  // editor is still being mounted gives a caret that the mount then drops, and the typing below goes nowhere (seen on loaded runners).
+  await until(async () => page1.evaluate(() => Boolean(document.querySelector('.cm-content')) && Boolean(document.querySelector('.lw-drawing-board.is-inline[data-ink-painted-at]'))), 20_000)
+  await sleep(1200)
   await page1.mouse.click(clip.x + 200, clip.y + 200)
   await hold(false)
   ok('snapshot: a press removes the picture at once', shownAgain && (await overlayCount()) === 0)
   await sleep(1500)
   // 3. A stale picture is never shown: after typing, the next return paints live.
+  const focusState = () => page1.evaluate(() => { const a = document.activeElement; return `${a?.tagName}.${String(a?.className).slice(0, 40)} editor=${Boolean(a?.closest?.('.cm-content'))} overlays=${document.querySelectorAll('.tab-snapshot').length}` })
+  // The press above puts the caret into the note (waited for, not assumed): typing must then land in the note.
+  await until(async () => page1.evaluate(() => Boolean(document.activeElement?.closest?.('.cm-content'))), 5000)
+  const focusBefore = await focusState()
   await page1.keyboard.type('QQ')
   await sleep(300)
   const typed = (await page1.locator('.cm-content').innerText()).includes('QQ')
@@ -288,8 +296,9 @@ try {
   const staleShown = (await overlayCount()) > 0
   await hold(false)
   await sleep(1500)
-  ok('snapshot: after an edit the note returns live, not as a picture', typed && !staleShown)
-  ok('snapshot: the edit is in the note', (await page1.locator('.cm-content').innerText()).includes('QQ'))
+  ok('snapshot: after an edit the note returns live, not as a picture', typed && !staleShown, `typed=${typed} staleShown=${staleShown} focus before typing: ${focusBefore}`)
+  const finalText = await page1.locator('.cm-content').innerText()
+  ok('snapshot: the edit is in the note', finalText.includes('QQ'), `typed=${typed}, text starts: ${JSON.stringify(finalText.slice(0, 60))}, has QQ now=${finalText.includes('QQ')}`)
   ok('snapshot: memory stays bounded', Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots)) <= 5)
   await shot(page1, '1-after-switches')
   await app1.quit()
