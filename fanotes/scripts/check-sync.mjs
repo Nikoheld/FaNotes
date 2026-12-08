@@ -343,7 +343,9 @@ try {
   {
     const { readdirSync } = await import('node:fs')
     const accountsDirectory = join(dataDirectory, 'accounts')
-    const [accountId] = readdirSync(accountsDirectory)
+    // The account under test, not whichever directory comes first (the KDF block registers a second account).
+    const accountId = readdirSync(accountsDirectory).find((id) => JSON.parse(readFileSync(join(accountsDirectory, id, 'account.json'), 'utf8')).email === 'fabio@example.com')
+    assert.ok(accountId, 'the account under test is on the server')
     const log = readFileSync(join(accountsDirectory, accountId, 'changes.jsonl'), 'utf8')
     assert.ok(!log.includes('Algebra') && !log.includes('Mathe') && !log.includes('folder-colors'), 'no plaintext path reaches the server')
     const account = JSON.parse(readFileSync(join(accountsDirectory, accountId, 'account.json'), 'utf8'))
@@ -622,7 +624,9 @@ try {
   // An explicit clear is allowed, and the previous blob stays on the server.
   const revisionSizes = () => {
     const accountsDirectory = join(dataDirectory, 'accounts')
-    const [accountId] = readdirSync(accountsDirectory)
+    // The account under test, not whichever directory comes first (the KDF block registers a second account).
+    const accountId = readdirSync(accountsDirectory).find((id) => JSON.parse(readFileSync(join(accountsDirectory, id, 'account.json'), 'utf8')).email === 'fabio@example.com')
+    assert.ok(accountId, 'the account under test is on the server')
     const revisionsRoot = join(accountsDirectory, accountId, 'revisions')
     const sizes = []
     let names
