@@ -3,6 +3,7 @@
  * underline, highlight, super- and subscript, links, lists, headings, code, quotes and rules. Scripts, styles and event handlers never
  * reach the output because only text and a fixed set of elements are read.
  */
+import { joinRuns } from './markdownRuns'
 import { htmlTableToMarkdown } from './markdownTableDom'
 
 const SKIPPED = new Set(['script', 'style', 'head', 'meta', 'link', 'title', 'noscript', 'template', 'iframe', 'object', 'embed', 'svg', 'canvas', 'o:p', 'xml'])
@@ -48,7 +49,7 @@ function inline(node: Node, inHeading: boolean): string {
     const fence = text.includes('`') ? '``' : '`'
     return `${fence}${fence === '``' ? ` ${text.trim()} ` : text.trim()}${fence}`
   }
-  const inner = Array.from(element.childNodes).map((child) => inline(child, inHeading)).join('')
+  const inner = joinRuns(Array.from(element.childNodes).map((child) => inline(child, inHeading)))
   if (!inner.trim()) return inner
   const style = styleOf(element)
   const normalWeight = /font-weight\s*:\s*(?:normal|[1-4]00)/iu.test(style)
@@ -75,13 +76,20 @@ function inline(node: Node, inHeading: boolean): string {
   return `${pad[1]}${out}${pad[3]}`
 }
 
-const inlineChildren = (element: Element, inHeading = false) => Array.from(element.childNodes).map((child) => inline(child, inHeading)).join('')
+const inlineChildren = (element: Element, inHeading = false) => joinRuns(Array.from(element.childNodes).map((child) => inline(child, inHeading)))
   .replace(/ *\n */gu, '\n').replace(/[ \t]{2,}(?!\n)/gu, ' ').replace(/^\s+|\s+$/gu, '')
   .replace(/ *(\u2028+) */gu, (_, breaks: string) => (breaks.length === 1 ? '  \n' : '\n'.repeat(breaks.length)))
   .split('\n').map(escapeLineStart).join('\n')
 
 const BLOCK_TAGS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'address', 'center', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'table', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'form', 'fieldset'])
 const isBlock = (node: Node) => node.nodeType === 1 && BLOCK_TAGS.has((node as Element).tagName.toLowerCase())
+const containsBlock = (node: Node): boolean => node.nodeType === 1 && Array.from(node.childNodes).some((child) => isBlock(child) || containsBlock(child))
+/**
+ * Google Docs wraps the whole clipboard in `<b style="font-weight:normal">`, other sources in a `<span>` or `<font>`:
+ * an inline element that holds paragraphs, lists or headings. Read as one run it glued every paragraph together.
+ */
+const WRAPPERS = new Set(['b', 'strong', 'i', 'em', 'span', 'font', 'u', 'big', 'small'])
+const isWrapper = (node: Node) => node.nodeType === 1 && WRAPPERS.has((node as Element).tagName.toLowerCase()) && containsBlock(node)
 
 const indentBlock = (text: string, first: string, rest: string) => text.split('\n').map((line, index) => (index === 0 ? `${first}${line}` : (line ? `${rest}${line}` : ''))).join('\n')
 
@@ -89,9 +97,19 @@ function listItems(list: Element, ctx: Ctx): string[] {
   const ordered = list.tagName.toLowerCase() === 'ol'
   let number = Number(list.getAttribute('start')) || 1
   const lines: string[] = []
+  let previousMarker = ''
   for (const child of Array.from(list.children)) {
-    if (child.tagName.toLowerCase() !== 'li') continue
+    const childTag = child.tagName.toLowerCase()
+    // A list written straight inside a list (invalid but common) belongs to the item before it.
+    if ((childTag === 'ul' || childTag === 'ol') && lines.length) {
+      const nested = listItems(child, { listDepth: ctx.listDepth + 1 }).join('\n')
+      lines[lines.length - 1] += `\n${indentBlock(nested, ' '.repeat(previousMarker.length), ' '.repeat(previousMarker.length))}`
+      continue
+    }
+    if (childTag === 'ul' || childTag === 'ol') { lines.push(...listItems(child, { listDepth: ctx.listDepth + 1 })); continue }
+    if (childTag !== 'li') continue
     const marker = ordered ? `${number}. ` : '- '
+    previousMarker = marker
     number += 1
     const body = blocks(child, { listDepth: ctx.listDepth + 1 }).join('\n')
     lines.push(indentBlock(body || '', marker, ' '.repeat(marker.length)).replace(/\s+$/u, ''))
@@ -107,6 +125,24 @@ function wordListEntry(element: Element) {
   return { level: Math.min(6, Number(match[1]) || 1), ordered: /^[0-9a-z]+[.)]$/iu.test(marker) && !/^[·•o§]$/u.test(marker) }
 }
 
+/**
+ * The Word list paragraphs of one list (`\u0001<level><marker> text` per line) as nested Markdown: a child list
+ * is indented to the content column of its parent item, three columns under `1.` and two under `-`.
+ */
+function wordListMarkdown(block: string): string {
+  const widths: number[] = []
+  return block.split('\n').map((line) => {
+    const match = /^\u0001(\d+)(1\.|-) ([\s\S]*)$/u.exec(line)
+    if (!match) return line.replaceAll(WORD_ITEM, '')
+    const level = Number(match[1])
+    widths.length = Math.min(widths.length, level - 1)
+    let indent = 0
+    for (let at = 0; at < level - 1; at += 1) indent += widths[at] ?? 2
+    widths[level - 1] = match[2] === '-' ? 2 : 3
+    return `${' '.repeat(indent)}${match[2]} ${match[3]}`
+  }).join('\n')
+}
+
 function blocks(parent: Element, ctx: Ctx): string[] {
   const out: string[] = []
   let run: Node[] = []
@@ -119,6 +155,7 @@ function blocks(parent: Element, ctx: Ctx): string[] {
     run = []
   }
   for (const node of Array.from(parent.childNodes)) {
+    if (isWrapper(node)) { flush(); out.push(...blocks(node as Element, ctx)); continue }
     if (!isBlock(node)) { run.push(node); continue }
     flush()
     const element = node as Element
@@ -152,8 +189,8 @@ function blocks(parent: Element, ctx: Ctx): string[] {
       const entry = tag === 'p' ? wordListEntry(element) : null
       if (entry) {
         const text = inlineChildren(element).replace(/\s*\n\s*/gu, ' ')
-        if (text) out.push(`${WORD_ITEM}${'  '.repeat(entry.level - 1)}${entry.ordered ? '1.' : '-'} ${text}`)
-      } else if (Array.from(element.childNodes).some(isBlock)) {
+        if (text) out.push(`${WORD_ITEM}${entry.level}${entry.ordered ? '1.' : '-'} ${text}`)
+      } else if (Array.from(element.childNodes).some((child) => isBlock(child) || isWrapper(child))) {
         out.push(...blocks(element, ctx))
       } else {
         const text = inlineChildren(element)
@@ -163,12 +200,13 @@ function blocks(parent: Element, ctx: Ctx): string[] {
   }
   flush()
   // Consecutive Word list paragraphs (marked with WORD_ITEM) belong to one list: no blank line between them.
-  return out.reduce<string[]>((merged, block) => {
-    const last = merged[merged.length - 1]
-    if (block.startsWith(WORD_ITEM) && last?.startsWith(WORD_ITEM)) merged[merged.length - 1] = `${last}\n${block.slice(1)}`
-    else merged.push(block)
-    return merged
+  const merged = out.reduce<string[]>((joined, block) => {
+    const last = joined[joined.length - 1]
+    if (block.startsWith(WORD_ITEM) && last?.startsWith(WORD_ITEM)) joined[joined.length - 1] = `${last}\n${block}`
+    else joined.push(block)
+    return joined
   }, [])
+  return merged.map((block) => (block.startsWith(WORD_ITEM) ? wordListMarkdown(block) : block))
 }
 
 /**
