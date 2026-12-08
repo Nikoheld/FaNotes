@@ -50,6 +50,7 @@ import {
   parseWall,
   resizeOccurrence,
   sameDay,
+  rebaseEditedEvent,
   saveOccurrenceEdit,
   searchOccurrences,
   serializeCalendarMarkdown,
@@ -229,7 +230,7 @@ const COPY = {
 }
 
 type Copy = (typeof COPY)['de']
-type EditorState = { key: string | null, event: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope }
+type EditorState = { key: string | null, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope }
 
 const text = (): Copy => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
 
@@ -488,7 +489,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     const calendarId = document.calendars.find((calendar) => calendar.visible)?.id ?? document.calendars[0]?.id
     if (!calendarId) return
     const event = createEvent({ calendarId, title: copy.untitled, start, end, allDay })
-    setEditor({ key: null, event })
+    setEditor({ key: null, event, opened: event })
   }, [copy.unreadable, copy.untitled, document.calendars])
 
   const openOccurrence = (occurrence: CalendarOccurrence) => {
@@ -496,7 +497,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     const event = occurrence.event.allDay
       ? { ...occurrence.event, start: dateKey(occurrence.start), end: dateKey(addDays(startOfDay(occurrence.end), -1)) }
       : { ...occurrence.event, start: wallKey(occurrence.start), end: wallKey(occurrence.end) }
-    setEditor({ key: occurrence.key, event, recurring: occurrence.event.recurrence !== 'none', scope: 'one' })
+    setEditor({ key: occurrence.key, event, opened: event, recurring: occurrence.event.recurrence !== 'none', scope: 'one' })
   }
 
   useEffect(() => {
@@ -698,8 +699,11 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
 
   const saveEditor = () => {
     if (!editor) return
-    const title = editor.event.title.trim() || copy.untitled
-    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...editor.event, title }, editor.scope ?? 'one'))
+    // Only the fields the user changed go over the event as it is now: it may have been synced meanwhile.
+    const latest = editor.key ? pendingDocument.current.events.find((event) => event.id === editor.event.id) : undefined
+    const edited = editor.opened ? rebaseEditedEvent(editor.opened, editor.event, latest, editor.recurring) : editor.event
+    const title = edited.title.trim() || copy.untitled
+    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, editor.scope ?? 'one'))
     setEditor(null)
   }
 

@@ -64,6 +64,80 @@ class InkSectionsTest {
     }
 }
 
+class InkSectionsInsertGeometryTest {
+    private fun stroke(vararg ys: Double) = InkStroke(
+        points = ys.map { StrokePoint(0.3, it, 0.0, 0.5, 0.0, 0.0, "pen") },
+        baseWidth = 3.0,
+        pressureEnabled = false,
+        color = "#202333",
+    )
+
+    private fun docWith(vararg strokes: InkStroke) =
+        newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(strokes = strokes.toList())
+
+    @Test
+    fun insertingKeepsInkAboveInPlaceAndMovesInkBelowByExactlyTheHeader() {
+        val doc = docWith(stroke(0.2), stroke(0.8))
+        val h = doc.sourceHeight
+        val out = insertSection(doc, 0.5)
+        val newH = out.sourceHeight
+        assertEquals(h + SECTION_HEADER_PX, newH, 1e-9)
+        assertEquals(0.2 * h, out.strokes[0].points[0].y * newH, 1e-6)
+        assertEquals(0.8 * h + SECTION_HEADER_PX, out.strokes[1].points[0].y * newH, 1e-6)
+        val section = sectionsOf(out).single()
+        assertEquals(0.5 * h, section.top * newH, 1e-6)
+        assertEquals(0.5 * h + SECTION_HEADER_PX, section.bodyTop * newH, 1e-6)
+    }
+
+    @Test
+    fun existingHeadersMoveLikeInk() {
+        val doc = docWith()
+        val h = doc.sourceHeight
+        val first = insertSection(doc, 0.2)
+        val second = insertSection(first, 0.7)
+        val newH = second.sourceHeight
+        val sections = sectionsOf(second)
+        // The first header stays on its paper pixel; the second sits where the tap was, in the first insert's sheet.
+        assertEquals(0.2 * h, sections[0].top * newH, 1e-6)
+        assertEquals(0.2 * h + SECTION_HEADER_PX, sections[0].bodyTop * newH, 1e-6)
+        assertEquals(0.7 * first.sourceHeight, sections[1].top * newH, 1e-6)
+        // A header below the tap moves down by exactly the grow.
+        val third = insertSection(second, 0.1)
+        val growth = third.sourceHeight - second.sourceHeight
+        val after = sectionsOf(third)
+        assertEquals(sections[0].top * second.sourceHeight + growth, after[1].top * third.sourceHeight, 1e-6)
+        assertEquals(sections[1].top * second.sourceHeight + growth, after[2].top * third.sourceHeight, 1e-6)
+    }
+
+    @Test
+    fun aHeaderRightAboveAnotherLeavesRoomForTheBody() {
+        val first = insertSection(docWith(), 0.5)
+        val existing = sectionsOf(first).single()
+        val out = insertSection(first, existing.top - 0.02)
+        val (added, next) = sectionsOf(out)
+        assertTrue((next.top - added.bodyTop) * out.sourceHeight >= 144.0 - 1e-6)
+        assertEquals(SECTION_HEADER_PX, (added.bodyTop - added.top) * out.sourceHeight, 1e-6)
+    }
+
+    @Test
+    fun collapsingKeepsTheTailOfAStrokeThatCrossesTheNextHeader() {
+        val long = stroke(0.3, 0.45, 0.6)
+        var doc = insertSection(docWith(long), 0.1)
+        doc = insertSection(doc, 0.5 * 1.0)
+        val sections = sectionsOf(doc)
+        val a = sections.first()
+        val collapsed = toggleSection(doc, a.id)
+        val hidden = sectionsOf(collapsed).first { it.id == a.id }.hidden!!
+        // No clamp: the tail below the body end keeps its place relative to the body.
+        val tail = hidden.strokes.single().points.maxOf { it.y }
+        assertTrue(tail > 1.0, "tail was clamped to $tail")
+        val expanded = toggleSection(collapsed, a.id)
+        val back = expanded.strokes.single().points.map { it.y * expanded.sourceHeight }
+        val before = doc.strokes.single().points.map { it.y * doc.sourceHeight }
+        before.zip(back).forEach { (x, y) -> assertEquals(x, y, 1e-6) }
+    }
+}
+
 class InkSectionsCorruptInkTest {
     private fun documentWith(sectionsJson: String): InkDocument {
         val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z")

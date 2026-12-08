@@ -106,6 +106,7 @@ try {
   assert.ok(ctxRun.prompt.includes('<after>Nachher') && !ctxRun.prompt.includes('fanotes-ink'), 'context after a selection never carries markers')
   assert.equal(flow.prepareRun({ ...base, def: def('fix'), text: '  ' }).error, 'empty')
   assert.equal(flow.prepareRun({ ...base, def: def('fix'), scope: 'note', text: 'x'.repeat(flow.MAX_EDIT_CHARS + 1) }).error, 'too-long')
+  assert.equal(flow.prepareRun({ ...base, def: def('fix'), scope: 'selection', text: 'x'.repeat(flow.MAX_EDIT_CHARS + 1) }).error, 'too-long', 'a long selection is refused, never cut')
   const refine = flow.prepareRun({ ...base, def: def('clarity'), previous: '<result>Alt</result>', instruction: 'kürzer bitte' })
   assert.ok(refine.prompt.includes('<previous>\nAlt\n</previous>') && refine.prompt.includes('kürzer bitte'))
   assert.equal(flow.prepareRun({ ...base, def: def('fix'), editable: false }).kind, 'answer', 'read-only contexts never edit')

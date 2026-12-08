@@ -1785,7 +1785,7 @@ private fun HomeworkSelect(
             HomeworkChrome(focused = open, minHeight = ch.fasrv.fanotes.desk.HOMEWORK_INPUT_MIN_DP.dp, onClick = { open = true }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        current,
+                        ui(current),
                         modifier = Modifier.weight(1f),
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = ch.fasrv.fanotes.desk.HOMEWORK_INPUT_SP.sp,
@@ -1802,8 +1802,8 @@ private fun HomeworkSelect(
                 }
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                options.forEach { (id, name) ->
-                    DropdownMenuItem(text = { Text(name) }, onClick = { onPick(id); open = false })
+                options.forEach { (id, label) ->
+                    DropdownMenuItem(text = { Text(ui(label)) }, onClick = { onPick(id); open = false })
                 }
             }
         }
@@ -2446,7 +2446,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
         if (reminder != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${reminder.title} beginnt ${if (reminder.minutesUntil == 0) "jetzt" else "in ${reminder.minutesUntil} min"}.",
+                    ch.fasrv.fanotes.desk.chromeFormat(if (reminder.minutesUntil == 0) "{1} beginnt jetzt." else "{1} beginnt in {2} min.", reminder.title, reminder.minutesUntil.toString()) { ui(it) },
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f),
@@ -4064,7 +4064,7 @@ fun OverviewScreen(
             TextButton(onClick = onCreate) { Text(ui("Neue Notiz")) }
             TextButton(onClick = onClose) { Text(ui("Schliessen")) }
         }
-        Text(ch.fasrv.fanotes.desk.overviewStatsLine(picture.topFolders, picture.noteCount), modifier = Modifier.padding(top = 12.dp))
+        Text(ch.fasrv.fanotes.desk.overviewStatsLine(picture.topFolders, picture.noteCount) { ui(it) }, modifier = Modifier.padding(top = 12.dp))
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1.6f)) {
                 Text(ui("Deine Ordner"), fontWeight = FontWeight.SemiBold)
@@ -4197,7 +4197,7 @@ fun CardsScreen(model: FaNotesViewModel) {
         Text(ch.fasrv.fanotes.desk.ChromeText.ui(summary), fontSize = 13.sp)
         Text(ui("Fragen stehen unter ## Lernfragen, der Plan in fanotes-cards-v1. Definitionskarten und Bildtafeln zählen mit."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
         if (current == null) {
-            Text(if (wholeDeck && deck.loading) "Einen Moment …" else if (wholeDeck && deck.cards.isEmpty()) "Noch keine Karten. Schreibe in einer Notiz unter ## Lernfragen Frage-Antwort-Paare, oder öffne eine Notiz und tippe auf Karten erstellen (braucht ein KI-Modell)." else if (wholeDeck) "Alles gelernt: In keiner Notiz ist heute eine Karte fällig." else "In dieser Notiz sind keine Karten fällig.", modifier = Modifier.padding(vertical = 24.dp))
+            Text(ui(if (wholeDeck && deck.loading) "Einen Moment …" else if (wholeDeck && deck.cards.isEmpty()) "Noch keine Karten. Schreibe in einer Notiz unter ## Lernfragen Frage-Antwort-Paare, oder öffne eine Notiz und tippe auf Karten erstellen (braucht ein KI-Modell)." else if (wholeDeck) "Alles gelernt: In keiner Notiz ist heute eine Karte fällig." else "In dieser Notiz sind keine Karten fällig."), modifier = Modifier.padding(vertical = 24.dp))
         } else {
             val card = current.card
             val picture by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, card.frontImage) {
@@ -4210,7 +4210,7 @@ fun CardsScreen(model: FaNotesViewModel) {
             ) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center) {
                     current.path?.let { Text(ch.fasrv.fanotes.study.deckNoteTitle(it), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
-                    Text(if (showBack) card.back.ifBlank { "Keine Antwort" } else card.front, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(vertical = 12.dp))
+                    Text(if (showBack) card.back.ifBlank { ui("Keine Antwort") } else card.front, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(vertical = 12.dp))
                     picture?.let { Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) }
                     if (!showBack) Text(ui("Antippen oder nach links wischen, um die Antwort zu zeigen."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                 }
@@ -4319,7 +4319,7 @@ fun BookPane(model: FaNotesViewModel, modifier: Modifier = Modifier, onOpen: (St
             val supported = ch.fasrv.fanotes.desk.pdfPasswordSupported(android.os.Build.VERSION.SDK_INT)
             Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_TITLE), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
             if (!supported) {
-                Text(ch.fasrv.fanotes.desk.PDF_PASSWORD_NEEDS_ANDROID_15, fontSize = 13.sp)
+                Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_NEEDS_ANDROID_15), fontSize = 13.sp)
             } else {
                 OutlinedTextField(
                     draft,
@@ -7625,8 +7625,8 @@ private fun RowScope.SyncCalloutBody(accent: Color) {
         Icon(Icons.Filled.Cloud, contentDescription = null, modifier = Modifier.size(18.dp), tint = accent)
     }
     Column(Modifier.weight(1f)) {
-        Text(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_CALLOUT, fontSize = 12.sp)
-        Text(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_CALLOUT_BODY, fontSize = 12.sp, lineHeight = 17.sp, color = LocalStatusInk.current.muted, modifier = Modifier.padding(top = 3.dp))
+        Text(ui(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_CALLOUT), fontSize = 12.sp)
+        Text(ui(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_CALLOUT_BODY), fontSize = 12.sp, lineHeight = 17.sp, color = LocalStatusInk.current.muted, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
@@ -7701,10 +7701,10 @@ internal fun SyncSignInFields(model: FaNotesViewModel, register: Boolean) {
                 }.padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(ch.fasrv.fanotes.sync.syncAccountButtonLabel(register, busy), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.background)
+                Text(ui(ch.fasrv.fanotes.sync.syncAccountButtonLabel(register, busy)), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.background)
             }
             Text(
-                if (register) ch.fasrv.fanotes.sync.SYNC_ACCOUNT_REGISTER_NOTE else ch.fasrv.fanotes.sync.SYNC_ACCOUNT_LOGIN_NOTE,
+                ui(if (register) ch.fasrv.fanotes.sync.SYNC_ACCOUNT_REGISTER_NOTE else ch.fasrv.fanotes.sync.SYNC_ACCOUNT_LOGIN_NOTE),
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 color = LocalStatusInk.current.muted,
@@ -8877,7 +8877,7 @@ fun PdfThumbStrip(model: FaNotesViewModel) {
                 }
             }
             if (total > thumbs.size && thumbs.isNotEmpty()) {
-                Text("Erste ${thumbs.size} Seiten", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                Text(ch.fasrv.fanotes.desk.chromeFormat("Erste {1} Seiten", thumbs.size.toString()) { ui(it) }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
             }
         }
     }
@@ -9059,7 +9059,7 @@ fun PdfPasswordPrompt(model: FaNotesViewModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_TITLE), fontWeight = FontWeight.SemiBold)
         if (!supported) {
-            Text(ch.fasrv.fanotes.desk.PDF_PASSWORD_NEEDS_ANDROID_15, fontSize = 13.sp)
+            Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_NEEDS_ANDROID_15), fontSize = 13.sp)
             return@Column
         }
         OutlinedTextField(
@@ -9091,7 +9091,7 @@ fun PdfNoteToolbar(model: FaNotesViewModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(open?.title ?: "PDF", fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
-            Text(ch.fasrv.fanotes.desk.pdfPageCountLabel(count), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+            Text(ch.fasrv.fanotes.desk.pdfPageCountLabel(count) { ui(it) }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -9212,7 +9212,7 @@ fun PdfQuoteMarks(model: FaNotesViewModel) {
         marks.forEach { mark ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "S. ${mark.page}  ${if (mark.kind == "underline") "Unterstrichen" else "Markiert"}  ${mark.quote}",
+                    "${ui("S.")} ${mark.page}  ${ui(if (mark.kind == "underline") "Unterstrichen" else "Markiert")}  ${mark.quote}",
                     modifier = Modifier.weight(1f),
                     fontSize = 13.sp,
                     maxLines = 2,

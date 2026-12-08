@@ -1195,6 +1195,10 @@
         <item quantity="other">%d open reports</item>
     </plurals>
     <string name="frag_absence_report_open">absence report open</string>
+    <string name="deadline_today">Deadline today</string>
+    <string name="deadline_tomorrow">Deadline tomorrow</string>
+    <string name="deadline_in_days">Deadline in %1$d days</string>
+    <string name="phrase_excuse_expires">Excuse expiring</string>
     <string name="frag_estimated_points">about %1$s points (estimate)</string>
     <string name="frag_booked_points">%1$s points booked</string>
     <string name="sync_updating">Updating…</string>

@@ -115,6 +115,7 @@ fun replaceAllNoteMatches(
     val builder = StringBuilder(content)
     for (hit in hits.asReversed()) {
         if (hit.start < 0 || hit.end > builder.length || hit.start > hit.end) continue
+        if (!noteHitStillMatches(content, hit)) continue
         builder.replace(hit.start, hit.end, noteSearchInsert(replacement, hit, options.regexp))
     }
     return builder.toString()
@@ -153,8 +154,9 @@ private fun searchLiteral(
     options: NoteSearchOptions,
 ): List<NoteSearchHit> {
     if (needle.isEmpty()) return emptyList()
-    val haystack = if (options.caseSensitive) content else content.lowercase(Locale.GERMAN)
-    val folded = if (options.caseSensitive) needle else needle.lowercase(Locale.GERMAN)
+    // U+0130 lowercases to two chars: fold it to a plain i first so hit offsets stay aligned with the content.
+    val haystack = if (options.caseSensitive) content else content.replace('\u0130', 'i').lowercase(Locale.GERMAN)
+    val folded = if (options.caseSensitive) needle else needle.replace('\u0130', 'i').lowercase(Locale.GERMAN)
     if (folded.isEmpty()) return emptyList()
     val aligned = haystack.length == content.length
     val source = if (aligned) content else haystack

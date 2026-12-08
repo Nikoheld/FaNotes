@@ -229,3 +229,25 @@ describe('loading the own data from a vault', () => {
     expect((await loadOwn(new MemoryBackend(), '')).calendar).toEqual(emptyCalendar())
   })
 })
+
+describe('unreadable school files are never rewritten from an empty default', () => {
+  it.each([
+    ['grade book', GRADE_BOOK_PATH, (actions: ReturnType<typeof setup>['actions']) => actions.saveOwnGrade({ id: 'o1', courseId: 'math', title: 'Essay', mark: 6, weight: 1, date: '2026-11-04' })],
+    ['hypothetical', HYPOTHETICAL_PATH, (actions: ReturnType<typeof setup>['actions']) => actions.addHypothetical('math', 'Test', 5, 1)],
+    ['hidden lessons', HIDDEN_PATH, (actions: ReturnType<typeof setup>['actions']) => actions.hideLesson(lesson, 'once')],
+    ['planned absences', PLANNED_PATH, (actions: ReturnType<typeof setup>['actions']) => actions.planAbsence(lesson)],
+  ])('%s: broken JSON and a non-object root leave the file as it is', async (_name, path, change) => {
+    for (const broken of ['{"own":[{"id":"a"', '[1,2]']) {
+      const { actions, text, failures } = setup({ [path]: broken })
+      expect(await change(actions)).toBe(false)
+      expect(text(path)).toBe(broken)
+      expect(failures).toHaveLength(1)
+    }
+  })
+
+  it('a missing or blank file still starts from an empty book', async () => {
+    const { actions, text } = setup({ [GRADE_BOOK_PATH]: '  \n' })
+    expect(await actions.saveOwnGrade({ id: 'o1', courseId: 'math', title: 'Essay', mark: 6, weight: 1, date: '2026-11-04' })).toBe(true)
+    expect(parseGradeBook(text(GRADE_BOOK_PATH)).own).toHaveLength(1)
+  })
+})

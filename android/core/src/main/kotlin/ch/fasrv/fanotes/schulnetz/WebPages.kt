@@ -390,7 +390,7 @@ fun parseAbsencesByHeader(html: String): List<SchoolAbsence> {
                 hourTo = "",
                 subject = cellAt(cells, subjectAt),
                 reason = cellAt(cells, reasonAt),
-                excused = status.lowercase().startsWith("ja") || status.lowercase().contains("entschuldigt"),
+                excused = isExcusedStatus(status),
                 acknowledged = false,
                 status = status,
                 excuseUntil = cellAt(cells, deadlineAt),
@@ -761,10 +761,30 @@ private fun icsValue(block: String, name: String): String? =
     Regex("""(?m)^$name(?:;[^:]*)?:(.+)$""").find(block)?.groupValues?.get(1)?.trim()?.replace("\\n", "\n")?.replace("\\,", ",")
 
 private fun icsTime(raw: String): String {
-    val compact = Regex("""(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})""").find(raw)
+    val compact = Regex("""(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z|[+-]\d{2}:?\d{2})?""", RegexOption.IGNORE_CASE).find(raw)
     if (compact != null) {
-        return "${compact.groupValues[1]}-${compact.groupValues[2]}-${compact.groupValues[3]}T${compact.groupValues[4]}:${compact.groupValues[5]}:00"
+        val g = compact.groupValues
+        val local = java.time.LocalDateTime.of(g[1].toInt(), g[2].toInt(), g[3].toInt(), g[4].toInt(), g[5].toInt(), 0)
+        val zone = g[7]
+        if (zone.isNotEmpty()) {
+            val offset = runCatching {
+                if (zone.equals("Z", ignoreCase = true)) java.time.ZoneOffset.UTC
+                else java.time.ZoneOffset.of(if (zone.length == 5) zone.substring(0, 3) + ":" + zone.substring(3) else zone)
+            }.getOrNull()
+            // UTC and offset times are instants: show them as Zurich wall-clock time (the same as the server).
+            if (offset != null) {
+                return local.atOffset(offset).atZoneSameInstant(java.time.ZoneId.of("Europe/Zurich"))
+                    .toLocalDateTime().let { "%04d-%02d-%02dT%02d:%02d:00".format(it.year, it.monthValue, it.dayOfMonth, it.hour, it.minute) }
+            }
+        }
+        return "${g[1]}-${g[2]}-${g[3]}T${g[4]}:${g[5]}:00"
     }
     val day = Regex("""(\d{4})(\d{2})(\d{2})""").find(raw) ?: return raw
     return "${day.groupValues[1]}-${day.groupValues[2]}-${day.groupValues[3]}"
+}
+
+/** Whether an absence status reads as excused. "unentschuldigt" and "nicht entschuldigt" do not. */
+internal fun isExcusedStatus(status: String): Boolean {
+    val s = status.lowercase()
+    return s.startsWith("ja") || (s.contains("entschuldigt") && !s.contains("unentschuldigt") && !s.contains("nicht")) || s.contains("bewilligt")
 }

@@ -6,7 +6,7 @@ import { createApi } from '../src/lib/api'
 import {
   assignPin, boardFocus, browseRequest, cleanPins, chipColors, connectionsQuery, defaultPickTime, isoWeekday, nextDateForWeekday, pickerPage, pinFromTrip, pinModeOf, readRoute, removePinDay, routeVias, zurichAt,
   clockOf, createStopSearcher, delayClass, durationLabel, emptyRoute, focusDue, isoZurich, lessonChange, mergeTrips, moveRoute,
-  newRouteId, nextTrip, nextTrips, knownMode, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
+  newRouteId, nextTrip, nextTrips, knownMode, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, createSaveGate, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
 } from '../src/lib/commute'
 import { demoCommute, demoConnections, demoFindTrip } from '../src/lib/demo-commute'
 import { STRINGS } from '../src/lib/i18n'
@@ -145,6 +145,28 @@ describe('route editor validation', () => {
   })
 })
 
+describe('route saves', () => {
+  it('refuses a second save while one is running, so a stale list never undoes the first edit', async () => {
+    const gate = createSaveGate()
+    const sent: string[][] = []
+    let release: () => void = () => undefined
+    const first = gate.run(() => new Promise<void>((resolve) => { sent.push(['B', 'A', 'C']); release = resolve }))
+    expect(gate.busy()).toBe(true)
+    await expect(gate.run(async () => { sent.push(['A', 'C', 'B']) })).rejects.toThrow()
+    expect(sent).toEqual([['B', 'A', 'C']])
+    release()
+    await first
+    expect(gate.busy()).toBe(false)
+    await gate.run(async () => { sent.push(['B', 'C', 'A']) })
+    expect(sent).toHaveLength(2)
+  })
+  it('opens again after a failed save', async () => {
+    const gate = createSaveGate()
+    await expect(gate.run(async () => { throw new Error('offline') })).rejects.toThrow('offline')
+    expect(gate.busy()).toBe(false)
+  })
+})
+
 describe('stop autocomplete', () => {
   const stops: Stop[] = Array.from({ length: 12 }, (_, i) => ({ id: `s${i}`, name: `Stop ${i}`, type: 'bus' as const }))
   const make = (search: (query: string) => Promise<Stop[]>) => {
@@ -170,6 +192,24 @@ describe('stop autocomplete', () => {
     await vi.runAllTimersAsync()
     expect(events.results.at(-1)).toHaveLength(10)
     expect(events.busy.at(-1)).toBe(false)
+  })
+  it('switches the spinner off when a pick or clear cancels a search that is still pending', async () => {
+    vi.useFakeTimers()
+    let release: (stops: Stop[]) => void = () => undefined
+    const { searcher, events } = make(() => new Promise<Stop[]>((resolve) => { release = resolve }))
+    searcher.input('Zu')
+    expect(events.busy.at(-1)).toBe(true)
+    searcher.cancel()
+    expect(events.busy.at(-1)).toBe(false)
+    vi.advanceTimersByTime(250)
+    release([stops[0]])
+    await vi.runAllTimersAsync()
+    expect(events.busy.at(-1)).toBe(false)
+    expect(events.results.every((result) => result.length === 0)).toBe(true)
+    // Cancelling with nothing pending reports nothing.
+    const calm = make(async () => [])
+    calm.searcher.cancel()
+    expect(calm.events.busy).toEqual([])
   })
   it('ignores a slow answer that a newer query replaced and reports failures', async () => {
     vi.useFakeTimers()

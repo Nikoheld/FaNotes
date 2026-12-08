@@ -46,6 +46,7 @@ import { diffScene, restoreSnapshot, type DiffRow, type Snapshot } from '../mode
 import { entryNames } from '../model/bible'
 import { PageView, caretPageRect, type Highlight, type PagePointer, type PageTheme, type ViewMode, GAP as GAP_PX } from './PageView'
 import { countBlocks, countRuns, countText, htmlToParagraphs, runsToHtml, textToParagraphs } from './text'
+import { journalAfterSave, snapshotsSucceeded } from '../saveGuards'
 import './writing.css'
 import { windowIsInactive } from '../../lib/windowFocus'
 
@@ -181,7 +182,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     const ok = await controller.save(storageAdapter(host, path))
     setSaveState(ok ? 'saved' : 'error')
     if (ok) {
-      writeJournal(path, null)
+      writeJournal(path, journalAfterSave(controller.isDirty(), () => controller.journal()))
       onSaved?.([...dirty, `${path}/story.json`])
     }
     return ok
@@ -846,13 +847,24 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     const st = { ...controller.state, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
     run(commands.insertText(st, replacementFor(match)) ?? commands.deleteSelection(st), 'paste')
   }
-  const replaceAll = () => {
+  const replaceAll = async () => {
     if (!controller || !matches.length) return
-    // A version of every touched scene first, so a wrong pattern is one restore away.
+    // A version of every touched scene first, so a wrong pattern is one restore away. No backup, no replacing.
+    const before = controller.state.doc
     const touched = new Set(matches.map((match) => blockAt(controller.state.doc, match.block)?.sceneId).filter((id): id is string => Boolean(id)))
+    const jobs: Array<() => Promise<unknown>> = []
     for (const sceneId of touched) {
       const scene = controller.state.doc.scenes.get(sceneId)
-      if (scene) void tools.takeSnapshot(scene, findIn(controller.state.doc.manifest.binder, sceneId)?.title ?? '', 'replace', L(`Vor „Alle ersetzen“: ${find.query}`, `Before “Replace all”: ${find.query}`)).catch(() => undefined)
+      if (scene) jobs.push(() => tools.takeSnapshot(scene, findIn(controller.state.doc.manifest.binder, sceneId)?.title ?? '', 'replace', L(`Vor „Alle ersetzen“: ${find.query}`, `Before “Replace all”: ${find.query}`)))
+    }
+    if (!(await snapshotsSucceeded(jobs))) {
+      setNotice(L('Sicherung fehlgeschlagen, nichts ersetzt.', 'Snapshot failed, nothing replaced.'))
+      return
+    }
+    // The text changed while the backup was written: the match offsets are stale.
+    if (controller.state.doc !== before) {
+      setNotice(L('Der Text hat sich geändert, nichts ersetzt. Bitte erneut versuchen.', 'The text changed, nothing replaced. Please try again.'))
+      return
     }
     let st = controller.state
     // From the end, so earlier offsets stay valid.
@@ -1208,7 +1220,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
             <>
               <input placeholder={L('Ersetzen durch', 'Replace with')} value={find.replacement} data-i18n-ignore onChange={(event) => setFind((value) => ({ ...value, replacement: event.target.value }))} />
               <button type="button" className="secondary-button" onClick={replaceOne} disabled={currentMatch < 0}>{L('Ersetzen', 'Replace')}</button>
-              <button type="button" className="secondary-button" onClick={replaceAll} disabled={!matches.length}>{L('Alle ersetzen', 'Replace all')}</button>
+              <button type="button" className="secondary-button" onClick={() => { void replaceAll() }} disabled={!matches.length}>{L('Alle ersetzen', 'Replace all')}</button>
             </>
           )}
           <button type="button" className="wm-icon" title={L('Schliessen', 'Close')} onClick={() => { setFind((value) => ({ ...value, open: false })); refocus() }}><X size={14} /></button>

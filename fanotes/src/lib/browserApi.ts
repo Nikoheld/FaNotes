@@ -28,6 +28,7 @@ import { settingsAfterRestore, settingsForServerBackup } from './serverBackupSet
 import { browserInitialFiles, browserStarterFolders, browserStarterSubjects } from './browserPreview'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
 import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
+import { entriesBelowFolder, uniqueVaultPath } from './webVaultPaths'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
 import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, dropRestoredShadows, type WebArchiveInfo } from './fanote/webArchives'
@@ -715,15 +716,8 @@ export function createBrowserApi(): FaNotesApi {
     await persistNotePaper()
   }
 
-  const uniquePath = (preferred: string, kind: 'file' | 'folder' | 'pdf') => {
-    const exists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/')) || archives.claims(candidate)
-    if (!exists(preferred)) return preferred
-    const extension = kind === 'folder' ? '' : kind === 'pdf' ? '.pdf' : '.md'
-    const base = extension ? preferred.replace(new RegExp(`${extension.replace('.', '\\.')}$`, 'iu'), '') : preferred
-    let index = 2
-    while (exists(`${base} ${index}${extension}`)) index += 1
-    return `${base} ${index}${extension}`
-  }
+  // A free name also leaves the `.famd` of a same-stem note or PDF alone (nameTaken), like desktop.
+  const uniquePath = (preferred: string, kind: 'file' | 'folder' | 'pdf') => uniqueVaultPath(preferred, kind, nameTaken)
 
   const refreshUpdate = async () => {
     updateState = { ...updateState, status: 'checking', checkedAt: new Date().toISOString(), error: null, block: null }
@@ -1445,12 +1439,22 @@ export function createBrowserApi(): FaNotesApi {
       if (next !== path && (files.has(next) || folders.has(next) || displayTaken(next))) throw new Error('An diesem Ort existiert bereits ein Eintrag mit diesem Namen.')
       const movedFolders = [...folders.values()].filter((row) => row.path === path || row.path.startsWith(`${path}/`)).map((row) => ({ ...row, path: `${next}${row.path.slice(path.length)}` }))
       const movedFiles = [...files.values()].filter((row) => row.path.startsWith(`${path}/`)).map((row) => ({ ...row, path: `${next}${row.path.slice(path.length)}` }))
-      await writeMany(['folders', 'files'], (stores) => {
+      // PDFs (and story files) live in the assets store: they move with the folder, like their `.famd` companions.
+      const movedAssets = entriesBelowFolder(assets.entries(), path, next)
+      await writeMany(['folders', 'files', 'assets'], (stores) => {
         ;[...folders.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`)).forEach((candidate) => stores.get('folders')!.delete(candidate))
         ;[...files.keys()].filter((candidate) => candidate.startsWith(`${path}/`)).forEach((candidate) => stores.get('files')!.delete(candidate))
+        movedAssets.forEach((asset) => stores.get('assets')!.delete(asset.from))
         movedFolders.forEach((row) => stores.get('folders')!.put(row))
         movedFiles.forEach((row) => stores.get('files')!.put(row))
+        movedAssets.forEach((asset) => stores.get('assets')!.put({ path: asset.to, value: asset.value } satisfies AssetRecord))
       })
+      movedAssets.forEach((asset) => {
+        assets.delete(asset.from)
+        const url = assetUrls.get(asset.from)
+        if (url) { URL.revokeObjectURL(url); assetUrls.delete(asset.from) }
+      })
+      movedAssets.forEach((asset) => assets.set(asset.to, asset.value))
       ;[...folders.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`)).forEach((candidate) => folders.delete(candidate))
       ;[...files.keys()].filter((candidate) => candidate.startsWith(`${path}/`)).forEach((candidate) => files.delete(candidate))
       movedFolders.forEach((row) => folders.set(row.path, row)); movedFiles.forEach((row) => files.set(row.path, row)); cachedTree = null
@@ -1567,12 +1571,22 @@ export function createBrowserApi(): FaNotesApi {
       const movedFiles = [...files.values()]
         .filter((row) => row.path.startsWith(`${path}/`))
         .map((row) => ({ ...row, path: `${next}${row.path.slice(path.length)}` }))
-      await writeMany(['folders', 'files'], (stores) => {
+      // PDFs (and story files) live in the assets store: they move with the folder, like their `.famd` companions.
+      const movedAssets = entriesBelowFolder(assets.entries(), path, next)
+      await writeMany(['folders', 'files', 'assets'], (stores) => {
         ;[...folders.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`)).forEach((candidate) => stores.get('folders')!.delete(candidate))
         ;[...files.keys()].filter((candidate) => candidate.startsWith(`${path}/`)).forEach((candidate) => stores.get('files')!.delete(candidate))
+        movedAssets.forEach((asset) => stores.get('assets')!.delete(asset.from))
         movedFolders.forEach((row) => stores.get('folders')!.put(row))
         movedFiles.forEach((row) => stores.get('files')!.put(row))
+        movedAssets.forEach((asset) => stores.get('assets')!.put({ path: asset.to, value: asset.value } satisfies AssetRecord))
       })
+      movedAssets.forEach((asset) => {
+        assets.delete(asset.from)
+        const url = assetUrls.get(asset.from)
+        if (url) { URL.revokeObjectURL(url); assetUrls.delete(asset.from) }
+      })
+      movedAssets.forEach((asset) => assets.set(asset.to, asset.value))
       ;[...folders.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`)).forEach((candidate) => folders.delete(candidate))
       ;[...files.keys()].filter((candidate) => candidate.startsWith(`${path}/`)).forEach((candidate) => files.delete(candidate))
       movedFolders.forEach((row) => folders.set(row.path, row))

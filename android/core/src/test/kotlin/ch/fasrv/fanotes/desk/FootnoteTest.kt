@@ -66,6 +66,16 @@ class FootnoteTest {
     }
 
     @Test
+    fun aNumberedListInsideANoteDoesNotTakeOverTheNextNote() {
+        val lines = detailsReadingLines("Text[^1] and[^2].\n\n[^1]: Steps:\n\n    1. first\n    2. second\n\n[^2]: Real second note.")
+        val real = lines.indexOfLast { it.kind == "footnote" && it.text.startsWith("2. Real") }
+        assertEquals(real, footnoteDefinitionIndex(lines, 2))
+        // A year-like line far past int range never throws.
+        val odd = detailsReadingLines("Text[^1].\n\n[^1]: Start\n\n    99999999999. nope")
+        assertEquals(odd.indexOfFirst { it.kind == "footnote" }, footnoteDefinitionIndex(odd, 1))
+    }
+
+    @Test
     fun footnoteMarksJumpToTheDefinitionAndBack() {
         val lines = detailsReadingLines("Siehe [^note] und nochmal [^note].\n\n[^note]: Erste Zeile\n\n    Zweite Zeile")
         val body = lines[0]

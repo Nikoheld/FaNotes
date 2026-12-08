@@ -1006,3 +1006,33 @@ export const saveOccurrenceEdit = (
   }, new Set(skipped.calendars.map((calendar) => calendar.id)))
   return detached ? upsertEvent(skipped, detached) : skipped
 }
+
+const sameValue = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
+const TIME_FIELDS = ['start', 'end', 'allDay'] as const
+
+/**
+ * The editor holds a copy of the event from when it was opened. Another device may have changed the event since (the
+ * calendar reloaded behind the open dialog). Only what the user changed in the dialog is written over the current
+ * event; every other field keeps the newer synced value. A repeating occurrence's times stay the editor's: they are
+ * the occurrence's, not the series' stored ones.
+ */
+export const rebaseEditedEvent = (
+  opened: CalendarEvent,
+  edited: CalendarEvent,
+  current: CalendarEvent | undefined,
+  recurring = false,
+): CalendarEvent => {
+  if (!current || current.id !== edited.id) return edited
+  const result: Record<string, unknown> = { ...edited }
+  const timeUnchanged = TIME_FIELDS.every((field) => sameValue(edited[field], opened[field]))
+  for (const key of new Set([...Object.keys(edited), ...Object.keys(current)])) {
+    if ((TIME_FIELDS as readonly string[]).includes(key)) continue
+    const field = key as keyof CalendarEvent
+    if (sameValue(edited[field], opened[field])) {
+      if (field in current) result[key] = current[field]
+      else delete result[key]
+    }
+  }
+  if (timeUnchanged && !recurring) for (const field of TIME_FIELDS) result[field] = current[field]
+  return result as unknown as CalendarEvent
+}

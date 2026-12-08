@@ -1195,6 +1195,10 @@
         <item quantity="other">%d offene Meldungen</item>
     </plurals>
     <string name="frag_absence_report_open">Absenzmeldung offen</string>
+    <string name="deadline_today">Frist heute</string>
+    <string name="deadline_tomorrow">Frist morgen</string>
+    <string name="deadline_in_days">Frist in %1$d Tagen</string>
+    <string name="phrase_excuse_expires">Entschuldigung läuft ab</string>
     <string name="frag_estimated_points">geschätzt %1$s Punkte</string>
     <string name="frag_booked_points">%1$s Punkte gebucht</string>
     <string name="sync_updating">Aktualisiere…</string>
