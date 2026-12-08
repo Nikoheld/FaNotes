@@ -1,4 +1,4 @@
-import { uiText } from '../../i18n'
+import { getUiLanguage, getUiLocale, uiText } from '../../i18n'
 import type { ShareDirectory, ShareLinkRecord, ShareMode } from './share'
 
 /** Short name of a share kind: the file type for a single file, "Ordner" for a folder. */
@@ -40,6 +40,17 @@ export const shareAgeLabel = (createdAt: string, now = Date.now()): string => {
   const then = Date.parse(createdAt)
   if (!Number.isFinite(then)) return ''
   const minutes = Math.max(0, Math.round((now - then) / 60_000))
+  const language = getUiLanguage()
+  if (language === 'fr' || language === 'it') {
+    // The catalog has no entry for every "vor 7 Min": French and Italian used to get the English text.
+    const relative = new Intl.RelativeTimeFormat(getUiLocale(), { numeric: 'auto' })
+    if (minutes < 1) return relative.format(0, 'second')
+    if (minutes < 60) return relative.format(-minutes, 'minute')
+    const hoursAgo = Math.round(minutes / 60)
+    if (hoursAgo < 24) return relative.format(-hoursAgo, 'hour')
+    const daysAgo = Math.round(hoursAgo / 24)
+    return daysAgo < 14 ? relative.format(-daysAgo, 'day') : new Date(then).toLocaleDateString(getUiLocale())
+  }
   if (minutes < 1) return uiText('gerade eben', 'just now')
   if (minutes < 60) return uiText(`vor ${minutes} Min`, `${minutes} min ago`)
   const hours = Math.round(minutes / 60)

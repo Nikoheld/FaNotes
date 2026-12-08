@@ -1,5 +1,5 @@
 // Notification texts. German is the source; the catalog has en, fr and it (uiText falls back to English).
-import { uiText } from '../../i18n'
+import { getUiLocale, uiText } from '../../i18n'
 import type { SchoolAlert, SchoolAlertKind, SchoolNotifyPrefs } from './types'
 
 export type SchoolNotification = {
@@ -23,12 +23,15 @@ export const allowedAlerts = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs) =
   prefs.master ? alerts.filter((alert) => prefs[prefOf(alert.kind)]) : []
 )
 
+/** The notification's date format follows the UI language (fr and it used to get English weekdays); English keeps day/month order. */
+const noticeLocale = () => { const locale = getUiLocale(); return locale === 'en-US' ? 'en-GB' : locale }
+
 const whenLabel = (when: string) => {
   if (!when) return ''
   const [datePart, time = ''] = when.split('T')
   const [year, month, day] = datePart.split('-').map(Number)
   if (!year || !month || !day) return ''
-  const label = new Intl.DateTimeFormat(uiText('de-CH', 'en-GB'), { weekday: 'short', day: 'numeric', month: 'numeric' }).format(new Date(year, month - 1, day))
+  const label = new Intl.DateTimeFormat(noticeLocale(), { weekday: 'short', day: 'numeric', month: 'numeric' }).format(new Date(year, month - 1, day))
   return time ? `${label}, ${time}` : label
 }
 

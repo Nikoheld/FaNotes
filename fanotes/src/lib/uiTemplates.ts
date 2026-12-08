@@ -314,6 +314,7 @@ const COUNT_RULES: ReadonlyArray<readonly [german: string, fr: string, it: strin
   ['Neuer Unterordner in {p1}', 'Nouveau sous-dossier dans {p1}', 'Nuova sottocartella in {p1}'],
   ['Aktionen für {p1}', 'Actions pour {p1}', 'Azioni per {p1}'],
   ['{c1} schließen', 'Fermer {c1}', 'Chiudi {c1}'],
+  ['Noch {n1} Termine.', 'Encore {n1} rendez-vous.', 'Ancora {n1} appuntamenti.'],
 ]
 
 /** Template rules for French or Italian: the translated RULES (templates.<language>.json, keyed by German) plus the count phrases. */

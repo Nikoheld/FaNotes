@@ -340,6 +340,17 @@ const runOnce = async () => {
     assert.match(i18n.translateUiText('3 von 5 Seiten'), /^3 \S+ 5 \S+$/u)
     assert.notEqual(i18n.translateUiText('2 Notizen'), '2 Notizen')
     assert.notEqual(i18n.translateUiText('12 von 12 ausgewählt'), '12 von 12 ausgewählt')
+    // Calendar reminder summary ("Noch 3 Termine.") and the share age must not stay German or English in fr and it.
+    assert.notEqual(i18n.translateUiText('Noch 3 Termine.'), 'Noch 3 Termine.', `${language}: the "more events" reminder line stays German`)
+    const messages = await server.ssrLoadModule('/src/lib/schulnetz/messages.ts')
+    const note = messages.notificationsFor([{ kind: 'lesson-cancelled', key: 'k', subject: 'Math', when: '2026-12-09T08:00', detail: '', mark: null }], { master: true, grades: true, timetable: true, exams: true, showGrade: false })[0]
+    assert.ok(!/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/u.test(note.body), `${language}: the Kanti+ notification names the weekday in English: ${note.body}`)
+    const shareUx = await server.ssrLoadModule('/src/lib/sync/shareUx.ts')
+    const now = Date.parse('2026-12-09T12:00:00Z')
+    for (const created of ['2026-12-09T11:55:00Z', '2026-12-09T09:00:00Z', '2026-12-06T12:00:00Z', '2026-11-01T12:00:00Z']) {
+      const age = shareUx.shareAgeLabel(created, now)
+      assert.ok(age && !/\b(?:ago|vor)\b/u.test(age), `${language}: the share age is neither French nor Italian: ${age}`)
+    }
   }
   await i18n.setUiLanguage('en')
 
