@@ -218,8 +218,11 @@ try {
       await sleep(30)
       await page1.locator('.note-tab-main', { hasText: stem }).first().click()
       const ms = await pending
-      // Long enough for the note to settle and be photographed (the tab snapshot).
-      await sleep(3200)
+      // Long enough for the note to settle and be photographed (the tab snapshot). For the ink note the real signal is the
+      // snapshot itself (`data-tab-snapshots` counts the stored pictures; only the ink note has one): a fixed 3.2 s was not
+      // enough on a slow runner, so the next switch had no picture (614 ms instead of 30 ms, and the snapshot assertions below failed).
+      await sleep(kinds[stem] === 'ink' ? 1500 : 3200)
+      if (kinds[stem] === 'ink') await until(async () => Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots || 0)) >= 1, 20_000)
       if (round >= SWITCH_WARMUP_ROUNDS) samples[stem].push(ms)
     }
   }
@@ -250,6 +253,7 @@ try {
   const goTo = async (stem, dwell) => { await page1.locator('.note-tab-main', { hasText: stem }).first().click(); await sleep(dwell) }
   // 1. Held picture versus the live note.
   await goTo('Lang', 3500)
+  ok('snapshot: the ink note was photographed', await until(async () => Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots || 0)) >= 1, 20_000))
   await hold(true)
   await goTo('Tinte', 0)
   const pictureShown = (await overlayCount()) === 1
