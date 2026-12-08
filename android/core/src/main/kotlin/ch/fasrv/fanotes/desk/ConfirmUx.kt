@@ -19,10 +19,8 @@ fun confirmDialogTabTarget(buttonCount: Int, focusedIndex: Int, backwards: Boole
 }
 
 /** A vault file moves to the in-app trash. The desktop moves the same entry to the system trash. */
-fun vaultDeleteMessage(folder: Boolean, name: String): String {
-    val type = if (folder) "Ordner" else "Notiz"
-    return "$type „$name“ in den Papierkorb verschieben?"
-}
+fun vaultDeleteMessage(folder: Boolean, name: String, translate: (String) -> String = { it }): String =
+    chromeFormat(if (folder) "Ordner „{1}“ in den Papierkorb verschieben?" else "Notiz „{1}“ in den Papierkorb verschieben?", name, translate = translate)
 
 fun noteLinkRemoveMessage(): String =
     "Verlinkung wirklich entfernen? Die verlinkte Notiz bleibt im Vault."

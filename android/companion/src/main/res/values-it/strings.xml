@@ -1218,6 +1218,10 @@
         <item quantity="other">%d segnalazioni aperte</item>
     </plurals>
     <string name="frag_absence_report_open">notifica di assenza aperta</string>
+    <string name="deadline_today">Scadenza: oggi</string>
+    <string name="deadline_tomorrow">Scadenza: domani</string>
+    <string name="deadline_in_days">Scadenza: tra %1$d giorni</string>
+    <string name="phrase_excuse_expires">Giustificazione in scadenza</string>
     <string name="frag_estimated_points">stimati %1$s punti</string>
     <string name="frag_booked_points">%1$s punti registrati</string>
     <string name="sync_updating">Aggiornamento…</string>

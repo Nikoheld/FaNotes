@@ -1996,7 +1996,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             ink.invalidate()
         }
         if (textMode != text) setTextMode(text)
-        syncPill.text = if (syncBusy && !syncLabel.contains('/')) "Startet…" else syncLabel
+        syncPill.text = if (syncBusy && !syncLabel.contains('/')) ch.fasrv.fanotes.desk.ChromeText.ui("Startet…") else syncLabel
         val metricsPx = resources.displayMetrics
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
         toolbar.setPadding(dp(4), 0, dp(6), 0)
