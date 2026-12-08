@@ -293,6 +293,8 @@ jobs:
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
       - name: Inserted sections, text boxes, links and pictures stay put at the first stroke near an edge
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
+      - name: Remote strokes that arrive during an export survive its restore
+        run: npm run check:ink-export-remote-electron || { echo "::warning::ink export remote check failed once; retrying"; npm run check:ink-export-remote-electron; }
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
         run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
       - name: Worksheet imported into a note the user switched away from keeps that note's unsaved text

@@ -475,6 +475,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.appResumed()
         // The task timer counts the time the app was away (up to its limit) and stops when it was gone for longer.
         model.flushStudyTimer()
         model.resumeAccountStats()
