@@ -16,6 +16,7 @@
 // order. Any other part of the payload must be changed on one side only (or identically on both).
 // Duplicate strokes in one list, an unparseable side, or anything both sides changed differently
 // means null.
+import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
 
 const MAX_MERGE_CHARS = 8 * 1024 * 1024
@@ -227,6 +228,71 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   return out
 }
 
+/**
+ * Boxes and annotations are lists of items with an id. Both sides can add, edit or delete different items: every
+ * item is decided on its own against the base. An item only one side touched takes that side (an add, an edit or a
+ * delete); the same result on both sides counts once. The same item changed differently on both sides, or deleted on
+ * one side and edited on the other, is refused (the whole note is kept twice, as before). Nothing is guessed.
+ * `ignore` names keys that are not content (the edit time of a text box).
+ */
+const mergeItemsById = (base: unknown, local: unknown, remote: unknown, ignore: readonly string[] = []): unknown[] | typeof NO_MERGE => {
+  const asList = (value: unknown) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : null)
+  const [b, l, r] = [asList(base), asList(local), asList(remote)]
+  if (!b || !l || !r) return NO_MERGE
+  const index = (list: unknown[]) => {
+    const map = new Map<string, Record<string, unknown>>()
+    for (const item of list) {
+      const id = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>).id : undefined
+      if (typeof id !== 'string' || map.has(id)) return null
+      map.set(id, item as Record<string, unknown>)
+    }
+    return map
+  }
+  const [bm, lm, rm] = [index(b), index(l), index(r)]
+  if (!bm || !lm || !rm) return NO_MERGE
+  const content = (item: Record<string, unknown> | undefined) => {
+    if (!item) return 'missing'
+    const copy = { ...item }
+    for (const key of ignore) delete copy[key]
+    return stable(copy)
+  }
+  const stampOf = (item: Record<string, unknown> | undefined) => (item && typeof item.updatedAt === 'number' ? item.updatedAt : 0)
+  const out: unknown[] = []
+  for (const id of new Set([...lm.keys(), ...rm.keys()])) {
+    const [bi, li, ri] = [bm.get(id), lm.get(id), rm.get(id)]
+    const [bc, lc, rc] = [content(bi), content(li), content(ri)]
+    let item: Record<string, unknown> | undefined
+    if (lc === rc) item = stampOf(ri) > stampOf(li) ? ri : li
+    else if (lc === bc) item = ri
+    else if (rc === bc) item = li
+    else return NO_MERGE
+    if (item) out.push(item)
+  }
+  return out
+}
+
+const mergeTombstones = (local: unknown, remote: unknown): unknown[] | typeof NO_MERGE => {
+  const latest = new Map<string, number>()
+  for (const list of [local, remote]) {
+    if (list === undefined || list === null) continue
+    if (!Array.isArray(list)) return NO_MERGE
+    for (const entry of list) {
+      const record = entry as Record<string, unknown> | null
+      if (!record || typeof record.id !== 'string' || typeof record.deletedAt !== 'number') return NO_MERGE
+      latest.set(record.id, Math.max(latest.get(record.id) ?? 0, record.deletedAt))
+    }
+  }
+  return [...latest].sort((a, b) => b[1] - a[1]).map(([id, deletedAt]) => ({ id, deletedAt }))
+}
+
+const mergeAnnotations = (base: unknown, local: unknown, remote: unknown): Merged => {
+  const merged = mergeItemsById(base, local, remote)
+  if (merged === NO_MERGE) return NO_MERGE
+  // Two devices that each added "label 3" would show the number twice: the numbers are derived, so they are redone.
+  const numbers = (merged as Array<Record<string, unknown>>).filter((item) => item.kind === 'callout' && item.num).map((item) => item.num)
+  return new Set(numbers).size === numbers.length ? merged : renumberCallouts(merged as never)
+}
+
 const PAYLOAD_LOCAL_ONLY = new Set(['pageStats'])
 
 const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload): FamdPayload | null => {
@@ -240,6 +306,10 @@ const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload
     if (key === 'updatedAt') value = laterStamp(l[key], r[key])
     else if (key === 'ink') value = mergeInk(b[key], l[key], r[key])
     else value = mergeValue(b[key], l[key], r[key])
+    // Boxes and annotations that both sides changed differently may still be different items.
+    if (value === NO_MERGE && key === 'textFields') value = mergeItemsById(b[key], l[key], r[key], ['updatedAt'])
+    else if (value === NO_MERGE && key === 'textFieldTombstones') value = mergeTombstones(l[key], r[key])
+    else if (value === NO_MERGE && key === 'annotations') value = mergeAnnotations(b[key], l[key], r[key])
     if (value === NO_MERGE) return null
     if (value !== undefined) out[key] = value
   }
