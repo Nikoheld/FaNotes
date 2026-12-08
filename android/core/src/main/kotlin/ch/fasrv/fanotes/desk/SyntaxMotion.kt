@@ -53,17 +53,42 @@ private fun resolveInner(root: SynNode, pos: Int): SynNode {
     }
 }
 
-private fun markdownSyntaxRoot(text: String): SynNode {
+private class RootCache {
+    private var entry: Pair<String, SynNode>? = null
+
+    @Synchronized
+    fun get(text: String): SynNode {
+        val cached = entry
+        if (cached != null && (cached.first === text || cached.first == text)) return cached.second
+        val built = buildSyntaxRoot(text)
+        entry = text to built
+        return built
+    }
+}
+
+private val rootCache = RootCache()
+
+/** The syntax tree of one text version; Alt-Arrow repeats walk the same tree instead of rebuilding it. */
+private fun markdownSyntaxRoot(text: String): SynNode = rootCache.get(text)
+
+private fun buildSyntaxRoot(text: String): SynNode {
     val root = SynNode(0, text.length)
-    val lines = syntaxLines(text)
-    val fences = codeFenceBlocks(text)
+    val tables = textTables(text)
+    val lines = tables.lines
+    val fences = tables.fences
     var index = 0
+    var fenceAt = 0
+    // Lines and fences both ascend, so one forward pointer finds the fence holding a line.
+    fun fenceHolding(offset: Int): CodeFenceBlock? {
+        while (fenceAt < fences.size && fences[fenceAt].to <= offset) fenceAt += 1
+        return fences.getOrNull(fenceAt)?.takeIf { offset >= it.from && offset < it.to }
+    }
     while (index < lines.size) {
         val line = lines[index]
-        val fence = fences.firstOrNull { line.from >= it.from && line.from < it.to }
+        val fence = fenceHolding(line.from)
         if (fence != null) {
             addNode(root, fence.from, fence.to)
-            index = lines.indexOfFirst { it.from >= fence.to }.let { if (it < 0) lines.size else it }
+            while (index < lines.size && lines[index].from < fence.to) index += 1
             continue
         }
         if (line.text.isBlank()) {
@@ -81,7 +106,7 @@ private fun markdownSyntaxRoot(text: String): SynNode {
         while (index < lines.size) {
             val next = lines[index]
             if (next.text.isBlank()) break
-            if (fences.any { next.from >= it.from && next.from < it.to }) break
+            if (fenceHolding(next.from) != null) break
             if (HEADING.containsMatchIn(next.text) || RULE.matches(next.text) || OWN_LINE.containsMatchIn(next.text)) break
             end = next.to
             index += 1
@@ -126,21 +151,6 @@ private fun inlineNodes(text: String, from: Int, to: Int): List<Pair<Int, Int>> 
         lineFrom = newline + 1
     }
     return found.sortedBy { it.first }
-}
-
-private data class SyntaxLine(val from: Int, val to: Int, val text: String)
-
-private fun syntaxLines(text: String): List<SyntaxLine> {
-    val lines = ArrayList<SyntaxLine>()
-    var from = 0
-    while (from <= text.length) {
-        val newline = text.indexOf('\n', from)
-        val to = if (newline < 0) text.length else newline
-        lines += SyntaxLine(from, to, text.substring(from, to))
-        if (newline < 0) break
-        from = newline + 1
-    }
-    return lines
 }
 
 private val HEADING = Regex("""^(\s*)(#{1,6})\s+""")

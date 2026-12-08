@@ -14,6 +14,8 @@ for (const language of ['en', 'fr', 'it']) {
   }
 }
 const translated = (language) => catalogs[language] ?? null
+// Own keys only: a text such as "constructor" must not find Object.prototype members in the catalog.
+const lookup = (target, source) => (Object.hasOwn(target.catalog, source) ? target.catalog[source] : undefined)
 
 export const languageForRequest = (request) => {
   const header = String(request.headers['accept-language'] || '')
@@ -26,7 +28,8 @@ export const localizeText = (value, language) => {
   const target = translated(language)
   if (!target || typeof value !== 'string' || !value.trim()) return value
   const source = value.trim()
-  if (target.catalog[source] !== undefined) return target.catalog[source]
+  const exact = lookup(target, source)
+  if (exact !== undefined) return exact
   let result = source
   for (const [german, localized] of target.replacements) {
     if (!result.includes(german)) continue
@@ -64,7 +67,7 @@ export const localizeExactText = (value, language) => {
   const target = translated(language)
   if (!target || typeof value !== 'string' || !value.trim()) return value
   const source = value.trim()
-  return target.catalog[source] ?? source
+  return lookup(target, source) ?? source
 }
 
 const SCHULNETZ_EXACT = new Map([

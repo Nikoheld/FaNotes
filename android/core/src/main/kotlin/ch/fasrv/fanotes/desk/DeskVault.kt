@@ -56,12 +56,10 @@ sealed class NoteMarkdownLoad<out T> {
 
 fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
     if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
-    val start = markdown.indexOf(HOMEWORK_START)
-    if (start < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList()))
-    val end = markdown.indexOf(MARKER_END, start + HOMEWORK_START.length)
-    if (end < 0) return NoteMarkdownLoad.Unreadable
+    if (markdown.indexOf(HOMEWORK_START) < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList()))
+    val block = locateEmbeddedJsonComment(markdown, HOMEWORK_START) ?: return NoteMarkdownLoad.Unreadable
     return try {
-        val parsed = parseJson(markdown.substring(start + HOMEWORK_START.length, end).trim()) as? JsonValue.Obj
+        val parsed = parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) as? JsonValue.Obj
             ?: return NoteMarkdownLoad.Unreadable
         val tasks = parsed.array("tasks")?.items.orEmpty().mapNotNull { item ->
             (item as? JsonValue.Obj)?.let(::homeworkTaskFromJson)
@@ -191,6 +189,12 @@ data class CalendarEvent(
     val recurrence: String = "none",
     val recurrenceUntil: String? = null,
     val exceptionDates: List<String> = emptyList(),
+    /** Repeat every n-th day/week/month/year; 0 means every one (the desktop leaves the field out, it stores 2..999). */
+    val recurrenceInterval: Int = 0,
+    /** Weekly series: weekdays, 0 = Sunday .. 6 = Saturday. Empty means the weekday of the start. */
+    val recurrenceDays: List<Int> = emptyList(),
+    /** Monthly series: days of the month, 1..31. Empty means the day of the start. */
+    val recurrenceMonthDays: List<Int> = emptyList(),
 )
 data class CalendarDocument(val calendars: List<CalendarDef>, val events: List<CalendarEvent>)
 
@@ -205,12 +209,10 @@ fun emptyCalendar(): CalendarDocument = CalendarDocument(
 
 fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
     if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
-    val start = markdown.indexOf(CALENDAR_START)
-    if (start < 0) return NoteMarkdownLoad.Ready(emptyCalendar())
-    val end = markdown.indexOf(MARKER_END, start + CALENDAR_START.length)
-    if (end < 0) return NoteMarkdownLoad.Unreadable
+    if (markdown.indexOf(CALENDAR_START) < 0) return NoteMarkdownLoad.Ready(emptyCalendar())
+    val block = locateEmbeddedJsonComment(markdown, CALENDAR_START) ?: return NoteMarkdownLoad.Unreadable
     return try {
-        val parsed = parseJson(markdown.substring(start + CALENDAR_START.length, end).trim()) as? JsonValue.Obj
+        val parsed = parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) as? JsonValue.Obj
             ?: return NoteMarkdownLoad.Unreadable
         val calendars = parsed.array("calendars")?.items.orEmpty().mapNotNull { item ->
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
@@ -239,12 +241,28 @@ fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
                 recurrence = obj.string("recurrence")?.takeIf { it in setOf("daily", "weekly", "monthly", "yearly") } ?: "none",
                 recurrenceUntil = obj.string("recurrenceUntil"),
                 exceptionDates = obj.array("exceptionDates")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value },
+                recurrenceInterval = obj.double("recurrenceInterval")?.takeIf { it == Math.floor(it) && it in 2.0..999.0 }?.toInt() ?: 0,
+                recurrenceDays = intList(obj.array("recurrenceDays"), 0, 6),
+                recurrenceMonthDays = intList(obj.array("recurrenceMonthDays"), 1, 31),
             )
         }
         NoteMarkdownLoad.Ready(CalendarDocument(calendars, events))
     } catch (_: Exception) {
         NoteMarkdownLoad.Unreadable
     }
+}
+
+/** Whole numbers of [array] inside [min]..[max], each once, ascending (the desktop `intList`). */
+private fun intList(array: JsonValue.Arr?, min: Int, max: Int): List<Int> = array?.items.orEmpty()
+    .mapNotNull { (it as? JsonValue.Num)?.value?.takeIf { value -> value == Math.floor(value) && value >= min && value <= max }?.toInt() }
+    .distinct()
+    .sorted()
+
+/** The additive recurrence fields the desktop writes; empty when the event has none. A save must not drop them. */
+private fun recurrenceFieldsJson(event: CalendarEvent): String = buildString {
+    if (event.recurrence != "none" && event.recurrenceInterval >= 2) append(""","recurrenceInterval":${event.recurrenceInterval}""")
+    if (event.recurrence == "weekly" && event.recurrenceDays.isNotEmpty()) append(""","recurrenceDays":[${event.recurrenceDays.joinToString(",")}]""")
+    if (event.recurrence == "monthly" && event.recurrenceMonthDays.isNotEmpty()) append(""","recurrenceMonthDays":[${event.recurrenceMonthDays.joinToString(",")}]""")
 }
 
 fun parseCalendarMarkdown(markdown: String): CalendarDocument = when (val loaded = loadCalendarMarkdown(markdown)) {
@@ -257,7 +275,7 @@ fun serializeCalendarMarkdown(document: CalendarDocument): String {
         """{"id":${json(it.id)},"name":${json(it.name)},"color":${json(it.color)},"visible":${it.visible}}"""
     }
     val events = document.events.joinToString(",\n") {
-        """{"id":${json(it.id)},"calendarId":${json(it.calendarId)},"title":${json(it.title)},"start":${json(it.start)},"end":${json(it.end)},"allDay":${it.allDay},"location":${json(it.location)},"notes":${json(it.notes)},"notePath":${json(it.notePath)},"recurrence":${json(it.recurrence)},"recurrenceUntil":${it.recurrenceUntil?.let(::json) ?: "null"},"exceptionDates":[${it.exceptionDates.joinToString(",") { date -> json(date) }}]}"""
+        """{"id":${json(it.id)},"calendarId":${json(it.calendarId)},"title":${json(it.title)},"start":${json(it.start)},"end":${json(it.end)},"allDay":${it.allDay},"location":${json(it.location)},"notes":${json(it.notes)},"notePath":${json(it.notePath)},"recurrence":${json(it.recurrence)},"recurrenceUntil":${it.recurrenceUntil?.let(::json) ?: "null"},"exceptionDates":[${it.exceptionDates.joinToString(",") { date -> json(date) }}]${recurrenceFieldsJson(it)}}"""
     }
     return """
         |# Kalender
@@ -361,9 +379,8 @@ fun reviewCard(card: FlashCard, grade: String, today: String): FlashCard {
 }
 
 fun embedCards(markdown: String, cards: List<FlashCard>): String {
-    val start = markdown.indexOf(CARDS_START)
-    val end = if (start >= 0) markdown.indexOf(MARKER_END, start) else -1
-    val without = if (start >= 0 && end >= 0) markdown.removeRange(start, end + MARKER_END.length) else markdown
+    val block = locateEmbeddedJsonComment(markdown, CARDS_START)
+    val without = if (block != null) markdown.removeRange(block.start, block.end) else markdown
     val body = cards.joinToString(",\n") {
         """{"id":${json(it.id)},"front":${json(it.front)},"back":${json(it.back)},"ease":${it.ease},"intervalDays":${it.intervalDays},"due":${json(it.due)},"reps":${it.reps},"lapses":${it.lapses}}"""
     }
@@ -607,6 +624,11 @@ fun toggleSubjectBookView(open: Boolean, placement: String?): SubjectBookToggle 
     return SubjectBookToggle(open = !open, placement = next)
 }
 
+/** A book is a PDF, or a PDF note converted to `.fanote`; a path with a `..` segment never leaves the vault. */
+private fun isSubjectBookPath(path: String): Boolean =
+    (path.endsWith(".pdf", true) || path.endsWith(".fanote", true)) &&
+        path.replace('\\', '/').split('/').none { it == ".." }
+
 fun parseSubjectBooks(json: String): List<SubjectBook> {
     val root = parseJson(json) as? JsonValue.Obj ?: return emptyList()
     val items = root.array("books")?.items ?: (root as? JsonValue.Arr)?.items ?: return emptyList()
@@ -615,7 +637,7 @@ fun parseSubjectBooks(json: String): List<SubjectBook> {
         val subject = obj.string("subjectPath")?.trim('/').orEmpty()
         val book = obj.string("bookPath").orEmpty()
         // A book is a PDF, or a PDF note converted to `.fanote`.
-        if (subject.isEmpty() || !(book.endsWith(".pdf", true) || book.endsWith(".fanote", true))) return@mapNotNull null
+        if (subject.isEmpty() || !isSubjectBookPath(book)) return@mapNotNull null
         SubjectBook(subject, book, obj.double("lastPage")?.toInt()?.coerceAtLeast(1) ?: 1)
     }
 }
@@ -624,7 +646,7 @@ fun serializeSubjectBooks(books: List<SubjectBook>): String {
     val body = books.take(200).mapNotNull { book ->
         val subject = book.subjectPath.trim('/')
         val path = book.bookPath.trim('/')
-        if (subject.isEmpty() || subject.contains("..") || !path.endsWith(".pdf", true)) null
+        if (subject.isEmpty() || subject.contains("..") || !isSubjectBookPath(path)) null
         else """{"subjectPath":${json(subject)},"bookPath":${json(path)},"lastPage":${book.lastPage.coerceAtLeast(1)}}"""
     }.joinToString(",\n")
     return "{\n  \"version\": 1,\n  \"books\": [\n$body\n  ]\n}\n"
@@ -651,7 +673,7 @@ fun detachSubjectBook(books: List<SubjectBook>, subjectPath: String): List<Subje
 fun attachSubjectBook(books: List<SubjectBook>, subjectPath: String, bookPath: String, lastPage: Int = 1): List<SubjectBook> {
     val subject = subjectPath.trim('/')
     val book = bookPath.trim('/')
-    if (subject.isEmpty() || !book.endsWith(".pdf", true)) throw IllegalArgumentException("Das Buch konnte dem Fach nicht zugeordnet werden.")
+    if (subject.isEmpty() || !isSubjectBookPath(book)) throw IllegalArgumentException("Das Buch konnte dem Fach nicht zugeordnet werden.")
     val next = SubjectBook(subject, book, lastPage.coerceAtLeast(1))
     return (books.filter { it.subjectPath != subject } + next).take(200)
 }
@@ -1112,21 +1134,49 @@ const val INSPECTOR_STAT_RADIUS_DP = 8
 const val INSPECTOR_HEADING_TRACKING = 0.07f
 const val INSPECTOR_VALUE_WEIGHT = 650
 
+/**
+ * True when a series instance of [event] starts on [day]: the desktop expansion (`expandOccurrences`) for one day.
+ * Honours the interval (every n-th day, week, month or year), weekly weekday lists, monthly month-day lists and the
+ * clamping of a day that a short month lacks (the 31st falls on the last day).
+ */
 fun occurrencesOn(event: CalendarEvent, day: java.time.LocalDate): Boolean {
     val startDay = runCatching { java.time.LocalDate.parse(event.start.take(10)) }.getOrNull() ?: return false
     if (day < startDay) return false
     if (event.exceptionDates.contains(day.toString())) return false
     val until = event.recurrenceUntil?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
     if (until != null && day > until) return false
-    if (event.recurrence == "none" || event.recurrence.isBlank()) return day == startDay
+    val interval = event.recurrenceInterval.coerceAtLeast(1).toLong()
+    val daysBetween = java.time.temporal.ChronoUnit.DAYS.between(startDay, day)
+    val monthsBetween = java.time.temporal.ChronoUnit.MONTHS.between(startDay.withDayOfMonth(1), day.withDayOfMonth(1))
+    fun clamped(monthDay: Int) = minOf(monthDay, day.lengthOfMonth())
     return when (event.recurrence) {
-        "daily" -> true
-        "weekly" -> day.dayOfWeek == startDay.dayOfWeek
-        "monthly" -> day.dayOfMonth == startDay.dayOfMonth
-        "yearly" -> day.dayOfMonth == startDay.dayOfMonth && day.month == startDay.month
+        "daily" -> daysBetween % interval == 0L
+        "weekly" -> if (event.recurrenceDays.isEmpty()) {
+            daysBetween % (7 * interval) == 0L
+        } else {
+            // Weeks start on Monday; a weekday earlier in the first week than the start begins one interval later.
+            val weekStart = startDay.minusDays((startDay.dayOfWeek.value - 1).toLong())
+            event.recurrenceDays.any { weekday ->
+                var origin = weekStart.plusDays(((weekday + 6) % 7).toLong())
+                if (origin < startDay) origin = origin.plusDays(7 * interval)
+                day >= origin && java.time.temporal.ChronoUnit.DAYS.between(origin, day) % (7 * interval) == 0L
+            }
+        }
+        "monthly" -> if (event.recurrenceMonthDays.isEmpty()) {
+            monthsBetween % interval == 0L && day.dayOfMonth == clamped(startDay.dayOfMonth)
+        } else {
+            event.recurrenceMonthDays.any { monthDay ->
+                val firstMonths = if (clampedIn(startDay, monthDay) < startDay) interval else 0L
+                monthsBetween >= firstMonths && (monthsBetween - firstMonths) % interval == 0L && day.dayOfMonth == clamped(monthDay)
+            }
+        }
+        "yearly" -> monthsBetween % (12 * interval) == 0L && day.dayOfMonth == clamped(startDay.dayOfMonth)
         else -> day == startDay
     }
 }
+
+private fun clampedIn(month: java.time.LocalDate, monthDay: Int): java.time.LocalDate =
+    month.withDayOfMonth(minOf(monthDay, month.lengthOfMonth()))
 
 data class NoteLinkMark(
     val id: String,
@@ -1232,9 +1282,11 @@ fun parseWorksheetBoxes(json: String): List<WorksheetBox> {
 
 fun wikiTargets(markdown: String) = wikilinkTargets(markdown)
 
+private val TASK_LINE = Regex("""^(\s*[-*+]\s+)\[([ xX])](.*)$""")
+
 fun taskLines(markdown: String) = markdown.replace("\r\n", "\n").lineSequence()
     .mapIndexedNotNull { index, line ->
-        val match = Regex("""^(\s*[-*+]\s+)\[([ xX])](.*)$""").find(line) ?: return@mapIndexedNotNull null
+        val match = TASK_LINE.find(line) ?: return@mapIndexedNotNull null
         Triple(index, match.groupValues[2].equals("x", true), match.groupValues[3].trim())
     }
     .toList()
@@ -1242,7 +1294,13 @@ fun taskLines(markdown: String) = markdown.replace("\r\n", "\n").lineSequence()
 fun toggleTask(markdown: String, lineIndex: Int): String {
     val lines = markdown.replace("\r\n", "\n").split('\n').toMutableList()
     val line = lines.getOrNull(lineIndex) ?: return markdown
+    // The checkbox is the bracket after the list marker; a `[ ]` written later in the text must not be the one flipped.
+    val checkbox = TASK_LINE.find(line)
     lines[lineIndex] = when {
+        checkbox != null -> {
+            val box = checkbox.groups[2]!!.range.first
+            line.substring(0, box) + (if (line[box] == ' ') 'x' else ' ') + line.substring(box + 1)
+        }
         line.contains("[ ]") -> line.replaceFirst("[ ]", "[x]")
         line.contains("[x]", true) -> line.replace(Regex("""\[[xX]]"""), "[ ]")
         else -> line
@@ -1263,11 +1321,9 @@ private fun questionBlocks(markdown: String): List<Pair<String, String>> {
 }
 
 internal fun parseStoredCards(markdown: String): List<FlashCard> {
-    val start = markdown.indexOf(CARDS_START)
-    val end = if (start >= 0) markdown.indexOf(MARKER_END, start + CARDS_START.length) else -1
-    if (start < 0 || end < 0) return emptyList()
+    val block = locateEmbeddedJsonComment(markdown, CARDS_START) ?: return emptyList()
     return try {
-        val parsed = parseJson(markdown.substring(start + CARDS_START.length, end).trim()) as? JsonValue.Obj ?: return emptyList()
+        val parsed = parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) as? JsonValue.Obj ?: return emptyList()
         parsed.array("cards")?.items.orEmpty().mapNotNull { item ->
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
             val front = obj.string("front")?.let(::clean).orEmpty()
@@ -1290,16 +1346,5 @@ internal fun parseStoredCards(markdown: String): List<FlashCard> {
 
 private fun clean(value: String) = value.replace(Regex("""\s+"""), " ").trim().take(600)
 
-private fun json(value: String) = buildString {
-    append('"')
-    for (char in value) {
-        when (char) {
-            '\\' -> append("\\\\")
-            '"' -> append("\\\"")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            else -> append(char)
-        }
-    }
-    append('"')
-}
+/** A JSON string literal. Tabs and other control characters must be escaped: the parser refuses them raw. */
+private fun json(value: String) = ch.fasrv.fanotes.json.escapeJson(value)

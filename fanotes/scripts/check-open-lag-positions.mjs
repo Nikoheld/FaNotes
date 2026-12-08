@@ -499,7 +499,21 @@ try {
     await waitOpen(file)
     let previous = null
     let stable = 0
-    for (let tries = 0; tries < 60; tries += 1) {
+    let lastPainted = null
+    // The loop is capped only so a broken app cannot hang the run; what ends the wait is the app's own signal.
+    for (let tries = 0; tries < 120; tries += 1) {
+      // The ink board stamps `data-ink-painted-at` whenever it paints. A heavy page (Schwer.famd, ~75k px of ink) rasterises
+      // in steps; on a loaded runner the same partial picture can stay on screen for three frames, and the screenshot
+      // then misses the lower half of the ink ("saving the basis moves nothing" failed in CI that way). So nothing is
+      // measured until the board has not painted for a second. A note that stays wrong still fails: only the wait changes.
+      const paint = await page.evaluate(() => ({ at: document.querySelector('.lw-drawing-board.is-inline')?.getAttribute('data-ink-painted-at') ?? null, now: performance.now() }))
+      if (paint.at !== null && (paint.at !== lastPainted || paint.now - Number(paint.at) < 1000)) {
+        lastPainted = paint.at
+        stable = 0
+        previous = null
+        await sleep(250)
+        continue
+      }
       // The same camera for every comparison: the top of the sheet, where the ink is (the app may still restore its own).
       // With the wheel, like a user: a scroll set from script is undone while the app still restores its camera.
       const offset = await page.evaluate(() => {

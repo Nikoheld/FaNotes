@@ -18,6 +18,7 @@ const DEFAULT_MODEL = 'grok-build'
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 const REFRESH_SKEW_MS = 5 * 60 * 1000
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+const MAX_POLL_FAILURES = 5
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -76,11 +77,29 @@ function proxyHeaders(accessToken, model) {
   }
 }
 
-async function readJson(response, label, secrets) {
+/** Response text read chunk by chunk, so a server that omits Content-Length cannot make us buffer more than the cap. */
+async function readLimitedText(response, tooLarge) {
+  if (!response.body || typeof response.body[Symbol.asyncIterator] !== 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw tooLarge()
+    return text
+  }
+  const chunks = []
+  let received = 0
+  for await (const chunk of response.body) {
+    const buffer = Buffer.from(chunk)
+    received += buffer.length
+    if (received > MAX_RESPONSE_BYTES) throw tooLarge()
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function readJson(response, label) {
+  const tooLarge = () => new Error(`${label} hat eine unerwartet große Antwort geliefert.`)
   const advertised = Number(response.headers.get('content-length'))
-  if (Number.isFinite(advertised) && advertised > MAX_RESPONSE_BYTES) throw new Error(`${label} hat eine unerwartet große Antwort geliefert.`)
-  const text = await response.text()
-  if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw new Error(`${label} hat eine unerwartet große Antwort geliefert.`)
+  if (Number.isFinite(advertised) && advertised > MAX_RESPONSE_BYTES) throw tooLarge()
+  const text = await readLimitedText(response, tooLarge)
   try { return text ? JSON.parse(text) : null } catch {
     const error = new Error(`${label} hat keine gültige JSON-Antwort geliefert.`)
     error.status = response.status
@@ -99,7 +118,7 @@ async function postForm(url, fields, surface, fetchImpl, secrets) {
       redirect: 'error',
       signal: controller.signal,
     })
-    const data = await readJson(response, 'Grok Build', secrets)
+    const data = await readJson(response, 'Grok Build')
     return { ok: response.ok, status: response.status, data }
   } catch (error) {
     if (error?.name === 'AbortError') throw new Error('Grok Build hat nicht rechtzeitig geantwortet.')
@@ -180,7 +199,8 @@ function createLogin(options = {}) {
 
   const view = () => {
     if (current.status === 'pending' || current.status === 'ready' || current.status === 'error') {
-      return { status: current.status, error: current.error, ...(current.publicView ?? {}) }
+      // status/error come last: the stored public view still says 'pending' after a failed login.
+      return { ...(current.publicView ?? {}), status: current.status, error: current.error }
     }
     return { status: 'idle', error: '' }
   }
@@ -195,11 +215,21 @@ function createLogin(options = {}) {
       const deadline = Date.now() + device.expiresIn * 1000
       let intervalMs = device.interval * 1000
       settled = (async () => {
+        let failures = 0
         while (ticket === generation) {
           await sleep(intervalMs)
           if (ticket !== generation) return null
           if (Date.now() > deadline) throw new Error('Der Anmeldecode ist abgelaufen. Starte die Anmeldung erneut.')
-          const posted = await pollDeviceOnce(device, fetchImpl)
+          let posted
+          try {
+            posted = await pollDeviceOnce(device, fetchImpl)
+          } catch (error) {
+            // One dropped connection or a proxy error page must not end a login the user is completing in the browser.
+            failures += 1
+            if (failures >= MAX_POLL_FAILURES) throw error
+            continue
+          }
+          failures = 0
           if (ticket !== generation) return null
           if (posted.ok) {
             current = { status: 'ready', error: '', publicView: { ...current.publicView, status: 'ready' }, session: sessionFromToken(posted.data, '') }
@@ -244,6 +274,9 @@ function createLogin(options = {}) {
   }
 }
 
+/** Refresh tokens rotate: two overlapping refreshes with the same token would invalidate each other and log the user out. */
+const refreshesInFlight = new Map()
+
 async function refreshSession(input, fetchImpl = globalThis.fetch, now = Date.now) {
   const refreshToken = cleanToken(input?.refreshToken, 'Grok-Build-Anmeldung')
   const accessToken = typeof input?.accessToken === 'string' && input.accessToken.trim()
@@ -254,17 +287,26 @@ async function refreshSession(input, fetchImpl = globalThis.fetch, now = Date.no
   if (accessToken && Number.isFinite(expiresAt) && expiresAt - clock > REFRESH_SKEW_MS) {
     return { accessToken, refreshToken, expiresAt, rotated: false }
   }
-  const posted = await postForm(`${ISSUER}/oauth2/token`, {
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-    client_id: CLIENT_ID,
-  }, 'ui', fetchImpl, [refreshToken, accessToken])
-  if (!posted.ok) {
-    const detail = isObject(posted.data) ? posted.data.error_description || posted.data.error : ''
-    throw new Error(`Die Grok-Build-Anmeldung ist abgelaufen.${detail ? ` ${redact(detail, [refreshToken, accessToken])}` : ' Melde dich erneut an.'}`)
+  const pending = refreshesInFlight.get(refreshToken)
+  if (pending) return { ...(await pending) }
+  const request = (async () => {
+    const posted = await postForm(`${ISSUER}/oauth2/token`, {
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: CLIENT_ID,
+    }, 'ui', fetchImpl, [refreshToken, accessToken])
+    if (!posted.ok) {
+      const detail = isObject(posted.data) ? posted.data.error_description || posted.data.error : ''
+      throw new Error(`Die Grok-Build-Anmeldung ist abgelaufen.${detail ? ` ${redact(detail, [refreshToken, accessToken])}` : ' Melde dich erneut an.'}`)
+    }
+    return { ...sessionFromToken(posted.data, refreshToken), rotated: true }
+  })()
+  refreshesInFlight.set(refreshToken, request)
+  try {
+    return { ...(await request) }
+  } finally {
+    refreshesInFlight.delete(refreshToken)
   }
-  const session = sessionFromToken(posted.data, refreshToken)
-  return { ...session, rotated: true }
 }
 
 async function proxyJson(path, accessToken, model, options = {}) {
@@ -281,7 +323,7 @@ async function proxyJson(path, accessToken, model, options = {}) {
       redirect: 'error',
       signal: controller.signal,
     })
-    const data = await readJson(response, 'Grok', [token])
+    const data = await readJson(response, 'Grok')
     if (!response.ok) {
       const detail = isObject(data) && isObject(data.error) && typeof data.error.message === 'string'
         ? data.error.message

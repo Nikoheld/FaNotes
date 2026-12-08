@@ -59,3 +59,6 @@ export const createPublicLimiter = ({ limit = PUBLIC_LIMIT, windowMs = PUBLIC_WI
     return bucket.count > limit
   }
 }
+
+/** Only a GET downloads a file. A HEAD asks about it, and nothing else reaches the download routes. */
+export const countsAsDownload = (method) => (method || 'GET') === 'GET'

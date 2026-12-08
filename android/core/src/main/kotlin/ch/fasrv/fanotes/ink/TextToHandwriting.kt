@@ -245,10 +245,17 @@ private fun createPlans(
     val chars = codePoints(text)
     var index = 0
     var wordObservation: WritingObservation? = null
+    // A learned unit is looked at for every character of the text: its label is split once, not once per look.
+    val labelPoints = HashMap<String, List<String>>()
+    val labelHeight = HashMap<String, Double>()
     while (index < chars.size) {
         var char = chars[index]
         val leftContext = if (index == 0 || chars[index - 1].isBlank()) "^" else chars[index - 1]
-        val candidates = units[char].orEmpty().filter { textPart -> chars.subList(index, min(chars.size, index + codePoints(textPart.label).size)).joinToString("") == textPart.label && em * codePoints(textPart.label).maxOf { c -> glyphProfile(c).let { it.top + it.bottom } } * textPart.sourceWidth / textPart.sourceHeight <= availableWidth }.sortedByDescending { it.label.length }
+        val candidates = units[char].orEmpty().filter { textPart ->
+            val points = labelPoints.getOrPut(textPart.label) { codePoints(textPart.label) }
+            chars.subList(index, min(chars.size, index + points.size)) == points &&
+                em * labelHeight.getOrPut(textPart.label) { points.maxOf { c -> glyphProfile(c).let { it.top + it.bottom } } } * textPart.sourceWidth / textPart.sourceHeight <= availableWidth
+        }.sortedByDescending { it.label.length }
         val longest = candidates.firstOrNull()?.label
         val contextual = candidates.filter { it.label == longest && it.context == "$leftContext|${chars.getOrNull(index + codePoints(it.label).size) ?: "$"}" }
         val pool = contextual.ifEmpty { candidates.filter { it.label == longest } }.take(8)

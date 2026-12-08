@@ -83,12 +83,12 @@ def probe() -> dict:
         detail = str(error).strip() or error.__class__.__name__
         hint = (
             "Installiere OpenVINO für denselben Python-Interpreter: "
-            'python3 -m pip install --user "openvino>=2024.4" "openvino-genai>=2024.4" pillow'
+            'python3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
         )
         if sys.platform.startswith("win"):
             hint = (
                 "Installiere OpenVINO für denselben Python-Interpreter: "
-                'py -3 -m pip install --user "openvino>=2024.4" "openvino-genai>=2024.4" pillow'
+                'py -3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
             )
         return {
             "ok": False,
@@ -141,7 +141,7 @@ def probe() -> dict:
                 f"(sichtbare Geräte: {device_list}). "
                 "Dein Core Ultra besitzt eine NPU – OpenVINO sieht sie aber nicht. "
                 f"{host_hint} "
-                "Aktualisiere OpenVINO (≥2024.6 empfohlen für neue Core Ultra) und den NPU-Treiber."
+                "Aktualisiere OpenVINO (≥2026.1 nötig für Qwen3-VL) und den NPU-Treiber."
             ),
         }
 
@@ -158,9 +158,9 @@ def probe() -> dict:
                 "openvino-genai fehlt "
                 f"({genai_error}). Installiere: "
                 + (
-                    'py -3 -m pip install --user "openvino-genai>=2024.4"'
+                    'py -3 -m pip install --user "openvino-genai>=2026.1"'
                     if sys.platform.startswith("win")
-                    else 'python3 -m pip install --user "openvino-genai>=2024.4"'
+                    else 'python3 -m pip install --user "openvino-genai>=2026.1"'
                 )
             ),
         }
@@ -359,6 +359,8 @@ def main() -> int:
             emit({"ok": False, "error": "Leere Worker-Anfrage."})
             return 2
         request = json.loads(raw)
+        if not isinstance(request, dict):
+            raise ValueError("JSON-Objekt erwartet")
     except Exception as error:  # noqa: BLE001
         emit({"ok": False, "error": f"Ungültige Worker-Anfrage: {error}"})
         return 2

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
-import { createReadStream, createWriteStream, promises as fs } from 'node:fs'
+import { createReadStream, promises as fs } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { basename, join, resolve, sep } from 'node:path'
 import { localizeResponse } from './i18n.mjs'
@@ -163,27 +163,30 @@ const readJsonBody = async (request, maximumBytes) => {
   }
 }
 
-const streamRequestToFile = async (request, path, maximumBytes) => {
+// Written through a file handle: a write stream raises its errors (full disk, I/O error, a name that already exists)
+// as an 'error' event that nobody listens to, which ends the whole site process, and a pending 'drain' wait never ends.
+export const streamRequestToFile = async (request, path, maximumBytes) => {
   const declared = Number(request.headers['content-length'] || 0)
   if (!Number.isSafeInteger(declared) || declared <= 0 || declared > maximumBytes) {
     fail(413, `Diese Datei darf höchstens ${Math.round(maximumBytes / 1024 / 1024)} MB groß sein.`)
   }
   const digest = createHash('sha256')
   let bytes = 0
-  const output = createWriteStream(path, { flags: 'wx', mode: 0o600 })
+  const output = await fs.open(path, 'wx', 0o600)
   try {
     for await (const chunk of request) {
       bytes += chunk.length
       if (bytes > maximumBytes) fail(413, 'Die hochgeladene Datei ist zu groß.')
       digest.update(chunk)
-      if (!output.write(chunk)) await new Promise((resolvePromise) => output.once('drain', resolvePromise))
+      await output.write(chunk)
     }
-    await new Promise((resolvePromise, rejectPromise) => output.end((error) => error ? rejectPromise(error) : resolvePromise()))
+    await output.sync()
   } catch (error) {
-    output.destroy()
+    await output.close().catch(() => undefined)
     await fs.rm(path, { force: true })
     throw error
   }
+  await output.close()
   if (bytes !== declared) {
     await fs.rm(path, { force: true })
     fail(400, 'Die hochgeladene Datei ist unvollständig.')

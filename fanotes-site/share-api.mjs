@@ -9,6 +9,7 @@ import { accountFromRequest } from './account-identity.mjs'
 import { diskHasRoom } from './disk-guard.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -103,21 +104,7 @@ const writeRecord = async (id, value) => {
   await writeFileAtomic(target, JSON.stringify(value))
 }
 
-const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) fail(413, 'Die Anfrage ist zu groß.')
-    chunks.push(chunk)
-  }
-  if (!chunks.length) fail(400, 'Ungültige Freigabe.')
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    fail(400, 'Ungültiges JSON.')
-  }
-}
+const readJsonBody = (request) => readBody(request, { maxBytes: MAX_BODY_BYTES, fail, emptyMessage: 'Ungültige Freigabe.' })
 
 const boundedString = (value, maximum, label) => {
   if (typeof value !== 'string') fail(400, label)
@@ -403,6 +390,9 @@ export const boundEditNotes = (notes) => {
 
 const PRESENT_MS = 30_000
 
+/** A client's own id (a random string it chose): word characters, dot and dash, at most 64. Anything else is '' (no id). */
+const cleanClientId = (value) => (typeof value === 'string' ? value.replace(/[^\w.-]/gu, '').slice(0, 64) : '')
+
 /** The note a person has open (its share path); '' when the client did not say (older clients, folder sessions). */
 const presencePath = (value) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 1024) : '')
 
@@ -412,7 +402,7 @@ const freshPresent = (present, now = Date.now()) => {
   for (const entry of present) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const name = sanitizeSharePersonName(entry.name)
-    const clientId = typeof entry.clientId === 'string' ? entry.clientId.replace(/[^\w.-]/gu, '').slice(0, 64) : ''
+    const clientId = cleanClientId(entry.clientId)
     const seenAt = finiteNumber(entry.seenAt)
     if (!name || !clientId || seenAt === null || now - seenAt >= PRESENT_MS) continue
     if (people.some((person) => person.clientId === clientId)) continue
@@ -878,7 +868,7 @@ export const handleShareRequest = async (request, response, url) => {
 
     if (request.method === 'GET' && action === 'live/poll') {
       rateLimit(`share-poll:${clientAddress(request)}`, 3000, 60_000)
-      const clientId = (url.searchParams.get('f') ?? '').replace(/[^\w.-]/gu, '').slice(0, 64)
+      const clientId = cleanClientId(url.searchParams.get('f'))
       const body = await holdingPoll(request, () => shareLive.poll(id, {
         since: intParam(url, 'since'),
         pseq: intParam(url, 'p'),
@@ -947,7 +937,7 @@ export const handleShareRequest = async (request, response, url) => {
       rateLimit(`share-presence:${clientAddress(request)}`, 240, 60_000)
       const body = await readJsonBody(request)
       const name = sanitizeSharePersonName(body?.name)
-      const clientId = typeof body?.clientId === 'string' ? body.clientId.replace(/[^\w.-]/gu, '').slice(0, 64) : ''
+      const clientId = cleanClientId(body?.clientId)
       if (!name || !clientId) fail(400, 'Ungültige Freigabe.')
       const present = await withShareLock(id, async () => {
         const record = requireEditable(await readRecord(id))
@@ -967,7 +957,7 @@ export const handleShareRequest = async (request, response, url) => {
       rateLimit(`share-edit:${clientAddress(request)}`, 240, 60_000)
       const body = await readJsonBody(request)
       const name = sanitizeSharePersonName(body?.name)
-      const clientId = typeof body?.clientId === 'string' ? body.clientId.replace(/[^\w.-]/gu, '').slice(0, 64) : ''
+      const clientId = cleanClientId(body?.clientId)
       const baseRevision = finiteNumber(body?.baseRevision)
       if (!name || !clientId || baseRevision === null || !Array.isArray(body?.notes)) fail(400, 'Ungültige Freigabe.')
       // Bounded before any merge work: the merge is linear, but not free.

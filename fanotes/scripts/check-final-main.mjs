@@ -128,10 +128,6 @@ try {
     assert.equal(isPdfiumNotOpen(Object.assign(new Error('Das PDF ist nicht geöffnet.'), { pdfiumCode: 'open' })), false)
     assert.equal(isPdfiumNotOpen(new Error('Die PDF-Datei konnte nicht geöffnet werden: kaputt')), false, 'a real open failure is not retried')
     assert.equal(isPdfiumNotOpen(new Error('Das PDF ist nicht geöffnet.')), true, 'sidecar without codes')
-    const rust = fs.readFileSync(path.join(root, '..', 'crates/fanotes-pdf/src/bin/fanotes-pdfium.rs'), 'utf8')
-    assert.match(rust, /return Err\(Error::NotOpen\)/u)
-    assert.match(rust, /"code": error\.code\(\)/u)
-    assert.match(fs.readFileSync(path.join(root, '..', 'crates/fanotes-pdf/src/lib.rs'), 'utf8'), /Error::NotOpen => "not_open"/u)
   })
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true })

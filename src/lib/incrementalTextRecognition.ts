@@ -44,15 +44,21 @@ const sameStrokeInk = (first: Stroke, second: Stroke) => (
   first.points.every((point, index) => samePoint(point, second.points[index]))
 )
 
+// A loop, not Math.min(...points): spreading a long ink history (125k+ points) overflows the call stack.
 const inkExtent = (strokes: Stroke[]): InkExtent | null => {
-  const points = strokes.flatMap((stroke) => stroke.points)
-  if (!points.length) return null
-  return {
-    minX: Math.min(...points.map((point) => point.x)),
-    maxX: Math.max(...points.map((point) => point.x)),
-    minY: Math.min(...points.map((point) => point.y)),
-    maxY: Math.max(...points.map((point) => point.y)),
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const stroke of strokes) {
+    for (const point of stroke.points) {
+      if (point.x < minX) minX = point.x
+      if (point.x > maxX) maxX = point.x
+      if (point.y < minY) minY = point.y
+      if (point.y > maxY) maxY = point.y
+    }
   }
+  return minX === Infinity ? null : { minX, maxX, minY, maxY }
 }
 
 const overlapsWritingLine = (before: InkExtent, added: InkExtent) => {

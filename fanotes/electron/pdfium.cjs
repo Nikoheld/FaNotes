@@ -1,6 +1,7 @@
 'use strict'
 
-// Host side of PDFium page rasters (crates/fanotes-pdf). The `fanotes-pdfium` sidecar starts on the
+// Host side of PDFium page rasters (the `fanotes-pdfium` sidecar; its Rust crate was removed on 2026-12-08 and no release ships it,
+// so the host reports `unavailable` and pdf.js paints). A sidecar found via FANOTES_PDFIUM_BIN starts on the
 // first paint. Frames: u32 LE header length, JSON header, u32 LE payload length, payload.
 
 const { spawn } = require('node:child_process')

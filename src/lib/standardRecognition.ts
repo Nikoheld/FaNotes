@@ -510,7 +510,11 @@ export const createStandardRecognitionSamples = async (
     }
     return samples
   })()
+  // Keep only the newest label set (imported labels change it, and every entry holds all rendered glyph images),
+  // and never remember a failed build: a rejected promise in the cache would fail every later call.
+  cache.clear()
   cache.set(signature, pending)
+  pending.catch(() => { if (cache.get(signature) === pending) cache.delete(signature) })
   return pending
 }
 

@@ -20,13 +20,12 @@ const documentation = /^(?:(?:fanotes\/)?[^/]+\.md$|fanotes\/docs\/|android\/(?:
 const versionFiles = new Set([
   'fanotes/package.json',
   'fanotes/package-lock.json',
-  'fanotes/src-tauri/tauri.conf.json',
   'android/app/build.gradle.kts',
   'android/companion/build.gradle.kts',
 ])
 
 function versionIndependent(file, data) {
-  if (file === 'fanotes/package.json' || file === 'fanotes/package-lock.json' || file === 'fanotes/src-tauri/tauri.conf.json') {
+  if (file === 'fanotes/package.json' || file === 'fanotes/package-lock.json') {
     const value = JSON.parse(data)
     delete value.version
     if (file.endsWith('package-lock.json') && value.packages?.['']) delete value.packages[''].version
@@ -40,6 +39,8 @@ function versionIndependent(file, data) {
 }
 
 function affects(platform, file) {
+  // The Tauri shell was removed on 2026-12-08 and never shipped: deleting it changes no build.
+  if (file.startsWith('fanotes/src-tauri/')) return false
   if (documentation.test(file) || file.startsWith('.github/') ||
       /^fanotes\/scripts\/(?:check-|beta-platform-assets\.mjs$|next-beta-version\.mjs$|write-update-manifests\.mjs$)/u.test(file)) return false
   if (desktop(platform)) {
@@ -52,8 +53,7 @@ function affects(platform, file) {
       (!file.startsWith('fanotes/') || file === 'fanotes/scripts/android-version-code.mjs')
   }
   return !file.startsWith('android/companion/') && !file.startsWith('fanotes-site/') &&
-    !file.startsWith('fanotes/electron/') && !file.startsWith('fanotes/native-') &&
-    !file.startsWith('fanotes/src-tauri/')
+    !file.startsWith('fanotes/electron/') && !file.startsWith('fanotes/native-')
 }
 
 export function unchanged(platform, tag, sha) {

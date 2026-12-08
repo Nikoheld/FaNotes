@@ -199,7 +199,8 @@ const pdfLiteral = (value: string) => {
 }
 
 const wrapNoteLines = (note: string) => {
-  const rows = note.replace(/\u0000/gu, '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n').split('\n')
+  // The built-in font has no tab glyph (it printed as "?"), so a tab becomes four spaces.
+  const rows = note.replace(/\u0000/gu, '').replace(/\t/gu, '    ').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n').split('\n')
   const lines: string[] = []
   const width = 90
   for (const row of rows) {

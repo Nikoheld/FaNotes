@@ -56,7 +56,7 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   assert.match(openCodeMessage.headers.authorization, /^Basic /u)
   assert.throws(() => normalizeLocalUrl('https://example.com', 'ollama'), /localhost|privaten LAN/u)
 
-  // Shared privacy vectors (also read by crates/fanotes-host/src/policy.rs):
+  // Shared privacy vectors:
   // only real loopback, RFC 1918, link-local and fc00::/7 literals are local.
   const { isLocalAiHostname } = require('../electron/localAiHost.mjs')
   const hostVectors = JSON.parse(await fs.readFile(path.join(__dirname, 'fixtures', 'local-ai-hosts.json'), 'utf8')).cases
@@ -254,7 +254,8 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   assert.match(panel, /Grok Build ist verbunden/u)
   assert.match(panel, /grokUsage === 'build' \? 'Abo' : 'API'/u)
   assert.match(app, /ai: hasConnectedAiProvider\(settings\) \? \{[^\n]*aria: 'AI-Aktionen öffnen'[^\n]*short: 'AI'/u)
-  for (const key of ['ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword']) assert.match(browserApi, new RegExp(`delete safeSettings\\.${key}`, 'u'))
+  for (const key of ['ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword']) assert.match(require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'lib', 'serverBackupSettings.ts'), 'utf8'), new RegExp(`'${key}'`, 'u'))
+  assert.match(browserApi, /settingsForServerBackup\(settings\)/u)
   assert.match(browserProvider, /connection\.grokUsage === 'build'/u)
   assert.match(browserProvider, /Desktop-App/u)
   assert.match(require('node:fs').readFileSync(path.join(__dirname, '..', 'electron', 'secret-settings.cjs'), 'utf8'), /safeStorage\.encryptString/u)
