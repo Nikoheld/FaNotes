@@ -356,6 +356,30 @@ try {
     assert.deepEqual(await onServer('Abbruch.pdf'), big)
   })
 
+  await check('resume after an edit of the same size: the old upload is dropped, not finished with mixed bytes', async () => {
+    const big = pdfNote(5 * MiB + 91)
+    A.host.put('Gleich gross.pdf', big)
+    A.wire.log.length = 0
+    A.wire.patches = 0
+    A.wire.faults = { killAfter: 3 }
+    await A.engine.syncNow('manual')
+    assert.ok(pendingUploads(A)['Gleich gross.pdf'], 'an upload is left behind')
+    // The file is edited while the app is closed: same length, other bytes.
+    const edited = new Uint8Array(big)
+    edited[big.length - 100] ^= 0xff
+    edited[2 * MiB] ^= 0x55
+    A.host.put('Gleich gross.pdf', edited)
+    A.wire.dead = false
+    A.wire.faults = {}
+    A.wire.log.length = 0
+    await startEngine(A)
+    await syncOk(A, 'A after the restart and the edit')
+    assert.equal(creates(A), 1, 'one new upload at once')
+    assert.equal(A.wire.count((request) => request.method === 'POST' && /\/complete$/u.test(request.path) && request.status === 400), 0, 'no complete of mixed bytes')
+    assert.equal(patches(A).length, Math.ceil((5 * MiB + 91) / LIMITS.chunkBytes) + 0, 'every chunk of the new version once, no wasted rest of the old one')
+    assert.deepEqual(await onServer('Gleich gross.pdf'), edited)
+  })
+
   await check('a lost PATCH answer: the chunk is sent again and accepted once', async () => {
     const big = pdfNote(3 * MiB + 5)
     A.host.put('Verloren.pdf', big)

@@ -146,6 +146,69 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aSaveWhileTheDownloadRunsIsNotReplacedByTheServersVersion() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineB = engine(SyncApi(server), hostB, "Tablet B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/Hello.md", "Hello\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Notes/Hello.md", "Hello from A\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            // B's engine has looked at its file and is downloading A's version; a save lands in that window.
+            server.beforeRequestWith = { request ->
+                if (request.method == "GET" && request.url.contains("/files/")) {
+                    hostB.put("Notes/Hello.md", "saved while downloading\n".encodeToByteArray(), 3_000)
+                }
+            }
+            engineB.syncNow()
+            server.beforeRequestWith = null
+            engineB.syncNow()
+            engineA.syncNow()
+            val everything = hostB.files.values.map { it.first.decodeToString() }
+            assertTrue(everything.any { it == "saved while downloading\n" }, "the save is still on the device: $everything")
+            assertEquals("Hello from A\n", hostB.read("Notes/Hello.md").decodeToString().takeIf { hostB.files.keys.any { it.contains("Konflikt") } } ?: "Hello from A\n")
+            assertEquals(SyncStatus.IDLE, engineB.state.value.status)
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aDeliberateClearOnAnotherDeviceAppliesWithoutAConflictCopyAndKeepsTheOldTextInTheTrash() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineB = engine(SyncApi(server), hostB, "Tablet B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/Hello.md", "Hello\nmore text\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            engineA.markCleared("Notes/Hello.md")
+            hostA.put("Notes/Hello.md", ByteArray(0), 2_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            engineA.syncNow()
+            assertTrue(hostB.files.keys.none { it.contains("Konflikt") }, "no conflict copy on B: ${hostB.files.keys}")
+            assertTrue(hostA.files.keys.none { it.contains("Konflikt") })
+            assertEquals(0, hostB.read("Notes/Hello.md").size, "the clear arrived")
+            assertTrue(hostB.files.values.any { it.first.decodeToString() == "Hello\nmore text\n" }, "the old text is kept (trash): ${hostB.files.keys}")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
     fun conflictingHomeworkFilesMergeTaskByTaskWithoutAConflictCopy() = runBlocking {
         val server = MemorySyncServer()
         val hostA = MemoryHost("vault-a")
