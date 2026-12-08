@@ -32,6 +32,33 @@ const resolveNow = (now) => {
   return Date.now()
 }
 
+const SNAPSHOT_ID = /^[A-Za-z0-9._-]+$/u
+
+/**
+ * One operation at a time per history folder. Every operation reads the index, changes it and writes it back, so
+ * two overlapping ones (a save and the history panel, say) would lose each other's entry and leave an orphan file.
+ */
+const queues = new Map()
+const exclusive = (directory, task) => {
+  const previous = queues.get(directory) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const tail = run.catch(() => {})
+  queues.set(directory, tail)
+  tail.then(() => { if (queues.get(directory) === tail) queues.delete(directory) })
+  return run
+}
+
+/** Writes `data` and flushes it to disk, so an index never points at a file that a crash left empty. */
+const writeSynced = async (target, data) => {
+  const handle = await fsp.open(target, 'w', 0o600)
+  try {
+    await handle.writeFile(data, 'utf8')
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
 const snapshotFileName = (entry) => `${entry.id}${entry.ext === '.famd' ? '.famd' : '.md'}`
 
 const readIndex = async (directory) => {
@@ -39,6 +66,8 @@ const readIndex = async (directory) => {
     const raw = await fsp.readFile(indexPath(directory), 'utf8')
     const parsed = JSON.parse(raw)
     if (!parsed || parsed.format !== 'fanotes-history-v1' || !Array.isArray(parsed.snapshots)) return { format: 'fanotes-history-v1', snapshots: [] }
+    // An entry that is not an object with a plain id would crash every later pass, or name a file outside this folder.
+    parsed.snapshots = parsed.snapshots.filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string' && SNAPSHOT_ID.test(entry.id))
     return parsed
   } catch (error) {
     // A missing or unreadable index starts empty. An I/O error must not: the
@@ -52,9 +81,14 @@ const readIndex = async (directory) => {
 
 const writeIndex = async (directory, index) => {
   await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
-  const temporary = path.join(directory, `.index-${process.pid}.tmp`)
-  await fsp.writeFile(temporary, `${JSON.stringify(index, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  await renameWithRetry(temporary, indexPath(directory))
+  const temporary = path.join(directory, `.index-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`)
+  try {
+    await writeSynced(temporary, `${JSON.stringify(index, null, 2)}\n`)
+    await renameWithRetry(temporary, indexPath(directory))
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const deleteSnapshotFiles = async (directory, entry) => {
@@ -85,7 +119,7 @@ const commitIndex = async (directory, index, snapshots, removed) => {
   for (const entry of removed) await deleteSnapshotFiles(directory, entry)
 }
 
-const recordNoteHistorySnapshot = async (vaultRoot, relativePath, content, options = {}) => {
+const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, options = {}) => {
   const text = typeof content === 'string' ? content : ''
   const companion = typeof options.companion === 'string' && options.companion.trim() ? options.companion : ''
   const nowMs = resolveNow(options.now)
@@ -139,14 +173,13 @@ const recordNoteHistorySnapshot = async (vaultRoot, relativePath, content, optio
   }
   const primaryPath = path.join(directory, snapshotFileName(entry))
   const companionPath = canStoreCompanion ? path.join(directory, `${id}.famd`) : ''
-  await fsp.writeFile(primaryPath, text, { encoding: 'utf8', mode: 0o600 })
-  if (companionPath) {
-    try {
-      await fsp.writeFile(companionPath, companion, { encoding: 'utf8', mode: 0o600 })
-    } catch (error) {
-      await fsp.rm(primaryPath, { force: true }).catch(() => {})
-      throw error
-    }
+  try {
+    await writeSynced(primaryPath, text)
+    if (companionPath) await writeSynced(companionPath, companion)
+  } catch (error) {
+    await fsp.rm(primaryPath, { force: true }).catch(() => {})
+    if (companionPath) await fsp.rm(companionPath, { force: true }).catch(() => {})
+    throw error
   }
   const next = [...kept, entry]
   index.path = relativePath
@@ -159,8 +192,17 @@ const recordNoteHistorySnapshot = async (vaultRoot, relativePath, content, optio
   }
 }
 
-const listNoteHistory = async (vaultRoot, relativePath, now = Date.now()) => {
+const recordNoteHistorySnapshot = (vaultRoot, relativePath, content, options = {}) => exclusive(
+  snapshotDir(vaultRoot, relativePath),
+  () => recordNoteHistorySnapshotNow(vaultRoot, relativePath, content, options),
+)
+
+const listNoteHistory = (vaultRoot, relativePath, now = Date.now()) => {
   const directory = snapshotDir(vaultRoot, relativePath)
+  return exclusive(directory, () => listNoteHistoryNow(directory, now))
+}
+
+const listNoteHistoryNow = async (directory, now) => {
   const index = await readIndex(directory)
   const nowMs = resolveNow(now)
   const { kept, removed } = await applyRetention(directory, index, nowMs)
@@ -193,12 +235,12 @@ const readNoteHistory = async (vaultRoot, relativePath, snapshotId) => {
   return result
 }
 
-const pruneHistoryDirectory = async (directory, nowMs = Date.now()) => {
+const pruneHistoryDirectory = (directory, nowMs = Date.now()) => exclusive(directory, async () => {
   const index = await readIndex(directory)
   const { kept, removed } = await applyRetention(directory, index, nowMs)
   if (removed.length === 0 && !indexesDiffer(index.snapshots, kept)) return
   await commitIndex(directory, index, kept, removed)
-}
+})
 
 const pruneVaultHistory = async (vaultRoot, now = Date.now()) => {
   const root = historyRoot(vaultRoot)
@@ -264,11 +306,11 @@ const historyFoldersFor = async (vaultRoot, relativePath, nested = false) => {
   return [...found.values()]
 }
 
-const rewriteIndexPath = async (directory, notePath) => {
+const rewriteIndexPath = (directory, notePath) => exclusive(directory, async () => {
   const index = await readIndex(directory)
   index.path = notePath
   await writeIndex(directory, index)
-}
+})
 
 /**
  * Moves the version history along with a renamed or moved note (or every note of a folder).

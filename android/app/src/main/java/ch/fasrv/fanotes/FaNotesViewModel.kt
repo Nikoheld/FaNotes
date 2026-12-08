@@ -318,6 +318,23 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val vaultLabel = _vaultLabel.asStateFlow()
     val canvasToken = MutableStateFlow(0)
     val glyphSamples = MutableStateFlow<List<GlyphSample>>(emptyList())
+    /** Completes when the saved letter samples are loaded: an edit before that would write over them. */
+    private val glyphLoaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val glyphMutex = Mutex()
+
+    /**
+     * Changes the letter samples and saves the library, one edit at a time and only after the stored samples are loaded
+     * (an edit made first used to replace the library with just itself, and two quick edits could write out of order).
+     */
+    suspend fun editGlyphLibrary(change: (List<GlyphSample>) -> List<GlyphSample>) {
+        glyphLoaded.await()
+        glyphMutex.withLock {
+            val next = change(glyphSamples.value)
+            glyphSamples.value = next
+            withContext(Dispatchers.IO) { graph.writeGlyphLibrary(if (next.isEmpty()) "" else encodeGlyphLibrary(next)) }
+        }
+        graph.handwritingLearning.request()
+    }
     /** Handwriting recognition, math solver and checker, the invisible transcript (RecognitionController). */
     val recognition by lazy { RecognitionController(this, graph, viewModelScope) }
     val textHandOpen = MutableStateFlow(false)
@@ -347,7 +364,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var dirty = false
     private val saveMutex = Mutex()
     private val worksheetBoxMutex = Mutex()
-    @Volatile private var worksheetBoxGeneration = 0
+    /** The newest edit of each text box: an older queued write of the same box is skipped, other boxes still write. */
+    private val worksheetBoxGenerations = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     init {
         val pen = ch.fasrv.fanotes.desk.penSettings(graph.readDesk())
@@ -363,6 +381,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { graph.loadGlyphLibrary() }.getOrDefault(ch.fasrv.fanotes.ink.GlyphLibraryLoad(emptyList()))
             }
             glyphSamples.value = load.samples
+            glyphLoaded.complete(Unit)
             load.keptAside?.let { message.value = "Die gespeicherten Schriftzeichen waren beschädigt. Die Datei wurde als ${it.name} beiseitegelegt." }
         }
 
@@ -569,6 +588,34 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val raw = graph.vault.read(path) ?: return empty
         return parseVaultMetaOrNull(raw.decodeToString(), parse) ?: throw UnreadableVaultFileException(path)
     }
+
+    private val folderColorsMutex = Mutex()
+
+    /**
+     * Changes the folder colours on disk: one writer at a time, from what the file holds now (a synced newer copy is
+     * kept). A file that exists but cannot be read is left alone, not replaced by a near-empty map (data loss), and the
+     * user is told. Returns the colours to show.
+     */
+    private suspend fun changeFolderColors(change: (Map<String, String>) -> Map<String, String>): Map<String, String> =
+        folderColorsMutex.withLock {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val base = readVaultMetaForWrite(FOLDER_COLORS_PATH, emptyMap(), ::parseFolderColors)
+                    val next = runCatching { change(base) }.getOrDefault(base)
+                    if (next != base) graph.vault.write(FOLDER_COLORS_PATH, serializeFolderColors(next).encodeToByteArray())
+                    next
+                } catch (_: UnreadableVaultFileException) {
+                    null
+                }
+            }
+            if (result == null) {
+                message.value = "Die Ordnerfarben konnten nicht gelesen werden und bleiben unverändert."
+                folderColors.value
+            } else {
+                folderColors.value = result
+                result
+            }
+        }
 
     /** Files that arrived from outside (Files app, another sync tool) and were not opened yet. */
     val newPaths = MutableStateFlow<Set<String>>(emptySet())
@@ -2120,12 +2167,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             message.value = withContext(Dispatchers.IO) {
                 runCatching {
-                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
-                        ?: error(PDF_EXPORT_FAILED)
+                    // Rendered first: opening the target with "wt" truncates it, so a failure while rendering must not
+                    // leave the user's earlier file empty.
+                    val rendered = java.io.ByteArrayOutputStream()
                     val metrics = ch.fasrv.fanotes.desk.editorMetrics(effectiveDesk())
-                    stream.use {
+                    run {
                         writeNotePdf(
-                            it, visible, document, pages, boxes, marks, links,
+                            rendered, visible, document, pages, boxes, marks, links,
                             fontSizePx = metrics.fontSizePx.toFloat(),
                             lineHeight = metrics.lineHeight.toFloat(),
                             contentWidthPx = ch.fasrv.fanotes.desk.effectiveContentWidth(
@@ -2138,6 +2186,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             showLineNumbers = metrics.showLineNumbers,
                         )
                     }
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+                        ?: error(PDF_EXPORT_FAILED)
+                    stream.use { rendered.writeTo(it) }
                     PDF_EXPORT_SAVED
                 }.getOrElse { PDF_EXPORT_FAILED }
             }
@@ -2232,14 +2283,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             graph.engine.markDeleted(path)
             detachTrashed(path)
-            val colors = ch.fasrv.fanotes.desk.dropFolderColors(folderColors.value, path)
-            if (colors != folderColors.value) {
-                folderColors.value = colors
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        graph.vault.write(FOLDER_COLORS_PATH, serializeFolderColors(colors).encodeToByteArray())
-                    }
-                }
+            if (ch.fasrv.fanotes.desk.dropFolderColors(folderColors.value, path) != folderColors.value) {
+                changeFolderColors { ch.fasrv.fanotes.desk.dropFolderColors(it, path) }
             }
             forgetPaperCamerasUnder(path)
             loadTree()
@@ -2294,6 +2339,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             markdown.value = ""
             foldedHeadings.value = emptySet()
             session.replace(newInkDocument("Note", "dots", isoNow()))
+            // The note is in the trash: an edit made while it was moved is not saved, so no "unsaved" state may stay.
+            dirty = false
+            unsaved.value = false
+            savePhase.value = "saved"
+            graph.busy.clear(EDITOR_BUSY_OWNER)
             openTabs.value.firstOrNull()?.let { openPath(it, force = true) }
         }
     }
@@ -3618,7 +3668,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = invalid
             return
         }
-        val generation = ++worksheetBoxGeneration
+        val generation = worksheetBoxGenerations.merge(id, 1, Int::plus) ?: 1
         val known = worksheetBoxes.value.any { it.box.id == id }
         worksheetBoxes.value = worksheetBoxes.value.map { anchored ->
             if (anchored.box.id == id) anchored.copy(box = anchored.box.copy(text = text)) else anchored
@@ -3627,7 +3677,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ?: open.value?.worksheets?.firstOrNull() ?: return
         viewModelScope.launch {
             worksheetBoxMutex.withLock {
-                if (generation != worksheetBoxGeneration) return@withLock
+                if (generation != worksheetBoxGenerations[id]) return@withLock
                 val latest = worksheetBoxes.value.firstOrNull { it.box.id == id }?.box?.text ?: text
                 withContext(Dispatchers.IO) {
                     val raw = graph.vault.read(".fanotes/worksheets/$worksheet.json")?.decodeToString() ?: return@withContext
@@ -4204,6 +4254,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val aiOpen = MutableStateFlow(false)
     /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
     var aiEditor: AiEditorBridge? = null
+
+    /** The page view that set [aiEditor] and [pageToolAction]; cleared when that page leaves the screen. */
+    var attachedPage: Any? = null
+
+    /** Drops the references to [page] (its Activity context with them) unless a newer page already replaced it. */
+    fun detachPage(page: Any) {
+        if (attachedPage !== page) return
+        attachedPage = null
+        aiEditor = null
+        pageToolAction = null
+    }
     val aiActions = AiActionsController(
         scope = viewModelScope,
         settings = { deskSettings.value },
@@ -5023,13 +5084,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitPath.value?.let { split ->
             remapPath(split, from, to)?.let { moved -> if (moved != split) loadSplit(moved) }
         }
-        val colors = remapFolderColors(folderColors.value, from, to)
-        if (colors != folderColors.value) {
-            folderColors.value = colors
+        if (remapFolderColors(folderColors.value, from, to) != folderColors.value) {
             viewModelScope.launch {
-                withContext(Dispatchers.IO) {
-                    graph.vault.write(FOLDER_COLORS_PATH, serializeFolderColors(colors).encodeToByteArray())
-                }
+                changeFolderColors { remapFolderColors(it, from, to) }
                 graph.engine.notifyLocalChange()
             }
         }
@@ -5421,19 +5478,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importGlyphBytes(bytes: ByteArray) {
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val imported = importGlyphArchive(bytes)
-                    val kept = glyphSamples.value.filter { old -> imported.samples.none { it.id == old.id } }
-                    val merged = (kept + imported.samples).takeLast(4_000)
-                    graph.writeGlyphLibrary(encodeGlyphLibrary(merged))
-                    val skipped = if (imported.warnings.isEmpty()) "" else " ${imported.warnings.size} Einträge übersprungen."
-                    merged to "${imported.samples.size} GlyphenWerk-Zeichen übernommen.$skipped"
+            val outcome = runCatching {
+                val imported = withContext(Dispatchers.IO) { importGlyphArchive(bytes) }
+                editGlyphLibrary { current ->
+                    val kept = current.filter { old -> imported.samples.none { it.id == old.id } }
+                    (kept + imported.samples).takeLast(4_000)
                 }
+                val skipped = if (imported.warnings.isEmpty()) "" else " ${imported.warnings.size} Einträge übersprungen."
+                "${imported.samples.size} GlyphenWerk-Zeichen übernommen.$skipped"
             }
-            outcome.onSuccess { (merged, notice) ->
-                glyphSamples.value = merged
-                graph.handwritingLearning.request()
+            outcome.onSuccess { notice ->
                 message.value = notice
             }.onFailure { error ->
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Das Training konnte nicht gelesen werden.")
@@ -5442,8 +5496,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearGlyphSamples() {
-        glyphSamples.value = emptyList()
-        viewModelScope.launch(Dispatchers.IO) { graph.writeGlyphLibrary(""); graph.handwritingLearning.request() }
+        viewModelScope.launch { editGlyphLibrary { emptyList() } }
         message.value = "Imported letter samples removed. Automatic learning from notes remains available."
     }
 
@@ -6220,7 +6273,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreHistory(snapshotId: String) {
         val note = open.value ?: return
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) { readNoteHistory(graph.vault, historyPathFor(note), snapshotId) }
+            // What is on the page now is saved first (so it stays in the history), and a failed read must not end the app.
+            val file = try {
+                saveNow()
+                withContext(Dispatchers.IO) { readNoteHistory(graph.vault, historyPathFor(note), snapshotId) }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die ältere Version konnte nicht wiederhergestellt werden.")
+                return@launch
+            }
             // The snapshot belongs to the note it was read for; never restore it into another note.
             if (open.value?.path != note.path) return@launch
             val inkSource = file.companion?.takeIf { it.isNotEmpty() } ?: file.content
@@ -6232,6 +6294,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             val restored = stripFamdPayload(file.content)
             updateMarkdown(restored)
+            // An ink-only difference leaves the text equal: the restore must still be saved.
+            noteChanged()
             foldedHeadings.value = foldsForSections(restored, session.document)
             message.value = "Ältere Version wiederhergestellt. Speichern sichert sie."
             historyOpen.value = false
@@ -6248,14 +6312,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setFolderColor(path: String, color: String?) {
         viewModelScope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                val next = runCatching { withFolderColor(folderColors.value, path, color) }.getOrDefault(folderColors.value)
-                if (next != folderColors.value) {
-                    graph.vault.write(FOLDER_COLORS_PATH, serializeFolderColors(next).encodeToByteArray())
-                }
-                next
-            }
-            folderColors.value = updated
+            changeFolderColors { withFolderColor(it, path, color) }
             graph.engine.notifyLocalChange()
         }
     }
@@ -6374,13 +6431,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 val existing = graph.vault.walkFiles().map { it.path }
                 val templates = templatesToSeed(existing, profile)
-                var colors = readVaultMeta(FOLDER_COLORS_PATH, emptyMap(), ::parseFolderColors)
-                for (folder in profileFolders(profile)) {
-                    if (names != null && folder.name !in names) continue
-                    runCatching { graph.store.createFolder("", folder.name) }
-                    colors = withFolderColor(colors, folder.name, folder.color)
-                }
-                graph.vault.write(FOLDER_COLORS_PATH, serializeFolderColors(colors).encodeToByteArray())
+                val chosen = profileFolders(profile).filter { names == null || it.name in names }
+                for (folder in chosen) runCatching { graph.store.createFolder("", folder.name) }
+                changeFolderColors { base -> chosen.fold(base) { colors, folder -> withFolderColor(colors, folder.name, folder.color) } }
                 if (templates.isNotEmpty()) {
                     runCatching { graph.store.createFolder("", TEMPLATES_FOLDER) }
                     for (template in templates) {

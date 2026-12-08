@@ -51,9 +51,12 @@ const isDomainSensitive = (expression: string) => /\/|sqrt\(|log\(|tan\(|asin\(|
 const simplified = (expression: string) => nerdamer(`simplify(${expression})`).text('fractions')
 const isZero = (expression: string) => simplified(expression) === '0'
 const valueEquivalence = (left: string, right: string): boolean | null => {
-  const difference = simplified(`(${left})-(${right})`)
+  const raw = `(${left})-(${right})`
+  const difference = simplified(raw)
   if (difference === '0') return true
-  const variables = variablesFor(difference)
+  // The counterexample search runs on the raw difference: nerdamer's simplify is not reliable for trigonometric
+  // terms (it turns tan(x) - sin(x)/cos(x) into 1), so its output must never be the base of a "wrong" verdict.
+  const variables = variablesFor(raw)
   const samples = [-3, -2, -1, 0, 1, 2, 3]
   for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
     try {
@@ -61,13 +64,17 @@ const valueEquivalence = (left: string, right: string): boolean | null => {
         variable,
         String(samples[(sampleIndex + index * 2) % samples.length]),
       ]))
-      const evaluated = nerdamer(difference, substitutions).evaluate().text('fractions')
-      if (!variablesFor(evaluated).length && !isZero(evaluated)) return false
+      // Numeric, not symbolic: `evaluate()` leaves sin(6) - 2cos(3)sin(3) as text, which never simplifies to 0 and
+      // used to disprove true identities such as 2sin(x)cos(x) = sin(2x).
+      const evaluated = nerdamer(raw, substitutions).evaluate().text('decimals')
+      if (variablesFor(evaluated).length) continue
+      const value = Number(evaluated)
+      if (Number.isFinite(value) && Math.abs(value) > 1e-9) return false
     } catch {
       // Singular sample points are skipped; one valid counterexample is enough to disprove equivalence.
     }
   }
-  return variables.length ? null : false
+  return null
 }
 const sameValue = (left: string, right: string) => valueEquivalence(left, right) === true
 
@@ -264,7 +271,13 @@ export const checkMathSteps = (inputs: string[]): MathCheckResult => {
   }
 
   for (let index = 1; index < normalized.length; index += 1) {
-    const comparison = transitionEquivalence(normalized[index - 1], normalized[index])
+    let comparison: EquivalenceResult
+    try {
+      comparison = transitionEquivalence(normalized[index - 1], normalized[index])
+    } catch {
+      // The CAS can fail inside simplify/solve; that is "not decided", never a verdict or a crash.
+      comparison = { equivalent: null, message: 'Der Algebra-Kern konnte diesen Übergang nicht auswerten.' }
+    }
     if (comparison.equivalent === true) {
       results[index] = { ...results[index], status: 'correct', message: comparison.message }
       continue

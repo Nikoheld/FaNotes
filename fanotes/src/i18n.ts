@@ -461,8 +461,6 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (source === 'Oben') return 'Top'
   if (source === 'Unten') return 'Bottom'
   if (source === 'Auspoppen') return 'Pop out'
-  if (source === 'Notizen') return 'Notes'
-  if (source === 'Offene Notizen') return 'Open notes'
   if (source === 'Experimentell') return 'Experimental'
   if (source === 'Remote Support') return 'Remote Support'
   if (source === 'Sitzung starten') return 'Start session'

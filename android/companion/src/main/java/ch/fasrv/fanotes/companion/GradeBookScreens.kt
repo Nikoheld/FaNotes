@@ -148,10 +148,10 @@ fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit,
     var mark by rememberSaveable { mutableStateOf(existing?.mark?.let { uiMark(it, 3) }.orEmpty()) }
     var weight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) } ?: "1") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.ifBlank { LocalDate.now().toString() } ?: LocalDate.now().toString()) }
-    val number = mark.replace(',', '.').toDoubleOrNull()
-    val factor = weight.replace(',', '.').toDoubleOrNull()
+    val number = parseMarkField(mark)
+    val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
-    val ready = number != null && number.isFinite() && number in 1.0..6.0 && factor != null && factor.isFinite() && factor > 0.0 && iso != null
+    val ready = number != null && factor != null && iso != null
     AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.add_your_mark) else t(R.string.edit_your_mark)) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.counted_in_this_subject_your_promotion_points_an), style = MaterialTheme.typography.bodySmall)
@@ -186,13 +186,13 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
         }
     }
     val parts = drafts.mapNotNull { draft ->
-        val mark = draft.mark.replace(',', '.').toDoubleOrNull()
-        val factor = draft.weight.replace(',', '.').toDoubleOrNull()
-        if (mark == null || mark !in 1.0..6.0 || factor == null || factor <= 0.0) null else CollectivePart(draft.id, draft.title.trim().ifBlank { t(R.string.partial_test_name) }, mark, factor)
+        val mark = parseMarkField(draft.mark)
+        val factor = parseWeightField(draft.weight)
+        if (mark == null || factor == null) null else CollectivePart(draft.id, draft.title.trim().ifBlank { t(R.string.partial_test_name) }, mark, factor)
     }
-    val factor = weight.replace(',', '.').toDoubleOrNull()
+    val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
-    val ready = title.isNotBlank() && parts.size >= 2 && parts.size == drafts.size && factor != null && factor > 0.0 && iso != null
+    val ready = title.isNotBlank() && parts.size >= 2 && parts.size == drafts.size && factor != null && iso != null
     AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.collective_grade) else t(R.string.edit_collective_grade)) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.partial_tests_combine_into_one_sammelnote_only_t), style = MaterialTheme.typography.bodySmall)
@@ -224,10 +224,10 @@ fun GradeAdjustmentDialog(mark: WeightedMark, decimals: Int, existing: GradeAdju
     var overrideMark by rememberSaveable { mutableStateOf(existing?.mark?.let { uiMark(it, 3) }.orEmpty()) }
     var overrideWeight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) }.orEmpty()) }
     var excluded by rememberSaveable { mutableStateOf(existing?.excluded == true) }
-    val parsedMark = overrideMark.replace(',', '.').toDoubleOrNull()
-    val parsedWeight = overrideWeight.replace(',', '.').toDoubleOrNull()
-    val markOk = overrideMark.isBlank() || (parsedMark != null && parsedMark in 1.0..6.0)
-    val weightOk = overrideWeight.isBlank() || (parsedWeight != null && parsedWeight > 0.0)
+    val parsedMark = parseMarkField(overrideMark)
+    val parsedWeight = parseWeightField(overrideWeight)
+    val markOk = overrideMark.isBlank() || parsedMark != null
+    val weightOk = overrideWeight.isBlank() || parsedWeight != null
     AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(mark.label.ifBlank { t(R.string.school_mark) }, maxLines = 2, overflow = TextOverflow.Ellipsis) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.school_mark_weight_the_original_stays_visible_th, uiMark(mark.displayMark, decimals), uiMark(mark.displayWeight)), style = MaterialTheme.typography.bodySmall)

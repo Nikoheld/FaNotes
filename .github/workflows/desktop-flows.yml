@@ -36,6 +36,8 @@ on:
       - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
       - 'fanotes/scripts/check-toolbar-wheel-electron.mjs'
       - 'fanotes/scripts/check-pen-configurator-keyboard-electron.mjs'
+      - 'fanotes/scripts/check-ink-hunt-2-electron.mjs'
+      - 'fanotes/scripts/check-pen-eraser-end.mjs'
       - 'fanotes/scripts/check-pen-buttons-electron.mjs'
       - 'fanotes/src/lib/pen*.ts'
       - 'fanotes/src/lib/tablet*.ts'
@@ -292,6 +294,8 @@ jobs:
         run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
+      - name: Ink hunt 2 (locked active layer, recolour, stretch and move on mixed selections, thin pen at 45 to 800 percent, pen hover, eraser end)
+        run: npm run check:pen-eraser-end && (npm run check:ink-hunt-2-electron || { echo "::warning::ink hunt 2 check failed once; retrying"; npm run check:ink-hunt-2-electron; })
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
         run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
       - name: Note export (unit)

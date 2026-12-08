@@ -57,9 +57,9 @@ const createHost = (id, { caseInsensitive = false } = {}) => {
     async writeSecrets(json) { store.secrets = json },
   }
 }
-const createEngine = (host, name, platform) => {
+const createEngine = (host, name, platform, excluded = []) => {
   const engine = new SyncEngine(new SyncApi(ORIGIN))
-  engine.attach(host, { platform, deviceName: () => name, automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+  engine.attach(host, { platform, deviceName: () => name, automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => excluded, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
   return engine
 }
 
@@ -99,6 +99,29 @@ try {
     assert.equal(hostL2.text('Mathe/Algebra.md'), '# Algebra\n\nGross geschrieben.\n', `${platform}: server copy of the first note`)
     assert.equal(hostL2.text('Mathe/algebra.md'), '# algebra\n\nKlein geschrieben, andere Notiz.\n', `${platform}: server copy of the second note`)
     assert.ok(W.getState().failed.length >= 1, `${platform}: the clashing name is reported`)
+  }
+  // A folder kept on this device is named in any case the user typed: Windows and macOS hold one folder for both.
+  for (const platform of ['win32', 'darwin']) {
+    const hostK = createHost(`k-${platform}`, { caseInsensitive: true })
+    hostK.put('Privat/Geheim.md', '# Geheim\n\nnur hier\n')
+    hostK.put('Offen.md', '# Offen\n')
+    const K = createEngine(hostK, platform, platform, ['privat'])
+    await K.start()
+    await K.register(`fold-${platform}@example.com`, 'korrektes pferd batterie')
+    await K.syncNow()
+    assert.equal(K.getState().status, 'idle', K.getState().error)
+    const hostO = createHost(`o-${platform}`)
+    const O = createEngine(hostO, 'Linux', 'linux')
+    await O.start()
+    await O.login(`fold-${platform}@example.com`, 'korrektes pferd batterie')
+    await O.syncNow()
+    assert.equal(hostO.text('Offen.md'), '# Offen\n', `${platform}: the note outside the kept folder syncs`)
+    assert.equal(hostO.text('Privat/Geheim.md'), null, `${platform}: a folder kept on this device never leaves it, whatever its case in the setting`)
+    // The other way: a Linux folder spelled differently must not land in the kept folder here.
+    hostO.put('PRIVAT/Fremd.md', '# Fremd\n')
+    await O.syncNow()
+    await K.syncNow()
+    assert.equal(hostK.text('Privat/Fremd.md'), null, `${platform}: nothing is written into the kept folder`)
   }
   console.log('check-sync-case-collision: ok')
 } finally {

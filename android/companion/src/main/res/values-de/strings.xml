@@ -1569,7 +1569,6 @@
     <string name="tile_subjects">Fächer</string>
     <string name="tile_absence_left">Absenzpunkte übrig</string>
     <string name="glance_tile_desc">%1$s: %2$s</string>
-    <string name="mensa_more">+%1$d weitere</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Abwesende Lehrpersonen</string>
     <string name="teacher_absences_excursion_inline">auf Exkursion: %1$s</string>

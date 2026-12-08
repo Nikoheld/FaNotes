@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { writeFileAtomic } from './atomic-file.mjs'
 import { createServiceLog } from './service-log.mjs'
 
 export const MAX_PDF_BYTES = 25 * 1024 * 1024
@@ -638,7 +639,7 @@ export const createClassTimetables = (options = {}) => {
       let text
       try { text = (await run('pdftotext', ['-bbox-layout', join(dir, 'source.pdf'), '-'])).stdout } catch { return null }
       const weeks = classWeeksOf(parseTimetableBbox(text))
-      try { await fs.writeFile(join(dir, 'classes.json'), JSON.stringify(weeks), { mode: 0o600 }) } catch { /* served from memory */ }
+      try { await writeFileAtomic(join(dir, 'classes.json'), JSON.stringify(weeks)) } catch { /* served from memory */ }
       return weeks
     })()
     building.set(version, task)
@@ -691,10 +692,9 @@ export const createClassTimetables = (options = {}) => {
     const dir = join(root, version)
     await fs.mkdir(dir, { recursive: true, mode: 0o700 })
     let published = false
-    let pointer = null
     try {
       const source = join(dir, 'source.pdf')
-      await fs.writeFile(source, pdf, { mode: 0o600 })
+      await writeFileAtomic(source, pdf)
       // Page count from the trailer is cheap. A huge file is refused before bbox text is extracted.
       try {
         const info = await run('pdfinfo', [source])
@@ -725,14 +725,11 @@ export const createClassTimetables = (options = {}) => {
         rooms: roomNames,
         warnings: parsed.warnings,
       }
-      await fs.writeFile(join(dir, 'classes.json'), JSON.stringify(classWeeksOf(parsed)), { mode: 0o600 })
-      await fs.writeFile(join(dir, 'rooms.json'), JSON.stringify(parsed.rooms), { mode: 0o600 })
-      await fs.writeFile(join(dir, 'index.json'), JSON.stringify(index), { mode: 0o600 })
-      // The new version is complete: switch the pointer in one rename.
-      pointer = join(root, `current.json.${randomBytes(4).toString('hex')}.tmp`)
-      await fs.writeFile(pointer, JSON.stringify({ version, switchedAt: at.toISOString() }), { mode: 0o600 })
-      await fs.rename(pointer, join(root, 'current.json'))
-      pointer = null
+      await writeFileAtomic(join(dir, 'classes.json'), JSON.stringify(classWeeksOf(parsed)))
+      await writeFileAtomic(join(dir, 'rooms.json'), JSON.stringify(parsed.rooms))
+      await writeFileAtomic(join(dir, 'index.json'), JSON.stringify(index))
+      // The new version is complete: switch the pointer in one atomic replace.
+      await writeFileAtomic(join(root, 'current.json'), JSON.stringify({ version, switchedAt: at.toISOString() }))
       published = true
       indexGeneration += 1
       indexCache = null
@@ -745,7 +742,6 @@ export const createClassTimetables = (options = {}) => {
       report('info', 200, { classes: index.classes.length, rooms: roomNames.length, warnings: index.warnings.length })
       return { uploadedAt: index.uploadedAt, classes: index.classes.length, rooms: roomNames.length, warnings: index.warnings }
     } catch (error) {
-      if (pointer) await fs.rm(pointer, { force: true }).catch(() => undefined)
       // The pointer already names this directory. Deleting it would drop the timetable that is current.
       if (published) throw error
       await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)

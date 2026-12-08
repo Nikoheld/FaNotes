@@ -22,6 +22,7 @@ import type { MathCheckResult } from '../lib/mathChecker'
 import type { MathSolverAction } from '../lib/mathSolver'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from '../lib/spellingResources'
 import { base64ToFloat32, float32ToBase64 } from './codec'
+import { minBy } from '../../../src/lib/extent'
 
 type Mode = 'math' | 'text'
 type Preference = Mode | 'auto'
@@ -173,7 +174,7 @@ const backgroundChunks = (strokes: Stroke[]) => {
   const chunks: Array<{ strokes: Stroke[]; top: number }> = []
   for (let index = 0; index < ordered.length; index += BACKGROUND_RECOGNITION_CHUNK) {
     const slice = ordered.slice(index, index + BACKGROUND_RECOGNITION_CHUNK)
-    chunks.push({ strokes: slice.map((entry) => entry.stroke), top: Math.min(...slice.map((entry) => entry.top)) })
+    chunks.push({ strokes: slice.map((entry) => entry.stroke), top: minBy(slice, (entry) => entry.top) })
   }
   return chunks
 }
