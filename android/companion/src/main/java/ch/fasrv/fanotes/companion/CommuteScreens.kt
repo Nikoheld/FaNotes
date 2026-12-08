@@ -45,7 +45,9 @@ fun CommuteCard(
     val board = remember(ui, nowMs / 60_000) { ui.relevant(nowMs) } ?: return
     val route = ui.routes.firstOrNull { it.id == board.routeId } ?: return
     val shown = remember(board) { boardFocus(board).main }
-    CommuteBoardCard(route, board, nowMs, onOpen = { if (onOpenTrip != null && shown != null) onOpenTrip(route.id, shown) else onOpen(route.id) }, modifier, onRepick = { onRepick(route.id) })
+    // A both-ways card shows two directions: a tap opens the route with both lists, not one trip.
+    val bothWays = route.schedule.mode == ScheduleMode.NEXT
+    CommuteBoardCard(route, board, nowMs, onOpen = { if (!bothWays && onOpenTrip != null && shown != null) onOpenTrip(route.id, shown) else onOpen(route.id) }, modifier, onRepick = { onRepick(route.id) })
 }
 
 @Composable
@@ -62,6 +64,10 @@ private fun CommuteInvite(onAdd: () -> Unit, modifier: Modifier = Modifier) {
 
 @Composable
 fun CommuteBoardCard(route: Route, board: RouteBoard, nowMs: Long, onOpen: () -> Unit, modifier: Modifier = Modifier, onRepick: () -> Unit = {}) {
+    if (route.schedule.mode == ScheduleMode.NEXT) {
+        BothWaysBoardCard(route, board, nowMs, onOpen, modifier)
+        return
+    }
     val scheme = MaterialTheme.colorScheme
     val s = LocalCompanionSemantics.current
     val focus = remember(board) { boardFocus(board) }
@@ -116,6 +122,100 @@ fun CommuteBoardCard(route: Route, board: RouteBoard, nowMs: Long, onOpen: () ->
                 StatusLine(if (at.isBlank()) t(R.string.commute_stale) else t(R.string.commute_stale_since, at), StateTone.Offline)
             }
         }
+        }
+    }
+}
+
+// ── Both ways from now ───────────────────────────────────────────────────────
+
+/** One direction of a both-ways route: its heading and the next trips (see [nextTrips]). */
+data class BothWaysSide(val title: String, val trips: List<Trip>, val back: Boolean)
+
+/** The outbound direction, then the way back when the server sent one (an older server does not). */
+fun bothWaysSides(route: Route, board: RouteBoard, nowMs: Long): List<BothWaysSide> = listOfNotNull(
+    BothWaysSide(t(R.string.commute_direction_to, route.to.name), nextTrips(board.trips, nowMs).distinctBy { it.id.ifBlank { it.departure + it.arrival } }, back = false),
+    board.back?.let { BothWaysSide(t(R.string.commute_direction_back, route.from.name), nextTrips(it.trips, nowMs).distinctBy { trip -> trip.id.ifBlank { trip.departure + trip.arrival } }, back = true) },
+)
+
+/** Old data in either direction: "as of 07:02" from the older of the two. */
+private fun bothWaysStale(board: RouteBoard): String? {
+    val sides = listOfNotNull(board, board.back).filter { it.stale }
+    if (sides.isEmpty()) return null
+    val at = sides.map { isoClock(it.updatedAt) }.filter { it.isNotBlank() }.minOrNull().orEmpty()
+    return if (at.isBlank()) t(R.string.commute_stale) else t(R.string.commute_stale_since, at)
+}
+
+/** The next trip of a direction does not run: said in place, as on the other boards (the next usable trips follow). */
+@Composable
+private fun BothWaysCancelNotice(first: Trip?) {
+    if (first == null || !first.unusable) return
+    CommuteNotice(Icons.Outlined.ErrorOutline,
+        if (first.status == TripStatus.BROKEN) t(R.string.commute_connection_missed) else t(R.string.commute_trip_cancelled),
+        first.issues.firstOrNull { it.kind == "cancelled" || it.kind == "missedTransfer" }?.text.orEmpty(),
+        LocalCompanionSemantics.current.dangerSoft, MaterialTheme.colorScheme.error)
+}
+
+/** Heute: a both-ways route. Per direction the next trip in full and when the one after it leaves. */
+@Composable
+private fun BothWaysBoardCard(route: Route, board: RouteBoard, nowMs: Long, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val sides = bothWaysSides(route, board, nowMs)
+    Surface(onClick = onOpen, color = scheme.surface, shape = MaterialTheme.shapes.extraLarge, modifier = modifier.fillMaxWidth()) {
+        CompositionLocalProvider(LocalOpenCommuteTrip provides null) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(stopTypeIcon(route.from.type), null, Modifier.size(20.dp), tint = scheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text(routeTitle(route), style = MaterialTheme.typography.labelLarge, color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t(R.string.commute_schedule_next_summary), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+            }
+            sides.forEachIndexed { index, side ->
+                if (index > 0) FineDivider()
+                BothWaysCardSide(side, nowMs)
+            }
+            bothWaysStale(board)?.let { StatusLine(it, StateTone.Offline) }
+        }
+        }
+    }
+}
+
+@Composable
+private fun BothWaysCardSide(side: BothWaysSide, nowMs: Long) {
+    val scheme = MaterialTheme.colorScheme
+    val first = side.trips.firstOrNull()
+    val next = side.trips.firstOrNull { !it.unusable }
+    val minutes = next?.let { minutesUntil(it.departure.ifBlank { it.plannedDeparture }, nowMs) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(side.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).semantics { heading() })
+            if (minutes != null && minutes >= -1) Text(commuteInText(minutes), style = MaterialTheme.typography.labelLarge, color = scheme.onSurface, maxLines = 1)
+        }
+        if (first == null) {
+            Text(t(R.string.commute_no_connection), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        } else {
+            CommuteTripSummary(first, showArrival = true)
+            BothWaysCancelNotice(first)
+            val later = side.trips.drop(1).map { isoClock(it.departure.ifBlank { it.plannedDeparture }) }.filter { it.isNotBlank() }
+            if (later.isNotEmpty()) Text(t(R.string.commute_then, later.joinToString(" · ")), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Route detail of a both-ways route: per direction its heading and the next trips as cards; no paging. */
+private fun LazyListScope.bothWaysDetailItems(route: Route, board: RouteBoard, nowMs: Long) {
+    bothWaysStale(board)?.let { stale -> item(key = "stale") { StatusLine(stale, StateTone.Offline) } }
+    bothWaysSides(route, board, nowMs).forEachIndexed { index, side ->
+        item(key = "side:$index") {
+            Text(side.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
+        }
+        side.trips.firstOrNull()?.takeIf { it.unusable }?.let { first -> item(key = "side:$index:cancelled") { BothWaysCancelNotice(first) } }
+        if (side.trips.isEmpty()) item(key = "side:$index:none") {
+            Text(t(R.string.commute_no_connection), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        itemsIndexed(side.trips, key = { _, trip -> "side:$index:" + trip.id.ifBlank { trip.departure + trip.arrival } }) { _, trip ->
+            CommuteTripCard(trip, nowMs = nowMs, modifier = Modifier.padding(bottom = 10.dp))
         }
     }
 }
@@ -202,6 +302,8 @@ fun LazyListScope.commuteDetailItems(
     }
     if (board == null) {
         item(key = "empty") { InfoBanner(t(R.string.commute_no_board), t(R.string.commute_no_board_body)) }
+    } else if (route.schedule.mode == ScheduleMode.NEXT) {
+        bothWaysDetailItems(route, board, nowMs)
     } else {
         val focus = boardFocus(board)
         val pinned = focus.kind != FocusKind.PLAIN

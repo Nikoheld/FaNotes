@@ -869,9 +869,17 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
 
 export const serializeShareDirectory = (directory: ShareDirectory) => JSON.stringify(directory)
 
-export const rememberShare = (directory: ShareDirectory, record: ShareLinkRecord): ShareDirectory => ({
-  shares: [record, ...directory.shares.filter((share) => share.id !== record.id)].slice(0, 30),
-})
+const SHARE_LIST_CAP = 30
+
+/**
+ * Newest first. The list is capped, but only stopped links fall off: a live link's owner key lives in this list, and
+ * without it the link could no longer be stopped from the app.
+ */
+export const rememberShare = (directory: ShareDirectory, record: ShareLinkRecord): ShareDirectory => {
+  const all = [record, ...directory.shares.filter((share) => share.id !== record.id)]
+  let room = Math.max(0, SHARE_LIST_CAP - all.filter((share) => !share.stopped).length)
+  return { shares: all.filter((share) => !share.stopped || (room > 0 && room--)) }
+}
 
 export const markShareStopped = (directory: ShareDirectory, id: string): ShareDirectory => ({
   shares: directory.shares.map((share) => share.id === id ? { ...share, stopped: true } : share),

@@ -701,6 +701,20 @@ export async function recognizeInk(
     }
     const lineDecode = performance.now() - decodeStarted
     decodeMs += lineDecode
+    // Renders `source` with `variantStyle`, reads it with the model and decodes it in the line's language.
+    // Null when the render is empty or the model does not match the manifest.
+    const readVariant = async (source: Float64Array, variantStyle: InkStyle) => {
+      const variantImage = renderLine(source, reference, variantStyle)
+      if (!variantImage) return null
+      const inferenceStarted = performance.now()
+      const variantRun = await infer(variantImage, threads, usePersonalModel)
+      inferenceMs += performance.now() - inferenceStarted
+      if (variantRun.classes !== engine.classes) return null
+      const decodeStarted = performance.now()
+      const variantDecoded = decodeLine(engine, variantRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
+      decodeMs += performance.now() - decodeStarted
+      return { image: variantImage, decoded: variantDecoded }
+    }
     let activeImage = image
     let activePenWidth = style.penWidth
     let activeScale = style.scale
@@ -766,29 +780,23 @@ export async function recognizeInk(
         if (!edits || (spliceBest && retryScore <= spliceBest.score)) continue
         spliceBest = { score: retryScore, decoded: retryDecoded, image: retryImage, penWidth: variant.penWidth, scale: variant.scale, edits }
       }
-      const narrowImage = renderLine(packed, reference, { ...style, penWidth: DEFAULT_INK_STYLE.penWidth, extraShear: 0, scale: 1, stretchX: NARROW_STRETCH })
-      if (narrowImage) {
-        const narrowInferenceStarted = performance.now()
-        const narrowRun = await infer(narrowImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - narrowInferenceStarted
-        if (narrowRun.classes === engine.classes) {
-          const narrowDecodeStarted = performance.now()
-          const narrowDecoded = decodeLine(engine, narrowRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - narrowDecodeStarted
-          const narrowScore = narrowDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (
-            narrowScore >= baseScore + NARROW_STRETCH_MARGIN
-            && narrowScore > bestScore
-            && stretchedReadingKeepsKnownWords(baseText, narrowDecoded.text, known)
-          ) {
-            decoded = narrowDecoded
-            activeImage = narrowImage
-            activePenWidth = DEFAULT_INK_STYLE.penWidth
-            activeScale = 1
-            activeShear = 0
-            activeStretch = NARROW_STRETCH
-            bestScore = narrowScore
-          }
+      const narrowRead = await readVariant(packed, { ...style, penWidth: DEFAULT_INK_STYLE.penWidth, extraShear: 0, scale: 1, stretchX: NARROW_STRETCH })
+      if (narrowRead) {
+        const narrowImage = narrowRead.image
+        const narrowDecoded = narrowRead.decoded
+        const narrowScore = narrowDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (
+          narrowScore >= baseScore + NARROW_STRETCH_MARGIN
+          && narrowScore > bestScore
+          && stretchedReadingKeepsKnownWords(baseText, narrowDecoded.text, known)
+        ) {
+          decoded = narrowDecoded
+          activeImage = narrowImage
+          activePenWidth = DEFAULT_INK_STYLE.penWidth
+          activeScale = 1
+          activeShear = 0
+          activeStretch = NARROW_STRETCH
+          bestScore = narrowScore
         }
       }
     }
@@ -822,25 +830,19 @@ export async function recognizeInk(
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
-      const shearImage = renderLine(packed, reference, { ...style, extraShear: INK_SHEAR_RETRY })
-      if (shearImage) {
-        const shearInferenceStarted = performance.now()
-        const shearRun = await infer(shearImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - shearInferenceStarted
-        if (shearRun.classes === engine.classes) {
-          const shearDecodeStarted = performance.now()
-          const shearDecoded = decodeLine(engine, shearRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - shearDecodeStarted
-          const shearScore = shearDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (
-            shearScore >= baseScore + SHEAR_SCORE_MARGIN
-            && shearReadingRewritesTwoWords(baseText, shearDecoded.text)
-          ) {
-            decoded = shearDecoded
-            activeImage = shearImage
-            activeShear = INK_SHEAR_RETRY
-            stitched = null
-          }
+      const shearRead = await readVariant(packed, { ...style, extraShear: INK_SHEAR_RETRY })
+      if (shearRead) {
+        const shearImage = shearRead.image
+        const shearDecoded = shearRead.decoded
+        const shearScore = shearDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (
+          shearScore >= baseScore + SHEAR_SCORE_MARGIN
+          && shearReadingRewritesTwoWords(baseText, shearDecoded.text)
+        ) {
+          decoded = shearDecoded
+          activeImage = shearImage
+          activeShear = INK_SHEAR_RETRY
+          stitched = null
         }
       }
     }
@@ -849,47 +851,35 @@ export async function recognizeInk(
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
-      const grownImage = renderLine(packed, reference, { ...style, extraShear: 0, scale: LARGER_SCALE })
-      if (grownImage) {
-        const grownInferenceStarted = performance.now()
-        const grownRun = await infer(grownImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - grownInferenceStarted
-        if (grownRun.classes === engine.classes) {
-          const grownDecodeStarted = performance.now()
-          const grownDecoded = decodeLine(engine, grownRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - grownDecodeStarted
-          const grownScore = grownDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (
-            grownScore > baseScore
-            && largerScaleGrowsOneWord(baseText, grownDecoded.text, (word) => wordIsKnown(lineLanguage, word))
-          ) {
-            decoded = grownDecoded
-            activeImage = grownImage
-            activeScale = LARGER_SCALE
-            activeShear = 0
-            stitched = null
-          }
+      const grownRead = await readVariant(packed, { ...style, extraShear: 0, scale: LARGER_SCALE })
+      if (grownRead) {
+        const grownImage = grownRead.image
+        const grownDecoded = grownRead.decoded
+        const grownScore = grownDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (
+          grownScore > baseScore
+          && largerScaleGrowsOneWord(baseText, grownDecoded.text, (word) => wordIsKnown(lineLanguage, word))
+        ) {
+          decoded = grownDecoded
+          activeImage = grownImage
+          activeScale = LARGER_SCALE
+          activeShear = 0
+          stitched = null
         }
       }
     }
     if (defaultPen && decoded.text === baseText && hasOneOddLetterGroup(decoded.text)) {
-      const groupImage = renderLine(packed, reference, { ...style, penWidth: DEFAULT_INK_STYLE.penWidth, extraShear: 0, scale: NARROW_SCALE, stretchX: 1 })
-      if (groupImage) {
-        const groupInferenceStarted = performance.now()
-        const groupRun = await infer(groupImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - groupInferenceStarted
-        if (groupRun.classes === engine.classes) {
-          const groupDecodeStarted = performance.now()
-          const groupDecoded = decodeLine(engine, groupRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - groupDecodeStarted
-          const grouped = tripleLetterFromNarrowGreedy(decoded.text, groupDecoded.greedyText)
-          if (grouped) {
-            const rewritten = rewriteSameLengthWord(decoded.characters, grouped.index, grouped.to)
-            const nextText = textWithWordEdits(decoded.text, [grouped])
-            if (rewritten && nextText !== decoded.text) {
-              decoded = { ...decoded, text: nextText, characters: rewritten }
-              stitched = null
-            }
+      const groupRead = await readVariant(packed, { ...style, penWidth: DEFAULT_INK_STYLE.penWidth, extraShear: 0, scale: NARROW_SCALE, stretchX: 1 })
+      if (groupRead) {
+        const groupImage = groupRead.image
+        const groupDecoded = groupRead.decoded
+        const grouped = tripleLetterFromNarrowGreedy(decoded.text, groupDecoded.greedyText)
+        if (grouped) {
+          const rewritten = rewriteSameLengthWord(decoded.characters, grouped.index, grouped.to)
+          const nextText = textWithWordEdits(decoded.text, [grouped])
+          if (rewritten && nextText !== decoded.text) {
+            decoded = { ...decoded, text: nextText, characters: rewritten }
+            stitched = null
           }
         }
       }
@@ -900,26 +890,20 @@ export async function recognizeInk(
       && firstLetter
       && firstLetter !== firstLetter.toUpperCase()
     ) {
-      const capitalImage = renderLine(packed, reference, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: NARROW_SCALE })
-      if (capitalImage) {
-        const capitalInferenceStarted = performance.now()
-        const capitalRun = await infer(capitalImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - capitalInferenceStarted
-        if (capitalRun.classes === engine.classes) {
-          const capitalDecodeStarted = performance.now()
-          const capitalDecoded = decodeLine(engine, capitalRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - capitalDecodeStarted
-          const capitalScore = capitalDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (
-            capitalScore >= currentScore + FIRST_LETTER_MARGIN
-            && capitalizesOnlyTheFirstLetter(decoded.text, capitalDecoded.text)
-          ) {
-            decoded = capitalDecoded
-            activeImage = capitalImage
-            activeScale = NARROW_SCALE
-            stitched = null
-          }
+      const capitalRead = await readVariant(packed, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: NARROW_SCALE })
+      if (capitalRead) {
+        const capitalImage = capitalRead.image
+        const capitalDecoded = capitalRead.decoded
+        const capitalScore = capitalDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (
+          capitalScore >= currentScore + FIRST_LETTER_MARGIN
+          && capitalizesOnlyTheFirstLetter(decoded.text, capitalDecoded.text)
+        ) {
+          decoded = capitalDecoded
+          activeImage = capitalImage
+          activeScale = NARROW_SCALE
+          stitched = null
         }
       }
     }
@@ -927,55 +911,60 @@ export async function recognizeInk(
       defaultPen
       && hasMixedInteriorCase(decoded.text)
     ) {
-      const caseImage = renderLine(packed, reference, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: MIXED_CASE_SCALE })
-      if (caseImage) {
-        const caseInferenceStarted = performance.now()
-        const caseRun = await infer(caseImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - caseInferenceStarted
-        if (caseRun.classes === engine.classes) {
-          const caseDecodeStarted = performance.now()
-          const caseDecoded = decodeLine(engine, caseRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - caseDecodeStarted
-          const caseScore = caseDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (caseScore > currentScore && sameLettersAllowingCapsJoin(decoded.text, caseDecoded.text)) {
-            decoded = caseDecoded
-            activeImage = caseImage
-            activeScale = MIXED_CASE_SCALE
-            stitched = null
-          }
+      const caseRead = await readVariant(packed, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: MIXED_CASE_SCALE })
+      if (caseRead) {
+        const caseImage = caseRead.image
+        const caseDecoded = caseRead.decoded
+        const caseScore = caseDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (caseScore > currentScore && sameLettersAllowingCapsJoin(decoded.text, caseDecoded.text)) {
+          decoded = caseDecoded
+          activeImage = caseImage
+          activeScale = MIXED_CASE_SCALE
+          stitched = null
         }
       }
     }
     if (defaultPen && decoded.text.includes('.]')) {
-      const bracketImage = renderLine(packed, reference, {
+      const bracketRead = await readVariant(packed, {
         ...style,
         penWidth: activePenWidth,
         extraShear: activeShear,
         scale: activeScale,
         stretchX: BRACKET_STRETCH,
       })
-      if (bracketImage) {
-        const bracketInferenceStarted = performance.now()
-        const bracketRun = await infer(bracketImage, threads, usePersonalModel)
-        inferenceMs += performance.now() - bracketInferenceStarted
-        if (bracketRun.classes === engine.classes) {
-          const bracketDecodeStarted = performance.now()
-          const bracketDecoded = decodeLine(engine, bracketRun.logits, lineLanguage, decoderForLanguage(engine.manifest.decoder, lineLanguage))
-          decodeMs += performance.now() - bracketDecodeStarted
-          const bracketScore = bracketDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
-          if (
-            bracketScore >= currentScore + BRACKET_COMMA_MARGIN
-            && replacesBracketPeriodWithComma(decoded.text, bracketDecoded.text)
-          ) {
-            decoded = bracketDecoded
-            activeImage = bracketImage
-            activeStretch = BRACKET_STRETCH
-            stitched = null
-          }
+      if (bracketRead) {
+        const bracketImage = bracketRead.image
+        const bracketDecoded = bracketRead.decoded
+        const bracketScore = bracketDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        const currentScore = decoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        if (
+          bracketScore >= currentScore + BRACKET_COMMA_MARGIN
+          && replacesBracketPeriodWithComma(decoded.text, bracketDecoded.text)
+        ) {
+          decoded = bracketDecoded
+          activeImage = bracketImage
+          activeStretch = BRACKET_STRETCH
+          stitched = null
         }
       }
+    }
+    // One correction step: applies `edit` to the characters and the text, and drops stitched boxes when it changed anything.
+    const applyWordEdit = (
+      edit: { index: number; from: string; to: string } | null,
+      rewrite: typeof rewriteWord,
+    ) => {
+      if (!edit) return
+      const rewritten = rewrite(decoded.characters, edit.index, edit.to)
+      const nextText = textWithWordEdits(decoded.text, [edit])
+      if (rewritten && nextText !== decoded.text) {
+        decoded = { ...decoded, text: nextText, characters: rewritten }
+        stitched = null
+      }
+    }
+    const adoptCharacters = (characters: Decoded['characters']) => {
+      decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
+      stitched = null
     }
     if (decoded.text !== baseText) {
       const inserted = insertedLetterInOneKnownWord(
@@ -1007,28 +996,14 @@ export async function recognizeInk(
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (pluralEdit) {
-      const rewritten = rewriteWord(decoded.characters, pluralEdit.index, pluralEdit.to)
-      const nextText = textWithWordEdits(decoded.text, [pluralEdit])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(pluralEdit, rewriteWord)
     const letterEdit = oneLetterInALongUnknownWord(
       decoded.text,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
       decoded.greedyText,
     )
-    if (letterEdit) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, letterEdit.index, letterEdit.to)
-      const nextText = textWithWordEdits(decoded.text, [letterEdit])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(letterEdit, rewriteSameLengthWord)
     for (const index of aToAeIndexes(decoded.characters)) {
       const characters = decoded.characters.map((character, characterIndex) => characterIndex === index ? { ...character, char: 'ä' } : character)
       decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
@@ -1061,68 +1036,19 @@ export async function recognizeInk(
       stitched = null
     }
     const adverb = capitalizedSentenceAdverb(decoded.text)
-    if (adverb) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, adverb.index, adverb.to)
-      const nextText = textWithWordEdits(decoded.text, [adverb])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(adverb, rewriteSameLengthWord)
     const loneCap = capitalizeLoneLowercase(decoded.text)
-    if (loneCap) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, loneCap.index, loneCap.to)
-      const nextText = textWithWordEdits(decoded.text, [loneCap])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(loneCap, rewriteSameLengthWord)
     const verbSein = lowercaseVerbSein(decoded.text)
-    if (verbSein) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, verbSein.index, verbSein.to)
-      const nextText = textWithWordEdits(decoded.text, [verbSein])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(verbSein, rewriteSameLengthWord)
     const interior = interiorCapitalNeighbor(decoded.text, (word) => wordIsKnown(lineLanguage, word))
-    if (interior) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, interior.index, interior.to)
-      const nextText = textWithWordEdits(decoded.text, [interior])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(interior, rewriteSameLengthWord)
     const umlautEdit = umlautAndOneOtherLetter(decoded.text, (word) => wordIsKnown(lineLanguage, word))
-    if (umlautEdit) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, umlautEdit.index, umlautEdit.to)
-      const nextText = textWithWordEdits(decoded.text, [umlautEdit])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(umlautEdit, rewriteSameLengthWord)
     const capitalNoun = capitalizedNounAfterDeterminer(decoded.text, (word) => wordIsKnown(lineLanguage, word))
-    if (capitalNoun) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, capitalNoun.index, capitalNoun.to)
-      const nextText = textWithWordEdits(decoded.text, [capitalNoun])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(capitalNoun, rewriteSameLengthWord)
     const nounEdit = nounAfterAttributiveAdjective(decoded.text, (word) => wordIsKnown(lineLanguage, word))
-    if (nounEdit) {
-      const rewritten = rewriteWord(decoded.characters, nounEdit.index, nounEdit.to)
-      const nextText = textWithWordEdits(decoded.text, [nounEdit])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(nounEdit, rewriteWord)
     const defaultStyle = activePenWidth === DEFAULT_INK_STYLE.penWidth
       && activeShear === 0
       && activeScale === 1
@@ -1194,41 +1120,13 @@ export async function recognizeInk(
       }
     }
     const transposed = transposedTraceWord(decoded.text, decoded.greedyText, (word) => wordIsKnown(lineLanguage, word))
-    if (transposed) {
-      const rewritten = rewriteWord(decoded.characters, transposed.index, transposed.to)
-      const nextText = textWithWordEdits(decoded.text, [transposed])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(transposed, rewriteWord)
     const tracedTail = trailingTracedLetter(decoded.text, decoded.greedyText, (word) => wordIsKnown(lineLanguage, word))
-    if (tracedTail) {
-      const rewritten = rewriteWord(decoded.characters, tracedTail.index, tracedTail.to)
-      const nextText = textWithWordEdits(decoded.text, [tracedTail])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(tracedTail, rewriteWord)
     const article = accusativeDer(decoded.text)
-    if (article) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, article.index, article.to)
-      const nextText = textWithWordEdits(decoded.text, [article])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(article, rewriteSameLengthWord)
     const shortCase = lowercaseShortBeamWord(decoded.text, decoded.readings)
-    if (shortCase) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, shortCase.index, shortCase.to)
-      const nextText = textWithWordEdits(decoded.text, [shortCase])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(shortCase, rewriteSameLengthWord)
     const initialCase = lowercaseInitialFromBeam(
       decoded.text,
       decoded.readings,
@@ -1236,183 +1134,60 @@ export async function recognizeInk(
       decoded.characters,
       (word) => exactWords[lineLanguage].has(foldInkWord(word)),
     )
-    if (initialCase) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, initialCase.index, initialCase.to)
-      const nextText = textWithWordEdits(decoded.text, [initialCase])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(initialCase, rewriteSameLengthWord)
     const laterCase = laterDictionaryCaseFromBeam(
       decoded.text,
       decoded.readings,
       lineLanguage,
       (word) => exactWords[lineLanguage].has(foldInkWord(word)),
     )
-    if (laterCase) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, laterCase.index, laterCase.to)
-      const nextText = textWithWordEdits(decoded.text, [laterCase])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(laterCase, rewriteSameLengthWord)
     const adverbCase = lowercaseMidSentenceAdverb(decoded.text, decoded.readings, lineLanguage)
-    if (adverbCase) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, adverbCase.index, adverbCase.to)
-      const nextText = textWithWordEdits(decoded.text, [adverbCase])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(adverbCase, rewriteSameLengthWord)
     const pronoun = capitalizeEnglishPronoun(decoded.text, lineLanguage)
-    if (pronoun) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, pronoun.index, pronoun.to)
-      const nextText = textWithWordEdits(decoded.text, [pronoun])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(pronoun, rewriteSameLengthWord)
     const movedQuote = quoteAfterParenthesis(decoded.characters)
-    if (movedQuote) {
-      decoded = { ...decoded, characters: movedQuote, text: movedQuote.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (movedQuote) adoptCharacters(movedQuote)
     const clubPeriod = periodBeforeCapitals(decoded.characters, lineLanguage)
-    if (clubPeriod) {
-      decoded = { ...decoded, characters: clubPeriod, text: clubPeriod.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (clubPeriod) adoptCharacters(clubPeriod)
     const strayParen = strayParenBeforeCapital(decoded.characters)
-    if (strayParen) {
-      decoded = { ...decoded, characters: strayParen, text: strayParen.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (strayParen) adoptCharacters(strayParen)
     const quoteSpace = spaceBetweenDifferentQuotes(decoded.characters)
-    if (quoteSpace) {
-      decoded = { ...decoded, characters: quoteSpace, text: quoteSpace.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (quoteSpace) adoptCharacters(quoteSpace)
     const closedBracket = closeBracketAfterLetter(decoded.characters)
-    if (closedBracket) {
-      decoded = { ...decoded, characters: closedBracket, text: closedBracket.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (closedBracket) adoptCharacters(closedBracket)
     const symbolSpace = spaceBetweenSymbolRuns(decoded.characters)
-    if (symbolSpace) {
-      decoded = { ...decoded, characters: symbolSpace, text: symbolSpace.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (symbolSpace) adoptCharacters(symbolSpace)
     const tracedBracket = openingBracketFromTrace(decoded.characters, decoded.greedyText)
-    if (tracedBracket) {
-      decoded = { ...decoded, characters: tracedBracket, text: tracedBracket.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (tracedBracket) adoptCharacters(tracedBracket)
     const tracedComma = tracedFinalComma(decoded.characters, decoded.readings, decoded.greedyText)
-    if (tracedComma) {
-      decoded = { ...decoded, characters: tracedComma, text: tracedComma.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (tracedComma) adoptCharacters(tracedComma)
     const splitJoin = splitFunctionWordJoin(decoded.characters, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (splitJoin) {
-      decoded = { ...decoded, characters: splitJoin, text: splitJoin.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (splitJoin) adoptCharacters(splitJoin)
     const repeatedGroup = repeatedLetterGroup(decoded.text)
-    if (repeatedGroup) {
-      const rewritten = rewriteWord(decoded.characters, repeatedGroup.index, repeatedGroup.to)
-      const nextText = textWithWordEdits(decoded.text, [repeatedGroup])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(repeatedGroup, rewriteWord)
     const nearTriple = nearTripleLetterGroup(decoded.text)
-    if (nearTriple) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, nearTriple.index, nearTriple.to)
-      const nextText = textWithWordEdits(decoded.text, [nearTriple])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(nearTriple, rewriteSameLengthWord)
     const loneTriple = loneLetterBesideTriples(decoded.text)
-    if (loneTriple) {
-      const rewritten = rewriteWord(decoded.characters, loneTriple.index, loneTriple.to)
-      const nextText = textWithWordEdits(decoded.text, [loneTriple])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(loneTriple, rewriteWord)
     const afterInitial = capitalizeWordAfterInitial(decoded.text)
-    if (afterInitial) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, afterInitial.index, afterInitial.to)
-      const nextText = textWithWordEdits(decoded.text, [afterInitial])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(afterInitial, rewriteSameLengthWord)
     const compoundJoin = dictionaryJoinFromReading(decoded.characters, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (compoundJoin) {
-      decoded = { ...decoded, characters: compoundJoin, text: compoundJoin.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (compoundJoin) adoptCharacters(compoundJoin)
     const unknownWord = unknownWordFromReading(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (unknownWord) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, unknownWord.index, unknownWord.to)
-      const nextText = textWithWordEdits(decoded.text, [unknownWord])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(unknownWord, rewriteSameLengthWord)
     const extraLetter = oneLetterFromCloseReading(decoded.characters, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (extraLetter) {
-      decoded = { ...decoded, characters: extraLetter, text: extraLetter.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (extraLetter) adoptCharacters(extraLetter)
     const shortTrace = shorterTraceBeforePeriod(decoded.text, decoded.greedyText)
-    if (shortTrace) {
-      const rewritten = rewriteWord(decoded.characters, shortTrace.index, shortTrace.to)
-      const nextText = textWithWordEdits(decoded.text, [shortTrace])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(shortTrace, rewriteWord)
     const tracedEnding = trailingTraceDeletion(decoded.text, decoded.greedyText, (word) => wordIsKnown(lineLanguage, word))
-    if (tracedEnding) {
-      const rewritten = rewriteWord(decoded.characters, tracedEnding.index, tracedEnding.to)
-      const nextText = textWithWordEdits(decoded.text, [tracedEnding])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(tracedEnding, rewriteWord)
     const restoredMit = restoreMitFromTopReading(decoded.characters, decoded.readings)
-    if (restoredMit) {
-      decoded = { ...decoded, characters: restoredMit, text: restoredMit.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (restoredMit) adoptCharacters(restoredMit)
     const allCaps = restoreAllCapsTraceWord(decoded.text, decoded.greedyText, decoded.readings)
-    if (allCaps) {
-      const rewritten = rewriteWord(decoded.characters, allCaps.index, allCaps.to)
-      const nextText = textWithWordEdits(decoded.text, [allCaps])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(allCaps, rewriteWord)
     const joinedReading = joinReadingWithoutSpace(decoded.characters, decoded.readings)
-    if (joinedReading) {
-      decoded = { ...decoded, characters: joinedReading, text: joinedReading.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (joinedReading) adoptCharacters(joinedReading)
     const known = (word: string) => wordIsKnown(lineLanguage, word)
     const unknownCompound = inkWords(decoded.text)
       .map((word, index) => ({ word, index }))
@@ -1453,186 +1228,84 @@ export async function recognizeInk(
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (tracedUnknown) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, tracedUnknown.index, tracedUnknown.to)
-      const nextText = textWithWordEdits(decoded.text, [tracedUnknown])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(tracedUnknown, rewriteSameLengthWord)
     const unlisted = unlistedWordFromReading(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (unlisted) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, unlisted.index, unlisted.to)
-      const nextText = textWithWordEdits(decoded.text, [unlisted])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(unlisted, rewriteSameLengthWord)
     const knownEnding = knownEndingFromReading(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (knownEnding) {
-      const rewritten = rewriteWord(decoded.characters, knownEnding.index, knownEnding.to)
-      const nextText = textWithWordEdits(decoded.text, [knownEnding])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(knownEnding, rewriteWord)
     const tracedShort = tracedShorterKnownWord(
       decoded.text,
       decoded.greedyText,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (tracedShort) {
-      const rewritten = rewriteWord(decoded.characters, tracedShort.index, tracedShort.to)
-      const nextText = textWithWordEdits(decoded.text, [tracedShort])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(tracedShort, rewriteWord)
     const tracedUnlisted = tracedUnlistedWord(
       decoded.text,
       decoded.greedyText,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (tracedUnlisted) {
-      const rewritten = rewriteWord(decoded.characters, tracedUnlisted.index, tracedUnlisted.to)
-      const nextText = textWithWordEdits(decoded.text, [tracedUnlisted])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(tracedUnlisted, rewriteWord)
     const knownSuffix = knownSuffixFromReading(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (knownSuffix) {
-      const rewritten = rewriteWord(decoded.characters, knownSuffix.index, knownSuffix.to)
-      const nextText = textWithWordEdits(decoded.text, [knownSuffix])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(knownSuffix, rewriteWord)
     const joinedClose = joinedReadingFromClose(decoded.characters, decoded.readings)
-    if (joinedClose) {
-      decoded = { ...decoded, characters: joinedClose, text: joinedClose.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (joinedClose) adoptCharacters(joinedClose)
     const knownVowel = knownVowelFromReading(
       decoded.text,
       decoded.greedyText,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (knownVowel) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, knownVowel.index, knownVowel.to)
-      const nextText = textWithWordEdits(decoded.text, [knownVowel])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(knownVowel, rewriteSameLengthWord)
     const camelSplit = camelSplitFromReading(decoded.characters, decoded.greedyText, decoded.readings)
-    if (camelSplit) {
-      decoded = { ...decoded, characters: camelSplit, text: camelSplit.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (camelSplit) adoptCharacters(camelSplit)
     const shortKnown = shortKnownWordFromReading(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))
-    if (shortKnown) {
-      const rewritten = rewriteWord(decoded.characters, shortKnown.index, shortKnown.to)
-      const nextText = textWithWordEdits(decoded.text, [shortKnown])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(shortKnown, rewriteWord)
     const beforeStem = functionWordBeforeStem(decoded.text, decoded.readings, lineLanguage)
-    if (beforeStem) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, beforeStem.index, beforeStem.to)
-      const nextText = textWithWordEdits(decoded.text, [beforeStem])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(beforeStem, rewriteSameLengthWord)
     const knownConsonant = knownConsonantFromReading(
       decoded.text,
       decoded.greedyText,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (knownConsonant) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, knownConsonant.index, knownConsonant.to)
-      const nextText = textWithWordEdits(decoded.text, [knownConsonant])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(knownConsonant, rewriteSameLengthWord)
     const splitEnding = splitAndFinalLetterFromReading(
       decoded.characters,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (splitEnding) {
-      decoded = { ...decoded, characters: splitEnding, text: splitEnding.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (splitEnding) adoptCharacters(splitEnding)
     const greedyDigit = greedyDigitFromTrace(decoded.characters, decoded.greedyText)
-    if (greedyDigit) {
-      decoded = { ...decoded, characters: greedyDigit, text: greedyDigit.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (greedyDigit) adoptCharacters(greedyDigit)
     const endingDigit = endingAndDigitFromReading(
       decoded.characters,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (endingDigit) {
-      decoded = { ...decoded, characters: endingDigit, text: endingDigit.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (endingDigit) adoptCharacters(endingDigit)
     const adjectiveNoun = capitalizedNounAfterAdjective(
       decoded.text,
       decoded.readings,
       lineLanguage,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (adjectiveNoun) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, adjectiveNoun.index, adjectiveNoun.to)
-      const nextText = textWithWordEdits(decoded.text, [adjectiveNoun])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(adjectiveNoun, rewriteSameLengthWord)
     const unlistedEnding = unlistedEndingFromReading(
       decoded.text,
       decoded.greedyText,
       decoded.readings,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (unlistedEnding) {
-      const rewritten = rewriteSameLengthWord(decoded.characters, unlistedEnding.index, unlistedEnding.to)
-      const nextText = textWithWordEdits(decoded.text, [unlistedEnding])
-      if (rewritten && nextText !== decoded.text) {
-        decoded = { ...decoded, text: nextText, characters: rewritten }
-        stitched = null
-      }
-    }
+    applyWordEdit(unlistedEnding, rewriteSameLengthWord)
     const functionTail = greedyFunctionTailJoin(
       decoded.characters,
       decoded.greedyText,
       lineLanguage,
       (word) => wordIsKnown(lineLanguage, word),
     )
-    if (functionTail) {
-      decoded = { ...decoded, characters: functionTail, text: functionTail.map((character) => character.char).join('') }
-      stitched = null
-    }
+    if (functionTail) adoptCharacters(functionTail)
     for (const edit of partialReadingWordEdits(decoded.text, decoded.readings, (word) => wordIsKnown(lineLanguage, word))) {
       const rewritten = rewriteWord(decoded.characters, edit.index, edit.to)
       const nextText = textWithWordEdits(decoded.text, [edit])

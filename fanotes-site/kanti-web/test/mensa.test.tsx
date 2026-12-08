@@ -46,6 +46,13 @@ describe('Mensa card', () => {
     expect(html).toContain('Schüler CHF 10.50')
   })
 
+  it('shows every dish of the day directly, without a collapsed "more" line', () => {
+    const [day] = toMensaFeed(body).days
+    const html = renderToString(<MensaCard day={day} t={STRINGS.de} language="de" />)
+    expect(html).toContain('Risotto')
+    expect(html).toContain('Vegi')
+  })
+
   it('renders a closed day', () => {
     const closed = toMensaFeed(body).days[1]
     expect(renderToString(<MensaCard day={closed} t={STRINGS.de} language="de" />)).toContain('Mensa geschlossen')

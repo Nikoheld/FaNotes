@@ -20,8 +20,12 @@ enum class StopType(val wire: String) {
 
 data class Stop(val id: String = "", val name: String = "", val type: StopType = StopType.OTHER)
 
+/**
+ * When a route is travelled. [NEXT] shows the next connections in both directions from now (the way back is the
+ * route reversed); it has no alerts and no fixed connection. An unknown mode reads as [NONE].
+ */
 enum class ScheduleMode(val wire: String) {
-    NONE("none"), TIMES("times"), FIRST_LESSON("firstLesson"), LAST_LESSON("lastLesson");
+    NONE("none"), TIMES("times"), FIRST_LESSON("firstLesson"), LAST_LESSON("lastLesson"), NEXT("next");
 
     companion object {
         fun of(wire: String?): ScheduleMode = entries.firstOrNull { it.wire == wire } ?: NONE
@@ -270,6 +274,8 @@ data class RouteBoard(
     val pinned: PinnedState? = null,
     /** Pinned route with a lesson change: the earlier way home or the later way to school. */
     val change: Trip? = null,
+    /** Mode [ScheduleMode.NEXT] only: the way back (to → from, vias reversed); null otherwise or on an older server. */
+    val back: RouteBoard? = null,
 )
 
 data class Provider(val name: String = "", val occupancy: String = "", val formation: Boolean = false)
@@ -440,7 +446,8 @@ private fun parsePinned(obj: JsonValue.Obj?): PinnedState? {
     )
 }
 
-fun parseRouteBoard(obj: JsonValue.Obj): RouteBoard = RouteBoard(
+/** [nested]: reading [RouteBoard.back], which has no way back of its own. */
+fun parseRouteBoard(obj: JsonValue.Obj, nested: Boolean = false): RouteBoard = RouteBoard(
     routeId = obj.str("routeId"),
     target = parseTarget(obj.obj("target")),
     trips = obj.objects("trips").map(::parseTrip),
@@ -450,6 +457,7 @@ fun parseRouteBoard(obj: JsonValue.Obj): RouteBoard = RouteBoard(
     change = obj.obj("change")?.let(::parseTrip),
     updatedAt = obj.str("updatedAt"),
     stale = obj.bool("stale") == true,
+    back = if (nested) null else obj.obj("back")?.let { parseRouteBoard(it, nested = true) },
 )
 
 /** Null when [body] is not a JSON object at all; any object parses, with defaults for what is missing. */
@@ -464,7 +472,7 @@ fun parseCommuteState(body: String): CommuteState? {
 
 fun parseBoardAnswer(body: String): BoardAnswer? {
     val root = parseOrNull(body) ?: return null
-    return BoardAnswer(root.objects("boards").map(::parseRouteBoard), parseProvider(root.obj("provider")))
+    return BoardAnswer(root.objects("boards").map { parseRouteBoard(it) }, parseProvider(root.obj("provider")))
 }
 
 fun parseStops(body: String): List<Stop> =
@@ -529,10 +537,10 @@ fun parseTripDetail(body: String): TripDetail? {
     )
 }
 
-/** Path of `GET /commute/trip` for [routeId], [tripId] and the trip's planned departure. */
-fun tripDetailPath(routeId: String, tripId: String, plannedDeparture: String): String {
+/** Path of `GET /commute/trip` for [routeId], [tripId] and the trip's planned departure. [back]: a trip of the way back ([RouteBoard.back]). */
+fun tripDetailPath(routeId: String, tripId: String, plannedDeparture: String, back: Boolean = false): String {
     fun q(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-    return "/commute/trip?route=${q(routeId)}&trip=${q(tripId)}&at=${q(plannedDeparture)}"
+    return "/commute/trip?route=${q(routeId)}&trip=${q(tripId)}&at=${q(plannedDeparture)}" + if (back) "&dir=back" else ""
 }
 
 // ── Writing ──────────────────────────────────────────────────────────────────
@@ -569,7 +577,9 @@ fun routeJson(route: Route): String = buildString {
     append(",\"vias\":[").append(route.vias.take(MAX_VIAS).joinToString(",") { stopJson(it) }).append(']')
     append(",\"via\":").append(route.vias.firstOrNull()?.let(::stopJson) ?: "null")
     append(",\"schedule\":").append(scheduleJson(route.schedule))
-    append(",\"pins\":[").append(route.pins.joinToString(",") { pinJson(it) }).append(']')
+    // Both ways from now has no fixed connection (the server drops one too).
+    val pins = if (route.schedule.mode == ScheduleMode.NEXT) emptyList() else route.pins
+    append(",\"pins\":[").append(pins.joinToString(",") { pinJson(it) }).append(']')
     append(",\"delayThreshold\":").append(route.delayThreshold?.toString() ?: "null")
     append(",\"notify\":").append(route.notify)
     append('}')
@@ -580,5 +590,7 @@ fun commuteBody(routes: List<Route>, settings: CommuteSettings): String = buildS
     append("{\"routes\":[").append(routes.joinToString(",") { routeJson(it) }).append(']')
     append(",\"settings\":{\"delayThreshold\":").append(settings.delayThreshold)
     append(",\"hiddenLabels\":[").append(settings.hiddenLabels.joinToString(",") { escapeJson(it) }).append("]}")
+    // The modes this app knows: the server keeps a stored mode a client does not know when it comes back as "none".
+    append(",\"modes\":[").append(ScheduleMode.entries.joinToString(",") { escapeJson(it.wire) }).append(']')
     append('}')
 }

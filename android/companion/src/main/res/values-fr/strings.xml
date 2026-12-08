@@ -1426,10 +1426,16 @@
     <string name="commute_mode_times">Heures fixes</string>
     <string name="commute_mode_first">Première leçon</string>
     <string name="commute_mode_last">Dernière leçon</string>
-    <string name="commute_mode_none_body">Affiche les prochaines correspondances à partir de maintenant.</string>
+    <string name="commute_mode_none_body">Affiche les prochaines correspondances à partir de maintenant, dans ce sens uniquement.</string>
     <string name="commute_mode_times_body">Jusqu’à 6 heures de départ. Kanti+ affiche la correspondance pour la prochaine.</string>
     <string name="commute_mode_first_body">Planifie ton arrivée avant la première leçon de la journée. Les leçons auxquelles tu n’assistes pas sont ignorées.</string>
     <string name="commute_mode_last_body">Planifie ton retour après la dernière leçon. Si elle est supprimée, Kanti+ affiche une correspondance plus tôt.</string>
+    <string name="commute_mode_next">Aller et retour</string>
+    <string name="commute_mode_next_body">Affiche dès maintenant les deux prochaines correspondances dans les deux sens. Sans alertes.</string>
+    <string name="commute_schedule_next_summary">Prochaines correspondances, aller et retour</string>
+    <string name="commute_direction_to">Vers %1$s</string>
+    <string name="commute_direction_back">Retour vers %1$s</string>
+    <string name="commute_row_toward">→ %1$s</string>
     <string name="commute_add_time">Ajouter une heure de départ</string>
     <string name="commute_remove_time">Retirer %1$s</string>
     <string name="commute_times_limit">Jusqu’à %1$d heures.</string>
@@ -1596,7 +1602,6 @@
     <string name="tile_subjects">Branches</string>
     <string name="tile_absence_left">Points d’absence restants</string>
     <string name="glance_tile_desc">%1$s : %2$s</string>
-    <string name="mensa_more">+%1$d autres</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Enseignants absents</string>
     <string name="teacher_absences_excursion_inline">en excursion : %1$s</string>

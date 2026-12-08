@@ -41,6 +41,7 @@ fun commuteDaysText(days: List<Int>): String {
 
 fun commuteScheduleText(schedule: Schedule): String = when (schedule.mode) {
     ScheduleMode.NONE -> t(R.string.commute_schedule_none_summary)
+    ScheduleMode.NEXT -> t(R.string.commute_schedule_next_summary)
     ScheduleMode.TIMES -> t(R.string.commute_schedule_times_summary, schedule.times.joinToString(", "), commuteDaysText(schedule.days))
     ScheduleMode.FIRST_LESSON -> t(R.string.commute_schedule_first_summary, schedule.bufferMinutes, commuteDaysText(schedule.days))
     ScheduleMode.LAST_LESSON -> t(R.string.commute_schedule_last_summary, schedule.bufferMinutes, commuteDaysText(schedule.days))

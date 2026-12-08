@@ -49,7 +49,7 @@ function isNoteLinkStyleId(value) {
 
 function sanitizeNoteLinkPath(value) {
   if (typeof value !== 'string') return ''
-  const path = value.replace(/\\/gu, '/').replace(/^\/+/u, '').trim()
+  const path = value.replace(/\\/gu, '/').replace(/^[\s/]+/u, '').trim()
   if (!path || path.length > 500 || path.includes('..') || path.includes('\0')) return ''
   return path
 }
@@ -291,9 +291,15 @@ function stripFamdPayload(source) {
   if (cut >= 0) text = text.slice(0, cut)
   text = text.replace(/\s+$/u, '')
   if (isFamdSidecarJson(text)) return ''
-  const trailing = text.match(/\n(\{[\s\S]*\})\s*$/u)
-  if (trailing?.[1] && isFamdSidecarJson(trailing[1])) {
-    return text.slice(0, trailing.index).replace(/\s+$/u, '')
+  if (text.endsWith('}')) {
+    // The legacy sidecar is the last JSON object that starts a line; earlier prose lines may start with `{` too.
+    let from = text.length
+    for (let tries = 0; tries < 64; tries += 1) {
+      const at = text.lastIndexOf('\n{', from - 1)
+      if (at < 0) break
+      if (isFamdSidecarJson(text.slice(at + 1))) return text.slice(0, at).replace(/\s+$/u, '')
+      from = at
+    }
   }
   return text
 }
@@ -413,10 +419,6 @@ function openFamdFile(source) {
   return { ...companion, ink: packed.slim, packedInk: packed.packedInk }
 }
 
-/**
- * The text a companion write stores. `ink === undefined` keeps the ink already
- * in the file. Callers that already hold a large file run this off the UI thread.
- */
 // A collapsed subsection parks its strokes eight levels under the famd payload.
 function inkHasMarks(value, depth = 0) {
   if (!value || depth > 24) return false
@@ -451,6 +453,10 @@ function payloadIsStatsOnly(payload, body = '') {
     && !(payload.annotations?.length)
 }
 
+/**
+ * The text a companion write stores. `ink === undefined` keeps the ink already
+ * in the file. Callers that already hold a large file run this off the UI thread.
+ */
 function composeFamdCompanion(existingSource, markdown, ink, settingsPaperStyle) {
   const encoding = v2codec.famdEncodingForSave(existingSource)
   // A v2 note is written back as v2: its stored ink stays packed, and new ink
@@ -510,6 +516,11 @@ function serializeFamd(markdown, payload, encoding) {
   if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) next.pdfFrame = payload.pdfFrame
   if (encoding === 'v2') return v2codec.encodeV2Document(body, next)
   const json = JSON.stringify(next)
+  if (json.length > MAX_FAMD_JSON_CHARS) {
+    // A v1 note whose page outgrew the v1 text (a v1 sample takes about 100 chars, a packed v2 one 45): it becomes
+    // a v2 note rather than refusing to save. Every reader opens v2. Over the cap in v2 as well, the v1 error stands.
+    try { return v2codec.encodeV2Document(body, next) } catch { /* too large either way */ }
+  }
   v2codec.assertPayloadFits(json)
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
 }
@@ -696,7 +707,14 @@ function convertFamdDirectory(root) {
       }
       const temp = `${full}.${crypto.randomBytes(6).toString('hex')}.famd-new`
       try {
-        fs.writeFileSync(temp, result.source, { mode: 0o600 })
+        // Flush before the rename: a crash must not leave a renamed but empty note in place of the original.
+        const handle = fs.openSync(temp, 'wx', 0o600)
+        try {
+          fs.writeFileSync(handle, result.source)
+          fs.fsyncSync(handle)
+        } finally {
+          fs.closeSync(handle)
+        }
         const readBack = fs.readFileSync(temp, 'utf8')
         const originalParsed = parseFamd(text)
         const again = parseFamd(readBack)

@@ -19,6 +19,7 @@ import {
   personalizedTextFusionSelectionScore,
   type PersonalizedTextRecognitionResult,
 } from './personalizedTextRecognition'
+import { minBy, maxBy } from '../../../src/lib/extent'
 
 export type PersonalizedLineRecognition = {
   tokens: RecognitionToken[]
@@ -142,8 +143,8 @@ const recognizePhysicallySeparatedWords = (
     else {
       const clusters = recognition.segmentStrokes(line.strokes, 'text')
       if (clusters.length < neuralWords.length) return []
-      const lineMinY = Math.min(...clusters.map((cluster) => cluster.minY))
-      const lineMaxY = Math.max(...clusters.map((cluster) => cluster.maxY))
+      const lineMinY = minBy(clusters, (cluster) => cluster.minY)
+      const lineMaxY = maxBy(clusters, (cluster) => cluster.maxY)
       const lineHeight = Math.max(0.001, lineMaxY - lineMinY)
       const gaps = clusters.slice(0, -1).map((cluster, index) => ({
         index,
@@ -152,7 +153,7 @@ const recognizePhysicallySeparatedWords = (
       const selected = [...gaps]
         .sort((first, second) => second.gap - first.gap)
         .slice(0, neuralWords.length - 1)
-      const smallestSelectedGap = Math.min(...selected.map(({ gap }) => gap))
+      const smallestSelectedGap = minBy(selected, ({ gap }) => gap)
       const selectedIndexes = new Set(selected.map(({ index }) => index))
       const largestInternalGap = Math.max(
         0,

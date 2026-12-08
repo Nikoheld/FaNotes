@@ -1,12 +1,11 @@
 'use strict'
 
-const SUBJECT_BOOK_PLACEMENTS = Object.freeze(['links', 'rechts', 'oben', 'unten', 'popout'])
 const MAX_PATH = 500
 const MAX_BOOKS = 200
 
 function sanitizeFolderPath(value) {
   if (typeof value !== 'string') return ''
-  const path = value.replace(/\\/gu, '/').replace(/^\/+/u, '').replace(/\/+$/u, '').trim()
+  const path = value.replace(/\\/gu, '/').replace(/^[\s/]+/u, '').replace(/[\s/]+$/u, '')
   if (!path || path.length > MAX_PATH || path.includes('..') || path.includes('\0') || /\.(md|markdown|famd|pdf)$/iu.test(path)) {
     return ''
   }
@@ -15,7 +14,7 @@ function sanitizeFolderPath(value) {
 
 function sanitizePdfPath(value) {
   if (typeof value !== 'string') return ''
-  const path = value.replace(/\\/gu, '/').replace(/^\/+/u, '').trim()
+  const path = value.replace(/\\/gu, '/').replace(/^[\s/]+/u, '').trim()
   if (!path || path.length > MAX_PATH || path.includes('..') || path.includes('\0') || !/\.pdf$/iu.test(path)) return ''
   return path
 }
@@ -47,7 +46,6 @@ function parseSubjectBooks(value) {
 }
 
 module.exports = {
-  SUBJECT_BOOK_PLACEMENTS,
   parseSubjectBooks,
   sanitizeSubjectBook,
 }

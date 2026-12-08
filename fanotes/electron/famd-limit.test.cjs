@@ -66,3 +66,19 @@ test('a refused save leaves the file on disk untouched', async () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a v1 note whose page outgrew v1 is written as v2 and reads back', () => {
+  // About 2,000 chars per stroke in v1, about 1,100 packed: a page between the two caps.
+  const strokes = Array.from({ length: 6_500 }, (_, i) => ({
+    color: '#202333', baseWidth: 3, pressureEnabled: true, brush: 'fineliner',
+    points: Array.from({ length: 60 }, (_, k) => ({ x: (i % 50) / 60 + k * 1e-4, y: 0.01 + Math.floor(i / 50) * 1e-3, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+  }))
+  const ink = { schemaVersion: 1, title: 'Seite', strokes }
+  assert.ok(JSON.stringify(ink).length > CAP, 'fixture: too large for v1')
+  const text = famd.serializeFamd('note', payloadOf(ink), 'v1')
+  assert.match(text, /fanotes-famd:v2 /u, 'written as v2')
+  assert.equal(famd.famdEncodingForSave(text), 'v2')
+  const parsed = famd.parseFamd(text)
+  assert.equal(parsed.payload.ink.strokes.length, strokes.length)
+  assert.equal(parsed.payload.ink.strokes.at(-1).points.length, 60)
+})

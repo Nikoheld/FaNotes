@@ -293,7 +293,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     pendingDocumentRef.current = next
     let saved = false
     const run = async () => {
-      if (generation !== persistGenerationRef.current) return
+      // A newer edit was asked for meanwhile: it is built from this one and saves both. Reporting this edit as
+      // failed would roll its undo step back, together with the steps of the edits queued after it.
+      if (generation !== persistGenerationRef.current) { saved = true; return }
       setSaving(true)
       setError(null)
       try {
@@ -333,8 +335,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           committedDocumentRef.current = next
           setDocument(next)
           onDocumentPersisted?.(next)
-          saved = true
         }
+        // The write went through, also when a newer edit (built from this one) took over while it ran.
+        saved = true
       } catch (persistError) {
         if (generation === persistGenerationRef.current) {
           pendingDocumentRef.current = committedDocumentRef.current

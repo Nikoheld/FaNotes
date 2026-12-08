@@ -1,3 +1,5 @@
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff
+
 /**
  * The smallest single-span change that turns `current` into `next`: the shared
  * prefix and suffix stay untouched. Replacing a whole document instead moves
@@ -16,9 +18,7 @@ export const minimalReplacement = (current: string, next: string): { from: numbe
     suffix < suffixLimit
     && current.charCodeAt(current.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
   ) suffix += 1
-  if (suffix > 0 && suffix < suffixLimit && isHighSurrogate(current.charCodeAt(current.length - suffix))) suffix -= 1
+  // The kept suffix must start on a whole character, not on the low half of a pair.
+  if (suffix > 0 && isLowSurrogate(current.charCodeAt(current.length - suffix))) suffix -= 1
   return { from: prefix, to: current.length - suffix, insert: next.slice(prefix, next.length - suffix) }
 }
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
-const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff

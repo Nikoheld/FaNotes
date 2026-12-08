@@ -176,7 +176,7 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
     var endTime by rememberSaveable(id) { mutableStateOf(event?.end?.substringAfter('T', "10:00")?.take(5) ?: "10:00") }
     var location by rememberSaveable(id) { mutableStateOf(event?.location.orEmpty()) }
     var notes by rememberSaveable(id) { mutableStateOf(event?.notes.orEmpty()) }
-    var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: model.calendar.calendars.first().id) }
+    var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar)) }
     var confirm by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }

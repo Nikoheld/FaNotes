@@ -481,7 +481,8 @@ printf '%%PDF-1.4\\n%% fake pdf from soffice with padding to look real enough ..
 {
   const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
   assert.match(main, /'\.docx',\s*'\.pptx',/u, 'tree lists docx/pptx')
-  assert.equal((main.match(/isListedTreeFile\(/gu) ?? []).length, 4, 'every tree scan uses the temp-file filter')
+  const treeSources = `${main}\n${fs.readFileSync(path.join(root, 'electron/tree-reader.cjs'), 'utf8')}`
+  assert.equal((treeSources.match(/isListedTreeFile\(/gu) ?? []).length, 4, 'every tree scan uses the temp-file filter')
   assert.ok(!/TREE_EXTENSIONS\.has\((?:path\.extname|extensionWithDot)/u.test(main), 'no scan bypasses the filter')
   assert.match(main, /fanotes:import-office-document/u)
   const app = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')

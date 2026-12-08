@@ -793,6 +793,8 @@ export const skipOccurrence = (document: CalendarDocument, key: string): Calenda
     const bounds = eventBounds(event)
     if (!bounds) return deleteEvent(document, event.id)
     const next = nextInstanceStart(bounds.start, event.recurrence, event.recurrenceInterval ?? 1)
+    // Skipping the last instance of a series that already ends leaves nothing to show: delete it.
+    if (event.recurrenceUntil && dateKey(next) > event.recurrenceUntil) return deleteEvent(document, event.id)
     const duration = bounds.end.getTime() - bounds.start.getTime()
     const nextEnd = new Date(next.getTime() + duration)
     return replaceEvent(document, {

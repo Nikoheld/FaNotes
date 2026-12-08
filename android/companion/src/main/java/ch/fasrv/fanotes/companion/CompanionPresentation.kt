@@ -215,6 +215,38 @@ fun faNotesSyncCopy(status: SyncStatus, notesAccount: Boolean, offlineConfirmed:
     }
 }
 
+/** The largest weight a typed field accepts: far below where sums of weight times mark could overflow. */
+const val MAX_TYPED_WEIGHT = 1000.0
+
+/** A typed mark (comma or point) from 1 to 6; null for anything else, including NaN and infinity. */
+fun parseMarkField(raw: String): Double? =
+    raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 1.0..6.0 }
+
+/** A typed weight (comma or point), positive and at most [MAX_TYPED_WEIGHT]; null for anything else. */
+fun parseWeightField(raw: String): Double? =
+    raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 && it <= MAX_TYPED_WEIGHT }
+
+/** School assignments by due date (any date format [parseDisplayDate] reads), the undated ones last, equal days in input order. */
+fun sortSchoolHomework(items: List<SchoolHomework>): List<SchoolHomework> =
+    items.sortedWith(compareBy<SchoolHomework> { parseDisplayDate(it.dueDate) == null }.thenBy { parseDisplayDate(it.dueDate) ?: LocalDate.MAX })
+
+/** The id a new event goes to by default: the first calendar, or the built-in personal one when none is left. */
+fun defaultCalendarId(document: CalendarDocument): String = document.calendars.firstOrNull()?.id ?: "personal"
+
+/**
+ * One list key per item, made unique: a repeat of a key gets a suffix. A lazy list crashes on a repeated key, and the
+ * school data can carry two records that hash to the same target id.
+ */
+fun <T> List<T>.uniqueKeys(key: (T) -> String): List<String> {
+    val seen = HashMap<String, Int>()
+    return map { item ->
+        val base = key(item)
+        val count = (seen[base] ?: 0) + 1
+        seen[base] = count
+        if (count == 1) base else "$base#dup${count - 1}"
+    }
+}
+
 fun parseDisplayDate(raw: String): LocalDate? = runCatching { LocalDate.parse(raw.take(10)) }.getOrNull() ?: parseSchoolDate(raw)
 fun dateLabel(day: LocalDate): String = formatSchoolDate(day, "EEEE, d MMMM")
 fun updatedLabel(raw: String): String = parseSchulnetzInstant(raw, ZoneId.systemDefault())?.atZone(ZoneId.systemDefault())

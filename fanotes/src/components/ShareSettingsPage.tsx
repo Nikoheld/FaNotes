@@ -73,18 +73,25 @@ export function ShareSettingsPage({
       setProblem(error instanceof Error ? error.message : 'Die Freigabe konnte nicht beendet werden.')
     })
   }
+  // The parent hands in a new `directory` and `onDirectory` on every render. Reading them through refs keeps the
+  // editor names from being fetched again (one request per open share) on every re-render of the settings.
+  const directoryRef = useRef(directory)
+  directoryRef.current = directory
+  const onDirectoryRef = useRef(onDirectory)
+  onDirectoryRef.current = onDirectory
+  const pendingKey = shares.filter((item) => item.mode === 'edit' && !item.stopped).map((item) => item.id).join(',')
   useEffect(() => {
-    const pending = shares.filter((item) => item.mode === 'edit' && !item.stopped)
+    const pending = pendingKey ? pendingKey.split(',') : []
     if (!pending.length) return
     let cancelled = false
-    void Promise.all(pending.map(async (item) => {
-      const payload = await readShare({ id: item.id, port, origin }).catch(() => null)
-      return { id: item.id, names: editorNames(payload?.editors) }
+    void Promise.all(pending.map(async (id) => {
+      const payload = await readShare({ id, port, origin }).catch(() => null)
+      return { id, names: editorNames(payload?.editors) }
     })).then((rows) => {
       if (cancelled) return
       let changed = false
       const next = {
-        shares: directory.shares.map((item) => {
+        shares: directoryRef.current.shares.map((item) => {
           const row = rows.find((entry) => entry.id === item.id)
           if (!row) return item
           const current = item.editors ?? []
@@ -93,10 +100,10 @@ export function ShareSettingsPage({
           return { ...item, editors: row.names }
         }),
       }
-      if (changed) onDirectory(next)
+      if (changed) onDirectoryRef.current(next)
     })
     return () => { cancelled = true }
-  }, [directory, onDirectory, origin, port, shares])
+  }, [pendingKey, origin, port])
   return (
     <>
       <div id="settings-share" className="setting-card">

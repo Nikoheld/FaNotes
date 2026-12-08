@@ -186,8 +186,8 @@ try {
   assert.match(board, /copySelectedInk/)
   assert.match(board, /Auswahl duplizieren/)
   const drag = board.slice(board.indexOf('if (!drag.committed &&'), board.indexOf('onPointerUp={(event) => endInkDrag(event.currentTarget)}'))
-  assert.equal((drag.match(/undoRef\.current\.push/g) ?? []).length, 1)
-  assert.match(drag, /inkEditUndoSnapshot\(strokesRef\.current\)/)
+  assert.equal((drag.match(/pushInkUndo(?:Step)?\((?:undoRef\.current,)?/g) ?? []).length, 1)
+  assert.match(board, /const pushInkUndo = useCallback\(\(\) => \{\s*pushInkUndoStep\(undoRef\.current, selectionOriginRef\.current && !selectionMovedRef\.current\s*\? selectionOriginRef\.current\s*: inkEditUndoSnapshot\(strokesRef\.current\)\)/)
   // Moves are batched per frame: the drag handler queues dx/dy and flushInkMove commits them.
   assert.match(drag, /inkMovePendingRef\.current/)
   const flushMove = board.slice(board.indexOf('const flushInkMove = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
@@ -197,7 +197,7 @@ try {
   // A resize ends with the box shrunk back around the ink; one undo step per drag (pushed once above).
   const endDrag = board.slice(board.indexOf('const endInkDrag = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
   assert.match(endDrag, /boundsOfInkIndexes\(strokesRef\.current, selectedStrokeIndexesRef\.current\)/)
-  assert.doesNotMatch(endDrag, /undoRef\.current\.push/)
+  assert.doesNotMatch(endDrag, /pushInkUndo(?:Step)?\(/)
   // Regression (2026.12.1-beta.4): the toolbar's Lasso button opened a second, older lasso overlay that drew a
   // dashed box with no grips and could not be dragged. The Lasso button and L must open the one selection tool.
   assert.doesNotMatch(board, /lw-lasso-layer|setLassoOn|commitLasso|lassoIndexes/)
@@ -207,8 +207,7 @@ try {
   assert.match(toggle, /beginInkEdit\(\)/)
   assert.match(board, /toolKey === 'l'\) \{ event\.preventDefault\(\); toggleLasso\(\); return \}/)
   const copyFn = board.slice(board.indexOf('const copySelectedInk'), board.indexOf('const deleteSelectedInk'))
-  assert.equal((copyFn.match(/undoRef\.current\.push/g) ?? []).length, 1)
-  assert.match(copyFn, /inkEditUndoSnapshot\(strokesRef\.current\)/)
+  assert.equal((copyFn.match(/pushInkUndo(?:Step)?\(/g) ?? []).length, 1)
   assert.match(copyFn, /copyInkSelection\(strokesRef\.current, indexes, 0\.03, 0\.03\)/)
 
   console.log(JSON.stringify({

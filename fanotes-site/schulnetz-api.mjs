@@ -9,6 +9,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEq
 import { promises as fs } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { authenticateSyncRequest, syncAccountExists } from './sync-api.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
@@ -233,15 +234,8 @@ const replaceChangeLog = async (file, mutate) => {
     await fs.rm(file, { force: true })
     return
   }
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  try {
-    await fs.mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await fs.writeFile(temporary, `${next.join('\n')}\n`, { mode: 0o600 })
-    await fs.rename(temporary, file)
-  } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => undefined)
-    throw error
-  }
+  await fs.mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  await writeFileAtomic(file, `${next.join('\n')}\n`)
 }
 
 export const createSchulnetzRuntime = (options = {}) => {
@@ -298,14 +292,7 @@ export const createSchulnetzRuntime = (options = {}) => {
 
   const writeJson = async (file, value) => {
     await fs.mkdir(resolve(file, '..'), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    try {
-      await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
-      await fs.rename(temporary, file)
-    } catch (error) {
-      await fs.rm(temporary, { force: true }).catch(() => undefined)
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify(value))
   }
 
   const readSnapshotFile = async (accountId) => {
@@ -468,7 +455,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       baseUrl,
       deviceId,
       displayName: String(body?.displayName || existing?.displayName || '').slice(0, 80),
-      userAgent: String(body?.userAgent || '').slice(0, 240),
+      userAgent: String(body?.userAgent || '').replace(/[^\x20-\x7e]/gu, '').slice(0, 240),
       sso: sealToken(material, JSON.stringify(sealedSource)),
       cookiesSavedAt: now().toISOString(),
       needsReauth: false,
@@ -873,7 +860,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       held.add(accountId)
       return accountScope.run(held, task)
     })
-    tails.set(accountId, run.then(() => undefined, () => undefined))
+    const tail = run.then(() => undefined, () => undefined)
+    tails.set(accountId, tail)
+    // An idle account must not stay in the map: every guest is a new id, so it grew with each one until restart.
+    tail.then(() => { if (tails.get(accountId) === tail) tails.delete(accountId) })
     return run
   }
   const withAccounts = (ids, task) => {
@@ -1762,7 +1752,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (readError?.code !== 'ENOENT') return false
       }
       const pid = Number(recorded)
-      if (pid && alive(pid)) return false
+      // After a reboot the service can get the pid the old lock names: a lock this runtime never took is stale.
+      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) return false
       await fs.rm(lockPath, { force: true })
       return acquireLock()
     }
@@ -1972,7 +1963,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (route === '/commute/board' && method === 'GET') { send(response, 200, await commute.board(accountId, String(url.searchParams.get('route') || ''))); return true }
         if (route === '/commute/trip' && method === 'GET') {
           const params = url.searchParams
-          const found = await commute.tripDetail(accountId, String(params.get('route') || ''), String(params.get('trip') || '').slice(0, 200), String(params.get('at') || ''))
+          const found = await commute.tripDetail(accountId, String(params.get('route') || ''), String(params.get('trip') || '').slice(0, 200), String(params.get('at') || ''), params.get('dir') === 'back' ? 'back' : '')
           if (!found) fail(404, 'Diese Pendelstrecke gibt es nicht.')
           send(response, 200, found)
           return true
@@ -2154,6 +2145,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     deleteGuestAccount,
     unlink,
     claimPoller: acquireLock,
+    queuedAccounts: () => tails.size,
     publicStatusOf: async (accountId) => publicStatus(await readLink(accountId)),
     commute,
     commutePublish,

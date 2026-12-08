@@ -15,7 +15,7 @@ export const INK_OPEN_ONE_PASS_POINTS = 300_000
 export const packedInkPoints = (packed: PackedInk) => packed.columns.length / Math.max(1, packed.stride)
 
 /** Matches the companion limit in the desktop main process. */
-const MAX_REWRITE_JSON_BYTES = 24 * 1024 * 1024
+const MAX_REWRITE_JSON_BYTES = 128 * 1024 * 1024
 
 const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength
 

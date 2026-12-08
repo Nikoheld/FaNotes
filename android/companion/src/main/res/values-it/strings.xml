@@ -1426,10 +1426,16 @@
     <string name="commute_mode_times">Orari fissi</string>
     <string name="commute_mode_first">Prima lezione</string>
     <string name="commute_mode_last">Ultima lezione</string>
-    <string name="commute_mode_none_body">Mostra i prossimi collegamenti da adesso.</string>
+    <string name="commute_mode_none_body">Mostra i prossimi collegamenti da adesso, solo in questa direzione.</string>
     <string name="commute_mode_times_body">Fino a 6 orari di partenza. Kanti+ mostra il collegamento per il prossimo.</string>
     <string name="commute_mode_first_body">Pianifica il tuo arrivo prima della prima lezione del giorno. Le lezioni che non frequenti vengono escluse.</string>
     <string name="commute_mode_last_body">Pianifica il ritorno a casa dopo l’ultima lezione. Se è soppressa, Kanti+ mostra un collegamento precedente.</string>
+    <string name="commute_mode_next">Andata e ritorno</string>
+    <string name="commute_mode_next_body">Mostra da adesso i prossimi due collegamenti in entrambe le direzioni. Senza avvisi.</string>
+    <string name="commute_schedule_next_summary">Prossimi collegamenti, andata e ritorno</string>
+    <string name="commute_direction_to">Verso %1$s</string>
+    <string name="commute_direction_back">Ritorno verso %1$s</string>
+    <string name="commute_row_toward">→ %1$s</string>
     <string name="commute_add_time">Aggiungi orario di partenza</string>
     <string name="commute_remove_time">Rimuovi %1$s</string>
     <string name="commute_times_limit">Fino a %1$d orari.</string>
@@ -1596,7 +1602,6 @@
     <string name="tile_subjects">Materie</string>
     <string name="tile_absence_left">Punti assenza rimasti</string>
     <string name="glance_tile_desc">%1$s: %2$s</string>
-    <string name="mensa_more">+%1$d altri</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Docenti assenti</string>
     <string name="teacher_absences_excursion_inline">in escursione: %1$s</string>

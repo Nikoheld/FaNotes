@@ -6,6 +6,7 @@ import {
   useRef,
 } from 'react'
 import type { CanvasExport, CanvasState, Stroke, StrokePoint } from '../types'
+import { minBy, maxBy } from '../lib/extent'
 
 const SOURCE_WIDTH = 900
 const SOURCE_HEIGHT = 560
@@ -278,12 +279,12 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
       const strokes = strokesRef.current.filter((stroke) => stroke.points.length > 0)
       if (strokes.length === 0) return null
       const points = strokes.flatMap((stroke) => stroke.points)
-      const widestStroke = Math.max(...strokes.map((stroke) => stroke.baseWidth * 1.5), 1)
+      const widestStroke = Math.max(maxBy(strokes, (stroke) => stroke.baseWidth * 1.5), 1)
 
-      const minPointX = Math.min(...points.map((point) => point.x * SOURCE_WIDTH))
-      const maxPointX = Math.max(...points.map((point) => point.x * SOURCE_WIDTH))
-      const minPointY = Math.min(...points.map((point) => point.y * SOURCE_HEIGHT))
-      const maxPointY = Math.max(...points.map((point) => point.y * SOURCE_HEIGHT))
+      const minPointX = minBy(points, (point) => point.x * SOURCE_WIDTH)
+      const maxPointX = maxBy(points, (point) => point.x * SOURCE_WIDTH)
+      const minPointY = minBy(points, (point) => point.y * SOURCE_HEIGHT)
+      const maxPointY = maxBy(points, (point) => point.y * SOURCE_HEIGHT)
       const minX = Math.max(0, minPointX - widestStroke)
       const maxX = Math.min(SOURCE_WIDTH, maxPointX + widestStroke)
       const minY = Math.max(0, minPointY - widestStroke)

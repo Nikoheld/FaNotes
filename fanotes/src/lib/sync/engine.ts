@@ -63,7 +63,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, newKdf, parseKdfMemory, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -141,6 +141,8 @@ type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expir
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
 type DeviceKeys = { v: 1; keys: Record<string, { username: string; key: string }> }
 const DEVICE_KEYS_SLOT = 'device-keys'
+/** Names the per-account KDF iteration memory (stored as a 64-hex state the housekeeping leaves alone). */
+const KDF_MEMORY_ID = 'fanotes-sync-kdf-floor-v1'
 
 export type SyncEngineOptions = {
   platform: string
@@ -266,6 +268,8 @@ export type SyncPathOptions = {
   includeAttachments?: boolean
   /** This device is Windows: names from Linux or Android that NTFS cannot hold are not synced here. */
   windowsNames?: boolean
+  /** The disk folds case (Windows, macOS): a folder kept on this device is matched in any case. */
+  foldCase?: boolean
 }
 
 const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu
@@ -295,7 +299,7 @@ export const isSyncablePath = (path: string, options: SyncPathOptions = {}) => {
   if (SKIPPED_NAMES.has(name) || /\.tmp$/iu.test(name) || /^\.~lock\./u.test(name) || /^~\$/u.test(name)) return false
   if (options.windowsNames && segments.some(isWindowsUnsafeSyncName)) return false
   if (path === RECOGNITION_MODEL_SYNC_PATH && !options.includeRecognitionModel) return false
-  if (pathIsSyncExcluded(path, options.excludedPrefixes ?? [])) return false
+  if (pathIsSyncExcluded(path, options.excludedPrefixes ?? [], options.foldCase)) return false
   if (options.includeAttachments === false && !isNoteSyncPath(path)) return false
   // Notes other people shared with this account live in their own, separately encrypted share. They must not be copied into this account's cloud.
   if (segments[0] === SHARED_INBOX_FOLDER) return false
@@ -736,6 +740,7 @@ export class SyncEngine {
       includeHistory: this.options?.includeHistory?.() ?? false,
       includeAttachments: this.options?.includeAttachments?.() ?? true,
       windowsNames: this.options?.platform === 'win32',
+      foldCase: this.foldsCase(),
     }
   }
 
@@ -797,7 +802,7 @@ export class SyncEngine {
       if (value === null) {
         blocked.add(entry.path)
         problems.set(entry.path, 'Zurückgehalten: Der Textindex dieser PDF-Datei lässt sich nicht lesen, daher ist unklar, ob sie in einem lokalen Ordner liegt.')
-      } else if (pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
+      } else if (pathIsSyncExcluded(value, prefixes, this.foldsCase())) blocked.add(entry.path)
     }
     this.sidecarPaths = seen
     this.blockedSidecars = blocked
@@ -821,7 +826,7 @@ export class SyncEngine {
       read: (path) => host.read(path, id()),
       // The vault id is the engine's own: the fourth argument is ignored here.
       write: (path, bytes, mtimeMs, _vault, expect) => (expect ? host.write(path, bytes, mtimeMs, id(), expect) : host.write(path, bytes, mtimeMs, id())),
-      remove: (path) => host.remove(path, id()),
+      remove: (path, _vault, expect) => (expect ? host.remove(path, id(), expect) : host.remove(path, id())),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
       ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
     }
@@ -942,7 +947,7 @@ export class SyncEngine {
     delete this.state.uploads![path]
     if (!Object.keys(this.state.uploads!).length) delete this.state.uploads
     if (abort && this.session) await this.api.abortUpload(this.session, pending.fileId, pending.uploadId).catch(() => undefined)
-    await this.persistState().catch(() => undefined)
+    await this.persistState().catch((error) => this.reportStateFailure(error))
   }
 
   /**
@@ -1294,8 +1299,23 @@ export class SyncEngine {
       await write
       // Only a state that reached the disk counts as written.
       this.persisted = { state, vaultId, body, at: Date.now() }
+      this.stateFailureLogged = false
     }
     this.publishCounts()
+  }
+
+  /** A failed state write was reported already; cleared by the next one that reaches the disk. */
+  private stateFailureLogged = false
+
+  /**
+   * A save that nobody awaits (a delete mark, a dismissed conflict) cannot throw into its caller. Its failure still
+   * shows in the sync log, once until a save succeeds again: a state that never reaches the disk repeats the last
+   * cycle's work after a restart.
+   */
+  private reportStateFailure(error: unknown) {
+    if (this.stateFailureLogged) return
+    this.stateFailureLogged = true
+    this.log('error', `Der Sync-Zustand konnte nicht gespeichert werden (${error instanceof Error && error.message ? error.message : 'unbekannt'}).`)
   }
 
   private publishCounts() {
@@ -1324,7 +1344,7 @@ export class SyncEngine {
       // Turned on by the user: the notes here belong to this account now.
       delete this.state.foreignVault
       delete this.state.foreignAccountId
-      void this.persistState().catch(() => undefined)
+      void this.persistState().catch((error) => this.reportStateFailure(error))
     }
     this.setState({ vaultSync: this.vaultSyncOn(), foreignVault: null })
     if (this.vaultSyncOn()) void this.syncNow('manual')
@@ -1447,11 +1467,11 @@ export class SyncEngine {
     this.requireHost()
     const normalized = who.trim()
     const identifier = normalized.includes('@') ? { email: normalized.toLowerCase() } : { username: normalized }
-    const { kdf } = await this.api.prelogin(identifier)
-    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    const kdf = await this.preloginKdf(identifier)
     const { wrappingKey, authKey } = await deriveFromPassword(password, kdf)
     const result = await this.api.login({ ...identifier, authKey, device: this.deviceInfo() })
     const secret = await unwrapVaultSecret(result.vaultKeyWrap, wrappingKey)
+    await this.rememberKdfOf([result.username, result.email])
     const label = result.username || result.email || normalized
     // Signing in to an existing account means "sync my notes here": cloud sync turns on even where it was off (an
     // account made on this device once, the switch turned off earlier). Another account's notes still wait (below).
@@ -1467,11 +1487,11 @@ export class SyncEngine {
     this.requireHost()
     const stored = (await this.readDeviceKeys()).keys[accountId]
     if (!stored) throw new Error('Auf diesem Gerät gibt es keinen Schlüssel für dieses Konto.')
-    const { kdf } = await this.api.prelogin({ username: stored.username })
-    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    const kdf = await this.preloginKdf({ username: stored.username })
     const { wrappingKey, authKey } = await deriveFromPassword(stored.key, kdf)
     const result = await this.api.login({ username: stored.username, authKey, device: this.deviceInfo() })
     const secret = await unwrapVaultSecret(result.vaultKeyWrap, wrappingKey)
+    await this.rememberKdfOf([result.username, result.email])
     await this.signInWith({ v: 1, accountId: result.accountId, deviceId: result.deviceId, token: result.token, expiresAt: result.expiresAt, email: result.email ?? '', username: result.username ?? stored.username, credential: result.credential, vaultSecret: toBase64(secret) })
     secret.fill(0)
     if (accountId.startsWith('pending:')) {
@@ -1505,6 +1525,43 @@ export class SyncEngine {
     return { Authorization: `Bearer ${this.session.token}`, 'X-FaNotes-Account': this.session.accountId }
   }
 
+  private pendingKdf: { name: string; iterations: number } | null = null
+
+  /**
+   * The key derivation the server names for an account, checked before the password goes near it: a count below the
+   * floor or below what this account has signed in with before is refused, never silently used.
+   */
+  private async preloginKdf(identifier: { email?: string; username?: string }) {
+    const { kdf } = await this.api.prelogin(identifier)
+    const name = (identifier.username ?? identifier.email ?? '').trim().toLowerCase()
+    if (isKdfDowngrade(kdf, (await this.readKdfMemory()).accounts[name] ?? 0)) {
+      this.log('warn', KDF_DOWNGRADE_MESSAGE)
+      throw new Error(KDF_DOWNGRADE_MESSAGE)
+    }
+    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    this.pendingKdf = { name, iterations: kdf.iterations }
+    return kdf
+  }
+
+  private async kdfMemoryId() {
+    return sha256Hex(new TextEncoder().encode(KDF_MEMORY_ID))
+  }
+
+  private async readKdfMemory() {
+    return parseKdfMemory(await this.host?.readState(await this.kdfMemoryId()).catch(() => null))
+  }
+
+  /** After a sign-in worked: the count it used becomes this account's floor on this device. */
+  private async rememberKdfOf(names: Array<string | null | undefined>) {
+    const pending = this.pendingKdf
+    this.pendingKdf = null
+    if (!pending || !this.host) return
+    try {
+      const memory = await this.readKdfMemory()
+      if (rememberKdf(memory, [pending.name, ...names], pending.iterations)) await this.host.writeState(await this.kdfMemoryId(), JSON.stringify(memory))
+    } catch { /* the sign-in is fine; the floor of this device still applies */ }
+  }
+
   private loginIdentifier() {
     if (!this.session) throw new Error('Nicht angemeldet.')
     return this.session.username ? { username: this.session.username } : { email: this.session.email }
@@ -1514,7 +1571,7 @@ export class SyncEngine {
   async setEmail(email: string, password?: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
     const secret = await this.accountSecret(password)
-    const { kdf } = await this.api.prelogin(this.loginIdentifier())
+    const kdf = await this.preloginKdf(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(secret, kdf)
     const normalized = email.trim().toLowerCase()
     const result = await this.api.setEmail(this.session, { email: normalized, authKey })
@@ -1686,7 +1743,7 @@ export class SyncEngine {
     if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
     const problem = passwordProblems(nextPassword)
     if (problem) throw new Error(problem)
-    const { kdf: currentKdf } = await this.api.prelogin(this.loginIdentifier())
+    const currentKdf = await this.preloginKdf(this.loginIdentifier())
     const current = await deriveFromPassword(await this.accountSecret(currentPassword || undefined), currentKdf)
     const kdf = newKdf()
     const next = await deriveFromPassword(nextPassword, kdf)
@@ -1706,7 +1763,7 @@ export class SyncEngine {
   async deleteAccount(password: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
     await this.stopAndWait()
-    const { kdf } = await this.api.prelogin(this.loginIdentifier())
+    const kdf = await this.preloginKdf(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(await this.accountSecret(password || undefined), kdf)
     const accountId = this.session.accountId
     await this.api.deleteAccount(this.session, authKey)
@@ -1844,7 +1901,7 @@ export class SyncEngine {
     // a file that is still there changes nothing (only missing files are deleted).
     const archive = archiveOfLogicalPath(normal)
     if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
-    void this.persistState()
+    void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
   }
 
@@ -1966,7 +2023,7 @@ export class SyncEngine {
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
-      if (!replaced) await this.persistState().catch(() => undefined)
+      if (!replaced) await this.persistState().catch((error) => this.reportStateFailure(error))
       if (replaced) {
         // Signed out while the cycle ran (an expired sign-in noticed elsewhere): that set the status and the reason.
         this.setState({ progress: null, pendingLocal: 0 })
@@ -2144,12 +2201,12 @@ export class SyncEngine {
     const prefixes = [...(this.options?.excludedPrefixes?.() ?? [])]
     // A folder that syncs again gets the server's notes it missed meanwhile (also ones deleted here while it was
     // kept local): one pull from the start. Notes tracked elsewhere are at their revision already and stay as they are.
-    if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes))) this.state.cursor = 0
+    if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes, this.foldsCase()))) this.state.cursor = 0
     if (prefixes.length) this.state.excluded = prefixes
     else delete this.state.excluded
     if (!prefixes.length) return
     for (const [path, base] of Object.entries(this.state.files)) {
-      if (!pathIsSyncExcluded(path, prefixes)) continue
+      if (!pathIsSyncExcluded(path, prefixes, this.foldsCase())) continue
       delete this.state.files[path]
       if (this.state.ctimes) delete this.state.ctimes[path]
       this.dropBase(base.id)
@@ -2161,6 +2218,17 @@ export class SyncEngine {
     if (!this.host) throw new Error('No host.')
     try {
       return await this.host.write(path, bytes, mtimeMs, undefined, { sha256: local ? await sha256Hex(local.bytes) : null })
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
+      throw error
+    }
+  }
+
+  /** The host's compare-and-swap for a removal: `bytes` is what the engine read and decided on. */
+  private async removeGuarded(path: string, bytes: Uint8Array): Promise<void> {
+    if (!this.host) throw new Error('No host.')
+    try {
+      await this.host.remove(path, undefined, { sha256: await sha256Hex(bytes) })
     } catch (error) {
       if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
       throw error
@@ -2206,7 +2274,8 @@ export class SyncEngine {
       }
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
       if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
-        await this.host.remove(knownPath)
+        // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
+        await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
@@ -2385,8 +2454,7 @@ export class SyncEngine {
         let result: 'written' | 'conflict' = 'written'
         if (remoteKind === 'present') {
           const at = new Date(this.options?.now?.() ?? Date.now())
-          const copyPath = await this.freeConflictCopyPath(path, at)
-          await this.host.write(copyPath, plain, meta.mtimeMs || at.getTime())
+          const copyPath = await this.writeConflictCopy(path, plain, at, meta.mtimeMs || at.getTime())
           const conflict = { path, copyPath, at: at.toISOString() }
           this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
           this.log('warn', `Konflikt bei „${path}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „${copyPath}“.`)
@@ -2462,8 +2530,7 @@ export class SyncEngine {
       // copy and a second entry for the same remote version when it is tried again.
       if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
       const at = new Date(this.options?.now?.() ?? Date.now())
-      const copyPath = await this.freeConflictCopyPath(path, at)
-      await this.host.write(copyPath, local.bytes, at.getTime())
+      const copyPath = await this.writeConflictCopy(path, local.bytes, at, at.getTime())
       newCopy = { path, copyPath, at: at.toISOString() }
       result = 'conflict'
     }
@@ -2545,7 +2612,7 @@ export class SyncEngine {
     const remoteData = policy === 'whole' ? null : canonicalMetaBytes(plain)
     if (sameBytes(merged, plain) || (mergedData && remoteData && sameBytes(mergedData, remoteData))) {
       // Everything this device had is in the other version already: take it as it is.
-      const stat = await this.host.write(path, plain, meta.mtimeMs || Date.now())
+      const stat = await this.writeGuarded(path, plain, meta.mtimeMs || Date.now(), local)
       this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
       this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: stat.size, mtimeMs: stat.mtimeMs, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
       idIndex.set(entry.id, path)
@@ -2601,11 +2668,17 @@ export class SyncEngine {
         }
       }
       if (!next) continue
-      if (!sameBytes(next, current)) {
-        await this.host.write(original, next, Date.now())
-        done.written.push(original)
+      try {
+        if (!sameBytes(next, current)) {
+          await this.writeGuarded(original, next, Date.now(), { bytes: current })
+          done.written.push(original)
+        }
+        await this.removeGuarded(copyPath, copy)
+      } catch (error) {
+        // Saved here since it was read: nothing is replaced or trashed, the next cycle looks at both again.
+        if (error instanceof SyncStale) continue
+        throw error
       }
-      await this.host.remove(copyPath)
       done.removed.push(copyPath)
       if (this.state.files[copyPath]) this.markDeleted(copyPath)
       this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
@@ -3227,16 +3300,28 @@ export class SyncEngine {
       }
       return 'skipped'
     }
+    // The download took a while: a save (or an editor) since `localBytes` was read is newer than the copy about to
+    // be made. The note is left alone and meets the next cycle's fresh look.
+    if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
     const at = new Date(this.options?.now?.() ?? Date.now())
-    const copyPath = await this.freeConflictCopyPath(entry.path, at)
-    await this.host.write(copyPath, localBytes, at.getTime())
+    const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
+    let stat: SyncScanEntry
+    try {
+      stat = await this.writeGuarded(entry.path, plain, at.getTime(), { bytes: localBytes })
+    } catch (error) {
+      // A save landed between the check and the write: the copy holds outdated bytes and the next cycle makes a fresh one.
+      if (error instanceof SyncStale) {
+        await this.host.remove(copyPath).catch(() => undefined)
+        return 'skipped'
+      }
+      throw error
+    }
     const conflict = { path: entry.path, copyPath, at: at.toISOString() }
     this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
     this.log('warn', why === 'guard'
       ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
       : `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
     this.options?.onConflict?.(conflict)
-    const stat = await this.host.write(entry.path, plain, at.getTime())
     this.options?.onApplied?.({ written: [entry.path, copyPath], removed: [] })
     const identityBytes = identitySyncBytes(entry.path, plain)
     const { blank: _ignored, ...kept } = base
@@ -3334,18 +3419,41 @@ export class SyncEngine {
     ))
   }
 
-  /** `conflictCopyPath`, numbered when a copy from the same minute exists, so no earlier copy is overwritten. */
-  private async freeConflictCopyPath(path: string, at: Date) {
+  /**
+   * Writes `bytes` as the conflict copy of `path` and returns its name: `conflictCopyPath`, numbered when a file of
+   * that name exists. The write names "must not exist" (compare-and-swap), so a file that appears at the name between
+   * the look and the write (another device's sync, the user) is never replaced: the next number is tried.
+   */
+  private async writeConflictCopy(path: string, bytes: Uint8Array, at: Date, mtimeMs: number): Promise<string> {
+    if (!this.host) throw new Error('No host.')
     const first = conflictCopyPath(path, this.deviceInfo().name, at)
-    for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? first : numberedVariant(first, number)
-      if (!(await this.exists(candidate))) return candidate
+    const names = (function* () {
+      for (let number = 1; number < 1000; number += 1) yield number === 1 ? first : numberedVariant(first, number)
+      yield numberedVariant(first, Date.now())
+    })()
+    for (const candidate of names) {
+      if (await this.exists(candidate)) continue
+      try {
+        await this.host.write(candidate, bytes, mtimeMs, undefined, { sha256: null })
+        return candidate
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('SYNC_STALE')) continue
+        throw error
+      }
     }
-    return numberedVariant(first, Date.now())
+    throw new Error(`Für „${path}“ ist keine freie Konfliktkopie möglich.`)
   }
 
+  /** Whether a file is there. `stat` where the host has it: reading a large file just to test for it costs seconds. */
   private async exists(path: string) {
     if (!this.host) return false
+    if (this.host.stat) {
+      try {
+        return (await this.host.stat(path)) !== null
+      } catch {
+        return false
+      }
+    }
     try {
       await this.host.read(path)
       return true
@@ -3404,7 +3512,8 @@ export class SyncEngine {
       }
       if (await sha256Hex(download.blob) !== download.sha256) return
       const plain = await decryptBytes(this.keys, base.id, download.blob)
-      const stat = await this.host.write(path, plain, Date.now())
+      // The file was missing at the scan; one that appeared during the download is the user's and stays (SyncStale).
+      const stat = await this.writeGuarded(path, plain, Date.now(), null)
       const identityBytes = identitySyncBytes(path, plain)
       const plainSha = await sha256Hex(plain)
       this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob, archive: plain })
@@ -3424,13 +3533,13 @@ export class SyncEngine {
   clearConflicts() {
     if (!this.state) return
     this.state.conflicts = []
-    void this.persistState()
+    void this.persistState().catch((error) => this.reportStateFailure(error))
   }
 
   dismissConflict(copyPath: string) {
     if (!this.state) return
     this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
-    void this.persistState()
+    void this.persistState().catch((error) => this.reportStateFailure(error))
     this.setState({ conflicts: this.state.conflicts })
   }
 
@@ -3636,7 +3745,7 @@ export class SyncEngine {
         if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; versuche es noch einmal, sobald die Verbindung wieder steht.')
         throw error
       } finally {
-        await this.persistState().catch(() => undefined)
+        await this.persistState().catch((error) => this.reportStateFailure(error))
         const resting: SyncStatus = !this.session ? this.snapshot.status : offline ? 'offline' : this.restingStatus()
         this.setState({ status: resting, progress: null, pausedUntil: resting === 'paused' ? this.throttledUntil : null })
         void this.listConflicts().catch(() => undefined)

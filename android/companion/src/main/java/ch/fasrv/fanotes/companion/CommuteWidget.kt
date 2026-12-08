@@ -161,7 +161,10 @@ internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, r
     bindLineChip(context, views, R.id.row_line, row.line, row.lineBg, row.lineFg)
     val status = commuteStatusText(row)
     views.setPill(context, R.id.row_status, status, if (unusable) WidgetTone.DANGER else WidgetTone.ACCENT)
-    views.setTextOrGone(R.id.row_platform, if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform))
+    // Both ways from now: the row says where it goes ("→ Testdorf · Gl. 4").
+    val platform = if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform)
+    val toward = if (row.toward.isBlank()) "" else t(R.string.commute_row_toward, row.toward)
+    views.setTextOrGone(R.id.row_platform, listOf(toward, platform).filter { it.isNotBlank() }.joinToString(" · "))
     views.setTextColor(R.id.row_platform, context.getColor(if (row.platformChanged) R.color.widget_warning else R.color.widget_muted))
     views.setTextOrGone(R.id.row_transfers, if (unusable) "" else commuteTransfersText(row.transfers))
     views.setTextOrGone(R.id.row_arrive, if (row.arriveClock.isBlank() || !arrival) "" else t(R.string.commute_arrive_short, row.arriveClock))

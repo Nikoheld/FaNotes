@@ -557,19 +557,6 @@ private fun findVaultNode(nodes: List<VaultNode>, path: String): VaultNode? {
     return null
 }
 
-private val PenColors = listOf("#000000", "#1A56F0", "#E81123", "#10A33A", "#FFB900", "#8A2BE2")
-private val Papers = ch.fasrv.fanotes.desk.PAPER_STYLES.map { it.id to it.label }
-private val Brushes = listOf(
-    "fineliner" to "Fineliner",
-    "pencil" to "Bleistift",
-    "marker" to "Marker",
-    "paintbrush" to "Pinsel",
-    "calligraphy" to "Kalligrafie",
-    "highlighter" to "Textmarker",
-    "watercolor" to "Aquarell",
-    "spray" to "Spray",
-)
-
 @Composable
 fun FaNotesTheme(
     themeName: String,
@@ -1782,7 +1769,13 @@ private fun openFollowedLink(
         model.openWikiTarget(target, anchor)
         return
     }
-    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(target))
+    val uri = android.net.Uri.parse(target.trim())
+    // Notes come from sync and imports: only web and mail links open another app (not tel:, sms:, market:, intent:).
+    if (uri.scheme?.lowercase() !in setOf("http", "https", "mailto")) {
+        model.message.value = "Der Link konnte nicht geöffnet werden."
+        return
+    }
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
     runCatching { context.startActivity(intent) }.onFailure {
         model.message.value = "Der Link konnte nicht geöffnet werden."
     }
@@ -2316,7 +2309,7 @@ private fun VaultPane(
                     localFolders, onToggleLocal, compact, rowHeightDp, radiusDp,
                     dragPath = dragPath,
                     dropDest = dropDest,
-                    onRowBounds = { box -> rowBounds[node.path] = box },
+                    onRowBounds = { path, box -> if (box == null) rowBounds.remove(path) else rowBounds[path] = box },
                     onEmptyBounds = { path, box ->
                         val key = "\u0000empty:$path"
                         if (box == null) rowBounds.remove(key) else rowBounds[key] = box
@@ -2473,7 +2466,7 @@ private fun NoteRow(
     radiusDp: Int,
     dragPath: String?,
     dropDest: String?,
-    onRowBounds: (TreeRowBox) -> Unit,
+    onRowBounds: (String, TreeRowBox?) -> Unit,
     onEmptyBounds: (String, TreeRowBox?) -> Unit,
     onDragStart: (String, Boolean) -> Unit,
     onDrag: (String, Boolean, Float, Float) -> Unit,
@@ -2484,6 +2477,8 @@ private fun NoteRow(
     val folderColor = colors[node.path]
     val folder = node.kind == NoteKind.FOLDER
     val openFolder = folder && node.path in expanded
+    // A row that leaves the tree (collapsed folder, deleted note) must not keep an old position for drops.
+    androidx.compose.runtime.DisposableEffect(node.path) { onDispose { onRowBounds(node.path, null) } }
     val dragging = dragPath == node.path
     val dropHere = !dropDest.isNullOrEmpty() && folder && node.path == dropDest
     val handleOrigin = remember { floatArrayOf(0f, 0f) }
@@ -2535,7 +2530,7 @@ private fun NoteRow(
             )
             .onGloballyPositioned {
                 val bounds = it.boundsInRoot()
-                onRowBounds(TreeRowBox(node.path, folder, TreeBox(bounds.left, bounds.top, bounds.right, bounds.bottom)))
+                onRowBounds(node.path, TreeRowBox(node.path, folder, TreeBox(bounds.left, bounds.top, bounds.right, bounds.bottom)))
             }
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2991,95 +2986,6 @@ private fun NoteRow(
                 depth = depth + 1,
             )
         }
-    }
-}
-
-@Composable
-private fun EditorHeader(
-    title: String,
-    paper: String,
-    style: ch.fasrv.fanotes.ink.StrokeStyle,
-    fingerDraws: Boolean,
-    showMenu: Boolean,
-    onMenu: () -> Unit,
-    onPaper: (String) -> Unit,
-    onColor: (String) -> Unit,
-    onWidth: (Float) -> Unit,
-    onBrush: (String) -> Unit,
-    onFinger: (Boolean) -> Unit,
-    onDeleteSelection: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (showMenu) IconButton(onClick = onMenu) { Icon(Icons.Filled.Menu, contentDescription = ui("Notizen")) }
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1)
-            TextButton(onClick = onDeleteSelection) { Text(ui("Auswahl löschen")) }
-            TextButton(onClick = { onFinger(!fingerDraws) }) { Text(ui(if (fingerDraws) "Finger zeichnet" else "Finger blättert")) }
-        }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PenColors.forEach { color ->
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(android.graphics.Color.parseColor(color)))
-                        .clickable { onColor(color) },
-                )
-            }
-            Slider(
-                value = style.baseWidth.toFloat(),
-                onValueChange = onWidth,
-                valueRange = 1.2f..14f,
-                modifier = Modifier.width(160.dp),
-            )
-            Brushes.forEach { (id, label) ->
-                Text(
-                    ui(label),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
-                        .background(if (id == style.brush) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { onBrush(id) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-            Papers.forEach { (id, label) ->
-                Text(
-                    ui(label),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
-                        .background(if (id == paper) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { onPaper(id) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditorTools(
-    tool: InkTool,
-    onTool: (InkTool) -> Unit,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onText: () -> Unit,
-    textOn: Boolean,
-) {
-    NavigationBar {
-        NavigationBarItem(selected = tool == InkTool.PEN, onClick = { onTool(InkTool.PEN) }, icon = { Icon(Icons.Filled.Edit, contentDescription = ui("Stift")) }, label = { Text(ui("Stift")) })
-        NavigationBarItem(selected = tool == InkTool.ERASER, onClick = { onTool(InkTool.ERASER) }, icon = { Icon(Icons.Filled.CleaningServices, contentDescription = ui("Radierer")) }, label = { Text(ui("Radierer")) })
-        NavigationBarItem(selected = tool == InkTool.SELECT, onClick = { onTool(InkTool.SELECT) }, icon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = ui("Auswahl")) }, label = { Text(ui("Auswahl")) })
-        NavigationBarItem(selected = false, onClick = onUndo, enabled = canUndo, icon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = ui("Rückgängig")) }, label = { Text(ui("Zurück")) })
-        NavigationBarItem(selected = false, onClick = onRedo, enabled = canRedo, icon = { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = ui("Wiederholen")) }, label = { Text("Vor") })
-        NavigationBarItem(selected = textOn, onClick = onText, icon = { Icon(Icons.Filled.Description, contentDescription = ui("Text")) }, label = { Text(ui("Text")) })
     }
 }
 
@@ -3822,6 +3728,8 @@ private fun PageSurface(
     Box(modifier) {
     AndroidView(
         modifier = Modifier.matchParentSize(),
+        // The view model outlives this page: it must not keep the page (and its Activity) once the page is gone.
+        onRelease = { page -> model.detachPage(page) },
         factory = { context ->
             NotePageView(context).apply {
                 restoreStudyState(studyState.raw)
@@ -3858,6 +3766,7 @@ private fun PageSurface(
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
+            model.attachedPage = page
             page.onEditorFold = { command, offset -> model.foldEditorCommand(command, offset) }
             page.onSearchCommand = { command, selected, offset ->
                 when (command) {
@@ -4161,60 +4070,6 @@ private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String =
     ch.fasrv.fanotes.sync.syncChipText(state) { ui(it) }
 
 @Composable
-private fun InkCanvas(
-    model: FaNotesViewModel,
-    tool: InkTool,
-    style: ch.fasrv.fanotes.ink.StrokeStyle,
-    finger: Boolean,
-    backdrop: List<BackdropSlice>,
-    token: Int,
-    path: String?,
-    modifier: Modifier,
-) {
-    var bound by remember { mutableStateOf("") }
-    var inkNotice by remember { mutableStateOf<ch.fasrv.fanotes.ink.InkNotice?>(null) }
-    Box(modifier) {
-    AndroidView(
-        modifier = Modifier.matchParentSize(),
-        factory = { context ->
-            InkSurfaceView(context).apply {
-                session = model.session
-                onChanged = { model.noteChanged() }
-                onStroke = { model.recordFinishedStroke(it) }
-                onErased = { model.recordErasedStrokes(it) }
-                onInkNotice = { inkNotice = it }
-                onSwipeNote = { model.swipe(it) }
-                onEdgeHistory = { model.navigateHistory(it) }
-            }
-        },
-        update = { view ->
-            view.session = model.session
-            view.inkTool = tool
-            view.style = style
-            view.fingerDraws = finger
-            if (view.backdrop !== backdrop) view.backdrop = backdrop
-            view.onChanged = { model.noteChanged() }
-            view.onStroke = { model.recordFinishedStroke(it) }
-            view.onErased = { model.recordErasedStrokes(it) }
-            view.onInkNotice = { inkNotice = it }
-            view.onSwipeNote = { model.swipe(it) }
-            view.onEdgeHistory = { model.navigateHistory(it) }
-            val current = path ?: ""
-            if (bound != current) {
-                bound = current
-                view.tag = token
-                view.reload()
-            } else if (view.tag != token) {
-                view.tag = token
-                view.refresh()
-            }
-        },
-    )
-    InkNoticeBanner(inkNotice, { inkNotice = null }, Modifier.align(Alignment.TopCenter).fillMaxWidth())
-    }
-}
-
-@Composable
 private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val current = notice ?: return
     androidx.compose.runtime.LaunchedEffect(current) {
@@ -4228,24 +4083,6 @@ private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: ()
     ) {
         Text(current.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
         TextButton(onClick = onClose) { Text(ui("Schließen")) }
-    }
-}
-
-@Composable
-private fun MarkdownPanel(text: String, onChange: (String) -> Unit, modifier: Modifier) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        Column(Modifier.padding(16.dp)) {
-            Text(ui("Markdown"), style = MaterialTheme.typography.titleMedium)
-            Text(ui("Getippter Text liegt in der Notiz. Die Tinte bleibt in der .famd-Datei."), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            BasicTextField(
-                value = text,
-                onValueChange = onChange,
-                modifier = Modifier.fillMaxSize(),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            )
-        }
     }
 }
 

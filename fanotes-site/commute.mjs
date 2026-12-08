@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import {
-  CHAIN_TRANSFER_MIN, CHECK_IMMINENT_MS, MAX_PINS, MAX_TIMES, MAX_VIAS, chainSegments, hasViaLoop, passesVias, sameViaStop, matchTransportLeg, mergeLegDetail, slimTrip, tripPosition, WINDOW_BEFORE_MS, inWindow, isoZurich, lessonChangeAlert, markQuietest, matchPin, nextCheckAt,
+  CHAIN_TRANSFER_MIN, CHECK_IMMINENT_MS, LEGACY_MODES, MAX_PINS, SCHEDULE_MODES, nextDepartures, reverseRoute, MAX_TIMES, MAX_VIAS, chainSegments, hasViaLoop, passesVias, sameViaStop, matchTransportLeg, mergeLegDetail, slimTrip, tripPosition, WINDOW_BEFORE_MS, inWindow, isoZurich, lessonChangeAlert, markQuietest, matchPin, nextCheckAt,
   parseCompletion, parseLocal, parseSearchChRoute, parseTransportRoute, pinMissingAlert, rankTrips, routeTarget, sanitizePins, sanitizeRoutes, sanitizeSchedule, sanitizeVias,
   sanitizeSettings, sanitizeStop, tripAlerts, usable, zurichWall,
 } from './commute-logic.mjs'
@@ -534,6 +534,8 @@ export const createCommute = (options = {}) => {
         const mode = schedule?.mode
         const buffer = schedule?.bufferMinutes
         if (pins != null && !Array.isArray(pins)) return false
+        // Mode 'next' keeps no pins: stored ones would read as absent and the next save drop them.
+        if (mode === 'next' && Array.isArray(pins) && pins.length) return false
         if (Array.isArray(pins) && sanitizePins(pins.slice(0, MAX_PINS)).length !== Math.min(pins.length, MAX_PINS)) return false
         if (Array.isArray(pins) && pins.slice(0, MAX_PINS).some((pin) => Array.isArray(pin?.days) && pin.days.some((day) => !weekdayKept(day)))) return false
         if (Array.isArray(pins) && pins.slice(0, MAX_PINS).some((pin, index, list) => {
@@ -551,7 +553,7 @@ export const createCommute = (options = {}) => {
         if (schedule != null && (typeof schedule !== 'object' || Array.isArray(schedule))) return false
         if (days != null && !Array.isArray(days)) return false
         if (Array.isArray(days) && days.some((day) => !weekdayKept(day))) return false
-        if (mode != null && !['none', 'times', 'firstLesson', 'lastLesson'].includes(mode)) return false
+        if (mode != null && !SCHEDULE_MODES.includes(mode)) return false
         if (mode === 'times' && sanitizeSchedule({ mode: 'times', times: Array.isArray(times) ? times : [] }).times.length === 0) return false
         if (buffer != null && buffer !== '' && !minutesKept(buffer, 0, 60)) return false
         if (times != null && !Array.isArray(times)) return false
@@ -581,14 +583,18 @@ export const createCommute = (options = {}) => {
   const save = (accountId, body) => withAccount(accountId, async () => {
     // A client older than pins/two vias sends routes without those keys: keep what is stored.
     const known = new Map((await read(accountId)).routes.map((route) => [route.id, route]))
+    // A client that does not know a stored mode (an app older than 'next') shows and sends it as 'none': keep the stored schedule.
+    const clientModes = Array.isArray(body?.modes) ? body.modes.map(String) : LEGACY_MODES
     const incoming = (Array.isArray(body?.routes) ? body.routes : []).map((raw) => {
       const stored = raw && typeof raw === 'object' ? known.get(raw.id) : null
       if (!stored) return raw
       const sameFirst = (stored.vias[0]?.id || stored.vias[0]?.name || '') === (raw.via?.id || raw.via?.name || '')
+      const unknownMode = !clientModes.includes(stored.schedule.mode) && (raw.schedule?.mode ?? 'none') === 'none'
       return {
         ...raw,
         ...(!('pins' in raw) ? { pins: stored.pins } : {}),
         ...(!('vias' in raw) && sameFirst ? { vias: stored.vias } : {}),
+        ...(unknownMode ? { schedule: stored.schedule, pins: stored.pins } : {}),
       }
     })
     const routes = sanitizeRoutes(incoming)
@@ -606,6 +612,7 @@ export const createCommute = (options = {}) => {
   const routeBoard = async (route, settings, events, seen = null) => {
     const at = now().getTime()
     const target = routeTarget(route, { now: at, events, hiddenLabels: settings.hiddenLabels })
+    if (route.schedule.mode === 'next') return { ...(await nextBoard(route, target, at)), back: await nextBoard(reverseRoute(route), target, at) }
     const empty = { routeId: route.id, target, trips: [], alternatives: [], viaDropped: false, pinned: null, change: null, updatedAt: now().toISOString(), stale: false }
     if (!target) return empty
     const targetMs = parseLocal(target.at)
@@ -682,6 +689,24 @@ export const createCommute = (options = {}) => {
     return { routeId: route.id, target, trips: ranked.map(slimTrip), alternatives: alternatives.map(slimTrip), viaDropped, pinned: slimPinned, change: slimTrip(change), updatedAt: answer.at || now().toISOString(), stale: Boolean(answer.stale) }
   }
 
+  /**
+   * Mode 'next', one direction: the trips that leave from now on in departure order (cancelled ones in
+   * place). When the first does not run, the usable ones of the same answer are its alternatives (no
+   * further query), so an app older than 'next' still offers one.
+   */
+  const nextBoard = async (route, target, at) => {
+    const empty = { routeId: route.id, target, trips: [], alternatives: [], viaDropped: false, pinned: null, change: null, updatedAt: now().toISOString(), stale: false }
+    let answer
+    try {
+      answer = await provider.trips({ from: route.from, to: route.to, vias: route.vias, at, timeType: 'depart' })
+    } catch {
+      return { ...empty, stale: true }
+    }
+    const trips = nextDepartures(answer.trips, at)
+    const alternatives = trips[0] && !usable(trips[0], at) ? trips.filter((trip) => usable(trip, at)).slice(0, 3) : []
+    return { ...empty, trips: trips.map(slimTrip), alternatives: alternatives.map(slimTrip), updatedAt: answer.at || now().toISOString(), stale: Boolean(answer.stale) }
+  }
+
   const board = async (accountId, routeId = '') => {
     const { routes, settings } = await read(accountId)
     const events = await lessonsFor(accountId).catch(() => [])
@@ -738,8 +763,8 @@ export const createCommute = (options = {}) => {
     const alerts = []
     let moved = false
     for (const route of routes) {
-      // Without a schedule or a pinned connection there is nothing to watch.
-      if (route.schedule.mode === 'none' && !route.pins.length) continue
+      // Without a schedule or a pinned connection there is nothing to watch. 'next' (both ways from now) has no alerts either.
+      if (route.schedule.mode === 'next' || (route.schedule.mode === 'none' && !route.pins.length)) continue
       const target = routeTarget(route, { now: at, events, hiddenLabels: settings.hiddenLabels })
       const routeState = state.routes[route.id] || {}
       const lessonNews = target && target.lessonChange !== 'none' && !routeState.lessons?.[`${target.at.slice(0, 10)}|${target.lessonChange}|${target.changeAt || target.at}`] && parseLocal(target.changeAt || target.at) - at <= 36 * 3600_000
@@ -829,22 +854,28 @@ export const createCommute = (options = {}) => {
   /**
    * The connection detail: one trip of a route with every leg, every intermediate stop, real times,
    * platforms and where the vehicle is now. [tripId] and [plannedDeparture] come from a board.
-   * `gone` when the timetable no longer has that trip.
+   * `gone` when the timetable no longer has that trip. A 'next' route also has its way back: [dir]
+   * 'back' looks there first, and either way the other direction is tried when the first misses.
    */
-  const tripDetail = async (accountId, routeId, tripId, plannedDeparture) => {
+  const tripDetail = async (accountId, routeId, tripId, plannedDeparture, dir = '') => {
     const { routes } = await read(accountId)
     const route = routes.find((item) => item.id === routeId)
     if (!route) return null
     const planned = parseLocal(plannedDeparture)
     if (!tripId || !Number.isFinite(planned)) return { trip: null, gone: true }
     const at = now().getTime()
+    const ways = route.schedule.mode === 'next' ? (dir === 'back' ? [reverseRoute(route), route] : [route, reverseRoute(route)]) : [route]
     let answer
-    try {
-      answer = await provider.trips({ from: route.from, to: route.to, vias: route.vias, at: planned - 2 * 60_000, timeType: 'depart' })
-    } catch {
-      return { trip: null, gone: false, stale: true, updatedAt: now().toISOString() }
+    let found = null
+    for (const way of ways) {
+      try {
+        answer = await provider.trips({ from: way.from, to: way.to, vias: way.vias, at: planned - 2 * 60_000, timeType: 'depart' })
+      } catch {
+        return { trip: null, gone: false, stale: true, updatedAt: now().toISOString() }
+      }
+      found = (answer.trips || []).find((trip) => trip.id === tripId) || null
+      if (found) break
     }
-    const found = (answer.trips || []).find((trip) => trip.id === tripId)
     if (!found) return { trip: null, gone: true, updatedAt: answer.at || now().toISOString(), stale: Boolean(answer.stale) }
     const legs = []
     let platforms = false

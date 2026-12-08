@@ -10,6 +10,7 @@ on:
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-sync*.mjs'
       - 'fanotes-site/sync-api.mjs'
+      - 'fanotes-site/share-edit.mjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/config-recovery.cjs'
@@ -111,6 +112,10 @@ jobs:
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-item-merge.mjs
       - run: node scripts/check-sync-write-cas.mjs
+      # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
+      - run: node scripts/check-sync-share-merge.mjs
+      # The share list never drops the owner key of a live link.
+      - run: node scripts/check-sync-share-directory.mjs
       - run: node scripts/check-sync-clear.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs

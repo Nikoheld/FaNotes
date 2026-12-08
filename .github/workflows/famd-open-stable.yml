@@ -99,6 +99,10 @@ jobs:
           FANOTES_E2E_ARCHIVES: '1'
       - name: Handwriting complete from the first frame of every open
         run: npm run check:ink-open-flicker
+      - name: A stroke drawn while a heavy note restores is kept
+        run: npm run check:ink-open-draw
+      - name: A very heavy handwriting note saves, or says it cannot
+        run: npm run check:ink-big-save
       - name: Text boxes never select text and stay put
         run: npm run check:text-field-position
       - name: Text boxes use the document formatting toolbar

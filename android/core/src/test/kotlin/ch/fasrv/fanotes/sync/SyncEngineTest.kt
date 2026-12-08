@@ -1835,6 +1835,49 @@ class SyncEngineTest {
         }
     }
 
+    /** A server must not be able to lower an account's key derivation: below the floor, or below what this device saw. */
+    @Test
+    fun refusesAServerThatLowersTheKeyDerivation() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            // Nothing is remembered by a registration; the first sign-in leaves the count it worked with.
+            assertNull(host.mergeBases[slot])
+            engine.logout()
+            engine.loginAndSettle("Ada@Example.com", "correct horse")
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            engine.logout()
+
+            // A cheaper KDF from the server is refused with the German message, no session, a log line, memory intact.
+            server.preloginIterations = 100_000
+            val error = assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+            assertEquals(KDF_DOWNGRADE_MESSAGE, error.message)
+            assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
+            assertTrue(engine.state.value.log.any { it.level == "warn" && it.text.contains("weaker key parameters") })
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            server.preloginIterations = 599_999
+            assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+
+            // The honest count works again.
+            server.preloginIterations = null
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.logout()
+
+            // A device that saw a higher count refuses even the default one; other accounts are not affected.
+            val memory = KdfMemory.parse(host.mergeBases[slot])
+            memory.remember(listOf("ada@example.com"), 900_000)
+            host.mergeBases[slot] = memory.encode()
+            assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+            assertEquals(900_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            assertEquals(null, KdfMemory.parse(host.mergeBases[slot]).accounts["grace@example.com"])
+        } finally {
+            engine.close()
+        }
+    }
+
     /** B-16: a session that expired offline must not turn the offline edits into conflict copies or undo deletes. */
     @Test
     fun signingInAgainAfterA401KeepsOfflineEditsAndDeletes() = runBlocking {
@@ -2993,6 +3036,9 @@ private class MemoryHost(private val id: String) : SyncHost {
  * The auth key is compared directly; the real server scrypts it again, which does not change the client.
  */
 private class MemorySyncServer : SyncTransport {
+    /** Makes prelogin report this iteration count (a server that lowers the key derivation). */
+    @Volatile var preloginIterations: Int? = null
+
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
     private val calls = mutableListOf<Call>()
@@ -3241,7 +3287,9 @@ private class MemorySyncServer : SyncTransport {
             return json(400, """{"error":${ch.fasrv.fanotes.json.escapeJson(error.message.orEmpty())}}""")
         }
         val account = accounts.values.firstOrNull { it.email == email }
-        val kdf = account?.kdf ?: SyncKdf(KDF_ALGORITHM, 600_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+        val kdf = (account?.kdf ?: SyncKdf(KDF_ALGORITHM, 600_000, "BwcHBwcHBwcHBwcHBwcHBw==")).let { known ->
+            preloginIterations?.let { known.copy(iterations = it) } ?: known
+        }
         return json(200, """{"kdf":{"algorithm":"${kdf.algorithm}","iterations":${kdf.iterations},"salt":${ch.fasrv.fanotes.json.escapeJson(kdf.salt)}}}""")
     }
 

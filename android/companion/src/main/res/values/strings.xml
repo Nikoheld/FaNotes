@@ -1403,10 +1403,16 @@
     <string name="commute_mode_times">Fixed times</string>
     <string name="commute_mode_first">First lesson</string>
     <string name="commute_mode_last">Last lesson</string>
-    <string name="commute_mode_none_body">Shows the next connections from now.</string>
+    <string name="commute_mode_none_body">Shows the next connections from now, in this direction only.</string>
     <string name="commute_mode_times_body">Up to 6 departure times. Kanti+ shows the connection for the next one.</string>
     <string name="commute_mode_first_body">Plans your arrival before your first lesson of the day. Lessons you do not attend are left out.</string>
     <string name="commute_mode_last_body">Plans your way home after your last lesson. If it is cancelled, Kanti+ shows an earlier connection.</string>
+    <string name="commute_mode_next">Both ways</string>
+    <string name="commute_mode_next_body">Shows the next two connections in both directions from now. No alerts.</string>
+    <string name="commute_schedule_next_summary">Next connections, both ways</string>
+    <string name="commute_direction_to">To %1$s</string>
+    <string name="commute_direction_back">Back to %1$s</string>
+    <string name="commute_row_toward">→ %1$s</string>
     <string name="commute_add_time">Add departure time</string>
     <string name="commute_remove_time">Remove %1$s</string>
     <string name="commute_times_limit">Up to %1$d times.</string>
@@ -1569,7 +1575,6 @@
     <string name="tile_subjects">Subjects</string>
     <string name="tile_absence_left">Absence points left</string>
     <string name="glance_tile_desc">%1$s: %2$s</string>
-    <string name="mensa_more">+%1$d more</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Absent teachers</string>
     <string name="teacher_absences_excursion_inline">on excursion: %1$s</string>

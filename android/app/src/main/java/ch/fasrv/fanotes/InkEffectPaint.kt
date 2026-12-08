@@ -34,14 +34,3 @@ fun applyInkEffect(paint: Paint, effect: String?, pageWidth: Float, pageHeight: 
         null
     }
 }
-
-fun drawInkPath(canvas: Canvas, path: Path, paint: Paint, effect: String?, pageWidth: Float, pageHeight: Float, baseWidth: Float) {
-    applyInkEffect(paint, effect, pageWidth, pageHeight, baseWidth)
-    if (effect == "neon") {
-        canvas.drawPath(path, paint)
-        paint.maskFilter = null
-    }
-    canvas.drawPath(path, paint)
-    paint.shader = null
-    paint.maskFilter = null
-}

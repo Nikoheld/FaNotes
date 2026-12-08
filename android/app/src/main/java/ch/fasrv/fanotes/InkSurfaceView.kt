@@ -920,20 +920,6 @@ class InkSurfaceView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** Drops a full circle at the compass radius, the same construction the desktop commits. */
-    fun drawCompassCircle() {
-        val pose = compassPose ?: defaultCompassPose().also { compassPose = it }
-        val current = session ?: return
-        val samples = sampleCompassCircle(pose, sessionWidth(), sessionHeight(), sheetDisplay())
-        val points = samples.map { sample -> StrokePoint(sample.x, sample.y, 0.0, 0.45, 0.0, 0.0, "pen") }
-        val before = current.document
-        val stroke = current.commitShape(points, style, nowIso()) ?: return
-        settleGrownPage(before)
-        invalidateTiles(stroke)
-        onChanged()
-        invalidate()
-    }
-
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw == 0) {
@@ -1238,6 +1224,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     velocity?.recycle()
                     velocity = null
                 }
+                // The last finger's UP and a CANCEL must reach the detector too, or its long-press timer outlives the touch.
                 if (action != MotionEvent.ACTION_CANCEL && fingers.size == 1) gestures.onTouchEvent(event)
             }
         }
@@ -2911,8 +2898,8 @@ class InkSurfaceView @JvmOverloads constructor(
         val sy = if (historical >= 0) event.getHistoricalY(index, historical) else event.getY(index)
         val mapped = if (x != null && y != null) x to y else screenToNorm(sx, sy)
         val pressure = if (historical >= 0) event.getHistoricalPressure(index, historical) else event.getPressure(index)
-        val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, index)
-        val orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index)
+        val tilt = if (historical >= 0) event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index, historical) else event.getAxisValue(MotionEvent.AXIS_TILT, index)
+        val orientation = if (historical >= 0) event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, index, historical) else event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index)
         val (tiltX, tiltY) = tiltDegrees(tilt, orientation)
         val time = if (historical >= 0) event.getHistoricalEventTime(historical) else event.eventTime
         return StrokePoint(
@@ -3221,7 +3208,7 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun tableBlock(text: String, scale: Float): PaperBlock.Table {
         val rows = tableRows(text)
         val aligns = tableAlignments(text)
-        val columns = rows.maxOf { it.size }.coerceAtLeast(1)
+        val columns = (rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
         val colWidth = TEXT_COLUMN * scale / columns
         val inner = (colWidth - 12f * scale).toInt().coerceAtLeast(1)
         val layouts = rows.mapIndexed { rowIndex, row ->
@@ -3251,7 +3238,7 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun drawTable(canvas: Canvas, block: PaperBlock.Table, scale: Float) {
-        val columns = block.rows.maxOf { it.size }.coerceAtLeast(1)
+        val columns = (block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
         val width = TEXT_COLUMN * scale
         val colWidth = width / columns
         tableLine.strokeWidth = max(1f, scale * 0.6f)
@@ -3557,6 +3544,14 @@ class InkSurfaceView @JvmOverloads constructor(
             finishInk(!inkIsPen)
             inkPointer = MotionEvent.INVALID_POINTER_ID
         }
+        // Gesture state of a contact that will never end here: a stale chord or pan id swallows the next contact's moves.
+        removeCallbacks(quickMenuDue)
+        quickChord.end()
+        tabletPanId = MotionEvent.INVALID_POINTER_ID
+        eraserHold = 0
+        guideDrag = null
+        sheetDrag = null
+        palm = PalmState()
         fingers.clear()
         velocity?.recycle()
         velocity = null
@@ -4254,8 +4249,6 @@ class InkSurfaceView @JvmOverloads constructor(
         const val MAX_TILES = 36
         /** Rows of ink tiles rasterized ahead above and below the screen, on [TileRaster]'s thread. */
         const val TILE_PREFETCH_ROWS = 3
-        const val MIN_CACHE_SCALE = 0.5f
-        const val MAX_CACHE_SCALE = 1.75f
         const val TEXT_PAD_X = 72f
         const val TEXT_PAD_Y = 78f
         const val TEXT_COLUMN = 900f - 144f

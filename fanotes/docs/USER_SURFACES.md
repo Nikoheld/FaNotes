@@ -167,7 +167,6 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Remote Support Experimentell row | `src/components/SettingsModal.tsx` | `title="Remote Support"` |
 | Accessibility / advanced settings | `src/components/SettingsModal.tsx` | `id: 'accessibility'` |
 | AI panel | `src/components/AiPanel.tsx` | `AiPanel` |
-| LM Studio panel | `src/components/LmStudioPanel.tsx` | `LmStudioPanel` |
 | AI provider browser | `src/lib/aiProviderBrowser.ts` | `transformWithBrowserAi` |
 | Formatting toolbar | `src/components/FormattingToolbar.tsx` | `FormattingToolbar` |
 | Markdown editor | `src/components/MarkdownEditor.tsx` | `MarkdownEditorHandle` |

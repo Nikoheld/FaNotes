@@ -249,6 +249,52 @@ try {
   await assert.rejects(B.engine.login('fabio@example.com', 'falsches passwort!'), /E-Mail-Adresse oder Passwort/u)
   await assert.rejects(B.engine.login('niemand@example.com', 'korrektes pferd batterie'), /E-Mail-Adresse oder Passwort/u)
   await B.engine.login('fabio@example.com', 'korrektes pferd batterie')
+  // KDF no-downgrade: the floor, the per-account memory and a server that offers fewer iterations.
+  {
+    assert.equal(crypto.KDF_MIN_ITERATIONS, 600_000)
+    assert.ok(!crypto.isValidKdf({ ...crypto.newKdf(), iterations: 599_999 }), 'below the floor is not a usable KDF')
+    assert.ok(crypto.isValidKdf({ ...crypto.newKdf(), iterations: 600_000 }))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 100_000 }) && crypto.isKdfDowngrade({ iterations: 599_999 }))
+    assert.ok(!crypto.isKdfDowngrade({ iterations: 600_000 }) && !crypto.isKdfDowngrade({ iterations: 900_000 }, 900_000))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 700_000 }, 900_000), 'below what the account used before')
+    const memory = crypto.parseKdfMemory(null)
+    assert.ok(crypto.rememberKdf(memory, ['Fabio@Example.com', null, ''], 900_000))
+    assert.ok(!crypto.rememberKdf(memory, ['fabio@example.com'], 700_000), 'a remembered count is never lowered')
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify(memory)).accounts, { 'fabio@example.com': 900_000 })
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { x: 1, y: 'a', z: 700_000 } })).accounts, { z: 700_000 }, 'junk entries are dropped')
+    assert.deepEqual(crypto.parseKdfMemory('{not json').accounts, {})
+
+    // A normal sign-in worked above and left its count in the host's state (the only place it is kept).
+    const remembered = [...hostB.store.state.entries()].filter(([key]) => /^[a-f0-9]{64}$/u.test(key)).map(([, json]) => JSON.parse(json))
+    assert.equal(remembered.length, 1)
+    assert.equal(remembered[0].kind, 'kdf-floor')
+    assert.equal(remembered[0].accounts['fabio@example.com'], 600_000)
+
+    // A server that answers prelogin with a cheaper KDF is refused before the password is used.
+    const downgrading = (iterations) => (input, init) => nodeFetch(input, init).then(async (response) => {
+      if (!String(input).endsWith('/prelogin')) return response
+      const body = await response.json()
+      return new Response(JSON.stringify({ ...body, kdf: { ...body.kdf, iterations } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const refused = /schwächere Schlüsselparameter/u
+    const weakEngine = new SyncEngine(new SyncApi(ORIGIN, downgrading(100_000)))
+    weakEngine.attach(createFakeHost('kdf-weak2'), { platform: 'linux', deviceName: () => 'Weak', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+    await weakEngine.start()
+    await assert.rejects(weakEngine.login('fabio@example.com', 'korrektes pferd batterie'), refused)
+    assert.equal(weakEngine.getState().account, null, 'no session after a refused downgrade')
+    assert.ok(weakEngine.getState().log.some((entry) => refused.test(entry.text)), 'the refusal is logged')
+
+    // The same device remembers a higher count: even the default 600_000 is a downgrade then.
+    const seeded = createFakeHost('kdf-seeded')
+    const memoryId = [...hostB.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
+    seeded.store.state.set(memoryId, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'fabio@example.com': 900_000 } }))
+    const strictEngine = createEngine(seeded, 'Streng')
+    await strictEngine.engine.start()
+    await assert.rejects(strictEngine.engine.login('fabio@example.com', 'korrektes pferd batterie'), refused)
+    assert.equal(JSON.parse(seeded.store.state.get(memoryId)).accounts['fabio@example.com'], 900_000, 'a refusal does not change the memory')
+    // Another account on that device is unaffected, and a downgrade never lowers the memory.
+    await assert.rejects(strictEngine.engine.login('niemand@example.com', 'korrektes pferd batterie'), /E-Mail-Adresse oder Passwort/u)
+  }
   await B.engine.syncNow()
   assert.equal(B.engine.getState().status, 'idle', B.engine.getState().error)
   assert.equal(hostB.text('Mathe/Algebra.md'), '# Algebra\n\nErste Fassung.')

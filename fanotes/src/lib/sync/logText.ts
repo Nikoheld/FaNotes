@@ -28,6 +28,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Synchronisierung angehalten.', 'Sync stopped.'],
   ['Sync fehlgeschlagen.', 'Sync failed.'],
+  ['Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen.', 'The server returned weaker key parameters than this account has used so far. Sign-in was cancelled for security reasons.'],
   ['Der Server bremst kurz. Der Sync geht in {n1} s weiter.', 'The server is slowing requests down briefly. Sync resumes in {n1} s.'],
   ['Ein Eintrag konnte nicht übernommen werden und wird später erneut versucht ({c1}).', 'An entry could not be applied and will be retried later ({c1}).'],
   ['„{p1}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.', '“{p1}” was deleted elsewhere but changed here – the local version stays.'],
@@ -67,6 +68,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.', '“{p1}” was deleted here but changed on another device in the meantime. The newer version is back.'],
   ['Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „{p1}“ synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with the account “{p1}”. Cloud sync stays off until you turn it on for this account.'],
   ['Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with another account. Cloud sync stays off until you turn it on for this account.'],
+  ['Der Sync-Zustand konnte nicht gespeichert werden ({c1}).', 'The sync state could not be saved ({c1}).'],
+  ['Für „{p1}“ ist keine freie Konfliktkopie möglich.', 'No free name for a conflict copy of “{p1}” is left.'],
 ]
 
 const COMPILED = compileTemplateRules(RULES)

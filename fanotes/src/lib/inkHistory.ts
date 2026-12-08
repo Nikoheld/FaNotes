@@ -104,3 +104,13 @@ export const decodeInkHistory = <T>(
   if (!undo || !redo) return emptyHistory()
   return { undo, redo }
 }
+
+/**
+ * Adds one undo step and drops the oldest ones past the limit. Every edit that
+ * records a step goes through here; a few paths used to push without the cap,
+ * so a long session of section moves or page clears grew the stack unbounded.
+ */
+export const pushInkUndoStep = <T>(stack: T[], entry: T): void => {
+  stack.push(entry)
+  if (stack.length > INK_HISTORY_LIMIT) stack.splice(0, stack.length - INK_HISTORY_LIMIT)
+}
