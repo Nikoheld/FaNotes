@@ -5673,7 +5673,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (settingsTimer.current) window.clearTimeout(settingsTimer.current)
     const timer = window.setTimeout(() => {
       if (settingsTimer.current === timer) settingsTimer.current = null
-      void window.fanotes.saveSettings(next)
+      // Write the latest state, not the snapshot this call was made with: a note remembered in the meantime (or any
+      // other newer change) must not be rolled back by this delayed save.
+      void window.fanotes.saveSettings(settingsRef.current)
         .then(() => {
           settingsPersistedRevisionRef.current = Math.max(settingsPersistedRevisionRef.current, revision)
         })
