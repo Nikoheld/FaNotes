@@ -172,7 +172,7 @@ private fun ConflictRow(conflict: SyncConflict, selected: Boolean, onClick: () -
     ) {
         Text(conflict.path.substringAfterLast('/'), fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         Text(
-            conflict.path.substringBeforeLast('/', "").ifEmpty { "Hauptordner" } + " · " + conflict.at.take(16).replace('T', ' '),
+            conflict.path.substringBeforeLast('/', "").ifEmpty { ui("Hauptordner") } + " · " + conflict.at.take(16).replace('T', ' '),
             fontSize = 12.sp,
             color = LocalStatusInk.current.muted,
             maxLines = 1,
@@ -195,7 +195,7 @@ private fun ConflictDetail(
         Column {
             Text(conflict.path, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Die Serverfassung hat den Pfad behalten. Die Fassung dieses Tablets liegt als „${conflict.copyPath.substringAfterLast('/')}“ daneben.",
+                ch.fasrv.fanotes.desk.chromeFormat("Die Serverfassung hat den Pfad behalten. Die Fassung dieses Tablets liegt als „{1}“ daneben.", conflict.copyPath.substringAfterLast('/')) { ui(it) },
                 fontSize = 13.sp,
                 color = LocalStatusInk.current.muted,
                 modifier = Modifier.padding(top = 4.dp),

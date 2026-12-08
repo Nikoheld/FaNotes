@@ -3603,7 +3603,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun askDelete(path: String, folder: Boolean, name: String) {
         askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name), "Verschieben"),
+            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }, "Verschieben"),
         ) { delete(path) }
     }
 

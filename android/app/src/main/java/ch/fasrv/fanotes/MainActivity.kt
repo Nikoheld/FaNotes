@@ -4082,7 +4082,7 @@ private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: ()
         modifier.padding(12.dp).background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(current.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
+        Text(ui(current.text), modifier = Modifier.weight(1f), fontSize = 13.sp)
         TextButton(onClick = onClose) { Text(ui("Schließen")) }
     }
 }
@@ -4230,17 +4230,17 @@ private fun WorksheetImportDialog(
                 ) {
                     if (stacked) {
                         SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent)
-                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew)
+                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SHEET_IMPORT_OPTION_GAP_DP.dp)) {
                             SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent, Modifier.weight(1f))
-                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew, Modifier.weight(1f))
+                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew, Modifier.weight(1f))
                         }
                     }
                     SheetImportChoice(
                         Icons.AutoMirrored.Filled.MenuBook,
                         ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE,
-                        ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL,
+                        ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL),
                         enabled = false,
                         onClick = {},
                         wide = true,
