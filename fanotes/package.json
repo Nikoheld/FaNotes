@@ -424,6 +424,7 @@
     "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
     "check:ink-board-math": "node scripts/check-ink-board-math.mjs",
     "check:board-lifecycle": "node scripts/check-board-lifecycle.mjs",
+    "check:ink-autosave": "node scripts/check-ink-autosave.mjs",
     "check:ink-sections": "node scripts/check-ink-sections.mjs",
     "check:pdf-ink-frames": "node scripts/check-pdf-ink-frames.mjs",
     "check:section-resize-keyboard": "node scripts/check-section-resize-keyboard.mjs",

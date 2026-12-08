@@ -332,6 +332,7 @@ import {
 } from '../lib/inkWindowPlan'
 import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
+import { autosaveDelayMs } from '../lib/inkAutosave'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -1999,6 +2000,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const revisionRef = useRef(0)
   const inkRevisionRef = useRef(0)
   const dirtyRef = useRef(false)
+  /** When the page first became dirty since the last write started; caps how long autosave may wait for a pause. */
+  const dirtySinceRef = useRef<number | null>(null)
   /** A canvas PDF is borrowing the live sheet. Saves and the dirty flag wait. */
   const exportingCanvasRef = useRef(false)
   /** The model is restored. Page grows wait until the folds are back and we paint. */
@@ -2527,6 +2530,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const setDirty = useCallback((dirty: boolean) => {
     if (exportingCanvasRef.current) return
     dirtyRef.current = dirty
+    if (!dirty) dirtySinceRef.current = null
+    else dirtySinceRef.current ??= performance.now()
     setIsDirty(dirty)
     // The host guards note switches and the window close with this flag. A
     // page that has nothing to write (no strokes, no record: only its extent
@@ -9170,7 +9175,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       try {
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
-        const result = await writeInkPage(drawingPayload(insertAfterSave))
+        const payload = drawingPayload(insertAfterSave)
+        // Changes after this point belong to the next write: its wait starts now.
+        dirtySinceRef.current = null
+        const result = await writeInkPage(payload)
         if (!mountedRef.current) {
           // The unmount save of a closing board: no state left to set, but the
           // host must learn the page is clean or it keeps guarding a saved page.
@@ -10233,7 +10241,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     let idleId: number | null = null
     const saveTimer = window.setTimeout(() => {
       idleId = window.requestIdleCallback(() => { void saveDrawing(false, true) }, { timeout: 2_500 })
-    }, 900)
+    }, autosaveDelayMs(performance.now(), dirtySinceRef.current))
     return () => {
       window.clearTimeout(saveTimer)
       if (idleId !== null) window.cancelIdleCallback(idleId)
