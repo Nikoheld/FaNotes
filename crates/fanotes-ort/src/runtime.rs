@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -52,6 +53,7 @@ pub fn exit_process(code: u8) -> ! {
         extern "C" {
             fn _exit(status: i32) -> !;
         }
+        // SAFETY: `_exit` takes any status, never returns and touches no Rust state.
         unsafe { _exit(i32::from(code)) }
     }
     #[cfg(windows)]
@@ -60,6 +62,7 @@ pub fn exit_process(code: u8) -> ! {
             fn GetCurrentProcess() -> *mut std::ffi::c_void;
             fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
         }
+        // SAFETY: the pseudo handle of the current process is always valid for `TerminateProcess`.
         unsafe { TerminateProcess(GetCurrentProcess(), u32::from(code)) };
         std::process::abort()
     }
@@ -67,6 +70,11 @@ pub fn exit_process(code: u8) -> ! {
 
 fn log_errors(level: LogLevel, category: &str, _id: &str, location: &str, message: &str) {
     if level >= LogLevel::Error {
-        eprintln!("[onnxruntime {category}] {location}: {message}");
+        // This runs inside a C callback: a failed write (closed stderr) must not panic, because
+        // unwinding out of it aborts the process. `eprintln!` would panic.
+        let _ = writeln!(
+            std::io::stderr(),
+            "[onnxruntime {category}] {location}: {message}"
+        );
     }
 }

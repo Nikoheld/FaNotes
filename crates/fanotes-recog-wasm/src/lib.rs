@@ -60,7 +60,7 @@ fn bloom_hash(word: &[u16], seed: u32) -> u32 {
 
 impl Lexicon for InkLexicon {
     fn contains(&self, word: &str) -> bool {
-        let folded = word.replace('ß', "ss");
+        let folded = fold_word(word);
         if self.personal.contains(&folded) {
             return true;
         }
@@ -445,7 +445,19 @@ fn unpack_strokes(packed: &[f64]) -> Result<Vec<LineStroke>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fold_word, unpack_strokes, ExactWords, Lexicon};
+    use super::{fold_word, unpack_strokes, ExactWords, InkLexicon, Lexicon};
+
+    #[test]
+    fn the_ink_lexicon_folds_case_and_eszett_like_the_exact_words() {
+        let lexicon = InkLexicon {
+            personal: [fold_word("Straße")].into_iter().collect(),
+            ..InkLexicon::default()
+        };
+        assert!(lexicon.contains("strasse"));
+        assert!(lexicon.contains("Straße"));
+        assert!(lexicon.contains("STRASSE"));
+        assert!(!lexicon.contains("strand"));
+    }
 
     #[test]
     fn a_huge_stroke_point_count_is_refused_without_overflow() {

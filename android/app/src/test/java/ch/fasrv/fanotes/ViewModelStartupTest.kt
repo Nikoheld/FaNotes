@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.vault.DirectoryVault
@@ -355,6 +357,70 @@ class ViewModelStartupTest {
         gated.failWrites = { false }
         model.saveInBackground()
         settle("flushed") { file("B.md").readText().contains("more") }
+    }
+
+    @Test
+    fun aDamagedFolderColorFileIsNotReplacedByTheNextColorChange() {
+        write("A.md", "# A\n")
+        write(ch.fasrv.fanotes.desk.FOLDER_COLORS_PATH, "{\"colors\":{\"Math\":\"#ff")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.setFolderColor("Math", ch.fasrv.fanotes.desk.FOLDER_COLOR_CHOICES.first())
+        settle("notice") { model.message.value?.contains("Ordnerfarben") == true }
+        assertEquals("{\"colors\":{\"Math\":\"#ff", file(ch.fasrv.fanotes.desk.FOLDER_COLORS_PATH).readText())
+    }
+
+    @Test
+    fun aFolderColorChangeIsSavedAndKeepsTheOthers() {
+        write("A.md", "# A\n")
+        write(ch.fasrv.fanotes.desk.FOLDER_COLORS_PATH, "{\"colors\":{\"Old\":\"#aabbcc\"}}")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.setFolderColor("Math", ch.fasrv.fanotes.desk.FOLDER_COLOR_CHOICES.first())
+        settle("saved") { file(ch.fasrv.fanotes.desk.FOLDER_COLORS_PATH).readText().contains("Math") }
+        assertTrue(file(ch.fasrv.fanotes.desk.FOLDER_COLORS_PATH).readText().contains("Old"))
+    }
+
+    private fun glyph(id: String) = ch.fasrv.fanotes.ink.GlyphSample(
+        id, "a", id, "s", listOf(0.0, 0.0, 1.0, 1.0), 10.0, 10.0,
+        listOf(
+            ch.fasrv.fanotes.ink.GlyphInk(
+                listOf(
+                    ch.fasrv.fanotes.ink.StrokePoint(0.1, 0.1, 0.0, 0.5, 0.0, 0.0, "pen"),
+                    ch.fasrv.fanotes.ink.StrokePoint(0.5, 0.5, 10.0, 0.5, 0.0, 0.0, "pen"),
+                ),
+                2.0,
+                true,
+            ),
+        ),
+    )
+    private val glyphFile get() = java.io.File(app.filesDir, "glyph-samples.json")
+
+    @Test
+    fun aDamagedGlyphLibraryIsSetAsideAndNotOverwrittenByTheNextSave() {
+        glyphFile.writeText("{\"samples\":[{\"id\":")
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        settle("notice") { model.message.value?.contains("beiseitegelegt") == true }
+        val aside = app.filesDir.listFiles().orEmpty().first { it.name.startsWith("glyph-samples.damaged-") }
+        assertEquals("{\"samples\":[{\"id\":", aside.readText())
+        model.viewModelScope.launch { model.editGlyphLibrary { it + glyph("new") } }
+        settle("saved") { glyphFile.isFile && glyphFile.readText().contains("new") }
+        assertEquals("{\"samples\":[{\"id\":", aside.readText())
+    }
+
+    @Test
+    fun glyphEditsKeepTheStoredSamplesAndQuickEditsAllLand() {
+        glyphFile.writeText(ch.fasrv.fanotes.ink.encodeGlyphLibrary(listOf(glyph("stored"))))
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = FaNotesViewModel(app)
+        // Edits queued before the stored library is loaded wait for it.
+        model.viewModelScope.launch { model.editGlyphLibrary { it + glyph("one") } }
+        model.viewModelScope.launch { model.editGlyphLibrary { it + glyph("two") } }
+        settle("all saved") { glyphFile.readText().let { it.contains("stored") && it.contains("one") && it.contains("two") } }
+        assertEquals(listOf("stored", "one", "two"), model.glyphSamples.value.map { it.id })
     }
 
     @Test

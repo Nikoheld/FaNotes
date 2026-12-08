@@ -41,6 +41,8 @@ check-graphics-contrast.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
+check-ink-undo-cap.mjs
+check-ink-board-math.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
 check-ink-pointer-session.mjs
