@@ -53,3 +53,68 @@ export const median = (values: number[]) => {
   const middle = Math.floor(sorted.length / 2)
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
+
+export const DEFAULT_WEIGHTS: FeatureWeights = {
+  raster: 0.34,
+  hog: 0.13,
+  projections: 0.07,
+  shape: 0.07,
+  directions: 0.07,
+  geometry: 0.06,
+  trajectory: 0.18,
+  holes: 0.04,
+  strokes: 0.04,
+}
+
+// Font-derived reference glyphs have no truthful pen order. Their classifier
+// therefore relies on the normalized visual form only. Personal GlyphenWerk
+// samples keep the richer direction, pressure-independent geometry and stroke
+// channels above.
+export const STANDARD_WEIGHTS: FeatureWeights = {
+  raster: 0.5,
+  hog: 0.22,
+  projections: 0.11,
+  shape: 0.1,
+  directions: 0,
+  geometry: 0,
+  trajectory: 0,
+  holes: 0.07,
+  strokes: 0,
+}
+
+export const normalizeVector = (vector: Float32Array) => {
+  const magnitude = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0))
+  if (magnitude > 0.000001) {
+    for (let index = 0; index < vector.length; index += 1) vector[index] /= magnitude
+  }
+  return vector
+}
+
+export type FeatureVector = {
+  raster: Float32Array
+  projectionX: Float32Array
+  projectionY: Float32Array
+  hog: Float32Array
+  shape: Float32Array
+  holes: number
+}
+
+export type StrokeGeometry = {
+  directions: Float32Array
+  normalizedLength: number
+  closedness: number
+  cornerness: number
+  trajectory: Float32Array[]
+}
+
+export type FeatureWeights = {
+  raster: number
+  hog: number
+  projections: number
+  shape: number
+  directions: number
+  geometry: number
+  trajectory: number
+  holes: number
+  strokes: number
+}
