@@ -52,6 +52,8 @@
     "check:ink-fill-tools": "node scripts/check-ink-fill-tools.mjs",
     "check:famd": "node scripts/check-famd.cjs && node scripts/check-famd-v2.cjs && node scripts/check-famd-open.cjs",
     "check:pdf-page-order": "node --experimental-strip-types scripts/check-pdf-page-order.mjs",
+    "check:pdf-rotate-turn": "node --experimental-strip-types scripts/check-pdf-rotate-turn.mjs",
+    "check:pdf-adopt-hold": "node --experimental-strip-types scripts/check-pdf-adopt-hold.mjs",
     "check:famd-v2": "node scripts/check-famd-v2.cjs",
     "check:point-canvas": "node scripts/check-point-canvas.mjs",
     "check:fanote": "node scripts/check-fanote.mjs",
