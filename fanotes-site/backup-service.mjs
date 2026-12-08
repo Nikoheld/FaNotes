@@ -5,6 +5,7 @@ import { basename, join, resolve, sep } from 'node:path'
 import { localizeResponse } from './i18n.mjs'
 import { credentialOr } from './credentials.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const BACKUP_ROOT = resolve(process.env.FANOTES_BACKUP_DIR || '/var/lib/fanotes-backups')
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -107,9 +108,7 @@ const previousSnapshotPath = (id) => safeJoin(vaultPath(id), PREVIOUS_SNAPSHOT_F
 const assetPath = (id, digest) => safeJoin(vaultPath(id), ASSET_DIR, digest)
 
 const atomicJson = async (path, value) => {
-  const temporary = `${path}.${randomBytes(12).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, path)
+  await writeFileAtomic(path, JSON.stringify(value))
 }
 
 const deriveSecret = (secret, salt) => new Promise((resolvePromise, rejectPromise) => {
@@ -653,7 +652,8 @@ export const disableBackupService = () => {
 }
 
 export const handleBackupRequest = async (request, response, url) => {
-  if (!url.pathname.startsWith('/api/v1/backups')) return false
+  // Exactly the backup routes: a neighbouring name such as /api/v1/backups-x belongs to nobody here.
+  if (url.pathname !== '/api/v1/backups' && !url.pathname.startsWith('/api/v1/backups/')) return false
   if (backupDisabled) {
     writeJson(response, 503, { error: 'Der sichere Backup-Dienst ist vorübergehend nicht verfügbar.' })
     return true

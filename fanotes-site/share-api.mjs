@@ -8,6 +8,7 @@ import { createShareFiles, FILE_HASH, referencedFiles, SHARE_FILE_TYPES, ShareFi
 import { accountFromRequest } from './account-identity.mjs'
 import { diskHasRoom } from './disk-guard.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -99,9 +100,7 @@ const readRecord = async (id) => {
 const writeRecord = async (id, value) => {
   await fs.mkdir(SHARE_ROOT, { recursive: true, mode: 0o700 })
   const target = recordPath(id)
-  const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, JSON.stringify(value))
 }
 
 const readJsonBody = async (request) => {

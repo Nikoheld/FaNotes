@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
 import { publicFailure } from './public-error.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 export const DIAGNOSTICS_MAX_BODY_BYTES = 64 * 1024
 /** A gzip body may inflate to at most this much (bomb guard). */
@@ -293,9 +294,7 @@ export const createDiagnosticsStore = (directory, options = {}) => {
           const kept = lines.filter((line) => !line.includes(`"installId":"${installId}"`))
           if (kept.length === lines.length) return 0
           if (kept.length) {
-            const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`
-            await fs.writeFile(temporary, `${kept.join('\n')}\n`, { mode: 0o600 })
-            await fs.rename(temporary, target)
+            await writeFileAtomic(target, `${kept.join('\n')}\n`)
           } else await fs.rm(target, { force: true })
           return lines.length - kept.length
         })
