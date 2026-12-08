@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
 const TOKEN_PATTERN = /^[0-9a-f]{24}$/u
@@ -86,21 +87,7 @@ const writeJson = (response, status, value) => {
   response.end(body)
 }
 
-const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) fail(413, 'Die Anfrage ist zu groß.')
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    fail(400, 'Ungültiges JSON.')
-  }
-}
+const readJsonBody = (request) => readBody(request, { maxBytes: MAX_BODY_BYTES, fail, emptyValue: {} })
 
 /** Bytes a session buffers (pending commands and stored results); `delta` may be negative. */
 const charge = (session, delta) => {
