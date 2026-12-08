@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.sync
 
+import ch.fasrv.fanotes.vault.SHARED_INBOX_FOLDER
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -25,6 +26,9 @@ fun isSyncablePath(path: String, options: SyncPathOptions = SyncPathOptions()): 
     if (name in SKIPPED_NAMES || name.endsWith(".tmp", ignoreCase = true) || name.startsWith(".~lock.") || name.startsWith("~\$")) return false
     if (path == RECOGNITION_MODEL_SYNC_PATH && !options.includeRecognitionModel) return false
     if (pathIsSyncExcluded(path, options.excludedPrefixes)) return false
+    // Notes other people shared with this account live in their own, separately encrypted share. They must not be copied
+    // into this account's cloud (`SHARED_INBOX_FOLDER` in sharedInbox.ts).
+    if (segments[0] == SHARED_INBOX_FOLDER) return false
     if (segments[0] == INTERNAL_DIRECTORY) {
         if (segments.size < 2) return false
         if (segments[1] in SKIPPED_INTERNAL && !(options.includeHistory && segments[1] == "history")) return false
@@ -193,22 +197,3 @@ fun conflictChoiceLabel(choice: String) = when (choice) {
     "local" -> "Lokale Fassung behalten"
     else -> "Zusammenführen"
 }
-
-fun isMarkdownConflictPath(path: String) = Regex("""\.(md|markdown|famd)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)
-
-fun mergeMarkdownKeepingBoth(remote: String, local: String): String {
-    val remoteText = remote.replace("\r\n", "\n").trimEnd()
-    val remoteParts = paragraphs(remoteText).toSet()
-    val extras = paragraphs(local).filter { it !in remoteParts }
-    if (extras.isEmpty()) return if (remoteText.isEmpty()) "" else "$remoteText\n"
-    val divider = "\n\n"
-    return remoteText + (if (remoteText.isEmpty()) "" else divider) + extras.joinToString(divider) + "\n"
-}
-
-fun resolveMarkdownConflict(remote: String, local: String, choice: String): String = when (choice) {
-    "remote" -> remote.replace("\r\n", "\n")
-    "local" -> local.replace("\r\n", "\n")
-    else -> mergeMarkdownKeepingBoth(remote, local)
-}
-
-private fun paragraphs(value: String) = value.replace("\r\n", "\n").split(Regex("""\n{2,}""")).map { it.trim() }.filter { it.isNotEmpty() }

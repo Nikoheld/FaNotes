@@ -319,7 +319,22 @@ internal fun notesFromPages(
 
 internal data class HtmlPage(val title: String, val html: String)
 
-private fun htmlPages(bytes: ByteArray): List<HtmlPage> {
+internal const val HTML_ZIP_ENTRY_MAX_BYTES = 64 * 1024 * 1024
+internal const val HTML_ZIP_MAX_PAGES = 5_000
+
+/** All bytes of [input], or null when it holds more than [limit]. */
+private fun readUpTo(input: java.io.InputStream, limit: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) return out.toByteArray()
+        if (out.size() + read > limit) return null
+        out.write(buffer, 0, read)
+    }
+}
+
+internal fun htmlPages(bytes: ByteArray): List<HtmlPage> {
     // A .one section contains raw '<' bytes. Those are not an HTML export.
     if (isOneNoteBinary(bytes)) return emptyList()
     if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) {
@@ -328,9 +343,13 @@ private fun htmlPages(bytes: ByteArray): List<HtmlPage> {
             var entry = zip.nextEntry
             while (entry != null) {
                 val name = entry.name.replace('\\', '/')
-                if (!entry.isDirectory && (name.endsWith(".html", true) || name.endsWith(".htm", true))) {
-                    val text = zip.readBytes().toString(Charsets.UTF_8)
-                    if (text.isNotBlank()) pages += HtmlPage(htmlTitle(text, name), text)
+                if (!entry.isDirectory && (name.endsWith(".html", true) || name.endsWith(".htm", true)) && pages.size < HTML_ZIP_MAX_PAGES) {
+                    // A few kilobytes of zip can inflate to gigabytes: an entry past the cap is skipped, never held.
+                    val bytes = readUpTo(zip, HTML_ZIP_ENTRY_MAX_BYTES)
+                    if (bytes != null) {
+                        val text = bytes.toString(Charsets.UTF_8)
+                        if (text.isNotBlank()) pages += HtmlPage(htmlTitle(text, name), text)
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry

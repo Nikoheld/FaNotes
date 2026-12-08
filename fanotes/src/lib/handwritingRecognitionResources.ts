@@ -49,7 +49,9 @@ const isManifest = (value: unknown): value is HandwritingRecognitionManifest => 
 const fetchBounded = async (url: URL, expectedBytes: number, maximumBytes: number) => {
   const response = await fetch(url, { credentials: 'same-origin' })
   if (!response.ok) throw new Error(`Lokales Handschriftmodell nicht verfügbar (${response.status}).`)
-  const declaredLength = Number(response.headers.get('content-length') ?? '0')
+  // Content-Length counts the transferred (possibly gzip/brotli compressed) bytes, so it only matches the file size
+  // for an identity response. The decoded length is checked below either way.
+  const declaredLength = response.headers.get('content-encoding') ? 0 : Number(response.headers.get('content-length') ?? '0')
   if (declaredLength && declaredLength !== expectedBytes) throw new Error('Das lokale Handschriftmodell besitzt eine ungültige Länge.')
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.byteLength !== expectedBytes || bytes.byteLength > maximumBytes) {

@@ -340,8 +340,15 @@ private fun runTool(tool: Path, args: List<String>, label: String): String {
 
 private fun readTail(path: Path): String {
     if (!Files.isRegularFile(path)) return ""
-    val text = String(Files.readAllBytes(path), Charsets.UTF_8)
-    return if (text.length <= 256 * 1024) text else text.takeLast(256 * 1024)
+    // Only the end of the log is wanted: never read all of what an external process wrote.
+    val keep = 256L * 1024
+    val size = Files.size(path)
+    val bytes = java.io.RandomAccessFile(path.toFile(), "r").use { file ->
+        file.seek(maxOf(0L, size - keep * 4))
+        ByteArray((size - file.filePointer).toInt()).also { file.readFully(it) }
+    }
+    val text = String(bytes, Charsets.UTF_8)
+    return if (text.length <= keep) text else text.takeLast(keep.toInt())
 }
 
 private fun <T> withTemp(block: (Path) -> T): T {

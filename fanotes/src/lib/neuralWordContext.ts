@@ -289,8 +289,8 @@ export const nearestNeuralWordContextCandidates = (
 }
 
 export const wordDistance = (first: string, second: string) => {
-  const previous = Array.from({ length: second.length + 1 }, (_, index) => index)
-  const current = new Array<number>(second.length + 1)
+  let previous = Array.from({ length: second.length + 1 }, (_, index) => index)
+  let current = new Array<number>(second.length + 1)
   for (let firstIndex = 1; firstIndex <= first.length; firstIndex += 1) {
     current[0] = firstIndex
     for (let secondIndex = 1; secondIndex <= second.length; secondIndex += 1) {
@@ -301,7 +301,8 @@ export const wordDistance = (first: string, second: string) => {
         substitution,
       )
     }
-    previous.splice(0, previous.length, ...current)
+    // Swap the rows instead of copying: every cell of `current` is rewritten on the next pass.
+    ;[previous, current] = [current, previous]
   }
   return previous[second.length]
 }
@@ -309,8 +310,12 @@ export const wordDistance = (first: string, second: string) => {
 /** CTC paths can emit two connected neighbours in reversed temporal order.
  * Treat exactly one adjacent swap as one visual edit without weakening the
  * ordinary Levenshtein metric used by model and geometry alignment. */
-export const visualWordDistance = (first: string, second: string) => {
-  const distance = wordDistance(first, second)
+export const visualWordDistance = (first: string, second: string) => (
+  visualDistanceFrom(first, second, wordDistance(first, second))
+)
+
+/** `visualWordDistance` for a caller that already holds the ordinary Levenshtein distance. */
+const visualDistanceFrom = (first: string, second: string, distance: number) => {
   if (distance !== 2 || first.length !== second.length) return distance
   const mismatches: number[] = []
   for (let index = 0; index < first.length; index += 1) {
@@ -497,7 +502,7 @@ export const applyNeuralWordContext = (
         .filter((candidate) => Math.abs(candidate.length - lower.length) <= maximumDistance)
         .map((candidate) => {
           const ordinaryDistance = wordDistance(lower, candidate)
-          const distance = visualWordDistance(lower, candidate)
+          const distance = visualDistanceFrom(lower, candidate, ordinaryDistance)
           return {
             candidate,
             distance,

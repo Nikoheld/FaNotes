@@ -9,6 +9,7 @@
  *   `fanotes/scripts/ink-model/personalize.py`) can be imported and switched on or off.
  */
 import type { Stroke } from '../../../src/types'
+import { createSerialQueue } from './serialQueue'
 import {
   DEFAULT_INK_STYLE,
   inkLineTextLoss,
@@ -134,13 +135,17 @@ const lineStrokes = (strokes: Stroke[], indexes: number[]) => indexes
 
 const newId = () => `ink-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 
-const updateProfile = async (change: (profile: InkPersonalProfile) => InkPersonalProfile) => {
+// A profile update is read, change, write. Two overlapping updates (a conversion adding words while the
+// style refit saves) would both read the same profile and the later write would drop the other's change.
+const profileUpdates = createSerialQueue()
+
+const updateProfile = (change: (profile: InkPersonalProfile) => InkPersonalProfile) => profileUpdates.run(async () => {
   const manifest = await inkRecognitionManifest()
   const current = await getInkPersonalProfile() ?? emptyProfile(manifest.version)
   const next = change(current)
   await putInkPersonalProfile(next)
   return next
-}
+})
 
 /**
  * Stores the lines of an inserted conversion with the text the user confirmed. Lines only pair
