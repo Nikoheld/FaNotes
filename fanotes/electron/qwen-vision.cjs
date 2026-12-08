@@ -600,8 +600,10 @@ function createQwenVisionService({
     const raw = typeof runtime?.error === 'string' ? runtime.error : ''
     const missingOpenvino = /No module named ['"]openvino['"]|OpenVINO ist nicht verfügbar/iu.test(raw)
     const missingGenai = /No module named ['"]openvino_genai['"]|openvino-genai fehlt|GenAI/iu.test(raw)
-    const pipPackages = RUNTIME_PIP_PACKAGES.map((entry) => `"${entry}"`).join(' ')
-    const installHint = `Im Terminal: ${process.platform === 'win32' ? 'py -3' : 'python3'} -m pip install --user ${pipPackages}`
+    // Literal strings: the renderer translates them by their German source text through the i18n catalogs.
+    const installHint = process.platform === 'win32'
+      ? 'Im Terminal: py -3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
+      : 'Im Terminal: python3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
     if (missingOpenvino || (raw && !runtime.ok && !runtime.genai && !runtime.npu && /openvino/iu.test(raw))) {
       return (
         'OpenVINO fehlt in deinem Python. Qwen3-VL braucht die Pakete openvino und openvino-genai '
