@@ -1,5 +1,6 @@
 import type { Stroke } from '../../types'
 import { minBy, maxBy } from '../extent'
+import type { RecognitionToken } from '../recognition'
 
 export const SOURCE_WIDTH = 900
 export const SOURCE_HEIGHT = 560
@@ -117,4 +118,15 @@ export type FeatureWeights = {
   trajectory: number
   holes: number
   strokes: number
+}
+
+export type StrokeCluster = {
+  strokes: Stroke[]
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+  detachedTextConnectorRanges?: [number, number][]
+  detachedTextConnectorStrokes?: Stroke[]
+  fraction?: RecognitionToken['layout']
 }
