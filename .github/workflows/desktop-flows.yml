@@ -218,6 +218,8 @@ jobs:
         run: npm run check:qol-night-pdf
       - name: PDF QoL in the real app (zoom menu, jump history, Space paging)
         run: npm run check:qol-night-pdf-desktop || { echo "::warning::pdf qol check failed once; retrying"; npm run check:qol-night-pdf-desktop; }
+      - name: Main-process unit tests (folder locations, ink OCR host, add-on store, PDFium sidecar)
+        run: npm run check:main-units
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
