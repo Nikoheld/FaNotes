@@ -100,7 +100,14 @@ const runOnce = () => {
     assert.match(board, /viewportRasterEnabled\(\)/)
     assert.match(board, /import\('\.\.\/lib\/viewportRaster'\)/)
     assert.match(board, /redrawViewportRaster\(layoutWidth, layoutHeight, measureLayout\)/)
-    assert.match(board, /renderDocument\(\s*committedCanvas,\s*strokesRef\.current/, 'the slice bitmap stays the flag-off path')
+    // Flag off keeps the slice bitmap: the raster branch returns before it, and the slice is still
+    // painted from the committed strokes (`paintStrokes()`, which yields `strokesRef.current` unless a drag hides some).
+    const rasterBranch = board.indexOf('redrawViewportRaster(layoutWidth, layoutHeight, measureLayout)')
+    const slicePaint = board.indexOf('renderDocument(', rasterBranch)
+    assert.ok(rasterBranch > 0 && slicePaint > rasterBranch, 'the slice bitmap stays the flag-off path')
+    assert.match(board.slice(rasterBranch, rasterBranch + 120), /\breturn\b/, 'the viewport raster branch returns before the slice paint')
+    assert.match(board.slice(slicePaint, slicePaint + 80), /committedCanvas,\s*paintStrokes\(\)/, 'the slice bitmap paints the committed strokes')
+    assert.match(board, /const paintStrokes = useCallback\(\(\) => dragHideRef\.current\?\.rest \?\? strokesRef\.current/, 'paintStrokes falls back to strokesRef.current')
   }
 
   return {
