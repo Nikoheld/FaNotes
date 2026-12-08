@@ -108,3 +108,14 @@ test('renaming the folder keeps its paths', () => {
   const forgotten = locations.forgetMap(renamed, 'schule/amat')
   assert.deepEqual(Object.keys(forgotten), ['physik'])
 })
+
+test('a hidden folder whose name starts with two dots is still a hidden home folder', () => {
+  const options = { home: '/home/lena', userData: '/home/lena/.config/FaNotes', platform: 'linux', env: {} }
+  assert.ok(locations.sensitiveLocationReason('/home/lena/..cache', options), '..cache is hidden')
+  assert.ok(locations.sensitiveLocationReason('/home/lena/..ssh/keys', options), '..ssh is hidden')
+  assert.ok(locations.sensitiveLocationReason('/home/lena/.ssh', options))
+  assert.equal(locations.sensitiveLocationReason('/home/lena/Schule', options), null)
+  const win = { home: 'C:\\Users\\Lena', userData: 'C:\\Users\\Lena\\AppData\\Roaming\\FaNotes', platform: 'win32', env: { SystemRoot: 'C:\\Windows' } }
+  assert.ok(locations.sensitiveLocationReason('C:\\Users\\Lena\\..cache', win), '..cache is hidden on Windows too')
+  assert.equal(locations.sensitiveLocationReason('C:\\Users\\Lena\\Schule', win), null)
+})
