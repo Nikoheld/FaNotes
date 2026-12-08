@@ -126,6 +126,9 @@ type StrokeLine = {
   maxX: number
   maxY: number
   centerY: number
+  /** Running sums behind `centerY` (height-weighted), so adding a stroke does not walk the whole line again. */
+  weightSum?: number
+  weightedY?: number
 }
 
 export type NeuralTextLine = {
@@ -229,13 +232,22 @@ const physicalStroke = (stroke: Stroke, sourceWidth: number, sourceHeight: numbe
     x: point.x * sourceWidth,
     y: point.y * sourceHeight,
   }))
-  const xs = points.map((point) => point.x)
-  const ys = points.map((point) => point.y)
   const radius = clamp(stroke.baseWidth / 2, 0.5, 20)
-  const minX = Math.min(...xs) - radius
-  const minY = Math.min(...ys) - radius
-  const maxX = Math.max(...xs) + radius
-  const maxY = Math.max(...ys) + radius
+  // Loops, not `Math.min(...xs)`: a spread of 125k+ points overflows the call stack.
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
+  minX -= radius
+  minY -= radius
+  maxX += radius
+  maxY += radius
   return {
     stroke,
     points,
@@ -255,9 +267,23 @@ const addToLine = (line: StrokeLine, entry: PhysicalStroke) => {
   line.minY = Math.min(line.minY, entry.minY)
   line.maxX = Math.max(line.maxX, entry.maxX)
   line.maxY = Math.max(line.maxY, entry.maxY)
-  const weights = line.entries.map((candidate) => Math.max(MIN_LINE_PIXELS, candidate.height))
-  line.centerY = line.entries.reduce((sum, candidate, index) => sum + candidate.centerY * weights[index], 0)
-    / weights.reduce((sum, weight) => sum + weight, 0)
+  // Same left-to-right sums as re-reducing every entry, so the centre is bit-identical.
+  if (line.weightSum === undefined || line.weightedY === undefined) {
+    let weightSum = 0
+    let weightedY = 0
+    for (let index = 0; index < line.entries.length - 1; index += 1) {
+      const candidate = line.entries[index]
+      const weight = Math.max(MIN_LINE_PIXELS, candidate.height)
+      weightedY += candidate.centerY * weight
+      weightSum += weight
+    }
+    line.weightSum = weightSum
+    line.weightedY = weightedY
+  }
+  const weight = Math.max(MIN_LINE_PIXELS, entry.height)
+  line.weightedY += entry.centerY * weight
+  line.weightSum += weight
+  line.centerY = line.weightedY / line.weightSum
 }
 
 const lineFromEntries = (entries: PhysicalStroke[]): StrokeLine => {
@@ -598,7 +624,8 @@ export const groupNeuralTextLines = (
   const substantial = entries
     .filter((entry) => entry.height >= MIN_LINE_PIXELS || entry.width >= MIN_LINE_PIXELS * 1.4)
     .sort((first, second) => second.height - first.height)
-  const tiny = entries.filter((entry) => !substantial.includes(entry))
+  const substantialSet = new Set(substantial)
+  const tiny = entries.filter((entry) => !substantialSet.has(entry))
   const lines: StrokeLine[] = []
 
   substantial.forEach((entry) => {
@@ -631,13 +658,20 @@ export const groupNeuralTextLines = (
         const verticalDistance = entry.centerY < line.minY
           ? line.minY - entry.centerY
           : entry.centerY > line.maxY ? entry.centerY - line.maxY : 0
-        const nearestGlyphDistance = Math.min(...line.entries.map((candidate) => (
-          entryCenterX < candidate.minX
-            ? candidate.minX - entryCenterX
-            : entryCenterX > candidate.maxX ? entryCenterX - candidate.maxX : 0
-        )))
-        const horizontalDistance = Math.max(0, Math.max(line.minX - entry.maxX, entry.minX - line.maxX))
         const verticallyNear = entry.centerY >= line.minY - height * 1.1 && entry.centerY <= line.maxY + height * 0.9
+        // The walk over the line's strokes only matters for a line the dot sits next to.
+        let nearestGlyphDistance = 0
+        let horizontalDistance = 0
+        if (verticallyNear) {
+          nearestGlyphDistance = Number.POSITIVE_INFINITY
+          for (const candidate of line.entries) {
+            const distance = entryCenterX < candidate.minX
+              ? candidate.minX - entryCenterX
+              : entryCenterX > candidate.maxX ? entryCenterX - candidate.maxX : 0
+            if (distance < nearestGlyphDistance) nearestGlyphDistance = distance
+          }
+          horizontalDistance = Math.max(0, Math.max(line.minX - entry.maxX, entry.minX - line.maxX))
+        }
         return {
           line,
           score: verticallyNear

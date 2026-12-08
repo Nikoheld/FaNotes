@@ -294,10 +294,22 @@ type Engine = {
 
 const exactWords: Record<InkLanguage, Set<string>> = { de: new Set(), en: new Set() }
 
+// `wordIsKnown` runs for many words per line, and the personal list holds up to 20k words: fold it once per list.
+const foldedPersonalCache = new WeakMap<readonly string[], Set<string>>()
+const foldedPersonalWords = (list: readonly string[]) => {
+  let folded = foldedPersonalCache.get(list)
+  if (!folded) {
+    folded = new Set(list.map((item) => foldInkWord(item)))
+    foldedPersonalCache.set(list, folded)
+  }
+  return folded
+}
+
 const wordIsKnown = (language: InkLanguage, word: string) => {
   const folded = foldInkWord(word)
   if (exactWords[language].has(folded)) return true
-  return (personalWords[language] ?? []).some((item) => foldInkWord(item) === folded)
+  const list = personalWords[language]
+  return list ? foldedPersonalWords(list).has(folded) : false
 }
 
 const MAX_MANIFEST_BYTES = 64 * 1024

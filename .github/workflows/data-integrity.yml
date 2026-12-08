@@ -46,6 +46,13 @@ jobs:
       - run: npm run check:calendar-recurrence
       - run: npm run check:ics-import
       - run: node scripts/check-famd-line-endings.mjs
+      - run: node scripts/check-trocr-client.mjs
+      - run: node scripts/check-ink-pieces-scale.mjs
+      # The neural recognition modules import root dependencies (hershey).
+      - run: npm ci --no-audit --no-fund
+        working-directory: .
+      - run: node scripts/check-neural-line-grouping.mjs
+      - run: node scripts/check-fanote-preview-queue.mjs
       - run: node scripts/check-bug-report-submit.mjs
       - run: npm run check:backup-browser
       - run: npm run check:note-backup-ui

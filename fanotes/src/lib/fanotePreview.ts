@@ -62,7 +62,12 @@ export const installFanotePreviewRenderer = (deps: FanotePreviewDeps): (() => vo
       } catch (error) {
         console.warn('FaNotes: Vorschau konnte nicht erstellt werden:', error instanceof Error ? error.message : error)
       }
-      await api.fanotePreviewResult?.(request.requestId, bytes).catch(() => false)
+      // A throw here (also a synchronous one from the bridge) must not reject `busy`: every later render chains on it.
+      try {
+        await api.fanotePreviewResult?.(request.requestId, bytes)
+      } catch {
+        // The main process times the request out on its own.
+      }
     })
   })
 }
