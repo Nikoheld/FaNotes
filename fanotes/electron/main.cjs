@@ -71,6 +71,7 @@ const { createKeyedQueue } = require('./keyed-queue.cjs')
 const { relocatePath } = require('./relocate-path.cjs')
 const { STORY_FOLDER, compareEntries, createTreeReader, entryFromStat } = require('./tree-reader.cjs')
 const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
+const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -2010,28 +2011,33 @@ function assertOnboardingComplete(allowOnboarding) {
   }
 }
 
+// Several first IPC calls arrive together on a start without a vault. They must share one preparation: each running
+// it would ask the user about the same vault once per call.
+const selectInitialVault = singleFlight(async () => {
+  if (currentVaultPath) return
+  const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
+  await queueConfigMutation(async () => {
+    // Another bootstrap/config transaction may have selected a vault while
+    // the default directory was being prepared.
+    if (currentVaultPath) return
+    const settingsSnapshot = { ...currentSettings }
+    await persistConfig({
+      vaultPath: preparedVault.vaultPath,
+      settings: settingsSnapshot,
+      onboardingCompleted: !preparedVault.onboardingRequired,
+    })
+    setCurrentVaultPath(preparedVault.vaultPath)
+    markCurrentVaultValidated()
+    currentSettings = settingsSnapshot
+    currentOnboardingRequired = preparedVault.onboardingRequired
+  })
+})
+
 async function ensureBootstrap({ allowOnboarding = false } = {}) {
   await startupPreparationPromise
   if (startupPreparationError) throw startupPreparationError
   await readConfig()
-  if (!currentVaultPath) {
-    const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
-    await queueConfigMutation(async () => {
-      // Another bootstrap/config transaction may have selected a vault while
-      // the default directory was being prepared.
-      if (currentVaultPath) return
-      const settingsSnapshot = { ...currentSettings }
-      await persistConfig({
-        vaultPath: preparedVault.vaultPath,
-        settings: settingsSnapshot,
-        onboardingCompleted: !preparedVault.onboardingRequired,
-      })
-      setCurrentVaultPath(preparedVault.vaultPath)
-      markCurrentVaultValidated()
-      currentSettings = settingsSnapshot
-      currentOnboardingRequired = preparedVault.onboardingRequired
-    })
-  }
+  if (!currentVaultPath) await selectInitialVault()
 
   if (
     validatedVaultGeneration === currentVaultGeneration &&
