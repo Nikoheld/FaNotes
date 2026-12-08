@@ -154,7 +154,7 @@ function findExecutable() {
   return candidates.find((candidate) => isRunnable(candidate)) ?? null
 }
 
-function createPdfiumHost(spawnImpl = spawn) {
+function createPdfiumHost(spawnImpl = spawn, { requestTimeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const executable = findExecutable()
   if (!executable) return null
   let child = null
@@ -237,8 +237,12 @@ function createPdfiumHost(spawnImpl = spawn) {
     nextId += 1
     const timeout = setTimeout(() => {
       pending.delete(id)
-      reject(new Error('PDFium hat die Seite nicht rechtzeitig gerastert.'))
-    }, REQUEST_TIMEOUT_MS)
+      const error = new Error('PDFium hat die Seite nicht rechtzeitig gerastert.')
+      // A sidecar that missed the deadline is wedged: end it (the next page starts a fresh one) instead of
+      // feeding it more work and leaving the process running until the app quits.
+      stop(error)
+      reject(error)
+    }, requestTimeoutMs)
     timeout.unref?.()
     pending.set(id, { resolve, reject, timeout })
     try {
