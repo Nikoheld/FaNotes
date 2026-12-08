@@ -1,4 +1,4 @@
-// Renders the desktop app icon from its single source, build/icon.svg (dark background, light mark):
+// Renders the desktop app icon from its single source, build/icon.svg (slate gradient background, light mark):
 //   build/icon.png, build/icons/<n>x<n>.png (Linux), build/icon.ico (Windows), packaging/fanotes.svg and
 //   public/fanotes-app.svg (copies of the SVG). Then run `node scripts/build-fanote-icon.mjs` for the .fanote document icon.
 // Needs sharp (SVG -> PNG) and ImageMagick (PNGs -> ICO). Run: node scripts/build-app-icon.mjs
@@ -11,7 +11,9 @@ import sharp from 'sharp'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const svg = readFileSync(path.join(root, 'build', 'icon.svg'))
-const render = (size) => sharp(svg, { density: Math.ceil(72 * size / 72 * 4) }).resize(size, size).png({ compressionLevel: 9 }).toBuffer()
+// Below 32 px the soft white highlight only muddies the edges, so the small sizes get the plain slate gradient.
+const svgFlat = Buffer.from(svg.toString('utf8').replace(/<rect[^>]*fill="url\(#h\)"\/>/u, ''))
+const render = (size) => sharp(size < 32 ? svgFlat : svg, { density: Math.ceil(72 * size / 72 * 4) }).resize(size, size).png({ compressionLevel: 9 }).toBuffer()
 
 mkdirSync(path.join(root, 'build', 'icons'), { recursive: true })
 for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) writeFileSync(path.join(root, 'build', 'icons', `${size}x${size}.png`), await render(size))
