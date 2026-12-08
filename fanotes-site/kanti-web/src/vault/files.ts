@@ -40,6 +40,8 @@ const parse = (text: string | null): Json => {
   try { return JSON.parse(text) } catch { return undefined }
 }
 const isObject = (value: Json): value is Record<string, Json> => typeof value === 'object' && value !== null && !Array.isArray(value)
+/** A stored JSON file whose text is there (not blank) but is no JSON object: it must not be rewritten from an empty default. */
+export const isUnreadableJsonObject = (text: string | null): boolean => text !== null && text.trim() !== '' && !isObject(parse(text))
 const str = (value: Json): string | undefined => (typeof value === 'string' ? value : undefined)
 const num = (value: Json): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
 const list = (value: Json): Json[] => (Array.isArray(value) ? value : [])
@@ -236,15 +238,25 @@ export interface HomeworkTask {
 }
 export interface HomeworkDocument { tasks: HomeworkTask[]; publishedIds: string[] }
 
+/**
+ * The JSON object of a marker block. Older files may hold a bare "-->" inside a string, so every "-->" after the
+ * start is tried until the text up to it parses as an object. `null`: no end marker, or nothing parses.
+ */
+const blockRoot = (markdown: string, from: number): Record<string, Json> | null => {
+  for (let end = markdown.indexOf(MARKER_END, from); end >= 0; end = markdown.indexOf(MARKER_END, end + 1)) {
+    const root = parse(markdown.slice(from, end).trim())
+    if (isObject(root)) return root
+  }
+  return null
+}
+
 /** `null`: the marker is there but does not parse. The file must then stay as it is. */
 export const loadHomework = (markdown: string | null): HomeworkDocument | null => {
   if (markdown === null) return { tasks: [], publishedIds: [] }
   const start = markdown.indexOf(HOMEWORK_START)
   if (start < 0) return { tasks: [], publishedIds: [] }
-  const end = markdown.indexOf(MARKER_END, start + HOMEWORK_START.length)
-  if (end < 0) return null
-  const root = parse(markdown.slice(start + HOMEWORK_START.length, end).trim())
-  if (!isObject(root)) return null
+  const root = blockRoot(markdown, start + HOMEWORK_START.length)
+  if (!root) return null
   const tasks = list(root.tasks).flatMap((item): HomeworkTask[] => {
     if (!isObject(item)) return []
     const title = (str(item.title) ?? '').trim()
@@ -268,8 +280,18 @@ export const loadHomework = (markdown: string | null): HomeworkDocument | null =
   return { tasks, publishedIds: list(root.publishedIds).filter((item): item is string => typeof item === 'string') }
 }
 
-/** The Kotlin json(): only backslash, quote, newline and carriage return are escaped. */
-const kq = (value: string) => `"${value.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"').replace(/\n/gu, '\\n').replace(/\r/gu, '\\r')}"`
+/**
+ * JSON string literal that is safe inside an HTML comment block: ">" is written as \u003e so "-->" can never appear
+ * in a string, and every control character is escaped (a raw tab makes JSON.parse throw). Valid JSON for every reader.
+ */
+export const kq = (value: string) => `"${value.replace(/[\\">\u0000-\u001f\u2028\u2029]/gu, (char) => {
+  if (char === '\\') return '\\\\'
+  if (char === '"') return '\\"'
+  if (char === '\n') return '\\n'
+  if (char === '\r') return '\\r'
+  if (char === '\t') return '\\t'
+  return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+})}"`
 
 export const serializeHomework = (document: HomeworkDocument): string => {
   const tasks = document.tasks.map((task) => `{"id":${kq(task.id)},"title":${kq(task.title)},"notes":${kq(task.notes)},"subject":${kq(task.subject)},"dueDate":${task.dueDate ? kq(task.dueDate) : 'null'},"dueTime":${task.dueTime ? kq(task.dueTime) : 'null'},"done":${task.done},"kind":${kq(task.kind)},"priority":${kq(task.priority)},"createdAt":${kq(task.createdAt)},"updatedAt":${kq(task.updatedAt)}}`).join(',\n')
@@ -317,10 +339,8 @@ export const loadCalendar = (markdown: string | null): CalendarDocument | null =
   if (markdown === null) return emptyCalendar()
   const start = markdown.indexOf(CALENDAR_START)
   if (start < 0) return emptyCalendar()
-  const end = markdown.indexOf(MARKER_END, start + CALENDAR_START.length)
-  if (end < 0) return null
-  const root = parse(markdown.slice(start + CALENDAR_START.length, end).trim())
-  if (!isObject(root)) return null
+  const root = blockRoot(markdown, start + CALENDAR_START.length)
+  if (!root) return null
   const parsedCalendars = list(root.calendars).flatMap((item): CalendarDef[] => {
     if (!isObject(item)) return []
     const name = (str(item.name) ?? '').trim()

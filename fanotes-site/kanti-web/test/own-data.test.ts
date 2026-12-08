@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { gradeTargetId } from '@shared/schulnetz-logic'
 import { activeCourses, collectiveValue, courseSummaries, overallAverage, promotionTotals, wishFor } from '../src/lib/grades'
 import {
-  emptyGradeBook, loadCalendar, loadHomework, parseColors, parseDeskSettings, parseGradeBook, parseGradeDate, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
+  emptyCalendar, emptyGradeBook, loadCalendar, loadHomework, parseColors, parseDeskSettings, parseGradeBook, parseGradeDate, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
   serializeCalendar, serializeGradeBook, serializeHiddenLessons, serializeHomework, serializeHypothetical, serializePlannedAbsences, slotVaultPath, slotsInVault,
   type GradeBook,
 } from '../src/vault/files'
@@ -273,5 +273,29 @@ describe('planned absences (PlannedAbsencesTest)', () => {
     expect(planAbsence(lessons[0], marked, 6)).toEqual(marked)
     expect(plannedFor(lessons[0], marked)).not.toBeNull()
     expect(plannedFor(lessons[1], marked)).toBeNull()
+  })
+})
+
+describe('notes with "-->" and control characters in the managed notes', () => {
+  const tricky = 'Bus --> Schule\twith a tab, "quotes", \\ and a line\nbreak\u0001 end'
+  it('a calendar event note survives a round trip and the file has exactly one end marker', () => {
+    const calendar = emptyCalendar()
+    calendar.events.push({ id: 'e1', calendarId: 'school', title: 'A --> B', start: '2026-11-01', end: '2026-11-01', allDay: true, location: 'x-->y', notes: tricky, notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [] })
+    const text = serializeCalendar(calendar)
+    expect(text.split('-->').length - 1).toBe(1)
+    expect(loadCalendar(text)).toEqual(calendar)
+  })
+
+  it('a task note survives a round trip and the file has exactly one end marker', () => {
+    const task = { id: 't1', title: 'Kapitel 1 --> 2', notes: tricky, subject: 'a-->b', dueDate: null, dueTime: null, done: false, kind: 'homework' as const, priority: 'normal' as const, createdAt: '', updatedAt: '' }
+    const text = serializeHomework({ tasks: [task], publishedIds: ['x-->'] })
+    expect(text.split('-->').length - 1).toBe(1)
+    expect(loadHomework(text)).toEqual({ tasks: [task], publishedIds: ['x-->'] })
+  })
+
+  it('a file an older version wrote with a bare "-->" in a string still loads', () => {
+    const old = '# Hausaufgaben\n\n<!-- fanotes-homework-v1\n{"version":1,"tasks":[{"id":"t","title":"Kapitel 1 --> 2","notes":"n","subject":"","dueDate":null,"dueTime":null,"done":false,"kind":"homework","priority":"normal","createdAt":"","updatedAt":""}]}\n-->\n'
+    expect(loadHomework(old)?.tasks[0]?.title).toBe('Kapitel 1 --> 2')
+    expect(loadHomework('<!-- fanotes-homework-v1\n{"tasks":[\n-->\n')).toBeNull()
   })
 })
