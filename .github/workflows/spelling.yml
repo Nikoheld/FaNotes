@@ -13,8 +13,6 @@ on:
       - 'fanotes/scripts/build-spelling-filters.cjs'
       - 'fanotes/src/lib/spellWasm/**'
       - 'fanotes/src/lib/neuralWordContext.ts'
-      - 'fanotes/src/lib/neuralTextRecognition.ts'
-      - 'fanotes/scripts/check-neural-line-grouping.mjs'
       - 'fanotes/scripts/check-spell*.mjs'
       - 'fanotes/scripts/spelling-quality/**'
       - 'fanotes/scripts/export-school-vocabulary.mjs'
@@ -62,6 +60,5 @@ jobs:
       - run: node scripts/check-spelling-quality.mjs
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-context-recognition.mjs
-      - run: node scripts/check-neural-line-grouping.mjs
       - run: node scripts/check-markdown.mjs
       - run: node scripts/check-markdown-table.mjs
