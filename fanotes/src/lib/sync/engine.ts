@@ -821,7 +821,7 @@ export class SyncEngine {
       read: (path) => host.read(path, id()),
       // The vault id is the engine's own: the fourth argument is ignored here.
       write: (path, bytes, mtimeMs, _vault, expect) => (expect ? host.write(path, bytes, mtimeMs, id(), expect) : host.write(path, bytes, mtimeMs, id())),
-      remove: (path) => host.remove(path, id()),
+      remove: (path, _vault, expect) => (expect ? host.remove(path, id(), expect) : host.remove(path, id())),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
       ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
     }
@@ -1844,7 +1844,7 @@ export class SyncEngine {
     // a file that is still there changes nothing (only missing files are deleted).
     const archive = archiveOfLogicalPath(normal)
     if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
-    void this.persistState()
+    void this.persistState().catch(() => undefined)
     this.notifyLocalChange()
   }
 
@@ -2167,6 +2167,17 @@ export class SyncEngine {
     }
   }
 
+  /** The host's compare-and-swap for a removal: `bytes` is what the engine read and decided on. */
+  private async removeGuarded(path: string, bytes: Uint8Array): Promise<void> {
+    if (!this.host) throw new Error('No host.')
+    try {
+      await this.host.remove(path, undefined, { sha256: await sha256Hex(bytes) })
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
+      throw error
+    }
+  }
+
   private async applyRemote(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
     try {
       return await this.applyRemoteChecked(entry, idIndex)
@@ -2206,7 +2217,8 @@ export class SyncEngine {
       }
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
       if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
-        await this.host.remove(knownPath)
+        // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
+        await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
@@ -2545,7 +2557,7 @@ export class SyncEngine {
     const remoteData = policy === 'whole' ? null : canonicalMetaBytes(plain)
     if (sameBytes(merged, plain) || (mergedData && remoteData && sameBytes(mergedData, remoteData))) {
       // Everything this device had is in the other version already: take it as it is.
-      const stat = await this.host.write(path, plain, meta.mtimeMs || Date.now())
+      const stat = await this.writeGuarded(path, plain, meta.mtimeMs || Date.now(), local)
       this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
       this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: stat.size, mtimeMs: stat.mtimeMs, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
       idIndex.set(entry.id, path)
@@ -2601,11 +2613,17 @@ export class SyncEngine {
         }
       }
       if (!next) continue
-      if (!sameBytes(next, current)) {
-        await this.host.write(original, next, Date.now())
-        done.written.push(original)
+      try {
+        if (!sameBytes(next, current)) {
+          await this.writeGuarded(original, next, Date.now(), { bytes: current })
+          done.written.push(original)
+        }
+        await this.removeGuarded(copyPath, copy)
+      } catch (error) {
+        // Saved here since it was read: nothing is replaced or trashed, the next cycle looks at both again.
+        if (error instanceof SyncStale) continue
+        throw error
       }
-      await this.host.remove(copyPath)
       done.removed.push(copyPath)
       if (this.state.files[copyPath]) this.markDeleted(copyPath)
       this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
@@ -3227,16 +3245,29 @@ export class SyncEngine {
       }
       return 'skipped'
     }
+    // The download took a while: a save (or an editor) since `localBytes` was read is newer than the copy about to
+    // be made. The note is left alone and meets the next cycle's fresh look.
+    if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
     const at = new Date(this.options?.now?.() ?? Date.now())
     const copyPath = await this.freeConflictCopyPath(entry.path, at)
     await this.host.write(copyPath, localBytes, at.getTime())
+    let stat: SyncScanEntry
+    try {
+      stat = await this.writeGuarded(entry.path, plain, at.getTime(), { bytes: localBytes })
+    } catch (error) {
+      // A save landed between the check and the write: the copy holds outdated bytes and the next cycle makes a fresh one.
+      if (error instanceof SyncStale) {
+        await this.host.remove(copyPath).catch(() => undefined)
+        return 'skipped'
+      }
+      throw error
+    }
     const conflict = { path: entry.path, copyPath, at: at.toISOString() }
     this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
     this.log('warn', why === 'guard'
       ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
       : `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
     this.options?.onConflict?.(conflict)
-    const stat = await this.host.write(entry.path, plain, at.getTime())
     this.options?.onApplied?.({ written: [entry.path, copyPath], removed: [] })
     const identityBytes = identitySyncBytes(entry.path, plain)
     const { blank: _ignored, ...kept } = base
@@ -3404,7 +3435,8 @@ export class SyncEngine {
       }
       if (await sha256Hex(download.blob) !== download.sha256) return
       const plain = await decryptBytes(this.keys, base.id, download.blob)
-      const stat = await this.host.write(path, plain, Date.now())
+      // The file was missing at the scan; one that appeared during the download is the user's and stays (SyncStale).
+      const stat = await this.writeGuarded(path, plain, Date.now(), null)
       const identityBytes = identitySyncBytes(path, plain)
       const plainSha = await sha256Hex(plain)
       this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob, archive: plain })
@@ -3424,13 +3456,13 @@ export class SyncEngine {
   clearConflicts() {
     if (!this.state) return
     this.state.conflicts = []
-    void this.persistState()
+    void this.persistState().catch(() => undefined)
   }
 
   dismissConflict(copyPath: string) {
     if (!this.state) return
     this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
-    void this.persistState()
+    void this.persistState().catch(() => undefined)
     this.setState({ conflicts: this.state.conflicts })
   }
 
