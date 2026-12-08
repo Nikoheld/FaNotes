@@ -1,21 +1,22 @@
-name: Homework board
+name: Component browser checks
 
-# Browser check of the homework board's save queue and undo history (real Chromium, in-memory vault).
+# Real-Chromium checks of older React components on harness pages (homework save queue, share settings, margin transcript, flashcards).
 on:
   pull_request:
     paths:
-      - 'fanotes/src/components/HomeworkBoard.tsx'
+      - 'fanotes/src/components/**'
       - 'fanotes/src/lib/homework*.ts'
       - 'fanotes/scripts/check-homework-board-browser.mjs'
-      - 'fanotes/scripts/homework-harness/**'
-      - '.github/workflows/homework-board.yml'
+      - 'fanotes/scripts/*-harness/**'
+      - 'fanotes/scripts/check-*-browser.mjs'
+      - '.github/workflows/component-browser-checks.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  homework-board:
+  components:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -36,3 +37,5 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           npx playwright-core install --with-deps chromium
       - run: npm run check:homework-board-browser
+      - run: npm run check:share-settings-browser
+      - run: npm run check:small-components-browser

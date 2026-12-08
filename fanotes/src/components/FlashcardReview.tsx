@@ -192,6 +192,8 @@ export function FlashcardReview({
       if (!cardRef.current) return
       if (!revealedRef.current) {
         if (event.key === ' ' || event.key === 'Enter') {
+          // A focused button (close, undo, export, import) keeps its own Space/Enter.
+          if (target?.closest('button, a, select, summary')) return
           event.preventDefault()
           setRevealed(true)
         }
