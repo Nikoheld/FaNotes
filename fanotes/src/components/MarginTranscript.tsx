@@ -22,11 +22,13 @@ export function MarginTranscript({
             {line.text.split(/(\s+)/u).map((part, partIndex, parts) => {
               if (!part.trim()) return <span key={partIndex}>{part}</span>
               const occurrence = parts.slice(0, partIndex).filter((earlier) => earlier === part).length
-              const key = `${index}:${part}`
+              const key = `${index}:${occurrence}:${part}`
               if (editing === key) {
                 return (
                   <input
                     key={partIndex}
+                    autoFocus
+                    onFocus={(event) => event.currentTarget.select()}
                     value={draft}
                     aria-label="Wort korrigieren"
                     onChange={(event) => setDraft(event.target.value)}

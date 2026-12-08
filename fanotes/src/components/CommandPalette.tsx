@@ -100,7 +100,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
               if (event.key === 'ArrowUp') { event.preventDefault(); setSelected((value) => Math.max(0, value - 1)) }
               if (event.key === 'PageDown') { event.preventDefault(); setSelected((value) => Math.min(rows.length - 1, value + 8)) }
               if (event.key === 'PageUp') { event.preventDefault(); setSelected((value) => Math.max(0, value - 8)) }
-              if (event.key === 'Enter') { event.preventDefault(); execute(rows[selected], event.shiftKey) }
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); execute(rows[selected], event.shiftKey) }
             }}
           />
           <button type="button" onClick={onClose} aria-label="Schließen"><X size={16} /></button>
