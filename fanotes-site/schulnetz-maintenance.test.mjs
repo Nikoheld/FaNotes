@@ -1,6 +1,7 @@
 // A Schulnetz maintenance page must not sign the account out. Synthetic server only.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -44,6 +45,30 @@ test('a poller lock that names this very process (pid reused after a reboot) is 
     await writeFile(join(root, 'poller.lock'), String(process.pid), { mode: 0o600 })
     assert.equal(await runtime.claimPoller(), true)
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a poller lock naming another live process is stale only when that process started after the lock', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'schulnetz-lock-'))
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), autostart: false, fetch: async () => { throw new Error('school') } })
+  const lock = join(root, 'poller.lock')
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
+  try {
+    await new Promise((done) => setTimeout(done, 200))
+    // The lock was written by a holder that is still running (lock newer than the process): no second poller.
+    await writeFile(lock, String(other.pid), { mode: 0o600 })
+    await utimes(lock, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    assert.equal(await runtime.claimPoller(), false)
+    assert.equal(await readFile(lock, 'utf8'), String(other.pid))
+    // The lock is older than that process (written before a reboot): the pid was reused, so the lock is stale.
+    await utimes(lock, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000))
+    assert.equal(await runtime.claimPoller(), true)
+    assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+    // Once taken, a second claim in the same runtime must not also succeed.
+    assert.equal(await runtime.claimPoller(), false)
+  } finally {
+    other.kill()
     await rm(root, { recursive: true, force: true })
   }
 })

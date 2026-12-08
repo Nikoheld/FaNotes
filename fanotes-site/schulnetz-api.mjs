@@ -1709,10 +1709,10 @@ export const createSchulnetzRuntime = (options = {}) => {
     started = true
     const tickMs = Number(options.tickMs || 15_000)
     const loop = async () => {
-      const acquired = await acquireLock()
-      if (!acquired) {
-        log('info', 'Poller übersprungen, eine andere Instanz hält die Sperre.')
-        return
+      // A lock that is held right now may be released later (the holder stops, or it turns out stale): ask again.
+      for (let waited = false; !(await acquireLock()); waited = true) {
+        if (!waited) log('info', 'Poller wartet, eine andere Instanz hält die Sperre.')
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, Number(options.lockRetryMs || 5 * 60_000)))
       }
       commuteLoop().catch((error) => log('warn', `Pendel-Prüfung gestoppt (${error?.name || 'error'})`))
       for (;;) {
@@ -1753,7 +1753,20 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
       const pid = Number(recorded)
       // After a reboot the service can get the pid the old lock names: a lock this runtime never took is stale.
-      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) return false
+      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) {
+        // Another live process holds that pid. It only holds the lock if it was already running when the lock was written.
+        // A process that started later got a reused pid (after a reboot, or a restart in the same boot): the lock is stale.
+        let written = 0
+        try { written = (await fs.stat(lockPath)).mtimeMs } catch { return false }
+        const started = await processStartMs(pid)
+        if (!started || started <= written + LOCK_START_SLACK_MS) return false
+      }
+      // Remove only the lock we judged: a competing starter that already replaced it keeps its fresh lock.
+      try {
+        if ((await fs.readFile(lockPath, 'utf8')) !== recorded) return false
+      } catch (readError) {
+        if (readError?.code !== 'ENOENT') return false
+      }
       await fs.rm(lockPath, { force: true })
       return acquireLock()
     }
@@ -2154,6 +2167,22 @@ export const createSchulnetzRuntime = (options = {}) => {
 }
 
 const eventsPath = (min, max) => `/rest/v1/me/events?min_date=${min}&max_date=${max}`
+
+const LOCK_START_SLACK_MS = 3000
+
+/** When the process with this pid started (epoch ms), or 0 where /proc does not say (then the lock stays trusted). */
+const processStartMs = async (pid) => {
+  try {
+    const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8')
+    // Field 22 is the start time in clock ticks since boot; the name in field 2 may contain spaces and brackets.
+    const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19])
+    const boot = /^btime (\d+)$/m.exec(await fs.readFile('/proc/stat', 'utf8'))
+    if (!Number.isFinite(ticks) || !boot) return 0
+    return Number(boot[1]) * 1000 + (ticks / 100) * 1000
+  } catch {
+    return 0
+  }
+}
 
 const alive = (pid) => {
   try {
