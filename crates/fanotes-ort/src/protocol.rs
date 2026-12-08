@@ -22,6 +22,8 @@ pub const MAX_HEADER_BYTES: usize = 4096;
 pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ID_UNITS: usize = 96;
 const MAX_ERROR_CHARS: usize = 500;
+/// Longest id echoed in an error reply; the id, the error text and the JSON must fit one header.
+const MAX_ECHOED_ID_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -128,6 +130,11 @@ impl Request {
         let width = usize::try_from(header.width).unwrap_or(0);
         let height = usize::try_from(header.height).unwrap_or(0);
         let threads = usize::try_from(header.threads).unwrap_or(0);
+        if header.id.len() > MAX_ECHOED_ID_BYTES {
+            // Echoing a huge id could build a reply header over the frame limit, which
+            // `write_frame` rejects and which would end the sidecar instead of answering.
+            return Err((String::new(), Error::InvalidInput));
+        }
         if header.id.encode_utf16().count() > MAX_ID_UNITS
             || !valid_width(width)
             || !valid_height(height)
@@ -252,7 +259,8 @@ impl Reply {
                 .ok()
                 .and_then(|dim| total.checked_mul(dim))
         });
-        if count.is_none_or(|count| count * size_of::<f32>() != frame.payload.len()) {
+        let bytes = count.and_then(|count| count.checked_mul(size_of::<f32>()));
+        if bytes != Some(frame.payload.len()) {
             return Err("reply payload does not match dims".to_owned());
         }
         let (chunks, _) = frame.payload.as_chunks::<4>();

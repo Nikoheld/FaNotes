@@ -59,8 +59,10 @@ fn digest(bytes: &[u8], mut hash: u64) -> u64 {
 }
 
 fn run(language: &str, sentences: &[&str], hash: &mut u64) -> usize {
-    let lm = CharLm::parse(&std::fs::read(root().join(format!("ocr/fanotes-ink/{language}.fnlm"))).unwrap())
-        .unwrap();
+    let lm = CharLm::parse(
+        &std::fs::read(root().join(format!("ocr/fanotes-ink/{language}.fnlm"))).unwrap(),
+    )
+    .unwrap();
     let words = Words(
         std::fs::read_to_string(root().join(format!("spell/{language}.words")))
             .unwrap()
