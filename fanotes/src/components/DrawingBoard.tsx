@@ -129,7 +129,7 @@ import type {
   RecognitionResources,
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
-import { decodeInkHistory, encodeInkHistory, type EncodedInkHistory } from '../lib/inkHistory'
+import { decodeInkHistory, encodeInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile, snapStrokeToShape } from '../lib/shapeSnap'
 import {
@@ -6044,8 +6044,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!pending) return
     window.clearTimeout(pending.timer)
     pendingSolverTapRef.current = null
-    undoRef.current.push(pending.snapshot)
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, pending.snapshot)
     redoRef.current = []
     strokesRef.current.push(pending.stroke)
     commitStrokeToCanvas(pending.stroke)
@@ -6409,7 +6408,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!applied) return false
     const entry = snapshotStrokes(strokesRef.current)
     resizeStepsRef.current.set(entry, { ...step, deltaPx: -applied })
-    undoRef.current.push(entry)
+    pushInkUndoStep(undoRef.current, entry)
     redoRef.current = []
     updateHistoryState()
     return true
@@ -6934,8 +6933,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokesRef.current.push(stroke)
       commitStrokeToCanvas(stroke)
     }
-    undoRef.current.push(snapshot)
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, snapshot)
     redoRef.current = []
     setTokens([])
     setCorrection('')
@@ -7220,8 +7218,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         closeMathCorrectionSession()
         strokesRef.current.push(graphStroke)
         commitStrokeToCanvas(graphStroke)
-        undoRef.current.push(snapshot)
-        if (undoRef.current.length > 80) undoRef.current.shift()
+        pushInkUndoStep(undoRef.current, snapshot)
         redoRef.current = []
         setTokens([])
         setCorrection('')
@@ -7282,8 +7279,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       closeMathCorrectionSession()
       strokesRef.current.push(figureStroke)
       commitStrokeToCanvas(figureStroke)
-      undoRef.current.push(snapshot)
-      if (undoRef.current.length > 80) undoRef.current.shift()
+      pushInkUndoStep(undoRef.current, snapshot)
       redoRef.current = []
       setTokens([])
       setCorrection('')
@@ -7324,8 +7320,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       closeMathCorrectionSession()
       strokesRef.current.push(symbolStroke)
       commitStrokeToCanvas(symbolStroke)
-      undoRef.current.push(snapshot)
-      if (undoRef.current.length > 80) undoRef.current.shift()
+      pushInkUndoStep(undoRef.current, snapshot)
       redoRef.current = []
       setTokens([])
       setCorrection('')
@@ -7526,8 +7521,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     const before = snapshotStrokes(strokesRef.current)
     const final = before.map((stroke) => replacement.get(stroke) ?? stroke)
-    undoRef.current.push(before)
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, before)
     redoRef.current = []
     const apply = (next: InkStroke[]) => {
       strokesRef.current = next
@@ -7833,10 +7827,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       redraw(true)
     })
     if (gestureChangedRef.current) {
-      undoRef.current.push(beforeGestureRef.current)
+      pushInkUndoStep(undoRef.current, beforeGestureRef.current)
       const foreignStep = gestureToolRef.current === 'eraser' ? foreignEraseRef.current?.commit() ?? null : null
       if (foreignStep !== null) foreignStepsRef.current.set(beforeGestureRef.current, foreignStep)
-      if (undoRef.current.length > 80) undoRef.current.shift()
       redoRef.current = []
       setTokens([])
       setCorrection('')
@@ -7959,8 +7952,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         scheduleRedraw()
         return
       }
-      undoRef.current.push(beforeGestureRef.current)
-      if (undoRef.current.length > 80) undoRef.current.shift()
+      pushInkUndoStep(undoRef.current, beforeGestureRef.current)
       redoRef.current = []
       for (const stroke of ready) {
         strokesRef.current.push(stroke)
@@ -8676,7 +8668,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const resizeStep = resizeStepsRef.current.get(previous)
     if (resizeStep) {
       const applied = applySectionShift(resizeStep)
-      if (!applied) { undoRef.current.push(previous); return }
+      if (!applied) { pushInkUndoStep(undoRef.current, previous); return }
       const entry = snapshotStrokes(strokesRef.current)
       resizeStepsRef.current.set(entry, { ...resizeStep, deltaPx: -applied })
       redoRef.current.push(entry)
@@ -8772,7 +8764,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     sectionsRef.current = []
     setSections([])
     setSectionPlacing(null)
-    undoRef.current.push(snapshotStrokes(strokesRef.current))
+    pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
     redoRef.current = []
     strokesRef.current = []
     setTokens([])
@@ -8819,8 +8811,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setPageExtent(nextHeight, nextWidth)
     }
     clearRecognitionScope()
-    undoRef.current.push(snapshotStrokes(strokesRef.current))
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
     redoRef.current = []
     strokesRef.current = [
       ...strokesRef.current,
@@ -9942,10 +9933,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const copySelectedInk = useCallback(() => {
     const indexes = selectedStrokeIndexesRef.current
     if (!indexes.length) return
-    undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
-    if (undoRef.current.length > 80) undoRef.current.shift()
     redoRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = true
@@ -9963,10 +9953,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const deleteSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
     if (!indexes.size) return
-    undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
-    if (undoRef.current.length > 80) undoRef.current.shift()
     redoRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = true
@@ -10020,10 +10009,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const pushInkUndo = useCallback(() => {
-    undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
-    if (undoRef.current.length > 80) undoRef.current.shift()
     redoRef.current = []
   }, [])
 
@@ -10100,10 +10088,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const indexes = selectedStrokeIndexesRef.current
     if (!indexes.length) return
     if (!selectionMovedRef.current || !nudgeBurstRef.current) {
-      undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+      pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
         ? selectionOriginRef.current
         : inkEditUndoSnapshot(strokesRef.current))
-      if (undoRef.current.length > 80) undoRef.current.shift()
       redoRef.current = []
       selectionOriginRef.current = null
       selectionMovedRef.current = true
@@ -10119,10 +10106,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const recolorSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
     if (!indexes.size) return
-    undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
-    if (undoRef.current.length > 80) undoRef.current.shift()
     redoRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = true
@@ -10708,8 +10694,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         throw new Error('Unter oder neben dem Ausdruck ist auf dieser Seite nicht genug Platz für die vollständige Lösung.')
       }
 
-      undoRef.current.push(snapshotStrokes(strokesRef.current))
-      if (undoRef.current.length > 80) undoRef.current.shift()
+      pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
       redoRef.current = []
       strokesRef.current = [...strokesRef.current, ...synthesis.generated.strokes]
       const transcript = [result.normalizedInput, ...result.steps.map((step) => step.display)].join(' ')
@@ -10993,8 +10978,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     strokesRef.current = insertFillStroke(strokesRef.current, fillStroke)
-    undoRef.current.push(snapshot)
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, snapshot)
     redoRef.current = []
     setNotice(null)
     setTokens([])
@@ -11040,8 +11024,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokesRef.current.push(mark)
       commitStrokeToCanvas(mark)
     }
-    undoRef.current.push(snapshot)
-    if (undoRef.current.length > 80) undoRef.current.shift()
+    pushInkUndoStep(undoRef.current, snapshot)
     redoRef.current = []
     midpointCentresRef.current = [...midpointCentresRef.current.slice(-31), centre]
     midpointARef.current = null
@@ -12800,10 +12783,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 const dx = x - drag.startX
                 const dy = y - drag.startY
                 if (!drag.committed && (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001)) {
-                  undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+                  pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
                     ? selectionOriginRef.current
                     : inkEditUndoSnapshot(strokesRef.current))
-                  if (undoRef.current.length > 80) undoRef.current.shift()
                   redoRef.current = []
                   selectionOriginRef.current = null
                   selectionMovedRef.current = true
