@@ -125,6 +125,11 @@ try {
           '**Titel**\n\nZweiter Absatz',
         )
         assert.equal(await convert('<b style="font-weight:normal"><h2>Kopf</h2><ul><li>a</li><li>b</li></ul></b>'), '## Kopf\n\n- a\n- b')
+        // A bold or italic wrapper around blocks keeps its formatting on each block (Docs' normal-weight wrapper adds none).
+        assert.equal(await convert('<b><p>Eins</p><p>Zwei</p></b>'), '**Eins**\n\n**Zwei**')
+        assert.equal(await convert('<i><p>Eins</p><ul><li>a</li><li>b</li></ul></i>'), '*Eins*\n\n- *a*\n- *b*')
+        assert.equal(await convert('<span style="font-weight:700"><h2>Kopf</h2><p>Text<br>mehr</p><pre>code</pre></span>'), '## Kopf\n\n**Text**  \n**mehr**\n\n```\ncode\n```')
+        assert.equal(await convert('<b><p><b>schon</b> fett</p></b>'), '**schon fett**')
         // Word: a second-level item under a numbered item is indented to the content column (three columns).
         const word = (level, marker, text) => `<p style='mso-list:l0 level${level} lfo1'><span style='mso-list:Ignore'>${marker}</span>${text}</p>`
         assert.equal(await convert(word(1, '1.', 'Eins') + word(2, 'a.', 'Unter') + word(1, '2.', 'Zwei')), '1. Eins\n   1. Unter\n1. Zwei')
@@ -133,6 +138,21 @@ try {
         // A list written straight inside a list belongs to the item before it; its text must not vanish.
         assert.equal(await convert('<ul><li>a</li><ul><li>tief</li></ul><li>b</li></ul>'), '- a\n  - tief\n- b')
         assert.equal(await convert('<ol><li>a</li><ul><li>tief</li></ul></ol>'), '1. a\n   - tief')
+        await page.close()
+      })
+      await test('browser: code with backticks in a table cell is written with a longer fence and shown whole', async () => {
+        const { page } = await open('x')
+        const result = await page.evaluate(async () => {
+          const dom = await import('/src/lib/markdownTableDom.ts')
+          const md = dom.htmlTableToMarkdown('<table><tr><td><code>a`b</code></td><td><code>x</code></td></tr><tr><td><code>``</code></td><td><code>p|q</code></td></tr></table>')
+          const shown = (raw) => { const box = document.createElement('div'); dom.renderInlineMarkdown(raw, box, { math: () => undefined }); return Array.from(box.querySelectorAll('code')).map((node) => node.textContent) }
+          return { md, a: shown('`` a`b ``'), b: shown('`x` und `y`'), c: shown('``` `` ```'), d: shown('`` `edge ``') }
+        })
+        assert.equal(result.md, '| `` a`b `` | `x` |\n| --- | --- |\n| ``` `` ``` | `p\\|q` |')
+        assert.deepEqual(result.a, ['a`b'])
+        assert.deepEqual(result.b, ['x', 'y'])
+        assert.deepEqual(result.c, ['``'])
+        assert.deepEqual(result.d, ['`edge'])
         await page.close()
       })
       for (const marks of [false, true]) {

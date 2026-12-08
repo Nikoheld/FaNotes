@@ -102,7 +102,7 @@ import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { minimalReplacement } from '../lib/textReplacement'
-import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers } from '../lib/inkMarkers'
+import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers, snapOutOfInkMarkers } from '../lib/inkMarkers'
 import { uiText } from '../i18n'
 import { analyzeLine, noteMarkdownExtensions, type FormatKind, type LineInfo } from '../lib/wordFormat'
 import {
@@ -2318,7 +2318,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     ]
     const remembered = notePath ? recallNoteCaret(notePath) : null
     const rememberedSelection = remembered
-      ? EditorSelection.single(Math.min(remembered.anchor, content.length), Math.min(remembered.head, content.length))
+      ? EditorSelection.single(snapOutOfInkMarkers(content, Math.min(remembered.anchor, content.length)), snapOutOfInkMarkers(content, Math.min(remembered.head, content.length)))
       : undefined
     const state = restoreHistoryState(notePath, content, stateExtensions)
       ?? EditorState.create({ doc: content, selection: rememberedSelection, extensions: stateExtensions })

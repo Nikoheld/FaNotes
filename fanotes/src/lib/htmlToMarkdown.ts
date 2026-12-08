@@ -143,6 +143,43 @@ function wordListMarkdown(block: string): string {
   }).join('\n')
 }
 
+/** Opening and closing Markdown of a wrapper element's own formatting, or null (Google Docs' `font-weight:normal` wrapper has none). */
+function wrapperMarks(element: Element): [string, string] | null {
+  const tag = element.tagName.toLowerCase()
+  const style = styleOf(element)
+  const bold = !/font-weight\s*:\s*(?:normal|[1-4]00)/iu.test(style) && (tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(?:bold|[6-9]00)/iu.test(style))
+  const italic = tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/iu.test(style)
+  const strike = /line-through/iu.test(style)
+  const underline = tag === 'u' || /text-decoration(?:-line)?\s*:[^;]*underline/iu.test(style)
+  let open = ''
+  let close = ''
+  if (underline) { open = `<u>${open}`; close = `${close}</u>` }
+  if (strike) { open = `~~${open}`; close = `${close}~~` }
+  if (italic) { open = `*${open}`; close = `${close}*` }
+  if (bold) { open = `**${open}`; close = `${close}**` }
+  return open ? [open, close] : null
+}
+
+const wrapText = (text: string, open: string, close: string) => {
+  const match = /^(\s*)([\s\S]*?)(\s*)$/u.exec(text)!
+  if (!match[2]) return text
+  // Text that is bold inside a bold wrapper is bold once.
+  const inner = open.startsWith('**') ? match[2].replace(/(?<!\\)\*\*/gu, '') : match[2]
+  return `${match[1]}${open}${inner}${close}${match[3]}`
+}
+
+/** The formatting of a wrapper that holds blocks applies to each block's text: list item text, quote text, paragraph lines. Code and tables stay as they are. */
+function formatBlock(block: string, open: string, close: string): string {
+  if (/^(?:`{3,}|~{3,}|\||-{3}$)/u.test(block)) return block
+  return block.split('\n').map((line) => {
+    const hardBreak = /( {2})$/u.exec(line)?.[1] ?? ''
+    const body = hardBreak ? line.slice(0, -2) : line
+    const prefix = /^(\s*(?:>\s*)*(?:#{1,6}[ \t]+|(?:[-+*]|\d+[.)])[ \t]+)?)([\s\S]*)$/u.exec(body)!
+    const heading = prefix[1].includes('#')
+    return `${prefix[1]}${wrapText(prefix[2], heading && open.includes('**') ? open.replace('**', '') : open, heading && open.includes('**') ? close.replace('**', '') : close)}${hardBreak}`
+  }).join('\n')
+}
+
 function blocks(parent: Element, ctx: Ctx): string[] {
   const out: string[] = []
   let run: Node[] = []
@@ -155,7 +192,12 @@ function blocks(parent: Element, ctx: Ctx): string[] {
     run = []
   }
   for (const node of Array.from(parent.childNodes)) {
-    if (isWrapper(node)) { flush(); out.push(...blocks(node as Element, ctx)); continue }
+    if (isWrapper(node)) {
+      flush()
+      const marks = wrapperMarks(node as Element)
+      out.push(...blocks(node as Element, ctx).map((block) => (marks ? formatBlock(block, marks[0], marks[1]) : block)))
+      continue
+    }
     if (!isBlock(node)) { run.push(node); continue }
     flush()
     const element = node as Element

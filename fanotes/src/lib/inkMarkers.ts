@@ -27,6 +27,15 @@ export const findInkMarkers = (text: string): InkMarker[] => {
   return found
 }
 
+/** A caret offset that falls inside a marker moves to the nearer edge (a remembered caret of an older text can land there). */
+export const snapOutOfInkMarkers = (text: string, position: number): number => {
+  if (!text.includes('<!--')) return position
+  for (const marker of findInkMarkers(text)) {
+    if (position > marker.from && position < marker.to) return position - marker.from <= marker.to - position ? marker.from : marker.to
+  }
+  return position
+}
+
 /** The text a reader sees: the markers are not part of it. */
 export const visibleNoteText = (text: string) => text.replace(markerPattern(), '')
 
