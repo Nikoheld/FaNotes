@@ -66,6 +66,7 @@ const { decodeImportedText } = require('./text-decode.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
+const { createKeyedQueue } = require('./keyed-queue.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -897,7 +898,7 @@ let postStartupWorkStarted = false
 let appDataResetInProgress = false
 let protectedSettingsLoadPromise = null
 const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
-const folderColorMutationQueues = new Map()
+const folderColorMutationQueues = createKeyedQueue()
 let activeTreeIo = 0
 const treeIoWaiters = []
 let nativeOcrHost = null
@@ -1541,7 +1542,7 @@ function writeDataFileIfChanged(targetPath, text, { ignored = null, maxBytes = 3
 // Toolbar profiles: `.fanotes/toolbar.json` (src/lib/toolbar/profiles.ts). Synced like the other `.fanotes/` data
 // files; renames and moves of folders rewrite its folder assignments.
 const toolbarProfiles = require('./toolbar-profiles.cjs')
-const toolbarMutationQueues = new Map()
+const toolbarMutationQueues = createKeyedQueue()
 
 async function readToolbarProfilesText(root) {
   const internalDirectory = await ensureInternalVaultDirectory(root)
@@ -1562,9 +1563,7 @@ async function readToolbarProfilesFromVault(root) {
 }
 
 function mutateToolbarProfiles(root, vaultGeneration, mutation) {
-  const key = `${vaultGeneration}\0${root}`
-  const previous = toolbarMutationQueues.get(key) ?? Promise.resolve()
-  const next = previous.catch(() => {}).then(async () => {
+  return toolbarMutationQueues.run(`${vaultGeneration}\0${root}`, async () => {
     assertVaultWriteContext(root, vaultGeneration)
     const current = await readToolbarProfilesFromVault(root)
     const updated = mutation(current)
@@ -1576,9 +1575,6 @@ function mutateToolbarProfiles(root, vaultGeneration, mutation) {
     assertVaultWriteContext(root, vaultGeneration)
     return updated
   })
-  toolbarMutationQueues.set(key, next)
-  next.finally(() => { if (toolbarMutationQueues.get(key) === next) toolbarMutationQueues.delete(key) }).catch(() => {})
-  return next
 }
 
 async function readSubjectBooksFromVault(root) {
@@ -1623,14 +1619,7 @@ function closeSubjectBookPopoutWindow() {
 }
 
 function queueFolderColorMutation(root, vaultGeneration, operation) {
-  const key = `${vaultGeneration}\0${root}`
-  const previous = folderColorMutationQueues.get(key) ?? Promise.resolve()
-  const next = previous.catch(() => {}).then(operation)
-  folderColorMutationQueues.set(key, next)
-  next.finally(() => {
-    if (folderColorMutationQueues.get(key) === next) folderColorMutationQueues.delete(key)
-  }).catch(() => {})
-  return next
+  return folderColorMutationQueues.run(`${vaultGeneration}\0${root}`, operation)
 }
 
 function mutateFolderColors(root, vaultGeneration, mutation, fileName = 'folder-colors.json') {
@@ -7999,7 +7988,7 @@ function registerIpcHandlers() {
       // process restart. The reset itself never removes vault documents.
       const pendingVaultWrites = [
         ...pendingVaultFileWrites(),
-        ...folderColorMutationQueues.values(),
+        ...folderColorMutationQueues.pending(),
         treeCacheWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
