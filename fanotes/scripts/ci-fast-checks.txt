@@ -45,6 +45,7 @@ check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
 check-ink-autosave.mjs
+check-qol-ink.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
 check-ink-pointer-session.mjs
