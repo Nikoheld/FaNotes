@@ -59,6 +59,14 @@ async function main() {
     assert.equal(isPrivateAddress('[fe80::1]'), true)
     assert.equal(isPrivateAddress('2001:4860:4860::8888'), false)
     assert.equal(isPrivateAddress('169.254.169.254'), true)
+    const diskFull = diagnoseUpdateFailure({
+      phase: 'download',
+      url: 'https://github.com/Nikoheld/FaNotes/releases/download/v1/x',
+      error: Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }),
+      offline: true,
+    })
+    assert.equal(diskFull.kind, 'disk-full', 'A full disk is not blamed on the network')
+    assert.match(diskFull.message, /Speicherplatz/u)
     const mappedHijack = diagnoseUpdateFailure({
       phase: 'download',
       url: 'https://fanotes.fasrv.ch/download/appimage',
