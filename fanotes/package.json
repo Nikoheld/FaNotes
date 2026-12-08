@@ -71,6 +71,7 @@
     "check:settings-last-note": "node scripts/check-settings-last-note-electron.mjs",
     "check:qol-night-settings": "node scripts/check-qol-night-settings.mjs",
     "check:editor-ink-marker": "node scripts/check-editor-ink-marker.mjs",
+    "check:editor-lazy-failures": "node scripts/check-editor-lazy-failures.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
     "check:qol-night-pdf-desktop": "node scripts/check-qol-night-pdf-desktop.mjs",
     "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",

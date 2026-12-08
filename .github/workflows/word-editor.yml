@@ -26,6 +26,7 @@ on:
       - 'fanotes/scripts/check-editor-text-hunt.mjs'
       - 'fanotes/scripts/check-heading-agreement.mjs'
       - 'fanotes/scripts/check-editor-ime.mjs'
+      - 'fanotes/scripts/check-editor-lazy-failures.mjs'
       - 'fanotes/src/lib/markdownHeadings.ts'
       - 'fanotes/src/lib/noteOutline.ts'
       - 'fanotes/src/lib/headingFolds.ts'
@@ -79,5 +80,7 @@ jobs:
       - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
         run: node scripts/check-editor-text-hunt.mjs
       - run: node scripts/check-heading-agreement.mjs
+      - name: KaTeX or spell checker chunk that cannot load (no unhandled rejection, KaTeX retried)
+        run: node scripts/check-editor-lazy-failures.mjs
       - name: Dead keys and IME composition (list starts, table cell, next to the ink anchor)
         run: node scripts/check-editor-ime.mjs
