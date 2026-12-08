@@ -1596,7 +1596,6 @@
     <string name="tile_subjects">Materie</string>
     <string name="tile_absence_left">Punti assenza rimasti</string>
     <string name="glance_tile_desc">%1$s: %2$s</string>
-    <string name="mensa_more">+%1$d altri</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Docenti assenti</string>
     <string name="teacher_absences_excursion_inline">in escursione: %1$s</string>

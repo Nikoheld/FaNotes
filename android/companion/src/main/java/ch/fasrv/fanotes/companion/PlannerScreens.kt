@@ -321,7 +321,7 @@ private fun GlanceTileCard(icon: androidx.compose.ui.graphics.vector.ImageVector
     }
 }
 
-/** Compact Mensa card: the first dish on one line, "+N more" below. The whole card and the "Week" action open the week page. */
+/** Mensa card: every dish of the day in full (name wraps, price and description stay secondary). The whole card and the "Week" action open the week page. */
 @Composable
 private fun MensaCard(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -332,8 +332,7 @@ private fun MensaCard(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate
                 if (day.date != today) Text(mensaDayTitle(day.date), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 if (day.closed || day.menus.isEmpty()) Text(day.note.ifBlank { t(R.string.mensa_closed) }, style = MaterialTheme.typography.bodyMedium)
                 else {
-                    MensaDishLine(day.menus.first())
-                    if (day.menus.size > 1) Text(t(R.string.mensa_more, day.menus.size - 1), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    day.menus.forEach { MensaDishRow(it) }
                 }
             }
         }
