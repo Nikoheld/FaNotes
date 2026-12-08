@@ -110,6 +110,8 @@ jobs:
       - run: node scripts/check-sync-all-notes.mjs
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-item-merge.mjs
+      - run: node scripts/check-sync-write-cas.mjs
+      - run: node scripts/check-sync-clear.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
       # `.fanotes/` metadata: shared merge vectors (also read by the Kotlin MetaMergeTest) and the two-device check.

@@ -181,6 +181,26 @@ interface SyncHost {
     suspend fun scan(): List<SyncScanEntry>
     suspend fun read(path: String): ByteArray
     suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry
+
+    /**
+     * Compare-and-swap for the engine's pull: writes only while the file still holds bytes with SHA-256
+     * [expectedSha256] (null: the file must not exist) and returns null when it does not, so a save that landed after
+     * the engine's last look is never replaced. Hosts with a per-file write lock should override this and check inside it.
+     */
+    suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? {
+        val current = try {
+            read(path)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: NoSuchElementException) {
+            null
+        } catch (_: Exception) {
+            return null
+        }
+        val matches = if (expectedSha256 == null) current == null else current != null && sha256Hex(current) == expectedSha256
+        return if (matches) write(path, bytes, mtimeMs) else null
+    }
+
     suspend fun remove(path: String)
     suspend fun readState(vaultId: String): String?
     suspend fun writeState(vaultId: String, json: String?)
@@ -249,6 +269,7 @@ private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner 
     override suspend fun scan(): List<SyncScanEntry> = local { inner.scan() }
     override suspend fun read(path: String): ByteArray = local { inner.read(path) }
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
+    override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = local { inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
     override suspend fun remove(path: String) = local { inner.remove(path) }
     override suspend fun readState(vaultId: String): String? = local { inner.readState(vaultId) }
     override suspend fun writeState(vaultId: String, json: String?) = local { inner.writeState(vaultId, json) }
@@ -1387,19 +1408,37 @@ class SyncEngine(
                         }
                     }
                 }
-                if (local != null && !storyAdopt && (changedLocal != null || (remoteKind == NoteSyncKind.BLANK && local.kind != NoteSyncKind.BLANK))) {
+                // A blank version over this device's unchanged note is the other device's deliberate clear (the server
+                // takes a blank upload only with the clear flag). It applies without a conflict copy; the old version
+                // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
+                if (local != null && !storyAdopt && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) {
+                    if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                    currentHost.trash(path)
+                }
+                val expectedSha = if (local != null && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) null else local?.let { sha256Hex(it.bytes) }
+                var conflictToRecord: SyncConflict? = null
+                var copyWritten: String? = null
+                if (local != null && !storyAdopt && changedLocal != null) {
                     val at = java.time.Instant.ofEpochMilli(options.now())
                     val copyPath = freeConflictCopyPath(path, at, currentHost)
                     currentHost.write(copyPath, local.bytes, at.toEpochMilli())
-                    val conflict = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
-                    table.conflicts.add(conflict)
-                    if (table.conflicts.size > 50) table.conflicts.removeAt(0)
-                    log("warn", "Conflict in “$path”. The local copy is now “$copyPath”.")
-                    options.onConflict(conflict)
-                    publish(state.value.copy(conflicts = table.conflicts.toList()))
+                    copyWritten = copyPath
+                    conflictToRecord = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
                     result = "conflict"
                 }
-                val stat = currentHost.write(path, body, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
+                // The write names the bytes this decision was made on: a save since the snapshot is not replaced.
+                val stat = currentHost.writeIfUnchanged(path, body, meta.mtimeMs.takeIf { it > 0 } ?: options.now(), expectedSha)
+                if (stat == null) {
+                    copyWritten?.let { runCatching { currentHost.remove(it) } }
+                    return ApplyResult("deferred", path)
+                }
+                conflictToRecord?.let { conflict ->
+                    table.conflicts.add(conflict)
+                    if (table.conflicts.size > 50) table.conflicts.removeAt(0)
+                    log("warn", "Conflict in “$path”. The local copy is now “${conflict.copyPath}”.")
+                    options.onConflict(conflict)
+                    publish(state.value.copy(conflicts = table.conflicts.toList()))
+                }
                 rememberStoryBase(path, download.revision, plain)
                 keepMetaBase(table, path, download.revision, meta.sha256, plain)
                 table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, stat.size, stat.mtimeMs, storedIdentity, storedKind == NoteSyncKind.BLANK)

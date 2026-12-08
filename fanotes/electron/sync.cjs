@@ -275,6 +275,10 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  * @param {(root: string) => Promise<void>} [deps.beforeScan]
  *   awaited before every scan: the .fanote session layer packs dirty working copies into their archives here, so the
  *   scan (and the upload) sees the notes as the user left them. A rejection does not stop the scan.
+ * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeArchiveWrite]
+ *   awaited (outside the write queue) before a guarded write of a `.fanote`: the session layer packs that note's
+ *   working copy, even an unsettled one, so the compare-and-swap below sees the archive with the user's edits and
+ *   refuses the write when they changed it; the engine then merges instead of replacing the archive.
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterWrite]
  *   called after sync wrote a `.fanote` (a download, a merge): the session layer reloads clean working copies
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
@@ -297,7 +301,7 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, beforeArchiveWrite = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -437,14 +441,23 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
         await handle.close()
       }
     },
-    async write(relativePath, bytes, mtimeMs, expectedVaultId) {
+    async write(relativePath, bytes, mtimeMs, expectedVaultId, expect) {
       if (platform === 'win32' && isWindowsUnsafePath(normalizeRelative(relativePath).join('/'))) throw new Error('Dieser Dateiname ist unter Windows nicht erlaubt.')
       if (!(bytes instanceof Uint8Array)) throw new Error('Der Sync-Inhalt muss binär sein.')
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
+      if (expect && FANOTE_PATH.test(normalizedPath)) await Promise.resolve().then(() => beforeArchiveWrite(root, normalizedPath)).catch(() => undefined)
       const written = await serialize(root, normalizedPath, async () => {
         const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
+        // Compare-and-swap: the engine decided on the bytes it read earlier; a save that landed since (the write
+        // queue serialises it with this write) must not be replaced. Checked here, inside the queue, so nothing can
+        // slip in between the check and the rename.
+        if (expect && typeof expect === 'object' && 'sha256' in expect) {
+          if (expect.sha256 === null ? exists : !exists || crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex') !== expect.sha256) {
+            throw new Error(`SYNC_STALE: ${normalized} changed since it was read.`)
+          }
+        }
         if (exists) await beforeReplace(root, normalized)
         await atomicWriteBytes(target, bytes, Number(mtimeMs))
         const info = await fsp.lstat(target)
@@ -558,7 +571,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
   handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
-  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
+  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId, expect) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId, expect))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
