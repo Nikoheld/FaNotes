@@ -1643,6 +1643,7 @@
   "Der aktuelle Release.": "La version actuelle.",
   "Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.": "L’état actuel n’a pas pu être enregistré dans l’historique. Rien n’a été écrasé.",
   "Der aktuelle Vault wurde vollständig geprüft und gesichert.": "Le coffre actuel a été entièrement vérifié et sauvegardé.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "Le moteur algébrique n'a pas pu évaluer cette étape.",
   "Der Anbieter hat die Anfrage abgelehnt.": "Le fournisseur a refusé la requête.",
   "Der Anbieter hat die Antwort mittendrin abgebrochen. Versuche es noch einmal.": "Le fournisseur a interrompu la réponse en cours de route. Réessaie.",
   "Der Anbieter hat keine Antwort geliefert.": "Le fournisseur n’a fourni aucune réponse.",

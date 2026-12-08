@@ -1643,6 +1643,7 @@
   "Der aktuelle Release.": "La release attuale.",
   "Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.": "Impossibile salvare lo stato attuale nella cronologia. Nulla è stato sovrascritto.",
   "Der aktuelle Vault wurde vollständig geprüft und gesichert.": "Il vault attuale è stato verificato e salvato completamente.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "Il motore algebrico non ha potuto valutare questo passaggio.",
   "Der Anbieter hat die Anfrage abgelehnt.": "Il fornitore ha rifiutato la richiesta.",
   "Der Anbieter hat die Antwort mittendrin abgebrochen. Versuche es noch einmal.": "Il fornitore ha interrotto la risposta a metà. Riprova.",
   "Der Anbieter hat keine Antwort geliefert.": "Il fornitore non ha fornito alcuna risposta.",

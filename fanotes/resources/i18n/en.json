@@ -1643,6 +1643,7 @@
   "Der aktuelle Release.": "The current release.",
   "Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.": "The current version could not be saved to the history. Nothing was overwritten.",
   "Der aktuelle Vault wurde vollständig geprüft und gesichert.": "The current vault has been fully audited and secured.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "The algebra engine could not evaluate this step.",
   "Der Anbieter hat die Anfrage abgelehnt.": "The provider rejected the request.",
   "Der Anbieter hat die Antwort mittendrin abgebrochen. Versuche es noch einmal.": "The provider broke off the answer midway. Try again.",
   "Der Anbieter hat keine Antwort geliefert.": "The provider did not return an answer.",
