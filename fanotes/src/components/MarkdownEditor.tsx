@@ -137,7 +137,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
-import { textEditorArrived, traceHandoff } from '../lib/editorHandoff'
+import { focusIsAtTabOrBody, guardEditorFocus, textEditorArrived, traceHandoff } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -2360,9 +2360,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // are typed here, and the new editor takes the focus.
     const heldKeys = textEditorArrived()
     traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
-    if (heldKeys !== null && (!document.activeElement || document.activeElement === document.body)) {
-      view.focus()
-      if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) view.dispatch(view.state.replaceSelection(heldKeys.join('')), { userEvent: 'input.type', scrollIntoView: true })
+    if (heldKeys !== null) {
+      const typeHere = (text: string) => { if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
+      if (focusIsAtTabOrBody()) {
+        view.focus()
+        if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) typeHere(heldKeys.join(''))
+      }
+      guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
     }
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.

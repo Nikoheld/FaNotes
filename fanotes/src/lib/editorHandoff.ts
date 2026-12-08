@@ -10,10 +10,20 @@
  * working. The hold ends when the next editor mounts, and at the latest after HOLD_MS.
  */
 const HOLD_MS = 2500
+/** A text editor that lost the focus this recently (a click on a note tab) still counts as the one the user types in. */
+const RECENT_EDITOR_MS = 5000
+/** The focus after a tab click: the tab button, or nothing (the page body). */
+const isTabOrBody = (element: Element | null) => element === null || element === document.body || element.closest('.note-tab-main') !== null
 
 let announcedAt = -Infinity
 let holding = false
 let held: string[] = []
+let editorBlurredAt = -Infinity
+if (typeof window !== 'undefined') {
+  window.addEventListener('focusout', (event) => {
+    if (event.target instanceof Element && event.target.closest('.cm-content')) editorBlurredAt = performance.now()
+  }, true)
+}
 
 /** Lets the held-note-typing check follow a key through the hand-over: it sets `window.__handoffTrace` to an array. */
 export const traceHandoff = (what: string) => {
@@ -41,7 +51,11 @@ export const expectTextEditor = (willMountEditor: boolean) => {
   held = []
   announcedAt = willMountEditor ? performance.now() : -Infinity
   const focused = document.activeElement
-  if (willMountEditor && focused instanceof Element && focused.closest('.cm-content')) {
+  // A tab click moves the focus from the editor to the tab button first; the user is still typing into the note.
+  const typing = (focused instanceof Element && focused.closest('.cm-content') !== null)
+    || (isTabOrBody(focused) && performance.now() - editorBlurredAt < RECENT_EDITOR_MS)
+  traceHandoff(`announce willMount=${willMountEditor} typing=${typing} active=${focused?.tagName}.${String(focused?.className).slice(0, 14)}`)
+  if (willMountEditor && typing) {
     holding = true
     window.addEventListener('keydown', onKey, true)
   }
@@ -55,4 +69,44 @@ export const textEditorArrived = (): string[] | null => {
   held = []
   announcedAt = -Infinity
   return wasHolding ? keys : null
+}
+
+/** True when the focus sits where a tab click leaves it: the tab button or the page body. */
+export const focusIsAtTabOrBody = () => isTabOrBody(document.activeElement)
+
+/**
+ * After a hand-over: for a short time the new editor wins the focus back when it falls to the page body (the tab button that
+ * had it blurs a moment after the mount) and takes plain keys that reach the body or the tab button. A click anywhere ends it.
+ */
+export const guardEditorFocus = (focusEditor: () => void, typeInEditor: (text: string) => void, stillMounted: () => boolean) => {
+  const until = performance.now() + 1500
+  let ended = false
+  const end = () => {
+    if (ended) return
+    ended = true
+    window.removeEventListener('focusout', onOut, true)
+    window.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('pointerdown', end, true)
+  }
+  const live = () => !ended && stillMounted() && performance.now() < until
+  const onOut = () => {
+    queueMicrotask(() => {
+      if (!live()) { if (!ended && !stillMounted()) end(); return }
+      if (document.activeElement === null || document.activeElement === document.body) { traceHandoff('refocus after blur'); focusEditor() }
+    })
+  }
+  const onKey = (event: KeyboardEvent) => {
+    if (!live()) { end(); return }
+    const target = event.target
+    if (!(target instanceof Element) || !isTabOrBody(target)) return
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+    event.preventDefault()
+    traceHandoff(`typed ${event.key} for a key on ${target.tagName}`)
+    focusEditor()
+    typeInEditor(event.key)
+  }
+  window.addEventListener('focusout', onOut, true)
+  window.addEventListener('keydown', onKey, true)
+  window.addEventListener('pointerdown', end, true)
+  window.setTimeout(end, 1500)
 }
