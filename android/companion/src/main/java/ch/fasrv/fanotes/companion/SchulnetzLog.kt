@@ -97,7 +97,7 @@ class SchulnetzLog(directory: File) {
     private fun trim() {
         val lines = file.readLines()
         if (lines.size <= MAX_LINES && file.length() <= MAX_BYTES) return
-        val kept = lines.takeLast(MAX_LINES.coerceAtMost(1500))
+        val kept = trimLogLines(lines, MAX_LINES.coerceAtMost(1500), MAX_BYTES / 2)
         file.writeText(kept.joinToString("\n").let { if (it.isEmpty()) it else "$it\n" })
     }
 
@@ -112,3 +112,20 @@ internal const val CAPTURE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
 internal fun captureExpired(modifiedAt: Long, now: Long, maxAgeMs: Long = CAPTURE_MAX_AGE_MS): Boolean =
     modifiedAt > 0L && now - modifiedAt > maxAgeMs
+
+/**
+ * The newest lines that fit both the line count and the byte budget. The budget is half the file cap, so a trim leaves
+ * headroom and the next appends do not rewrite the whole file again. The newest line is always kept.
+ */
+internal fun trimLogLines(lines: List<String>, maxLines: Int, maxBytes: Int): List<String> {
+    var bytes = 0L
+    var count = 0
+    for (line in lines.asReversed()) {
+        if (count >= maxLines) break
+        val size = line.toByteArray().size + 1L
+        if (count > 0 && bytes + size > maxBytes) break
+        bytes += size
+        count += 1
+    }
+    return lines.takeLast(count)
+}
