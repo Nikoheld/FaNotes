@@ -9,6 +9,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEq
 import { promises as fs } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { authenticateSyncRequest, syncAccountExists } from './sync-api.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
@@ -233,15 +234,8 @@ const replaceChangeLog = async (file, mutate) => {
     await fs.rm(file, { force: true })
     return
   }
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  try {
-    await fs.mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await fs.writeFile(temporary, `${next.join('\n')}\n`, { mode: 0o600 })
-    await fs.rename(temporary, file)
-  } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => undefined)
-    throw error
-  }
+  await fs.mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  await writeFileAtomic(file, `${next.join('\n')}\n`)
 }
 
 export const createSchulnetzRuntime = (options = {}) => {
@@ -298,14 +292,7 @@ export const createSchulnetzRuntime = (options = {}) => {
 
   const writeJson = async (file, value) => {
     await fs.mkdir(resolve(file, '..'), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    try {
-      await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
-      await fs.rename(temporary, file)
-    } catch (error) {
-      await fs.rm(temporary, { force: true }).catch(() => undefined)
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify(value))
   }
 
   const readSnapshotFile = async (accountId) => {
