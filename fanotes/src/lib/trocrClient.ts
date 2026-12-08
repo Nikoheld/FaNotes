@@ -194,6 +194,7 @@ export const recognizeTrocrLineCandidates = async (
   const transferable = Uint8ClampedArray.from(pixels).buffer
   return new Promise<TrocrLineRecognition>((resolve, reject) => {
     let timeout: ReturnType<typeof globalThis.setTimeout> | undefined
+    let counted: Worker | null = null
     try {
       if (idleTimer !== null) { globalThis.clearTimeout(idleTimer); idleTimer = null }
       const target = createWorker()
@@ -209,6 +210,7 @@ export const recognizeTrocrLineCandidates = async (
       }, Math.max(5_000, Math.min(120_000, timeoutMs)) * (queued + 1))
       pending.set(id, { resolve, reject, timeout })
       inFlight.set(target, queued + 1)
+      counted = target
       target.postMessage({
         id,
         pixels: transferable,
@@ -224,6 +226,12 @@ export const recognizeTrocrLineCandidates = async (
     } catch (error) {
       pending.delete(id)
       if (timeout !== undefined) globalThis.clearTimeout(timeout)
+      // A send that threw never gets an answer: without this the worker counted as busy for good, the idle shutdown
+      // never ran and the model's heap stayed resident.
+      if (counted && inFlight.has(counted)) {
+        inFlight.set(counted, Math.max(0, (inFlight.get(counted) ?? 1) - 1))
+        if (![...inFlight.values()].some((count) => count > 0)) scheduleIdleShutdown()
+      }
       reject(error instanceof Error ? error : new Error('Der lokale TrOCR-Worker konnte nicht angesprochen werden.'))
     }
   })
