@@ -34,7 +34,9 @@ export const traceHandoff = (what: string) => {
 const onKey = (event: KeyboardEvent) => {
   if (performance.now() - announcedAt > HOLD_MS) { stopHolding(); return }
   const target = event.target
-  if (target instanceof HTMLElement && target !== document.body && target.closest('input, textarea, select, [contenteditable=true], .cm-content')) return
+  // Only keys that land on the page body or a note tab (where a tab click leaves the focus) belong to the typing in flight.
+  // A focused toolbar, menu or panel control, an input or an editor keeps its keys.
+  if (target instanceof Element && target !== document.body && !isTabOrBody(target)) return
   if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
   event.preventDefault()
   traceHandoff(`held ${event.key}`)
