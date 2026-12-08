@@ -10082,7 +10082,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** Ctrl+A in the select tool: every stroke on the page becomes the selection. */
   const selectAllInk = useCallback(() => {
-    const all = strokesRef.current.map((_, index) => index)
+    // Construction strokes of locked or hidden layers stay out, as with the lasso loop.
+    const all = selectableIndexes(strokesRef.current, strokesRef.current.map((_, index) => index), layersRef.current, draftingSettingsRef.current.showConstruction)
     const bounds = all.length ? boundsOfInkIndexes(strokesRef.current, all) : null
     if (!bounds) return
     selectionOriginRef.current = null
