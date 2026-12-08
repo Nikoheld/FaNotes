@@ -18,7 +18,12 @@ export const pdfjsPackageRoot = (appRoot) => path.resolve(appRoot, 'node_modules
 
 /** A single file under pdfjs/<directory>/<name>, or null when the request is not an asset. */
 export const pdfjsAssetPath = (requestUrl, packageRoot) => {
-  const pathname = decodeURIComponent(String(requestUrl || '').split('?')[0])
+  let pathname
+  try {
+    pathname = decodeURIComponent(String(requestUrl || '').split('?')[0])
+  } catch {
+    return null // a malformed percent escape is not an asset request
+  }
   if (!pathname.startsWith('/pdfjs/')) return null
   const parts = pathname.slice('/pdfjs/'.length).split('/')
   if (parts.length !== 2) return null

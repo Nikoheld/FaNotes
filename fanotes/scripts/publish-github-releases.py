@@ -198,6 +198,18 @@ class GitHub:
         raise RuntimeError(f"GitHub upload {asset_name}: retry limit reached")
 
 
+def list_releases(github: "GitHub") -> list[dict[str, Any]]:
+    """Every release of the repository; the API returns at most 100 per page."""
+    releases: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = github.request("GET", f"/repos/{OWNER}/{REPOSITORY}/releases?per_page=100&page={page}")
+        releases.extend(batch)
+        if len(batch) < 100:
+            return releases
+        page += 1
+
+
 def assets_for(version: str, include_all_files: bool) -> list[Path]:
     names = (
         f"FaNotes-{version}-x86_64.AppImage",
@@ -302,7 +314,7 @@ def main() -> int:
     all_changelog = parse_changelog()
     stable_versions = [version for version, _notes in all_changelog if "-beta." not in version]
     latest_stable_version = max(stable_versions, key=version_key)
-    existing = github.request("GET", f"/repos/{OWNER}/{REPOSITORY}/releases?per_page=100")
+    existing = list_releases(github)
     by_tag = {release["tag_name"]: release for release in existing}
     releases_to_publish: set[str] = set()
     expected_assets_by_tag: dict[str, dict[str, tuple[int, str]]] = {}
@@ -450,7 +462,7 @@ def main() -> int:
                 ):
                     raise RuntimeError(f"GitHub did not preserve the verified asset {name} for {tag}.")
     else:
-        final_releases = github.request("GET", f"/repos/{OWNER}/{REPOSITORY}/releases?per_page=100")
+        final_releases = list_releases(github)
         final_tags = {release["tag_name"] for release in final_releases}
         missing = sorted(expected_tags - final_tags)
         if missing:

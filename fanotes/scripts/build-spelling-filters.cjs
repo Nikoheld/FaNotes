@@ -164,9 +164,9 @@ const manifest = {
 }
 fs.writeFileSync(path.join(output, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 })
 for (const [source, target] of [
-  [path.join(root, 'node_modules', 'dictionary-de', 'license'), 'NOTICE-dictionary-de.txt'],
-  [path.join(root, 'node_modules', 'dictionary-en', 'license'), 'LICENSE-dictionary-en.txt'],
-  [path.join(root, 'node_modules', 'dictionary-en-gb', 'license'), 'LICENSE-dictionary-en-gb.txt'],
+  [path.join(dictionaryDirectory('dictionary-de'), 'license'), 'NOTICE-dictionary-de.txt'],
+  [path.join(dictionaryDirectory('dictionary-en'), 'license'), 'LICENSE-dictionary-en.txt'],
+  [path.join(dictionaryDirectory('dictionary-en-gb'), 'license'), 'LICENSE-dictionary-en-gb.txt'],
   [path.join(dictionaryDirectory('dictionary-fr'), 'license'), 'NOTICE-dictionary-fr.txt'],
   [path.join(root, 'public', 'licenses', 'LICENSE-MPL-2.0.txt'), 'LICENSE-MPL-2.0.txt'],
   [path.join(root, 'node_modules', 'nspell', 'license'), 'LICENSE-nspell.txt'],

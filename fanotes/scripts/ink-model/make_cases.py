@@ -73,7 +73,7 @@ def main():
     for index, row in enumerate(scads[16:136]):
         private.append(case(f'scads-test-{index + 16:03d}', 'de', row['text'], unpack(row['strokes']), epsilon=0.6, digits=4))
     json.dump(private, open(os.path.join(DATA, 'ink-eval-cases.json'), 'w'), separators=(',', ':'), ensure_ascii=False)
-    print('private', len(private), os.path.getsize('/tmp/ink-eval-cases.json') // 1024, 'KiB')
+    print('private', len(private), os.path.getsize(os.path.join(DATA, 'ink-eval-cases.json')) // 1024, 'KiB')
 
 
 if __name__ == '__main__':

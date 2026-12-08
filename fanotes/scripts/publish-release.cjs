@@ -52,30 +52,6 @@ void (async () => {
 
   const checksumsPath = path.join(stage, 'SHA256SUMS')
   const checksumsText = await fsp.readFile(checksumsPath, 'utf8')
-  const signingKeyPath = process.env.FANOTES_UPDATE_SIGNING_KEY
-  if (signingKeyPath) {
-    const signature = crypto.sign(null, Buffer.from(checksumsText, 'utf8'), crypto.createPrivateKey(await fsp.readFile(signingKeyPath, 'utf8'))).toString('base64') + '\n'
-    const signaturePath = process.env.FANOTES_RELEASE_CHECKSUM_SIGNATURE || '/etc/fanotes/SHA256SUMS.sig'
-    if (path.resolve(signaturePath).startsWith(`${path.resolve(target)}${path.sep}`)) {
-      throw new Error('Die Prüfsummen-Signatur darf nicht im Release-Ordner liegen.')
-    }
-    await fsp.mkdir(path.dirname(signaturePath), { recursive: true, mode: 0o750 })
-    const temporarySignature = `${signaturePath}.${process.pid}.tmp`
-    await fsp.writeFile(temporarySignature, signature)
-    // writeFile applies the process umask, so a root umask of 077 would leave
-    // this signature as mode 0600. The website runs as the group that owns the
-    // signature directory and must be able to read it.
-    await fsp.chmod(temporarySignature, 0o640)
-    if (typeof process.getuid === 'function' && process.getuid() === 0) {
-      const signatureDirectory = path.dirname(signaturePath)
-      await fsp.chmod(signatureDirectory, 0o750)
-      const directory = await fsp.stat(signatureDirectory)
-      await fsp.chown(temporarySignature, directory.uid, directory.gid)
-    }
-    await fsp.rename(temporarySignature, signaturePath)
-  } else {
-    console.warn('FANOTES_UPDATE_SIGNING_KEY fehlt. Der Update-Server signiert keine Pakete, bis SHA256SUMS außerhalb des Release-Ordners signiert wurde.')
-  }
   const checksums = new Map(checksumsText.split(/\r?\n/u).flatMap((line) => {
     const match = /^([a-f0-9]{64})\s+\*?([^/\\]+)$/iu.exec(line.trim())
     return match ? [[match[2], match[1].toLowerCase()]] : []
@@ -121,6 +97,32 @@ void (async () => {
 
   const packageNames = new Set([...linuxPackages, ...windowsPackages])
   for (const fileName of stageEntries.filter((name) => !packageNames.has(name)).sort()) await atomicCopy(fileName)
+  // Sign only now: the stage is validated, and the signature must not sit next to an older SHA256SUMS
+  // (or survive a failed validation) while the server still serves the previous release.
+  const signingKeyPath = process.env.FANOTES_UPDATE_SIGNING_KEY
+  if (signingKeyPath) {
+    const signature = crypto.sign(null, Buffer.from(checksumsText, 'utf8'), crypto.createPrivateKey(await fsp.readFile(signingKeyPath, 'utf8'))).toString('base64') + '\n'
+    const signaturePath = process.env.FANOTES_RELEASE_CHECKSUM_SIGNATURE || '/etc/fanotes/SHA256SUMS.sig'
+    if (path.resolve(signaturePath).startsWith(`${path.resolve(target)}${path.sep}`)) {
+      throw new Error('Die Prüfsummen-Signatur darf nicht im Release-Ordner liegen.')
+    }
+    await fsp.mkdir(path.dirname(signaturePath), { recursive: true, mode: 0o750 })
+    const temporarySignature = `${signaturePath}.${process.pid}.tmp`
+    await fsp.writeFile(temporarySignature, signature)
+    // writeFile applies the process umask, so a root umask of 077 would leave
+    // this signature as mode 0600. The website runs as the group that owns the
+    // signature directory and must be able to read it.
+    await fsp.chmod(temporarySignature, 0o640)
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      const signatureDirectory = path.dirname(signaturePath)
+      await fsp.chmod(signatureDirectory, 0o750)
+      const directory = await fsp.stat(signatureDirectory)
+      await fsp.chown(temporarySignature, directory.uid, directory.gid)
+    }
+    await fsp.rename(temporarySignature, signaturePath)
+  } else {
+    console.warn('FANOTES_UPDATE_SIGNING_KEY fehlt. Der Update-Server signiert keine Pakete, bis SHA256SUMS außerhalb des Release-Ordners signiert wurde.')
+  }
   await atomicCopy('SHA256SUMS')
 
   const githubPublisher = path.join(__dirname, 'publish-github-releases.py')

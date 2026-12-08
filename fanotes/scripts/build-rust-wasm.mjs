@@ -55,7 +55,7 @@ if (only.length && modules.length !== only.length) throw new Error(`unknown crat
 
 const lockedBindgen = () => {
   const lock = readFileSync(join(repoRoot, 'Cargo.lock'), 'utf8')
-  const match = lock.match(/name = "wasm-bindgen"\nversion = "([^"]+)"/u)
+  const match = lock.match(/name = "wasm-bindgen"\r?\nversion = "([^"]+)"/u)
   if (!match) throw new Error('wasm-bindgen is not in Cargo.lock')
   return match[1]
 }

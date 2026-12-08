@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Keeps the English catalogs in one canonical order (German collation of the source text,
-// 2-space JSON, trailing newline), the same order scripts/apply-i18n-overrides.cjs writes.
+// 2-space JSON, trailing newline).
 // New strings land in the middle of the file instead of at its end, so two pull requests that
 // each add strings rarely touch the same lines and merge without conflicts.
 //

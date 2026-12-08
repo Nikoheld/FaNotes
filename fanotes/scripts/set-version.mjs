@@ -57,9 +57,13 @@ replaceJsonVersion(path.join(fanotesRoot, 'src-tauri', 'tauri.conf.json'), 1)
 
 for (const relative of ['android/app/build.gradle.kts', 'android/companion/build.gradle.kts']) {
   const gradlePath = path.join(repoRoot, relative)
-  const gradle = fs.readFileSync(gradlePath, 'utf8')
-    .replace(/orElse\("[^"]+"\)/u, `orElse("${version}")`)
-    .replace(/versionCode = \d+/u, `versionCode = ${versionCode}`)
+  let gradle = fs.readFileSync(gradlePath, 'utf8')
+  const replaceOnce = (text, pattern, replacement) => {
+    if (!pattern.test(text)) throw new Error(`${relative} no longer matches ${pattern}; update set-version.mjs.`)
+    return text.replace(pattern, replacement)
+  }
+  gradle = replaceOnce(gradle, /orElse\("[^"]+"\)/u, `orElse("${version}")`)
+  gradle = replaceOnce(gradle, /versionCode = \d+/u, `versionCode = ${versionCode}`)
   write(gradlePath, gradle)
 }
 
