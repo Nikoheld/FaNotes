@@ -184,3 +184,9 @@ check-whats-new.mjs
 check-ai-streaming.mjs
 check-ai-providers.cjs
 check-ai-ask.cjs
+# The viewport raster flag turns on a second code path in these; the plain run above covers flag off.
+check-note-canvas.mjs
+check-ink-rotation-stay.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-visible.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-paper-canvas.mjs
