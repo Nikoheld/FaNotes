@@ -439,6 +439,23 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun aStrokeCommittedAfterOnPauseIsSavedWithoutWaitingForTheAutosave() {
+        // The system cancels a pen stroke as the window goes away: it is committed after onPause already saved.
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.saveInBackground()
+        idle()
+        model.updateMarkdown("# A\n\ncommitted after pause\n")
+        settle("saved while in the background") { file("A.md").readText().contains("committed after pause") }
+        // Back in the foreground the autosave delay applies again.
+        model.appResumed()
+        model.updateMarkdown("# A\n\nforeground edit\n")
+        idle()
+        assertFalse(file("A.md").readText().contains("foreground edit"))
+    }
+
+    @Test
     fun anInkOnlyEditSurvivesResolvingAConflictOfTheOpenNote() {
         write("A.md", "# A\n")
         graph.writeDesk(mapOf("last-open" to "A.md"))
