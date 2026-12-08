@@ -146,7 +146,7 @@ import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
-import { convertNoteSourceToCurrentStandard } from './lib/noteStandard'
+import { convertNoteSourceToCurrentStandard, noteEditedSinceRead } from './lib/noteStandard'
 import { applySimpleLatexButton, noteExportBaseName, type SimpleLatexButton, type SimpleLatexOperands } from './lib/simpleLatex'
 import type { NoteExportKind } from './components/NoteExportDialog'
 import type { NoteExportOptions } from './lib/noteExport/types'
@@ -3212,8 +3212,9 @@ export default function App({ startupBootstrap }: AppProps) {
             source = markdown
           }
         }
+        // Also for a clean tab: the user may have typed (and autosave written) while the ink was read above.
         const latest = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
-        if (live !== null && latest !== markdown) {
+        if (noteEditedSinceRead(markdown, latest)) {
           skipped += 1
           continue
         }
