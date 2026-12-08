@@ -36,6 +36,20 @@ try {
     assert.equal(dateKey(occurrence.end), dateKey(new Date(occurrence.start.getFullYear(), occurrence.start.getMonth(), occurrence.start.getDate() + 1)))
   }
   assert.equal(days.length, 3)
+  // Timed series keep their wall-clock start across the daylight-saving switch (2027-03-28), also an event at 00:00,
+  // and the 15-minute reminder of a 00:00 event fires on the evening before and once the day has begun.
+  const wall = (date) => `${dateKey(date)} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  for (const [hour, label] of [[9, '09:00'], [0, '00:00'], [1, '01:00']]) {
+    const series = make({ start: new Date(2027, 2, 20, hour, 0), end: new Date(2027, 2, 20, hour, 30), recurrence: 'daily' })
+    const shown = expandOccurrences(document([series]), new Date(2027, 2, 26), new Date(2027, 2, 31))
+    assert.equal(shown.length, 5, `${label}: five instances around the switch`)
+    for (const occurrence of shown) assert.equal(wall(occurrence.start).slice(11), label, `${label} stays on the wall clock on ${dateKey(occurrence.start)}`)
+  }
+  const { dueReminders } = await server.ssrLoadModule('/src/lib/calendarReminders.ts')
+  const midnight = make({ start: new Date(2027, 2, 28, 0, 0), end: new Date(2027, 2, 28, 1, 0), recurrence: 'none' })
+  assert.equal(dueReminders(document([midnight]), new Date(2027, 2, 27, 23, 50)).length, 1, 'a 00:00 event is announced at 23:50 the evening before')
+  assert.equal(dueReminders(document([midnight]), new Date(2027, 2, 28, 0, 0)).length, 1, 'and at 00:00')
+  assert.equal(dueReminders(document([midnight]), new Date(2027, 2, 28, 0, 5)).length, 0, 'but not once it has started')
   console.log('check-calendar-recurrence: ok')
 } finally {
   await server.close()
