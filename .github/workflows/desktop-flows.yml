@@ -79,6 +79,7 @@ on:
       - 'fanotes/src/lib/editorFindBar.ts'
       - 'fanotes/scripts/electron-test-stub.cjs'
       - 'fanotes/scripts/lib/desktop-flow.mjs'
+      - 'fanotes/scripts/lib/runner-speed.mjs'
       - '.github/workflows/desktop-flows.yml'
   workflow_dispatch:
 
