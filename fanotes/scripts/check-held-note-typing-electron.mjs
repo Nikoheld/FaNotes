@@ -148,14 +148,13 @@ const setMode = async (page, pen) => {
 const ROUNDS = Number(process.env.HELD_ROUNDS || 5)
 // Before the fix every key after the new note appeared was lost (6 of 12 characters in half of the rounds, all of them on a slow
 // machine): the editor of the old note had the focus and its teardown dropped it to the page body. Now the new editor takes the
-// focus over and types the keys that came in between. One character typed in the same few milliseconds in which the new
-// editor appears is still sometimes lost (about 3 rounds in 8, cause not found yet), so the limit is one; going back to the
-// old behaviour (6+ lost) fails. Do not raise it.
-const MAX_LOST = Number(process.env.HELD_MAX_LOST || 1)
+// focus over and types the keys that came in between. Not one character may be lost.
+const MAX_LOST = Number(process.env.HELD_MAX_LOST || 0)
 const TYPED = process.env.HELD_TEXT || 'Zxqvbnmklpoi'
 try {
   const profile = await makeProfile('held', (p) => {
     fs.writeFileSync(path.join(p.vault, 'Lang.md'), `# Lang\n\n${Array.from({ length: 400 }, (_, i) => paragraph('Lang', i + 1)).join('\n\n')}\n`)
+    fs.writeFileSync(path.join(p.vault, 'Buch.pdf'), makePdf(6))
     fs.writeFileSync(path.join(p.vault, 'Tinte.famd'), serializeFamd(`# Tinte\n\n${Array.from({ length: 12 }, (_, i) => paragraph('Tinte', i + 1)).join('\n\n')}\n\n<!-- fanotes-ink:tinte-fixture -->\n`, inkNote(Number(process.env.SWITCH_STROKES || 3000))))
   })
   const app = await launch(profile)
@@ -222,7 +221,36 @@ try {
     const inPrevious = [...word].reduce((n, _c, i) => (previous.includes(word.slice(0, i + 1)) ? i + 1 : n), 0)
     const inNew = [...word].reduce((n, _c, i) => (text.includes(word.slice(word.length - i - 1)) ? i + 1 : n), 0)
     const lost = Math.max(0, word.length - inPrevious - inNew)
-    ok(`typing right after the switch, round ${round}: at most ${MAX_LOST} typed character lost`, lost <= MAX_LOST, `${inPrevious} of ${word.length} characters in the previous note, ${inNew} in the new one (${lost} lost${inPrevious + inNew < word.length ? `: "${word.slice(inPrevious, word.length - inNew)}" in neither` : ''})`)
+    ok(`typing right after the switch, round ${round}: ${MAX_LOST === 0 ? 'no' : `at most ${MAX_LOST}`} typed character lost`, lost <= MAX_LOST, `${inPrevious} of ${word.length} characters in the previous note, ${inNew} in the new one (${lost} lost${inPrevious + inNew < word.length ? `: "${word.slice(inPrevious, word.length - inNew)}" in neither` : ''})`)
+  }
+  // A switch from a focused text note to a PDF mounts no text editor: single-key shortcuts of the PDF view must not be swallowed.
+  await openFromTree(page, 'Buch')
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await goTo('Lang')
+    await sleep(2500)
+    const textLine = await page.evaluate(() => {
+      const view = document.querySelector('.paper-view').getBoundingClientRect()
+      const l = [...document.querySelectorAll('.cm-line')].find((n) => { const b = n.getBoundingClientRect(); return (n.textContent ?? '').length > 40 && b.y > view.y + 20 && b.bottom < view.bottom - 20 })
+      const b = l?.getBoundingClientRect()
+      return b ? { x: b.x + 80, y: b.y + b.height / 2 } : null
+    })
+    assert.ok(textLine, 'a text line of the text note is on screen')
+    await page.mouse.click(textLine.x, textLine.y)
+    await sleep(300)
+    await page.evaluate(() => {
+      window.__keys = []
+      if (window.__keysInstalled) return
+      window.__keysInstalled = true
+      window.addEventListener('keydown', (event) => { const t = event.target; window.__keys.push({ key: event.key, prevented: event.defaultPrevented, inEditor: t instanceof Element && Boolean(t.closest('.cm-content, input, textarea')) }) })
+    })
+    await page.locator('.note-tab-main', { hasText: 'Buch' }).first().click()
+    // Like a user who clicks back into the text that is still on screen while the PDF opens: the editor has the focus again.
+    await page.mouse.click(textLine.x, textLine.y)
+    for (let i = 0; i < 18; i += 1) { await page.keyboard.press('x'); await sleep(55) }
+    const keys = await page.evaluate(() => window.__keys)
+    const outside = keys.filter((entry) => !entry.inEditor)
+    const swallowed = outside.filter((entry) => entry.prevented)
+    ok(`switch from a focused text note to a PDF, attempt ${attempt}: single-key shortcuts are not swallowed`, outside.length > 0 && swallowed.length === 0, `${outside.length} keys reached the PDF view, ${swallowed.length} swallowed`)
   }
   await app.quit()
 } finally {

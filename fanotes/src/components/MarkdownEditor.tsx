@@ -137,6 +137,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
+import { HANDOFF_CATCH_MS, textEditorArrived, textEditorExpected } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -149,7 +150,10 @@ function loadMathRenderer() {
     import('katex'),
     import('katex/dist/katex.min.css'),
   ]).then(([module]) => module)
-  return mathRendererPromise
+  const pending = mathRendererPromise
+  // A failed import is not kept: the next widget tries again.
+  pending.catch(() => { if (mathRendererPromise === pending) mathRendererPromise = null })
+  return pending
 }
 
 export type MarkdownEditorSettings = Pick<
@@ -663,7 +667,7 @@ const renderTableCellMath = (node: HTMLElement, source: string) => {
     } catch {
       node.textContent = source
     }
-  })
+  }, () => undefined) // KaTeX unreachable: the source text stays
 }
 const tableWidgetOptions = { math: renderTableCellMath }
 
@@ -681,7 +685,7 @@ class MathWidget extends WidgetType {
       } catch {
         node.textContent = this.source
       }
-    })
+    }, () => undefined) // KaTeX unreachable: the source text stays
     return node
   }
   ignoreEvent() { return false }
@@ -1137,6 +1141,19 @@ const copyWordSelection = (event: ClipboardEvent, view: EditorView, cut: boolean
 /** Typing mode with an input method: the composed text gets the armed formats once it is finished. */
 const compositionFormats = new WeakMap<EditorView, { pos: number; pending: PendingFormat }>()
 
+/**
+ * A freshly mounted editor can hold the focus for a moment without a DOM selection (the old note's selection went away with
+ * its DOM, CodeMirror sets the new one after its first measure). A key typed in that moment finds nowhere to insert and the
+ * browser drops it without even a beforeinput. Set the selection before the browser acts on the key.
+ */
+const selectionBeforeKey = EditorView.domEventHandlers({
+  keydown: (_event, view) => {
+    const selection = (view.root as Document | ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? null
+    if (selection && selection.rangeCount === 0 && view.hasFocus) view.focus()
+    return false
+  },
+})
+
 const wordDomHandlers = EditorView.domEventHandlers({
   keydown(event, view) {
     const action = formatShortcutOf(event)
@@ -1339,7 +1356,8 @@ function spellingExtensions(onLanguageDetected: (language: DetectedTextLanguage)
       const generation = ++this.generation
       this.timer = window.setTimeout(() => {
         this.timer = null
-        const run = () => { void this.check(view, generation) }
+        // A spell checker chunk that cannot load must not raise an unhandled rejection on every edit.
+        const run = () => { void this.check(view, generation).catch(() => undefined) }
         if ('requestIdleCallback' in window) {
           this.idle = window.requestIdleCallback(() => {
             this.idle = null
@@ -1922,12 +1940,12 @@ const paperScrollHandler = EditorView.scrollHandler.of((view, range) => (
   handlePaperEditorScroll(view, range)
 ))
 
-/** When the focused editor of the previous note was torn down (performance.now()); see the mount below. */
+/** When the focused editor of the previous note was torn down for a note switch (performance.now()); see the mount below. */
 let lastEditorFocusDroppedAt = -Infinity
 /** Keys typed between the old editor going away and the next one mounting; the next editor types them (see the mount). */
 let typedInTheGap: string[] = []
 const catchKeysInTheGap = (event: KeyboardEvent) => {
-  if (performance.now() - lastEditorFocusDroppedAt > 3000) { window.removeEventListener('keydown', catchKeysInTheGap, true); return }
+  if (performance.now() - lastEditorFocusDroppedAt > HANDOFF_CATCH_MS) { window.removeEventListener('keydown', catchKeysInTheGap, true); return }
   const target = event.target
   if (target instanceof HTMLElement && target !== document.body && target.closest('input, textarea, [contenteditable=true], .cm-content')) return
   if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
@@ -2208,6 +2226,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     let tabEscape = false
     const stateExtensions = [
         highlightSpecialChars(),
+        selectionBeforeKey,
         compartments.history.of(history()),
         compartments.live.of([]),
         notePathFacet.of(notePath),
@@ -2345,9 +2364,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // The editor is rebuilt for every note it shows. A user who clicked into the previous note and types on while the next
     // one is being mounted (a tab switch, a slow machine) had focus dropped to the page body with the old editor, and every
     // key after that was lost. The new editor takes the focus over when the old one had it a moment ago.
-    if (performance.now() - lastEditorFocusDroppedAt < 3000 && (!document.activeElement || document.activeElement === document.body)) {
+    textEditorArrived()
+    if (performance.now() - lastEditorFocusDroppedAt < HANDOFF_CATCH_MS && (!document.activeElement || document.activeElement === document.body)) {
       view.focus()
-      if (typedInTheGap.length > 0 && view.hasFocus) view.dispatch(view.state.replaceSelection(typedInTheGap.join('')), { userEvent: 'input.type', scrollIntoView: true })
+      if (typedInTheGap.length > 0 && view.contentDOM.contains(document.activeElement)) view.dispatch(view.state.replaceSelection(typedInTheGap.join('')), { userEvent: 'input.type', scrollIntoView: true })
     }
     typedInTheGap = []
     window.removeEventListener('keydown', catchKeysInTheGap, true)
@@ -2377,7 +2397,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeSchedulerRef.current = null
       viewRef.current = null
       rememberHistoryState(notePath, view.state)
-      if (view.hasFocus) {
+      // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
+      if (view.hasFocus && textEditorExpected()) {
         lastEditorFocusDroppedAt = performance.now()
         typedInTheGap = []
         window.addEventListener('keydown', catchKeysInTheGap, true)
