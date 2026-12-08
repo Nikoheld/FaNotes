@@ -784,7 +784,11 @@ const App = () => {
     }
     const next = [...customLabels, label]
     setCustomLabels(next)
-    localStorage.setItem('glyphenwerk-custom-labels', JSON.stringify(next))
+    try {
+      localStorage.setItem('glyphenwerk-custom-labels', JSON.stringify(next))
+    } catch {
+      showToast('Der lokale Datenspeicher ist nicht verfügbar.', 'error')
+    }
     notifyFaNotes({ type: 'glyphenwerk:labels-added', labels: [label] })
     setSelectedCategory('custom')
     setSelectedLabelId(label.id)
@@ -823,17 +827,24 @@ const App = () => {
   const persistRecognitionExamples = async (
     entries: { token: RecognitionToken; label: LabelDefinition }[],
   ) => {
-    const newSamples = entries.map(({ token, label }) => sampleFromRecognition(token, label))
-    await Promise.all(newSamples.map((sample) => putSample(sample)))
-    setSamples((current) => [...newSamples, ...current])
-    notifyFaNotes({ type: 'glyphenwerk:samples-added', samples: newSamples })
-    setLearnedTokenIds((current) => {
-      const next = new Set(current)
-      entries.forEach(({ token }) => next.add(token.id))
-      return next
-    })
-    void updateStorageEstimate()
-    return newSamples.length
+    const candidates = entries.map(({ token, label }) => ({ token, sample: sampleFromRecognition(token, label) }))
+    // Every sample that reached the store is shown and synced even when another one failed, so the
+    // collection never silently disagrees with the database.
+    const outcomes = await Promise.allSettled(candidates.map(({ sample }) => putSample(sample)))
+    const stored = candidates.filter((_, index) => outcomes[index].status === 'fulfilled')
+    if (stored.length) {
+      const newSamples = stored.map(({ sample }) => sample)
+      setSamples((current) => [...newSamples, ...current])
+      notifyFaNotes({ type: 'glyphenwerk:samples-added', samples: newSamples })
+      setLearnedTokenIds((current) => {
+        const next = new Set(current)
+        stored.forEach(({ token }) => next.add(token.id))
+        return next
+      })
+      void updateStorageEstimate()
+    }
+    if (stored.length < candidates.length) throw new Error('Nicht alle Beispiele konnten gespeichert werden.')
+    return stored.length
   }
 
   const handleTokenCorrection = async (tokenId: string, labelId: string) => {

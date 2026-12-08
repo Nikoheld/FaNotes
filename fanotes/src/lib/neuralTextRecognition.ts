@@ -2112,7 +2112,9 @@ const recognizeSeparatedWordLine = async (
   let usedCtc = false
   let usedTrocr = false
   for (const physicalWord of physicalWords) {
-    const image = renderLineImage(physicalWord, sourceWidth, sourceHeight)
+    // Only the context model reads this rendering, so it is made on first use.
+    let renderedImage: RenderedLineImage | null = null
+    const image = () => renderedImage ??= renderLineImage(physicalWord, sourceWidth, sourceHeight)
     let selected: Omit<NeuralTextLine, 'bbox'> | null = null
     let selectedAssessment: ReturnType<typeof trocrLineAssessment> | null = null
     let selectedByCtc = false
@@ -2144,10 +2146,6 @@ const recognizeSeparatedWordLine = async (
         // path, so it needs the same independent crop ensemble explicitly.
         // The wider view recovers compressed short words; a middle view is
         // only evaluated when the first two views disagree.
-        const widerImage = renderLineImage(physicalWord, sourceWidth, sourceHeight, {
-          marginYRatio: 0.40,
-          inkScale: 0.92,
-        })
         const wider = await recognizeCtcLine(physicalWord, sourceWidth, sourceHeight, { marginYRatio: 0.40, inkScale: 0.92 }, language, wordMembership)
         const widerAssessment = wider.text
           ? trocrLineAssessment(wider.text, physicalWord, language, wordMembership)
@@ -2161,10 +2159,6 @@ const recognizeSeparatedWordLine = async (
           wider.text.toLocaleLowerCase(language) !== primaryText.toLocaleLowerCase(language) &&
           selected.confidence < 78
         ) {
-          const middleImage = renderLineImage(physicalWord, sourceWidth, sourceHeight, {
-            marginYRatio: 0.32,
-            inkScale: 0.96,
-          })
           const middle = await recognizeCtcLine(physicalWord, sourceWidth, sourceHeight, { marginYRatio: 0.32, inkScale: 0.96 }, language, wordMembership)
           const middleAssessment = middle.text
             ? trocrLineAssessment(middle.text, physicalWord, language, wordMembership)
@@ -2183,7 +2177,7 @@ const recognizeSeparatedWordLine = async (
     // and then rerunning every word.
     if (useExtendedModel && (!selected || selectedAssessment?.needsContext)) {
       try {
-        const rawText = normalizeGermanSharpS(await recognizeTrocrLine(image.pixels, image.width, image.height))
+        const rawText = normalizeGermanSharpS(await recognizeTrocrLine(image().pixels, image().width, image().height))
           .normalize('NFC')
           .trim()
         const text = normalizedTrocrText(rawText, language, physicalWord)
@@ -2282,7 +2276,8 @@ export async function recognizeNeuralText(
       wordMembership,
       useContextModel,
     ).catch(() => null)
-    const image = renderLineImage(line, sourceWidth, sourceHeight)
+    let renderedImage: RenderedLineImage | null = null
+    const image = () => renderedImage ??= renderLineImage(line, sourceWidth, sourceHeight)
     let selected: Omit<NeuralTextLine, 'bbox'> | null = separated?.result ?? null
     let primaryAssessment: ReturnType<typeof trocrLineAssessment> | null = selected
       ? trocrLineAssessment(selected.text, line, language, wordMembership)
@@ -2311,10 +2306,6 @@ export async function recognizeNeuralText(
             // seen by CTC. Running it only for a low-confidence line recovers
             // valid-word confusions such as rennen/lernen without doubling
             // normal sentence work.
-            const alternateImage = renderLineImage(line, sourceWidth, sourceHeight, {
-              marginYRatio: 0.40,
-              inkScale: 0.92,
-            })
             const alternate = await recognizeCtcLine(line, sourceWidth, sourceHeight, { marginYRatio: 0.40, inkScale: 0.92 }, language, wordMembership)
             const alternateAssessment = alternate.text
               ? trocrLineAssessment(alternate.text, line, language, wordMembership)
@@ -2336,10 +2327,6 @@ export async function recognizeNeuralText(
               alternate.text.toLocaleLowerCase(language) !== primaryCompactText.toLocaleLowerCase(language) &&
               compact.confidence < 78
             ) {
-              const middleImage = renderLineImage(line, sourceWidth, sourceHeight, {
-                marginYRatio: 0.32,
-                inkScale: 0.96,
-              })
               const middle = await recognizeCtcLine(line, sourceWidth, sourceHeight, { marginYRatio: 0.32, inkScale: 0.96 }, language, wordMembership)
               const middleAssessment = middle.text
                 ? trocrLineAssessment(middle.text, line, language, wordMembership)
@@ -2396,7 +2383,7 @@ export async function recognizeNeuralText(
     )
     if (useContextModel && needsContextModel) {
       try {
-        const trocrRecognition = await recognizeTrocrLineCandidates(image.pixels, image.width, image.height)
+        const trocrRecognition = await recognizeTrocrLineCandidates(image().pixels, image().width, image().height)
         let rankedContext = rankTrocrCandidates(
           trocrRecognition.candidates.length ? trocrRecognition.candidates : [trocrRecognition.text],
           line,
