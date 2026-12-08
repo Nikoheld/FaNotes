@@ -50,7 +50,15 @@ export type CalendarEvent = {
   recurrenceDays?: number[]
   /** Monthly series only: days of the month (1..31). Absent means the start's day. */
   recurrenceMonthDays?: number[]
+  /**
+   * Monthly series only: the nth weekday of the month, e.g. `{ n: 2, weekday: 1 }` is the second Monday and
+   * `{ n: -1, weekday: 5 }` the last Friday (weekday 0 = Sunday). n is 1..5 or -5..-1; a month without that
+   * many such weekdays clamps to its last (or first) one. Wins over `recurrenceMonthDays`. Additive field.
+   */
+  recurrenceNthWeekdays?: NthWeekday[]
 }
+
+export type NthWeekday = { n: number, weekday: number }
 
 export type CalendarDocument = {
   version: 1
@@ -284,6 +292,7 @@ const sanitizeEvent = (raw: unknown, calendarIds: Set<string>): CalendarEvent | 
     : 0
   const days = recurrence === 'weekly' ? intList(candidate.recurrenceDays, 0, 6) : []
   const monthDays = recurrence === 'monthly' ? intList(candidate.recurrenceMonthDays, 1, 31) : []
+  const nthWeekdays = recurrence === 'monthly' ? cleanNthWeekdays(candidate.recurrenceNthWeekdays) : []
   return {
     id: cleanText(candidate.id, 80) || newId(),
     calendarId,
@@ -291,6 +300,7 @@ const sanitizeEvent = (raw: unknown, calendarIds: Set<string>): CalendarEvent | 
     ...(recurrence !== 'none' && interval ? { recurrenceInterval: interval } : {}),
     ...(days.length ? { recurrenceDays: days } : {}),
     ...(monthDays.length ? { recurrenceMonthDays: monthDays } : {}),
+    ...(nthWeekdays.length ? { recurrenceNthWeekdays: nthWeekdays } : {}),
     start: allDay ? dateKey(startDate) : wallKey(startDate),
     end: allDay ? dateKey(normalizedEnd) : wallKey(normalizedEnd),
     allDay,
@@ -404,7 +414,9 @@ const nextInstanceStart = (cursor: Date, frequency: RecurrenceFreq, interval = 1
 }
 
 /** A series whose first instance is not simply the start (weekday or month-day lists). */
-const hasDayList = (event: CalendarEvent) => Boolean(event.recurrenceDays?.length || event.recurrenceMonthDays?.length)
+const hasDayList = (event: CalendarEvent) => Boolean(
+  event.recurrenceDays?.length || event.recurrenceMonthDays?.length || event.recurrenceNthWeekdays?.length,
+)
 
 /**
  * The nth repeat, counted from the original start. A short month clamps that
@@ -438,6 +450,40 @@ const firstStepFor = (origin: Date, frequency: RecurrenceFreq, rangeStart: Date,
 
 type Series = { origin: Date, at: (step: number) => Date }
 
+/** Valid, de-duplicated nth-weekday entries (n 1..5 or -5..-1, weekday 0..6), in a stable order. */
+export const cleanNthWeekdays = (value: unknown): NthWeekday[] => {
+  if (!Array.isArray(value)) return []
+  const seen = new Map<string, NthWeekday>()
+  for (const entry of value) {
+    const item = entry as Partial<NthWeekday> | null
+    if (!item || !Number.isInteger(item.n) || !Number.isInteger(item.weekday)) continue
+    const n = item.n as number
+    const weekday = item.weekday as number
+    if (n === 0 || n < -5 || n > 5 || weekday < 0 || weekday > 6) continue
+    seen.set(`${n}:${weekday}`, { n, weekday })
+  }
+  return [...seen.values()].sort((a, b) => a.weekday - b.weekday || a.n - b.n)
+}
+
+/** Day of the month of the nth weekday (n > 0 from the start, n < 0 from the end), clamped into the month. */
+export const nthWeekdayDay = (year: number, month: number, entry: NthWeekday): number => {
+  const length = new Date(year, month + 1, 0).getDate()
+  if (entry.n > 0) {
+    let day = 1 + ((entry.weekday - new Date(year, month, 1).getDay() + 7) % 7) + (entry.n - 1) * 7
+    while (day > length) day -= 7
+    return day
+  }
+  let day = length - ((new Date(year, month, length).getDay() - entry.weekday + 7) % 7) + (entry.n + 1) * 7
+  while (day < 1) day += 7
+  return day
+}
+
+const nthWeekdayAt = (anchor: Date, entry: NthWeekday, months: number) => {
+  const first = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1, anchor.getHours(), anchor.getMinutes())
+  first.setDate(nthWeekdayDay(first.getFullYear(), first.getMonth(), entry))
+  return first
+}
+
 const monthDayAt = (anchor: Date, monthDay: number, months: number) => {
   const first = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1, anchor.getHours(), anchor.getMinutes())
   const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
@@ -459,6 +505,18 @@ const seriesFor = (event: CalendarEvent, start: Date): Series[] => {
       if (origin.getTime() < start.getTime()) origin = addDays(origin, 7 * interval)
       const fixed = origin
       return { origin: fixed, at: (step: number) => addDays(fixed, step * 7 * interval) }
+    })
+  }
+  if (event.recurrence === 'monthly' && event.recurrenceNthWeekdays?.length) {
+    return event.recurrenceNthWeekdays.map((entry) => {
+      let months = 0
+      let origin = nthWeekdayAt(start, entry, 0)
+      if (origin.getTime() < start.getTime()) {
+        months = interval
+        origin = nthWeekdayAt(start, entry, months)
+      }
+      const baseMonths = months
+      return { origin, at: (step: number) => nthWeekdayAt(start, entry, baseMonths + step * interval) }
     })
   }
   if (event.recurrence === 'monthly' && event.recurrenceMonthDays?.length) {
@@ -654,6 +712,7 @@ export const duplicateEvent = (document: CalendarDocument, eventId: string): Cal
     ...(event.recurrenceInterval ? { recurrenceInterval: event.recurrenceInterval } : {}),
     ...(event.recurrenceDays ? { recurrenceDays: event.recurrenceDays } : {}),
     ...(event.recurrenceMonthDays ? { recurrenceMonthDays: event.recurrenceMonthDays } : {}),
+    ...(event.recurrenceNthWeekdays ? { recurrenceNthWeekdays: event.recurrenceNthWeekdays } : {}),
   })
 }
 
@@ -673,11 +732,50 @@ export type OccurrenceScope = 'one' | 'series'
 const DAY_MS_MODEL = 86_400_000
 
 /**
+ * The weekday, month-day and nth-weekday lists of a series after one occurrence moved from `from` to `to` (local
+ * dates). The master start moves by the same days, so each list entry moves with it: without this a weekly
+ * Mon+Wed series dragged Wed -> Thu would start on Tuesday, lose its first Monday and stay on Mon+Wed.
+ */
+const shiftedRule = (master: CalendarEvent, from: Date, to: Date): Partial<CalendarEvent> => {
+  const dayShift = Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate())
+    - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / DAY_MS_MODEL)
+  const result: Partial<CalendarEvent> = {}
+  if (master.recurrence === 'weekly' && master.recurrenceDays?.length) {
+    result.recurrenceDays = [...new Set(master.recurrenceDays.map((day) => (((day + dayShift) % 7) + 7) % 7))].sort((a, b) => a - b)
+  }
+  if (master.recurrence === 'monthly' && master.recurrenceMonthDays?.length) {
+    const monthShift = to.getDate() - from.getDate()
+    result.recurrenceMonthDays = [...new Set(master.recurrenceMonthDays.map((day) => Math.min(31, Math.max(1, day + monthShift))))]
+      .sort((a, b) => a - b)
+  }
+  if (master.recurrence === 'monthly' && master.recurrenceNthWeekdays?.length) {
+    if (master.recurrenceNthWeekdays.length === 1) {
+      // One rule follows the date it was dropped on: second Monday dragged to the third Thursday is "3rd Thursday".
+      const [entry] = master.recurrenceNthWeekdays
+      const length = new Date(to.getFullYear(), to.getMonth() + 1, 0).getDate()
+      const n = entry.n > 0 ? Math.ceil(to.getDate() / 7) : -Math.ceil((length - to.getDate() + 1) / 7)
+      result.recurrenceNthWeekdays = [{ n, weekday: to.getDay() }]
+    } else {
+      result.recurrenceNthWeekdays = cleanNthWeekdays(master.recurrenceNthWeekdays.map((entry) => ({
+        n: entry.n, weekday: (((entry.weekday + dayShift) % 7) + 7) % 7,
+      })))
+    }
+  }
+  return result
+}
+
+/**
  * Applies a new span of one occurrence to the whole series: the master start moves by the same amount
  * (wall clock for timed events, days for all-day ones) and keeps the new length. Exceptions stay.
  * `nextStart` and `nextEnd` use the master's own format (all-day: inclusive date keys).
  */
-const seriesSpan = (master: CalendarEvent, occurrence: CalendarOccurrence, nextStart: string, nextEnd: string) => {
+const seriesSpan = (
+  master: CalendarEvent,
+  occurrence: CalendarOccurrence,
+  nextStart: string,
+  nextEnd: string,
+  rotateRule = true,
+) => {
   const masterStart = parseWall(master.start, master.allDay)
   if (!masterStart) return null
   if (master.allDay) {
@@ -688,14 +786,22 @@ const seriesSpan = (master: CalendarEvent, occurrence: CalendarOccurrence, nextS
     const shift = Math.round((to.getTime() - from.getTime()) / DAY_MS_MODEL)
     const span = Math.max(0, Math.round((last.getTime() - to.getTime()) / DAY_MS_MODEL))
     const start = addDays(startOfDay(masterStart), shift)
-    return { start: dateKey(start), end: dateKey(addDays(start, span)) }
+    return {
+      start: dateKey(start),
+      end: dateKey(addDays(start, span)),
+      ...(rotateRule ? shiftedRule(master, from, to) : {}),
+    }
   }
   const from = occurrence.start
   const to = parseWall(nextStart)
   const end = parseWall(nextEnd)
   if (!to || !end) return null
   const start = addWallMinutes(masterStart, wallMinutesBetween(from, to))
-  return { start: wallKey(start), end: wallKey(addWallMinutes(start, Math.max(0, wallMinutesBetween(to, end)))) }
+  return {
+    start: wallKey(start),
+    end: wallKey(addWallMinutes(start, Math.max(0, wallMinutesBetween(to, end)))),
+    ...(rotateRule ? shiftedRule(master, startOfDay(from), startOfDay(to)) : {}),
+  }
 }
 
 export const moveOccurrence = (document: CalendarDocument, key: string, nextStart: Date, scope: OccurrenceScope = 'one'): CalendarDocument => {
@@ -858,7 +964,8 @@ export const calendarById = (document: CalendarDocument, id: string) => (
 )
 
 const recurrenceRuleKey = (event: CalendarEvent) => JSON.stringify([
-  event.recurrence, event.recurrenceInterval ?? null, event.recurrenceDays ?? null, event.recurrenceMonthDays ?? null, event.recurrenceUntil ?? null,
+  event.recurrence, event.recurrenceInterval ?? null, event.recurrenceDays ?? null, event.recurrenceMonthDays ?? null,
+  event.recurrenceNthWeekdays ?? null, event.recurrenceUntil ?? null,
 ])
 
 /** Writes a popover edit. A later repeat instance becomes its own event; the series skips that day. */
@@ -879,7 +986,7 @@ export const saveOccurrenceEdit = (
   const ruleChanged = recurrenceRuleKey(master) !== recurrenceRuleKey(next)
   if (scope === 'series' && master.recurrence !== 'none') {
     const occurrence = findOccurrence(document, key, parseDateKey(day) ?? new Date())
-    const span = occurrence ? seriesSpan(master, occurrence, next.start, next.end) : null
+    const span = occurrence ? seriesSpan(master, occurrence, next.start, next.end, !ruleChanged) : null
     if (!span) return document
     return upsertEvent(document, { ...next, ...span, id: master.id, exceptionDates: master.exceptionDates })
   }
