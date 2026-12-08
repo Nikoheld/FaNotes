@@ -58,6 +58,8 @@ jobs:
         run: node scripts/check-fanote-sync.mjs
       - name: Sync pulls an archive after the working copies were packed
         run: node scripts/check-sync-session-pack.mjs
+      - name: Sync with real working copies (ink drawn while another device edits)
+        run: node scripts/check-sync-session-live.mjs
       - name: Conflict page shows the pages of .fanote notes
         run: node scripts/check-conflict-view-fanote.mjs
       - name: Conversion of a synced vault (two devices, server migration steps, undo)

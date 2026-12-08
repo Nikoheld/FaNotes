@@ -2741,6 +2741,12 @@ function fanoteSyncHooks() {
   }
   return {
     beforeScan: async (root) => { if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root) },
+    // A pull is about to replace this archive: whatever its working copy holds is packed first, so the write's
+    // compare-and-swap refuses (the engine then merges the two edits instead of the pack ending in a conflict copy).
+    beforeArchiveWrite: async (root, relativePath) => {
+      if (!fanoteVaultInstance || root !== currentVaultPath) return
+      await fanoteVaultInstance.flush(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true }), 'sync')
+    },
     afterWrite: changed,
     afterRemove: changed,
   }

@@ -275,6 +275,10 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  * @param {(root: string) => Promise<void>} [deps.beforeScan]
  *   awaited before every scan: the .fanote session layer packs dirty working copies into their archives here, so the
  *   scan (and the upload) sees the notes as the user left them. A rejection does not stop the scan.
+ * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeArchiveWrite]
+ *   awaited (outside the write queue) before a guarded write of a `.fanote`: the session layer packs that note's
+ *   working copy, even an unsettled one, so the compare-and-swap below sees the archive with the user's edits and
+ *   refuses the write when they changed it; the engine then merges instead of replacing the archive.
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterWrite]
  *   called after sync wrote a `.fanote` (a download, a merge): the session layer reloads clean working copies
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
@@ -297,7 +301,7 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, beforeArchiveWrite = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -443,6 +447,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
+      if (expect && FANOTE_PATH.test(normalizedPath)) await Promise.resolve().then(() => beforeArchiveWrite(root, normalizedPath)).catch(() => undefined)
       const written = await serialize(root, normalizedPath, async () => {
         const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
         // Compare-and-swap: the engine decided on the bytes it read earlier; a save that landed since (the write
