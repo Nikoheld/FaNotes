@@ -9306,12 +9306,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           // A failed autosave must never stay invisible: the page stays dirty,
           // the writer sees it, and the board tries again on its own.
           if (mountedRef.current) {
-            setNotice({ kind: 'error', text: 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.' })
+            // A page past what a note file can hold fails every time: say so, and try again only slowly.
+            const tooLarge = error instanceof Error && /zu groß zum Speichern/u.test(error.message)
+            setNotice({
+              kind: 'error',
+              text: tooLarge
+                ? 'Diese Seite ist zu groß zum Speichern (über 32 MB Handschrift). Teile die Notiz auf; deine Änderungen bleiben geöffnet.'
+                : 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.',
+            })
             if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
             saveRetryTimerRef.current = window.setTimeout(() => {
               saveRetryTimerRef.current = null
               if (mountedRef.current && dirtyRef.current) void saveLatestRef.current()
-            }, INK_SAVE_RETRY_DELAY_MS)
+            }, tooLarge ? INK_SAVE_RETRY_DELAY_MS * 15 : INK_SAVE_RETRY_DELAY_MS)
           }
         }
       } finally {
