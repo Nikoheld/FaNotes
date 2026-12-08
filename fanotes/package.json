@@ -421,6 +421,8 @@
     "check:empty-ink-save": "node scripts/check-empty-ink-save.mjs",
     "check:ink-history-remap": "node scripts/check-ink-history-remap.mjs",
     "check:ink-history-persist": "node scripts/check-ink-history-persist.mjs",
+    "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
+    "check:ink-board-math": "node scripts/check-ink-board-math.mjs",
     "check:ink-sections": "node scripts/check-ink-sections.mjs",
     "check:pdf-ink-frames": "node scripts/check-pdf-ink-frames.mjs",
     "check:section-resize-keyboard": "node scripts/check-section-resize-keyboard.mjs",
