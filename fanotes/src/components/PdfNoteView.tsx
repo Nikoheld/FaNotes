@@ -49,6 +49,8 @@ import {
   openPdfDocument,
   pdfStartPageForLoad,
 } from '../lib/pdfDocument'
+import { createAdoptHold } from '../lib/pdfAdoptHold'
+import { rotatePdfTurn } from '../lib/pdfRotateTurn'
 import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from '../lib/pdfPagePainter'
 import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import type { PdfFrame } from '../lib/pdfFrame'
@@ -976,9 +978,14 @@ export function PdfNoteView({
       setLoading(false)
       notifyLayout()
     }
+    // A document that waits for the note's frame belongs to nobody yet: torn down in that gap, it is destroyed below.
+    const waiting = createAdoptHold()
     const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null, legacyRatio: number | null = ratio) => {
       if (frameRef.current !== null) adoptNow(loaded, task, ratio, legacyRatio)
-      else adoptWhenFrameKnownRef.current = () => { if (alive) adoptNow(loaded, task, ratio, legacyRatio) }
+      else {
+        waiting.hold(task, () => adoptNow(loaded, task, ratio, legacyRatio))
+        adoptWhenFrameKnownRef.current = () => { if (alive) waiting.release() }
+      }
     }
     const ready = password ? null : takePreparedPdfDocument(path)
     const adoptedAt = performance.now()
@@ -1046,6 +1053,7 @@ export function PdfNoteView({
     }
     return () => {
       alive = false
+      waiting.discard()
       if (layoutTimerRef.current !== null) window.clearTimeout(layoutTimerRef.current)
       const task = pdfTaskRef.current
       pdfTaskRef.current = null
@@ -1749,15 +1757,25 @@ export function PdfNoteView({
   }, [onSideLayout, pageSizes, path, pdf, rotation, sideActive])
 
   const [organizerOpen, setOrganizerOpen] = useState(false)
+  const pathRef = useRef(path)
+  pathRef.current = path
   const rotatePages = async () => {
-    if (sideActive && beforeSideRelayout) {
-      if (canSideRelayout && !(await canSideRelayout())) return
-      onSideLayout?.(null)
-      if (!(await beforeSideRelayout())) return
-    }
-    const next = (rotation + 90) % 360
+    const turnedPath = path
+    const next = await rotatePdfTurn({
+      path: turnedPath,
+      rotation,
+      beforeTurn: sideActive && beforeSideRelayout
+        ? async () => {
+          if (canSideRelayout && !(await canSideRelayout())) return false
+          onSideLayout?.(null)
+          return beforeSideRelayout()
+        }
+        : null,
+      currentPath: () => pathRef.current,
+    })
+    if (next === null) return
     setRotation(next)
-    savePdfTurn(path, next)
+    savePdfTurn(turnedPath, next)
   }
 
   // Every page has a thumbnail. Only the first 80 used to, so pages 81 and on

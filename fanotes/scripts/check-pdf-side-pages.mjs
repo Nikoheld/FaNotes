@@ -241,7 +241,7 @@ for (const rotation of [0, 90, 180, 270]) {
   assert.match(hook, /if \(!\(await flushOpenBoard\(\)\)\) return/u, 'toggle stops when the save failed')
   assert.match(hook, /return reload\(path, true\)/u, 'the turn re-layout is strict')
   const view = fs.readFileSync(path.join(root, 'src/components/PdfNoteView.tsx'), 'utf8')
-  assert.match(view, /if \(!\(await beforeSideRelayout\(\)\)\) return/u, 'the turn waits for a saved board')
+  assert.match(view, /return beforeSideRelayout\(\)/u, 'the turn waits for a saved board')
 }
 
 // 8. Text boxes (and the tables typed in them) move between a PDF page and its side page.
