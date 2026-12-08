@@ -71,8 +71,9 @@ export const resolveWebStoredPath = (
     if (exists(`${source}/${rest}`)) return `${source}/${rest}`
   }
   if (!allowMissing) return sources[0] ? `${sources[0]}/${rest}` : logical
-  const stem = rest.replace(/\.[^.]+$/u, '')
   const dir = parentPath(rest)
+  // The file's own stem. `rest` includes its folders, and a dot in a folder name is no extension.
+  const stem = rest.slice(dir ? dir.length + 1 : 0).replace(/\.[^./]+$/u, '')
   for (const source of sources) {
     const folder = dir ? `${source}/${dir}` : source
     if (exists(`${folder}/${stem}.md`) || exists(`${folder}/${stem}.famd`) || exists(`${folder}/${stem}.pdf`)) {

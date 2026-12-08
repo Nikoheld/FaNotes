@@ -1,0 +1,56 @@
+'use strict'
+
+const assert = require('node:assert/strict')
+const test = require('node:test')
+const { SETTINGS_SCHEMA, sanitizeSettings } = require('./settings-sanitize.cjs')
+
+const css = (value) => sanitizeSettings({ customCss: value }).customCss
+
+test('custom CSS that loads remote resources is dropped, also when escaped or commented', () => {
+  const blocked = [
+    'a{background:url(https://x.test/a.png)}',
+    'a{background:URL (https://x.test/a.png)}',
+    '@import "https://x.test/a.css";',
+    'a{background:u/**/rl(x)}',
+    // CSS escapes are decoded by the browser: \75 is "u", \69 is "i".
+    'a{background:\\75 rl(https://x.test/a.png)}',
+    'a{background:\\000075rl(https://x.test/a.png)}',
+    'a{background:ur\\6c(https://x.test/a.png)}',
+    '@\\69mport "https://x.test/a.css";',
+    '@\\000069mport "https://x.test/a.css";',
+    'a{background:u\\rl(x)}',
+    'a{background-image:image-set("https://x.test/a.png" 1x)}',
+    'a{background-image:-webkit-image-set("https://x.test/a.png" 1x)}',
+    'a{background-image:src("https://x.test/a.png")}',
+    '</style><script>1</script>',
+  ]
+  for (const sheet of blocked) assert.equal(css(sheet), '', sheet)
+})
+
+test('ordinary custom CSS is kept byte for byte', () => {
+  const sheet = ':root {\n  --radius: 14px;\n  --accent: #336699;\n}\n.note::after { content: "\\201C"; }\n/* comment */\n'
+  assert.equal(css(sheet), sheet)
+  assert.equal(css('   '), '')
+})
+
+test('values outside the schema ranges keep the stored value', () => {
+  const base = { editorFontSize: 16, theme: 'dark', accent: '#112233', lastOpenNotePath: 'a.md' }
+  const next = sanitizeSettings({ editorFontSize: 400, theme: 'neon', accent: 'red', lastOpenNotePath: 'x\0y', unknown: 1 }, base)
+  assert.deepEqual(next, base)
+  assert.equal(sanitizeSettings({ editorFontSize: Number.NaN }, base).editorFontSize, 16)
+  assert.equal(sanitizeSettings({ accent: '#AABBCCDD' }, base).accent, '#AABBCCDD')
+})
+
+test('folder settings accept only clean relative paths', () => {
+  const folder = (value) => sanitizeSettings({ defaultFolder: value }, { defaultFolder: 'Eingang' }).defaultFolder
+  assert.equal(folder('Schule\\Mathe'), 'Schule/Mathe')
+  assert.equal(folder('  '), '')
+  for (const bad of ['/etc', '../x', 'a/../b', 'a//b', './a', 'a\0b', 'x'.repeat(481), 7, null]) assert.equal(folder(bad), 'Eingang', String(bad))
+})
+
+test('every enum rule lists distinct values and every range is ordered', () => {
+  for (const [key, rule] of Object.entries(SETTINGS_SCHEMA)) {
+    if (rule.type === 'enum') assert.equal(new Set(rule.values).size, rule.values.length, key)
+    if (rule.type === 'number') assert.ok(rule.min <= rule.max, key)
+  }
+})

@@ -652,6 +652,8 @@ export const paperSidewaysPanHeld = (scroller: HTMLElement, previewScale = 1) =>
   return width > 0 && width * previewScale <= scroller.clientWidth + 1
 }
 
+const glideToken = new WeakMap<HTMLElement, number>()
+
 /** Length of the glide that centres a page after a zoom gesture. */
 export const PAPER_CENTRE_GLIDE_MS = 180
 
@@ -668,8 +670,13 @@ export const glideScrollLeft = (scroller: HTMLElement, target: number, ms = PAPE
   // (reflow and re-raster), and counting it skipped most of the glide.
   let t0 = -1
   let expected = start
+  // Only the newest glide of a scroller runs. An older one used to keep writing scrollLeft, which made the newer
+  // one see a foreign scroll and stop, so the page ended on the old target.
+  const token = (glideToken.get(scroller) ?? 0) + 1
+  glideToken.set(scroller, token)
   centreGliding.add(scroller)
   const step = (now: number) => {
+    if (glideToken.get(scroller) !== token) return
     if (Math.abs(scroller.scrollLeft - expected) > 1) {
       centreGliding.delete(scroller)
       return

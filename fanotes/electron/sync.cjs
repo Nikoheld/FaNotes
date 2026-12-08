@@ -467,7 +467,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       if (FANOTE_PATH.test(written.path)) await Promise.resolve().then(() => afterWrite(written.path)).catch(() => undefined)
       return written
     },
-    async remove(relativePath, expectedVaultId) {
+    async remove(relativePath, expectedVaultId, expect) {
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
       const removed = await serialize(root, normalizedPath, async () => {
@@ -475,6 +475,11 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
         if (!exists) return false
         const info = await fsp.lstat(target)
         if (!info.isFile()) throw new Error('Nur Dateien können über den Sync entfernt werden.')
+        // Compare-and-swap like `write`: the engine decided to delete the bytes it read earlier; a save that landed
+        // since (serialised with this removal by the write queue) must not go to the trash.
+        if (expect && typeof expect === 'object' && typeof expect.sha256 === 'string' && crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex') !== expect.sha256) {
+          throw new Error(`SYNC_STALE: ${normalizedPath} changed since it was read.`)
+        }
         await beforeReplace(root, normalizedPath)
         if (trashItem) {
           try {
@@ -572,7 +577,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId, expect) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId, expect))
-  handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
+  handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId, expect) => host.remove(relativePath, expectedVaultId, expect))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))

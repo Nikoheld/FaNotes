@@ -34,7 +34,8 @@ class VaultSecrets(context: Context) {
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        file.writeBytes(cipher.iv + cipher.doFinal(json.toByteArray()))
+        // A crash while writing must leave the old sealed session, not a half file that reads as signed out.
+        ch.fasrv.fanotes.vault.writeFileAtomically(file, cipher.iv + cipher.doFinal(json.toByteArray()))
     }
 
     private fun key(): SecretKey {

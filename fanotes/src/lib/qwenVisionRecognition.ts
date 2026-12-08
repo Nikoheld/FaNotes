@@ -1,4 +1,5 @@
 import type { Sample, Stroke } from '../../../src/types'
+import { minBy, maxBy } from '../../../src/lib/extent'
 
 export type QwenVisionImage = {
   pixels: Uint8Array
@@ -49,12 +50,12 @@ export const clusterHandwritingLines = (
     if (!usable.length) return []
     const xs = usable.map((point) => point.x * sourceWidth)
     const ys = usable.map((point) => point.y * sourceHeight)
-    const minY = Math.min(...ys)
-    const maxY = Math.max(...ys)
+    const minY = minBy(ys, (value) => value)
+    const maxY = maxBy(ys, (value) => value)
     return [{
       stroke,
-      minX: Math.min(...xs),
-      maxX: Math.max(...xs),
+      minX: minBy(xs, (value) => value),
+      maxX: maxBy(xs, (value) => value),
       minY,
       maxY,
       midY: (minY + maxY) / 2,
@@ -190,8 +191,8 @@ export const renderQwenVisionImage = (
   const lines = clusterHandwritingLines(strokes, sourceWidth, sourceHeight)
   if (!lines.length) return null
 
-  const originX = Math.min(...lines.map((line) => line.minX))
-  const contentWidth = Math.max(1, Math.max(...lines.map((line) => line.maxX)) - originX)
+  const originX = minBy(lines, (line) => line.minX)
+  const contentWidth = Math.max(1, maxBy(lines, (line) => line.maxX) - originX)
   const typicalHeight = median(lines.map((line) => Math.max(1, line.maxY - line.minY)))
   const extraGap = lines.length > 1 ? Math.max(16, typicalHeight * LINE_GAP_FACTOR) : 0
   let stackedHeight = 0

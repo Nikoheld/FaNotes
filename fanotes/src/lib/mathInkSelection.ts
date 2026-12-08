@@ -1,4 +1,5 @@
 import type { Stroke } from '../../../src/types'
+import { minBy, maxBy } from '../../../src/lib/extent'
 
 export type InkSelectionRect = {
   x: number
@@ -153,10 +154,10 @@ export const selectMathInkAtPoint = <TStroke extends Stroke>(
   const indexes = [...selected].sort((first, second) => first - second)
   const selectedBounds = indexes.map((index) => bounds[index]).filter((entry): entry is PixelBounds => Boolean(entry))
   const padding = 9
-  const left = Math.max(0, Math.min(...selectedBounds.map((entry) => entry.left)) - padding)
-  const top = Math.max(0, Math.min(...selectedBounds.map((entry) => entry.top)) - padding)
-  const right = Math.min(page.width, Math.max(...selectedBounds.map((entry) => entry.right)) + padding)
-  const bottom = Math.min(page.height, Math.max(...selectedBounds.map((entry) => entry.bottom)) + padding)
+  const left = Math.max(0, minBy(selectedBounds, (entry) => entry.left) - padding)
+  const top = Math.max(0, minBy(selectedBounds, (entry) => entry.top) - padding)
+  const right = Math.min(page.width, maxBy(selectedBounds, (entry) => entry.right) + padding)
+  const bottom = Math.min(page.height, maxBy(selectedBounds, (entry) => entry.bottom) + padding)
   return {
     indexes,
     strokes: indexes.map((index) => strokes[index]),
@@ -171,10 +172,10 @@ export const selectMathInkAtPoint = <TStroke extends Stroke>(
 
 const aggregateBounds = (indexes: number[], bounds: Array<PixelBounds | null>): PixelBounds => {
   const selected = indexes.map((index) => bounds[index]).filter((entry): entry is PixelBounds => Boolean(entry))
-  const left = Math.min(...selected.map((entry) => entry.left))
-  const right = Math.max(...selected.map((entry) => entry.right))
-  const top = Math.min(...selected.map((entry) => entry.top))
-  const bottom = Math.max(...selected.map((entry) => entry.bottom))
+  const left = minBy(selected, (entry) => entry.left)
+  const right = maxBy(selected, (entry) => entry.right)
+  const top = minBy(selected, (entry) => entry.top)
+  const bottom = maxBy(selected, (entry) => entry.bottom)
   return {
     left,
     right,

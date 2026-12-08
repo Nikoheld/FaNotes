@@ -558,6 +558,10 @@ export function SettingsModal({
   const profilePort = useMemo(() => createFetchProfilePort(), [])
   const profileOrigin = useMemo(() => resolveProfileOrigin(), [])
   const trainingInputRef = useRef<HTMLInputElement>(null)
+  // The settings as of the latest render. A download or upload that finishes later writes onto these, not onto
+  // the copy it started with, so a setting changed meanwhile is not undone.
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const modalRef = useRef<HTMLElement>(null)
   useModalFocus(modalRef)
   const section = SECTIONS.find((candidate) => candidate.id === active)!
@@ -719,7 +723,7 @@ export function SettingsModal({
         origin: shareOrigin,
         directory: parseShareDirectory(settings.shareRecent),
       })
-      onChange({ ...settings, shareRecent: serializeShareDirectory(published.directory) })
+      onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
       setShareLink(published.record.link)
       setShareNotice('Die Freigabe wurde erstellt.')
     } catch (error) {
@@ -736,7 +740,7 @@ export function SettingsModal({
       const nextState = await window.fanotes.installEnhancedMathRecognitionModel({ acceptLicense: true })
       setEnhancedMathState(nextState)
       onChange({
-        ...settings,
+        ...settingsRef.current,
         enhancedMathLicenseAccepted: true,
         enhancedMathRecognition: true,
       })
@@ -759,7 +763,7 @@ export function SettingsModal({
       const nextState = await window.fanotes.installQwenVisionModel({ acceptLicense: true })
       setQwenVisionState(nextState)
       onChange({
-        ...settings,
+        ...settingsRef.current,
         qwenVisionLicenseAccepted: true,
         qwenVisionRecognition: true,
       })
