@@ -56,8 +56,7 @@ class IoSyncHost(
     override suspend fun writeState(vaultId: String, json: String?) {
         val file = stateFile(vaultId)
         if (json == null) file.delete() else {
-            file.parentFile?.mkdirs()
-            file.writeText(json)
+            ch.fasrv.fanotes.vault.writeFileAtomically(file, json.toByteArray())
         }
     }
 
@@ -94,7 +93,7 @@ class VaultSecrets(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val iv = cipher.iv
         val body = cipher.doFinal(json.toByteArray())
-        file.writeBytes(iv + body)
+        ch.fasrv.fanotes.vault.writeFileAtomically(file, iv + body)
     }
 
     private fun key(): SecretKey {

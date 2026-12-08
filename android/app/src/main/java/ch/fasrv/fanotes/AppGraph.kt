@@ -616,7 +616,7 @@ class AppGraph(context: Context) {
         if (text.isEmpty()) {
             glyphFile.delete()
         } else {
-            glyphFile.writeText(text)
+            ch.fasrv.fanotes.vault.writeFileAtomically(glyphFile, text.toByteArray())
         }
     }
 
