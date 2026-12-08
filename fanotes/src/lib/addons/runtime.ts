@@ -245,6 +245,9 @@ export class AddonRuntime {
   private port: AddonStoragePort | null = null
   private started = false
   private startPromise: Promise<void> | null = null
+  private activations = new Map<string, { epoch: number; promise: Promise<boolean> }>()
+  /** Bumped whenever an add-on is terminated so an activation that is still reading its files gives up. */
+  private stopEpoch = new Map<string, number>()
 
   getState = () => this.state
 
@@ -306,7 +309,23 @@ export class AddonRuntime {
     return this.state.installed.find((record) => record.id === id) ?? null
   }
 
-  async activate(id: string) {
+  /** Starts an add-on. Overlapping calls for one id share the same start so only one worker ever exists. */
+  activate(id: string): Promise<boolean> {
+    const epoch = this.stopEpoch.get(id) ?? 0
+    const running = this.activations.get(id)
+    // A start that was cancelled by a stop in the meantime must finish first; this call then starts afresh.
+    if (running) return running.epoch === epoch ? running.promise : running.promise.then(() => this.activate(id))
+    const promise: Promise<boolean> = this.startInstance(id, epoch).finally(() => { if (this.activations.get(id)?.promise === promise) this.activations.delete(id) })
+    this.activations.set(id, { epoch, promise })
+    return promise
+  }
+
+  /** True while the add-on was stopped, uninstalled or disabled after an activation began at `epoch`. */
+  private activationCancelled(id: string, epoch: number) {
+    return (this.stopEpoch.get(id) ?? 0) !== epoch || !this.record(id)
+  }
+
+  private async startInstance(id: string, epoch: number) {
     const record = this.record(id)
     if (!record || !this.bridge || !this.port) return false
     if (this.instances.has(id)) return true
@@ -333,6 +352,7 @@ export class AddonRuntime {
         return false
       }
     }
+    if (this.activationCancelled(id, epoch)) return false
     let worker: Worker
     let bootstrapUrl = ''
     let codeUrl = ''
@@ -438,10 +458,11 @@ export class AddonRuntime {
       return
     }
     this.patchStatus(id, (current) => ({ restarts: current.restarts + 1 }))
-    window.setTimeout(() => { void this.activate(id) }, 1200)
+    window.setTimeout(() => { if (this.record(id)?.enabled) void this.activate(id) }, 1200)
   }
 
   private terminate(id: string, state: AddonLifecycle, error: string | null) {
+    this.stopEpoch.set(id, (this.stopEpoch.get(id) ?? 0) + 1)
     const instance = this.instances.get(id)
     if (instance) {
       window.clearTimeout(instance.pingTimer)
