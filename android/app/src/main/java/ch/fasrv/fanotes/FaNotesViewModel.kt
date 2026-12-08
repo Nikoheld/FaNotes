@@ -6338,14 +6338,24 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         conflictReview.value = null
     }
 
+    /** The text of an open note against its file: line endings and the final newline do not count as an edit. */
+    private fun sameNoteText(open: String, disk: String?): Boolean =
+        disk != null && open.replace("\r\n", "\n").trimEnd('\n') == disk.replace("\r\n", "\n").trimEnd('\n')
+
     fun resolveConflict(conflict: SyncConflict, choice: String) {
         viewModelScope.launch {
             // Unsaved edits of the open note must survive the choice: other notes are untouched, a plain markdown
             // note keeps them as a conflict copy of their own, anything else is saved before the files change.
             val openNote = open.value?.takeIf { it.path == conflict.path }
             var pendingText: String? = null
+            val localDocument = session.document
             if (openNote != null && dirty) {
-                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF) {
+                // An edit that left the text as it is on disk (a pen stroke, a moved box) has nothing to keep as a text
+                // copy: the reload would drop it. It is saved like any other note's edit, before the files change.
+                val textOnDisk = if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path)) {
+                    withContext(Dispatchers.IO) { runCatching { graph.vault.read(conflict.path)?.decodeToString() }.getOrNull() }
+                } else null
+                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF && sameNoteText(markdown.value, textOnDisk).not()) {
                     pendingText = markdown.value
                 } else {
                     val saved = try { saveNow(); !dirty } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }
@@ -6358,14 +6368,30 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val now = java.time.Instant.now()
             val deviceName = graph.deviceName()
             var keptCopy: String? = null
+            var inkCopyFailed = false
             val messageText = withContext(Dispatchers.IO) {
                 runCatching {
                     keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
                         graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
                     )
+                    // The copy is the complete local version: the ink goes beside its text, in the note's own format.
+                    val copy = keptCopy
+                    if (copy != null && localDocument.strokes.isNotEmpty()) {
+                        try {
+                            graph.store.save(graph.store.readNote(copy), localDocument, pendingText.orEmpty())
+                        } catch (error: Exception) {
+                            inkCopyFailed = true
+                        }
+                    }
                     if (keptCopy != null) "Konflikt gelöst. Deine ungespeicherten Änderungen liegen in einer Konfliktkopie."
                     else "Konflikt gelöst."
                 }.getOrElse { "Der Konflikt konnte nicht gelöst werden." }
+            }
+            if (inkCopyFailed) {
+                // The files are resolved, but the strokes are only in this editor: it stays open and unsaved.
+                refreshTree()
+                message.value = "Die Striche konnten nicht in die Konfliktkopie gespeichert werden. Die Notiz bleibt geöffnet."
+                return@launch
             }
             val resolved = messageText.startsWith("Konflikt gelöst.")
             if (resolved) {

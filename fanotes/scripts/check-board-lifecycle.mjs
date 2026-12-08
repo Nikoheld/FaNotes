@@ -69,6 +69,28 @@ try {
   const beautify = board.slice(board.indexOf('const flushBeautify = useCallback('))
   assert.match(beautify.slice(0, 400), /if \(!mountedRef\.current\) return/)
   assert.match(board, /useEffect\(\(\) => \(\) => \{\n    if \(inkMoveFrameRef\.current !== null\) cancelAnimationFrame\(inkMoveFrameRef\.current\)\n    inkMoveFrameRef\.current = null\n  \}, \[\]\)/, 'a queued selection move is cancelled at unmount')
+
+  // The math tools read the page size from state: a stale width put the solver's answer and the line grouping on
+  // the old page. Source guard (the closure only goes stale in a mounted board that grew sideways).
+  for (const name of ['openMathSolverAtPoint', 'analyzeMathCorrectionSelection', 'runMathSolverAction']) {
+    const start = board.indexOf(`const ${name} = useCallback(`)
+    assert.ok(start > 0, `${name} exists`)
+    const end = board.indexOf('\n  }, [', start)
+    const deps = board.slice(end, board.indexOf('])', end))
+    assert.match(board.slice(start, end), /\bsourceWidth\b/, `${name} reads sourceWidth`)
+    assert.match(deps, /\bsourceWidth\b/, `${name} lists sourceWidth as a dependency`)
+  }
+
+  // A finger-pan fling is cancelled when the board goes away.
+  assert.match(board, /useEffect\(\(\) => cancelFingerPanFling, \[cancelFingerPanFling\]\)/, 'the fling stops at unmount')
+  // The pen is refused while an export borrows the sheet: restoreModel puts the saved strokes back and would drop a new one.
+  const pointerDown = board.indexOf('const handlePointerDown = useCallback(')
+  const guard = board.indexOf('exportingCanvasRef.current || restoringCanvasRef.current', pointerDown)
+  assert.ok(guard > pointerDown, 'handlePointerDown refuses input during an export')
+  // Before the press is buffered for a replay while the page restores, and before anything else acts on it.
+  const buffering = board.indexOf('pendingInkPointerRef.current = {', pointerDown)
+  assert.ok(guard < buffering, 'an export refuses a press before it is buffered for a replay')
+  assert.ok(guard < board.indexOf('detailsArrowAt(event.clientX', pointerDown), 'the export guard runs before the press acts on anything')
   console.log('board lifecycle ok')
 } finally {
   await server.close()

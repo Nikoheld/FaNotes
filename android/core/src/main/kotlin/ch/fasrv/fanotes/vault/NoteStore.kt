@@ -1790,10 +1790,14 @@ class DirectoryVault(val root: Path) : VaultIo {
         val dir = if (directory.isBlank()) root else resolve(directory)
         if (!Files.isDirectory(dir)) return emptyList()
         return Files.list(dir).use { stream ->
+            // A file deleted between the listing and its attributes (a conflict resolved, a sync delete) is gone: skip it,
+            // or one vanished file fails the whole listing and the vault looks unreachable.
             stream.map { child ->
                 val relative = child.relativeTo(root).toString().replace('\\', '/')
-                VaultEntry(relative, Files.isDirectory(child), if (Files.isRegularFile(child)) Files.size(child) else 0L, Files.getLastModifiedTime(child).toMillis())
-            }.collect(java.util.stream.Collectors.toList()) // Stream.toList() is API 34
+                try {
+                    VaultEntry(relative, Files.isDirectory(child), if (Files.isRegularFile(child)) Files.size(child) else 0L, Files.getLastModifiedTime(child).toMillis())
+                } catch (_: java.nio.file.NoSuchFileException) { null }
+            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList()) // Stream.toList() is API 34
         }
     }
 
@@ -1802,8 +1806,10 @@ class DirectoryVault(val root: Path) : VaultIo {
         return Files.walk(root).use { stream ->
             stream.filter { Files.isRegularFile(it) }.map { file ->
                 val relative = file.relativeTo(root).toString().replace('\\', '/')
-                VaultEntry(relative, false, Files.size(file), Files.getLastModifiedTime(file).toMillis())
-            }.collect(java.util.stream.Collectors.toList())
+                try {
+                    VaultEntry(relative, false, Files.size(file), Files.getLastModifiedTime(file).toMillis())
+                } catch (_: java.nio.file.NoSuchFileException) { null }
+            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList())
         }
     }
 

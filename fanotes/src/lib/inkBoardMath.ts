@@ -141,3 +141,35 @@ const TEXTURE_SEED_MODULUS = 2_147_483_647
 export const strokeTextureSeed = (nowMs: number, pointerId = 0, salt = 0): number => (
   Math.max(1, Math.round((nowMs * 1_000 + pointerId * 7_919 + salt) % TEXTURE_SEED_MODULUS))
 )
+
+/** How a tap stamp (figure, function graph, pictogram) is inked: the pen or marker colour in effect when it is placed. */
+export type StampInk<Effect extends string = string> = {
+  /** Marker mode: the brush colour, effect and opacity apply; pen mode stamps solid and opaque. */
+  drawing: boolean
+  penColor: string
+  brushColor: string
+  effect: Effect
+  opacity: number
+}
+
+/**
+ * The stroke fields every tap stamp shares: one point, no pressure, an art stroke on the fineliner, ink as chosen.
+ * The caller adds what makes it a figure, a graph or a pictogram. The key order is the order the page saved
+ * before the three stamp placers were merged, so a saved page does not change shape.
+ */
+export const stampStrokeBase = <Effect extends string, Point extends { x: number; y: number }>(
+  point: Point,
+  baseWidth: number,
+  ink: StampInk<Effect>,
+  textureSeed: number,
+) => ({
+  points: [point],
+  baseWidth,
+  pressureEnabled: false as const,
+  color: ink.drawing ? ink.brushColor : ink.penColor,
+  purpose: 'art' as const,
+  brush: 'fineliner' as const,
+  colorEffect: ink.drawing ? ink.effect : ('solid' as const),
+  opacity: ink.drawing ? ink.opacity : 1,
+  textureSeed,
+})
