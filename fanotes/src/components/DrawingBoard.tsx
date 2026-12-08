@@ -10133,7 +10133,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** Paints the selected strokes in the current pen color (one undo step). */
   const recolorSelectedInk = useCallback(() => {
-    const indexes = new Set(selectedStrokeIndexesRef.current)
+    // Construction strokes keep the colour of their layer; only ordinary strokes of the selection are repainted.
+    const indexes = new Set(selectedStrokeIndexesRef.current.filter((index) => strokesRef.current[index]?.construction !== true))
     if (!indexes.size) return
     undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
