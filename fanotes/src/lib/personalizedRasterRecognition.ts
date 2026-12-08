@@ -132,10 +132,19 @@ export const renderPersonalRasterLine = (
   const visible = strokes.filter((stroke) => stroke.points.length)
   if (!visible.length) return null
   const points = visible.flatMap((stroke) => stroke.points)
-  const minX = Math.min(...points.map((point) => point.x * sourceWidth))
-  const minY = Math.min(...points.map((point) => point.y * sourceHeight))
-  const maxX = Math.max(...points.map((point) => point.x * sourceWidth))
-  const maxY = Math.max(...points.map((point) => point.y * sourceHeight))
+  // Loops, not `Math.min(...)`: a spread of 125k+ points overflows the call stack.
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    const x = point.x * sourceWidth
+    const y = point.y * sourceHeight
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
   const contentWidth = Math.max(1, maxX - minX)
   const contentHeight = Math.max(1, maxY - minY)
   const marginY = clamp(contentHeight * 0.40, 4, 36)

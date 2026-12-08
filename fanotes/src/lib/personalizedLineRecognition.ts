@@ -323,8 +323,12 @@ export const recognizePersonalizedTextLine = async (
         const visible = Array.from(text).filter((character) => !/\s/u.test(character))
         const line = physicalLines[lineIndex]
         const points = line.strokes.flatMap((stroke) => stroke.points)
-        const minX = Math.min(...points.map((point) => point.x))
-        const maxX = Math.max(...points.map((point) => point.x))
+        let minX = Number.POSITIVE_INFINITY
+        let maxX = Number.NEGATIVE_INFINITY
+        for (const point of points) {
+          if (point.x < minX) minX = point.x
+          if (point.x > maxX) maxX = point.x
+        }
         return {
           text,
           rawText: text,
