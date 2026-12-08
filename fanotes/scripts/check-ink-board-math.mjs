@@ -60,6 +60,12 @@ try {
   assert.deepEqual(m.liveInkSegmentBox(pts, 3, 0, 100, 100, 0), { x0: 10, y0: 10, x1: 40, y1: 40 })
   assert.equal(m.liveInkSegmentBox([], 0, 0, 100, 100, 1), null)
   assert.equal(m.liveInkSegmentBox(pts, 9, 12, 100, 100, 1), null, 'a range past the last point paints nothing')
+  // Texture seeds: same formula as the inline copies it replaced.
+  const oldSeed = (now, pid) => Math.max(1, Math.round((now * 1_000 + pid * 7_919) % 2_147_483_647))
+  for (const [now, pid] of [[0, 0], [1234.5678, 3], [9_999_999.123, 41], [2_500_000, 7]]) assert.equal(m.strokeTextureSeed(now, pid), oldSeed(now, pid))
+  assert.equal(m.strokeTextureSeed(0), 1, 'never below 1')
+  assert.equal(m.strokeTextureSeed(1000, 2, 31), Math.round((1000 * 1000 + 2 * 7919 + 31) % 2_147_483_647))
+  assert.ok(m.strokeTextureSeed(5e9, 9) < 2_147_483_647)
   console.log('ink board math ok')
 } finally {
   await server.close()

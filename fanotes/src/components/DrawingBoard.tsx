@@ -233,6 +233,7 @@ import {
   median,
   selectionBetween,
   strokeCenterY,
+  strokeTextureSeed,
   strokeIntersectsSelection,
   unionLiveInkRect,
   type LiveInkRect,
@@ -6810,7 +6811,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const polylines = pointDrawingPolylines(drawing, { x: center.x * sourceWidth, y: center.y * sourceHeight }, figureSize)
     if (!polylines.length) return false
     const drawingInk = inkMode === 'drawing'
-    const seed = Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647))
+    const seed = strokeTextureSeed(performance.now())
     const strokes: InkStroke[] = polylines.map((line, index) => ({
       points: line.map((point, step) => ({
         x: point.x / sourceWidth,
@@ -7106,7 +7107,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           brush: 'fineliner',
           colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
           opacity: inkMode === 'drawing' ? artOpacity : 1,
-          textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+          textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
           graphExpression: stamp.expression,
           graphXMin: stamp.xMin,
           graphXMax: stamp.xMax,
@@ -7168,7 +7169,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         brush: 'fineliner',
         colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
         opacity: inkMode === 'drawing' ? artOpacity : 1,
-        textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         figureId,
         figureParams: { ...figureParams },
         figureLineWidth: clampFigureLineWidth(figureLineWidth, figureLineWidthForSize(figureSize)),
@@ -7212,7 +7213,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         brush: 'fineliner',
         colorEffect: artEffect,
         opacity: artOpacity,
-        textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         symbolId: activeArtSymbol.id,
         symbolRotation: artSymbolRotation,
       }
@@ -7265,7 +7266,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           colorEffect: artEffect,
           opacity: artOpacity,
           keepColor: (artBrush === 'marker' || artBrush === 'highlighter') && markerKeepColor ? true : undefined,
-          textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+          textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         } : {
           points: [],
           baseWidth: penWidth,
@@ -7811,7 +7812,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             colorEffect: artEffect,
             opacity: artOpacity,
             keepColor: (artBrush === 'marker' || artBrush === 'highlighter') && markerKeepColor ? true : undefined,
-            textureSeed: Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647)),
+            textureSeed: strokeTextureSeed(performance.now()),
           }
         : {
             points,
@@ -10879,7 +10880,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       brush: FILL_BRUSH,
       colorEffect: drawing ? artEffect : 'solid',
       opacity: drawing ? artOpacity : 1,
-      textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + pointerId * 7_919) % 2_147_483_647)),
+      textureSeed: strokeTextureSeed(performance.now(), pointerId),
     }
     const snapshot = snapshotStrokes(strokesRef.current)
     clearRecognitionScope()
@@ -10912,7 +10913,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return true
     }
     const centre = midpointOf(first, target)
-    const seedBase = performance.now() * 1_000 + pointerId * 7_919
+    const seedBaseMs = performance.now()
     const marks: InkStroke[] = midpointMarkSegments(centre, box.width, box.height).map((segment, index) => ({
       points: segment.map((sample) => ({ x: sample.x, y: sample.y, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
       baseWidth: midpointMarkWidth(penWidth),
@@ -10922,7 +10923,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       brush: 'fineliner',
       colorEffect: 'solid',
       opacity: 1,
-      textureSeed: Math.max(1, Math.round((seedBase + index * 31) % 2_147_483_647)),
+      textureSeed: strokeTextureSeed(seedBaseMs, pointerId, index * 31),
     }))
     const snapshot = snapshotStrokes(strokesRef.current)
     clearRecognitionScope()
