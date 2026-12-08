@@ -1,7 +1,7 @@
 // Pieces of the Pendeln view and the Today card: line chips, delay badges, occupancy, trips with
 // their leg timeline, and the board body with its status banners.
 import { createContext, useContext, useState } from 'react'
-import { boardFocus, chipColors, clockOf, dayLabel, delayClass, departureDelay, departurePlatform, durationLabel, hasOccupancy, lessonChange, occupancyLevel, rideLegs, transferRequired, transferShown, tripCancelled } from '../lib/commute'
+import { boardFocus, chipColors, clockOf, dayLabel, delayClass, departureDelay, departurePlatform, durationLabel, hasOccupancy, lessonChange, nextTrips, occupancyLevel, rideLegs, transferRequired, transferShown, tripCancelled } from '../lib/commute'
 import type { Strings } from '../lib/i18n'
 import type { CommuteRoute, CommuteTarget, Leg, Occupancy, RouteBoard, Stop, Trip, TripPoint } from '../types'
 import { Banner, Button, Icon, Tag, type IconName } from './ui'
@@ -270,8 +270,33 @@ export const PinnedFocus = ({ board, route, t, onRepick }: { board: RouteBoard; 
   )
 }
 
+/** Mode 'next': the next connections to the destination and back, two short lists. Without `board.back` (older server) only the outbound list shows. */
+export const NextSections = ({ route, board, now, t, onOpen }: { route: Pick<CommuteRoute, 'from' | 'to'>; board: RouteBoard; now: number; t: Strings; onOpen?: (trip: Trip, back: boolean) => void }) => {
+  const section = (title: string, trips: Trip[], back: boolean) => (
+    <section className={`next-section${back ? ' next-section-back' : ''}`} aria-label={title}>
+      <h3 className="next-title">{title}</h3>
+      {trips[0] && tripCancelled(trips[0]) ? (
+        // The next one does not run: said in place, as on the other boards; the next usable trips follow.
+        <Banner tone="danger" icon="warning">
+          <strong>{trips[0].status === 'broken' ? t.bannerBroken : t.bannerCancelled}: {clockOf(trips[0].plannedDeparture)}</strong>
+          {trips[0].issues[0]?.text ? <span>{trips[0].issues[0].text}</span> : null}
+        </Banner>
+      ) : null}
+      <TripOpenContext.Provider value={onOpen ? (trip) => onOpen(trip, back) : null}>
+        {trips.length ? <div className="trips">{trips.map((trip) => <TripCard key={trip.id} trip={trip} t={t} compact />)}</div> : <p className="muted board-empty">{t.boardNoTrips}</p>}
+      </TripOpenContext.Provider>
+    </section>
+  )
+  return (
+    <div className="next-sections">
+      {section(t.boardToStop(route.to.name), nextTrips(board.trips, now), false)}
+      {board.back ? section(t.boardBackTo(route.from.name), nextTrips(board.back.trips, now), true) : null}
+    </div>
+  )
+}
+
 /** Everything under the route header: banners, the trips, browsing buttons and the occupancy note. */
-export const BoardBody = ({ route, board, trips, t, onEarlier, onLater, onRepick, busy = '', browseError = false, noMore = false }: {
+export const BoardBody = ({ route, board, trips, t, onEarlier, onLater, onRepick, onOpenTrip, busy = '', browseError = false, noMore = false }: {
   route?: CommuteRoute
   board: RouteBoard
   trips: Trip[]
@@ -279,12 +304,23 @@ export const BoardBody = ({ route, board, trips, t, onEarlier, onLater, onRepick
   onEarlier?: () => void
   onLater?: () => void
   onRepick?: () => void
+  /** Opens a trip of a 'next' route; `back` is true for the return direction. */
+  onOpenTrip?: (trip: Trip, back: boolean) => void
   busy?: '' | 'earlier' | 'later'
   browseError?: boolean
   noMore?: boolean
 }) => {
-  const focus = boardFocus(board, trips)
   const [showOthers, setShowOthers] = useState(false)
+  if (route?.schedule.mode === 'next') {
+    return (
+      <div className="board-body">
+        {board.stale || board.back?.stale ? <Banner tone="warning" icon="warning">{t.boardStale(clockOf((board.stale ? board : board.back)?.updatedAt || ''))}</Banner> : null}
+        <NextSections route={route} board={board} now={Date.now()} t={t} onOpen={onOpenTrip} />
+        <p className="muted small occupancy-note">{t.occupancyNote}</p>
+      </div>
+    )
+  }
+  const focus = boardFocus(board, trips)
   const list = (
     <>
       {onEarlier ? <button type="button" className="button button-outline browse" onClick={onEarlier} disabled={busy !== ''}>{busy === 'earlier' ? <span className="spinner spinner-small" aria-hidden="true" /> : <Icon name="up" size={18} />}{t.boardEarlier}</button> : null}

@@ -200,9 +200,13 @@ fun detailItems(trip: Trip): List<DetailItem> {
 /** The trip behind a board entry: any trip of the board with [tripId] (head, other trips, alternatives, pinned, change). */
 fun RouteBoard.findTrip(tripId: String): Trip? {
     if (tripId.isBlank()) return null
-    val all = sequenceOf(trips, alternatives, listOfNotNull(pinned?.trip, pinned?.nearest, change)).flatten()
+    val all = sequenceOf(trips, alternatives, listOfNotNull(pinned?.trip, pinned?.nearest, change), back?.trips.orEmpty()).flatten()
     return all.firstOrNull { it.id == tripId }
 }
+
+/** True when [tripId] is a trip of the way back ([RouteBoard.back]) and not of the outbound list. */
+fun RouteBoard.isBackTrip(tripId: String): Boolean =
+    tripId.isNotBlank() && trips.none { it.id == tripId } && back?.trips?.any { it.id == tripId } == true
 
 /**
  * The chip text of a ride: category and number ("IR 37", "S 26"), or the type and number for a bus or tram line

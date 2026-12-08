@@ -17,7 +17,7 @@ import java.time.format.DateTimeFormatter
 fun defaultPickerTime(schedule: Schedule): String = when (schedule.mode) {
     ScheduleMode.TIMES -> schedule.times.filter(::isClockText).minOrNull() ?: "06:30"
     ScheduleMode.LAST_LESSON -> "12:00"
-    ScheduleMode.FIRST_LESSON, ScheduleMode.NONE -> "06:30"
+    ScheduleMode.FIRST_LESSON, ScheduleMode.NONE, ScheduleMode.NEXT -> "06:30"
 }
 
 /** The next date (today included) that falls on [weekday] (1 = Monday ... 7 = Sunday). */

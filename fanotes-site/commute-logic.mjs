@@ -35,6 +35,14 @@ export const TRANSFER_GRACE_MIN = 2
 export const CHAIN_TRANSFER_MIN = 4
 /** Default walking time from school to the first stop for a lastLesson route (minutes). */
 export const DEFAULT_WALK_MIN = 5
+/**
+ * Schedule modes. 'next' shows the next connections in both directions from now (the return way is the
+ * route reversed); [LEGACY_MODES] are the ones a client knew before 'next' (a PUT without `modes`).
+ */
+export const SCHEDULE_MODES = ['none', 'times', 'firstLesson', 'lastLesson', 'next']
+export const LEGACY_MODES = ['none', 'times', 'firstLesson', 'lastLesson']
+/** Mode 'next': trips per direction on a board. */
+export const NEXT_TRIPS = 4
 /** Lesson-tied targets look this many days ahead for the next school day. */
 const LOOKAHEAD_DAYS = 10
 const MINUTE = 60_000
@@ -108,7 +116,7 @@ const clockOk = (value) => {
 }
 
 export const sanitizeSchedule = (input = {}) => {
-  const mode = ['none', 'times', 'firstLesson', 'lastLesson'].includes(input?.mode) ? input.mode : 'none'
+  const mode = SCHEDULE_MODES.includes(input?.mode) ? input.mode : 'none'
   const times = mode === 'times' ? [...new Set((Array.isArray(input.times) ? input.times : []).map(clockOk).filter(Boolean))].sort().slice(0, MAX_TIMES) : []
   const days = [...new Set((Array.isArray(input?.days) ? input.days : [1, 2, 3, 4, 5]).map(Number).filter((day) => Number.isInteger(day) && day >= 1 && day <= 7))].sort()
   const given = input?.bufferMinutes
@@ -195,6 +203,7 @@ export const sanitizeRoutes = (input) => {
     const id = /^[a-f0-9]{12}$/u.test(String(raw?.id || '')) ? raw.id : ''
     if (!id || out.some((route) => route.id === id)) continue
     const vias = sanitizeVias(raw)
+    const schedule = sanitizeSchedule(raw.schedule)
     out.push({
       id,
       name: text(raw.name, 40),
@@ -203,8 +212,9 @@ export const sanitizeRoutes = (input) => {
       vias,
       // The first via for clients older than two vias.
       via: vias[0] || null,
-      schedule: sanitizeSchedule(raw.schedule),
-      pins: sanitizePins(raw.pins),
+      schedule,
+      // Both ways from now: a fixed connection has no meaning there.
+      pins: schedule.mode === 'next' ? [] : sanitizePins(raw.pins),
       delayThreshold: raw.delayThreshold == null ? null : threshold(raw.delayThreshold, null),
       notify: raw.notify !== false,
     })
@@ -587,6 +597,24 @@ export const markQuietest = (trips, now) => {
   return trips.map((trip) => ({ ...trip, quietest: trip === pick }))
 }
 
+/**
+ * Mode 'next': the trips that leave from [now] on (one minute of grace, like [usable]) in departure order,
+ * cancelled and broken ones in place so the traveller sees them; at most [limit].
+ */
+export const nextDepartures = (trips, now, limit = NEXT_TRIPS) => {
+  const seen = new Set()
+  const leaving = trips.filter((trip) => (seen.has(trip.id) ? false : seen.add(trip.id)))
+    .filter((trip) => parseLocal(trip.departure) >= now - MINUTE)
+    .sort((a, b) => parseLocal(a.departure) - parseLocal(b.departure) || parseLocal(a.plannedDeparture) - parseLocal(b.plannedDeparture))
+  return markQuietest(leaving.slice(0, limit), now)
+}
+
+/** The way back of a route: ends swapped, vias in reverse order, no fixed connection. */
+export const reverseRoute = (route) => {
+  const vias = [...(route.vias || [])].reverse()
+  return { ...route, from: route.to, to: route.from, vias, via: vias[0] || null, pins: [] }
+}
+
 /** Usable trips first (by arrival), then the rest; at most [limit]. */
 export const rankTrips = (trips, now, limit = 4) => {
   const seen = new Set()
@@ -634,6 +662,7 @@ const lessonRef = (lesson) => (lesson ? { start: iso(lesson.start), end: iso(les
  */
 export const routeTarget = (route, { now, events = [], hiddenLabels = [] }) => {
   const schedule = route.schedule || { mode: 'none' }
+  if (schedule.mode === 'next') return { kind: 'now', at: iso(now), timeType: 'depart', lesson: null, lessonChange: 'none', plannedAt: null }
   if (route.pins?.length) return pinnedTarget(route, { now, events, hiddenLabels })
   if (schedule.mode === 'none') return { kind: 'now', at: iso(now), timeType: 'depart', lesson: null, lessonChange: 'none', plannedAt: null }
   const today = zurichWall(now).day

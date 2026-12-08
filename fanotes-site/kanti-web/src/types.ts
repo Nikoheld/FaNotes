@@ -197,7 +197,7 @@ export interface Change {
 export type StopType = 'train' | 'bus' | 'tram' | 'ship' | 'cableway' | 'other'
 export interface Stop { id: string; name: string; type: StopType }
 
-export type ScheduleMode = 'none' | 'times' | 'firstLesson' | 'lastLesson'
+export type ScheduleMode = 'none' | 'times' | 'firstLesson' | 'lastLesson' | 'next'
 export interface Schedule {
   mode: ScheduleMode
   /** 'HH:MM' departure times (mode 'times' only, at most 6). */
@@ -383,6 +383,8 @@ export interface RouteBoard {
   pinned?: PinnedState | null
   /** Pinned + lesson change: the earlier way home / later way to school. */
   change?: Trip | null
+  /** Mode 'next' only: the return direction (from = route.to, to = route.from); missing on older servers. */
+  back?: RouteBoard | null
   updatedAt: string
   stale: boolean
 }

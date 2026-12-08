@@ -28,6 +28,9 @@ fun isoClock(iso: String, zone: ZoneId = COMMUTE_ZONE): String =
 fun newRouteId(random: java.util.Random = java.security.SecureRandom()): String =
     buildString { repeat(12) { append("0123456789abcdef"[random.nextInt(16)]) } }
 
+/** A new route as the editor starts it: both ways from now ([ScheduleMode.NEXT]), so typing the two stops is enough. */
+fun newCommuteRoute(id: String = newRouteId()): Route = Route(id = id, schedule = Schedule(mode = ScheduleMode.NEXT))
+
 /** The route's own name, or "from → to". */
 fun routeTitle(route: Route): String = route.name.trim().ifBlank { "${route.from.name} → ${route.to.name}" }
 
@@ -36,7 +39,7 @@ fun routeSavable(route: Route): Boolean {
     if (route.from.name.isBlank() || route.to.name.isBlank()) return false
     if (route.from.name == route.to.name && route.from.id == route.to.id) return false
     if (route.schedule.mode == ScheduleMode.TIMES && route.schedule.times.isEmpty()) return false
-    if (route.schedule.mode != ScheduleMode.NONE && route.schedule.days.isEmpty()) return false
+    if (route.schedule.mode != ScheduleMode.NONE && route.schedule.mode != ScheduleMode.NEXT && route.schedule.days.isEmpty()) return false
     return true
 }
 
@@ -105,7 +108,9 @@ fun Occupancy.worst(): Int? = listOfNotNull(first, second).maxOrNull()
 /** The trip a board is about: the pinned connection of a pinned route, else the first trip. */
 fun RouteBoard.headTrip(): Trip? = if (pinned != null) pinned.trip else trips.firstOrNull()
 
-private fun RouteBoard.firstDepartureMs(): Long? = headTrip()?.let { isoMillis(it.departure) ?: isoMillis(it.plannedDeparture) }
+/** The soonest head departure; a both-ways board counts its way back too. */
+private fun RouteBoard.firstDepartureMs(): Long? =
+    listOfNotNull(headTrip(), back?.headTrip()).mapNotNull { isoMillis(it.departure) ?: isoMillis(it.plannedDeparture) }.minOrNull()
 
 /**
  * The route Heute shows now. Morning (before 12:00): the route tied to the first lesson, the way to
@@ -118,7 +123,7 @@ fun relevantBoard(routes: List<Route>, boards: List<RouteBoard>, nowMs: Long, zo
     val byId = boards.filter { it.routeId in known }.associateBy { it.routeId }
     val ordered = routes.mapNotNull { byId[it.id] }
     if (ordered.isEmpty()) return null
-    val live = ordered.filter { it.headTrip() != null }
+    val live = ordered.filter { it.headTrip() != null || it.back?.headTrip() != null }
     if (live.isEmpty()) return ordered.first()
     val hour = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).hour
     val wanted = if (hour < 12) ScheduleMode.FIRST_LESSON else ScheduleMode.LAST_LESSON
@@ -131,11 +136,59 @@ fun relevantBoard(routes: List<Route>, boards: List<RouteBoard>, nowMs: Long, zo
     return live.minByOrNull { it.firstDepartureMs() ?: Long.MAX_VALUE }
 }
 
-/** The first departure of the board in the future-or-just-left window, for the refresh timer. */
+/**
+ * The first departure of the board in the future-or-just-left window, for the refresh timer. A board with a way back
+ * ([ScheduleMode.NEXT]) looks at the next trip still to leave in either direction, and is due as well when a direction
+ * has run out of trips that have not left yet.
+ */
 fun departsWithin(board: RouteBoard?, nowMs: Long, minutes: Int = 30): Boolean {
-    val trip = board?.headTrip() ?: return false
-    val at = isoMillis(trip.departure) ?: isoMillis(trip.plannedDeparture) ?: return false
-    return at - nowMs <= minutes * 60_000L && at - nowMs >= -5 * 60_000L
+    if (board == null) return false
+    fun soon(trip: Trip?): Boolean {
+        val at = trip?.let { isoMillis(it.departure) ?: isoMillis(it.plannedDeparture) } ?: return false
+        return at - nowMs <= minutes * 60_000L && at - nowMs >= -5 * 60_000L
+    }
+    val back = board.back ?: return soon(board.headTrip())
+    return listOf(board, back).any { side ->
+        val next = nextTrips(side.trips, nowMs)
+        soon(next.firstOrNull()) || (side.trips.isNotEmpty() && next.isEmpty())
+    }
+}
+
+// ── Both ways from now ───────────────────────────────────────────────────────
+
+/** A trip that left more than this long ago is no longer one of the next ones (the server's grace too). */
+const val NEXT_GRACE_MS = 60_000L
+/** Usable trips per direction that mode [ScheduleMode.NEXT] shows: the next and the one after. */
+const val NEXT_PER_DIRECTION = 2
+
+private fun Trip.leavesMs(): Long? = isoMillis(departure) ?: isoMillis(plannedDeparture)
+
+/**
+ * The next trips of one direction: those that have not left (one minute of grace), by departure, until [count]
+ * usable ones are in. A cancelled or broken trip before them stays, so it shows as such; at most [count] + 2 trips.
+ */
+fun nextTrips(trips: List<Trip>, nowMs: Long, count: Int = NEXT_PER_DIRECTION): List<Trip> {
+    val leaving = trips.filter { (it.leavesMs() ?: Long.MIN_VALUE) >= nowMs - NEXT_GRACE_MS }
+        .sortedWith(compareBy<Trip> { it.leavesMs() }.thenBy { isoMillis(it.plannedDeparture) ?: Long.MAX_VALUE })
+    val out = mutableListOf<Trip>()
+    var usable = 0
+    for (trip in leaving) {
+        if (usable >= count || out.size >= count + 2) break
+        out += trip
+        if (!trip.unusable) usable++
+    }
+    return out
+}
+
+/**
+ * Which rows fit when only [space] rows do (the widget): outbound first, then the way back, about half each;
+ * one row is the outbound one. A side with fewer rows leaves its space to the other.
+ */
+fun <T> bothWaysRows(outbound: List<T>, back: List<T>, space: Int): List<T> {
+    if (space <= 0) return emptyList()
+    val out = minOf(outbound.size, (space + 1) / 2)
+    val ret = minOf(back.size, space - out)
+    return outbound.take(minOf(outbound.size, space - ret)) + back.take(ret)
 }
 
 /** True when the board is older than [seconds]. Unreadable stamps count as old. */
@@ -206,6 +259,10 @@ data class CommuteRow(
     val alternative: Boolean = false,
     /** ISO planned departure of the trip, with [tripId] the key of the connection detail. */
     val plannedDeparture: String = "",
+    /** Both ways ([ScheduleMode.NEXT]): the stop this trip goes to, so the rows of the two directions tell apart; else empty. */
+    val toward: String = "",
+    /** A trip of the way back ([RouteBoard.back]). */
+    val back: Boolean = false,
 )
 
 fun commuteRow(trip: Trip, alternative: Boolean = false, zone: ZoneId = COMMUTE_ZONE): CommuteRow {
@@ -243,6 +300,23 @@ fun commuteRows(board: RouteBoard?, limit: Int = 8, zone: ZoneId = COMMUTE_ZONE)
     val own = board.trips.map { commuteRow(it, false, zone) }
     val extra = if (board.trips.firstOrNull()?.unusable == true) board.alternatives.map { commuteRow(it, true, zone) } else emptyList()
     return (own + extra).take(limit)
+}
+
+/**
+ * The rows of a both-ways board ([ScheduleMode.NEXT]) for the widget: the next trips of each direction (see
+ * [nextTrips]), each row naming where it goes, ordered for [space] rows by [bothWaysRows]. Empty without a way back.
+ */
+fun bothWaysCommuteRows(route: Route, board: RouteBoard?, nowMs: Long, space: Int, zone: ZoneId = COMMUTE_ZONE): List<CommuteRow> {
+    val (out, back) = bothWaysRowSides(route, board, nowMs, zone) ?: return emptyList()
+    return bothWaysRows(out, back, space)
+}
+
+/** The outbound rows and the rows of the way back of a both-ways board; null without a way back. */
+fun bothWaysRowSides(route: Route, board: RouteBoard?, nowMs: Long, zone: ZoneId = COMMUTE_ZONE): Pair<List<CommuteRow>, List<CommuteRow>>? {
+    val back = board?.back ?: return null
+    val out = nextTrips(board.trips, nowMs).map { commuteRow(it, zone = zone).copy(toward = route.to.name) }
+    val ret = nextTrips(back.trips, nowMs).map { commuteRow(it, zone = zone).copy(toward = route.from.name, back = true) }
+    return out to ret
 }
 
 /** Seconds-free "HH:mm" of a millisecond instant. */

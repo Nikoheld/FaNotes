@@ -149,11 +149,12 @@ class CommuteStore(
     /**
      * The connection detail of one trip: every stop, real times, platforms and the vehicle position. Runs on the IO
      * dispatcher itself, so any caller (the screen's main-thread coroutine included) may call it. Throws on a failed request.
+     * [back]: the trip is one of the way back of a both-ways route (the server looks there first).
      */
-    suspend fun tripDetail(routeId: String, tripId: String, plannedDeparture: String): ch.fasrv.fanotes.commute.TripDetail {
+    suspend fun tripDetail(routeId: String, tripId: String, plannedDeparture: String, back: Boolean = false): ch.fasrv.fanotes.commute.TripDetail {
         val session = auth()
         return withContext(Dispatchers.IO) {
-            client.commuteTripDetail(session, routeId, tripId, plannedDeparture) ?: throw java.io.IOException("unreadable trip detail")
+            client.commuteTripDetail(session, routeId, tripId, plannedDeparture, back) ?: throw java.io.IOException("unreadable trip detail")
         }
     }
 

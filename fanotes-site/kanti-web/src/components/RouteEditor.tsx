@@ -1,13 +1,13 @@
 // Add or edit one commute route in a dialog. Saving sends the whole list (the parent does that).
 import { useState } from 'react'
-import { defaultBuffer, emptySchedule, isClock, MAX_TIMES, MAX_WALK_MIN, normalizeRoute, pinModeOf, routeVias, stopsKey, THRESHOLDS, travelDays, validateRoute, type PinMode, type RouteError } from '../lib/commute'
+import { defaultBuffer, emptySchedule, isClock, MAX_TIMES, MAX_WALK_MIN, isOpenMode, normalizeRoute, pinModeOf, routeVias, stopsKey, THRESHOLDS, travelDays, validateRoute, type PinMode, type RouteError } from '../lib/commute'
 import type { Strings } from '../lib/i18n'
 import type { CommuteRoute, Pin, ScheduleMode, Stop } from '../types'
 import { PinSection, type ConnectionsFn } from './PinPicker'
 import { StopPicker } from './StopPicker'
 import { Banner, Button, Dialog, Icon, Toggle } from './ui'
 
-const MODES: ScheduleMode[] = ['none', 'times', 'firstLesson', 'lastLesson']
+const MODES: ScheduleMode[] = ['next', 'none', 'times', 'firstLesson', 'lastLesson']
 
 export const RouteEditor = ({ initial, isNew, globalThreshold, search, connections, pickDay, onSave, onClose, t }: {
   initial: CommuteRoute
@@ -104,11 +104,13 @@ export const RouteEditor = ({ initial, isNew, globalThreshold, search, connectio
           <legend className="field-label">{t.commuteSchedule}</legend>
           <div className="segments schedule-modes" role="radiogroup" aria-label={t.commuteSchedule}>
             {MODES.map((mode) => (
-              <button type="button" role="radio" aria-checked={schedule.mode === mode} key={mode} className={schedule.mode === mode ? 'active' : ''} onClick={() => setDraft({ ...draft, schedule: { ...emptySchedule(mode), days: schedule.days.length ? schedule.days : emptySchedule().days, times: mode === 'times' ? (schedule.times.length ? schedule.times : ['07:00']) : [], bufferMinutes: mode === schedule.mode || mode === 'none' || mode === 'times' ? schedule.bufferMinutes : defaultBuffer(mode) } })}>
+              <button type="button" role="radio" aria-checked={schedule.mode === mode} key={mode} className={schedule.mode === mode ? 'active' : ''} onClick={() => { if (mode === 'next') setPinMode('none'); setDraftRaw({ ...draft, pins: mode === 'next' ? [] : draft.pins, schedule: { ...emptySchedule(mode), days: schedule.days.length ? schedule.days : emptySchedule().days, times: mode === 'times' ? (schedule.times.length ? schedule.times : ['07:00']) : [], bufferMinutes: mode === schedule.mode || isOpenMode(mode) || mode === 'times' ? schedule.bufferMinutes : defaultBuffer(mode) } }) }}>
                 {t.scheduleModes[mode]}
               </button>
             ))}
           </div>
+          {schedule.mode === 'next' ? <p className="muted small">{t.scheduleNextHint}</p> : null}
+          {schedule.mode === 'none' ? <p className="muted small">{t.scheduleNoneHint}</p> : null}
           {schedule.mode === 'times' ? (
             <div className="schedule-times">
               <p className="muted small">{t.scheduleTimesHint}</p>
@@ -133,7 +135,7 @@ export const RouteEditor = ({ initial, isNew, globalThreshold, search, connectio
               </label>
             </div>
           ) : null}
-          {schedule.mode !== 'none' ? (
+          {!isOpenMode(schedule.mode) ? (
             <div className="field">
               <span className="field-label">{t.commuteDays}</span>
               <div className="day-chips" role="group" aria-label={t.commuteDays}>
@@ -150,9 +152,10 @@ export const RouteEditor = ({ initial, isNew, globalThreshold, search, connectio
         </div>
         </div>
 
-        <PinSection route={draft} mode={pinMode} onMode={changeMode} onPins={setPins} connections={connections} t={t} startDay={pickDay} />
-        {pinsCleared ? <Banner tone="warning" icon="info">{t.pinCleared}</Banner> : null}
+        {schedule.mode !== 'next' ? <PinSection route={draft} mode={pinMode} onMode={changeMode} onPins={setPins} connections={connections} t={t} startDay={pickDay} /> : null}
+        {pinsCleared && schedule.mode !== 'next' ? <Banner tone="warning" icon="info">{t.pinCleared}</Banner> : null}
 
+        {schedule.mode !== 'next' ? (
         <div className="route-foot">
         <label className="field">
           <span className="field-label">{t.commuteThreshold}</span>
@@ -163,6 +166,7 @@ export const RouteEditor = ({ initial, isNew, globalThreshold, search, connectio
         </label>
         <Toggle checked={draft.notify} onChange={(value) => setDraft({ ...draft, notify: value })} label={t.commuteNotify} />
         </div>
+        ) : null}
 
         {failure ? <Banner tone="danger" icon="warning">{failure}</Banner> : null}
         <div className="dialog-actions">

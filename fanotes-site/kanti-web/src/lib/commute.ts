@@ -221,13 +221,37 @@ export const relevantRoute = ({ routes, boards, now, clockMinutes }: RelevantInp
   return soonest(pool.filter(wanted)) || soonest(pool) || routes[0]
 }
 
+/** Departure of a trip for the 'next' display: the real one, else the planned one (NaN when neither parses). */
+const shownDeparture = (trip: Trip): number => {
+  const real = timeMs(trip.departure)
+  return Number.isFinite(real) ? real : timeMs(trip.plannedDeparture)
+}
+
+/**
+ * The trips a 'next' route shows for one direction: departures from one minute ago on, in departure
+ * order, until `count` usable trips are in; cancelled or broken ones in between stay (at most count + 2 entries).
+ */
+export const nextTrips = (trips: readonly Trip[], nowMs: number, count = 2): Trip[] => {
+  const upcoming = trips
+    .filter((trip) => shownDeparture(trip) >= nowMs - 60_000)
+    .sort((a, b) => shownDeparture(a) - shownDeparture(b) || timeMs(a.plannedDeparture) - timeMs(b.plannedDeparture))
+  const out: Trip[] = []
+  let usable = 0
+  for (const trip of upcoming) {
+    if (usable >= count || out.length >= count + 2) break
+    out.push(trip)
+    if (!tripCancelled(trip)) usable += 1
+  }
+  return out
+}
+
 // ---------------------------------------------------------------- polling
 
 /** Earliest upcoming departure over all boards, in ms (NaN when there is none). */
 export const nextDeparture = (boards: Record<string, RouteBoard>, now: number): number => {
   let best = Number.NaN
   for (const board of Object.values(boards)) {
-    for (const trip of board.trips) {
+    for (const trip of [...board.trips, ...(board.back?.trips || [])]) {
       if (tripCancelled(trip)) continue
       const at = timeMs(trip.departure)
       if (!Number.isFinite(at) || at < now - 2 * 60_000) continue
@@ -265,9 +289,18 @@ export const DEFAULT_WALK_MIN = 5
 export const MAX_WALK_MIN = 30
 export const defaultBuffer = (mode: ScheduleMode): number => (mode === 'lastLesson' ? DEFAULT_WALK_MIN : DEFAULT_EARLY_MIN)
 
+/** Every schedule mode this client knows (sent with each save so the server keeps modes an older client would drop). */
+export const SCHEDULE_MODES: readonly ScheduleMode[] = ['none', 'times', 'firstLesson', 'lastLesson', 'next']
+
+/** Modes that ignore days, times and buffer (and have no pins and no alerts). */
+export const isOpenMode = (mode: ScheduleMode): boolean => mode === 'none' || mode === 'next'
+
+/** An unknown mode from the server counts as 'none'. */
+export const knownMode = (mode: unknown): ScheduleMode => (SCHEDULE_MODES.includes(mode as ScheduleMode) ? (mode as ScheduleMode) : 'none')
+
 export const emptySchedule = (mode: ScheduleMode = 'none'): Schedule => ({ mode, times: [], days: [...DEFAULT_DAYS], bufferMinutes: defaultBuffer(mode) })
 
-export const emptyRoute = (id = newRouteId()): CommuteRoute => ({ id, name: '', from: emptyStop(), to: emptyStop(), vias: [], via: null, schedule: emptySchedule(), pins: [], delayThreshold: null, notify: true })
+export const emptyRoute = (id = newRouteId()): CommuteRoute => ({ id, name: '', from: emptyStop(), to: emptyStop(), vias: [], via: null, schedule: emptySchedule('next'), pins: [], delayThreshold: null, notify: true })
 
 export const routeLabel = (route: Pick<CommuteRoute, 'name' | 'from' | 'to'>): string => route.name.trim() || `${route.from.name} → ${route.to.name}`
 
@@ -286,7 +319,7 @@ export const validateRoute = (route: CommuteRoute): RouteError[] => {
   if (route.name.trim().length > MAX_NAME) errors.push('name')
   const { mode, times, days, bufferMinutes } = route.schedule
   if (mode === 'times' && (!times.length || times.length > MAX_TIMES || times.some((time) => !isClock(time)))) errors.push('times')
-  if (mode !== 'none' && !days.length) errors.push('days')
+  if (!isOpenMode(mode) && !days.length) errors.push('days')
   if (mode === 'firstLesson' && !(Number.isInteger(bufferMinutes) && bufferMinutes >= 0 && bufferMinutes <= 60)) errors.push('buffer')
   if (mode === 'lastLesson' && !(Number.isInteger(bufferMinutes) && bufferMinutes >= 0 && bufferMinutes <= MAX_WALK_MIN)) errors.push('walk')
   return errors
@@ -319,7 +352,7 @@ export const cleanPins = (pins: readonly Pin[] | null | undefined): Pin[] => {
 /** A route as the server sent it: `vias` filled from `via` for older answers, pins always a list. */
 export const readRoute = (route: CommuteRoute): CommuteRoute => {
   const vias = routeVias(route)
-  return { ...route, vias, via: vias[0] || null, pins: cleanPins(route.pins) }
+  return { ...route, vias, via: vias[0] || null, pins: cleanPins(route.pins), schedule: { ...route.schedule, mode: knownMode(route.schedule?.mode) } }
 }
 
 /** The route as it is saved: trimmed name, sorted unique times and days, vias (max 2), pins; sends `vias`, `via` (= first) and `pins`. */
@@ -330,7 +363,8 @@ export const normalizeRoute = (route: CommuteRoute): CommuteRoute => {
     name: route.name.trim().slice(0, MAX_NAME),
     vias,
     via: vias[0] || null,
-    pins: cleanPins(route.pins),
+    // A 'next' route has no pins.
+    pins: route.schedule.mode === 'next' ? [] : cleanPins(route.pins),
     schedule: {
       mode: route.schedule.mode,
       times: route.schedule.mode === 'times' ? [...new Set(route.schedule.times)].sort() : [],
@@ -345,7 +379,7 @@ export const normalizeRoute = (route: CommuteRoute): CommuteRoute => {
 export type PinMode = 'none' | 'daily' | 'weekday'
 
 /** The days a route travels: its schedule days, Monday to Friday without a schedule. */
-export const travelDays = (schedule: Schedule): number[] => (schedule.mode !== 'none' && schedule.days.length ? cleanDays(schedule.days) : [...DEFAULT_DAYS])
+export const travelDays = (schedule: Schedule): number[] => (!isOpenMode(schedule.mode) && schedule.days.length ? cleanDays(schedule.days) : [...DEFAULT_DAYS])
 
 /** One pin covering all travel days is "every day the same"; anything else is per weekday. */
 export const pinModeOf = (route: Pick<CommuteRoute, 'pins' | 'schedule'>): PinMode => {

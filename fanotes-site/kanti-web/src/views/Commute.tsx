@@ -18,6 +18,7 @@ const scheduleSummary = (route: CommuteRoute, t: ReturnType<typeof useKanti>['t'
     const text = pins.length === 1 ? `${pins[0].departure} ${pins[0].line}` : pins.map((pin) => `${pin.days.map((day) => t.weekdays[day - 1]).join('/')} ${pin.departure}`).join(' · ')
     return `${t.pinnedBadge} ${text}`
   }
+  if (mode === 'next') return t.scheduleNextSummary
   if (mode === 'none') return t.scheduleModes.none
   const dayText = days.length === 7 ? '' : days.length === 5 && days.join() === '1,2,3,4,5' ? `${t.weekdays[0]}–${t.weekdays[4]}` : days.map((day) => t.weekdays[day - 1]).join(' ')
   const head = mode === 'times' ? times.join(' · ') : `${t.scheduleModes[mode]} (${bufferMinutes} ${t.minutesShort})`
@@ -44,6 +45,7 @@ export const Commute = () => {
   // "?verbindung=<trip id>&ab=<planned departure>": the connection detail, linkable; the back button closes it.
   const detailTrip = location.params.get('verbindung') || ''
   const detailAt = location.params.get('ab') || ''
+  const detailBack = location.params.get('richtung') === 'zurueck'
   const openedHere = useRef(false)
   useEffect(() => { if (!detailTrip) openedHere.current = false }, [detailTrip])
   const trips = useMemo(() => (board ? mergeTrips(board.trips, extra[board.routeId] || []) : []), [board, extra])
@@ -71,10 +73,10 @@ export const Commute = () => {
     setError('')
     try { await commute.save(next, settings) } catch (failure) { setError(failure instanceof Error && failure.message ? `${t.commuteSaveFailed} (${failure.message})` : t.commuteSaveFailed); throw failure }
   }
-  const openTrip = (trip: Trip) => {
+  const openTrip = (trip: Trip, back = false) => {
     if (!selected) return
     openedHere.current = true
-    kanti.navigate('commute', { strecke: selected.id, verbindung: trip.id, ab: trip.plannedDeparture })
+    kanti.navigate('commute', { strecke: selected.id, verbindung: trip.id, ab: trip.plannedDeparture, ...(back ? { richtung: 'zurueck' } : {}) })
   }
   const closeTrip = () => {
     if (openedHere.current) { openedHere.current = false; window.history.back() }
@@ -106,7 +108,7 @@ export const Commute = () => {
   }
 
   return (
-    <TripOpenContext.Provider value={openTrip}>
+    <TripOpenContext.Provider value={(trip) => openTrip(trip)}>
     <div className="view view-commute">
       {error ? <Banner tone="danger" icon="warning">{error}</Banner> : null}
       {!routes.length ? (
@@ -149,6 +151,7 @@ export const Commute = () => {
                     noMore={browse.none}
                     onEarlier={() => void more('earlier')}
                     onLater={() => void more('later')}
+                    onOpenTrip={openTrip}
                     onRepick={() => setEditing({ route: selected, isNew: false, pickDay: board.pinned ? isoWeekday(board.pinned.day) : selected.pins[0]?.days[0] || 1 })}
                   />
                 ) : !commute.boardError ? <div className="loading board-loading" role="status"><span className="spinner" /><span className="sr-only">{t.boardLoading}</span></div> : null}
@@ -207,7 +210,7 @@ export const Commute = () => {
         />
       ) : null}
       {detailTrip && selected ? (
-        <ConnectionDetail commute={commute} routeId={selected.id} routeName={routeLabel(selected)} tripId={detailTrip} at={detailAt} t={t} onClose={closeTrip} />
+        <ConnectionDetail commute={commute} routeId={selected.id} routeName={routeLabel(selected)} tripId={detailTrip} at={detailAt} back={detailBack} t={t} onClose={closeTrip} />
       ) : null}
       {deleting ? (
         <Dialog title={t.commuteDelete} onClose={() => setDeleting(null)}>

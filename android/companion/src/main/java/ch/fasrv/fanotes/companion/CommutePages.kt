@@ -134,6 +134,8 @@ fun CommuteTripPage(model: CompanionModel) {
     }
     val route = ui.routes.firstOrNull { it.id == ref.routeId }
     val seed = remember(ui.boards, ref) { ui.board(ref.routeId)?.findTrip(ref.tripId) }
+    // A trip of the way back (both ways from now) is asked for there first.
+    val back by rememberUpdatedState(ui.board(ref.routeId)?.isBackTrip(ref.tripId) == true)
     var state by remember(ref) { mutableStateOf(TripDetailUi()) }
     val signal = remember(ref) { Channel<Unit>(Channel.CONFLATED) }
     val owner = LocalLifecycleOwner.current
@@ -142,7 +144,7 @@ fun CommuteTripPage(model: CompanionModel) {
             while (true) {
                 state = state.copy(refreshing = true)
                 state = try {
-                    val detail = model.graph.commute.tripDetail(ref.routeId, ref.tripId, ref.plannedDeparture)
+                    val detail = model.graph.commute.tripDetail(ref.routeId, ref.tripId, ref.plannedDeparture, back)
                     state.copy(detail = detail, failed = false, refreshing = false)
                 } catch (error: CancellationException) { throw error } catch (_: Exception) { state.copy(failed = true, refreshing = false) }
                 withTimeoutOrNull(TRIP_DETAIL_TICK_MS) { signal.receive() }

@@ -73,7 +73,9 @@ fun CommuteEditor(
         StopField(t(R.string.commute_via), route.vias.getOrNull(0), searchStops, { change(withViaAt(route, 0, it)) }, optional = true)
         if (route.vias.isNotEmpty()) StopField(t(R.string.commute_via_second), route.vias.getOrNull(1), searchStops, { change(withViaAt(route, 1, it)) }, optional = true)
 
-        PinSection(route, pinsCleared, loadConnections, openPicker, onPickerHandled, onChange)
+        // Both ways from now has no fixed connection: the server keeps none for it (the draft keeps them in case the mode changes back).
+        val bothWays = route.schedule.mode == ScheduleMode.NEXT
+        if (!bothWays) PinSection(route, pinsCleared, loadConnections, openPicker, onPickerHandled, onChange)
 
         OutlinedTextField(route.name, { onChange(route.copy(name = it.take(MAX_ROUTE_NAME))) }, Modifier.fillMaxWidth(),
             label = { Text(t(R.string.commute_name)) }, placeholder = { Text(t(R.string.commute_name_hint)) }, singleLine = true,
@@ -82,16 +84,19 @@ fun CommuteEditor(
         SectionLabel(t(R.string.commute_when))
         ScheduleEditor(route.schedule) { onChange(route.copy(schedule = it)) }
 
-        SectionLabel(t(R.string.commute_alerts))
-        Group {
-            ToggleRow(t(R.string.commute_alerts_for_route), t(R.string.commute_alerts_for_route_body), route.notify) { onChange(route.copy(notify = it)) }
+        // Both ways from now raises no alerts (the server does not watch it), so there is nothing to set.
+        if (!bothWays) {
+            SectionLabel(t(R.string.commute_alerts))
+            Group {
+                ToggleRow(t(R.string.commute_alerts_for_route), t(R.string.commute_alerts_for_route_body), route.notify) { onChange(route.copy(notify = it)) }
+            }
+            Text(t(R.string.commute_threshold_route), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ChoiceRow(
+                listOf("" to t(R.string.commute_threshold_default, defaultThreshold)) + DELAY_THRESHOLD_CHOICES.map { it.toString() to t(R.string.commute_minutes_short, it) },
+                route.delayThreshold?.toString().orEmpty(),
+                { onChange(route.copy(delayThreshold = it.toIntOrNull())) },
+            )
         }
-        Text(t(R.string.commute_threshold_route), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ChoiceRow(
-            listOf("" to t(R.string.commute_threshold_default, defaultThreshold)) + DELAY_THRESHOLD_CHOICES.map { it.toString() to t(R.string.commute_minutes_short, it) },
-            route.delayThreshold?.toString().orEmpty(),
-            { onChange(route.copy(delayThreshold = it.toIntOrNull())) },
-        )
 
         PrimaryButton(t(R.string.save), onSave, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = routeSavable(route) && !saving)
         if (!routeSavable(route)) Text(t(R.string.commute_save_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -173,6 +178,7 @@ fun StopField(label: String, stop: Stop?, search: suspend (String) -> List<Stop>
 fun ScheduleEditor(schedule: Schedule, onChange: (Schedule) -> Unit) {
     ChoiceRow(
         listOf(
+            ScheduleMode.NEXT.wire to t(R.string.commute_mode_next),
             ScheduleMode.NONE.wire to t(R.string.commute_mode_none), ScheduleMode.TIMES.wire to t(R.string.commute_mode_times),
             ScheduleMode.FIRST_LESSON.wire to t(R.string.commute_mode_first), ScheduleMode.LAST_LESSON.wire to t(R.string.commute_mode_last),
         ),
@@ -181,6 +187,7 @@ fun ScheduleEditor(schedule: Schedule, onChange: (Schedule) -> Unit) {
     Text(
         when (schedule.mode) {
             ScheduleMode.NONE -> t(R.string.commute_mode_none_body)
+            ScheduleMode.NEXT -> t(R.string.commute_mode_next_body)
             ScheduleMode.TIMES -> t(R.string.commute_mode_times_body)
             ScheduleMode.FIRST_LESSON -> t(R.string.commute_mode_first_body)
             ScheduleMode.LAST_LESSON -> t(R.string.commute_mode_last_body)
@@ -188,7 +195,7 @@ fun ScheduleEditor(schedule: Schedule, onChange: (Schedule) -> Unit) {
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (schedule.mode == ScheduleMode.TIMES) TimesEditor(schedule.times) { onChange(schedule.copy(times = it)) }
-    if (schedule.mode != ScheduleMode.NONE) WeekdayPicker(schedule.days) { onChange(schedule.copy(days = it)) }
+    if (schedule.mode != ScheduleMode.NONE && schedule.mode != ScheduleMode.NEXT) WeekdayPicker(schedule.days) { onChange(schedule.copy(days = it)) }
     if (schedule.mode == ScheduleMode.FIRST_LESSON || schedule.mode == ScheduleMode.LAST_LESSON) {
         BufferStepper(
             if (schedule.mode == ScheduleMode.FIRST_LESSON) t(R.string.commute_buffer_first, schedule.bufferMinutes) else t(R.string.commute_buffer_last, schedule.bufferMinutes),

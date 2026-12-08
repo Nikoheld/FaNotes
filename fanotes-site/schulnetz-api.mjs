@@ -1963,7 +1963,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (route === '/commute/board' && method === 'GET') { send(response, 200, await commute.board(accountId, String(url.searchParams.get('route') || ''))); return true }
         if (route === '/commute/trip' && method === 'GET') {
           const params = url.searchParams
-          const found = await commute.tripDetail(accountId, String(params.get('route') || ''), String(params.get('trip') || '').slice(0, 200), String(params.get('at') || ''))
+          const found = await commute.tripDetail(accountId, String(params.get('route') || ''), String(params.get('trip') || '').slice(0, 200), String(params.get('at') || ''), params.get('dir') === 'back' ? 'back' : '')
           if (!found) fail(404, 'Diese Pendelstrecke gibt es nicht.')
           send(response, 200, found)
           return true

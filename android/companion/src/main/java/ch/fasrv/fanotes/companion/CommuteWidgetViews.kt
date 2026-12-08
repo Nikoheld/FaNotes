@@ -30,7 +30,12 @@ internal sealed interface CommuteWidgetContent {
         val target: String,
         /** The trip a tap opens. */
         val shown: Trip?,
-    ) : CommuteWidgetContent
+        /** Both ways from now: the outbound rows and the rows of the way back, shared out by [bothWaysRows]. */
+        val sides: Pair<List<CommuteRow>, List<CommuteRow>>? = null,
+    ) : CommuteWidgetContent {
+        /** The rows to draw when [space] of them fit. */
+        fun rowsFor(space: Int): List<CommuteRow> = sides?.let { bothWaysRows(it.first, it.second, space) } ?: rows.take(space)
+    }
 }
 
 internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, now: Long): CommuteWidgetContent {
@@ -39,6 +44,7 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
     if (route == null || board == null) return CommuteWidgetContent.Loading(ui.routes.firstOrNull())
     val stale = board.stale || ui.boardAt == 0L || now - ui.boardAt > 15 * 60_000L
     val staleNote = if (!stale) "" else if (ui.boardAt > 0) t(R.string.commute_stale_since, clockOf(ui.boardAt)) else t(R.string.commute_widget_offline)
+    if (route.schedule.mode == ScheduleMode.NEXT) bothWaysContent(route, board, now, staleNote)?.let { return it }
     val rows = commuteRows(board)
     val first = board.headTrip()
     if (first == null || rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
@@ -52,6 +58,22 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
         else -> ""
     }
     return CommuteWidgetContent.Trips(route, board, rows, minutes, pinNote, staleNote, commuteTargetText(board.target), focus.main ?: first)
+}
+
+/**
+ * A both-ways route: the next trips of each direction, each row naming where it goes; as many as fit, outbound first
+ * (one row: the outbound one). Null without a way back (an older server), so the plain list shows.
+ */
+private fun bothWaysContent(route: Route, board: RouteBoard, now: Long, staleNote: String): CommuteWidgetContent? {
+    val sides = bothWaysRowSides(route, board, now) ?: return null
+    val rows = bothWaysRows(sides.first, sides.second, COMMUTE_MAX_ROWS)
+    if (rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
+    val stale = staleNote.ifBlank { if (board.back?.stale == true) t(R.string.commute_widget_offline) else "" }
+    // The countdown is the one of the first row: the next outbound trip that runs, else the next one back.
+    val next = (nextTrips(board.trips, now) + nextTrips(board.back?.trips.orEmpty(), now)).firstOrNull { !it.unusable }
+    val minutes = next?.let { minutesUntil(it.departure.ifBlank { it.plannedDeparture }, now) }
+    // A tap on the header opens the route with both lists; a row opens its own trip.
+    return CommuteWidgetContent.Trips(route, board, rows, minutes, "", stale, t(R.string.commute_schedule_next_summary), null, sides)
 }
 
 /** The three layouts with a list: compact rows from [COMMUTE_MEDIUM_WIDTH], wide rows from [COMMUTE_LARGE_WIDTH], wide rows with occupancy from [COMMUTE_XL_WIDTH]. */
@@ -156,7 +178,7 @@ internal fun commuteWidgetViews(context: Context, widgetId: Int, span: WidgetSpa
         views.setPill(context, R.id.widget_state, stale, WidgetTone.WARNING)
         views.removeAllViews(R.id.widget_rows)
         views.setViewVisibility(R.id.widget_rows, if (rows == 0 || trips == null) View.GONE else View.VISIBLE)
-        trips?.rows?.take(rows)?.forEachIndexed { index, row ->
+        trips?.rowsFor(rows)?.forEachIndexed { index, row ->
             views.addView(R.id.widget_rows, commuteRowViews(context, row, style.wide, trips.route.id, style.arrival, style.occupancy, 200 + index))
         }
     }

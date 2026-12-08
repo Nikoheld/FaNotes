@@ -194,16 +194,18 @@ export const DetailContent = ({ trip, detail, routeName, t }: { trip: Trip; deta
 }
 
 /** The side panel. `routeName` is shown above the times; the trip itself comes from the server (or demo). */
-export const ConnectionDetail = ({ commute, routeId, routeName, tripId, at, t, onClose }: {
+export const ConnectionDetail = ({ commute, routeId, routeName, tripId, at, back = false, t, onClose }: {
   commute: Pick<Commute, 'tripDetail'>
   routeId: string
   routeName: string
   tripId: string
   at: string
+  /** The trip belongs to the return direction of a 'next' route. */
+  back?: boolean
   t: Strings
   onClose: () => void
 }) => {
-  const { detail, loading, refreshing, failed, reload } = useTripDetail(commute, routeId, tripId, at)
+  const { detail, loading, refreshing, failed, reload } = useTripDetail(commute, routeId, tripId, at, back)
   const trip = detail?.trip || null
   const unreachable = !loading && !trip && !detail?.gone
   const updated = clockOf(detail?.updatedAt || '')
