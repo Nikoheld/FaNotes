@@ -121,7 +121,9 @@ try {
   assert.deepEqual(result.layoutsAfter, ['layout-2'])
   assert.equal(result.learned, 1)
   assert.equal(result.learnedAgain, 0)
-  assert.equal(result.learnedSessions, 1)
+  assert.equal(result.concurrentStored.length, 1, `Two concurrent writes of the same ink both stored it: ${JSON.stringify(result.concurrentStored)}`)
+  assert.equal(result.learnedTogether.reduce((sum, count) => sum + count, 0), 1, `Two concurrent context learnings stored the same ink twice: ${JSON.stringify(result.learnedTogether)}`)
+  assert.equal(result.learnedSessions, 2)
   assert.equal(result.afterClearSamples, 0)
   console.log('Handwriting database check passed: stale loads never fill the cache, every write path commits.')
 } finally {
