@@ -23,10 +23,11 @@ assert.ok(cacheAt > 0 && firstLocalRequire > cacheAt, 'enableCompileCache must r
 assert.match(main, /catch \{[^}]*cache/u, 'a failing compile cache must not stop the start')
 
 // 3. Tree scan: one shared collator, and the per-directory lstat calls start together.
-const compare = /function compareEntries\(left, right\) \{[\s\S]*?\n\}/u.exec(main)?.[0] ?? ''
+const treeReader = fs.readFileSync(path.join(root, 'electron', 'tree-reader.cjs'), 'utf8')
+const compare = /function compareEntries\(left, right\) \{[\s\S]*?\n\}/u.exec(treeReader)?.[0] ?? ''
 assert.ok(compare.includes('TREE_NAME_COLLATOR.compare'), 'compareEntries must use the shared Intl.Collator')
 assert.ok(!compare.includes('localeCompare'), 'compareEntries must not build a collator per comparison')
-const scan = /async function readTreeDirectory[\s\S]*?\nasync function readFastTreeDirectory/u.exec(main)?.[0] ?? ''
+const scan = /async function readTreeDirectory[\s\S]*?\n\s*async function readFastTreeDirectory/u.exec(treeReader)?.[0] ?? ''
 assert.ok(scan.includes('statJobs'), 'readTreeDirectory must start the lstat calls of a directory together')
 assert.ok(!/info = await withTreeIoSlot\(\(\) => fsp\.lstat/u.test(scan), 'readTreeDirectory must not await one lstat per entry')
 

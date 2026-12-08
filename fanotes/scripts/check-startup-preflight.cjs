@@ -400,7 +400,7 @@ try {
   assert.match(mainSource, /const updaterTimer = setTimeout\(\(\) => \{[\s\S]*?\}, 5_000\)/u, 'Der Auto-Updater muss weit außerhalb des interaktiven Startfensters bleiben.')
   assert.match(mainSource, /secretSettings\(\)\.fromDisk/u, 'Geschützte AI-Schlüssel dürfen den Linux-Keyring nicht während des normalen Starts wecken.')
   assert.match(mainSource, /handle\(IPC\.loadSecureSettings/u, 'Geschützte AI-Schlüssel werden erst beim Öffnen des AI-Menüs geladen.')
-  assert.match(mainSource, /async function readFastTreeDirectory/u)
+  assert.match(fs.readFileSync(path.join(root, 'electron', 'tree-reader.cjs'), 'utf8'), /async function readFastTreeDirectory/u)
   assert.match(mainSource, /function treeCachePath/u)
   assert.match(mainSource, /LEGACY_MIGRATION_COMPLETE/u, 'Die einmalige Altprofil-Suche braucht einen persistenten Abschlussmarker.')
   assert.match(mainSource, /ROOT_VALIDATION_LEASE_MS/u, 'Doppelte Root-Prüfungen desselben Startvorgangs müssen zusammengefasst werden.')
