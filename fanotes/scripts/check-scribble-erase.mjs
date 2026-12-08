@@ -38,6 +38,12 @@ try {
   assert.ok(match.intersectionCount >= 3)
   assert.ok(match.reversalCount >= 3)
 
+  // #25 a neighbouring line the scribble never crossed must survive, even when it sits inside the padding band.
+  const nearLineAbove = [line(185, 168, 280, 168), line(200, 160, 200, 176)]
+  const nearMatch = detectScribbleErase(scribble, [...word, ...nearLineAbove], page)
+  assert.ok(nearMatch, 'Das Wort muss weiterhin erkannt werden.')
+  assert.deepEqual(nearMatch.indexes, word.map((_, index) => index), 'Nicht berührte Nachbarzeilen im Polsterbereich bleiben stehen.')
+
   const shortScribble = stroke([
     [180, 203], [225, 212], [274, 220], [230, 214], [184, 207], [226, 204], [270, 201], [238, 207],
   ], 3.5)

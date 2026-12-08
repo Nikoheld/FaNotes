@@ -1,3 +1,4 @@
+import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
   Inbox,
@@ -146,7 +147,7 @@ import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
-import { convertNoteSourceToCurrentStandard, noteEditedSinceRead } from './lib/noteStandard'
+import { convertNoteSourceToCurrentStandard, noteEditedSinceRead, shouldKeepAutosaveAfterRewrite } from './lib/noteStandard'
 import { applySimpleLatexButton, noteExportBaseName, type SimpleLatexButton, type SimpleLatexOperands } from './lib/simpleLatex'
 import type { NoteExportKind } from './components/NoteExportDialog'
 import type { NoteExportOptions } from './lib/noteExport/types'
@@ -799,14 +800,6 @@ const attachWorksheet = (content: string, id: string) => {
   if (noteWorksheetIds(content).includes(id)) return content
   const separator = content && !content.endsWith('\n') ? '\n\n' : content ? '\n' : ''
   return `${content}${separator}<!-- fanotes-worksheet:${id} -->\n`
-}
-
-const detachWorksheet = (content: string, id: string) => {
-  if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(id)) return content
-  return content
-    .replace(new RegExp(`(?:\\r?\\n)*<!--\\s*fanotes-worksheet:${id}\\s*-->\\s*`, 'gu'), '\n')
-    .replace(/\n{3,}/gu, '\n\n')
-    .replace(/^\n+/u, '')
 }
 
 const stripNoteMetadata = (content: string) => content
@@ -3231,10 +3224,16 @@ export default function App({ startupBootstrap }: AppProps) {
         await window.fanotes.writeFile(readPath, result.source)
         converted += 1
         const visibleSource = stripFamdPayload(result.source)
-        const timer = saveTimers.current.get(path)
-        if (timer) window.clearTimeout(timer)
-        saveTimers.current.delete(path)
-        if (pendingWrites.current.get(path) === markdown) pendingWrites.current.delete(path)
+        // Keystrokes typed while the write was in flight armed a newer autosave: leave it alone.
+        const newerPending = pendingWrites.current.get(path)
+        if (shouldKeepAutosaveAfterRewrite(markdown, newerPending, tabsRef.current.find((tab) => tab.path === path)?.content)) {
+          // keep the timer and the pending entry
+        } else {
+          const timer = saveTimers.current.get(path)
+          if (timer) window.clearTimeout(timer)
+          saveTimers.current.delete(path)
+          if (newerPending === markdown) pendingWrites.current.delete(path)
+        }
         setTabs((current) => current.map((tab) => {
           if (tab.path !== path) return tab
           if (tab.content !== markdown && pendingWrites.current.get(path) !== markdown) return { ...tab, savedContent: visibleSource }
