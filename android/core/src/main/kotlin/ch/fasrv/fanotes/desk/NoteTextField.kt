@@ -49,7 +49,8 @@ private val TEXT_FIELD_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 private val TEXT_FIELD_ID = Regex("^[a-zA-Z0-9._-]{1,96}$")
 const val NOTE_TEXT_FIELD_LIMIT = 200
 const val TEXT_FIELD_LIMIT_MESSAGE = "Auf dieser Notiz sind schon 200 Textfelder."
-private const val TEXT_FIELD_MAX_CHARS = 8000
+/** The longest text a placed text box keeps; the desktop input uses the same `maxLength`. */
+const val TEXT_FIELD_MAX_CHARS = 8000
 const val NOTE_TEXT_FIELD_WIDTH = 0.32
 const val NOTE_TEXT_FIELD_FONT = 16
 

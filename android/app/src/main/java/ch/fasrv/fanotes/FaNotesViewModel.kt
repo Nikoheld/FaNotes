@@ -3059,7 +3059,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { mutateHighlights(worksheetId) { it + mark } }
-            } catch (error: java.io.IOException) {
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht gespeichert werden.")
                 return@launch
             }
@@ -3071,12 +3072,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun removeWorksheetHighlight(id: String) {
         val sheets = open.value?.worksheets.orEmpty()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for (worksheet in sheets) {
-                    val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
-                    if (marks.none { it.id == id }) continue
-                    mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+            try {
+                withContext(Dispatchers.IO) {
+                    for (worksheet in sheets) {
+                        val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
+                        if (marks.none { it.id == id }) continue
+                        mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+                    }
                 }
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht entfernt werden.")
+                return@launch
             }
             refreshOverlays()
             graph.engine.notifyLocalChange()
@@ -4262,6 +4269,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val aiPreview = MutableStateFlow<String?>(null)
     /** The note [aiPreview] was generated from; the preview is applied to that note only. */
     private var aiPreviewPath: String? = null
+    private var aiPreviewSource: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
     /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
@@ -5237,7 +5245,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun restoreNoteBackup(id: String) {
         val note = open.value ?: return
-        val content = restoreNoteBackup(parseNoteBackups(note.payload.array("noteBackups")), id, note.path) ?: return
+        val (list, content) = ch.fasrv.fanotes.desk.restoreNoteBackupKeepingCurrent(
+            parseNoteBackups(note.payload.array("noteBackups")), id, note.path, stripFamdPayload(markdown.value),
+        ) ?: return
+        val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
+        payload.put("noteBackups", noteBackupsJson(list))
+        open.value = note.copy(payload = payload)
         updateMarkdown(content)
         message.value = "Sicherung wiederhergestellt."
         destination.value = "notes"
@@ -6593,6 +6606,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 outcome.onSuccess { text ->
                     aiPreviewPath = note.path
+                    aiPreviewSource = source
                     aiPreview.value = text
                     aiStatus.value = "Vorschau bereit."
                 }.onFailure { error ->
@@ -6658,6 +6672,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (aiPreviewPath != null && open.value?.path != aiPreviewPath) {
             aiPreview.value = null
             aiStatus.value = "Die Vorschau gehörte zu einer anderen Notiz und wurde verworfen."
+            return
+        }
+        if (ch.fasrv.fanotes.desk.aiPreviewOutdated(aiPreviewSource, markdown.value)) {
+            aiPreview.value = null
+            aiStatus.value = "Die Notiz wurde geändert. Die Vorschau wurde verworfen."
             return
         }
         updateMarkdown(text)

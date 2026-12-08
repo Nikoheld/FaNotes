@@ -276,7 +276,7 @@ private fun VersionPanel(
             Text(ui(title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text(ui(subtitle), fontSize = 12.sp, color = LocalStatusInk.current.muted)
         }
-        Text(conflictSummary(preview), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+        Text(conflictSummary(preview) { ui(it) }, fontSize = 12.sp, color = LocalStatusInk.current.muted)
         when (preview) {
             ConflictPreview.Missing -> Text(ui("Diese Fassung gibt es nicht mehr."), fontSize = 13.sp)
             is ConflictPreview.Damaged -> Text(ui("Die Datei ist beschädigt und lässt sich nicht lesen."), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)

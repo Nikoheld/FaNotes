@@ -299,6 +299,11 @@ data class DocIndexStatus(
     val pending: Int get() = (total - indexed).coerceAtLeast(0)
 }
 
+/** The German status line; [ui] translates it for another UI language (the error text is translated on its own first). */
+fun docIndexStatusLabel(status: DocIndexStatus, ui: (String) -> String): String = ui(
+    docIndexStatusLabel(status.copy(error = status.error?.let(ui))),
+)
+
 fun docIndexStatusLabel(status: DocIndexStatus): String = when {
     status.error != null -> "Suchindex: ${status.error}"
     status.full -> "Suchindex voll · ${status.indexed} Dateien"

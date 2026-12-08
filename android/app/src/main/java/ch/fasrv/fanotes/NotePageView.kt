@@ -1443,13 +1443,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
         noteField.setPadding(dp(8), dp(6), dp(8), dp(6))
         noteField.visibility = GONE
+        // Block extra characters at the source; otherwise the field shows text that is never stored.
+        noteField.filters = arrayOf(android.text.InputFilter.LengthFilter(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS))
         noteField.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 if (writingNoteField) return
                 val id = openNoteFieldId ?: return
-                val next = s?.toString().orEmpty().take(8000)
+                val next = s?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
                 if (next == acceptedNoteText) return
                 acceptedNoteText = next
                 onNoteTextFieldText(id, next)

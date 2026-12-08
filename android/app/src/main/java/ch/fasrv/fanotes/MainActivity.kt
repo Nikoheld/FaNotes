@@ -3579,7 +3579,7 @@ private fun EditorMoreMenu(
         // A placed picture: step it around the sheet (paper widths, same clamp as the desktop).
         val step = 0.05
         Text(
-            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }),
+            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { ch.fasrv.fanotes.desk.ChromeText.ui("Arbeitsblatt") }),
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 6.dp, start = 4.dp),
         )
@@ -3594,7 +3594,7 @@ private fun EditorMoreMenu(
     }
     sheets.forEach { slice ->
         TextButton(onClick = { model.removeWorksheet(slice.worksheetId) }) {
-            Text(ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }) + " entfernen")
+            Text(ch.fasrv.fanotes.desk.worksheetRemoveLabel(ch.fasrv.fanotes.desk.presentNoteText(slice.label)) { ch.fasrv.fanotes.desk.ChromeText.ui(it) })
         }
     }
     if (noteKind != NoteKind.PDF) MarginTranscript(model)

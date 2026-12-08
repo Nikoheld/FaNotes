@@ -54,6 +54,16 @@ private val CHROME_PATTERNS: List<ChromePattern> = listOf(
     p("{n} Dateien mit Konflikt", "{n} files with a conflict"),
     p("Beschädigt · {s}", "Damaged · {s}"),
     p("{n} Wörter", "{n} words"),
+    p("{n} Striche", "{n} strokes"),
+    p("{n} Textfelder", "{n} text fields"),
+    p("{n} Striche · {s}", "{n} strokes · {s}"),
+    p("{n} Zeilen · {s}", "{n} lines · {s}"),
+    p("PDF · {s}", "PDF · {s}"),
+    p("Suchindex: {s}", "Search index: {s}"),
+    p("Suchindex voll · {n} Dateien", "Search index full · {n} files"),
+    p("Suchindex wird aufgebaut · {n} von {m}", "Building search index · {n} of {m}"),
+    p("Suchindex unvollständig · {n} offen", "Search index incomplete · {n} pending"),
+    p("Suchindex aktuell · {n} Dateien", "Search index up to date · {n} files"),
     p("{n} Wörter · {m} Einträge · {s}", "{n} words · {m} entries · {s}"),
     p("Bild · {s}", "Image · {s}"),
     p("Binärdatei · {s}", "Binary file · {s}"),
@@ -144,4 +154,14 @@ fun translateChromePattern(source: String): String? {
     if (source.length < 6) return null
     for (pattern in CHROME_PATTERNS) pattern.apply(source)?.let { return it }
     return null
+}
+
+/**
+ * The remove-worksheet button text. A blank label uses the catalogued "Arbeitsblatt entfernen"; a label the
+ * user wrote stays as written, with the verb in the word order of the active language.
+ */
+fun worksheetRemoveLabel(label: String, ui: (String) -> String): String {
+    if (label.isBlank()) return ui("Arbeitsblatt entfernen")
+    val verb = ui("entfernen")
+    return if (verb == "entfernen") "$label entfernen" else "$verb $label"
 }
