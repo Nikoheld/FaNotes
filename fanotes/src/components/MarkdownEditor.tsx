@@ -1685,8 +1685,10 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
     this.anchor = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
       ?? this.view.state.selection.main.anchor
     window.addEventListener('pointermove', this.pointerMove, { passive: true })
-    window.addEventListener('pointerup', this.pointerUp, { once: true })
-    window.addEventListener('pointercancel', this.pointerUp, { once: true })
+    // Not `once`: another pointer's release (a palm, a second finger) would consume the listener and the
+    // tracked pointer's own release would never arrive. `stop` removes both.
+    window.addEventListener('pointerup', this.pointerUp)
+    window.addEventListener('pointercancel', this.pointerUp)
     this.schedule()
   }
 
