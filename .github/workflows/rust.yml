@@ -87,8 +87,9 @@ jobs:
         with:
           shared-key: rust-windows
       - name: Test the platform-independent crates
-        # fanotes-ort is platform-specific and stays on the Linux job.
+        # fanotes-ort is platform-specific; fanotes-recog and fanotes-spell read
+        # bundles built by npm. Both stay on the Linux job.
         run: >-
           cargo test --locked --no-fail-fast
-          -p fanotes-paper -p fanotes-raster -p fanotes-recog -p fanotes-spell
+          -p fanotes-paper -p fanotes-raster
           -- $TEST_SKIPS
