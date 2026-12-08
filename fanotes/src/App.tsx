@@ -8314,7 +8314,8 @@ export default function App({ startupBootstrap }: AppProps) {
     writeInk: async (path, strokes, mode) => {
       const clean = sanitizeAddonStrokes(strokes)
       if (!clean) return false
-      const current = await window.fanotes.readFamdInk(path).catch(() => null)
+      // A failed read rejects: only a note without ink (null) starts a new drawing, never a damaged one.
+      const current = await window.fanotes.readFamdInk(path)
       const drawingJson = inkDocumentWithStrokes(current?.drawingJson ?? null, clean, mode)
       await window.fanotes.saveDrawing({
         id: current?.id,

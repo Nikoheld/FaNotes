@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
 import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
@@ -19,14 +20,22 @@ export function SplitInkEditor({
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
 }) {
-  const [document, setDocument] = useState<DrawingLibraryDocument | null>(null)
+  const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
   useEffect(() => {
     let cancelled = false
-    void load().then((next) => { if (!cancelled) setDocument(next) })
+    setLoaded((prev) => (prev && prev.path === path ? prev : null))
+    void load().then((next) => { if (!cancelled) setLoaded({ path, document: next }) })
     return () => { cancelled = true }
   }, [load, path])
+  // Only the note whose ink was loaded gets a board. The board is keyed by that path, so switching notes unmounts
+  // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.
+  const ready = splitInkBoardFor(loaded, path)
+  if (!ready) return null
+  const document = ready.document
+  const boardPath = ready.path
   return (
     <DrawingBoard
+      key={boardPath}
       settings={settings}
       drawingId={document?.id}
       initialDrawingJson={document?.drawingJson}
@@ -36,7 +45,7 @@ export function SplitInkEditor({
       inputActive
       pagePaperStyle={paper}
       sectionsEnabled
-      onSaveDrawing={(payload) => onSaveDrawing(payload, path)}
+      onSaveDrawing={(payload) => onSaveDrawing(payload, boardPath)}
       onClose={() => undefined}
       onInsertMarkdown={() => false}
       onSettingsChange={() => undefined}
