@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
+      - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
@@ -326,3 +327,5 @@ jobs:
         run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: A missing UI language catalog keeps the app starting (German source stays)
+        run: npm run check:i18n-catalog-failure

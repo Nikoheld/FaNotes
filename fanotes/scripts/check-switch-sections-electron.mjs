@@ -269,16 +269,44 @@ try {
   ok('snapshot: the live note looks like the picture (no visible change on swap)', pictureShown && changed < 0.01, `${(changed * 100).toFixed(2)}% of the pixels differ`)
   await shot(page1, '1b-live-after-snapshot')
   // 2. Input never reaches the picture: the first press removes it and lands on the live note.
-  await sleep(2500) // the note is photographed again after it settled
+  // Where a user clicks to type: on a line of the note's text. The ink note's sheet is tall and its text sits at the top; the camera
+  // is wherever it was left, so the old fixed point (200, 200 in the view) landed on bare ink on CI: a plain click there puts no
+  // caret into the text, focus stayed on the page body and the typing below went nowhere (jobs 147615110148, 147690655302).
+  // So: bring the text into view with the wheel, as a user would, and aim at a line of text.
+  const viewCentre = await page1.evaluate(() => { const r = document.querySelector('.paper-view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })
+  await page1.mouse.move(viewCentre.x, viewCentre.y)
+  await page1.mouse.wheel(0, -8000)
+  await sleep(300)
+  await page1.mouse.wheel(0, 560)
+  await sleep(500)
+  const textLine = await page1.evaluate(() => {
+    const view = document.querySelector('.paper-view').getBoundingClientRect()
+    const line = [...document.querySelectorAll('.cm-line')].find((node) => { const b = node.getBoundingClientRect(); return (node.textContent ?? '').length > 40 && b.y > view.y + 60 && b.bottom < view.bottom - 60 })
+    const b = line?.getBoundingClientRect()
+    return b ? { x: b.x + 80, y: b.y + b.height / 2 } : null
+  })
+  ok('snapshot: a line of the ink note\'s text is on screen to click', Boolean(textLine))
+  // The scroll dropped the note's picture; it is photographed again after the note was quiet.
+  await sleep(2500)
+  await until(async () => Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots || 0)) >= 1, 20_000)
   await goTo('Lang', 3500)
   await hold(true)
   await goTo('Tinte', 0)
   const shownAgain = (await overlayCount()) === 1
-  await page1.mouse.click(clip.x + 200, clip.y + 200)
+  // The picture is held, so the live note mounts and paints underneath. Press only once it is ready: a click that lands while the
+  // editor is still being mounted gives a caret that the mount then drops, and the typing below goes nowhere (seen on loaded runners).
+  await until(async () => page1.evaluate(() => Boolean(document.querySelector('.cm-content')) && Boolean(document.querySelector('.lw-drawing-board.is-inline[data-ink-painted-at]'))), 20_000)
+  await sleep(1200)
+  const hit = await page1.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); const chain = []; for (let n = e; n && chain.length < 5; n = n.parentElement) chain.push(`${n.tagName}.${String(n.className).slice(0, 30)}`); const c = document.querySelector('.cm-content')?.getBoundingClientRect(); return `${chain.join(' < ')}; .cm-content ${c ? [c.x, c.y, c.width, c.height].map(Math.round).join(',') : 'none'}` }, textLine ?? { x: clip.x + 200, y: clip.y + 200 })
+  await page1.mouse.click((textLine ?? { x: clip.x + 200 }).x, (textLine ?? { y: clip.y + 200 }).y)
   await hold(false)
   ok('snapshot: a press removes the picture at once', shownAgain && (await overlayCount()) === 0)
   await sleep(1500)
   // 3. A stale picture is never shown: after typing, the next return paints live.
+  const focusState = () => page1.evaluate(() => { const a = document.activeElement; return `${a?.tagName}.${String(a?.className).slice(0, 40)} editor=${Boolean(a?.closest?.('.cm-content'))} overlays=${document.querySelectorAll('.tab-snapshot').length}` })
+  // The press above puts the caret into the note (waited for, not assumed): typing must then land in the note.
+  await until(async () => page1.evaluate(() => Boolean(document.activeElement?.closest?.('.cm-content'))), 5000)
+  const focusBefore = await focusState()
   await page1.keyboard.type('QQ')
   await sleep(300)
   const typed = (await page1.locator('.cm-content').innerText()).includes('QQ')
@@ -288,8 +316,9 @@ try {
   const staleShown = (await overlayCount()) > 0
   await hold(false)
   await sleep(1500)
-  ok('snapshot: after an edit the note returns live, not as a picture', typed && !staleShown)
-  ok('snapshot: the edit is in the note', (await page1.locator('.cm-content').innerText()).includes('QQ'))
+  ok('snapshot: after an edit the note returns live, not as a picture', typed && !staleShown, `typed=${typed} staleShown=${staleShown} focus before typing: ${focusBefore}; press hit: ${hit}`)
+  const finalText = await page1.locator('.cm-content').innerText()
+  ok('snapshot: the edit is in the note', finalText.includes('QQ'), `typed=${typed}, text starts: ${JSON.stringify(finalText.slice(0, 60))}, has QQ now=${finalText.includes('QQ')}`)
   ok('snapshot: memory stays bounded', Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots)) <= 5)
   await shot(page1, '1-after-switches')
   await app1.quit()

@@ -310,9 +310,9 @@ fun CourseScreen(model: CompanionModel) {
                         OutlinedTextField(target, { target = it }, label = { Text(t(R.string.target_average)) }, modifier = Modifier.weight(1f), singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                         OutlinedTextField(weight, { weight = it }, label = { Text(t(R.string.next_weight)) }, modifier = Modifier.weight(1f), singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
-                    val goal = target.replace(',', '.').toDoubleOrNull()
-                    val factor = weight.replace(',', '.').toDoubleOrNull()
-                    if (goal != null && goal.isFinite() && goal in 1.0..6.0 && factor != null && factor.isFinite() && factor > 0) {
+                    val goal = parseMarkField(target)
+                    val factor = parseWeightField(weight)
+                    if (goal != null && factor != null) {
                         val result = wunschnote(countingMarks(scenario.marks), goal, factor)
                         Text(when { result.alreadyMet -> t(R.string.your_current_scenario_already_reaches_this_targe); !result.achievable -> t(R.string.this_target_cannot_be_reached_with_one_mark_at_t); else -> t(R.string.needed_next_half_mark, uiMark(result.needed, decimals), uiMark(result.neededHalf, decimals)) }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp))
                         if (model.desk.showPluspunkte && course.promotion && result.pluspunkteAfter != null) Text(t(R.string.promotion_points_3, uiPlus(result.pluspunkteBefore ?: 0.0), uiPlus(result.pluspunkteAfter ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
@@ -329,7 +329,7 @@ fun CourseScreen(model: CompanionModel) {
     }
     if (adding) {
         var title by rememberSaveable { mutableStateOf("") }; var mark by rememberSaveable { mutableStateOf("") }; var factor by rememberSaveable { mutableStateOf("1") }
-        val number = mark.replace(',', '.').toDoubleOrNull(); val w = factor.replace(',', '.').toDoubleOrNull()
+        val number = parseMarkField(mark); val w = parseWeightField(factor)
         AlertDialog(onDismissRequest = { adding = false }, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(t(R.string.add_a_local_mark), style = MaterialTheme.typography.headlineSmall) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(t(R.string.only_used_for_your_scenario), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -337,7 +337,7 @@ fun CourseScreen(model: CompanionModel) {
                 OutlinedTextField(mark, { mark = it }, label = { Text(t(R.string.mark_1_to_6)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 OutlinedTextField(factor, { factor = it }, label = { Text(t(R.string.weight_3)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             }
-        }, confirmButton = { TextButton(onClick = { model.addHypothetical(course.courseId, title.ifBlank { t(R.string.local_mark) }, number!!, w!!); adding = false }, enabled = number != null && number.isFinite() && number in 1.0..6.0 && w != null && w.isFinite() && w > 0) { Text(t(R.string.add)) } }, dismissButton = { TextButton(onClick = { adding = false }) { Text(t(R.string.cancel)) } })
+        }, confirmButton = { TextButton(onClick = { model.addHypothetical(course.courseId, title.ifBlank { t(R.string.local_mark) }, number!!, w!!); adding = false }, enabled = number != null && w != null) { Text(t(R.string.add)) } }, dismissButton = { TextButton(onClick = { adding = false }) { Text(t(R.string.cancel)) } })
     }
     if (customize) {
         var alias by rememberSaveable { mutableStateOf(courseAlias(course.label, model.desk.courseAliases)) }
@@ -423,7 +423,7 @@ fun SchoolRecordScreen(model: CompanionModel, page: Page) {
                 val absences = model.snapshot.absences.filter { "${it.subject} ${it.reason} ${it.dateFrom}".contains(query, true) && when (filter) { "open" -> it.isOpen(); "excused" -> !it.isOpen(); else -> true } }
                     .sortedWith(compareBy<SchoolAbsence> { if (absenceTargetId(it) in model.highlightIds) 0 else 1 }.thenByDescending { parseDisplayDate(it.dateFrom) ?: java.time.LocalDate.MIN }.thenBy { it.hourFrom })
                 // Older reads could give two reports of a double lesson the same id; keys stay unique.
-                val keyed = absences.withIndex().groupBy { absenceTargetId(it.value) }.flatMap { (key, rows) -> rows.mapIndexed { at, row -> row.index to if (at == 0) key else "$key:$at" } }.sortedBy { it.first }.map { it.second }
+                val keyed = absences.uniqueKeys(::absenceTargetId)
                 if (absences.isEmpty() && query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) item(key = "loading") { SkeletonRows(3, t(R.string.loading_absences)) }
                 else if (absences.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.EventAvailable, t(R.string.no_absences_to_show), t(R.string.your_available_absence_records_and_deadlines_wil)) }
                 itemsIndexed(absences, key = { index, _ -> keyed[index] }) { index, absence ->
@@ -475,8 +475,9 @@ fun SchoolRecordScreen(model: CompanionModel, page: Page) {
                     }
                 } else {
                 val messages = model.snapshot.messages.filter { "${it.title} ${it.body}".contains(query, true) }.sortedBy { if (messageTargetId(it) in model.highlightIds) 0 else 1 }
+                val messageKeys = messages.uniqueKeys(::messageTargetId)
                 if (messages.isNotEmpty()) item(key = "messages-head") { SectionLabel(t(R.string.messages), count = messages.size) }
-                itemsIndexed(messages, key = { _, it -> messageTargetId(it) }) { index, message ->
+                itemsIndexed(messages, key = { index, _ -> messageKeys[index] }) { index, message ->
                     val headline = messageHeadline(message.title, message.body)
                     val body = if (genericAppointmentTitle(message.title) && cleanSchulnetzText(message.body) == headline) "" else message.body
                     GroupItem(index, messages.size) { ExpandableRecord(shownText(headline).ifBlank { t(R.string.school_message) }, body, message.at, messageTargetId(message) in model.highlightIds) }
@@ -485,14 +486,16 @@ fun SchoolRecordScreen(model: CompanionModel, page: Page) {
                 if (announcements.isNotEmpty()) item(key = "announcements-head") { SectionLabel(t(R.string.announcements), count = announcements.size) }
                 itemsIndexed(announcements, key = { index, body -> "announcement:$index:${body.take(48)}" }) { index, body -> GroupItem(index, announcements.size) { ExpandableRecord(t(R.string.announcement_item), body) } }
                 val events = model.snapshot.events.filter { !it.isLesson() && "${it.label} ${it.comment}".contains(query, true) }.sortedBy { it.start }
+                val eventKeys = events.uniqueKeys { "update:${lessonTargetId(it)}" }
                 if (events.isNotEmpty()) item(key = "events-head") { SectionLabel(t(R.string.school_events), count = events.size) }
-                itemsIndexed(events, key = { _, it -> "update:${lessonTargetId(it)}" }) { index, event ->
+                itemsIndexed(events, key = { index, _ -> eventKeys[index] }) { index, event ->
                     val entry = AgendaEntry("school:${lessonTargetId(event)}", preferredEventTitle(event), if (event.isExamLike()) AgendaKind.Exam else AgendaKind.Event, parseDisplayDate(event.start) ?: today, eventClock(event), detail = dueLabel(event.start), school = event)
                     AgendaRow(model, entry, railPosition(index, events.size), showDay = true) { selected = entry }
                 }
                 val vacations = model.snapshot.vacations.filter { it.name.contains(query, true) }
+                val vacationKeys = vacations.uniqueKeys { "vacation:${it.id}" }
                 if (vacations.isNotEmpty()) item(key = "vacations-head") { SectionLabel(t(R.string.holidays), count = vacations.size) }
-                itemsIndexed(vacations, key = { _, it -> "vacation:${it.id}" }) { index, vacation -> GroupItem(index, vacations.size) { ExpandableRecord(vacation.name, "${vacation.start} – ${vacation.end}") } }
+                itemsIndexed(vacations, key = { index, _ -> vacationKeys[index] }) { index, vacation -> GroupItem(index, vacations.size) { ExpandableRecord(vacation.name, "${vacation.start} – ${vacation.end}") } }
                 if (messages.isEmpty() && announcements.isEmpty() && events.isEmpty() && vacations.isEmpty()) item(key = "empty") {
                     if (query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) SkeletonRows(3, t(R.string.loading_updates))
                     else EmptyState(Icons.Outlined.Forum, t(R.string.all_quiet_here), t(R.string.school_announcements_messages_and_dates_will_app))

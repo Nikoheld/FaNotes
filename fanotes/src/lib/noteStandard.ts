@@ -1,5 +1,5 @@
 import { INK_MAX_VIEW_QUALITY_ZOOM, INK_MIN_INLINE_QUALITY } from './paperGrow'
-import { emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd } from './famd'
+import { emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import type { PageStats } from './pageStats'
 
 export const CURRENT_NOTE_INK_QUALITY = INK_MIN_INLINE_QUALITY
@@ -141,3 +141,13 @@ export const convertNoteSourceToCurrentStandard = (
     note: converted,
   }
 }
+
+/**
+ * True when the note open in the editor no longer has the text a bulk rewrite read from disk. Only the visible
+ * text counts (the payload and trailing whitespace are not part of what the editor holds). A note that is not open
+ * has no `current` and cannot be stale. The rewrite must then leave the file alone: it would otherwise put the
+ * older text over what the user typed, and autosave may already have written it, so nothing would bring it back.
+ */
+export const noteEditedSinceRead = (readMarkdown: string, current: string | null | undefined): boolean => (
+  typeof current === 'string' && stripFamdPayload(current) !== stripFamdPayload(readMarkdown)
+)

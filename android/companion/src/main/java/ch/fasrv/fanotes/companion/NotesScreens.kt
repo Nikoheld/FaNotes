@@ -177,11 +177,12 @@ fun NotesScreen(model: CompanionModel) {
         val nodes = remember(mode, model.notes, model.tree) { if (mode == "browse") model.notes else flattenNotes(model.tree).sortedByDescending { it.modifiedAt } }
         ScreenList {
             if (query.isNotBlank()) {
+                val docKeys = docs.uniqueKeys { "doc:${it.path}:${it.page}:${it.label}" }
                 if (searching) item(key = "searching") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp), trackColor = LocalCompanionSemantics.current.sunken) }
                 if (searchError != null) item(key = "search-error") { InfoBanner(t(R.string.search_unavailable), shownText(searchError), error = true) }
                 if (!searching && results.isEmpty() && docs.isEmpty() && searchError == null) item(key = "search-empty") { EmptyState(Icons.Outlined.SearchOff, t(R.string.no_matching_notes), t(R.string.search_by_title_note_text_or_an_existing_handwri)) }
                 item(key = "doc-status") { DocIndexStatusLine(model.docStatus, Modifier.padding(vertical = 4.dp)) }
-                itemsIndexed(docs, key = { _, it -> "doc:${it.path}:${it.page}:${it.label}" }) { index, hit ->
+                itemsIndexed(docs, key = { index, _ -> docKeys[index] }) { index, hit ->
                     GroupItem(index, docs.size) { DocHitRow(hit) { model.openNote(hit.path, DocTarget(hit.page, hit.label, query.trim())) } }
                 }
                 if (docs.isNotEmpty() && results.isNotEmpty()) item(key = "doc-gap") { Spacer(Modifier.height(12.dp)) }

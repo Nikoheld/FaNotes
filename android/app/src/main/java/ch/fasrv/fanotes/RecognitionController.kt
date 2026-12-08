@@ -439,21 +439,11 @@ class RecognitionController(
     // ---- GlyphenWerk capture ----
 
     fun saveGlyph(sample: GlyphSample) {
-        val merged = (model.glyphSamples.value + sample).takeLast(4_000)
-        model.glyphSamples.value = merged
-        scope.launch(Dispatchers.IO) {
-            graph.writeGlyphLibrary(encodeGlyphLibrary(merged))
-            graph.handwritingLearning.request()
-        }
+        scope.launch { model.editGlyphLibrary { (it + sample).takeLast(4_000) } }
     }
 
     fun removeGlyph(id: String) {
-        val merged = model.glyphSamples.value.filterNot { it.id == id }
-        model.glyphSamples.value = merged
-        scope.launch(Dispatchers.IO) {
-            graph.writeGlyphLibrary(encodeGlyphLibrary(merged))
-            graph.handwritingLearning.request()
-        }
+        scope.launch { model.editGlyphLibrary { list -> list.filterNot { it.id == id } } }
     }
 
     // ---- Model download ----

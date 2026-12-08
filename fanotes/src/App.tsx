@@ -146,7 +146,7 @@ import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
-import { convertNoteSourceToCurrentStandard } from './lib/noteStandard'
+import { convertNoteSourceToCurrentStandard, noteEditedSinceRead } from './lib/noteStandard'
 import { applySimpleLatexButton, noteExportBaseName, type SimpleLatexButton, type SimpleLatexOperands } from './lib/simpleLatex'
 import type { NoteExportKind } from './components/NoteExportDialog'
 import type { NoteExportOptions } from './lib/noteExport/types'
@@ -240,6 +240,7 @@ import {
   linkedNoteParent,
   linkedNotePreferredName,
   newNoteLinkId,
+  noteLinksLoadedFor,
   NOTE_LINK_STYLES,
   placeNewNoteLink,
   removeNoteLink,
@@ -3212,8 +3213,9 @@ export default function App({ startupBootstrap }: AppProps) {
             source = markdown
           }
         }
+        // Also for a clean tab: the user may have typed (and autosave written) while the ink was read above.
         const latest = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
-        if (live !== null && latest !== markdown) {
+        if (noteEditedSinceRead(markdown, latest)) {
           skipped += 1
           continue
         }
@@ -4830,6 +4832,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const path = activePathRef.current
     if (!path) return
     if (!await requestConfirm('Verlinkung wirklich entfernen? Die verlinkte Notiz bleibt im Vault.', { title: 'Verlinkung entfernen' })) return
+    // Another note came up while the question was open: its list is not this note's.
+    if (activePathRef.current !== path) return
     try {
       const links = removeNoteLink(noteLinksRef.current, link.id)
       await persistNoteLinks(path, links)
@@ -4873,8 +4877,9 @@ export default function App({ startupBootstrap }: AppProps) {
         aspect: point.aspect,
         style: noteLinkStyle,
       }, { targetPath: created.relativePath })
-      await persistNoteLinks(sourcePath, [...noteLinksRef.current, link])
-      setSelectedNoteLinkId(link.id)
+      // Not noteLinksRef as it is now: the user may have opened another note while the new one was created.
+      await persistNoteLinks(sourcePath, [...noteLinksLoadedFor(noteLinksPathRef.current, sourcePath, noteLinksRef.current), link])
+      if (activePathRef.current === sourcePath) setSelectedNoteLinkId(link.id)
       setNoteLinkPlacing(false)
       toast('Verlinkung gesetzt. Tippen öffnet die neue Notiz.', 'success')
     } catch (error) {

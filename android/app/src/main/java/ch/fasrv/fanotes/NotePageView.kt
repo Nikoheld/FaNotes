@@ -1056,7 +1056,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         if (slotRowPx <= 0) return false
         val at = IntArray(2)
         getLocationInWindow(at)
-        val top = rootWindowInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())?.top ?: 0
+        // WindowInsets.Type is API 30; the app supports 29.
+        val top = androidx.core.view.ViewCompat.getRootWindowInsets(this)
+            ?.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.systemBars())?.top ?: 0
         return at[1] <= top + dp(2)
     }
 
