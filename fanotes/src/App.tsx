@@ -7230,6 +7230,11 @@ export default function App({ startupBootstrap }: AppProps) {
         setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
           ? current
           : { key: current.key + 1, documents: [...current.documents, document] })
+      } else if (tabsRef.current.some((item) => item.path === targetPath)) {
+        // The user moved on to another tab while the file was imported. The note is still open and may hold text that
+        // is not saved yet: put the marker into that text (its own autosave writes it) instead of into the file on disk,
+        // which would overwrite the unsaved text or lose the marker.
+        updateContentFor(targetPath, attachWorksheet(noteContentFlushed(targetPath), document.id))
       } else {
         const currentContent = await window.fanotes.readFile(targetPath)
         await window.fanotes.writeFile(targetPath, attachWorksheet(currentContent, document.id))
@@ -7240,7 +7245,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       setWorksheetImportBusy(false)
     }
-  }, [activeTab, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContent, worksheetImportBusy])
+  }, [activeTab, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContent, updateContentFor, worksheetImportBusy])
 
   const attachImportedWorksheet = useCallback(async (document: WorksheetDocument) => {
     const targetPath = activePathRef.current

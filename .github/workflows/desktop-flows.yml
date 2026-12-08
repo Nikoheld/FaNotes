@@ -290,6 +290,8 @@ jobs:
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
         run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
+      - name: Worksheet imported into a note the user switched away from keeps that note's unsaved text
+        run: npm run check:worksheet-import-inactive || { echo "::warning::worksheet import check failed once; retrying"; npm run check:worksheet-import-inactive; }
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
