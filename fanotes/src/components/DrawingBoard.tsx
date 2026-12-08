@@ -1087,6 +1087,8 @@ export type DrawingBoardProps = {
   inline?: boolean
   /** Enables pointer input without replacing or hiding the keyboard editor. */
   inputActive?: boolean
+  /** The note's saved page has not been read yet: a stroke drawn now is kept and replayed once it is in (it would be overwritten otherwise). */
+  inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
   /** Returns true only when the Markdown was actually inserted into an open note. */
   onInsertMarkdown: (markdown: string) => boolean | Promise<boolean>
@@ -1703,6 +1705,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   className = '',
   inline = false,
   inputActive = true,
+  inkPending = false,
   onSaveDrawing,
   onInsertMarkdown,
   onSettingsChange,
@@ -1809,7 +1812,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
   }
   /** False while a packed page is still becoming strokes, and until its first paint finishes. */
-  const inkReadyRef = useRef(true)
+  const inkReadyRef = useRef(!inkPending)
+  const inkPendingRef = useRef(inkPending)
+  inkPendingRef.current = inkPending
   const inkHydratingRef = useRef(false)
   /**
    * Set while the heavy page this board just loaded has not shown its first
@@ -3327,7 +3332,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? inkWindowShift(held.topPx, topPx, pixelHeight)
       : null
     const markInkPainted = () => {
-      if (!inkHydratingRef.current) markInkReadyRef.current()
+      // The first paint of an empty board is not the note's page while its saved ink is still being read.
+      if (!inkHydratingRef.current && !inkPendingRef.current) markInkReadyRef.current()
       // For the tab snapshot: when the page last showed its ink (an empty page paints nothing worth waiting for).
       if (inline && strokesRef.current.length > 0) boardRef.current?.setAttribute('data-ink-painted-at', String(performance.now()))
     }
@@ -4212,6 +4218,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })()
     return () => { cancelled = true }
   }, [bumpInkRevision, clearRecognitionScope, drawingId, initialDrawingJson, packedInk, setDirty, updateHistoryState])
+
+  // A board opened for a note switch holds no page until the note's ink is read; the pen waits for it (strokes made
+  // meanwhile are kept by the pointer-down and replayed). A read with no ink makes the empty page the note's.
+  useEffect(() => {
+    if (inkPending) {
+      // A read that never answers must not leave the pen dead.
+      const timer = window.setTimeout(() => { if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current() }, 10_000)
+      return () => window.clearTimeout(timer)
+    }
+    if (!initialDrawingJson && !inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
+    return undefined
+  }, [inkPending, initialDrawingJson])
 
   useEffect(() => {
     if (!initialDrawingJson && !mathSolverHistoryRef.current.length) {
@@ -6928,6 +6946,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return true
   }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
 
+  /** Test-only: a check sets `window.__inkDropTrace = []` and reads which guard ended a pointer-down without a stroke. Costs one property read. */
+  const traceInkDrop = (reason: string): undefined => {
+    const trace = (window as { __inkDropTrace?: string[] }).__inkDropTrace
+    if (Array.isArray(trace)) trace.push(reason)
+    return undefined
+  }
   /**
    * A press that only taps (a stamp, a tap tool, a section header) never opens a stroke: the pointer session it
    * began is closed again here. `settle` also clears the gesture flag and, for a pen or finger, lets go of a focus
@@ -6978,8 +7002,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // An eraser on that partial model would delete ink the pointer never touched.
     // A page that could not be read stays read-only: strokes drawn on the
     // empty board would replace the ink the note still holds.
-    if (overlayInert(inline, inputActive) || !overlayHitEnabled(inputActive)) return
-    if (hitTestChrome(event.clientX, event.clientY)) return
+    traceInkDrop('down')
+    if (overlayInert(inline, inputActive) || !overlayHitEnabled(inputActive)) return traceInkDrop('overlay-inert')
+    if (hitTestChrome(event.clientX, event.clientY)) return traceInkDrop('chrome')
+    if (inkLoadFailedRef.current) traceInkDrop('load-failed')
     if (inkLoadFailedRef.current) {
       // Said once per press, not silently dropped.
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
@@ -6989,6 +7015,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // would be dropped by that restore (so it is not buffered for a replay either).
     if (exportingCanvasRef.current || restoringCanvasRef.current) return
     if (!inkReadyRef.current) {
+      traceInkDrop('ink-not-ready')
       // Still restoring: keep a pen or mouse stroke and replay it when the page is ready.
       const pointerType = event.pointerType
       if ((pointerType === 'pen' || pointerType === 'mouse') && !pendingInkPointerRef.current && (pointerType === 'pen' || event.button === 0)) {
@@ -7029,7 +7056,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Picking points for "through two points": a tap marks a point, it never inks or selects.
     if (draftingPickRef.current && handleDraftingPick(event)) return
     // A pen-down on the body of a ruler or set square never inks: the body is a handle.
-    if (toolBodyUnderPointerRef.current(event.nativeEvent)) return
+    if (toolBodyUnderPointerRef.current(event.nativeEvent)) return traceInkDrop('tool-body')
     // Palm rejection while the pen hovers in range: the hand lands before the tip does.
     if (event.pointerType === 'touch' && isPenNearPalmWindow(lastPenNearRef.current, performance.now())) {
       if (event.cancelable) event.preventDefault()
@@ -7063,7 +7090,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const buttonAction = event.pointerType === 'pen' && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
       ? 'eraser'
       : tabletButtonActionFromPointer(effectiveButtonsRef.current, event.nativeEvent, asStylus)
-    if (!buttonIdentity && event.button !== 0 && event.pointerType !== 'pen') return
+    if (!buttonIdentity && event.button !== 0 && event.pointerType !== 'pen') return traceInkDrop('button')
     if (buttonIdentity && buttonAction === 'os') return
     // Command actions (tool.*, construction.*, ...) run from the bindings runtime on the press itself; here they only must not ink.
     if (buttonIdentity && (buttonAction === 'none' || buttonAction === 'undo' || buttonAction === 'redo' || buttonAction === 'pan' || isCommandAction(buttonAction))) {
@@ -7108,11 +7135,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     if (activePointerRef.current !== null) {
-      if (activePointerRef.current === event.pointerId) return
-      if (!shouldAllowNewInkPointer(inkSessionRef.current, event, now)) return
+      if (activePointerRef.current === event.pointerId) return traceInkDrop('same-active-pointer')
+      if (!shouldAllowNewInkPointer(inkSessionRef.current, event, now)) return traceInkDrop('cross-pointer')
       forceEndActivePointerRef.current('cross-device')
     }
-    if (shouldIgnoreUnmappedPointerAfterPen(event.pointerType, lastPenContactRef.current, now, Boolean(buttonIdentity))) return
+    if (shouldIgnoreUnmappedPointerAfterPen(event.pointerType, lastPenContactRef.current, now, Boolean(buttonIdentity))) return traceInkDrop('after-pen')
     if (event.pointerType === 'pen') {
       lastPenContactRef.current = now
       markPenContact(true)
