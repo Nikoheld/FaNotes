@@ -217,6 +217,8 @@ type PaperViewProps = {
   openZoom?: (paneWidth: number) => number
 }
 
+const WHEEL_ARM_MS = 200
+
 export function PaperView({ children, className = '', viewKey, showHud = true, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
   const openZoomRef = useRef(openZoom)
   openZoomRef.current = openZoom
@@ -337,13 +339,13 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       ownCamera()
       userInteracted = true
     }
-    const armGesture = () => {
+    const armGesture = (holdMs = 0) => {
       gestureArm = 1
       if (gestureTimer) window.clearTimeout(gestureTimer)
       gestureTimer = window.setTimeout(() => {
         gestureTimer = 0
         gestureArm = 0
-      }, 0)
+      }, holdMs)
     }
     const rememberedSpotReachable = () => (
       !remembered
@@ -621,7 +623,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       if (touchPanned) touchMomentumUntil = performance.now() + 2500
       touchPanned = false
     }
-    const markWheel = () => { armGesture() }
+    // The browser scrolls a wheel turn on the compositor and fires the scroll event on a later frame, after a zero-delay
+    // timer has run: a turn armed for one task was never seen as the user's camera, so a note scrolled by the wheel
+    // alone saved nothing and reopened at its old spot.
+    const markWheel = () => { armGesture(WHEEL_ARM_MS) }
     const markClick = () => { armGesture() }
     const markKeyInteraction = (event: KeyboardEvent) => {
       if (!isPaperViewTakeoverKey(event)) return
