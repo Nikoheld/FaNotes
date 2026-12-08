@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.famd.withLocalPageStats
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.schulnetz.safeLogToken
 import ch.fasrv.fanotes.json.jsonNumber
+import ch.fasrv.fanotes.json.jsonObject
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
@@ -204,6 +205,14 @@ interface SyncHost {
     suspend fun remove(path: String)
     suspend fun readState(vaultId: String): String?
     suspend fun writeState(vaultId: String, json: String?)
+
+    /**
+     * Where the engine keeps the merge base of a note (the version both devices last had), one small record per
+     * [slot]. A host that cannot keep them returns null and ignores writes: a clash of that note then keeps both
+     * copies instead of merging (the safe answer).
+     */
+    suspend fun readMergeBase(slot: String): String? = null
+    suspend fun writeMergeBase(slot: String, json: String?) {}
     suspend fun readSecrets(): String?
     suspend fun writeSecrets(json: String?)
 
@@ -341,6 +350,7 @@ private data class MetaBase(val revision: Long, val sha256: String, val text: St
 
 /** A metadata file larger than this is not kept as a base; its clashes are settled without one. */
 private const val MAX_META_BASE_BYTES = 256 * 1024
+private const val MAX_NOTE_BASE_BYTES = 8 * 1024 * 1024
 /** All bases of a vault together; the state file is written on every cycle. */
 private const val MAX_META_BASES_TOTAL = 2 * 1024 * 1024
 
@@ -389,6 +399,8 @@ class SyncEngine(
     private var keys: SyncKeys? = null
     private var vaultSecretBase64: String? = null
     private var vaultId: String? = null
+    /** Note id -> "revision:sha256" of the base already stored this session (a base is not written twice). */
+    private val keptNoteBases = HashMap<String, String>()
     private var engineState: EngineState? = null
     private var disposed = false
     private var queued = false
@@ -1249,14 +1261,19 @@ class SyncEngine(
                 idIndex.remove(entry.id)
                 return ApplyResult("noop", knownPath)
             }
-            if (local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256)) {
+            // Unchanged here, apart from what never counts as an edit (a new timestamp, a re-rendered preview): the delete applies.
+            if (local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
+                    (base.contentSha256.isNotEmpty() && local.identity == base.contentSha256))
+            ) {
                 currentHost.remove(knownPath)
                 table.files.remove(knownPath)
                 idIndex.remove(entry.id)
+                dropNoteBase(entry.id, currentHost)
                 return ApplyResult("removed", knownPath)
             }
             // Edited here after another device deleted it: keep ours and re-upload over the tombstone.
-            table.files[knownPath] = base.copy(revision = entry.revision, sha256 = "")
+            // The stored identity goes too, or the push would take the file for unchanged and it would stay on this device only.
+            table.files[knownPath] = base.copy(revision = entry.revision, sha256 = "", contentSha256 = "")
             log("info", "“$knownPath” was deleted elsewhere but changed here. The local copy stays.")
             return ApplyResult("noop", knownPath)
         }
@@ -1301,10 +1318,11 @@ class SyncEngine(
                 local.kind == NoteSyncKind.BLANK,
             )
             if (local.sha256 == meta.sha256) keepMetaBase(table, path, entry.revision, meta.sha256, local.bytes)
+            keepNoteBase(path, entry.id, entry.revision, meta.sha256, local.bytes, syncKeys, currentHost)
             idIndex[entry.id] = path
             return ApplyResult("noop", path)
         }
-        val changedLocal = local?.takeIf { snapshot ->
+        var changedLocal = local?.takeIf { snapshot ->
             base == null || snapshot.kind == NoteSyncKind.UNREADABLE || (
                 // The bytes of the base itself are never a local change, whatever an older identity hash says.
                 snapshot.sha256 != base.sha256 && snapshot.rawSha256 != base.sha256 &&
@@ -1340,6 +1358,7 @@ class SyncEngine(
                     val stat = currentHost.scan().firstOrNull { it.path == path }
                     table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, local.bytes.size.toLong(), stat?.mtimeMs ?: 0L, plainIdentity, local.kind == NoteSyncKind.BLANK)
                     keepMetaBase(table, path, download.revision, meta.sha256, plain)
+                    keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                     idIndex[entry.id] = path
                     return ApplyResult("noop", path)
                 }
@@ -1408,6 +1427,56 @@ class SyncEngine(
                         }
                     }
                 }
+                // Both devices changed a note: merged against the version they last shared when that is provably lossless
+                // (the desktop's rules, AutoMerge.kt / FanoteMerge.kt); anything else keeps both copies below.
+                if (local != null && changedLocal != null && !storyAdopt && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT &&
+                    metaPolicy == null && noteMergeable(path)
+                ) {
+                    var merged: ByteArray? = null
+                    var remoteHoldsLocal = false
+                    if (base != null && base.contentSha256.isNotEmpty() && plainIdentity == base.contentSha256) {
+                        // The server's version differs from the one this device synced only in what is no edit (a preview,
+                        // page statistics): the local edit stays on top of it and is uploaded next.
+                        if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                        table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
+                        keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
+                        idIndex[entry.id] = path
+                        return ApplyResult("noop", path)
+                    }
+                    if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
+                        val baseRecord = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }
+                        val generator = try { ch.fasrv.fanotes.fanote.openFanote(local.bytes).manifest.generator } catch (_: Exception) { null }
+                        val outcome = if (baseRecord != null && generator != null) mergeFanote(baseRecord, local.bytes, plain, generator, ch.fasrv.fanotes.vault.isoMillis(options.now())) else null
+                        when (outcome) {
+                            is FanoteMergeOutcome.Merged -> merged = outcome.bytes
+                            FanoteMergeOutcome.Remote -> remoteHoldsLocal = true
+                            null -> Unit
+                        }
+                    } else {
+                        val localCanonical = canonicalSyncBytes(path, local.bytes)
+                        if (sameTextIgnoringLineEndings(strictText(localCanonical) ?: "\u0000local", strictText(plain) ?: "\u0000remote")) {
+                            // The same note with other line endings (a Windows editor) or a byte-order mark: not a conflict.
+                            remoteHoldsLocal = true
+                        } else {
+                            val result = loadNoteBase(path, base, syncKeys, currentHost)?.let { mergeNoteStrict(it, localCanonical, plain) }
+                            if (result != null && result.contentEquals(plain)) remoteHoldsLocal = true
+                            else if (result != null) merged = withLocalPageStats(result, local.bytes, path)
+                        }
+                    }
+                    val mergedBytes = merged
+                    if (mergedBytes != null) {
+                        if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                        currentHost.writeIfUnchanged(path, mergedBytes, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
+                        // The base is the remote revision with the remote size and no mtime, so the push uploads the merge.
+                        table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
+                        keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
+                        idIndex[entry.id] = path
+                        log("info", "“$path” was changed on both devices; the changes were merged.")
+                        return ApplyResult("written", path)
+                    }
+                    // Everything this device had is in the server's version already.
+                    if (remoteHoldsLocal) changedLocal = null
+                }
                 // A blank version over this device's unchanged note is the other device's deliberate clear (the server
                 // takes a blank upload only with the clear flag). It applies without a conflict copy; the old version
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
@@ -1441,6 +1510,7 @@ class SyncEngine(
                 }
                 rememberStoryBase(path, download.revision, plain)
                 keepMetaBase(table, path, download.revision, meta.sha256, plain)
+                keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                 table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, stat.size, stat.mtimeMs, storedIdentity, storedKind == NoteSyncKind.BLANK)
                 idIndex[entry.id] = path
                 return ApplyResult(result, path)
@@ -1608,6 +1678,78 @@ class SyncEngine(
         if (base == null || stored.revision != base.revision || stored.sha256 != base.sha256) return null
         val bytes = stored.text.toByteArray(Charsets.UTF_8)
         return bytes.takeIf { sha256Hex(it) == stored.sha256 }
+    }
+
+    /** Notes whose clash is merged against a remembered base: `.fanote`, `.famd`, `.md` (not data files or stories). */
+    private fun noteMergeable(path: String): Boolean =
+        (ch.fasrv.fanotes.vault.isFanotePath(path) || isFamdSyncPath(path)) && !isMetaJsonPath(path) && storyRoleOf(path) == null
+
+    private fun noteBaseSlot(id: String): String = sha256Hex("fanotes-sync-merge-base\n${vaultId.orEmpty()}\n$id".toByteArray(Charsets.UTF_8))
+
+    /**
+     * Remembers revision [revision] of a note (the bytes the server holds, SHA-256 [sha256]) as the base of its next
+     * three-way merge: the canonical bytes of a text note, the manifest facts and text entries of a `.fanote`. Best
+     * effort: without a base the next clash keeps both copies.
+     */
+    private suspend fun keepNoteBase(path: String, id: String, revision: Long, sha256: String, bytes: ByteArray, syncKeys: SyncKeys, currentHost: SyncHost) {
+        if (!noteMergeable(path) || sha256.isEmpty()) return
+        val key = "$revision:$sha256"
+        if (keptNoteBases[id] == key) return
+        try {
+            val stored: ByteArray? = if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
+                if (bytes.size > MAX_FANOTE_MERGE_BYTES || sha256Hex(bytes) != sha256) null else buildFanoteBase(bytes, sha256)
+            } else {
+                if (bytes.size > MAX_NOTE_BASE_BYTES) null else canonicalSyncBytes(path, bytes).takeIf { sha256Hex(it) == sha256 }
+            }
+            val slot = noteBaseSlot(id)
+            if (stored == null) {
+                keptNoteBases.remove(id)
+                currentHost.writeMergeBase(slot, null)
+                return
+            }
+            val record = jsonObject(
+                "v" to JsonValue.Num("1", 1.0),
+                "id" to jsonString(id),
+                "revision" to JsonValue.Num(revision.toString(), revision.toDouble()),
+                "sha256" to jsonString(sha256),
+                "blob" to jsonString(java.util.Base64.getEncoder().encodeToString(encryptBytes(syncKeys, id, stored))),
+            )
+            currentHost.writeMergeBase(slot, record.stringify())
+            keptNoteBases[id] = key
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            keptNoteBases.remove(id)
+        } catch (_: OutOfMemoryError) {
+            keptNoteBases.remove(id)
+        }
+    }
+
+    /** The base of [path] when it is exactly the version [base] names, else null. */
+    private suspend fun loadNoteBase(path: String, base: LocalBase?, syncKeys: SyncKeys, currentHost: SyncHost): ByteArray? {
+        if (base == null || base.sha256.isEmpty() || !noteMergeable(path)) return null
+        return try {
+            val raw = currentHost.readMergeBase(noteBaseSlot(base.id)) ?: return null
+            val record = parseJson(raw) as? JsonValue.Obj ?: return null
+            if (record.double("v") != 1.0 || record.string("id") != base.id || record.double("revision")?.toLong() != base.revision || record.string("sha256") != base.sha256) return null
+            val bytes = decryptBytes(syncKeys, base.id, java.util.Base64.getDecoder().decode(record.string("blob") ?: return null))
+            // A text note's base is the version itself; a `.fanote` base names the archive it came from (checked on parse).
+            if (!ch.fasrv.fanotes.vault.isFanotePath(path) && sha256Hex(bytes) != base.sha256) null else bytes
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun dropNoteBase(id: String, currentHost: SyncHost) {
+        keptNoteBases.remove(id)
+        try {
+            currentHost.writeMergeBase(noteBaseSlot(id), null)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+        }
     }
 
     /** True when [path] no longer holds [snapshot] (an editor saved meanwhile) or cannot be read. */
@@ -2202,6 +2344,7 @@ class SyncEngine(
                 cleared.remove(entry.path)
                 rememberStoryBase(entry.path, revision, bytes)
                 keepMetaBase(table, entry.path, revision, hash, bytes)
+                keepNoteBase(entry.path, id, revision, hash, bytes, syncKeys, currentHost)
                 table.files[entry.path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, identity, blank)
                 if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.")
                 return "uploaded"
@@ -2364,6 +2507,7 @@ class SyncEngine(
         return try {
             api.remove(active, base.id, base.revision)
             table.files.remove(path)
+            host?.let { dropNoteBase(base.id, it) }
             "deleted"
         } catch (error: SyncApiError) {
             if (error.conflict) {
@@ -2596,6 +2740,9 @@ class SyncEngine(
         // An account that never took these notes over (the hold was not lifted) leaves them with their owner.
         val held = engineState?.takeIf { it.foreignVault != null && it.foreignAccountId != null }
         val former = if (held != null) FormerAccount(held.foreignAccountId!!, held.foreignVault!!) else session?.let { FormerAccount(it.accountId, it.email) }
+        // The remembered merge bases are note content sealed with this session's key: they go with it.
+        if (!keepState) host?.let { current -> engineState?.files?.values?.toList()?.forEach { dropNoteBase(it.id, current) } }
+        keptNoteBases.clear()
         session = null
         keys = null
         vaultSecretBase64 = null

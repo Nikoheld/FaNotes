@@ -1226,6 +1226,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint(vaultId) + ".json")
             if (json == null) file.delete() else file.writeText(json)
         }
+        override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
+        override suspend fun writeMergeBase(slot: String, json: String?) {
+            val file = File(stateDir, fingerprint("merge-base:$slot") + ".json")
+            if (json == null) file.delete() else file.writeText(json)
+        }
         override suspend fun readSecrets(): String? = secrets.read()
         override suspend fun writeSecrets(json: String?) { secrets.write(json) }
     }

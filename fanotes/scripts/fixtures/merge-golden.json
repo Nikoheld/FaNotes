@@ -1,0 +1,338 @@
+[
+ {
+  "name": "text/one side only",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "expected": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n"
+ },
+ {
+  "name": "text/disjoint edits",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\ntwo\nthree\nfour\nfive\nSIX\nseven\n",
+  "expected": "# Title\n\none\nTWO\nthree\nfour\nfive\nSIX\nseven\n"
+ },
+ {
+  "name": "text/same edit both sides",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "expected": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n"
+ },
+ {
+  "name": "text/same line edited differently",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\na\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\nb\nthree\nfour\nfive\nsix\nseven\n",
+  "expected": null
+ },
+ {
+  "name": "text/adjacent edits touch",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\ntwo\nTHREE\nfour\nfive\nsix\nseven\n",
+  "expected": null
+ },
+ {
+  "name": "text/one line between",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\ntwo\nthree\nFOUR\nfive\nsix\nseven\n",
+  "expected": "# Title\n\none\nTWO\nthree\nFOUR\nfive\nsix\nseven\n"
+ },
+ {
+  "name": "text/insert and delete",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nnew\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\n\none\ntwo\nthree\nfour\nfive\nseven\n",
+  "expected": "# Title\n\none\nnew\ntwo\nthree\nfour\nfive\nseven\n"
+ },
+ {
+  "name": "text/crlf lines",
+  "base": "# Title\r\n\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+  "local": "# Title\r\n\r\none\r\nTWO\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+  "remote": "# Title\r\n\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nSIX\r\nseven\r\n",
+  "expected": "# Title\r\n\r\none\r\nTWO\r\nthree\r\nfour\r\nfive\r\nSIX\r\nseven\r\n"
+ },
+ {
+  "name": "text/no final newline",
+  "base": "a\nb\nc",
+  "local": "A\nb\nc",
+  "remote": "a\nb\nC",
+  "expected": "A\nb\nC"
+ },
+ {
+  "name": "text/empty base",
+  "base": "",
+  "local": "x\n",
+  "remote": "y\n",
+  "expected": null
+ },
+ {
+  "name": "text/unicode",
+  "base": "Grüße\nÄpfel\n日本語\nemoji 😀\nend\n",
+  "local": "Grüße!\nÄpfel\n日本語\nemoji 😀\nend\n",
+  "remote": "Grüße\nÄpfel\n日本語\nemoji 😀\nEND\n",
+  "expected": "Grüße!\nÄpfel\n日本語\nemoji 😀\nEND\n"
+ },
+ {
+  "name": "text/fanotes marker without payload",
+  "base": "a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n",
+  "local": "b\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n",
+  "remote": "a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n",
+  "expected": null
+ },
+ {
+  "name": "ink/both add",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/one erases, other adds",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/both erase different",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/both add the same stroke",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/one side only",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/from empty",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=182 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=316 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/duplicate stroke refuses",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=571 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": null
+ },
+ {
+  "name": "ink/frame differs refuses",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1200,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": null
+ },
+ {
+  "name": "ink/derived key differs refuses",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=453 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"transcript\":\"x\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=438 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"transcript\":\"y\"},\"worksheets\":[]}\n",
+  "expected": null
+ },
+ {
+  "name": "ink/history kept when list matches",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=459 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"inkHistory\":[{\"n\":1}]},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=459 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"inkHistory\":[{\"n\":1}]},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/history dropped when list differs",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=459 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"inkHistory\":[{\"n\":1}]},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=444 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"inkHistory\":[{\"n\":2}]},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/later updatedAt wins",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-02T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-03T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "note\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-03T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/text and ink",
+  "base": "x\ny\nz\nw\nv\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "x\ny\nz\nw\nv\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "X\ny\nz\nw\nv\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "X\ny\nz\nw\nv\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/text conflict refuses",
+  "base": "x\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "y\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "z\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": null
+ },
+ {
+  "name": "ink/v2 both add",
+  "base": "n\n\n<!-- fanotes-famd:v2 chars=363 crc=61f01e22 -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v2 chars=545 crc=9fbb56ee -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v2 chars=545 crc=7d090b1c -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"dvK,'!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE?ZkV=!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v2 chars=727 crc=9b344e82 -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"dvK,'!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE?ZkV=!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/mixed v1 and v2",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v2 chars=545 crc=9fbb56ee -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v2 chars=727 crc=9b344e82 -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"dvK,'!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE?ZkV=!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/page stats ignored",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=325 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[],\"pageStats\":{\"pages\":1}}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=460 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[],\"pageStats\":{\"pages\":2}}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=421 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=556 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.3,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.31,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "payload/payload missing on one side refuses",
+  "base": "note\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "note\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "note\n",
+  "expected": null
+ },
+ {
+  "name": "payload/no payload anywhere merges text",
+  "base": "a\nb\nc\nd\ne\n",
+  "local": "A\nb\nc\nd\ne\n",
+  "remote": "a\nb\nc\nd\nE\n",
+  "expected": "A\nb\nc\nd\nE\n"
+ },
+ {
+  "name": "payload/paper style one side",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"grid\"}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"dots\"}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"grid\"}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"dots\"}\n"
+ },
+ {
+  "name": "payload/paper style both differ refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"grid\"}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=114 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"dots\"}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=115 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"paperStyle\":\"lines\"}\n",
+  "expected": null
+ },
+ {
+  "name": "payload/note links list one side",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n"
+ },
+ {
+  "name": "payload/unknown key",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n"
+ },
+ {
+  "name": "boxes/each adds",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"c\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"C\",\"updatedAt\":1}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=373 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1},{\"id\":\"c\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"C\",\"updatedAt\":1}]}\n"
+ },
+ {
+  "name": "boxes/edit different boxes",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=286 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A2\",\"updatedAt\":5},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=286 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B2\",\"updatedAt\":6}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=287 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A2\",\"updatedAt\":5},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B2\",\"updatedAt\":6}]}\n"
+ },
+ {
+  "name": "boxes/same box differently refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":5}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"y\",\"updatedAt\":6}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/delete vs edit refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"y\",\"updatedAt\":6}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/delete one, edit other",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=286 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B3\",\"updatedAt\":7}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=198 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"B3\",\"updatedAt\":7}]}\n"
+ },
+ {
+  "name": "boxes/same edit only stamp differs",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":5}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":9}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":9}]}\n"
+ },
+ {
+  "name": "boxes/duplicate id on one side",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":5}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1},{\"id\":\"c\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"C\",\"updatedAt\":1}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=285 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"x\",\"updatedAt\":5},{\"id\":\"c\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"C\",\"updatedAt\":1}]}\n"
+ },
+ {
+  "name": "boxes/tombstones unite",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=246 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"z\",\"deletedAt\":5}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=271 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"y\",\"deletedAt\":7},{\"id\":\"z\",\"deletedAt\":5}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=271 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"z\",\"deletedAt\":9},{\"id\":\"x\",\"deletedAt\":1}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=296 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"z\",\"deletedAt\":9},{\"id\":\"y\",\"deletedAt\":7},{\"id\":\"x\",\"deletedAt\":1}]}\n"
+ },
+ {
+  "name": "boxes/malformed tombstone on one side",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=246 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"q\",\"deletedAt\":2}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=246 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"q\",\"deletedAt\":2}]}\n"
+ },
+ {
+  "name": "annotations/each adds",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=330 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"callout\",\"id\":\"b\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.5,\"text\":\"b\",\"color\":\"#1d4ed8\",\"num\":2}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=330 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"callout\",\"id\":\"c\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.3,\"text\":\"c\",\"color\":\"#1d4ed8\",\"num\":2}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=440 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"callout\",\"id\":\"b\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.5,\"text\":\"b\",\"color\":\"#1d4ed8\",\"num\":3},{\"kind\":\"callout\",\"id\":\"c\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.3,\"text\":\"c\",\"color\":\"#1d4ed8\",\"num\":2}]}\n"
+ },
+ {
+  "name": "annotations/same item differently refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"x\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"y\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "expected": null
+ },
+ {
+  "name": "annotations/edit and add",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"x\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=297 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"stamp\",\"id\":\"s\",\"page\":1,\"x\":0.5,\"y\":0.5,\"stamp\":\"event\",\"size\":24}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=297 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"x\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"stamp\",\"id\":\"s\",\"page\":1,\"x\":0.5,\"y\":0.5,\"stamp\":\"event\",\"size\":24}]}\n"
+ },
+ {
+  "name": "annotations/delete vs edit refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"y\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
+  "expected": null
+ }
+]

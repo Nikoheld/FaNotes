@@ -1,0 +1,220 @@
+package ch.fasrv.fanotes.sync
+
+import ch.fasrv.fanotes.famd.identitySyncBytes
+import ch.fasrv.fanotes.fanote.ENTRY_MANIFEST
+import ch.fasrv.fanotes.fanote.ENTRY_MIMETYPE
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES
+import ch.fasrv.fanotes.fanote.FanoteArchive
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.openFanote
+import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
+import java.util.Base64
+
+// Merging two versions of one `.fanote` (docs/FANOTE_FORMAT.md 8.4): an entry-wise three-way merge against the
+// version both devices last had in common. Port of fanotes/src/lib/sync/fanoteMerge.ts: either every edit of both sides
+// is kept or the result is null, and null means "keep both archives" (the conflict copy). Entries are compared by CRC-32
+// and size from the zip directory, so a large `document.pdf` is never inflated to find out it did not change.
+
+/** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
+private val MERGEABLE = setOf(ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES)
+private const val BASE_VERSION = 1
+private const val MAX_BASE_TEXT_BYTES = 6L * 1024 * 1024
+private const val MAX_BASE_BYTES = 8 * 1024 * 1024
+
+/** Archives larger than this are not merged on this device (they are held in memory here): both are kept. */
+const val MAX_FANOTE_MERGE_BYTES = 48 * 1024 * 1024
+
+/** The merge base of one archive: the manifest facts and the small text entries, never `document.pdf` or the preview. */
+class FanoteBase(
+    val archiveSha256: String,
+    val kind: String,
+    val title: String,
+    val created: String,
+    val contentHash: String,
+    /** name -> "crc32:size" of every entry except mimetype, manifest.json and preview.pdf. */
+    val fingerprints: Map<String, String>,
+    /** name -> bytes of the mergeable text entries. */
+    val texts: Map<String, ByteArray>,
+)
+
+private fun isContentEntry(name: String) = name != ENTRY_MIMETYPE && name != ENTRY_MANIFEST && name != ENTRY_PREVIEW_PDF
+
+private fun fingerprintsOf(archive: FanoteArchive): Map<String, String> {
+    val result = LinkedHashMap<String, String>()
+    for (entry in archive.directory.entries) {
+        if (entry.directory || !isContentEntry(entry.name)) continue
+        result[entry.name] = "${entry.crc32}:${entry.size}"
+    }
+    return result
+}
+
+private fun logicalOf(bytes: ByteArray): String? = try {
+    identitySyncBytes("note.famd", bytes)?.toString(Charsets.UTF_8)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+/** The base to keep for [archiveBytes]; null when it does not open or the text entries are too large to keep. */
+fun buildFanoteBase(archiveBytes: ByteArray, archiveSha256: String): ByteArray? = try {
+    val archive = openFanote(archiveBytes)
+    val texts = JsonValue.Obj()
+    var total = 0L
+    var tooLarge = false
+    for (name in MERGEABLE) {
+        val entry = archive.directory.byName[name]?.takeIf { !it.directory } ?: continue
+        total += entry.size
+        if (total > MAX_BASE_TEXT_BYTES) { tooLarge = true; break }
+        texts.fields[name] = jsonString(Base64.getEncoder().encodeToString(archive.read(name)))
+    }
+    if (tooLarge) null else {
+        val prints = JsonValue.Obj()
+        for ((name, print) in fingerprintsOf(archive)) prints.fields[name] = jsonString(print)
+        val base = JsonValue.Obj()
+        base.fields["v"] = JsonValue.Num("1", 1.0)
+        base.fields["archiveSha256"] = jsonString(archiveSha256)
+        base.fields["kind"] = jsonString(archive.manifest.kind)
+        base.fields["title"] = jsonString(archive.manifest.title)
+        base.fields["created"] = jsonString(archive.manifest.created)
+        base.fields["contentHash"] = jsonString(archive.manifest.contentHash)
+        base.fields["fingerprints"] = prints
+        base.fields["texts"] = texts
+        base.stringify().toByteArray(Charsets.UTF_8).takeIf { it.size <= MAX_BASE_BYTES }
+    }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+/** The base stored in [bytes], when it was taken from the archive with this SHA-256. */
+fun parseFanoteBase(bytes: ByteArray, archiveSha256: String): FanoteBase? = try {
+    val parsed = parseJson(bytes.toString(Charsets.UTF_8)) as? JsonValue.Obj
+    if (parsed == null || parsed.double("v") != BASE_VERSION.toDouble() || parsed.string("archiveSha256") != archiveSha256) null else {
+        val prints = parsed.obj("fingerprints")
+        val texts = parsed.obj("texts")
+        val kind = parsed.string("kind")
+        val title = parsed.string("title")
+        val created = parsed.string("created")
+        val contentHash = parsed.string("contentHash")
+        if (prints == null || texts == null || kind == null || title == null || created == null || contentHash == null) null else {
+            FanoteBase(
+                archiveSha256, kind, title, created, contentHash,
+                prints.fields.mapValues { (it.value as? JsonValue.Str)?.value ?: return@parseFanoteBase null },
+                texts.fields.mapValues { Base64.getDecoder().decode((it.value as? JsonValue.Str)?.value ?: return@parseFanoteBase null) },
+            )
+        }
+    }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+sealed class FanoteMergeOutcome {
+    /** The archive that keeps both sides' edits. */
+    class Merged(val bytes: ByteArray) : FanoteMergeOutcome()
+
+    /** Everything the local archive had is in the remote one already: no merge needed. */
+    data object Remote : FanoteMergeOutcome()
+}
+
+/** Null: something cannot be merged losslessly (an entry changed differently on both sides, a deletion against an edit,
+ * another kind, an archive this build cannot edit, an archive too large to hold here): keep both archives. */
+fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? = try {
+    mergeFanoteOrThrow(base, local, remote, generator, nowIso)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? {
+    if (local.size > MAX_FANOTE_MERGE_BYTES || remote.size > MAX_FANOTE_MERGE_BYTES) return null
+    val left = openFanote(local)
+    val right = openFanote(remote)
+    val leftKind = left.kind
+    if (left.readOnly || right.readOnly || leftKind == null || leftKind != right.kind || leftKind.id != base.kind) return null
+    val leftPrints = fingerprintsOf(left)
+    val rightPrints = fingerprintsOf(right)
+    val names = sortedSetOf<String>().apply { addAll(base.fingerprints.keys); addAll(leftPrints.keys); addAll(rightPrints.keys) }
+    val merged = LinkedHashMap<String, ByteArray>()
+    val fromLocal = HashSet<String>()
+    for (name in names) {
+        val before = base.fingerprints[name]
+        val mine = leftPrints[name]
+        val theirs = rightPrints[name]
+        if (mine == theirs) {
+            if (mine != null) merged[name] = left.read(name)
+        } else if (mine == before) {
+            if (theirs != null) merged[name] = right.read(name)
+        } else if (theirs == before) {
+            fromLocal.add(name)
+            if (mine != null) merged[name] = left.read(name)
+        } else if (name in MERGEABLE && mine != null && theirs != null && base.texts[name] != null) {
+            val baseBytes = base.texts.getValue(name)
+            val mineBytes = left.read(name)
+            val theirBytes = right.read(name)
+            // Page statistics and timestamps change on every open and close: they are no edit.
+            val mineLogical = logicalOf(mineBytes)
+            val theirLogical = logicalOf(theirBytes)
+            val baseLogical = logicalOf(baseBytes)
+            if (mineLogical != null && (mineLogical == theirLogical || mineLogical == baseLogical)) {
+                merged[name] = theirBytes
+                continue
+            }
+            if (theirLogical != null && theirLogical == baseLogical) {
+                fromLocal.add(name)
+                merged[name] = mineBytes
+                continue
+            }
+            val result = mergeNoteStrict(baseBytes, mineBytes, theirBytes) ?: return null
+            fromLocal.add(name)
+            merged[name] = result
+        } else {
+            return null
+        }
+    }
+    if (fromLocal.isEmpty() && merged.size == rightPrints.size) return FanoteMergeOutcome.Remote
+    // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
+    val previewFrom = when {
+        left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview != null -> left
+        right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview != null -> right
+        else -> null
+    }
+    if (previewFrom != null) merged[ENTRY_PREVIEW_PDF] = previewFrom.read(ENTRY_PREVIEW_PDF)
+    val title = if (left.manifest.title != base.title) left.manifest.title else right.manifest.title
+    val unknownKeys = LinkedHashMap(right.manifest.unknownKeys).also { it.putAll(left.manifest.unknownKeys) }
+    val legacyExtension = left.manifest.legacyExtension ?: right.manifest.legacyExtension
+    fun write(modified: String) = writeFanote(
+        FanoteWriteInput(
+            kind = leftKind.id,
+            title = title,
+            created = base.created,
+            modified = modified,
+            generator = generator,
+            entries = merged,
+            preview = previewFrom?.let { FanotePreviewInput.Source(it.manifest.preview!!.source) },
+            legacyExtension = legacyExtension,
+            unknownKeys = unknownKeys,
+        ),
+    )
+    val written = write(nowIso)
+    // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
+    for (side in listOf(left, right)) {
+        if (side.manifest.contentHash == written.manifest.contentHash && side.manifest.modified != written.manifest.modified) {
+            return FanoteMergeOutcome.Merged(write(side.manifest.modified).bytes)
+        }
+    }
+    return FanoteMergeOutcome.Merged(written.bytes)
+}

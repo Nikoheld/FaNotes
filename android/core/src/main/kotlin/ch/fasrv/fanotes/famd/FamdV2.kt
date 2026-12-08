@@ -14,7 +14,6 @@ import ch.fasrv.fanotes.json.shape
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
-import kotlin.math.round
 
 /**
  * Compact companion (`fanotes-famd:v2`). Markdown stays in front of the
@@ -257,7 +256,8 @@ internal fun decode85(value: String): ByteArray {
 
 internal fun quantizeUnit(value: Double?): Int {
     if (value == null || !value.isFinite()) return 0
-    return round(value.coerceIn(0.0, 1.0) * 65535.0).toInt()
+    // Math.round of the desktop: halves go up (kotlin.math.round would go to even: 19660.5 gave 19660, not 19661).
+    return Math.floor(value.coerceIn(0.0, 1.0) * 65535.0 + 0.5).toInt()
 }
 
 private fun finiteOrNaN(point: JsonValue.Obj?, key: String): Double {
