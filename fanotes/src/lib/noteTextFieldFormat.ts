@@ -14,7 +14,7 @@ const wrap = (text: string, start: number, end: number, before: string, after: s
 }
 
 const mapLines = (text: string, start: number, end: number, fn: (line: string, index: number) => string): TextFieldEdit => {
-  const from = text.lastIndexOf('\n', Math.max(0, start) - 1) + 1
+  const from = (start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0)
   const lineEnd = text.indexOf('\n', end)
   const to = lineEnd === -1 ? text.length : lineEnd
   const block = text.slice(from, to).split('\n').map(fn).join('\n')

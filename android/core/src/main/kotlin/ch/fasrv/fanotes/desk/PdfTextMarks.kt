@@ -81,7 +81,7 @@ fun readPdfMarks(markdown: String): List<PdfTextMark> {
                 kind = if (obj.string("kind") == "underline") "underline" else "highlight",
                 nth = nth,
             )
-        }.take(200)
+        }.take(PDF_MARKS_STORED_MAX)
     } catch (_: Exception) {
         emptyList()
     }

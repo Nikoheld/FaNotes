@@ -15,7 +15,7 @@ const pages = new Map<number, ReturnType<typeof preparePageSync>>()
 
 const sendLines = (id: number, rotation: Rotation) => {
   const page = pages.get(id)
-  if (!page) { postMessage({ id, error: 'released' }); return }
+  if (!page) { postMessage({ id, rotation, error: 'released' }); return }
   const lines = page.view(rotation).map((line) => {
     const copy = new Uint8ClampedArray(line.pixels)
     return { pixels: copy.buffer, width: line.width, height: line.height }
@@ -35,6 +35,6 @@ globalThis.onmessage = (event: MessageEvent<Request>) => {
     if (request.op === 'lines') { sendLines(request.id, request.rotation); return }
     pages.delete(request.id)
   } catch (error) {
-    postMessage({ id: request.id, error: error instanceof Error ? error.message : String(error) })
+    postMessage({ id: request.id, ...(request.op === 'lines' ? { rotation: request.rotation } : {}), error: error instanceof Error ? error.message : String(error) })
   }
 }
