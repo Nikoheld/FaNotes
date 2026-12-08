@@ -1737,7 +1737,8 @@ class DirectoryVault(val root: Path) : VaultIo {
     override fun delete(path: String) {
         val target = resolve(path)
         if (Files.isDirectory(target)) {
-            Files.walk(target).sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            // The walk holds an open directory handle per level until it is closed.
+            Files.walk(target).use { walk -> walk.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
         } else {
             Files.deleteIfExists(target)
         }
