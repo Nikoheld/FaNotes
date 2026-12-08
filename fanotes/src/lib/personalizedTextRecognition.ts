@@ -1,5 +1,3 @@
-import { ENGLISH_COMMON_WORDS } from '../../../src/data/englishLanguage'
-import { GERMAN_COMMON_WORDS } from '../../../src/data/germanLanguage'
 import {
   calibratePersonalBaseEvidence,
   recognizedSentence,
@@ -11,12 +9,22 @@ import {
   applyFinalNeuralWordContext,
   applyMeasuredNeuralWordContext,
   applyNeuralWordContext,
-  isExtendedNeuralContextWord,
   nearestNeuralWordContextCandidates,
   preserveWordCase,
   wordDistance,
 } from './neuralWordContext'
 import { normalizeGermanSharpS } from '../../../src/lib/orthography'
+import {
+  clamp,
+  commonWordsOfLength,
+  isKnownWord,
+  knownWordRatio,
+  lowerCaseForLanguage,
+  median,
+  recognitionLocale,
+  visibleCharacterCount,
+  COMMON_WORDS,
+} from './personalizedRecognitionCore'
 
 type CharacterEvidence = {
   char: string
@@ -54,20 +62,6 @@ type FusedCharacter = {
   tokenSpace: boolean
 }
 
-const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value))
-const median = (values: number[]) => {
-  if (!values.length) return 0
-  const sorted = [...values].sort((first, second) => first - second)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2
-}
-
-const lexicons = {
-  de: GERMAN_COMMON_WORDS,
-  en: ENGLISH_COMMON_WORDS,
-}
 const GERMAN_SPECIAL_LETTERS = new Set(Array.from('ÄÖÜäöü'))
 
 const tokenCandidates = (token: RecognitionToken): CharacterEvidence[] => {
@@ -245,7 +239,7 @@ type TokenWordAlignment = {
 }
 
 const normalizedCharacter = (character: string, language: RecognitionLanguage) => (
-  character.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
+  lowerCaseForLanguage(character, language)
 )
 
 const candidateEvidence = (
@@ -338,7 +332,7 @@ const personalizedDictionaryWord = (
   neuralContext = '',
   includeDiagnostics = false,
 ) => {
-  const locale = language === 'de' ? 'de-CH' : 'en-US'
+  const locale = recognitionLocale(language)
   const lower = source.toLocaleLowerCase(locale)
   if (lower.length < 3 || lower.length > 24 || !/^\p{L}+$/u.test(lower) || !tokens.length) {
     return { text: source, changes: 0 }
@@ -364,8 +358,7 @@ const personalizedDictionaryWord = (
   // turning arbitrary names into whichever dictionary entry happens to be
   // closest.
   const longCommonNeighbours = allowLongPersonalRepair && lower.length >= 7
-    ? [...lexicons[language]]
-      .filter((candidate) => Array.from(candidate).length === Array.from(lower).length)
+    ? commonWordsOfLength(language, Array.from(lower).length)
       .map((candidate) => ({ candidate, distance: wordDistance(lower, candidate) }))
       .filter((entry) => entry.distance >= 3 && entry.distance <= 4)
     : []
@@ -373,7 +366,7 @@ const personalizedDictionaryWord = (
   longCommonNeighbours.forEach((entry) => {
     if (!neighbours.some((candidate) => candidate.candidate === entry.candidate)) neighbours.push(entry)
   })
-  const sourceIsKnown = lexicons[language].has(lower) || neighbours.some((entry) => entry.distance === 0)
+  const sourceIsKnown = COMMON_WORDS[language].has(lower) || neighbours.some((entry) => entry.distance === 0)
   const substitutions = neighbours.filter((entry) => (
     entry.distance >= 1 && entry.distance <= 4
   ))
@@ -446,7 +439,7 @@ const personalizedDictionaryWord = (
       ) repeatedlySupportedChanges += 1
       if (
         replacement &&
-        lexicons[language].has(candidate) &&
+        COMMON_WORDS[language].has(candidate) &&
         contextDistance < sourceContextDistance &&
         replacement.confidence >= 44 &&
         replacement.confidence >= (original?.confidence ?? token.confidence) - 12
@@ -457,7 +450,7 @@ const personalizedDictionaryWord = (
       distance === 4 &&
       lower.length >= 9 &&
       longCommonNeighbours.length === 1 &&
-      lexicons[language].has(candidate) &&
+      COMMON_WORDS[language].has(candidate) &&
       exactPositionMatches >= Math.ceil(candidateCharacters.length * 0.55)
     )
     const safeJointLongCommonRepair = (
@@ -602,7 +595,7 @@ const personalizedDictionaryContext = (
     for (const match of line.text.matchAll(wordPattern)) {
       const matchOffset = match.index ?? 0
       output += line.text.slice(sourceOffset, matchOffset)
-      visibleOffset += Array.from(line.text.slice(sourceOffset, matchOffset)).filter((character) => !/\s/u.test(character)).length
+      visibleOffset += visibleCharacterCount(line.text.slice(sourceOffset, matchOffset))
       const source = match[0]
       const length = Array.from(source).length
       const tokenIndices = new Set<number>()
@@ -708,7 +701,7 @@ const chooseAlignedCharacter = (
   const visualCharacter = token.visualLabelId
     ? token.alternatives.find((candidate) => candidate.labelId === token.visualLabelId)?.char ?? token.char
     : token.char
-  const locale = language === 'de' ? 'de-CH' : 'en-US'
+  const locale = recognitionLocale(language)
   const caseOnlyDifference = (
     personal.char !== neural.char &&
     personal.char.toLocaleLowerCase(locale) === neural.char.toLocaleLowerCase(locale)
@@ -765,17 +758,6 @@ const chooseAlignedCharacter = (
     : { char: neural.char, source: 'neural' as const, confidence: neural.confidence }
 }
 
-const knownWordRatio = (value: string, language: RecognitionLanguage) => {
-  const locale = language === 'de' ? 'de' : 'en'
-  const words = normalizeGermanSharpS(value)
-    .toLocaleLowerCase(locale)
-    .match(language === 'de' ? /[a-zäöü]{2,}/giu : /[a-z]{2,}/giu) ?? []
-  if (!words.length) return 0
-  return words.filter((word) => (
-    lexicons[language].has(word) || isExtendedNeuralContextWord(word, language)
-  )).length / words.length
-}
-
 const cleanUnsupportedTerminalWord = (
   value: string,
   neuralValue: string,
@@ -787,9 +769,9 @@ const cleanUnsupportedTerminalWord = (
   if (!match) return value
   const neuralTerminal = /[^\p{L}\s.,;:!?]+$/u.exec(neuralValue)?.[0] ?? ''
   if (neuralTerminal === match[2]) return value
-  const locale = language === 'de' ? 'de-CH' : 'en-US'
+  const locale = recognitionLocale(language)
   const lower = match[1].toLocaleLowerCase(locale)
-  return lexicons[language].has(lower) || isExtendedNeuralContextWord(lower, language)
+  return isKnownWord(lower, language)
     ? match[1]
     : value
 }
@@ -890,8 +872,8 @@ export const personalizedTextFusionSelectionScore = (
   const visible = fusion.personalizedCharacters + fusion.neuralCharacters + fusion.classicalCharacters
   const personalRatio = fusion.personalizedCharacters / Math.max(1, visible)
   const classicalRatio = fusion.classicalCharacters / Math.max(1, visible)
-  const neuralCharacterCount = Array.from(neuralResult.text).filter((character) => !/\s/u.test(character)).length
-  const fusedCharacterCount = Array.from(fusion.text).filter((character) => !/\s/u.test(character)).length
+  const neuralCharacterCount = visibleCharacterCount(neuralResult.text)
+  const fusedCharacterCount = visibleCharacterCount(fusion.text)
   const lengthDifference = Math.abs(fusedCharacterCount - neuralCharacterCount)
   const personalLengthProtection = 1 - Math.min(0.72, personalRatio * 0.72)
   const neuralIsPlainLanguage = Array.from(neuralResult.text).every((character) => (
@@ -912,8 +894,8 @@ export const personalizedTextFusionSelectionScore = (
     ? cleanKnownWordRatio * clamp(personalRatio - classicalRatio + 0.2)
     : cleanKnownWordRatio
   const textDistanceFromNeural = wordDistance(
-    fusion.text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US'),
-    neuralResult.text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US'),
+    lowerCaseForLanguage(fusion.text, language),
+    lowerCaseForLanguage(neuralResult.text, language),
   )
   const unsupportedChanges = fusion.unsupportedChanges
     ?? Math.max(0, textDistanceFromNeural - fusion.personalizedCharacters)
@@ -965,7 +947,7 @@ export const fusePersonalizedTextRecognition = (
       const selected = selectedPersonalCandidate(token)
       return Boolean(selected && isReliablePersonalEvidence(token, selected))
     }).length
-    const visibleCharacters = Array.from(classicalText).filter((char) => !/\s/u.test(char)).length
+    const visibleCharacters = visibleCharacterCount(classicalText)
     return {
       text: classicalText,
       confidence: Math.round(tokens.reduce((sum, token) => sum + token.confidence, 0) / Math.max(1, tokens.length)),
@@ -1006,7 +988,7 @@ export const fusePersonalizedTextRecognition = (
         const lineCharacters = normalizedLineCharacters(neuralLine.text, neuralLine.characters)
         let characterOffset = 0
         return neuralWords.map((word, wordIndex) => {
-          const visibleCount = Array.from(word).filter((character) => !/\s/u.test(character)).length
+          const visibleCount = visibleCharacterCount(word)
           const wordCharacters = lineCharacters
             .slice(characterOffset, characterOffset + visibleCount)
             .map((character, index) => ({
@@ -1148,8 +1130,7 @@ export const fusePersonalizedTextRecognition = (
   const separatorCompactedClassicalText = hasPersonallyLetterLikeSeparator
     ? classicalText.replace(/(\p{L})[-−_](?=\p{L})/gu, '$1')
     : classicalText
-  const classicalInkCharacterCount = Array.from(separatorCompactedClassicalText)
-    .filter((character) => !/\s/u.test(character)).length
+  const classicalInkCharacterCount = visibleCharacterCount(separatorCompactedClassicalText)
   const neuralIsSingleWord = /^\p{L}+$/u.test(neuralResult.text.trim())
   const personalLetterSequence = neuralIsSingleWord
     ? visibleTokens.map((token) => {
@@ -1187,7 +1168,7 @@ export const fusePersonalizedTextRecognition = (
     compactedClassicalText,
     visibleTokens,
     language,
-    visibleTokens.length === Array.from(compactedClassicalText).filter((character) => !/\s/u.test(character)).length,
+    visibleTokens.length === visibleCharacterCount(compactedClassicalText),
     neuralResult.text,
   )
   const correctedClassicalText = personallyCorrectedClassicalText.changes > 0
@@ -1265,30 +1246,28 @@ export const fusePersonalizedTextRecognition = (
       && token.confidence >= 56,
     )
   }).length / Math.max(1, visibleTokens.length)
-  const neuralVisibleCharacters = Array.from(measuredNeuralText).filter((character) => !/\s/u.test(character)).length
-  const classicalVisibleCharacters = Array.from(sequenceClassicalText).filter((character) => !/\s/u.test(character)).length
+  const neuralVisibleCharacters = visibleCharacterCount(measuredNeuralText)
+  const classicalVisibleCharacters = visibleCharacterCount(sequenceClassicalText)
   const classicalNeuralDistance = wordDistance(
-    sequenceClassicalText.toLocaleLowerCase(language),
-    measuredNeuralText.toLocaleLowerCase(language),
+    lowerCaseForLanguage(sequenceClassicalText, language),
+    lowerCaseForLanguage(measuredNeuralText, language),
   )
   const completeLongDictionaryRepair = (
     personallyCorrectedClassicalText.changes >= 3 &&
     measuredCharacterCount !== undefined &&
     classicalVisibleCharacters === measuredCharacterCount &&
     wordDistance(
-      compactedClassicalText.toLocaleLowerCase(language),
-      personallyCorrectedClassicalText.text.toLocaleLowerCase(language),
+      lowerCaseForLanguage(compactedClassicalText, language),
+      lowerCaseForLanguage(personallyCorrectedClassicalText.text, language),
     ) === personallyCorrectedClassicalText.changes
   )
   const completeConnectedDictionaryRepair = (
     personallyCorrectedClassicalText.changes >= 2 &&
-    lexicons[language].has(sequenceClassicalText.toLocaleLowerCase(
-      language === 'de' ? 'de-CH' : 'en-US',
-    )) &&
+    COMMON_WORDS[language].has(lowerCaseForLanguage(sequenceClassicalText, language)) &&
     Math.abs(classicalVisibleCharacters - neuralVisibleCharacters) === 1 &&
     wordDistance(
-      sequenceClassicalText.toLocaleLowerCase(language),
-      measuredNeuralText.toLocaleLowerCase(language),
+      lowerCaseForLanguage(sequenceClassicalText, language),
+      lowerCaseForLanguage(measuredNeuralText, language),
     ) === 1 &&
     observedClassicalRatio >= 0.84 &&
     classicalConfidence >= 0.58
@@ -1332,16 +1311,12 @@ export const fusePersonalizedTextRecognition = (
     strongClassicalRatio < 0.66 &&
     !completeConnectedDictionaryRepair
   )
-  const normalizedMeasuredNeuralWord = measuredNeuralText.toLocaleLowerCase(
-    language === 'de' ? 'de-CH' : 'en-US',
-  )
-  const normalizedClassicalSequence = sequenceClassicalText.toLocaleLowerCase(
-    language === 'de' ? 'de-CH' : 'en-US',
-  )
+  const normalizedMeasuredNeuralWord = lowerCaseForLanguage(measuredNeuralText, language)
+  const normalizedClassicalSequence = lowerCaseForLanguage(sequenceClassicalText, language)
   const rawTokenSequence = recognizedSentence(visibleTokens).replace(/\s+/gu, '')
   const rawTokenDistance = wordDistance(
-    rawTokenSequence.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US'),
-    measuredNeuralText.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US'),
+    lowerCaseForLanguage(rawTokenSequence, language),
+    lowerCaseForLanguage(measuredNeuralText, language),
   )
   const taughtSameLengthCorrection = (
     taughtClassicalRatio >= 0.99 &&
@@ -1352,7 +1327,7 @@ export const fusePersonalizedTextRecognition = (
   )
   const trustedCommonNeuralWordOutvotesOneShot = (
     /^\p{L}+$/u.test(measuredNeuralText) &&
-    lexicons[language].has(normalizedMeasuredNeuralWord) &&
+    COMMON_WORDS[language].has(normalizedMeasuredNeuralWord) &&
     neuralResult.confidence >= 68 &&
     repeatedClassicalRatio < 0.5 &&
     !taughtSameLengthCorrection &&
@@ -1365,24 +1340,24 @@ export const fusePersonalizedTextRecognition = (
     !completeSelectedSequenceOutvotesLengthHallucination &&
     !(
       completeLongDictionaryRepair &&
-      lexicons[language].has(normalizedClassicalSequence) &&
+      COMMON_WORDS[language].has(normalizedClassicalSequence) &&
       measuredCharacterCount !== undefined &&
       classicalVisibleCharacters === measuredCharacterCount
     ) &&
     !completeConnectedDictionaryRepair &&
     !(
-      lexicons[language].has(normalizedClassicalSequence) &&
+      COMMON_WORDS[language].has(normalizedClassicalSequence) &&
       observedClassicalRatio >= 0.84 &&
       classicalConfidence >= 0.55 &&
       wordDistance(
-        compactedClassicalText.toLocaleLowerCase(language),
+        lowerCaseForLanguage(compactedClassicalText, language),
         normalizedClassicalSequence,
       ) === 0 &&
       measuredCharacterCount !== undefined &&
       classicalVisibleCharacters === measuredCharacterCount
     ) &&
     (
-      sequenceClassicalText.toLocaleLowerCase(language) === normalizedMeasuredNeuralWord ||
+      lowerCaseForLanguage(sequenceClassicalText, language) === normalizedMeasuredNeuralWord ||
       neuralMatchesMeasuredCharacterCount ||
       Math.abs(classicalVisibleCharacters - neuralVisibleCharacters) >= 1 ||
       // With one personal example per class, a same-length correction is not
@@ -1412,7 +1387,7 @@ export const fusePersonalizedTextRecognition = (
   )
   const visuallySupportedProperName = (
     /^\p{Lu}\p{Ll}{2,}$/u.test(sequenceClassicalText) &&
-    !lexicons[language].has(normalizedClassicalSequence) &&
+    !COMMON_WORDS[language].has(normalizedClassicalSequence) &&
     firstTokenIsVisuallyCapitalized &&
     measuredCharacterCount !== undefined &&
     classicalVisibleCharacters === measuredCharacterCount &&
@@ -1422,7 +1397,7 @@ export const fusePersonalizedTextRecognition = (
   )
   const visuallySupportedUnknownWord = (
     /^\p{Ll}{4,}$/u.test(sequenceClassicalText) &&
-    !lexicons[language].has(normalizedClassicalSequence) &&
+    !COMMON_WORDS[language].has(normalizedClassicalSequence) &&
     neuralIsSingleWord &&
     neuralRatio < 0.5 &&
     observedClassicalRatio >= 0.84 &&
@@ -1515,7 +1490,7 @@ export const fusePersonalizedTextRecognition = (
         classicalConfidence >= (
           completeLongDictionaryRepair
             ? 0.54
-            : lexicons[language].has(normalizedClassicalSequence)
+            : COMMON_WORDS[language].has(normalizedClassicalSequence)
               ? 0.55
               : 0.56
         ) &&
@@ -1566,7 +1541,7 @@ export const fusePersonalizedTextRecognition = (
     !trustedCommonNeuralWordOutvotesOneShot
   ) {
     text = dictionaryCorrection.text
-    const correctedVisibleCharacters = Array.from(text).filter((character) => !/\s/u.test(character)).length
+    const correctedVisibleCharacters = visibleCharacterCount(text)
     personalizedCharacters = Math.max(personalizedCharacters, dictionaryCorrection.changes)
     neuralCharacters = Math.max(0, correctedVisibleCharacters - personalizedCharacters)
     classicalCharacters = 0
@@ -1591,12 +1566,11 @@ export const fusePersonalizedTextRecognition = (
     discardedUnsupportedCharacters = removedCharacters
   }
 
-  const selectedCompact = normalizeGermanSharpS(text)
-    .replace(/\s+/gu, '')
-    .toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
-  const neuralCompact = neuralResult.text
-    .replace(/\s+/gu, '')
-    .toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
+  const selectedCompact = lowerCaseForLanguage(
+    normalizeGermanSharpS(text).replace(/\s+/gu, ''),
+    language,
+  )
+  const neuralCompact = lowerCaseForLanguage(neuralResult.text.replace(/\s+/gu, ''), language)
   const selectedCharacters = Array.from(selectedCompact)
   const neuralCharactersForSupport = Array.from(neuralCompact)
   let supportedSelectedChanges = 0
@@ -1646,7 +1620,7 @@ export const fusePersonalizedTextRecognition = (
   const weakExtendedDictionaryCorrection = (
     selectedCompact !== neuralCompact &&
     /^\p{L}{2,24}$/u.test(selectedCompact) &&
-    !lexicons[language].has(selectedCompact) &&
+    !COMMON_WORDS[language].has(selectedCompact) &&
     neuralResult.confidence >= 78 &&
     repeatedClassicalRatio < 0.5
   )
