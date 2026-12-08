@@ -8096,14 +8096,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A finger may be about to pan or pinch: only a tap that stays put counts.
       if (!event.isPrimary) return true
       const start = { id: event.pointerId, x: event.clientX, y: event.clientY, native: event.nativeEvent }
-      const settle = (up: PointerEvent) => {
-        if (up.pointerId !== start.id) return
-        window.removeEventListener('pointerup', settle, true)
-        window.removeEventListener('pointercancel', settle, true)
-        if (up.type === 'pointerup' && Math.hypot(up.clientX - start.x, up.clientY - start.y) < 12) take(start.native)
-      }
-      window.addEventListener('pointerup', settle, true)
-      window.addEventListener('pointercancel', settle, true)
+      watchPointerLift(window, start.id, (up) => {
+        if (Math.hypot(up.clientX - start.x, up.clientY - start.y) < 12) take(start.native)
+      })
       return true
     }
     take(event.nativeEvent)
@@ -9845,13 +9840,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     askAiAboutInk({ imageDataUrl, rect: box ? { left: box.left, top: box.top, bottom: box.bottom } : { left: window.innerWidth / 2 - 180, top: 80, bottom: 80 } })
   }, [])
 
-  const copySelectedInk = useCallback(() => {
-    const indexes = selectedStrokeIndexesRef.current
-    if (!indexes.length) return
+  /** One undo step for an edit of the selected ink: the page as the selection found it, then the redo stack is cleared. */
+  const pushInkUndo = useCallback(() => {
     pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
     redoRef.current = []
+  }, [])
+
+  const copySelectedInk = useCallback(() => {
+    const indexes = selectedStrokeIndexesRef.current
+    if (!indexes.length) return
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     const copied = copyInkSelection(strokesRef.current, indexes, 0.03, 0.03)
@@ -9863,15 +9863,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     bumpInkRevision()
-  }, [bumpInkRevision, scheduleRedraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
 
   const deleteSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
     if (!indexes.size) return
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     const before = strokesRef.current
@@ -9889,7 +9886,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
     // The focused button vanishes with the selection; keep keyboard shortcuts alive.
     queueMicrotask(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [bumpInkRevision, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, fitPageToInk, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
 
   // ── Construction layers ────────────────────────────────────────────────────────────────────────
   /**
@@ -9923,12 +9920,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (active && !active.visible) setLayerVisible(active.id, true)
   }
 
-  const pushInkUndo = useCallback(() => {
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
-  }, [])
 
   const addConstructionLayer = useCallback(() => {
     const word = translateUiText('Konstruktion')
@@ -10003,10 +9994,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const indexes = selectedStrokeIndexesRef.current
     if (!indexes.length) return
     if (!selectionMovedRef.current || !nudgeBurstRef.current) {
-      pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-        ? selectionOriginRef.current
-        : inkEditUndoSnapshot(strokesRef.current))
-      redoRef.current = []
+      pushInkUndo()
       selectionOriginRef.current = null
       selectionMovedRef.current = true
     }
@@ -10015,20 +10003,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
     commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy), true)
     setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
-  }, [commitTransformedInk])
+  }, [commitTransformedInk, pushInkUndo])
 
   /** Paints the selected strokes in the current pen color (one undo step). */
   const recolorSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
     if (!indexes.size) return
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)), true)
-  }, [commitTransformedInk, penColor])
+  }, [commitTransformedInk, penColor, pushInkUndo])
 
   /** Ctrl+A in the select tool: every stroke on the page becomes the selection. */
   const selectAllInk = useCallback(() => {
@@ -12698,10 +12683,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 const dx = x - drag.startX
                 const dy = y - drag.startY
                 if (!drag.committed && (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001)) {
-                  pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-                    ? selectionOriginRef.current
-                    : inkEditUndoSnapshot(strokesRef.current))
-                  redoRef.current = []
+                  pushInkUndo()
                   selectionOriginRef.current = null
                   selectionMovedRef.current = true
                   drag.committed = true
