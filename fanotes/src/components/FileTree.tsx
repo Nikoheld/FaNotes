@@ -292,6 +292,153 @@ function parseDragSource(event: DragEvent): { path: string; kind: VaultEntry['ki
   return plain ? { path: plain, kind: 'file' } : null
 }
 
+type TreeRowApi = {
+  click: (event: MouseEvent<HTMLButtonElement>, path: string) => void
+  mouseDown: (event: MouseEvent<HTMLButtonElement>) => void
+  dragStart: (event: DragEvent, path: string) => void
+  dragEnd: () => void
+  keyDown: (event: KeyboardEvent, path: string) => void
+  createIn: (path: string, kind: 'note' | 'folder', event: MouseEvent<HTMLButtonElement>) => void
+  openMenu: (event: MouseEvent<HTMLButtonElement>, path: string) => void
+  contextMenu: (event: MouseEvent<HTMLDivElement>, path: string) => void
+  dragOver: (event: DragEvent, kind: VaultEntry['kind'], path: string) => void
+  drop: (event: DragEvent, kind: VaultEntry['kind'], path: string) => void
+}
+
+type TreeRowProps = {
+  entry: VaultEntry
+  depth: number
+  isExpanded: boolean
+  isActive: boolean
+  isNew: boolean
+  isDropTarget: boolean
+  isSelected: boolean
+  ariaSelected: boolean | undefined
+  multiSelect: boolean
+  moveBusy: boolean
+  api: TreeRowApi
+}
+
+/** The fields a row draws; children, sizes and times do not matter to it. */
+const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || (
+  left.relativePath === right.relativePath && left.name === right.name && left.kind === right.kind
+  && left.color === right.color && left.locations?.length === right.locations?.length
+)
+
+/**
+ * One row of the tree (button and inline actions). Memoised so that opening a folder, selecting or a sync
+ * update re-renders only the rows whose own inputs changed instead of every visible row of a big vault.
+ * Handlers come in through `api`, which is stable and always calls the latest closure of the tree.
+ */
+const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api }: TreeRowProps) {
+  const isFolder = entry.kind === 'folder'
+  const depthStyle = {
+    '--tree-depth': depth,
+    ...(isFolder ? { '--folder-color': entry.color ?? 'var(--accent)' } : {}),
+    ...(!isFolder && entry.color ? { '--file-color': entry.color } : {}),
+  } as CSSProperties
+  return (
+    <div
+      className={`file-tree__row ${isFolder && isDropTarget ? 'is-drop-target' : ''} ${isSelected ? 'is-selected' : ''}`.trim()}
+      aria-selected={ariaSelected}
+      data-kind={entry.kind}
+      data-new={isNew ? '' : undefined}
+      data-colored={!isFolder && entry.color ? '' : undefined}
+      onContextMenu={(event) => api.contextMenu(event, entry.relativePath)}
+      onDragOver={(event) => api.dragOver(event, entry.kind, entry.relativePath)}
+      onDrop={(event) => api.drop(event, entry.kind, entry.relativePath)}
+      style={depthStyle}
+    >
+      <>
+          <button
+            aria-current={isActive ? 'page' : undefined}
+            className="file-tree__entry-button"
+            data-path={entry.relativePath}
+            draggable={!moveBusy}
+            onMouseDown={(event) => { if (isFolder) api.mouseDown(event) }}
+            onClick={(event) => api.click(event, entry.relativePath)}
+            onDragStart={(event) => api.dragStart(event, entry.relativePath)}
+            onDragEnd={api.dragEnd}
+            onKeyDown={(event) => api.keyDown(event, entry.relativePath)}
+            title={isFolder
+              ? `${entry.relativePath}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
+              : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
+            type="button"
+          >
+            <span className="file-tree__chevron" aria-hidden="true">
+              {isFolder && <ChevronRight size={14} strokeWidth={2.2} />}
+            </span>
+            <span className="file-tree__icon" aria-hidden="true">
+              {isFolder ? (
+                isExpanded ? (
+                  <FolderOpen size={16} />
+                ) : (
+                  <Folder size={16} />
+                )
+              ) : officeKindOf(entry) === 'word' ? (
+                <FileType2 className="file-tree__office is-word" size={16} />
+              ) : officeKindOf(entry) === 'powerpoint' ? (
+                <Presentation className="file-tree__office is-powerpoint" size={16} />
+              ) : isPdfEntry(entry) ? (
+                <File size={16} />
+              ) : isImageEntry(entry) ? (
+                <FileImage size={16} />
+              ) : isStoryEntry(entry) ? (
+                <BookOpen size={16} />
+              ) : (
+                <FileText size={16} />
+              )}
+            </span>
+            <span className="file-tree__name">{displayName(entry)}</span>
+            {isNew && <span className="sr-only">{isFolder ? ', enthält neue Dateien' : ', neu'}</span>}
+            {isFolder && entry.locations && entry.locations.length > 0 && (
+              <FolderInput className="file-tree__location-mark" aria-hidden="true" size={12} />
+            )}
+          </button>
+
+          <span className="file-tree__inline-actions">
+            {isFolder && (
+              <>
+                <button
+                  aria-label={`Neue Notiz in ${displayName(entry)}`}
+                  className="file-tree__mini-action"
+                  onClick={(event) => api.createIn(entry.relativePath, 'note', event)}
+                  title="Neue Notiz in diesem Ordner"
+                  type="button"
+                >
+                  <Plus aria-hidden="true" size={14} />
+                </button>
+                <button
+                  aria-label={`Neuer Unterordner in ${displayName(entry)}`}
+                  className="file-tree__mini-action"
+                  onClick={(event) => api.createIn(entry.relativePath, 'folder', event)}
+                  title="Unterordner anlegen"
+                  type="button"
+                >
+                  <FolderPlus aria-hidden="true" size={14} />
+                </button>
+              </>
+            )}
+            <button
+              aria-label={`Aktionen für ${displayName(entry)}`}
+              aria-haspopup="menu"
+              className="file-tree__mini-action"
+              onClick={(event) => api.openMenu(event, entry.relativePath)}
+              title="Weitere Aktionen"
+              type="button"
+            >
+              <MoreHorizontal aria-hidden="true" size={15} />
+            </button>
+          </span>
+      </>
+    </div>
+  )
+}, (previous, next) => {
+  const { entry: previousEntry, ...previousRest } = previous
+  const { entry: nextEntry, ...nextRest } = next
+  return sameRowEntry(previousEntry, nextEntry) && (Object.keys(previousRest) as Array<keyof typeof previousRest>).every((key) => previousRest[key] === nextRest[key])
+})
+
 export const FileTree = memo(function FileTree({
   entries,
   activePath = null,
@@ -376,13 +523,20 @@ export const FileTree = memo(function FileTree({
   const foldLabel = foldersOpen ? 'Alle Ordner einklappen' : 'Alle Ordner aufklappen'
 
   // A vault switch hands over a new key: forget the old vault's folders.
+  // `expanded` still holds the old vault's folders in the commit that brings the new key, so that commit
+  // must not write them under the new key (an app close right then would keep the wrong folders).
   const storageKeyRef = useRef(expansionStorageKey)
+  const skipWriteRef = useRef(false)
   useEffect(() => {
     if (storageKeyRef.current === expansionStorageKey) return
     storageKeyRef.current = expansionStorageKey
+    skipWriteRef.current = true
     setExpanded(readExpandedFolders(expansionStorageKey))
   }, [expansionStorageKey])
-  useEffect(() => { writeExpandedFolders(expansionStorageKey, expanded) }, [expanded, expansionStorageKey])
+  useEffect(() => {
+    if (skipWriteRef.current) { skipWriteRef.current = false; return }
+    writeExpandedFolders(expansionStorageKey, expanded)
+  }, [expanded, expansionStorageKey])
 
   // Reveal the active note when it was opened elsewhere. Folder toggles must not move the list.
   useEffect(() => {
@@ -975,6 +1129,66 @@ export const FileTree = memo(function FileTree({
     )
   }
 
+  // The memoised rows call the tree through this stable object; it always runs the handlers of the latest render.
+  const entryOf = (path: string) => collectEntries(entries).get(path)
+  const latestRowApi = useRef<TreeRowApi>(null as unknown as TreeRowApi)
+  latestRowApi.current = {
+    click: (event, path) => {
+      const entry = entryOf(path)
+      if (!entry) return
+      if (multiSelect && (event.ctrlKey || event.metaKey)) {
+        toggleSelected(path)
+        event.currentTarget.focus({ preventScroll: true })
+        return
+      }
+      if (multiSelect && event.shiftKey && selected.size > 0) {
+        selectRange(anchorRef.current ?? path, path)
+        event.currentTarget.focus({ preventScroll: true })
+        return
+      }
+      if (selected.size) clearSelection()
+      anchorRef.current = path
+      if (entry.kind === 'folder') {
+        toggleFolder(path)
+        event.currentTarget.focus({ preventScroll: true })
+      } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(path))
+      else void Promise.resolve(onOpen(path))
+    },
+    mouseDown: (event) => rememberTreeScroll(event),
+    dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },
+    dragEnd: () => endDrag(),
+    keyDown: (event, path) => { const entry = entryOf(path); if (entry) handleRowKey(event, entry) },
+    createIn: (path, kind, event) => { const entry = entryOf(path); if (entry) createInFolder(entry, kind, event) },
+    openMenu: (event, path) => {
+      const entry = entryOf(path)
+      if (!entry) return
+      event.stopPropagation()
+      const rect = event.currentTarget.getBoundingClientRect()
+      setContextMenu({ entry, x: rect.right, y: rect.bottom + 4 })
+    },
+    contextMenu: (event, path) => {
+      const entry = entryOf(path)
+      if (!entry) return
+      event.preventDefault()
+      if (selected.size && !selected.has(path)) clearSelection()
+      setContextMenu({ entry, x: event.clientX, y: event.clientY })
+    },
+    dragOver: (event, kind, path) => handleDragOver(event, kind, path),
+    drop: (event, kind, path) => { void handleDrop(event, kind, path) },
+  }
+  const rowApi = useMemo<TreeRowApi>(() => ({
+    click: (event, path) => latestRowApi.current.click(event, path),
+    mouseDown: (event) => latestRowApi.current.mouseDown(event),
+    dragStart: (event, path) => latestRowApi.current.dragStart(event, path),
+    dragEnd: () => latestRowApi.current.dragEnd(),
+    keyDown: (event, path) => latestRowApi.current.keyDown(event, path),
+    createIn: (path, kind, event) => latestRowApi.current.createIn(path, kind, event),
+    openMenu: (event, path) => latestRowApi.current.openMenu(event, path),
+    contextMenu: (event, path) => latestRowApi.current.contextMenu(event, path),
+    dragOver: (event, kind, path) => latestRowApi.current.dragOver(event, kind, path),
+    drop: (event, kind, path) => latestRowApi.current.drop(event, kind, path),
+  }), [])
+
   const renderEntry = (entry: VaultEntry, depth: number) => {
     const isFolder = entry.kind === 'folder'
     const isExpanded = isFolder && expanded.has(entry.relativePath)
@@ -997,6 +1211,7 @@ export const FileTree = memo(function FileTree({
         key={entry.relativePath}
         role="treeitem"
       >
+        {isRenaming ? (
         <div
           className={`file-tree__row ${
             isFolder && dropFolder === entry.relativePath ? 'is-drop-target' : ''
@@ -1014,167 +1229,75 @@ export const FileTree = memo(function FileTree({
           onDrop={(event) => void handleDrop(event, entry.kind, entry.relativePath)}
           style={depthStyle}
         >
-          {isRenaming ? (
-            <form className="file-tree__rename" onSubmit={commitRename}>
-              <span className="file-tree__indent" aria-hidden="true" />
-              <input
-                aria-label={`${displayName(entry)} umbenennen`}
-                className="file-tree__rename-input"
-                disabled={renameBusy}
-                onBlur={(event) => {
-                  // The symbol panel (Win+.) takes the window's activation: keep the field for the text it inserts.
-                  if (windowIsInactive()) return
-                  const nextTarget = event.relatedTarget
-                  const staysInsideForm =
-                    nextTarget instanceof Node && event.currentTarget.form?.contains(nextTarget)
-                  if (!renameBusy && !staysInsideForm) void commitRename()
-                }}
-                onChange={(event) =>
-                  setRenaming((current) =>
-                    current ? { ...current, value: event.target.value, error: undefined } : current,
-                  )
+          <form className="file-tree__rename" onSubmit={commitRename}>
+            <span className="file-tree__indent" aria-hidden="true" />
+            <input
+              aria-label={`${displayName(entry)} umbenennen`}
+              className="file-tree__rename-input"
+              disabled={renameBusy}
+              onBlur={(event) => {
+                // The symbol panel (Win+.) takes the window's activation: keep the field for the text it inserts.
+                if (windowIsInactive()) return
+                const nextTarget = event.relatedTarget
+                const staysInsideForm =
+                  nextTarget instanceof Node && event.currentTarget.form?.contains(nextTarget)
+                if (!renameBusy && !staysInsideForm) void commitRename()
+              }}
+              onChange={(event) =>
+                setRenaming((current) =>
+                  current ? { ...current, value: event.target.value, error: undefined } : current,
+                )
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  cancelRename()
                 }
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault()
-                    cancelRename()
-                  }
-                }}
-                ref={renameInputRef}
-                title={renaming.error}
-                value={renaming.value}
-              />
-              <button
-                aria-label="Namen übernehmen"
-                className="file-tree__mini-action"
-                disabled={renameBusy}
-                type="submit"
-              >
-                <Check aria-hidden="true" size={14} />
-              </button>
-              <button
-                aria-label="Umbenennen abbrechen"
-                className="file-tree__mini-action"
-                disabled={renameBusy}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setRenaming(null)}
-                type="button"
-              >
-                <X aria-hidden="true" size={14} />
-              </button>
-              {renaming.error && (
-                <span className="file-tree__rename-error" role="alert">
-                  {renaming.error}
-                </span>
-              )}
-            </form>
-          ) : (
-            <>
-              <button
-                aria-current={isActive ? 'page' : undefined}
-                className="file-tree__entry-button"
-                data-path={entry.relativePath}
-                draggable={!isRenaming && !moveBusy}
-                onMouseDown={(event) => { if (isFolder) rememberTreeScroll(event) }}
-                onClick={(event) => {
-                  if (multiSelect && (event.ctrlKey || event.metaKey)) {
-                    toggleSelected(entry.relativePath)
-                    event.currentTarget.focus({ preventScroll: true })
-                    return
-                  }
-                  if (multiSelect && event.shiftKey && selected.size > 0) {
-                    selectRange(anchorRef.current ?? entry.relativePath, entry.relativePath)
-                    event.currentTarget.focus({ preventScroll: true })
-                    return
-                  }
-                  if (selected.size) clearSelection()
-                  anchorRef.current = entry.relativePath
-                  if (isFolder) {
-                    toggleFolder(entry.relativePath)
-                    event.currentTarget.focus({ preventScroll: true })
-                  } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(entry.relativePath))
-                  else void Promise.resolve(onOpen(entry.relativePath))
-                }}
-                onDragStart={(event) => beginDrag(entry, event)}
-                onDragEnd={endDrag}
-                onKeyDown={(event) => handleRowKey(event, entry)}
-                title={isFolder
-                  ? `${entry.relativePath}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
-                  : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
-                type="button"
-              >
-                <span className="file-tree__chevron" aria-hidden="true">
-                  {isFolder && <ChevronRight size={14} strokeWidth={2.2} />}
-                </span>
-                <span className="file-tree__icon" aria-hidden="true">
-                  {isFolder ? (
-                    isExpanded ? (
-                      <FolderOpen size={16} />
-                    ) : (
-                      <Folder size={16} />
-                    )
-                  ) : officeKindOf(entry) === 'word' ? (
-                    <FileType2 className="file-tree__office is-word" size={16} />
-                  ) : officeKindOf(entry) === 'powerpoint' ? (
-                    <Presentation className="file-tree__office is-powerpoint" size={16} />
-                  ) : isPdfEntry(entry) ? (
-                    <File size={16} />
-                  ) : isImageEntry(entry) ? (
-                    <FileImage size={16} />
-                  ) : isStoryEntry(entry) ? (
-                    <BookOpen size={16} />
-                  ) : (
-                    <FileText size={16} />
-                  )}
-                </span>
-                <span className="file-tree__name">{displayName(entry)}</span>
-                {newPaths?.has(entry.relativePath) && <span className="sr-only">{isFolder ? ', enthält neue Dateien' : ', neu'}</span>}
-                {isFolder && entry.locations && entry.locations.length > 0 && (
-                  <FolderInput className="file-tree__location-mark" aria-hidden="true" size={12} />
-                )}
-              </button>
-
-              <span className="file-tree__inline-actions">
-                {isFolder && (
-                  <>
-                    <button
-                      aria-label={`Neue Notiz in ${displayName(entry)}`}
-                      className="file-tree__mini-action"
-                      onClick={(event) => createInFolder(entry, 'note', event)}
-                      title="Neue Notiz in diesem Ordner"
-                      type="button"
-                    >
-                      <Plus aria-hidden="true" size={14} />
-                    </button>
-                    <button
-                      aria-label={`Neuer Unterordner in ${displayName(entry)}`}
-                      className="file-tree__mini-action"
-                      onClick={(event) => createInFolder(entry, 'folder', event)}
-                      title="Unterordner anlegen"
-                      type="button"
-                    >
-                      <FolderPlus aria-hidden="true" size={14} />
-                    </button>
-                  </>
-                )}
-                <button
-                  aria-label={`Aktionen für ${displayName(entry)}`}
-                  aria-haspopup="menu"
-                  className="file-tree__mini-action"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    const rect = event.currentTarget.getBoundingClientRect()
-                    setContextMenu({ entry, x: rect.right, y: rect.bottom + 4 })
-                  }}
-                  title="Weitere Aktionen"
-                  type="button"
-                >
-                  <MoreHorizontal aria-hidden="true" size={15} />
-                </button>
+              }}
+              ref={renameInputRef}
+              title={renaming.error}
+              value={renaming.value}
+            />
+            <button
+              aria-label="Namen übernehmen"
+              className="file-tree__mini-action"
+              disabled={renameBusy}
+              type="submit"
+            >
+              <Check aria-hidden="true" size={14} />
+            </button>
+            <button
+              aria-label="Umbenennen abbrechen"
+              className="file-tree__mini-action"
+              disabled={renameBusy}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setRenaming(null)}
+              type="button"
+            >
+              <X aria-hidden="true" size={14} />
+            </button>
+            {renaming.error && (
+              <span className="file-tree__rename-error" role="alert">
+                {renaming.error}
               </span>
-            </>
-          )}
+            )}
+          </form>
         </div>
+        ) : (
+            <TreeRow
+              entry={entry}
+              depth={depth}
+              isExpanded={isExpanded}
+              isActive={isActive}
+              isNew={Boolean(newPaths?.has(entry.relativePath))}
+              isDropTarget={dropFolder === entry.relativePath}
+              isSelected={selected.has(entry.relativePath)}
+              ariaSelected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
+              multiSelect={multiSelect}
+              moveBusy={moveBusy}
+              api={rowApi}
+            />
+        )}
 
         {isFolder && isExpanded && (
           <ul className="file-tree__group" role="group" style={depthStyle}>

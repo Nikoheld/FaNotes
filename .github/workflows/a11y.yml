@@ -11,6 +11,10 @@ on:
       - 'fanotes/scripts/check-a11y.mjs'
       - 'fanotes/scripts/check-pdf-organizer-browser.mjs'
       - 'fanotes/scripts/pdf-organizer-harness/**'
+      - 'fanotes/scripts/check-file-tree-browser.mjs'
+      - 'fanotes/scripts/file-tree-harness/**'
+      - 'fanotes/scripts/check-dialog-layout.mjs'
+      - 'fanotes/scripts/dialog-layout-harness/**'
       - '.github/workflows/a11y.yml'
   workflow_dispatch:
 
@@ -50,3 +54,8 @@ jobs:
           npm run check:pdf-organizer-browser
       - name: Accessibility
         run: npm run check:a11y || { echo "::warning::a11y check failed once; retrying"; npm run check:a11y; }
+      - name: Sidebar tree (browser)
+        run: |
+          npx playwright-core install --with-deps chromium
+          npm run check:file-tree-browser
+          npm run check:dialog-layout
