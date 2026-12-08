@@ -290,6 +290,7 @@
     "check:i18n-translate": "node scripts/check-i18n-translate.mjs",
     "check:i18n-catalog": "node scripts/check-i18n-catalog.mjs",
     "check:i18n-locales": "node scripts/check-i18n-locales.mjs",
+    "check:i18n-catalog-failure": "node scripts/check-i18n-catalog-failure.mjs",
     "check:i18n-mixed": "node scripts/check-i18n-mixed.mjs",
     "check:ui-text-dynamic": "node scripts/check-ui-text-dynamic.mjs",
     "check:i18n-user-content": "node scripts/check-i18n-user-content.mjs",
