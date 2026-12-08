@@ -65,6 +65,7 @@ const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const { decodeImportedText } = require('./text-decode.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { writeFileAtomicSync } = require('./atomic-file.cjs')
+const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -888,11 +889,8 @@ let grokBuildLogin = null
 let postStartupWorkStarted = false
 let appDataResetInProgress = false
 let protectedSettingsLoadPromise = null
-const fileWriteQueues = new Map()
-const logicalFileWriteQueues = new Map()
-const fileMutationBarriers = new Map()
+const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
 const folderColorMutationQueues = new Map()
-let nextFileMutationBarrierId = 1
 let activeTreeIo = 0
 const treeIoWaiters = []
 let nativeOcrHost = null
@@ -3378,95 +3376,10 @@ async function upgradeWelcomeNoteIfUntouched(vaultPath, vaultGeneration) {
   }
 }
 
-function barrierBlocksWrite(barrier, target) {
-  return barrier.target === target || (barrier.recursive && isInsideRoot(barrier.target, target))
-}
-
-function mutationScopesOverlap(left, right) {
-  return (
-    left.target === right.target ||
-    (left.recursive && isInsideRoot(left.target, right.target)) ||
-    (right.recursive && isInsideRoot(right.target, left.target))
-  )
-}
-
-function beginFileMutationBarrier(target, { recursive = false } = {}) {
-  const id = nextFileMutationBarrierId
-  nextFileMutationBarrierId += 1
-
-  let resolveCompletion
-  const completion = new Promise((resolve) => {
-    resolveCompletion = resolve
-  })
-  const barrier = { id, target, recursive, completion, invalidatesQueuedWrites: false }
-
-  // Capture only writes which were queued before this barrier. Writes queued
-  // afterwards wait for `completion`; including those in this snapshot would
-  // deadlock the mutation that is supposed to release them.
-  const precedingWrites = [...fileWriteQueues.entries()]
-    .filter(([queuedTarget]) => barrierBlocksWrite(barrier, queuedTarget))
-    .map(([, queuedWrite]) => queuedWrite)
-  const precedingMutations = [...fileMutationBarriers.values()]
-    .filter((activeBarrier) => mutationScopesOverlap(barrier, activeBarrier))
-    .map((activeBarrier) => activeBarrier.completion)
-
-  fileMutationBarriers.set(id, barrier)
-  let released = false
-
-  return {
-    async waitForPrecedingOperations() {
-      await Promise.allSettled([...precedingMutations, ...precedingWrites])
-    },
-    invalidateQueuedWrites() {
-      barrier.invalidatesQueuedWrites = true
-    },
-    release() {
-      if (released) return
-      released = true
-      fileMutationBarriers.delete(id)
-      resolveCompletion()
-    },
-  }
-}
-
-function queueFileWrite(target, operation) {
-  const previous = fileWriteQueues.get(target) ?? Promise.resolve()
-  const blockingMutations = [...fileMutationBarriers.values()]
-    .filter((barrier) => barrierBlocksWrite(barrier, target))
-  const next = Promise.all([
-    previous.catch(() => {}),
-    ...blockingMutations.map((barrier) => barrier.completion),
-  ]).then(() => {
-    // This write resolved its path before a rename/trash barrier completed.
-    // Never let it target a newly-created entry which happens to reuse the old
-    // pathname after the mutation (the classic ABA/resurrection race).
-    if (blockingMutations.some((barrier) => barrier.invalidatesQueuedWrites)) {
-      throw new Error('Die Datei wurde während des Speicherns verschoben oder gelöscht.')
-    }
-    return operation()
-  })
-  fileWriteQueues.set(target, next)
-  next.finally(() => {
-    if (fileWriteQueues.get(target) === next) fileWriteQueues.delete(target)
-  }).catch(() => {})
-  return next
-}
-
 function assertVaultWriteContext(vaultPath, vaultGeneration) {
   if (currentVaultPath !== vaultPath || currentVaultGeneration !== vaultGeneration) {
     throw new Error('Der Vault wurde während des Speicherns gewechselt. Die veraltete Änderung wurde verworfen.')
   }
-}
-
-function queueLogicalFileWrite(vaultPath, vaultGeneration, relativePath, operation) {
-  const key = `${vaultGeneration}\0${vaultPath}\0${relativePath}`
-  const previous = logicalFileWriteQueues.get(key) ?? Promise.resolve()
-  const next = previous.catch(() => {}).then(operation)
-  logicalFileWriteQueues.set(key, next)
-  next.finally(() => {
-    if (logicalFileWriteQueues.get(key) === next) logicalFileWriteQueues.delete(key)
-  }).catch(() => {})
-  return next
 }
 
 function splitName(name) {
@@ -8223,8 +8136,7 @@ function registerIpcHandlers() {
       // Let already accepted vault writes finish before the renderer and main
       // process restart. The reset itself never removes vault documents.
       const pendingVaultWrites = [
-        ...fileWriteQueues.values(),
-        ...logicalFileWriteQueues.values(),
+        ...pendingVaultFileWrites(),
         ...folderColorMutationQueues.values(),
         treeCacheWriter.drop(),
       ]
