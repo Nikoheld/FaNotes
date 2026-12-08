@@ -44,6 +44,14 @@ try {
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   await page.keyboard.press('Space')
   await page.getByText('Antwort eins').first().waitFor()
+  // CommandPalette: the Enter that confirms an IME composition must not run the selected command.
+  await open('palette')
+  const input = page.getByLabel('Befehl suchen')
+  await input.waitFor()
+  await input.evaluate((node) => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })))
+  assert.deepEqual(await page.evaluate(() => window.__log), [], 'Enter during composition runs nothing')
+  await input.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.__log), ['close', 'run-a'], 'a normal Enter runs the command')
   assert.deepEqual(errors, [])
   console.log('small-components-browser: ok')
 } finally {
