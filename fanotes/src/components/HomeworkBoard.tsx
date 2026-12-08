@@ -358,6 +358,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     canWriteHomework.current = false
     void (async () => {
       try {
+        // A save still in flight lands first: a read taken before it would drop that task from the pending list.
+        await persistQueueRef.current
+        if (cancelled) return
         const markdown = await window.fanotes.readFile(HOMEWORK_NOTE_PATH)
         if (cancelled) return
         const loaded = loadHomeworkMarkdown(markdown)

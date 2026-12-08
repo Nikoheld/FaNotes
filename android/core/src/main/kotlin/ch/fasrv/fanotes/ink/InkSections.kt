@@ -15,6 +15,8 @@ const val SECTION_PLACE_DONE = "Abschnitt eingefügt · Titel in die Kopfzeile s
 const val SECTION_PLACE_CANCELLED = "Abschnitt nicht eingefügt."
 const val SECTION_GUIDE_LABEL = "Neuer Abschnitt"
 const val SECTION_BODY_MARGIN_PX = 108.0
+/** Least body height under a new header when another header follows. Matches `SECTION_MIN_BODY_PX`. */
+const val SECTION_MIN_BODY_PX = 144.0
 
 data class HiddenSectionInk(
     val widthPx: Double,
@@ -56,21 +58,37 @@ fun sectionInsertNotice(before: InkDocument, after: InkDocument): String =
 fun insertSection(document: InkDocument, y: Double): InkDocument {
     val sections = sectionsOf(document).toMutableList()
     if (sections.any { y >= it.top && y < it.bodyTop }) return document
-    val header = SECTION_HEADER_PX / document.sourceHeight
-    val section = InkSection(id = "section-${UUID.randomUUID().toString().take(8)}", top = y.coerceIn(0.0, 0.9), bodyTop = (y + header).coerceAtMost(1.2))
-    val grown = document.copy(sourceHeight = document.sourceHeight + SECTION_HEADER_PX)
-    val scale = document.sourceHeight / grown.sourceHeight
+    // Same as desktop planInsertSection/insertSection: the page grows by the header (plus room so the new body is not
+    // squeezed against a header right below), every mark keeps its paper pixel (y * scale), and what lies at or below
+    // the new header then moves down by the grow.
+    val height = document.sourceHeight
+    val yPx = y * height
+    var growPx = SECTION_HEADER_PX
+    val nextPx = sections.map { it.top * height }.filter { it >= yPx }.minOrNull()
+    if (nextPx != null && nextPx - yPx < SECTION_MIN_BODY_PX) growPx += SECTION_MIN_BODY_PX - (nextPx - yPx)
+    val newHeight = height + growPx
+    val scale = height / newHeight
+    val shift = growPx / newHeight
+    val boundary = y * scale
+    val grown = document.copy(sourceHeight = newHeight)
     val shifted = grown.copy(
         strokes = grown.strokes.map { stroke ->
-            if (strokeTop(stroke) < y) stroke
-            else stroke.copy(points = stroke.points.map { it.copy(y = y + (it.y - y) * scale + header * scale) })
+            val below = strokeTop(stroke) * scale >= boundary
+            stroke.copy(points = stroke.points.map { it.copy(y = it.y * scale + if (below) shift else 0.0) })
         },
     )
     val moved = sections.map { existing ->
-        if (existing.top < y) existing
-        else existing.copy(top = y + (existing.top - y) * scale + header * scale, bodyTop = y + (existing.bodyTop - y) * scale + header * scale)
+        existing.copy(
+            top = existing.top * scale + if (existing.top * scale >= boundary) shift else 0.0,
+            bodyTop = existing.bodyTop * scale + if (existing.bodyTop * scale >= boundary) shift else 0.0,
+        )
     }
-    return withSections(shifted, moved + section.copy(top = y * scale, bodyTop = (y + header) * scale))
+    val section = InkSection(
+        id = "section-${UUID.randomUUID().toString().take(8)}",
+        top = boundary,
+        bodyTop = (yPx + SECTION_HEADER_PX) / newHeight,
+    )
+    return withSections(shifted, moved + section)
 }
 
 fun toggleSection(document: InkDocument, id: String): InkDocument {
@@ -92,7 +110,8 @@ private fun collapse(document: InkDocument, section: InkSection): InkDocument {
     val hiddenStrokes = document.strokes.filter { strokeTop(it) >= section.bodyTop && strokeTop(it) < bodyEnd }
     val normalized = hiddenStrokes.map { stroke ->
         stroke.copy(points = stroke.points.map { point ->
-            point.copy(y = ((point.y - section.bodyTop) * document.sourceHeight / hiddenPx).coerceIn(0.0, 1.0))
+            // Not clamped: a stroke crossing the next header keeps its tail below 1, like desktop, and expand puts it back.
+            point.copy(y = (point.y - section.bodyTop) * document.sourceHeight / hiddenPx)
         })
     }
     val delta = hiddenPx / document.sourceHeight

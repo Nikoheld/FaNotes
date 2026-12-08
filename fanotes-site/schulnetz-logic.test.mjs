@@ -2996,3 +2996,87 @@ test('a push names its school connection by a route key and keeps one collapse s
   assert.equal(plain.message.android.collapse_key, 'kanti-sync')
 })
 
+
+test('hidden notices of website-scraped grades keep one id each and show nothing of the grade', async () => {
+  const { publicGradeChangeId } = await import('./schulnetz-logic.mjs')
+  const a = publicGradeChangeId('grade:web:Mathematik:2026-11-01:Probe:5.5:0')
+  const b = publicGradeChangeId('grade:web:Chemie:2026-11-02:Test:4:0')
+  assert.notEqual(a, b)
+  assert.match(a, /^grade:[0-9a-f]{16}:hidden$/)
+  assert.equal(a, publicGradeChangeId('grade:web:Mathematik:2026-11-01:Probe:5.5:0'))
+  assert.equal(a.includes('5.5') || a.includes('Mathematik'), false)
+  assert.equal(publicGradeChangeId('grade:g1:key'), 'grade:g1:hidden')
+})
+
+const restFixture = async (tokenResponse) => {
+  const root = await mkdtemp(join(tmpdir(), 'schulnetz-rest-'))
+  const state = { token: tokenResponse, failing: new Set(), pushes: [], tokenCalls: 0 }
+  const json = (value, status = 200) => ({ status, text: async () => JSON.stringify(value) })
+  const fetch = async (url) => {
+    const target = String(url)
+    if (target.endsWith('/token.php')) {
+      state.tokenCalls += 1
+      return state.token()
+    }
+    for (const path of state.failing) if (target.includes(path)) return { status: 500, text: async () => '' }
+    if (target.includes('/me/absences')) return json([{ id: 'a1', date: '2026-11-03', reason: 'krank', status: 'open' }])
+    if (target.includes('/notes/homework')) return json([{ id: 'h1', title: 'Aufgabe', date: '2026-11-04' }])
+    if (target.includes('/me/vacations')) return json([{ id: 'v1', title: 'Herbstferien', startDate: '2026-10-05', endDate: '2026-10-16' }])
+    if (target.includes('/me/notifications/push')) return json([{ id: 'm1', title: 'Hinweis', body: 'Text' }])
+    return json([])
+  }
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), fetch, autostart: false, spacingMs: 0, fcmSend: async (message) => { state.pushes.push(message.message.data.event); return { status: 200 } } })
+  const accountId = 'd'.repeat(32)
+  await runtime.linkAccount(accountId, { baseUrl: 'https://www.schulnetz-ag.ch/aksa', deviceId: '0123456789abcdef01234567', refreshToken: 'super-secret-refresh-token-value' })
+  await runtime.addFcmToken(accountId, 'phone:APA91b-example-token-value')
+  const read = async (name) => JSON.parse(await readFile(join(root, 'accounts', accountId, name), 'utf8'))
+  return { root, runtime, accountId, state, read, json }
+}
+
+test('a 503 from token.php does not sign a REST link out, the next poll runs', async () => {
+  const ok = { status: 200, text: async () => JSON.stringify({ access_token: 'access-token-value', refresh_token: 'rotated-refresh-token-value-123456', expires_in: 3600 }) }
+  const fixture = await restFixture(() => ({ status: 503, text: async () => '<html>busy</html>' }))
+  try {
+    const first = await fixture.runtime.pollAccount(fixture.accountId)
+    assert.equal(first.needsReauth, undefined)
+    const link = await fixture.read('link.json')
+    assert.notEqual(link.needsReauth, true)
+    assert.equal(fixture.state.pushes.includes('reauth'), false)
+    fixture.state.token = () => ok
+    const second = await fixture.runtime.pollAccount(fixture.accountId)
+    assert.equal(second.skipped, undefined)
+    assert.equal((await fixture.read('snapshot.json')).homework.length, 1)
+    // A refused refresh token is still a sign-out.
+    fixture.state.token = () => ({ status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }) })
+    await rm(join(fixture.root, 'accounts', fixture.accountId, 'snapshot.json'), { force: true })
+    const link2 = await fixture.read('link.json')
+    link2.accessExpiresAt = new Date(0).toISOString()
+    await writeFile(join(fixture.root, 'accounts', fixture.accountId, 'link.json'), JSON.stringify(link2))
+    const third = await fixture.runtime.pollAccount(fixture.accountId)
+    assert.equal(third.needsReauth, true)
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a failed REST list read keeps the stored absences, homework, messages and vacations', async () => {
+  const ok = { status: 200, text: async () => JSON.stringify({ access_token: 'access-token-value', refresh_token: 'rotated-refresh-token-value-123456', expires_in: 3600 }) }
+  const fixture = await restFixture(() => ok)
+  try {
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const before = await fixture.read('snapshot.json')
+    assert.equal(before.homework.length, 1)
+    assert.ok(before.absences.length >= 1)
+    assert.equal(before.vacations.length, 1)
+    assert.ok(before.messages.length >= 1)
+    fixture.state.failing = new Set(['/me/absences', '/notes/homework', '/me/vacations', '/notifications/push'])
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const after = await fixture.read('snapshot.json')
+    assert.deepEqual(after.homework, before.homework)
+    assert.deepEqual(after.absences, before.absences)
+    assert.deepEqual(after.vacations, before.vacations)
+    assert.deepEqual(after.messages, before.messages)
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true })
+  }
+})

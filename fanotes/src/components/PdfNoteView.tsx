@@ -1759,23 +1759,34 @@ export function PdfNoteView({
   const [organizerOpen, setOrganizerOpen] = useState(false)
   const pathRef = useRef(path)
   pathRef.current = path
-  const rotatePages = async () => {
-    const turnedPath = path
-    const next = await rotatePdfTurn({
-      path: turnedPath,
-      rotation,
-      beforeTurn: sideActive && beforeSideRelayout
-        ? async () => {
-          if (canSideRelayout && !(await canSideRelayout())) return false
-          onSideLayout?.(null)
-          return beforeSideRelayout()
-        }
-        : null,
-      currentPath: () => pathRef.current,
-    })
-    if (next === null) return
-    setRotation(next)
-    savePdfTurn(turnedPath, next)
+  const rotationRef = useRef(rotation)
+  rotationRef.current = rotation
+  // Clicks queue: each turn starts from the turn the one before it stored, not from the render it was clicked in.
+  const turnChainRef = useRef<Promise<void>>(Promise.resolve())
+  const rotatePages = () => {
+    const run = async () => {
+      const turnedPath = path
+      const next = await rotatePdfTurn({
+        path: turnedPath,
+        rotation,
+        currentRotation: () => rotationRef.current,
+        beforeTurn: sideActive && beforeSideRelayout
+          ? async () => {
+            if (canSideRelayout && !(await canSideRelayout())) return false
+            onSideLayout?.(null)
+            return beforeSideRelayout()
+          }
+          : null,
+        currentPath: () => pathRef.current,
+      })
+      if (next === null) return
+      rotationRef.current = next
+      setRotation(next)
+      savePdfTurn(turnedPath, next)
+    }
+    const queued = turnChainRef.current.then(run, run)
+    turnChainRef.current = queued.catch(() => undefined)
+    return queued
   }
 
   // Every page has a thumbnail. Only the first 80 used to, so pages 81 and on

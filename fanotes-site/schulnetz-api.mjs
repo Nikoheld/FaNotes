@@ -939,11 +939,15 @@ export const createSchulnetzRuntime = (options = {}) => {
     }, form)
     let json = {}
     try { json = JSON.parse(response.body) } catch { json = {} }
+    const accessToken = typeof json.access_token === 'string' ? json.access_token : ''
+    const oauthError = typeof json.error === 'string' ? json.error : ''
     return {
-      accessToken: typeof json.access_token === 'string' ? json.access_token : '',
+      accessToken,
       refreshToken: typeof json.refresh_token === 'string' ? json.refresh_token : '',
       expiresIn: Number(json.expires_in) || 0,
-      error: typeof json.error === 'string' ? json.error : (response.status === 200 ? '' : `http-${response.status}`),
+      error: oauthError || (response.status === 200 ? '' : `http-${response.status}`),
+      // No token and no verdict from the school (a 5xx, 429 or an HTML page): the sign-in was not rejected, try again later.
+      transient: !accessToken && !oauthError && response.status !== 400 && response.status !== 401,
     }
   }
 
@@ -955,7 +959,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       'User-Agent': USER_AGENT,
     })
     if (response.status === 401) return { unauthorized: true, body: '' }
-    if (response.status >= 400) return { unauthorized: false, body: '' }
+    if (response.status >= 400) return { unauthorized: false, failed: true, body: '' }
     return { unauthorized: false, body: response.body }
   }
 
@@ -1402,6 +1406,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     if (!access) {
       const tokens = await refreshTokens(baseUrl, refreshToken, link.deviceId)
+      if (!tokens.accessToken && tokens.transient) return { skipped: true, transient: true }
       if (!tokens.accessToken) {
         link.needsReauth = true
         link.lastError = tokens.error === 'biometric_required' ? 'biometric_required' : 'reauth'
@@ -1415,6 +1420,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     const span = { start: String(previous?.weekSpanStart || ''), end: String(previous?.weekSpanEnd || '') }
     const needPlan = !(span.start && span.end) && !hasFetchedWeeks(previous?.weekFetched)
     const raw = {}
+    // Lists whose read failed (HTTP error): an empty body there is not an empty list, the stored list stays.
+    const failedReads = new Set()
     let eventMin = ''
     let eventMax = ''
     const paths = [
@@ -1449,6 +1456,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       const response = await readCollection(baseUrl, access, path)
       if (response.unauthorized) {
         const tokens = await refreshTokens(baseUrl, refreshToken, link.deviceId)
+        if (!tokens.accessToken && tokens.transient) return { skipped: true, transient: true }
         if (!tokens.accessToken) {
           link.needsReauth = true
           link.lastError = 'reauth'
@@ -1459,8 +1467,10 @@ export const createSchulnetzRuntime = (options = {}) => {
         await storeRefresh(tokens)
         const retry = await readCollection(baseUrl, access, path)
         raw[name] = retry.body
+        if (retry.failed) failedReads.add(name)
       } else {
         raw[name] = response.body
+        if (response.failed) failedReads.add(name)
       }
       if (name === 'planHtml') {
         const found = parseWeekSpan(String(raw.planHtml || ''))
@@ -1472,6 +1482,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     let snapshot
     try { snapshot = parseRawSnapshot(raw, now().toISOString()) } catch (error) { throw tagErrorStage('parse-rest', error) }
+    for (const [read, key] of [['absences', 'absences'], ['lateness', 'absences'], ['homework', 'homework'], ['messages', 'messages'], ['vacations', 'vacations']]) {
+      if (failedReads.has(read)) snapshot[key] = previous?.[key] || []
+    }
     const readGrades = snapshot.grades
     snapshot.grades = keepLoadedGrades(previous?.grades, readGrades, trustedGradeRead(snapshot))
     const gradesTaken = snapshot.grades === readGrades

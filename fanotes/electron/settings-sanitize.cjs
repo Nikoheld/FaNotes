@@ -6,7 +6,7 @@ const path = require('node:path')
 const { sanitizeTabletButtonMap } = require('./tablet-buttons.cjs')
 const { sanitizePenBindings } = require('./pen-bindings.cjs')
 
-const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|image-set\s*\(|(?<![\w-])src\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
+const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|image-set\s*\(|(?<![\w-])src\s*\(|(?<![\w-])image\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
 
 const SETTINGS_SCHEMA = Object.freeze({
   uiLanguage: { type: 'enum', values: ['system', 'de', 'en', 'fr', 'it'] },
@@ -166,10 +166,41 @@ function decodeCssEscapes(text) {
   })
 }
 
+// Drops /* ... */ comments the way a CSS tokenizer does: a "/*" inside a string is text, not a comment. A filter
+// that strips comments without tracking strings can be made to delete a url() between a string and a later "*/".
+function stripCssComments(text) {
+  let out = ''
+  for (let i = 0; i < text.length;) {
+    const char = text[i]
+    if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end === -1) break
+      i = end + 2
+    } else if (char === '"' || char === "'") {
+      let j = i + 1
+      while (j < text.length && text[j] !== char && text[j] !== '\n' && text[j] !== '\r' && text[j] !== '\f') j += text[j] === '\\' ? 2 : 1
+      const stop = Math.min(j + 1, text.length)
+      out += text.slice(i, text[j] === char ? stop : j)
+      i = text[j] === char ? stop : j
+    } else {
+      out += char
+      i += 1
+    }
+  }
+  return out
+}
+
+// True when custom CSS holds something the filter must refuse. The text is checked in every reading an attacker could
+// aim for: comments removed with and without string awareness (the naive reading is the stricter one for a "/*" in
+// a string), and with escapes decoded.
+function isBlockedCustomCss(value) {
+  const readings = [stripCssComments(value), value.replace(/\/\*[\s\S]*?\*\//gu, '')]
+  return readings.some((reading) => DANGEROUS_CUSTOM_CSS.test(decodeCssEscapes(reading)))
+}
+
 function sanitizeCustomCss(value) {
   if (typeof value !== 'string' || !value.trim()) return ''
-  const normalized = decodeCssEscapes(value.replace(/\/\*[\s\S]*?\*\//gu, ''))
-  if (DANGEROUS_CUSTOM_CSS.test(normalized)) return ''
+  if (isBlockedCustomCss(value)) return ''
   return value.length > 100000 ? value.slice(0, 100000) : value
 }
 
@@ -178,6 +209,8 @@ function cleanRelativeSetting(value, max) {
   const normalized = value.trim().replaceAll('\\', '/')
   if (!normalized) return ''
   if (normalized.startsWith('/') || path.posix.isAbsolute(normalized)) return null
+  // "D:/Notes" and "C:x" are not vault-relative on Windows: the main process refuses them when a note is created.
+  if (/^[A-Za-z]:/u.test(normalized) || path.win32.isAbsolute(normalized)) return null
   const segments = normalized.split('/')
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null
   return segments.join('/')
@@ -227,5 +260,6 @@ function sanitizeSettings(candidate, base = {}, defaults = {}) {
 
 module.exports = {
   SETTINGS_SCHEMA,
+  isBlockedCustomCss,
   sanitizeSettings,
 }

@@ -114,3 +114,24 @@ export const pushInkUndoStep = <T>(stack: T[], entry: T): void => {
   stack.push(entry)
   if (stack.length > INK_HISTORY_LIMIT) stack.splice(0, stack.length - INK_HISTORY_LIMIT)
 }
+
+/**
+ * Drops the part of a history that cannot be replayed after a reload. A step of that kind (a section move
+ * or resize) lives only in memory; its entry and everything older than it in the undo stack go. In the redo
+ * stack the last entry is the next one redone, so the entries above the newest such step stay.
+ */
+export const trimUnreplayableHistory = <T>(
+  undo: readonly T[],
+  redo: readonly T[],
+  isUnreplayable: (entry: T) => boolean,
+): { undo: T[]; redo: T[] } => {
+  let undoFrom = 0
+  for (let index = undo.length - 1; index >= 0; index -= 1) {
+    if (isUnreplayable(undo[index])) { undoFrom = index + 1; break }
+  }
+  let redoFrom = 0
+  for (let index = redo.length - 1; index >= 0; index -= 1) {
+    if (isUnreplayable(redo[index])) { redoFrom = index + 1; break }
+  }
+  return { undo: undo.slice(undoFrom), redo: redo.slice(redoFrom) }
+}
