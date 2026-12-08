@@ -193,7 +193,7 @@ const deferred = () => {
     assert.deepEqual(names(merged.find((e) => e.name === 'Sub').children), ['InTwo'], 'children of a folder that exists in two locations must be merged')
     assert.deepEqual(names(merged.find((e) => e.name === 'OnlyTwo').children), ['Neu'])
 
-    const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
+    const main = fs.readFileSync(path.join(root, 'electron/tree-reader.cjs'), 'utf8')
     assert.equal((main.match(/mergeTreeEntries\(first\.children/g) || []).length, 2, 'full and fast tree scans must both merge repeated folders')
   } finally {
     fs.rmSync(base, { recursive: true, force: true })
