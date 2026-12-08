@@ -358,6 +358,28 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun anEditMadeJustBeforeBackgroundingIsOnDiskWithoutWaitingForTheAutosave() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.updateMarkdown("# A\n\nlast words before Home\n")
+        // No autosave delay has passed: onPause and onStop save right away.
+        model.saveInBackground()
+        settle("saved on pause") { file("A.md").readText().contains("last words before Home") }
+    }
+
+    @Test
+    fun theCalendarExportWritesTheFileOffTheMainThread() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        val target = java.io.File(graph.defaultRoot.parentFile, "export-test.ics")
+        model.exportCalendarIcsTo(android.net.Uri.fromFile(target))
+        settle("ics written") { target.isFile && target.readText().startsWith("BEGIN:VCALENDAR") }
+        target.delete()
+    }
+
+    @Test
     fun closingAnUnchangedSplitDoesNotWriteItBack() {
         // A-13: closing the split wrote the copy it had loaded over the newer synced file.
         write("A.md", "# A\n")

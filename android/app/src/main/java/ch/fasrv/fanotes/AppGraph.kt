@@ -610,6 +610,9 @@ class AppGraph(context: Context) {
         prefs.edit().putString(ch.fasrv.fanotes.desk.PAPER_VIEW_MEMORY_KEY, json).apply()
     }
 
+    /** The saved letter samples; a damaged file is set aside first so the next save cannot overwrite it. */
+    fun loadGlyphLibrary(): ch.fasrv.fanotes.ink.GlyphLibraryLoad = ch.fasrv.fanotes.ink.loadGlyphLibraryFile(glyphFile)
+
     fun readGlyphLibrary(): String = if (glyphFile.isFile) glyphFile.readText() else ""
 
     fun writeGlyphLibrary(text: String) {

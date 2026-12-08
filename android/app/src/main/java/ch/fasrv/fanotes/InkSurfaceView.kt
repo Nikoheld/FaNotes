@@ -532,6 +532,9 @@ class InkSurfaceView @JvmOverloads constructor(
     private val liveLayers = LiveInkLayers()
     private var palm = PalmState()
     private var inkPointer = MotionEvent.INVALID_POINTER_ID
+
+    /** The contact that owns [inkPointer] is a pen: its stroke survives a cancel or a detach, a finger's does not (A-25). */
+    private var inkIsPen = false
     private var erasing = false
     private var tabletPanId = MotionEvent.INVALID_POINTER_ID
     private var tabletPanX = 0f
@@ -1069,6 +1072,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (shouldRejectFinger(tool, palm, now, fingerDraws)) return true
                     if (inkPointer != MotionEvent.INVALID_POINTER_ID) return true
                     inkPointer = id
+                    inkIsPen = isPenTool(tool)
                     if (isPenTool(tool)) requestUnbufferedDispatch(event)
                     beginInk(event, index, tool, identity, buttonAction)
                     if (quickMenuLongPress && isPenTool(tool) && inkPointer == id && session?.livePoints?.isNotEmpty() == true && !erasing) {
@@ -3550,7 +3554,7 @@ class InkSurfaceView @JvmOverloads constructor(
         // A gesture cannot continue on a detached view: end it (a stroke already drawn is kept, as for ACTION_CANCEL) so a
         // stale pen pointer does not swallow the next stroke, and let go of the tiles and the velocity tracker.
         if (inkPointer != MotionEvent.INVALID_POINTER_ID) {
-            finishInk(true)
+            finishInk(!inkIsPen)
             inkPointer = MotionEvent.INVALID_POINTER_ID
         }
         fingers.clear()
