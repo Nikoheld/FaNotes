@@ -14,4 +14,9 @@ assert.equal(await rotatePdfTurn({ path: 'a.pdf', rotation: 0, beforeTurn: slowS
 assert.equal(await rotatePdfTurn({ path: 'a.pdf', rotation: 270, beforeTurn: null, currentPath: () => shown }), 0)
 // A refused save blocks the turn.
 assert.equal(await rotatePdfTurn({ path: 'a.pdf', rotation: 90, beforeTurn: async () => false, currentPath: () => shown }), null)
+// A first turn stored while this one waited on the save: this one adds to it instead of repeating it.
+let turn = 0
+const second = rotatePdfTurn({ path: 'a.pdf', rotation: 0, currentRotation: () => turn, beforeTurn: slowSave, currentPath: () => shown })
+turn = 90
+assert.equal(await second, 180, 'the turn reads the stored rotation after the save, not the render it was clicked in')
 console.log('pdf-rotate-turn: ok')
