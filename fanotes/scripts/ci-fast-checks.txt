@@ -123,7 +123,6 @@ check-subject-book-notes.mjs
 check-subject-book-page.mjs
 check-subject-book-view.mjs
 check-swiss-orthography.mjs
-check-tauri-listed-bytes.cjs
 check-text-flicker.mjs
 check-text-stay-put.mjs
 check-text-to-handwriting.mjs

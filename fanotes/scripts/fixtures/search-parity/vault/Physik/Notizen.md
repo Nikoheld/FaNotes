@@ -1,3 +1,0 @@
-# Notizen
-
-Spannung und Elektron.

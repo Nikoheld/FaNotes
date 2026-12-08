@@ -1,16 +1,15 @@
 // Shared test vectors for the desktop updater: the JS implementation
 // (electron/updater.cjs, delta.cjs, releaseVersion.cjs, download-hosts.cjs and
-// release-policy-core.mjs) and the Rust port (crates/fanotes-updater) must give
-// the same answer, down to the German error text, for every case in
-// scripts/fixtures/updater/vectors.json.
+// release-policy-core.mjs) must give the same answer, down to the German error
+// text, for every case in scripts/fixtures/updater/vectors.json. (A Rust port,
+// crates/fanotes-updater, was removed on 2026-12-08; the JS side stays the oracle.)
 //
 //   node scripts/check-updater-vectors.mjs           verify the JS side against the file
 //   node scripts/check-updater-vectors.mjs --write   rebuild the file (JS is the oracle;
 //                                                     every case also carries an intent
 //                                                     that must agree with the oracle)
 //
-// `cargo test -p fanotes-updater --test vectors` verifies the Rust side against
-// the same file. Test keys are synthetic and derived from fixed seeds.
+// Test keys are synthetic and derived from fixed seeds.
 
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'

@@ -1,5 +1,7 @@
 # FaNotes on Rust + Tauri
 
+> **Removed 2026-12-08 (owner decision, Electron stays).** The native shell described here (Tauri `fanotes/src-tauri`, `crates/fanotes-host`, `fanotes-gpu`, `fanotes-story`, `fanotes-sync`, `fanotes-index`, `fanotes-updater`, `fanotes-famd`, `fanotes-ink`, `fanotes-input`, `fanotes-pdf` and `apps/paper-proto`) never shipped and was deleted from `main`. The last commit that still has all of it is `33817c418a89db4cb3ad9828532308f5a783c5a2`; use `git show 33817c418a89db4cb3ad9828532308f5a783c5a2:<path>` or check it out to read the code. Only the wasm crates (`fanotes-wasm`, `fanotes-paper`, `fanotes-raster(-wasm)`, `fanotes-recog(-wasm)`, `fanotes-spell(-wasm)`) and the `fanotes-ort` sidecar remain. This document is kept as history.
+
 Incremental rewrite plan. The current app stays the shipping product until each crate has parity with the code it replaces.
 
 This plan is grounded in the tree as of `2026.10.2`: Electron 43 host (`fanotes/electron/main.cjs`, 4,865 lines), React shell (`fanotes/src/App.tsx`, 5,147 lines), paper surface (`fanotes/src/components/DrawingBoard.tsx`, 7,457 lines), shared GlyphenWerk engine (`src/lib/recognition.ts`, 8,330 lines).

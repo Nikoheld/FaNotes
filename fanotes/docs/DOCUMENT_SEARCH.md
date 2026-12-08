@@ -189,9 +189,6 @@ Real misreads seen in the browser test: „Vulkane“ → „Volkane“, „Mor�
   aufbauen“ (worksheet JSON lives in `.fanotes/`, outside the tree the index watches).
 - PDF worksheets: typed boxes only, no OCR. Encrypted PDFs: reported, not read (no password prompt
   in the background).
-- The Tauri host (`crates/fanotes-host`) does not implement `read/write-page-text`; the renderer treats
-  both as optional. `check-tauri-channel-parity.mjs` already failed on `origin/main` (pdf-ocr,
-  handwriting-learning, share-open, convert-famd-notes missing) and now lists these two as well.
 
 ## Verification
 

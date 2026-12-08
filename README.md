@@ -90,7 +90,7 @@ The Android app builds with Gradle from `android/`; see [android/README.md](andr
 ```text
 fanotes/        Desktop app: React UI (src/), Electron main process (electron/), checks (scripts/), packaging, docs
 android/        Android tablet app (Kotlin, Jetpack Compose) and the Kanti+ phone app (android/companion)
-crates/         Rust crates (ink, recognition, spelling, .famd codec, sync), partly compiled to WebAssembly
+crates/         Rust crates that ship: paper and raster engine, handwriting recognition, spelling (WebAssembly) and the native-ocr sidecar (`fanotes-ort`)
 src/            GlyphenWerk handwriting trainer and the shared recognition engine
 fanotes-site/   Website, update API, sync and sharing server
 ```
