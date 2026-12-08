@@ -1878,6 +1878,38 @@ class SyncEngineTest {
         }
     }
 
+    /** The one real account made with 300_000 iterations keeps signing in; 299_999 never does. */
+    @Test
+    fun anAccountAtThe300kFloorSignsInAndIsRememberedAtThatCount() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+            val derived = deriveFromPassword("correct horse", kdf)
+            val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
+            SyncApi(server).register("old@example.com", derived.authKey, kdf, wrap, "Alt", "linux")
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            engine.logout()
+
+            // 299_999 is below the floor, whatever the device remembers.
+            server.preloginIterations = 299_999
+            assertFailsWith<IllegalArgumentException> { engine.login("old@example.com", "correct horse") }
+            // Once 600_000 is remembered, the account's real 300_000 is refused too.
+            server.preloginIterations = null
+            val memory = KdfMemory.parse(host.mergeBases[slot])
+            memory.remember(listOf("old@example.com"), 600_000)
+            host.mergeBases[slot] = memory.encode()
+            val error = assertFailsWith<IllegalArgumentException> { engine.login("old@example.com", "correct horse") }
+            assertEquals(KDF_DOWNGRADE_MESSAGE, error.message)
+        } finally {
+            engine.close()
+        }
+    }
+
     /** B-16: a session that expired offline must not turn the offline edits into conflict copies or undo deletes. */
     @Test
     fun signingInAgainAfterA401KeepsOfflineEditsAndDeletes() = runBlocking {

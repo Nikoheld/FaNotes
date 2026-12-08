@@ -24,6 +24,7 @@ check-clipboard-image.mjs
 check-convert-standard.mjs
 check-corner-stay.mjs
 check-crypto-tools.mjs
+check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
 check-drafting-tools.mjs
@@ -31,9 +32,11 @@ check-drawing-mode.cjs
 check-editor-find.mjs
 check-embedded-json-comment.mjs
 check-eraser-modes.mjs
+check-fix9-lib.mjs
 check-fast-scroll-text.mjs
 check-final-main.mjs
 check-flashcards.mjs
+check-components-fixes.mjs
 check-function-graph.mjs
 check-ghost-ink.mjs
 check-ghost-report.mjs
@@ -41,6 +44,8 @@ check-graphics-contrast.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
+check-ink-beta8-fixes.mjs
+check-pdf-rotate-turn.mjs
 check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
@@ -177,6 +182,7 @@ check-send-data-server.mjs
 check-paper-square.mjs
 check-empty-ink-save.mjs
 check-addons.mjs
+check-web-vault-fixes.mjs
 check-homework-day.mjs
 check-search-excerpt.mjs
 check-remote-support-session.mjs
@@ -199,4 +205,5 @@ check-note-canvas.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-visible.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-paper-canvas.mjs
+check-editor-data-fixes.mjs
 check-lib-b-fixes.mjs

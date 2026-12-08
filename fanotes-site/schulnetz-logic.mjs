@@ -1332,6 +1332,9 @@ export const publicGradeChangeId = (id) => {
   const raw = String(id || '')
   if (!raw.startsWith('grade:')) return raw
   const entity = raw.split(':')[1]
+  // Website-scraped grades all start with "web:". Their ids carry the course, date, topic and mark, so one hash of
+  // the whole id keeps every hidden notice distinct without showing any of it.
+  if (entity === 'web') return `grade:${createHash('sha256').update(raw).digest('hex').slice(0, 16)}:hidden`
   return entity ? `grade:${entity}:hidden` : 'grade:hidden'
 }
 

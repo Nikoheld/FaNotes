@@ -357,16 +357,26 @@ export const createKantiWebStore = (options = {}) => {
 
   const newConnection = (fields) => ({ id: randomBytes(6).toString('hex'), addedAt: now().toISOString(), ...fields })
 
-  /** Adds connections an identity not yet in the session brings; keeps at most six. */
-  const mergeConnections = (session, incoming) => {
+  /**
+   * Adds connections an identity not yet in the session brings; keeps at most six. `added` counts what was really
+   * stored. With `makeRoom`, a full session drops its oldest other connection for a FaNotes sign-in entry.
+   */
+  const mergeCounted = (session, incoming, { makeRoom = false } = {}) => {
     const connections = [...(session.connections || [])]
+    let added = 0
     for (const item of incoming) {
       if (connections.some((connection) => connection.accountId === item.accountId)) continue
-      if (connections.length >= MAX_WEB_CONNECTIONS) break
+      if (connections.length >= MAX_WEB_CONNECTIONS) {
+        const oldest = makeRoom && item.source === 'fanotes' ? connections.findIndex((connection) => connection.source !== 'fanotes') : -1
+        if (oldest < 0) break
+        connections.splice(oldest, 1)
+      }
       connections.push(newConnection(item))
+      added += 1
     }
-    return connections
+    return { connections, added }
   }
+  const mergeConnections = (session, incoming, options) => mergeCounted(session, incoming, options).connections
 
   // ── Pairing codes ─────────────────────────────────────────────────────────
 
@@ -481,11 +491,17 @@ export const createKantiWebStore = (options = {}) => {
       const incoming = fresh.record.connections.map(pairedConnection)
       if (!incoming.length) return null
       if (current) {
-        const updated = await updateSession(current.hash, (session) => ({ ...session, connections: mergeConnections(session, incoming) }))
-        if (updated) return { hash: current.hash, session: updated, token: null, added: incoming.length }
+        let added = 0
+        const updated = await updateSession(current.hash, (session) => {
+          const merged = mergeCounted(session, incoming)
+          added = merged.added
+          return { ...session, connections: merged.connections }
+        })
+        if (updated) return { hash: current.hash, session: updated, token: null, added }
       }
-      const created = await createSession(browser, mergeConnections({ connections: [] }, incoming))
-      return { ...created, added: incoming.length }
+      const merged = mergeCounted({ connections: [] }, incoming)
+      const created = await createSession(browser, merged.connections)
+      return { ...created, added: merged.added }
     })
   }
 
@@ -497,11 +513,17 @@ export const createKantiWebStore = (options = {}) => {
     const incoming = fresh.record.connections.map(pairedConnection)
     if (!incoming.length) return null
     if (current) {
-      const updated = await updateSession(current.hash, (session) => ({ ...session, connections: mergeConnections(session, incoming) }))
-      if (updated) return { hash: current.hash, session: updated, token: null, added: incoming.length }
+      let added = 0
+      const updated = await updateSession(current.hash, (session) => {
+        const merged = mergeCounted(session, incoming)
+        added = merged.added
+        return { ...session, connections: merged.connections }
+      })
+      if (updated) return { hash: current.hash, session: updated, token: null, added }
     }
-    const created = await createSession(fresh.record.browser, mergeConnections({ connections: [] }, incoming))
-    return { ...created, added: incoming.length }
+    const merged = mergeCounted({ connections: [] }, incoming)
+    const created = await createSession(fresh.record.browser, merged.connections)
+    return { ...created, added: merged.added }
   })
 
   // ── Per identity (the app's view) ───────────────────────────────────────
@@ -1326,7 +1348,7 @@ export const createKantiWebApi = (options = {}) => {
           const updated = await store.updateSession(current.hash, (session) => ({
             ...session,
             fanotes,
-            connections: store.mergeConnections({ connections: (session.connections || []).filter((item) => !(item.source === 'fanotes' && item.accountId !== account.id)) }, [entry]),
+            connections: store.mergeConnections({ connections: (session.connections || []).filter((item) => !(item.source === 'fanotes' && item.accountId !== account.id)) }, [entry], { makeRoom: true }),
           }))
           if (updated) {
             send(response, 200, { ok: true })

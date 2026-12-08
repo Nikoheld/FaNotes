@@ -1139,6 +1139,8 @@
     <string name="tam_calendar_link_invalid">Questo non è il link del calendario TAM di questa scuola.</string>
     <string name="tam_calendar_link_saved">Link del calendario salvato.</string>
     <string name="connection_switched">Visualizzazione di %1$s.</string>
+    <string name="could_not_remove_connection">Impossibile rimuovere la connessione. Riprova.</string>
+    <string name="text_file_unsaved_kept">Impossibile salvare «%1$s». Il tuo testo è conservato nell’app e non è perso.</string>
     <string name="connection_removed">Connessione rimossa.</string>
     <string name="connection_add_body">Ogni connessione accede separatamente e ha i propri dati, notifiche e impostazioni.</string>
     <string name="connection_row_shown">%1$s · visualizzata</string>
@@ -1216,6 +1218,10 @@
         <item quantity="other">%d segnalazioni aperte</item>
     </plurals>
     <string name="frag_absence_report_open">notifica di assenza aperta</string>
+    <string name="deadline_today">Scadenza: oggi</string>
+    <string name="deadline_tomorrow">Scadenza: domani</string>
+    <string name="deadline_in_days">Scadenza: tra %1$d giorni</string>
+    <string name="phrase_excuse_expires">Giustificazione in scadenza</string>
     <string name="frag_estimated_points">stimati %1$s punti</string>
     <string name="frag_booked_points">%1$s punti registrati</string>
     <string name="sync_updating">Aggiornamento…</string>

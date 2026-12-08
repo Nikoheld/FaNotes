@@ -1219,7 +1219,7 @@ internal class ImageBlockSpan(
             canvas.drawRoundRect(dest, radius, radius, paint)
             paint.color = PAPER_QUOTE_INK
             paint.textSize = textSizePx * 0.9f
-            val label = caption.ifBlank { "Bild" }
+            val label = caption.ifBlank { ch.fasrv.fanotes.desk.ChromeText.ui("Bild") }
             canvas.drawText(label, dest.left + textSizePx, dest.centerY() + paint.textSize / 3f, paint)
         }
         paint.style = Paint.Style.STROKE

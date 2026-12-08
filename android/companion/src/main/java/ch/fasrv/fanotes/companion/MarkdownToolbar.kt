@@ -56,6 +56,9 @@ val MARKDOWN_TOOLBAR = listOf(
 /** Every core action the bar offers (headings included). */
 fun markdownToolbarActions(): List<String> = MARKDOWN_HEADING_ACTIONS + MARKDOWN_TOOLBAR.map { it.action }
 
+/** True when the note was loaded again since the text field last took its text from it. */
+internal fun textTabNeedsReload(shownGeneration: Int, loadGeneration: Int): Boolean = shownGeneration != loadGeneration
+
 /** One step of typing history: the text and where the cursor was. */
 private data class TextSnapshot(val text: String, val selection: TextRange)
 
@@ -66,10 +69,17 @@ private data class TextSnapshot(val text: String, val selection: TextRange)
 @Composable
 fun MarkdownTextTab(editor: NoteEditorController, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
+    // A reload (for example after a conflict) replaces the note's text: the field must show it, not the old local copy.
+    var shownGeneration by remember(editor.path) { mutableIntStateOf(editor.loadGeneration) }
     var value by remember(editor.path) { mutableStateOf(TextFieldValue(editor.markdown, TextRange(editor.markdown.length))) }
     val undo = remember(editor.path) { mutableStateListOf<TextSnapshot>() }
     val redo = remember(editor.path) { mutableStateListOf<TextSnapshot>() }
     var lastPush by remember(editor.path) { mutableLongStateOf(0L) }
+    if (textTabNeedsReload(shownGeneration, editor.loadGeneration)) {
+        shownGeneration = editor.loadGeneration
+        value = TextFieldValue(editor.markdown, TextRange(editor.markdown.length))
+        undo.clear(); redo.clear(); lastPush = 0L
+    }
     fun push(from: TextFieldValue) {
         undo.add(TextSnapshot(from.text, from.selection)); if (undo.size > 100) undo.removeAt(0)
         redo.clear()

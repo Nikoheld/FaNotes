@@ -79,7 +79,10 @@ export class LiveFields<F extends LiveFieldLike> {
   /** The page's boxes changed: new and changed boxes go in, removed ones are deleted with a tombstone. */
   push(local: readonly F[]) {
     const now = new Map<string, string>()
-    for (const field of local) if (shareable(field)) now.set(field.id, JSON.stringify(field))
+    for (const field of local) {
+      // A box that was shared and has been emptied is an explicit change (empty text), so the old text cannot come back.
+      if (shareable(field) || (this.known.has(field.id) && typeof field.id === 'string' && /^[\w.:-]{1,96}$/u.test(field.id))) now.set(field.id, JSON.stringify(field))
+    }
     const changes: Array<[string, string]> = []
     for (const [id, json] of now) if (this.known.get(id) !== json && !this.dead.has(id)) changes.push([id, json])
     const removed = [...this.known.keys()].filter((id) => !now.has(id) && !local.some((field) => field.id === id))

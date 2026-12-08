@@ -758,6 +758,8 @@ export const createCommute = (options = {}) => {
     if (!routes.length) { due.set(accountId, at + 15 * 60_000); return { checked: 0 } }
     const events = await lessonsFor(accountId).catch(() => [])
     const state = (await readState(accountId)) || { version: 1, routes: {} }
+    // What the state file held before this pass: kept when the alerts of this pass cannot be published.
+    const before = structuredClone(state)
     let next = Number.POSITIVE_INFINITY
     let checked = 0
     const alerts = []
@@ -820,7 +822,18 @@ export const createCommute = (options = {}) => {
       due.delete(accountId)
       return { checked, alerts: 0 }
     }
-    if (alerts.length) await publish(accountId, alerts)
+    if (alerts.length) {
+      try {
+        await publish(accountId, alerts)
+      } catch (error) {
+        // The alert flags were saved with this pass; without them the next pass makes the same alerts again.
+        await withAccount(accountId, async () => {
+          try { await fs.stat(file(accountId)) } catch { return }
+          await writeJson(stateFile(accountId), before)
+        }).catch(() => undefined)
+        throw error
+      }
+    }
     // The widget and the open app follow the tracked trip; a silent push when it changed.
     else if (moved) await ping(accountId)
     due.set(accountId, Math.max(at + CHECK_IMMINENT_MS, Number.isFinite(next) ? next : at + 30 * 60_000))

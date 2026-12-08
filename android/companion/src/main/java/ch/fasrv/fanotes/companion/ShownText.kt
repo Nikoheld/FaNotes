@@ -68,12 +68,16 @@ private fun fragmentText(token: String): String = when (token) {
     "Raum ", "Room " -> t(R.string.frag_room)
     "Tippen zum Aufdecken", "Tap to reveal" -> t(R.string.phrase_tap_reveal)
     "Absenzmeldung offen" -> t(R.string.frag_absence_report_open)
-    else -> ESTIMATED_POINTS.matchEntire(token)?.let { t(R.string.frag_estimated_points, it.groupValues[1]) }
+    "Frist heute" -> t(R.string.deadline_today)
+    "Frist morgen" -> t(R.string.deadline_tomorrow)
+    else -> EXCUSE_DEADLINE.matchEntire(token)?.let { t(R.string.deadline_in_days, it.groupValues[1].toInt()) }
+        ?: ESTIMATED_POINTS.matchEntire(token)?.let { t(R.string.frag_estimated_points, it.groupValues[1]) }
         ?: BOOKED_POINTS.matchEntire(token)?.let { t(R.string.frag_booked_points, localizedNumber(it.groupValues[1])) }
         ?: QUOTA_LEFT.matchEntire(token)?.let { t(R.string.absence_points_left, localizedNumber(it.groupValues[1]), localizedNumber(it.groupValues[2])) }
         ?: token
 }
 
+private val EXCUSE_DEADLINE = Regex("""Frist in (\d+) Tagen""")
 private val ESTIMATED_POINTS = Regex("""geschätzt (\d+) Punkte""")
 private val BOOKED_POINTS = Regex("""(-?\d+(?:,\d+)?) Punkte gebucht""")
 private val QUOTA_LEFT = Regex("""Kontingent noch (-?\d+(?:,\d+)?) von (-?\d+(?:,\d+)?)""")
@@ -91,11 +95,12 @@ private val REJECTED_EN = Regex("""^Schulnetz rejected the sign-in \((.+)\)\.$""
 private val SYNC_STATUS = Regex("""^The sync server responded with (\d+)\.$""")
 private val SYNC_STATUS_DE = Regex("""^Der Sync-Server hat mit (\d+) geantwortet\.$""")
 private val FRAGMENTS = Regex(
-    """Absenzmeldung offen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
+    """Absenzmeldung offen|Frist heute|Frist morgen|Frist in \d+ Tagen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
 )
 
 private val EXACT = mapOf(
     ch.fasrv.fanotes.vault.INK_PENDING_MESSAGE to R.string.note_ink_pending_saved,
+    "Entschuldigung läuft ab" to R.string.phrase_excuse_expires,
     "Verspätung" to R.string.commute_alert_delay,
     "Fällt aus" to R.string.commute_alert_cancelled,
     "Anschluss verpasst" to R.string.commute_alert_missed,
