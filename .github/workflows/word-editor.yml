@@ -23,6 +23,10 @@ on:
       - 'fanotes/scripts/check-markdown.mjs'
       - 'fanotes/scripts/check-markdown-table.mjs'
       - 'fanotes/scripts/check-html-paste.mjs'
+      - 'fanotes/scripts/check-editor-text-hunt.mjs'
+      - 'fanotes/src/lib/listIndent.ts'
+      - 'fanotes/src/lib/markdownRuns.ts'
+      - 'fanotes/src/lib/markdownTableDom.ts'
       - '.github/workflows/word-editor.yml'
   workflow_dispatch:
 
@@ -67,3 +71,5 @@ jobs:
       - run: node scripts/check-markdown.mjs
       - run: node scripts/check-markdown-table.mjs
       - run: node scripts/check-html-paste.mjs
+      - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
+        run: node scripts/check-editor-text-hunt.mjs
