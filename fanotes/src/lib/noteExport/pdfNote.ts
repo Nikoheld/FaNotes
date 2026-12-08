@@ -121,13 +121,18 @@ export const exportAnnotatedPdfNote = async (input: AnnotatedPdfInput): Promise<
 export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): Promise<AnnotatedPdfResult> => {
   const { snapshot, marks } = input
   const doc = await PDFDocument.load(input.original, { ignoreEncryption: true, updateMetadata: false })
-  // pdf-lib cannot decrypt: drawing into an encrypted file would write unreadable pages. Say so instead.
-  if (doc.isEncrypted) throw new Error(ENCRYPTED_PDF_EXPORT_MESSAGE)
   const pageCount = doc.getPageCount()
   const plain = () => Array.from({ length: pageCount }, (_unused, index) => ({ page: index + 1, side: false }))
   const addsBlankPages = Boolean(input.blankSidePages && snapshot?.pages.some((box) => box.side))
   const pictures = (input.pictures ?? []).filter((picture) => picture.page >= 1 && picture.page <= pageCount && picture.width > 0 && picture.aspect > 0)
-  if (!marks.length && !hasInk(snapshot) && !addsBlankPages && !pictures.length) return { bytes: await doc.save(), pages: plain() }
+  const nothingToAdd = !marks.length && !hasInk(snapshot) && !addsBlankPages && !pictures.length
+  if (doc.isEncrypted) {
+    // pdf-lib cannot decrypt: drawing into an encrypted file would write unreadable pages. Without marks the file
+    // goes out as it is (re-saving it would not keep it readable either); with marks say so instead.
+    if (nothingToAdd) return { bytes: input.original.slice(), pages: plain() }
+    throw new Error(ENCRYPTED_PDF_EXPORT_MESSAGE)
+  }
+  if (nothingToAdd) return { bytes: await doc.save(), pages: plain() }
 
   const embedded = new Map<PdfNotePicture, PDFImage | null>()
   for (const picture of pictures) {

@@ -382,6 +382,7 @@ import {
   PAGE_START_WIDTH,
   SCROLL_ROOM,
   WRITE_CAP_HEIGHT,
+  PDF_SHEET_CAP_HEIGHT,
   WRITE_CAP_WIDTH,
   WRITE_MARGIN_X,
   WRITE_MARGIN_Y,
@@ -4021,7 +4022,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const applyPageBox = (raw: Partial<DrawingDocument>) => {
       if (cancelled || token !== inkOpenTokenRef.current) return
       if (!pagePaperStyle && raw.paperStyle && raw.paperStyle in paperLabel) setPaperStyle(raw.paperStyle)
-      if (typeof raw.sourceHeight === 'number' && raw.sourceHeight >= WRITE_SLACK_HEIGHT && raw.sourceHeight <= MAX_SOURCE_HEIGHT) {
+      // A PDF note's sheet is as tall as its pages, far past the writing page's cap on a long PDF: a saved height
+      // refused here read every stroke against a stand-in page, and the next save wrote them collapsed at the top.
+      const onPdfSheet = Boolean(raw.pdfLayout) || Boolean((surfaceRef.current?.closest('.unified-paper') ?? boardRef.current?.closest('.unified-paper'))?.classList.contains('is-pdf-note'))
+      if (typeof raw.sourceHeight === 'number' && raw.sourceHeight >= WRITE_SLACK_HEIGHT && raw.sourceHeight <= (onPdfSheet ? PDF_SHEET_CAP_HEIGHT : MAX_SOURCE_HEIGHT)) {
         sourceHeightRef.current = raw.sourceHeight
         setSourceHeight(raw.sourceHeight)
       }
@@ -5072,7 +5076,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const haveY = sourceOriginYRef.current
     const addX = Math.max(0, Math.round(padX))
     const addY = Math.max(0, Math.round(padY))
-    const nextH = Math.min(MAX_SOURCE_HEIGHT, Math.max(WRITE_SLACK_HEIGHT, Math.round(targetHeight)))
+    const heightCap = resolvePaperElement()?.classList.contains('is-pdf-note') ? PDF_SHEET_CAP_HEIGHT : MAX_SOURCE_HEIGHT
+    const nextH = Math.min(heightCap, Math.max(WRITE_SLACK_HEIGHT, Math.round(targetHeight)))
     const nextW = Math.min(MAX_SOURCE_WIDTH, Math.max(SOURCE_WIDTH, Math.round(targetWidth)))
     if (nextH === prevH && nextW === prevW && addX === 0 && addY === 0) return false
     const paper = resolvePaperElement()

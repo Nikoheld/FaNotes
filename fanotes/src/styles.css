@@ -2480,6 +2480,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .pdf-note-error strong,
 .pdf-note-password strong { color: #30323d; font-size: 13px; }
 .pdf-note-password input { width: min(240px, 100%); text-align: left; }
+.pdf-note-password-error { color: #c0392b; font-size: 12px; }
 .sidebar-actions .pdf-import-button {
   width: auto;
   min-width: 34px;

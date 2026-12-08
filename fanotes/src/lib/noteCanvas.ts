@@ -28,6 +28,8 @@ export const SCROLL_ROOM = 560
 
 export const WRITE_CAP_WIDTH = PAGE_START_WIDTH * 20
 export const WRITE_CAP_HEIGHT = PAGE_START_HEIGHT * 40
+/** A PDF note's sheet is as tall as its pages (a 300 page PDF is ~320,000 px); only the browser's layout limit bounds it. */
+export const PDF_SHEET_CAP_HEIGHT = 16_000_000
 
 export const PAGE_BACKGROUND = '#fff'
 
