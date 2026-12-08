@@ -193,6 +193,24 @@ describe('stop autocomplete', () => {
     expect(events.results.at(-1)).toHaveLength(10)
     expect(events.busy.at(-1)).toBe(false)
   })
+  it('switches the spinner off when a pick or clear cancels a search that is still pending', async () => {
+    vi.useFakeTimers()
+    let release: (stops: Stop[]) => void = () => undefined
+    const { searcher, events } = make(() => new Promise<Stop[]>((resolve) => { release = resolve }))
+    searcher.input('Zu')
+    expect(events.busy.at(-1)).toBe(true)
+    searcher.cancel()
+    expect(events.busy.at(-1)).toBe(false)
+    vi.advanceTimersByTime(250)
+    release([stops[0]])
+    await vi.runAllTimersAsync()
+    expect(events.busy.at(-1)).toBe(false)
+    expect(events.results.every((result) => result.length === 0)).toBe(true)
+    // Cancelling with nothing pending reports nothing.
+    const calm = make(async () => [])
+    calm.searcher.cancel()
+    expect(calm.events.busy).toEqual([])
+  })
   it('ignores a slow answer that a newer query replaced and reports failures', async () => {
     vi.useFakeTimers()
     let release: (stops: Stop[]) => void = () => undefined
