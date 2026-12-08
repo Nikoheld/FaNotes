@@ -84,5 +84,7 @@ jobs:
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)
         run: node scripts/check-fanote-open-close-app.mjs || { echo "::warning::open/close app check failed once; retrying"; node scripts/check-fanote-open-close-app.mjs; }
+      - name: Rich content round trip (table, nested lists, details with ink, code, math, links) is byte-stable with ink intact
+        run: node scripts/check-fanote-rich-roundtrip-app.mjs || { echo "::warning::rich round trip check failed once; retrying"; node scripts/check-fanote-rich-roundtrip-app.mjs; }
       - name: The conversion in the app (first start converts, edit packs, convert back restores)
         run: node scripts/check-fanote-convert-app.mjs || { echo "::warning::fanote conversion app check failed once; retrying"; node scripts/check-fanote-convert-app.mjs; }
