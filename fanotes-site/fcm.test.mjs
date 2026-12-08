@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { claimPushKeys, deliverFcm, exchangeServiceAccount, FCM_ATTEMPTS, FCM_AUTH_ATTEMPTS, FCM_BODY_MAX, FCM_TIMEOUT_MS, fcmDropToken, pushDedupKey } from './fcm.mjs'
+import { claimPushKeys, deliverFcm, pushAttemptsAllFailed, releasePushKeys, exchangeServiceAccount, FCM_ATTEMPTS, FCM_AUTH_ATTEMPTS, FCM_BODY_MAX, FCM_TIMEOUT_MS, fcmDropToken, pushDedupKey } from './fcm.mjs'
 import { createServiceLog } from './service-log.mjs'
 import { createSchulnetzRuntime, SCHOOL_BODY_MAX, updateChangeLog } from './schulnetz-api.mjs'
 
@@ -157,6 +157,65 @@ test('a live grade push is not repeated when the same change is offered again', 
     const repeat = await claimPushKeys(join(root, 'accounts', accountId, 'pushed-notices.json'), [sent])
     assert.equal(repeat.length, 0)
     assert.equal(again.length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('keys of a notice that no delivery attempt could send go back into the ledger', async () => {
+  assert.equal(pushAttemptsAllFailed([], []), false, 'nobody to send to is not a failed send')
+  assert.equal(pushAttemptsAllFailed([503], []), true)
+  assert.equal(pushAttemptsAllFailed([0, 'TimeoutError'], [429]), true)
+  assert.equal(pushAttemptsAllFailed([503], [201]), false, 'one browser got it')
+  assert.equal(pushAttemptsAllFailed([200], []), false)
+  assert.equal(pushAttemptsAllFailed([404], []), false, 'a rejected token is dropped, not retried')
+  assert.equal(pushAttemptsAllFailed(['skipped'], []), false)
+
+  const root = await mkdtemp(join(tmpdir(), 'fcm-release-'))
+  const file = join(root, 'pushed-notices.json')
+  try {
+    const sent = grade('grade:g1:5.5')
+    const kept = grade('grade:g2:4')
+    assert.equal((await claimPushKeys(file, [sent, kept])).length, 2)
+    await releasePushKeys(file, [sent])
+    assert.deepEqual((await claimPushKeys(file, [sent, kept])).map((change) => change.id), ['grade:g1:5.5'], 'the released notice is offered again, the other stays claimed')
+    await releasePushKeys(join(root, 'missing.json'), [sent])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a grade push that Google rejected on every attempt is not left claimed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fcm-failed-'))
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const account = { client_email: 'push@kanti-test.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }), project_id: 'kanti-test' }
+  let polls = 0
+  const fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('oauth2.googleapis.com')) return { status: 200, text: async () => JSON.stringify({ access_token: 'ya29.example', expires_in: 3600 }) }
+    if (target.includes('fcm.googleapis.com')) return { status: 503, text: async () => 'unavailable' }
+    const json = (value) => ({ status: 200, text: async () => JSON.stringify(value) })
+    if (target.endsWith('/token.php')) return json({ access_token: 'access-token-value', refresh_token: 'rotated-refresh-token-value-123456', expires_in: 3600 })
+    if (target.includes('/me/grades')) {
+      polls += 1
+      const grades = [{ id: 'g1', course: 'Mathematik', title: 'Probe', date: '2026-10-20', mark: '5.5', weight: '1' }]
+      if (polls > 1) grades.push({ id: 'g2', course: 'Englisch', title: 'Essay', date: '2026-11-01', mark: '4.5', weight: '1' })
+      return json(grades)
+    }
+    return json([])
+  }
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), fetch, autostart: false, fcmAccount: account, fcmSleep: async () => {} })
+  const accountId = 'b'.repeat(32)
+  try {
+    await runtime.linkAccount(accountId, { baseUrl: 'https://www.schulnetz-ag.ch/aksa', deviceId: '0123456789abcdef01234567', refreshToken: 'super-secret-refresh-token-value' })
+    await runtime.addFcmToken(accountId, 'phone:APA91b-example-token-value')
+    await runtime.pollAccount(accountId)
+    await runtime.pollAccount(accountId)
+    const ledgerFile = join(root, 'accounts', accountId, 'pushed-notices.json')
+    const changes = await readFile(join(root, 'accounts', accountId, 'changes.jsonl'), 'utf8')
+    const row = changes.trim().split('\n').map((line) => JSON.parse(line)).find((entry) => entry.category === 'grade')
+    assert.ok(row, 'the new grade was detected')
+    assert.equal((await claimPushKeys(ledgerFile, [row])).length, 1, 'nothing was delivered, so the notice is not marked as pushed')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

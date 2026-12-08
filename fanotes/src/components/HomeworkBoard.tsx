@@ -1,3 +1,4 @@
+import { createHomeworkPersistTracker } from '../lib/homeworkPersistState'
 import {
   AlarmClock,
   BookOpen,
@@ -277,25 +278,22 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return new Date(now.getFullYear(), now.getMonth(), now.getDate())
   })
   const persistQueueRef = useRef(Promise.resolve())
-  const persistGenerationRef = useRef(0)
   const canWriteHomework = useRef(false)
   // The list as of the latest edit asked for. `document` only changes once a save finished, and a second quick
   // edit built from it would drop the first (a superseded save is never written).
-  const committedDocumentRef = useRef<HomeworkDocument | null>(null)
-  const pendingDocumentRef = useRef<HomeworkDocument | null>(null)
+  const persistTracker = useRef(createHomeworkPersistTracker<HomeworkDocument>()).current
 
   const persist = useCallback(async (next: HomeworkDocument): Promise<boolean> => {
     if (!canWriteHomework.current) {
       setError(homeworkText().unreadable)
       return false
     }
-    const generation = ++persistGenerationRef.current
-    pendingDocumentRef.current = next
+    const generation = persistTracker.begin(next)
     let saved = false
     const run = async () => {
       // A newer edit was asked for meanwhile: it is built from this one and saves both. Reporting this edit as
       // failed would roll its undo step back, together with the steps of the edits queued after it.
-      if (generation !== persistGenerationRef.current) { saved = true; return }
+      if (!persistTracker.isCurrent(generation)) { saved = true; return }
       setSaving(true)
       setError(null)
       try {
@@ -331,20 +329,21 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         } catch {
           /* the homework list itself is already stored */
         }
-        if (generation === persistGenerationRef.current) {
-          committedDocumentRef.current = next
+        // A superseded write still reached the disk: the tracker remembers it, so a failing newer write rolls back to it.
+        if (persistTracker.written(generation, next)) {
           setDocument(next)
           onDocumentPersisted?.(next)
         }
         // The write went through, also when a newer edit (built from this one) took over while it ran.
         saved = true
       } catch (persistError) {
-        if (generation === persistGenerationRef.current) {
-          pendingDocumentRef.current = committedDocumentRef.current
+        const failure = persistTracker.failed(generation)
+        if (failure) {
+          if (failure.rollbackTo) setDocument(failure.rollbackTo)
           setError(persistError instanceof Error ? persistError.message : homeworkText().saveError)
         }
       } finally {
-        if (generation === persistGenerationRef.current) setSaving(false)
+        if (persistTracker.isCurrent(generation)) setSaving(false)
       }
     }
     persistQueueRef.current = persistQueueRef.current.then(run, run)
@@ -372,8 +371,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         // A reload (sync merged server tasks) replaces the base: older snapshots would drop those tasks again.
         historyRef.current = []
         setUndoCount(0)
-        committedDocumentRef.current = loaded.document
-        pendingDocumentRef.current = loaded.document
+        persistTracker.reset(loaded.document)
         setDocument(loaded.document)
         setError(null)
       } catch (loadError) {
@@ -383,8 +381,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           const empty: HomeworkDocument = { version: 1, tasks: [] }
           historyRef.current = []
           setUndoCount(0)
-          committedDocumentRef.current = empty
-          pendingDocumentRef.current = empty
+          persistTracker.reset(empty)
           setDocument(empty)
           setError(null)
           return
@@ -501,7 +498,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       kind,
       priority,
     })
-    const current = pendingDocumentRef.current ?? document
+    const current = persistTracker.pending() ?? document
     const next = { ...current, version: 1 as const, tasks: [task, ...current.tasks] }
     if (!await persistUndoable(current, next)) return
     setTitle('')
@@ -512,7 +509,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   }
 
   const updateTask = async (id: string, patch: Partial<HomeworkTask>) => {
-    const current = pendingDocumentRef.current ?? document
+    const current = persistTracker.pending() ?? document
     const next = {
       ...current,
       version: 1 as const,
@@ -526,7 +523,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   }
 
   const removeTask = async (id: string) => {
-    const current = pendingDocumentRef.current ?? document
+    const current = persistTracker.pending() ?? document
     const next = { ...current, version: 1 as const, tasks: current.tasks.filter((task) => task.id !== id) }
     await persistUndoable(current, next)
   }

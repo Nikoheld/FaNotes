@@ -15,6 +15,10 @@ const school: SchoolGrade = { id: 'g', course: 'Mathematik', courseId: 'math', s
 const withBook = (book: Partial<GradeBook>) => ({ book: { ...emptyGradeBook(), ...book } })
 
 describe('own marks in the grade math (GradeBookTest)', () => {
+  it('own, what-if and collective marks without a title stay untitled for the view to name in the interface language', () => {
+    const summary = courseSummaries([school], { book: { ...emptyGradeBook(), own: [{ id: 'o', courseId: 'math', title: '', mark: 6, weight: 1, date: '2026-11-04' }] }, hypothetical: [{ id: 'h', courseId: 'math', title: '', mark: 5, weight: 1 }] })[0]
+    expect(summary.marks.filter((mark) => mark.own).map((mark) => mark.grade.title)).toEqual(['', ''])
+  })
   it('own grades count in the average, the Pluspunkte and the target calculator', () => {
     const summary = courseSummaries([school], withBook({ own: [{ id: 'o', courseId: 'math', title: 'Essay', mark: 6, weight: 1, date: '2026-11-04' }] }))[0]
     expect(summary.average).toBe(5)

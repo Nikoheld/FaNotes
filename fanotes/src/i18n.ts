@@ -86,7 +86,9 @@ export const uiText = (german: string, english: string): string => {
   if (activeLanguage === 'de') return german
   if (activeLanguage === 'en') return english
   // fr / it: the catalog entry for the German source when it exists, else the English text.
-  return catalog?.[german] ?? english
+  // Without a catalog (the chunk failed) the DOM stays German, so uiText stays German too.
+  if (!catalog) return german
+  return catalog[german] ?? english
 }
 
 /**

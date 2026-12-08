@@ -1443,13 +1443,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
         noteField.setPadding(dp(8), dp(6), dp(8), dp(6))
         noteField.visibility = GONE
+        // Block extra characters at the source; otherwise the field shows text that is never stored.
+        noteField.filters = arrayOf(android.text.InputFilter.LengthFilter(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS))
         noteField.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 if (writingNoteField) return
                 val id = openNoteFieldId ?: return
-                val next = s?.toString().orEmpty().take(8000)
+                val next = s?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
                 if (next == acceptedNoteText) return
                 acceptedNoteText = next
                 onNoteTextFieldText(id, next)
@@ -1996,7 +1998,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             ink.invalidate()
         }
         if (textMode != text) setTextMode(text)
-        syncPill.text = if (syncBusy && !syncLabel.contains('/')) "Startet…" else syncLabel
+        syncPill.text = if (syncBusy && !syncLabel.contains('/')) ch.fasrv.fanotes.desk.ChromeText.ui("Startet…") else syncLabel
         val metricsPx = resources.displayMetrics
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
         toolbar.setPadding(dp(4), 0, dp(6), 0)

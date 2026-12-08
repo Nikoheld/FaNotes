@@ -28,3 +28,28 @@ export const fenceIsOpen = (linesBefore: readonly string[]) => {
   for (const line of linesBefore) if (isFenceLine(line)) open = !open
   return open
 }
+
+/**
+ * Pairs of 0-based line indexes for `$$` display-math blocks. `$$` lines inside fenced code are ignored. A `$$` line
+ * directly followed by another `$$` line (an unclosed stray opener) is dropped, so it cannot swallow a real block.
+ */
+export const liveMathPairs = (lines: readonly string[]): [number, number][] => {
+  const pairs: [number, number][] = []
+  let fence = false
+  let open = -1
+  lines.forEach((text, index) => {
+    if (isFenceLine(text)) {
+      fence = !fence
+      open = -1
+      return
+    }
+    if (fence || !/^\s*\$\$\s*$/u.test(text)) return
+    if (open < 0) {
+      open = index
+      return
+    }
+    if (index - open > 1) pairs.push([open, index])
+    open = index - open > 1 ? -1 : index
+  })
+  return pairs
+}

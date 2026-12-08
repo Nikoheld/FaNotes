@@ -328,7 +328,11 @@ export const claimPushKeys = (file, changes) => withPushLock(String(file), async
     fresh.push(change)
   }
   if (!added || !replaceLedger) return fresh
-  const keys = [...known].slice(-PUSH_DEDUP_LIMIT)
+  await writeLedger(file, [...known].slice(-PUSH_DEDUP_LIMIT))
+  return fresh
+})
+
+const writeLedger = async (file, keys) => {
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
     await fs.mkdir(dirname(resolve(file)), { recursive: true })
@@ -337,8 +341,36 @@ export const claimPushKeys = (file, changes) => withPushLock(String(file), async
   } catch {
     await fs.rm(temporary, { force: true }).catch(() => undefined)
   }
-  return fresh
+}
+
+/**
+ * Takes the keys of these changes back out of the ledger, so the next sync offers them again. Used when every
+ * delivery attempt failed: the notice was claimed before the send, but nobody got it.
+ */
+export const releasePushKeys = (file, changes) => withPushLock(String(file), async () => {
+  const wanted = new Set((Array.isArray(changes) ? changes : []).map(pushDedupKey).filter(Boolean))
+  if (!wanted.size) return
+  let parsed
+  try {
+    parsed = JSON.parse(await fs.readFile(file, 'utf8'))
+  } catch {
+    return
+  }
+  if (parsed?.version !== 1 || !Array.isArray(parsed.keys)) return
+  const keys = parsed.keys.filter((key) => !wanted.has(key))
+  if (keys.length !== parsed.keys.length) await writeLedger(file, keys)
 })
+
+/**
+ * True when there was at least one delivery attempt (FCM token or browser) and none of them can be called delivered:
+ * every result is a timeout, a network error, 408, 429 or a 5xx. A 2xx, a rejected token (404/410, which is dropped)
+ * or a skipped send means the notice is not worth offering again.
+ */
+export const pushAttemptsAllFailed = (fcmResults, webResults) => {
+  const all = [...(Array.isArray(fcmResults) ? fcmResults : []), ...(Array.isArray(webResults) ? webResults : [])]
+  if (!all.length) return false
+  return all.every((result) => (typeof result === 'number' ? result === 0 || result === 408 || result === 429 || result >= 500 : result !== 'skipped'))
+}
 
 export const FCM_AUTH_ATTEMPTS = 3
 export const FCM_AUTH_RETRY_MS = [200, 800]

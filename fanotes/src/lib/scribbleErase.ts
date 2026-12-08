@@ -268,6 +268,7 @@ export const detectScribbleErase = <TStroke extends Stroke>(
   const seedTop = Math.min(gestureBounds.top, ...touchedBounds.map((bounds) => bounds.top))
   const seedBottom = Math.max(gestureBounds.bottom, ...touchedBounds.map((bounds) => bounds.bottom))
   const verticalPadding = Math.max(14, Math.min(30, gestureBounds.height * 0.85))
+  const looseMargin = Math.min(verticalPadding, (seedBottom - seedTop) * 0.3)
   const horizontalPadding = Math.max(5, Math.min(14, gestureBounds.height * 0.35))
   const deletionBounds: PixelBounds = {
     left: gestureBounds.left - horizontalPadding,
@@ -282,7 +283,11 @@ export const detectScribbleErase = <TStroke extends Stroke>(
     const horizontalOverlap = Math.min(bounds.right, gestureBounds.right + horizontalPadding)
       - Math.max(bounds.left, gestureBounds.left - horizontalPadding)
     if (horizontalOverlap < 0) return []
-    return [index]
+    if (touched.has(index)) return [index]
+    // Padding only sweeps loose parts of the scribbled word (dots, accents). A stroke that was
+    // not crossed must sit mostly inside the seed band, or it belongs to a neighbouring line.
+    const centre = (bounds.top + bounds.bottom) / 2
+    return centre >= seedTop - looseMargin && centre <= seedBottom + looseMargin ? [index] : []
   })
   if (!indexes.length) return null
 
