@@ -48,7 +48,7 @@ try {
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
-  const chromium = spawn('chromium', [
+  const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--disable-background-networking', '--no-first-run',
     `--js-flags=--max-old-space-size=${process.env.FANOTES_TEST_HEAP_MB || '768'}`,

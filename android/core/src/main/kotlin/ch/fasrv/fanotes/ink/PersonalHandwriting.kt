@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.ink
 
+import ch.fasrv.fanotes.vault.readFanoteParts
 import ch.fasrv.fanotes.json.*
 import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.NoteStore
@@ -357,15 +358,23 @@ class WritingLearningStore(private val directory: File) {
         failedPages = emptySet()
         var processed = 0
         val all = vault.walkFiles().filter { !it.directory && it.path.split('/').none { part -> part.startsWith('.') } }
-        val companions = all.filter { it.path.endsWith(".famd", true) }.map { it.path.substringBeforeLast('.') }.toSet()
-        val files = all.filter { it.path.endsWith(".famd", true) || ((it.path.endsWith(".md", true) || it.path.endsWith(".markdown", true)) && it.path.substringBeforeLast('.') !in companions) }
+        // A converted note is one .fanote; a legacy .famd/.md that still sits next to it is a stale leftover.
+        val archives = all.filter { it.path.endsWith(".fanote", true) }.map { it.path.substringBeforeLast('.') }.toSet()
+        val companions = all.filter { it.path.endsWith(".famd", true) && it.path.substringBeforeLast('.') !in archives }.map { it.path.substringBeforeLast('.') }.toSet()
+        val files = all.filter {
+            val stem = it.path.substringBeforeLast('.')
+            it.path.endsWith(".fanote", true) ||
+                (it.path.endsWith(".famd", true) && stem !in archives) ||
+                ((it.path.endsWith(".md", true) || it.path.endsWith(".markdown", true)) && stem !in companions && stem !in archives)
+        }
         val live = files.map { it.path }.toSet()
         val templateKey = writingHash("segmentation-v3:" + encodeGlyphLibrary(templates))
         for (file in files) {
             if (cancelled()) return choose()
             val checkpoint = File(directory, writingHash(file.path) + ".json")
             var stamp = "${file.mtimeMs}:${file.size}:$templateKey"
-            val legacy = !file.path.endsWith(".famd", true)
+            val isArchive = file.path.endsWith(".fanote", true)
+            val legacy = !isArchive && !file.path.endsWith(".famd", true)
             // A page that had no ink asset and whose file is unchanged has the same stamp again: skip it without
             // opening the note (every rescan used to read every Markdown note of the vault just to learn that).
             if (legacy && headers!![file.path]?.stamp == stamp && file.path !in forcePages) continue
@@ -380,6 +389,16 @@ class WritingLearningStore(private val directory: File) {
                     val bytes = vault.read(asset) ?: error("Legacy ink is unavailable")
                     require(bytes.size <= 32 * 1024 * 1024)
                     parseInkDocument(parseJson(bytes.decodeToString()) as JsonValue.Obj, oldNote!!.title, "dots", "")
+                } else if (isArchive) {
+                    // Notes are ZIP archives: the ink is the note.famd entry (PDF and Markdown notes may have none).
+                    val parts = readFanoteParts(vault, file.path, 32L * 1024 * 1024) ?: error("Note is unavailable")
+                    require(parts.complete)
+                    val text = parts.famd?.decodeToString().orEmpty()
+                    if (text.isBlank()) parseInkDocument(null, "", "dots", "") else {
+                        val ink = (parseFamd(text).payload ?: error("Invalid FAMD payload")).obj("ink")
+                        require(ink == null || ink.array("strokes") != null)
+                        parseInkDocument(ink, "", "dots", "")
+                    }
                 } else if (!legacy) {
                     val bytes = vault.read(file.path) ?: error("Note is unavailable")
                     val payload = parseFamd(bytes.decodeToString()).payload ?: error("Invalid FAMD payload")
