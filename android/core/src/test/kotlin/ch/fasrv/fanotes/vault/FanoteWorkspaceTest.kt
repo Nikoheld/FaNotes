@@ -41,10 +41,10 @@ class FanoteWorkspaceTest {
 
     private class Fixture(val root: Path, val io: DirectoryVault, val workspace: FanoteWorkspace, val store: NoteStore, val work: File)
 
-    private fun fixture(root: Path = converted(), work: File = Files.createTempDirectory("fanote-work").toFile(), afterTemp: ((File) -> Unit)? = null): Fixture {
+    private fun fixture(root: Path = converted(), work: File = Files.createTempDirectory("fanote-work").toFile(), afterTemp: ((File) -> Unit)? = null, wrapIo: (DirectoryVault) -> VaultIo = { it }): Fixture {
         val io = DirectoryVault(root)
         val workspace = FanoteWorkspace(
-            io, work,
+            wrapIo(io), work,
             FanoteWorkspaceOptions(
                 generator = FanoteTestVault.generator,
                 deviceName = { "Tablet" },
@@ -158,6 +158,43 @@ class FanoteWorkspaceTest {
         assertContentEquals(side + "\n".toByteArray(), merged.read(ENTRY_SIDE_PAGES))
         assertContentEquals(openFanote(remote).read(ENTRY_NOTE_FAMD), merged.read(ENTRY_NOTE_FAMD))
         assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
+    }
+
+    /** The archive is replaced after it was hashed but before the working copy is extracted: the pack must still see a newer remote. */
+    @Test
+    fun anArchiveReplacedWhileTheWorkingCopyUnpacksIsMergedNotOverwritten() {
+        var replace: (() -> Unit)? = null
+        val f = fixture(wrapIo = { inner ->
+            object : VaultIo by inner {
+                override fun openInput(path: String): java.io.InputStream? {
+                    val stream = inner.openInput(path) ?: return null
+                    return object : java.io.FilterInputStream(stream) {
+                        override fun close() {
+                            super.close()
+                            replace?.also { replace = null }?.invoke()
+                        }
+                    }
+                }
+            }
+        })
+        val original = bytes(f, "Skript.fanote")
+        val remote = replaceFanoteEntries(original, mapOf(ENTRY_NOTE_FAMD to (openFanote(original).read(ENTRY_NOTE_FAMD) + " ".toByteArray())), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-02T09:00:00.000Z")!!
+        replace = {
+            val file = f.root.resolve("Skript.fanote")
+            Files.write(file, remote)
+            file.toFile().setLastModified(file.toFile().lastModified() + 60_000)
+        }
+        val overlay = FanoteOverlayIo(f.io) { f.workspace }
+        f.store.readNote("Skript.fanote")
+        val sidePath = ".fanotes/pdf-side/Skript.fanote.famd"
+        val side = overlay.read(sidePath)!!
+        overlay.write(sidePath, side + "\n".toByteArray())
+        assertNull(replace, "the archive was replaced during the unpack")
+        val result = f.workspace.pack("Skript.fanote")
+        assertTrue(result is FanotePackResult.Merged || result is FanotePackResult.Conflict, result.toString())
+        if (result is FanotePackResult.Merged) {
+            assertContentEquals(openFanote(remote).read(ENTRY_NOTE_FAMD), openFanote(bytes(f, "Skript.fanote")).read(ENTRY_NOTE_FAMD))
+        }
     }
 
     @Test
