@@ -820,7 +820,7 @@ export class SyncEngine {
       scan: () => host.scan(id()),
       read: (path) => host.read(path, id()),
       // The vault id is the engine's own: the fourth argument is ignored here.
-      write: (path, bytes, mtimeMs, _vault, expect) => host.write(path, bytes, mtimeMs, id(), expect),
+      write: (path, bytes, mtimeMs, _vault, expect) => (expect ? host.write(path, bytes, mtimeMs, id(), expect) : host.write(path, bytes, mtimeMs, id())),
       remove: (path) => host.remove(path, id()),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
       ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
