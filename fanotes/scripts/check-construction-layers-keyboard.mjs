@@ -43,11 +43,37 @@ try {
   await dismissNotices(page)
   await page.locator('.file-tree__row', { hasText: 'Ebenen' }).first().click()
   await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
-  await sleep(2500)
-  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+  // The note restores its remembered mode and camera after it opened, and the panel only exists while the pen input is
+  // active (DrawingBoard: `layersPanelOpen && (!inline || inputActive)`). A fixed pause was not a readiness signal: on a
+  // slow runner the menu was used before the mode had settled and the panel never appeared. Wait until the pen input has
+  // been active, with its menu, for 1.5 s without a break.
+  const penInputActive = () => page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')) && Boolean(document.querySelector('.lw-ink-more button')))
+  const penSettled = async () => {
+    let since = 0
+    for (let waited = 0; waited < 30_000; waited += 100) {
+      if (await penInputActive()) { since ||= Date.now(); if (Date.now() - since >= 1500) return }
+      else since = 0
+      await sleep(100)
+    }
+    throw new Error('the pen input never settled')
+  }
+  await sleep(1000)
+  if (!await penInputActive()) {
     await page.keyboard.press('Control+d')
     await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
-    await sleep(700)
+  }
+  await penSettled()
+  // Waits for the panel; a miss reports what the page looked like, so a flaky run can be told from a real bug.
+  const waitPanel = async (step) => {
+    try { await page.waitForSelector('.lw-layers-panel', { timeout: 10_000 }) } catch (error) {
+      const state = await page.evaluate(() => ({
+        inputActive: Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')),
+        menuOpen: Boolean(document.querySelector('[role=menu]')),
+        panels: document.querySelectorAll('.lw-layers-panel').length,
+        focus: document.activeElement?.getAttribute?.('aria-label') ?? document.activeElement?.tagName ?? '',
+      })).catch(() => ({}))
+      throw new Error(`${step}: the layers panel did not open: ${JSON.stringify(state)} (${String(error.message).split('\n')[0]})`)
+    }
   }
   const where = () => page.evaluate(() => {
     const a = document.activeElement
@@ -60,7 +86,7 @@ try {
   await page.locator('.lw-ink-more button').first().click()
   await menuItem().waitFor({ state: 'visible', timeout: 8000 })
   await menuItem().click()
-  await page.waitForSelector('.lw-layers-panel', { timeout: 10_000 })
+  await waitPanel('mouse')
   await sleep(300)
   check('opened with the mouse, the focus does not move into the panel', !(await where()).inPanel, JSON.stringify(await where()))
   await page.locator('.lw-layers-panel button[aria-label="Schließen"]').click()
@@ -73,7 +99,7 @@ try {
   await menuItem().waitFor({ state: 'visible', timeout: 8000 })
   await menuItem().focus()
   await page.keyboard.press('Enter')
-  await page.waitForSelector('.lw-layers-panel', { timeout: 10_000 })
+  await waitPanel('keyboard')
   await sleep(400)
   check('opened with the keyboard, the focus moves into the panel', (await where()).inPanel, JSON.stringify(await where()))
   await page.keyboard.press('Tab')
