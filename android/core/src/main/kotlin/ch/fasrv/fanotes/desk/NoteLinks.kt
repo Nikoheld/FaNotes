@@ -41,6 +41,10 @@ fun linkedNoteParent(sourcePath: String): String {
 
 fun linkedNotePreferredName(sourcePath: String) = "${noteStemName(sourcePath)} · Notiz"
 
+/** Creates the note a new link points to. A taken name is numbered ("... · Notiz 2") instead of throwing. */
+fun createLinkedNote(store: ch.fasrv.fanotes.vault.NoteStore, sourcePath: String): String =
+    store.createUniqueMarkdown(linkedNoteParent(sourcePath), linkedNotePreferredName(sourcePath))
+
 fun linkedNoteDefaultLabel(targetPath: String) = noteStemName(targetPath)
 
 class NoteLinkException(message: String) : IllegalArgumentException(message)

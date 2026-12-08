@@ -142,3 +142,11 @@ export const mergeTranscriptRun = (input: {
     .map(({ item }) => item)
   return [...loose, ...positioned].slice(-TRANSCRIPT_LINE_LIMIT).map((item) => item.line).join('\n')
 }
+
+/**
+ * The transcript after a converted text was inserted. A whole-page conversion read every line and replaces it. A
+ * selection read only some strokes: the lines of the rest of the page stay, or search would lose them while their ink
+ * is still on the page.
+ */
+export const transcriptAfterConversion = (previous: string, converted: string, scope: 'page' | 'selection'): string =>
+  scope === 'selection' ? [previous, converted].filter(Boolean).join('\n') : converted

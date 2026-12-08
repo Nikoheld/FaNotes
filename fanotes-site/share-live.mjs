@@ -482,7 +482,16 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     const cached = shares.get(id)
     if (cached && !cached.unloaded) return cached
     let stored = null
-    try { stored = JSON.parse(await fs.readFile(jsonPath(id), 'utf8')) } catch { stored = null }
+    // Only a missing file is an empty state. A read error (EMFILE, EIO) is thrown, so nothing is compacted over it and
+    // the next request loads again. A file that is not JSON is moved aside before a new state replaces it.
+    let storedText = null
+    try { storedText = await fs.readFile(jsonPath(id), 'utf8') } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (storedText !== null) {
+      try { stored = JSON.parse(storedText) } catch {
+        stored = null
+        await fs.rename(jsonPath(id), `${jsonPath(id)}.corrupt-${now()}`)
+      }
+    }
     const state = {
       id,
       lineage: typeof stored?.lineage === 'string' && /^[a-f0-9]{16,32}$/u.test(stored.lineage) ? stored.lineage : '',
@@ -513,7 +522,7 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     }
     // The log holds what happened after the last compaction. A torn last line (a crash mid-append) is skipped.
     let log = ''
-    try { log = await fs.readFile(logPath(id), 'utf8') } catch { log = '' }
+    try { log = await fs.readFile(logPath(id), 'utf8') } catch (error) { if (error?.code !== 'ENOENT') throw error }
     for (const line of log.split('\n')) {
       if (!line) continue
       let item = null

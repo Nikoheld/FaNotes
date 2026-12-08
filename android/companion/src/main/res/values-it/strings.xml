@@ -1139,6 +1139,8 @@
     <string name="tam_calendar_link_invalid">Questo non è il link del calendario TAM di questa scuola.</string>
     <string name="tam_calendar_link_saved">Link del calendario salvato.</string>
     <string name="connection_switched">Visualizzazione di %1$s.</string>
+    <string name="could_not_remove_connection">Impossibile rimuovere la connessione. Riprova.</string>
+    <string name="text_file_unsaved_kept">Impossibile salvare «%1$s». Il tuo testo è conservato nell’app e non è perso.</string>
     <string name="connection_removed">Connessione rimossa.</string>
     <string name="connection_add_body">Ogni connessione accede separatamente e ha i propri dati, notifiche e impostazioni.</string>
     <string name="connection_row_shown">%1$s · visualizzata</string>

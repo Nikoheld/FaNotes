@@ -5,6 +5,8 @@
  */
 export const joinRuns = (parts: string[]): string => parts.reduce((out, part) => {
   const closing = /(?<!\\)(\*{1,3}|~~)$/u.exec(out)?.[1]
-  if (closing && part.startsWith(closing) && !/^\*{4,}/u.test(part)) return out.slice(0, -closing.length) + part.slice(closing.length)
+  // Only an identical marker run at the seam merges: `*a*` + `**b**` must stay two separate runs.
+  const lead = /^(\*+|~~)/u.exec(part)?.[1]
+  if (closing && lead === closing) return out.slice(0, -closing.length) + part.slice(closing.length)
   return out + part
 }, '')

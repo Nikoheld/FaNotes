@@ -1209,3 +1209,35 @@ test('a pairing code of another version is left in place', async () => {
     await env.close()
   }
 })
+
+test('a pairing claim reports only the connections it really added, and a full session makes room for a FaNotes sign-in', async () => {
+  const env = await start({ clock: () => new Date('2026-11-15T12:00:00.000Z') })
+  try {
+    const own = (index) => env.store.newConnection({ accountId: String(index).repeat(32), provider: 'schulnetz', label: `K${index}`, baseUrl: '', source: 'pair' })
+    const created = await env.store.createSession('Browser', [1, 2, 3, 4, 5].map(own))
+    const offer = await env.store.createOffer()
+    const pairings = join(env.store.root, 'pairings')
+    const [name] = await readdir(pairings)
+    const file = join(pairings, name)
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    parsed.finished = true
+    parsed.connections = [
+      { accountId: '1'.repeat(32), provider: 'tam', label: 'Known', baseUrl: 'https://school.example' },
+      { accountId: '8'.repeat(32), provider: 'tam', label: 'New A', baseUrl: 'https://school.example' },
+      { accountId: '9'.repeat(32), provider: 'tam', label: 'New B', baseUrl: 'https://school.example' },
+    ]
+    await writeFile(file, JSON.stringify(parsed))
+    const claimed = await env.store.claimOffer(offer.code, 'Browser', { hash: created.hash })
+    assert.equal(claimed.session.connections.length, 6)
+    assert.equal(claimed.added, 1)
+    const entry = { accountId: 'f'.repeat(32), provider: 'schulnetz', label: 'Schulnetz', baseUrl: '', source: 'fanotes' }
+    const full = { connections: claimed.session.connections }
+    assert.equal(env.store.mergeConnections(full, [entry]).some((item) => item.accountId === entry.accountId), false)
+    const roomy = env.store.mergeConnections(full, [entry], { makeRoom: true })
+    assert.equal(roomy.length, 6)
+    assert.equal(roomy.some((item) => item.accountId === entry.accountId), true)
+    assert.equal(roomy.some((item) => item.id === full.connections[0].id), false)
+  } finally {
+    await env.close()
+  }
+})

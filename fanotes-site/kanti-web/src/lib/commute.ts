@@ -482,6 +482,23 @@ export const moveRoute = <T,>(list: T[], index: number, delta: -1 | 1): T[] => {
   return copy
 }
 
+/**
+ * One route-list save at a time. Every edit sends the whole list built from what the page showed when it was clicked,
+ * so a second edit made before the first answer arrived would send the old list and undo the first. While a save is
+ * running, `run` refuses the next one (the controls are disabled by `busy`) instead of sending a stale list.
+ */
+export const createSaveGate = () => {
+  let running = false
+  return {
+    busy: () => running,
+    run: async <T,>(task: () => Promise<T>): Promise<T> => {
+      if (running) throw new Error('')
+      running = true
+      try { return await task() } finally { running = false }
+    },
+  }
+}
+
 // ---------------------------------------------------------------- settings
 
 export const defaultSettings = (): CommuteSettings => ({ delayThreshold: DEFAULT_THRESHOLD, hiddenLabels: [] })

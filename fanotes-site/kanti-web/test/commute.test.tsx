@@ -6,7 +6,7 @@ import { createApi } from '../src/lib/api'
 import {
   assignPin, boardFocus, browseRequest, cleanPins, chipColors, connectionsQuery, defaultPickTime, isoWeekday, nextDateForWeekday, pickerPage, pinFromTrip, pinModeOf, readRoute, removePinDay, routeVias, zurichAt,
   clockOf, createStopSearcher, delayClass, durationLabel, emptyRoute, focusDue, isoZurich, lessonChange, mergeTrips, moveRoute,
-  newRouteId, nextTrip, nextTrips, knownMode, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
+  newRouteId, nextTrip, nextTrips, knownMode, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, createSaveGate, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
 } from '../src/lib/commute'
 import { demoCommute, demoConnections, demoFindTrip } from '../src/lib/demo-commute'
 import { STRINGS } from '../src/lib/i18n'
@@ -142,6 +142,28 @@ describe('route editor validation', () => {
     expect(upsertRoute(list, { ...list[0], name: 'Neu' })[0].name).toBe('Neu')
     expect(moveRoute([1, 2, 3], 0, 1)).toEqual([2, 1, 3])
     expect(moveRoute([1, 2, 3], 0, -1)).toEqual([1, 2, 3])
+  })
+})
+
+describe('route saves', () => {
+  it('refuses a second save while one is running, so a stale list never undoes the first edit', async () => {
+    const gate = createSaveGate()
+    const sent: string[][] = []
+    let release: () => void = () => undefined
+    const first = gate.run(() => new Promise<void>((resolve) => { sent.push(['B', 'A', 'C']); release = resolve }))
+    expect(gate.busy()).toBe(true)
+    await expect(gate.run(async () => { sent.push(['A', 'C', 'B']) })).rejects.toThrow()
+    expect(sent).toEqual([['B', 'A', 'C']])
+    release()
+    await first
+    expect(gate.busy()).toBe(false)
+    await gate.run(async () => { sent.push(['B', 'C', 'A']) })
+    expect(sent).toHaveLength(2)
+  })
+  it('opens again after a failed save', async () => {
+    const gate = createSaveGate()
+    await expect(gate.run(async () => { throw new Error('offline') })).rejects.toThrow('offline')
+    expect(gate.busy()).toBe(false)
   })
 })
 
