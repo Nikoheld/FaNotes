@@ -162,7 +162,26 @@ async function loadEnglishCatalog(): Promise<EnglishCatalog> {
     }
     return module.default as EnglishCatalog
   })
-  return catalogPromise
+  const pending = catalogPromise
+  try {
+    return await pending
+  } catch (error) {
+    // A failed import is not kept: the next language switch tries again.
+    if (catalogPromise === pending) catalogPromise = null
+    throw error
+  }
+}
+
+/** The catalog of the active language, or false when it cannot be loaded: the German source text then stays on screen. */
+async function loadCatalogOrKeepGerman(): Promise<boolean> {
+  if (!isTranslatedLanguage(activeLanguage)) return true
+  try {
+    await loadEnglishCatalog()
+    return true
+  } catch (error) {
+    console.warn('FaNotes: Übersetzungskatalog konnte nicht geladen werden, die Oberfläche bleibt deutsch.', error)
+    return false
+  }
 }
 
 function prepareReplacementIndex() {
@@ -461,8 +480,6 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (source === 'Oben') return 'Top'
   if (source === 'Unten') return 'Bottom'
   if (source === 'Auspoppen') return 'Pop out'
-  if (source === 'Notizen') return 'Notes'
-  if (source === 'Offene Notizen') return 'Open notes'
   if (source === 'Experimentell') return 'Experimental'
   if (source === 'Remote Support') return 'Remote Support'
   if (source === 'Sitzung starten') return 'Start session'
@@ -813,7 +830,7 @@ export async function setUiLanguage(nextPreference: UiLanguagePreference): Promi
   preference = nextPreference
   try { window.localStorage.setItem(STORAGE_KEY, nextPreference) } catch { /* private storage */ }
   activeLanguage = resolveUiLanguage(nextPreference)
-  if (isTranslatedLanguage(activeLanguage)) await loadEnglishCatalog()
+  await loadCatalogOrKeepGerman()
   updateDocumentLanguage()
   if (previousPreference === preference && previousLanguage === activeLanguage) return
   observeDocument()
@@ -822,7 +839,8 @@ export async function setUiLanguage(nextPreference: UiLanguagePreference): Promi
 }
 
 export async function initializeUiLocalization(): Promise<void> {
-  if (isTranslatedLanguage(activeLanguage)) await loadEnglishCatalog()
+  // main.tsx renders only after this resolves: a missing catalog must not leave the window blank.
+  await loadCatalogOrKeepGerman()
   updateDocumentLanguage()
   observeDocument()
 

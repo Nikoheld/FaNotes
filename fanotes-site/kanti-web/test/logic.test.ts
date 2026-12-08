@@ -72,6 +72,14 @@ describe('grades (GradeMath.kt with the server grade math)', () => {
     expect(plusLabel(-2)).toBe('−2')
     expect(plusLabel(1.5)).toBe('+1.5')
   })
+  it('keeps Sport out of the overall average but shows its own course average', () => {
+    const courses = courseSummaries([
+      grade({ id: 'p', mark: 4, title: 'Probe', courseId: 'P', course: 'P', subject: 'Physik' }),
+      grade({ id: 's', mark: 6, title: 'Lauf', courseId: 'S', course: 'Sport', subject: 'Sport' }),
+    ])
+    expect(courses.find((course) => course.key === 'S')!.average).toBe(6)
+    expect(overallAverage(courses)).toBe(4)
+  })
   it('never counts a hidden grade, and the Wunschnote uses the shared formula', () => {
     const courses = courseSummaries([
       grade({ id: 'a', mark: 4, weight: 1 }),

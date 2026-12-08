@@ -228,11 +228,23 @@ object CompanionAlerts {
     fun settledChanges(context: Context, changes: List<SchulnetzChange>, grades: List<SchoolGrade>): List<SchulnetzChange> =
         settledChanges(AlertScope.PRIMARY, context, changes, grades)
 
-    fun settledChanges(scope: AlertScope, context: Context, changes: List<SchulnetzChange>, grades: List<SchoolGrade>): List<SchulnetzChange> {
+    fun settledChanges(scope: AlertScope, context: Context, changes: List<SchulnetzChange>, grades: List<SchoolGrade>): List<SchulnetzChange> = synchronized(SEEN_LOCK) {
         val ledger = readGradeLedger(context, scope.slot)
         val settled = settleGradeNotifications(changes, grades, ledger)
         writeGradeLedger(context, settled.keys, scope.slot)
-        return settled.changes
+        settled.changes
+    }
+
+    /**
+     * Records [keys] in the grade ledger and returns false when all of them were already there (the grade was announced).
+     * A push and a foreground refresh can run together; reading and writing the ledger under one lock keeps one of them
+     * from overwriting the keys the other just stored, which announced the same grade twice.
+     */
+    internal fun claimGradeKeys(context: Context, slot: String, keys: Collection<String>): Boolean = synchronized(SEEN_LOCK) {
+        val known = readGradeLedger(context, slot) ?: emptySet()
+        if (keys.all { it in known }) return@synchronized false
+        writeGradeLedger(context, known + keys, slot)
+        true
     }
 
     fun show(context: Context, change: SchulnetzChange, gradeKeysSettled: Boolean = false) = show(AlertScope.PRIMARY, context, change, gradeKeysSettled)
@@ -253,11 +265,7 @@ object CompanionAlerts {
         if (gate != AlertGate.DELIVER) return
         if (!gradeKeysSettled && change.category == "grade" && !isNotificationProbe(change.id)) {
             val keys = change.gradeKeys.filter { it.isNotBlank() }
-            if (keys.isNotEmpty()) {
-                val known = readGradeLedger(context, scope.slot) ?: emptySet()
-                if (keys.all { it in known }) return
-                writeGradeLedger(context, known + keys, scope.slot)
-            }
+            if (keys.isNotEmpty() && !claimGradeKeys(context, scope.slot, keys)) return
         }
         if (!remember(context, change.id, scope)) {
             if (isNotificationProbe(change.id)) {

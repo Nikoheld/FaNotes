@@ -161,8 +161,9 @@ export const promotionTotals = (courses: CourseSummary[]) => {
   return { plus, minus, total: plus + minus }
 }
 
+/** Overall average (Schnitt). Sport courses do not count; their own course average stays shown. */
 export const overallAverage = (courses: CourseSummary[]) =>
-  weightedAverage(courses.flatMap((course) => course.marks.filter((mark) => mark.counted && mark.mark != null).map((mark) => ({ mark: mark.mark as number, weight: mark.weight }))))
+  weightedAverage(courses.filter((course) => !course.sport).flatMap((course) => course.marks.filter((mark) => mark.counted && mark.mark != null).map((mark) => ({ mark: mark.mark as number, weight: mark.weight }))))
 
 export const wishFor = (course: CourseSummary, target: number, nextWeight: number) =>
   wunschnote(course.marks.filter((mark) => mark.counted && mark.mark != null).map((mark) => ({ mark: mark.mark as number, weight: mark.weight })), target, nextWeight)

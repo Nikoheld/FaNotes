@@ -32,6 +32,11 @@ pub const BUCKET_MAX_OVERSAMPLE: f64 = 2.0;
 /// Tiles kept across paints. One tile is about 1 MiB.
 pub const TILE_BUDGET: usize = 64;
 
+/// Most pixels one region paint may allocate (512 MiB of RGBA). Viewport bitmaps are a few
+/// megapixels; a request past this is a corrupt size, and a failed allocation aborts the wasm
+/// module instead of returning an error.
+pub const MAX_REGION_PIXELS: u64 = 1 << 27;
+
 const KEY_PX_STEPS: f64 = 256.0;
 
 /// Tile bucket for a camera zoom, or `None` when the viewport is painted at the exact scale.
@@ -413,6 +418,9 @@ impl Scene {
         origin: (f64, f64),
         region: IntRect,
     ) -> Option<Pixmap> {
+        if u64::from(region.width()) * u64::from(region.height()) > MAX_REGION_PIXELS {
+            return None;
+        }
         let mut out = Pixmap::new(region.width(), region.height())?;
         let region_origin = (origin.0 + region.x() as f64, origin.1 + region.y() as f64);
         let dpr = if dpr.is_finite() && dpr > 0.0 {

@@ -15,6 +15,20 @@ const setCookieLines = (response) => {
   return response.setCookies || []
 }
 
+/**
+ * The page text, decoded with the charset the response declares. fetch's text() always reads UTF-8, so a page served
+ * as ISO-8859-1 or windows-1252 turned every umlaut into a replacement character and broke names, subjects and the
+ * login/session text checks. Without a declared charset (or without arrayBuffer) this is exactly response.text().
+ */
+export const responseText = async (response) => {
+  const type = String(response.headers?.get?.('content-type') || '')
+  const charset = /charset\s*=\s*["']?([\w.:-]+)/iu.exec(type)?.[1]?.toLowerCase() || ''
+  if (!charset || /^utf-?8$/u.test(charset) || typeof response.arrayBuffer !== 'function') return response.text()
+  let decoder
+  try { decoder = new TextDecoder(charset) } catch { return response.text() }
+  return decoder.decode(await response.arrayBuffer())
+}
+
 const storeCookies = (jar, host, lines) => {
   const current = new Map(String(jar[host] || '').split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
     const cut = part.indexOf('=')
@@ -94,11 +108,11 @@ export const establishWebSession = async (baseUrl, ssoCookies, fetchImpl, userAg
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location')
       if (!location) return { needsInteraction: true, error: 'redirect' }
-      url = new URL(location, url).toString()
+      try { url = new URL(location, url).toString() } catch { return { needsInteraction: true, error: 'redirect' } }
       if (!redirectTargetAllowed(url)) return { needsInteraction: true, error: 'blocked' }
       continue
     }
-    html = await response.text()
+    html = await responseText(response)
     const problem = sessionProblem(url, html)
     if (problem === 'microsoft') return { needsInteraction: true, error: 'microsoft', shape: signInPageShape(url, html, response.status) }
     if (problem === 'ip' || problem === 'inactivity' || problem === 'login') {
@@ -158,7 +172,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
       pages.problem = 'read-failed'
       return ''
     }
-    const body = await response.text()
+    const body = await responseText(response)
     const problem = sessionProblem(url, body)
     if (problem) {
       pages.problem = problem

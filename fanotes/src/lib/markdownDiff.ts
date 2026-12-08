@@ -9,14 +9,18 @@ export const diffNoteLines = (before: string, after: string): TimelineRow[] => {
   const limit = 400
   const leftSlice = left.slice(0, limit)
   const rightSlice = right.slice(0, limit)
-  const seen = new Map<string, number>()
+  // Every right-hand line can match one left-hand line. Repeated lines (blank lines, rules)
+  // are queued by position so an unchanged note does not report its own blank lines as changed.
+  const seen = new Map<string, number[]>()
   rightSlice.forEach((line, index) => {
-    if (!seen.has(line)) seen.set(line, index)
+    const queue = seen.get(line)
+    if (queue) queue.push(index)
+    else seen.set(line, [index])
   })
   const used = new Set<number>()
   for (const line of leftSlice) {
-    const match = seen.get(line)
-    if (match !== undefined && !used.has(match)) {
+    const match = seen.get(line)?.shift()
+    if (match !== undefined) {
       used.add(match)
       rows.push({ kind: 'same', text: line })
     } else {

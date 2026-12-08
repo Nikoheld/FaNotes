@@ -2273,6 +2273,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       color: layer?.color ?? draftingSettingsRef.current.constructionColor,
     }
   }
+  /** Konstruktionsmodus on and the active layer locked: a new construction stroke has no layer to go on. */
+  const activeLayerLocked = () => Boolean(layersRef.current.find((layer) => layer.id === activeLayerRef.current)?.locked)
+  const refuseLockedLayer = () => setNotice({ kind: 'info', text: 'Ebene ist gesperrt' })
   /** Eraser and lasso leave construction strokes of hidden or locked layers (and all of them while construction is hidden) alone. */
   const constructionProtects = () => layersProtectAnything(layersRef.current, draftingSettingsRef.current.showConstruction)
   const strokeIsLayerProtected = (stroke: InkStroke) => strokeIsProtected(stroke, layersRef.current, draftingSettingsRef.current.showConstruction)
@@ -7016,6 +7019,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Ghost 0,0 downs stay session-open so the next real sample can start the stroke.
     const firstPoint = start.commitFirst ? pointFromEvent(event.nativeEvent) : null
     const pointerEraser = buttonAction === 'eraser'
+    // Drawing onto a locked layer adds nothing (the layer is locked for ink, not only for eraser and lasso).
+    if (tool === 'pen' && !pointerEraser && draftingSettingsRef.current.constructionMode && activeLayerLocked()) {
+      refuseLockedLayer()
+      gestureChangedRef.current = false
+      activePointerRef.current = null
+      inkSessionRef.current = null
+      pointerBoundsRef.current = null
+      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
+      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
+      activePointerTargetRef.current = null
+      return
+    }
     const pendingTap = pendingSolverTapRef.current
     if (pendingTap) {
       const elapsed = performance.now() - pendingTap.at
@@ -7852,7 +7867,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       activeStrokeRef.current = null
       wipeLiveInk()
       activeRenderedPointCountRef.current = 0
-      const ready = strokes.filter((stroke): stroke is InkStroke => Boolean(stroke && stroke.points.length >= 2))
+      const ready = strokes.filter((stroke): stroke is InkStroke => Boolean(stroke && stroke.points.length >= 2 && !(stroke.construction === true && activeLayerLocked())))
+      if (strokes.some((stroke) => stroke && stroke.points.length >= 2) && !ready.length) refuseLockedLayer()
       if (!ready.length) {
         scheduleRedraw()
         return
@@ -10023,7 +10039,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** Paints the selected strokes in the current pen color (one undo step). */
   const recolorSelectedInk = useCallback(() => {
-    const indexes = new Set(selectedStrokeIndexesRef.current)
+    // Construction strokes keep the colour of their layer; only ordinary strokes of the selection are repainted.
+    const indexes = new Set(selectedStrokeIndexesRef.current.filter((index) => strokesRef.current[index]?.construction !== true))
     if (!indexes.size) return
     pushInkUndo()
     selectionOriginRef.current = null

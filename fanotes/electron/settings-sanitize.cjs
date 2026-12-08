@@ -6,7 +6,7 @@ const path = require('node:path')
 const { sanitizeTabletButtonMap } = require('./tablet-buttons.cjs')
 const { sanitizePenBindings } = require('./pen-bindings.cjs')
 
-const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
+const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|image-set\s*\(|(?<![\w-])src\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
 
 const SETTINGS_SCHEMA = Object.freeze({
   uiLanguage: { type: 'enum', values: ['system', 'de', 'en', 'fr', 'it'] },
@@ -157,9 +157,18 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// The browser reads "\75 rl(" as "url(" and "\69mport" as "import", so the check must see the decoded text.
+function decodeCssEscapes(text) {
+  return text.replace(/\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([^\n\r\f]))|\\/giu, (_match, hex, character) => {
+    if (hex === undefined) return character ?? ''
+    const codePoint = Number.parseInt(hex, 16)
+    return codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff) ? '\ufffd' : String.fromCodePoint(codePoint)
+  })
+}
+
 function sanitizeCustomCss(value) {
   if (typeof value !== 'string' || !value.trim()) return ''
-  const normalized = value.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/\\[0-9a-f]{1,6}\s?/giu, '').replace(/\\/gu, '')
+  const normalized = decodeCssEscapes(value.replace(/\/\*[\s\S]*?\*\//gu, ''))
   if (DANGEROUS_CUSTOM_CSS.test(normalized)) return ''
   return value.length > 100000 ? value.slice(0, 100000) : value
 }

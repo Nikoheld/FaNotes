@@ -686,3 +686,13 @@ fn a_cap_reaching_into_the_target_is_not_skipped() {
     }
     assert_eq!(alpha(&pixmap, 40, 50), 0, "nothing past the cap");
 }
+
+#[test]
+fn a_region_past_the_allocation_cap_is_refused_not_allocated() {
+    let mut scene = Scene::new();
+    scene.set_scene(100.0, 100.0, 0.0, Vec::new());
+    let huge = IntRect::from_xywh(0, 0, 1 << 14, 1 << 14).unwrap();
+    assert!(scene.paint(1.0, 1.0, (0.0, 0.0), huge).is_none());
+    let small = IntRect::from_xywh(0, 0, 64, 64).unwrap();
+    assert!(scene.paint(1.0, 1.0, (0.0, 0.0), small).is_some());
+}

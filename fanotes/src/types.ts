@@ -1189,7 +1189,8 @@ export type SyncHostApi = {
    * SHA-256 (`null`: the file must not exist). Otherwise nothing is written and the error message starts with `SYNC_STALE`.
    */
   write: (path: string, bytes: Uint8Array, mtimeMs: number, expectedVaultId?: string, expect?: { sha256: string | null }) => Promise<SyncScanEntry>
-  remove: (path: string, expectedVaultId?: string) => Promise<void>
+  /** `expect` as for `write`: the file must still hold bytes with this SHA-256, else nothing is removed and the error starts with `SYNC_STALE`. */
+  remove: (path: string, expectedVaultId?: string, expect?: { sha256: string | null }) => Promise<void>
   /**
    * Folders whose files cannot be reached right now (a linked folder on an unplugged drive). What is missing under
    * them is not gone: nothing there is restored, deleted or written until they are back. Desktop only.

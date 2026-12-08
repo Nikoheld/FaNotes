@@ -28,10 +28,21 @@ const pixelPoints = (stroke: Stroke, width: number, height: number): PixelPoint[
 
 const boundsForPoints = (points: PixelPoint[], padding = 0): PixelBounds | null => {
   if (!points.length) return null
-  const left = Math.min(...points.map((point) => point.x)) - padding
-  const top = Math.min(...points.map((point) => point.y)) - padding
-  const right = Math.max(...points.map((point) => point.x)) + padding
-  const bottom = Math.max(...points.map((point) => point.y)) + padding
+  // Plain loop: spreading a long stroke into Math.min/max throws a RangeError (stack) past ~100k points.
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
+  const left = minX - padding
+  const top = minY - padding
+  const right = maxX + padding
+  const bottom = maxY + padding
   return {
     left,
     top,
