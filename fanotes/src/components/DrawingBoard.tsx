@@ -2357,7 +2357,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Eraser and lasso leave construction strokes of hidden or locked layers (and all of them while construction is hidden) alone. */
   const constructionProtects = () => layersProtectAnything(layersRef.current, draftingSettingsRef.current.showConstruction)
   const strokeIsLayerProtected = (stroke: InkStroke) => strokeIsProtected(stroke, layersRef.current, draftingSettingsRef.current.showConstruction)
-
   /** One setter for all three tools; keeps the refs in step so pointer code sees the pose immediately. */
   const updateDraftingPick = useCallback((next: DraftingPick | null) => {
     draftingPickRef.current = next
@@ -7749,7 +7748,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (gestureToolRef.current === 'pen' && activeStroke?.points.length) {
       const handwritingEntries = beforeGestureRef.current
         .map((stroke, index) => ({ stroke, index }))
-        .filter(({ stroke }) => isHandwritingStroke(stroke))
+        .filter(({ stroke }) => isHandwritingStroke(stroke) && !strokeIsLayerProtected(stroke))
       const scribble = inkMode === 'writing' && event.type !== 'pointercancel' ? detectScribbleErase(
         activeStroke,
         handwritingEntries.map(({ stroke }) => stroke),
