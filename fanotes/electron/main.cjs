@@ -68,6 +68,7 @@ const { writeFileAtomicSync } = require('./atomic-file.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
 const { createKeyedQueue } = require('./keyed-queue.cjs')
+const { relocatePath } = require('./relocate-path.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -3430,17 +3431,6 @@ function logicalIdentity(root, absolutePath) {
 
 function physicalAllowed(root, absolutePath) {
   return folderLocations.allowsPhysical(root, absolutePath, folderLocationMap(root))
-}
-
-async function relocatePath(source, destination) {
-  try {
-    await renameWithRetry(source, destination)
-    return
-  } catch (error) {
-    if (error?.code !== 'EXDEV') throw error
-  }
-  await fsp.cp(source, destination, { recursive: true, errorOnExist: true })
-  await fsp.rm(source, { recursive: true, force: true })
 }
 
 /**
