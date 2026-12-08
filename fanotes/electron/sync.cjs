@@ -437,7 +437,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
         await handle.close()
       }
     },
-    async write(relativePath, bytes, mtimeMs, expectedVaultId) {
+    async write(relativePath, bytes, mtimeMs, expectedVaultId, expect) {
       if (platform === 'win32' && isWindowsUnsafePath(normalizeRelative(relativePath).join('/'))) throw new Error('Dieser Dateiname ist unter Windows nicht erlaubt.')
       if (!(bytes instanceof Uint8Array)) throw new Error('Der Sync-Inhalt muss binär sein.')
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
@@ -445,6 +445,14 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       const normalizedPath = normalizeRelative(relativePath).join('/')
       const written = await serialize(root, normalizedPath, async () => {
         const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
+        // Compare-and-swap: the engine decided on the bytes it read earlier; a save that landed since (the write
+        // queue serialises it with this write) must not be replaced. Checked here, inside the queue, so nothing can
+        // slip in between the check and the rename.
+        if (expect && typeof expect === 'object' && 'sha256' in expect) {
+          if (expect.sha256 === null ? exists : !exists || crypto.createHash('sha256').update(await fsp.readFile(target)).digest('hex') !== expect.sha256) {
+            throw new Error(`SYNC_STALE: ${normalized} changed since it was read.`)
+          }
+        }
         if (exists) await beforeReplace(root, normalized)
         await atomicWriteBytes(target, bytes, Number(mtimeMs))
         const info = await fsp.lstat(target)
@@ -558,7 +566,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
   handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
-  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
+  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId, expect) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId, expect))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))

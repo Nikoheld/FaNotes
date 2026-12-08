@@ -1184,7 +1184,11 @@ export type SyncHostApi = {
   /** The file operations take the vault id the caller started with; the desktop host refuses them once the vault root changed. */
   scan: (expectedVaultId?: string) => Promise<SyncScanEntry[]>
   read: (path: string, expectedVaultId?: string) => Promise<Uint8Array>
-  write: (path: string, bytes: Uint8Array, mtimeMs: number, expectedVaultId?: string) => Promise<SyncScanEntry>
+  /**
+   * `expect` makes the write a compare-and-swap inside the host's write queue: the file must still hold bytes with this
+   * SHA-256 (`null`: the file must not exist). Otherwise nothing is written and the error message starts with `SYNC_STALE`.
+   */
+  write: (path: string, bytes: Uint8Array, mtimeMs: number, expectedVaultId?: string, expect?: { sha256: string | null }) => Promise<SyncScanEntry>
   remove: (path: string, expectedVaultId?: string) => Promise<void>
   /**
    * Folders whose files cannot be reached right now (a linked folder on an unplugged drive). What is missing under

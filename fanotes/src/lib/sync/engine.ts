@@ -121,6 +121,11 @@ type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncA
 type PendingUpload = { path: string; fileId: string; uploadId: string; size: number; sha256: string; baseRevision: number; plainSha256: string; iv: string; createdAt: string }
 
 /** The local file changed while its chunked upload ran: the upload is dropped and the next cycle sends the new version. */
+/** The host refused a write because the file changed after the engine read it (a save inside the window). The path is tried again next cycle. */
+class SyncStale extends Error {
+  constructor(path: string) { super(`„${path}“ wurde während des Abgleichs geändert.`) }
+}
+
 class UploadSuperseded extends Error {
   constructor(path: string) { super(`„${path}“ wurde während des Hochladens geändert.`) }
 }
@@ -814,7 +819,8 @@ export class SyncEngine {
       ...host,
       scan: () => host.scan(id()),
       read: (path) => host.read(path, id()),
-      write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
+      // The vault id is the engine's own: the fourth argument is ignored here.
+      write: (path, bytes, mtimeMs, _vault, expect) => host.write(path, bytes, mtimeMs, id(), expect),
       remove: (path) => host.remove(path, id()),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
       ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
@@ -2150,7 +2156,28 @@ export class SyncEngine {
     }
   }
 
+  /** The host's compare-and-swap: `local` is the snapshot the decision was made on (null: the file was not there). */
+  private async writeGuarded(path: string, bytes: Uint8Array, mtimeMs: number, local: { bytes: Uint8Array } | null): Promise<SyncScanEntry> {
+    if (!this.host) throw new Error('Kein Host.')
+    try {
+      return await this.host.write(path, bytes, mtimeMs, undefined, { sha256: local ? await sha256Hex(local.bytes) : null })
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
+      throw error
+    }
+  }
+
   private async applyRemote(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
+    try {
+      return await this.applyRemoteChecked(entry, idIndex)
+    } catch (error) {
+      if (!(error instanceof SyncStale)) throw error
+      // Edited here inside the window between the check and the write: nothing was replaced; the next pull meets the new file.
+      return { result: 'deferred', path: this.host ? (idIndex.get(entry.id) ?? null) : null }
+    }
+  }
+
+  private async applyRemoteChecked(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
     if (!this.session || !this.host || !this.state || !this.keys) return { result: 'skipped', path: null }
     const knownPath = idIndex.get(entry.id) ?? null
 
@@ -2318,7 +2345,7 @@ export class SyncEngine {
       if (merged) {
         // The download took a while: an editor may have started on this file meanwhile (writing mode).
         if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
-        await this.host.write(path, merged, Date.now())
+        await this.writeGuarded(path, merged, Date.now(), local)
         // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
         this.state.files[path] = {
           id: entry.id,
@@ -2346,7 +2373,7 @@ export class SyncEngine {
       } else if (outcome?.kind === 'merged') {
         // The download took a while: an editor may have started on this file meanwhile (writing mode).
         if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
-        if (!outcome.sameAsLocal) await this.host.write(path, outcome.bytes, Date.now())
+        if (!outcome.sameAsLocal) await this.writeGuarded(path, outcome.bytes, Date.now(), local)
         this.state.files[path] = remoteBase()
         idIndex.set(entry.id, path)
         this.log('info', outcome.conflicts
@@ -2386,7 +2413,7 @@ export class SyncEngine {
       const outcome = baseRecord ? await mergeFanote({ base: baseRecord, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: new Date(this.options?.now?.() ?? Date.now()) }) : null
       if (outcome?.kind === 'merged') {
         if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
-        await this.host.write(path, outcome.bytes, Date.now())
+        await this.writeGuarded(path, outcome.bytes, Date.now(), local)
         // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
         this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
@@ -2409,7 +2436,7 @@ export class SyncEngine {
           // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
           if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
           const body = new TextEncoder().encode(withLocalPageStats(syncText(merged), syncText(local.bytes)))
-          await this.host.write(path, body, Date.now())
+          await this.writeGuarded(path, body, Date.now(), local)
           // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
           this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
           this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
@@ -2449,12 +2476,19 @@ export class SyncEngine {
       if (newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
       return { result: 'deferred', path }
     }
+    let stat: SyncScanEntry
+    try {
+      stat = await this.writeGuarded(path, body, meta.mtimeMs || Date.now(), local)
+    } catch (error) {
+      // A save landed after the snapshot: the copy holds outdated bytes and the next cycle makes a fresh one.
+      if (error instanceof SyncStale && newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
+      throw error
+    }
     if (newCopy) {
       this.state.conflicts = [...this.state.conflicts, newCopy].slice(-50)
       this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${newCopy.copyPath}“.`)
       this.options?.onConflict?.(newCopy)
     }
-    const stat = await this.host.write(path, body, meta.mtimeMs || Date.now())
     this.rememberStoryBase(path, download.revision, plain)
     this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
     const storedKind = noteSyncKind(path, body)
@@ -2515,7 +2549,7 @@ export class SyncEngine {
       this.log('info', policy === 'whole' ? `„${path}“ wurde auf zwei Geräten neu geschrieben; die neuere Fassung gilt.` : `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
       return { result: 'written', path }
     }
-    if (!sameBytes(merged, local.bytes)) await this.host.write(path, merged, Date.now())
+    if (!sameBytes(merged, local.bytes)) await this.writeGuarded(path, merged, Date.now(), local)
     // The base is the remote revision with the remote size and no mtime, so the push uploads what is here now.
     this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
     this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
