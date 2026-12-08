@@ -5,8 +5,13 @@
 //! context hashes. Symbols are the recognizer alphabet indexes (`1..=n`); `0` marks the start of
 //! a line and is only ever context.
 
+// This module reads untrusted bytes: a silent truncating cast is a bug here.
+#![deny(clippy::cast_possible_truncation)]
+
 const MAGIC: &[u8; 4] = b"FNLM";
 const COST_SCALE: f32 = 16.0;
+/// Longest context `cost` folds on the stack; longer models fall back to the heap.
+const MAX_STACK_HISTORY: usize = 16;
 const FNV_OFFSET: u32 = 0x811C_9DC5;
 const FNV_PRIME: u32 = 0x0100_0193;
 
@@ -162,14 +167,18 @@ impl CharLm {
         if reader.offset != bytes.len() {
             return Err(CharLmError("Das Sprachmodell hat unerwartete Zusatzdaten."));
         }
-        let mut fold: Vec<u8> = (0..=alphabet.len() as u8).collect();
+        // The alphabet is at most 255 symbols (class ids are `u8`), or the file is refused.
+        let symbols = u8::try_from(alphabet.len())
+            .map_err(|_| CharLmError("Das Sprachmodell ist beschädigt."))?;
+        let mut fold: Vec<u8> = (0..=symbols).collect();
         if flags & 1 != 0 {
             for (index, character) in alphabet.iter().enumerate() {
                 let mut lower = character.to_lowercase();
                 if let (Some(single), None) = (lower.next(), lower.next()) {
                     if let Some(target) = alphabet.iter().position(|&candidate| candidate == single)
                     {
-                        fold[index + 1] = (target + 1) as u8;
+                        // `target < alphabet.len() <= 255`, so `target + 1` fits.
+                        fold[index + 1] = u8::try_from(target + 1).unwrap_or(0);
                     }
                 }
             }
@@ -198,13 +207,22 @@ impl CharLm {
         }
         let symbol = self.fold[usize::from(symbol)];
         let longest = history.len().min(self.order - 1);
-        let folded: Vec<u8> = history[history.len() - longest..]
-            .iter()
-            .map(|&value| self.fold.get(usize::from(value)).copied().unwrap_or(value))
-            .collect();
+        // Contexts are short (order - 1 symbols), so a fixed buffer replaces a per-call `Vec`;
+        // this runs for every beam, candidate and frame.
+        let mut buffer = [0u8; MAX_STACK_HISTORY];
+        let mut spill: Vec<u8>;
+        let folded: &mut [u8] = if longest <= MAX_STACK_HISTORY {
+            &mut buffer[..longest]
+        } else {
+            spill = vec![0u8; longest];
+            &mut spill
+        };
+        for (slot, &value) in folded.iter_mut().zip(&history[history.len() - longest..]) {
+            *slot = self.fold.get(usize::from(value)).copied().unwrap_or(value);
+        }
         let mut backoff = 0u32;
         for length in (1..=longest).rev() {
-            let context = &folded[folded.len() - length..];
+            let context = &folded[longest - length..];
             let table = &self.tables[length - 1];
             if let Some(index) = table.context(context_hash(context)) {
                 if let Some(cost) = table.entry(index, symbol) {
@@ -252,5 +270,26 @@ mod tests {
             panic!("a valid model must parse");
         };
         assert_eq!(lm.order(), 2);
+    }
+
+    /// `cost` folds the history on the stack and must look only at the last `order - 1` symbols,
+    /// however long the beam prefix is.
+    #[test]
+    fn cost_reads_only_the_last_order_minus_one_symbols() {
+        let mut valid = header(1, 1);
+        valid.extend(0u32.to_le_bytes()); // hash
+        valid.extend(0u32.to_le_bytes()); // first entry
+        valid.push(0); // backoff
+        valid.extend([1, 5]); // symbol, cost
+        let lm = CharLm::parse(&valid).expect("a valid model parses");
+        let long: Vec<u8> = (0..200).map(|index| 1 + (index % 2) as u8).collect();
+        for symbol in [0u8, 1, 2, 9] {
+            assert_eq!(
+                lm.cost(&long, symbol).to_bits(),
+                lm.cost(&long[long.len() - 1..], symbol).to_bits(),
+                "symbol {symbol}"
+            );
+        }
+        assert!(lm.cost(&[], 1).is_finite());
     }
 }

@@ -1,5 +1,8 @@
 //! The flat stroke format `fanotes/src/lib/viewportRaster.ts` sends across wasm.
 
+// This module reads untrusted bytes: a silent truncating cast is a bug here.
+#![deny(clippy::cast_possible_truncation)]
+
 use std::sync::Arc;
 
 use crate::stroke::{Brush, Effect, InkPoint, InkStroke, Symbol};
@@ -24,6 +27,9 @@ fn optional(value: f64) -> Option<f64> {
 }
 
 /// Rebuilds strokes; a truncated tail ends the list instead of reading past it.
+// Every float here goes through `finite_or` first, and `f64 as int` saturates in Rust (it
+// never wraps), so these casts are the intended clamp, not a truncation bug.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn strokes_from_packed(
     header: &[f64],
     points: &[f64],
@@ -84,15 +90,14 @@ pub fn pack_strokes(strokes: &[InkStroke], symbols: &[Arc<Symbol>]) -> (Vec<f64>
             .symbol
             .as_ref()
             .and_then(|symbol| symbols.iter().position(|known| Arc::ptr_eq(known, symbol)))
-            .map(|index| index as f64)
-            .unwrap_or(-1.0);
+            .map_or(-1.0, |index| index as f64);
         header.extend_from_slice(&[
             stroke.points.len() as f64,
             stroke.base_width,
             if stroke.pressure_enabled { 1.0 } else { 0.0 },
             stroke.color as f64,
             if stroke.art { 1.0 } else { 0.0 },
-            stroke.brush.map(|brush| brush.id() as f64).unwrap_or(-1.0),
+            stroke.brush.map_or(-1.0, |brush| brush.id() as f64),
             stroke.effect.id() as f64,
             stroke.opacity.unwrap_or(f64::NAN),
             stroke.texture_seed.unwrap_or(f64::NAN),

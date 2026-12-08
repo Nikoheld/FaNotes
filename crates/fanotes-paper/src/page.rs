@@ -846,8 +846,8 @@ pub fn markdown_glyph_after_camera_and_grow(
     let mut state = StayPutState {
         paper_x: glyph.x,
         paper_y: glyph.y,
-        cam_x: steps.first().map(|step| step.cam_x).unwrap_or(0.0),
-        cam_y: steps.first().map(|step| step.cam_y).unwrap_or(0.0),
+        cam_x: steps.first().map_or(0.0, |step| step.cam_x),
+        cam_y: steps.first().map_or(0.0, |step| step.cam_y),
         width: start.width,
         height: start.height,
         origin_x: 0.0,

@@ -24,6 +24,13 @@ members = [
     "fanotes/src-tauri",
 ]
 
+[workspace.lints.clippy]
+# The pedantic lints that catch real bugs in the shipped crates. Opt in per crate with
+# `[lints] workspace = true`. `cast_possible_truncation` is too noisy for the drawing code
+# (f64 to pixel casts), so it is denied only in the modules that parse untrusted bytes.
+case_sensitive_file_extension_comparisons = "warn"
+map_unwrap_or = "warn"
+
 [workspace.package]
 edition = "2021"
 license = "MIT"

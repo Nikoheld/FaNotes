@@ -321,7 +321,7 @@ impl Ctx {
             return;
         }
         let reach = blur_reach(blur) as f32;
-        let half = stroke.map(|stroke| stroke.width / 2.0 + 1.0).unwrap_or(1.0);
+        let half = stroke.map_or(1.0, |stroke| stroke.width / 2.0 + 1.0);
         let bounds = path.bounds();
         let width = target.width() as f32;
         let height = target.height() as f32;
@@ -544,6 +544,55 @@ impl Strokes<'_> {
         ctx.line_to(point_x + ox, point_y + oy);
     }
 
+    /// Whether the stroke of segment `index` cannot touch `target`: its curve lies in the hull
+    /// of start, control and end point, and a round cap or join reaches half a line width past
+    /// it. A tile only holds part of a long stroke, and most of its segments end up here.
+    /// Anything the cull cannot judge exactly (a shadow, a rotated or scaled transform) is
+    /// painted as before.
+    fn misses_target(
+        &self,
+        ctx: &Ctx,
+        target: &PixmapMut,
+        index: usize,
+        ox: f64,
+        oy: f64,
+        line_width: f64,
+    ) -> bool {
+        let ctm = &ctx.state.ctm;
+        if ctx.state.shadow.is_some()
+            || ctm.a != 1.0
+            || ctm.d != 1.0
+            || ctm.b != 0.0
+            || ctm.c != 0.0
+            || !line_width.is_finite()
+        {
+            return false;
+        }
+        let count = self.stroke.points.len();
+        let start = if index <= 1 {
+            (self.px(0), self.py(0))
+        } else {
+            self.segment_end(index - 1, count)
+        };
+        let end = self.segment_end(index, count);
+        let control = (self.px(index), self.py(index));
+        let margin = line_width + 2.0;
+        let xs = [start.0, control.0, end.0];
+        let ys = [start.1, control.1, end.1];
+        let min = |values: &[f64; 3]| values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = |values: &[f64; 3]| values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (left, right) = (
+            min(&xs) + ox + ctm.e - margin,
+            max(&xs) + ox + ctm.e + margin,
+        );
+        let (top, bottom) = (
+            min(&ys) + oy + ctm.f - margin,
+            max(&ys) + oy + ctm.f + margin,
+        );
+        // `!(a < b)` keeps NaN coordinates on the paint path.
+        right < 0.0 || bottom < 0.0 || left > target.width() as f64 || top > target.height() as f64
+    }
+
     fn segment_width(&self, index: usize, width_factor: f64) -> f64 {
         ink_stroke_bitmap_width(
             self.stroke,
@@ -581,10 +630,14 @@ impl Strokes<'_> {
                 continue;
             }
             let (ox, oy) = self.pass_offset(pass, pass_index, index);
+            let line_width = self.segment_width(index, pass.width_factor);
+            if self.misses_target(ctx, target, index, ox, oy, line_width) {
+                continue;
+            }
             ctx.state.alpha = alpha;
             ctx.begin_path();
             self.segment_curve(ctx, index, ox, oy, false, self.stroke.points.len());
-            ctx.state.line_width = self.segment_width(index, pass.width_factor);
+            ctx.state.line_width = line_width;
             ctx.stroke(target);
         }
     }

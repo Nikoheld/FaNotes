@@ -221,8 +221,7 @@ fn apply_ctc_word_context(
                 character_indexes
                     .get(&ch.to_string())
                     .copied()
-                    .map(|index| index as i32)
-                    .unwrap_or(-1)
+                    .map_or(-1, |index| index as i32)
             })
             .collect();
         if source_indexes.contains(&-1) {

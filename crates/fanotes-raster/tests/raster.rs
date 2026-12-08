@@ -1,7 +1,8 @@
 use fanotes_raster::{
-    ink_stroke_bitmap_width, ink_stroke_paint_margin, ink_stroke_paint_scale, pack_strokes,
-    parse_svg_path, pressure_width, rasterize, strokes_from_packed, zoom_bucket, Brush, Effect,
-    InkPoint, InkStroke, IntRect, Pixmap, Scene, Symbol, TILE_BUDGET, TILE_PX,
+    draw_ink_stroke, ink_stroke_bitmap_width, ink_stroke_paint_margin, ink_stroke_paint_scale,
+    pack_strokes, parse_svg_path, pressure_width, rasterize, strokes_from_packed, to_rgba,
+    zoom_bucket, Brush, Effect, InkPoint, InkStroke, IntRect, Pixmap, Scene, Symbol, TILE_BUDGET,
+    TILE_PX,
 };
 use std::sync::Arc;
 
@@ -555,4 +556,133 @@ fn packed_strokes_roundtrip() {
         1,
         "a truncated tail is dropped"
     );
+}
+
+/// A tile paints only a short piece of a long stroke; segments whose curve and round cap miss the
+/// target are skipped. The skip must not remove ink: a small target matches the same pixels of a
+/// paint into a target that holds the whole stroke, for every brush, with and without pressure.
+/// (Not bit for bit: a different origin rounds the f32 path coordinates differently, which
+/// moves anti-aliased edge pixels by a few levels.)
+#[test]
+fn skipping_segments_outside_the_target_is_exact() {
+    let (width, height) = (3000.0, 2000.0);
+    let wavy: Vec<InkPoint> = (0..240)
+        .map(|index| {
+            let t = index as f64;
+            InkPoint {
+                x: (60.0 + t * 11.0) / width,
+                y: (900.0 + (t * 0.12).sin() * 260.0 + t * 1.5) / height,
+                pressure: 0.3 + 0.5 * (t * 0.31).sin().abs(),
+            }
+        })
+        .collect();
+    let mut strokes = vec![InkStroke::pen(wavy.clone(), 3.0, INK)];
+    for brush in Brush::ALL {
+        strokes.push(art(wavy.clone(), brush, 9.0));
+    }
+    let mut constant_width = InkStroke::pen(wavy.clone(), 5.0, INK);
+    constant_width.pressure_enabled = false;
+    strokes.push(constant_width);
+    for (index, stroke) in strokes.iter().enumerate() {
+        let paint = |target_size: (u32, u32), origin: (f64, f64)| {
+            let mut pixmap = Pixmap::new(target_size.0, target_size.1).unwrap();
+            draw_ink_stroke(
+                &mut pixmap.as_mut(),
+                stroke,
+                width,
+                height,
+                0.5,
+                1,
+                width,
+                width,
+                stroke.points.len(),
+                origin,
+            );
+            pixmap
+        };
+        let whole = paint((3000, 2000), (0.0, 0.0));
+        for (x, y) in [(500, 700), (1500, 900), (2300, 1100), (0, 0)] {
+            let part = paint((300, 260), (f64::from(x), f64::from(y)));
+            for row in 0..260 {
+                for column in 0..300 {
+                    let want = whole.pixels()[((y + row) * 3000 + x + column) as usize];
+                    let got = part.pixels()[(row * 300 + column) as usize];
+                    let off = |a: u8, b: u8| a.abs_diff(b);
+                    let worst = off(got.alpha(), want.alpha())
+                        .max(off(got.red(), want.red()))
+                        .max(off(got.green(), want.green()))
+                        .max(off(got.blue(), want.blue()));
+                    assert!(
+                        worst <= 24,
+                        "stroke {index} at {x},{y} pixel {column},{row}: {got:?} against {want:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rgba_hand_over_demultiplies_every_pixel() {
+    let strokes = vec![
+        constant(line(0.1, 0.1, 0.9, 0.7, 40), 6.0),
+        art(line(0.2, 0.8, 0.8, 0.2, 40), Brush::Watercolor, 14.0),
+    ];
+    let pixmap = rasterize(strokes, 120, 90, 120.0, 0.5).unwrap();
+    let rgba = to_rgba(&pixmap);
+    assert_eq!(rgba.len(), pixmap.pixels().len() * 4);
+    let mut partial = 0;
+    for (chunk, pixel) in rgba.as_chunks::<4>().0.iter().zip(pixmap.pixels()) {
+        let expected = match pixel.alpha() {
+            0 => [0, 0, 0, 0],
+            255 => [pixel.red(), pixel.green(), pixel.blue(), 255],
+            _ => {
+                partial += 1;
+                let color = pixel.demultiply();
+                [color.red(), color.green(), color.blue(), color.alpha()]
+            }
+        };
+        assert_eq!(*chunk, expected);
+    }
+    assert!(
+        partial > 20,
+        "the test image has anti-aliased edges ({partial})"
+    );
+}
+
+/// The skip of a segment keeps room for the round cap: a thick line that ends 10 px before the
+/// target still inks the first 10 px of it.
+#[test]
+fn a_cap_reaching_into_the_target_is_not_skipped() {
+    let (width, height) = (4000.0, 1000.0);
+    let mut stroke = InkStroke::pen(
+        vec![
+            point(2000.0 / width, 500.0 / height),
+            point(2400.0 / width, 500.0 / height),
+        ],
+        40.0,
+        INK,
+    );
+    stroke.pressure_enabled = false;
+    let mut pixmap = Pixmap::new(100, 100).unwrap();
+    draw_ink_stroke(
+        &mut pixmap.as_mut(),
+        &stroke,
+        width,
+        height,
+        0.5,
+        1,
+        width,
+        width,
+        stroke.points.len(),
+        (2410.0, 450.0),
+    );
+    for column in 0..8 {
+        assert!(
+            alpha(&pixmap, column, 50) > 200,
+            "the cap covers column {column}, alpha {}",
+            alpha(&pixmap, column, 50)
+        );
+    }
+    assert_eq!(alpha(&pixmap, 40, 50), 0, "nothing past the cap");
 }

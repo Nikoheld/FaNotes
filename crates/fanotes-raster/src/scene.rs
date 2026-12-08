@@ -149,15 +149,14 @@ impl SceneStroke {
             stroke.pressure_enabled as u64,
             stroke.color as u64,
             stroke.art as u64,
-            stroke.brush.map(|brush| brush.id() as u64 + 1).unwrap_or(0),
+            stroke.brush.map_or(0, |brush| brush.id() as u64 + 1),
             stroke.effect.id() as u64,
-            stroke.opacity.map(f64::to_bits).unwrap_or(1),
-            stroke.texture_seed.map(f64::to_bits).unwrap_or(1),
+            stroke.opacity.map_or(1, f64::to_bits),
+            stroke.texture_seed.map_or(1, f64::to_bits),
             stroke
                 .symbol
                 .as_ref()
-                .map(|symbol| Arc::as_ptr(symbol) as usize as u64)
-                .unwrap_or(0),
+                .map_or(0, |symbol| Arc::as_ptr(symbol) as usize as u64),
             stroke.symbol_rotation.to_bits(),
             stroke.points.len() as u64,
         ] {
@@ -655,14 +654,16 @@ fn compose_tile(
 
 /// Straight (not premultiplied) RGBA, row-major: what `ImageData` expects.
 pub fn to_rgba(pixmap: &Pixmap) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pixmap.pixels().len() * 4);
-    for pixel in pixmap.pixels() {
+    // Zeroed up front: a transparent pixel (most of an ink page) is then a skipped write, and
+    // the loop has no per-byte capacity checks.
+    let mut out = vec![0u8; pixmap.pixels().len() * 4];
+    for (chunk, pixel) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.pixels()) {
         match pixel.alpha() {
-            0 => out.extend_from_slice(&[0, 0, 0, 0]),
-            255 => out.extend_from_slice(&[pixel.red(), pixel.green(), pixel.blue(), 255]),
+            0 => {}
+            255 => chunk.copy_from_slice(&[pixel.red(), pixel.green(), pixel.blue(), 255]),
             _ => {
                 let color = pixel.demultiply();
-                out.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+                chunk.copy_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
             }
         }
     }

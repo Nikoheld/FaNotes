@@ -476,9 +476,10 @@ fn build_prototypes(entries: &[Entry]) -> OrderMap<Entry> {
         };
         let prototype = Entry {
             sample_id: format!("prototype-{label}"),
-            session_id: personal_feature
-                .map(|index| entries[index].session_id.clone())
-                .unwrap_or_else(|| entries[basis[0]].session_id.clone()),
+            session_id: personal_feature.map_or_else(
+                || entries[basis[0]].session_id.clone(),
+                |index| entries[index].session_id.clone(),
+            ),
             label_id: label.to_owned(),
             feature: Feature {
                 raster,
