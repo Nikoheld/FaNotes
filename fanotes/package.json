@@ -146,6 +146,7 @@
     "check:ink-vector-export": "node scripts/check-ink-vector-export.mjs",
     "check:note-export-unit": "node scripts/check-note-export-unit.mjs",
     "check:recognition": "node scripts/check-context-recognition.mjs",
+    "check:serial-queue": "node scripts/check-serial-queue.mjs",
     "check:personalized-core": "node scripts/check-personalized-recognition-core.mjs",
     "check:handwriting-db": "node scripts/check-handwriting-db.mjs",
     "check:recognition:fusion": "node scripts/check-recognition-fusion.mjs",
