@@ -54,6 +54,7 @@ on:
       - 'fanotes/scripts/check-text-field-markdown.mjs'
       - 'fanotes/scripts/check-zoom-ink-registration.mjs'
       - 'fanotes/scripts/check-zoom-sections-perf.mjs'
+      - 'fanotes/scripts/lib/runner-speed.mjs'
       - '.github/workflows/famd-open-stable.yml'
   workflow_dispatch:
 
