@@ -1,4 +1,4 @@
-import { getUiLanguage, getUiLocale, uiText } from '../../i18n'
+import { getUiLanguage, getUiLocale, uiText, uiFormat } from '../../i18n'
 import type { ShareDirectory, ShareLinkRecord, ShareMode } from './share'
 
 /** Short name of a share kind: the file type for a single file, "Ordner" for a folder. */
@@ -52,11 +52,11 @@ export const shareAgeLabel = (createdAt: string, now = Date.now()): string => {
     return daysAgo < 14 ? relative.format(-daysAgo, 'day') : new Date(then).toLocaleDateString(getUiLocale())
   }
   if (minutes < 1) return uiText('gerade eben', 'just now')
-  if (minutes < 60) return uiText(`vor ${minutes} Min`, `${minutes} min ago`)
+  if (minutes < 60) return uiFormat('vor {p1} Min', '{p1} min ago', { p1: minutes })
   const hours = Math.round(minutes / 60)
-  if (hours < 24) return uiText(`vor ${hours} Std`, `${hours} h ago`)
+  if (hours < 24) return uiFormat('vor {p1} Std', '{p1} h ago', { p1: hours })
   const days = Math.round(hours / 24)
   if (days === 1) return uiText('gestern', 'yesterday')
-  if (days < 14) return uiText(`vor ${days} Tagen`, `${days} days ago`)
+  if (days < 14) return uiFormat('vor {p1} Tagen', '{p1} days ago', { p1: days })
   return new Date(then).toLocaleDateString(uiText('de-DE', 'en-GB'))
 }

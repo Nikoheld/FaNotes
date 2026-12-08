@@ -340,6 +340,10 @@ const runOnce = async () => {
     assert.match(i18n.translateUiText('3 von 5 Seiten'), /^3 \S+ 5 \S+$/u)
     assert.notEqual(i18n.translateUiText('2 Notizen'), '2 Notizen')
     assert.notEqual(i18n.translateUiText('12 von 12 ausgewählt'), '12 von 12 ausgewählt')
+    // Sentences with values go through uiFormat: the German text with placeholders is the catalog key.
+    assert.equal(i18n.uiFormat('„{p1}“ von {p2} ist jetzt da.', '“{p1}” from {p2} is now here.', { p1: 'Mathe', p2: 'Anna' }), catalog['„{p1}“ von {p2} ist jetzt da.'].replace('{p1}', 'Mathe').replace('{p2}', 'Anna'))
+    assert.ok(!/\b(?:is now here|from)\b/u.test(i18n.uiFormat('„{p1}“ von {p2} ist jetzt da.', '“{p1}” from {p2} is now here.', { p1: 'Mathe', p2: 'Anna' })), `${language}: uiFormat fell back to English`)
+    assert.equal(i18n.getUiDateLocale(), language === 'fr' ? 'fr-CH' : 'it-CH')
     // Calendar reminder summary ("Noch 3 Termine.") and the share age must not stay German or English in fr and it.
     assert.notEqual(i18n.translateUiText('Noch 3 Termine.'), 'Noch 3 Termine.', `${language}: the "more events" reminder line stays German`)
     const messages = await server.ssrLoadModule('/src/lib/schulnetz/messages.ts')
@@ -352,6 +356,12 @@ const runOnce = async () => {
       assert.ok(age && !/\b(?:ago|vor)\b/u.test(age), `${language}: the share age is neither French nor Italian: ${age}`)
     }
   }
+  await i18n.setUiLanguage('en')
+  assert.equal(i18n.uiFormat('{p1} ausgewählt', '{p1} selected', { p1: 3 }), '3 selected')
+  assert.equal(i18n.getUiDateLocale(), 'en-GB')
+  await i18n.setUiLanguage('de')
+  assert.equal(i18n.uiFormat('{p1} ausgewählt', '{p1} selected', { p1: 3 }), '3 ausgewählt')
+  assert.equal(i18n.getUiDateLocale(), 'de-CH')
   await i18n.setUiLanguage('en')
 
   return { chrome: CHROME.length, samples: english.length }

@@ -1,4 +1,4 @@
-import { uiText } from '../../i18n'
+import { getUiDateLocale, uiFormat, uiText } from '../../i18n'
 import { useModalFocus } from '../../lib/useModalFocus'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ADDON_CATEGORIES, ADDON_PERMISSION_LABELS, type AddonManifest, type AddonPermission } from '../../lib/addons/manifest'
@@ -42,7 +42,7 @@ const ADDONS_DOCS_URL = 'https://github.com/Nikoheld/FaNotes-Addons#readme'
 
 const formatDate = (iso: string) => {
   const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('de-DE', { year: 'numeric', month: 'short', day: 'numeric' })
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(getUiDateLocale(), { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
 const initials = (name: string) => name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase() || '?'
@@ -261,7 +261,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
             <p data-i18n-ignore>
               v{manifest.version} · {manifest.author.name}
               {manifest.license ? ` · ${manifest.license}` : ''}
-              {installed ? uiText(` · installiert am ${formatDate(installed.installedAt)}`, ` · installed on ${formatDate(installed.installedAt)}`) : ''}
+              {installed ? ` · ${uiFormat('installiert am {p1}', 'installed on {p1}', { p1: formatDate(installed.installedAt) })}` : ''}
             </p>
             <p className="addon-detail__description" data-i18n-ignore>{manifest.description}</p>
           </div>
@@ -552,7 +552,7 @@ function LogList({ status }: { status: AddonStatus | undefined }) {
     <ul className="addon-log" data-i18n-ignore>
       {logs.slice(-80).reverse().map((entry, index) => (
         <li key={`${entry.at}-${index}`} className={`level-${entry.level}`}>
-          <time>{new Date(entry.at).toLocaleTimeString('de-DE')}</time>
+          <time>{new Date(entry.at).toLocaleTimeString(getUiDateLocale())}</time>
           <span>{entry.text}</span>
         </li>
       ))}

@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { FileArchive, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import { getUiDateLocale } from '../i18n'
 import { fanoteMigration } from '../lib/fanote/migrationClient'
 import type { AppSettings } from '../types'
 
 const formatBytes = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`)
-const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('de-CH', { year: 'numeric', month: '2-digit', day: '2-digit' }) : '')
+const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(getUiDateLocale(), { year: 'numeric', month: '2-digit', day: '2-digit' }) : '')
 
 type Props = {
   settings: AppSettings

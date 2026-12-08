@@ -379,7 +379,7 @@ import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
-import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
+import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText, uiFormat } from './i18n'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
@@ -2768,13 +2768,13 @@ export default function App({ startupBootstrap }: AppProps) {
       // The last picture's note is already open; no second open for it.
       if (imported.length === imageNotes.length && imageNotes.length === 1) singlePictureNote = true
     }
-    if (singlePictureNote) toast(uiText(`Notiz „${fileName(imageNotes[0])}“ mit dem Bild angelegt.`, `Created note “${fileName(imageNotes[0])}” with the picture.`), 'success')
+    if (singlePictureNote) toast(uiFormat('Notiz „{p1}“ mit dem Bild angelegt.', 'Created note “{p1}” with the picture.', { p1: fileName(imageNotes[0]) }), 'success')
     else {
       if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
       else if (imported.length) revealInTree(imported[0].relativePath)
     }
-    if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiText(`„${fileName(imported[0].relativePath)}“ importiert.`, `Imported “${fileName(imported[0].relativePath)}”.`) : uiText(`${imported.length} Dateien importiert.`, `${imported.length} files imported.`), 'success')
-    if (failed.length) toast((failed.length === 1 ? uiText(`„${failed[0]}“ konnte nicht importiert werden.`, `“${failed[0]}” could not be imported.`) : uiText(`${failed.length} Dateien konnten nicht importiert werden.`, `${failed.length} files could not be imported.`)) + (lastError ? ` ${lastError}` : ''), 'error')
+    if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiFormat('„{p1}“ importiert.', 'Imported “{p1}”.', { p1: fileName(imported[0].relativePath) }) : uiFormat('{p1} Dateien importiert.', '{p1} files imported.', { p1: imported.length }), 'success')
+    if (failed.length) toast((failed.length === 1 ? uiFormat('„{p1}“ konnte nicht importiert werden.', '“{p1}” could not be imported.', { p1: failed[0] }) : uiFormat('{p1} Dateien konnten nicht importiert werden.', '{p1} files could not be imported.', { p1: failed.length })) + (lastError ? ` ${lastError}` : ''), 'error')
   }, [openNote, refreshTree, revealInTree, toast, tree])
 
   /**
@@ -3635,7 +3635,7 @@ export default function App({ startupBootstrap }: AppProps) {
         void publicShareDepsRef.current.reloadCleanTab(path, false)
         syncEngine.notifyLocalChange()
       },
-      onStopped: (binding) => publicShareDepsRef.current.toast(uiText(`Die Freigabe von „${fileName(binding.vaultPath)}“ wurde beendet. Die Notiz bleibt bei dir.`, `The share of “${fileName(binding.vaultPath)}” was stopped. You keep the note.`), 'info'),
+      onStopped: (binding) => publicShareDepsRef.current.toast(uiFormat('Die Freigabe von „{p1}“ wurde beendet. Die Notiz bleibt bei dir.', 'The share of “{p1}” was stopped. You keep the note.', { p1: fileName(binding.vaultPath) }), 'info'),
       identity: () => shareIdentityFor(syncEngine.getState().account, settingsRef.current),
       legacyIdentity: () => legacyShareIdentity(settingsRef.current),
       authHeaders: () => syncEngine.authHeaders(),
@@ -3674,8 +3674,8 @@ export default function App({ startupBootstrap }: AppProps) {
         onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
         onIncoming: (share) => {
           const text = share.status === 'accepted'
-            ? uiText(`${share.peer} hat „${share.name}“ mit dir geteilt. Es liegt unter „${SHARED_INBOX_FOLDER}“.`, `${share.peer} shared “${share.name}” with you. It is under “${SHARED_INBOX_FOLDER}”.`)
-            : uiText(`${share.peer} möchte „${share.name}“ mit dir teilen. Nimm es in der Seitenleiste unter „${SHARED_INBOX_FOLDER}“ an.`, `${share.peer} wants to share “${share.name}” with you. Accept it in the sidebar under “${SHARED_INBOX_FOLDER}”.`)
+            ? uiFormat('{p1} hat „{p2}“ mit dir geteilt. Es liegt unter „{p3}“.', '{p1} shared “{p2}” with you. It is under “{p3}”.', { p1: share.peer, p2: share.name, p3: SHARED_INBOX_FOLDER })
+            : uiFormat('{p1} möchte „{p2}“ mit dir teilen. Nimm es in der Seitenleiste unter „{p3}“ an.', '{p1} wants to share “{p2}” with you. Accept it in the sidebar under “{p3}”.', { p1: share.peer, p2: share.name, p3: SHARED_INBOX_FOLDER })
           syncDepsRef.current.toast(text, 'info')
           try {
             if (typeof Notification !== 'undefined' && !document.hasFocus()) {
@@ -5479,7 +5479,7 @@ export default function App({ startupBootstrap }: AppProps) {
       trashUndoRef.current = { id: undoId, run }
       window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
       if (retryMessage) toast(retryMessage, 'error', { label: 'Erneut versuchen', run })
-      else toast(list.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${list.length} Einträge in den Papierkorb verschoben.`, `Moved ${list.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
+      else toast(list.length === 1 ? 'In den Papierkorb verschoben.' : uiFormat('{p1} Einträge in den Papierkorb verschoben.', 'Moved {p1} items to the trash.', { p1: list.length }), 'success', { label: 'Rückgängig', run })
     }
     arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
@@ -6212,7 +6212,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (first) await openNote(first)
     } catch (error) {
       const text = error instanceof ShareNameTakenError
-        ? uiText(`Der Name „${identity.name}“ wird in dieser Freigabe schon von jemand anderem verwendet.`, `The name “${identity.name}” is already used by somebody else in this share.`)
+        ? uiFormat('Der Name „{p1}“ wird in dieser Freigabe schon von jemand anderem verwendet.', 'The name “{p1}” is already used by somebody else in this share.', { p1: identity.name })
         : error instanceof Error ? error.message : 'Die Freigabe konnte nicht bearbeitet werden.'
       toast(text, 'error')
     }
@@ -7679,8 +7679,8 @@ export default function App({ startupBootstrap }: AppProps) {
       saveExportFile(`${name}.zip`, new Blob([copy], { type: 'application/zip' }))
       const listed = skipped.slice(0, 3).map((path) => path.split('/').pop() ?? path).join(', ') + (skipped.length > 3 ? ', ...' : '')
       toast(skipped.length
-        ? uiText(`${notes.length} Notizen als ZIP exportiert. Übersprungen (Handschrift oder nicht lesbar): ${listed}`, `Exported ${notes.length} notes as ZIP. Skipped (handwriting or unreadable): ${listed}`)
-        : uiText(`${notes.length} Notizen als ZIP exportiert.`, `Exported ${notes.length} notes as ZIP.`), 'success')
+        ? uiFormat('{p1} Notizen als ZIP exportiert. Übersprungen (Handschrift oder nicht lesbar): {p2}', 'Exported {p1} notes as ZIP. Skipped (handwriting or unreadable): {p2}', { p1: notes.length, p2: listed })
+        : uiFormat('{p1} Notizen als ZIP exportiert.', 'Exported {p1} notes as ZIP.', { p1: notes.length }), 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Der Ordner-Export ist fehlgeschlagen.', 'error')
     }
@@ -9871,7 +9871,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
       {moveToPaths && (
         <MoveToDialog
-          label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiText(`${moveToPaths.length} Einträge`, `${moveToPaths.length} entries`)}
+          label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiFormat('{p1} Einträge', '{p1} entries', { p1: moveToPaths.length })}
           targets={moveTargets(tree, moveToPaths)}
           onPick={(folder) => void moveEntriesTo(moveToPaths, folder)}
           onClose={() => setMoveToPaths(null)}

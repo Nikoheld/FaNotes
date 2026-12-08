@@ -1,6 +1,6 @@
 import { DialogFrame } from './DialogFrame'
 import { Eye, LoaderCircle, Pencil, Share2, TriangleAlert } from 'lucide-react'
-import { uiText } from '../i18n'
+import { uiText, uiFormat } from '../i18n'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usernameProblem } from '../lib/sync/crypto'
 import type { SharePermission } from '../lib/sync/api'
@@ -76,7 +76,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
     <DialogFrame
       icon={<Share2 size={18} />}
       eyebrow="Teilen"
-      title={uiText(`„${target.name}“ mit einem Benutzer teilen`, `Share “${target.name}” with a user`)}
+      title={uiFormat('„{p1}“ mit einem Benutzer teilen', 'Share “{p1}” with a user', { p1: target.name })}
       dynamicTitle
       titleId="fanotes-share-user-title"
       className="share-user-dialog"
@@ -120,7 +120,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                     <li key={share.id}>
                       <span data-i18n-ignore>{share.peer}</span>
                       <small>{share.status === 'pending' ? 'wartet auf Annahme' : share.status === 'declined' ? 'abgelehnt' : share.status === 'left' ? 'verlassen' : share.permission === 'edit' ? 'darf bearbeiten' : 'darf lesen'}</small>
-                      <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then(() => toast(uiText(`Die Freigabe an ${share.peer} wurde widerrufen.`, `The share with ${share.peer} was revoked.`), 'info')).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>
+                      <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then(() => toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info')).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>
                     </li>
                   ))}
                 </ul>

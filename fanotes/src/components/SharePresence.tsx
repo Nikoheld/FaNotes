@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { uiText } from '../i18n'
+import { uiText, uiFormat } from '../i18n'
 
 export type SharePeople = { editors: string[]; present: string[]; self: string }
 
@@ -88,8 +88,8 @@ export const SharePresence = memo(function SharePresence({ people }: { people: S
   const shown = others.slice(0, MAX_AVATARS)
   const extra = others.length - shown.length
   const label = others.length === 1
-    ? uiText(`${others[0]} bearbeitet gerade`, `${others[0]} is editing now`)
-    : uiText(`${others.length} Personen bearbeiten gerade`, `${others.length} people are editing now`)
+    ? uiFormat('{p1} bearbeitet gerade', '{p1} is editing now', { p1: others[0] })
+    : uiFormat('{p1} Personen bearbeiten gerade', '{p1} people are editing now', { p1: others.length })
 
   return (
     <div className="share-presence">

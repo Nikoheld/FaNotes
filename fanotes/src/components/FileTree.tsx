@@ -16,7 +16,7 @@ import {
 import { colorSwatchName } from '../lib/colorNames'
 import { isImageDocumentPath, officeKindOfPath } from '../lib/officeFiles'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
-import { uiText } from '../i18n'
+import { uiText, uiFormat } from '../i18n'
 import {
   ArrowDownAZ,
   BookOpen,
@@ -793,8 +793,8 @@ export const FileTree = memo(function FileTree({
     const paths = topLevelSelection()
     if (!paths.length) return
     const message = paths.length === 1
-      ? uiText(`„${paths[0].split('/').pop()}“ in den Papierkorb verschieben?`, `Move “${paths[0].split('/').pop()}” to the trash?`)
-      : uiText(`${paths.length} ausgewählte Einträge in den Papierkorb verschieben?`, `Move ${paths.length} selected items to the trash?`)
+      ? uiFormat('„{p1}“ in den Papierkorb verschieben?', 'Move “{p1}” to the trash?', { p1: paths[0].split('/').pop() })
+      : uiFormat('{p1} ausgewählte Einträge in den Papierkorb verschieben?', 'Move {p1} selected items to the trash?', { p1: paths.length })
     const confirmed = confirmTrash ? await confirmTrash(message) : false
     if (!confirmed) return
     const neighbour = focusAfter ? neighbourRowOutside(paths) : null
@@ -1425,7 +1425,7 @@ export const FileTree = memo(function FileTree({
 
       {selected.size > 1 && (
         <div className="file-tree__selection-bar" role="toolbar" aria-label="Auswahl">
-          <span>{uiText(`${selected.size} ausgewählt`, `${selected.size} selected`)}</span>
+          <span>{uiFormat('{p1} ausgewählt', '{p1} selected', { p1: selected.size })}</span>
           {onMoveTo && <button type="button" onClick={() => onMoveTo([...selected])}><FolderInput aria-hidden="true" size={14} /> Verschieben nach …</button>}
           <button type="button" onClick={() => void requestTrashSelection()}><Trash2 aria-hidden="true" size={14} /> Papierkorb</button>
           <button type="button" aria-label="Auswahl aufheben" title="Auswahl aufheben (Esc)" onClick={clearSelection}><X aria-hidden="true" size={14} /></button>

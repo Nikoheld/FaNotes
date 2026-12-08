@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSettings } from '../types'
-import { uiText, getUiLanguage } from '../i18n'
+import { uiText, getUiLanguage, uiFormat } from '../i18n'
 import { AI_ACTIONS, GROUP_ORDER, GROUP_TITLES, effectiveKind, isAvailable, optionLabel, type AiActionDef, type AiActionIcon, type AiSource } from '../lib/aiActions/actions'
 import { customToDef, loadCustomActions, removeCustomAction, saveCustomActions, upsertCustomAction, type CustomAiAction } from '../lib/aiActions/custom'
 import { applyHunks, changesFor, diffText, hunksOf, type DiffSegment, type TextChange } from '../lib/aiActions/diff'
@@ -397,7 +397,7 @@ export function AiActions({
       if (!picked.size) return
       const changes = changesFor(result.segments, picked, target.from)
       ok = applyDocTransform((live) => applyChangesToDoc(live, changes), target.doc ?? '',
-        uiText(`${picked.size} Änderung${picked.size === 1 ? '' : 'en'} übernommen.`, `${picked.size} change${picked.size === 1 ? '' : 's'} applied.`), changes)
+        (picked.size === 1 ? uiText('1 Änderung übernommen.', '1 change applied.') : uiFormat('{p1} Änderungen übernommen.', '{p1} changes applied.', { p1: picked.size })), changes)
     } else if (result.kind === 'insert') {
       const block = insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })
       const doc = target.doc
@@ -409,7 +409,7 @@ export function AiActions({
       const chosen = result.cards.filter((_card, index) => picked.has(index))
       if (!chosen.length) return
       ok = applyDocTransform((live) => chosen.reduce((text, card) => appendQuestionCard(text, card.front, card.back), live), target.doc,
-        uiText(`${chosen.length} Lernkarte${chosen.length === 1 ? '' : 'n'} unter „Lernfragen“ angelegt.`, `${chosen.length} flashcard${chosen.length === 1 ? '' : 's'} added under “Lernfragen”.`))
+        (chosen.length === 1 ? uiText('1 Lernkarte unter „Lernfragen“ angelegt.', '1 flashcard added under “Lernfragen”.') : uiFormat('{p1} Lernkarten unter „Lernfragen“ angelegt.', '{p1} flashcards added under “Lernfragen”.', { p1: chosen.length })))
     } else if (result.kind === 'marks') {
       if (current.pdfMarks) {
         const chosen = current.pdfMarks.filter((_mark, index) => picked.has(index))
@@ -420,7 +420,7 @@ export function AiActions({
         const chosen = result.marks.filter((_mark, index) => picked.has(index))
         if (!chosen.length) return
         const changes: TextChange[] = chosen.flatMap((mark) => [{ from: target.from + mark.from, to: target.from + mark.from, insert: '<mark>' }, { from: target.from + mark.to, to: target.from + mark.to, insert: '</mark>' }])
-        ok = applyDocTransform((live) => applyChangesToDoc(live, changes), target.doc, uiText(`${chosen.length} Stellen markiert.`, `${chosen.length} passages highlighted.`), changes)
+        ok = applyDocTransform((live) => applyChangesToDoc(live, changes), target.doc, uiFormat('{p1} Stellen markiert.', '{p1} passages highlighted.', { p1: chosen.length }), changes)
       }
     }
     if (ok) { cancelRun(); setSession(null) }
@@ -792,10 +792,10 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
 
       {status === 'done' && result && result.kind !== 'error' && (
         <footer>
-          {(result.kind === 'edit' && !noChange) && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Check size={14} />{pickedCount === total ? uiText('Alle übernehmen', 'Accept all') : uiText(`${pickedCount} von ${total} übernehmen`, `Accept ${pickedCount} of ${total}`)}</button>}
+          {(result.kind === 'edit' && !noChange) && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Check size={14} />{pickedCount === total ? uiText('Alle übernehmen', 'Accept all') : uiFormat('{p1} von {p2} übernehmen', 'Accept {p1} of {p2}', { p1: pickedCount, p2: total })}</button>}
           {result.kind === 'insert' && <button type="button" className="ai-actions-primary" disabled={!target.editable} onClick={onApply}><Check size={14} />{uiText('Einfügen', 'Insert')}</button>}
-          {result.kind === 'cards' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><BookOpenCheck size={14} />{uiText(`${pickedCount} Karten anlegen`, `Add ${pickedCount} cards`)}</button>}
-          {result.kind === 'marks' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Highlighter size={14} />{uiText(`${pickedCount} markieren`, `Highlight ${pickedCount}`)}</button>}
+          {result.kind === 'cards' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><BookOpenCheck size={14} />{uiFormat('{p1} Karten anlegen', 'Add {p1} cards', { p1: pickedCount })}</button>}
+          {result.kind === 'marks' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Highlighter size={14} />{uiFormat('{p1} markieren', 'Highlight {p1}', { p1: pickedCount })}</button>}
           {result.kind === 'answer' && <button type="button" onClick={() => void copy(result.markdown)}><Copy size={14} />{copied ? uiText('Kopiert', 'Copied') : uiText('Kopieren', 'Copy')}</button>}
           {(result.kind === 'edit' && hunks.length > 1) && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
           {(result.kind === 'cards' || result.kind === 'marks') && total > 1 && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
