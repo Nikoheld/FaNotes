@@ -64,7 +64,7 @@ import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
-import type { LiveInk } from '../lib/collab/liveInk'
+import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
 import { reviveSanitizedStroke } from '../lib/liveInkRevive'
 import { BASE_CATALOG } from '../../../src/data/catalog'
 import type {
@@ -2057,6 +2057,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const dirtySinceRef = useRef<number | null>(null)
   /** A canvas PDF is borrowing the live sheet. Saves and the dirty flag wait. */
   const exportingCanvasRef = useRef(false)
+  /**
+   * Remote strokes (sync, live share) that arrive while an export borrows the sheet. runOpenSheet puts its saved
+   * model back when it is done, which would erase anything applied meanwhile, so they wait and are applied to the
+   * restored model (see finishCanvasExport).
+   */
+  const afterExportRef = useRef<Array<() => void>>([])
   /** The model is restored. Page grows wait until the folds are back and we paint. */
   const restoringCanvasRef = useRef(false)
   const exportGateRef = useRef<Promise<void>>(Promise.resolve())
@@ -2631,6 +2637,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return reviveSanitizedStroke(safeInkStrokes([{ ...value, baseWidth: raw.baseWidth ?? raw.width }], initialColorRef.current))
     }
     const ink = liveNote.attachInk<InkStroke>((change) => {
+      if (exportingCanvasRef.current || restoringCanvasRef.current) {
+        afterExportRef.current.push(() => applyLiveChange(change))
+        return
+      }
+      applyLiveChange(change)
+    }, revive)
+    function applyLiveChange(change: InkRemoteChange<InkStroke>) {
       // The other person's strokes: added, erased, moved. They also go into the undo and redo
       // snapshots, so Ctrl+Z only ever takes back this person's own work.
       const live = liveInkRef.current
@@ -2653,7 +2666,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       liveInkRef.current?.acknowledge(next)
       liveBumpRef.current()
       liveSetDirtyRef.current(true)
-    }, revive)
+    }
     liveInkRef.current = ink
     const attach = () => {
       if (liveAttachedRef.current || !inkReadyRef.current || inkHydratingRef.current || inkLoadFailedRef.current) return
@@ -3923,6 +3936,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       authored: authoredSaveRef.current,
     })
     if (step === 'mergeRemote') {
+      if (exportingCanvasRef.current || restoringCanvasRef.current) {
+        // Not into the model an export is about to replace: after the restore, against the restored strokes.
+        afterExportRef.current.push(() => mergeRemoteDocument(initialDrawingJson, openId))
+        return
+      }
+      mergeRemoteDocument(initialDrawingJson, openId)
+      return
+    }
+    function mergeRemoteDocument(initialDrawingJson: string, openId: string | null) {
       const merged = strokesAfterRemoteJson(strokesRef.current, loadedDrawingJsonRef.current, initialDrawingJson)
       const added = merged.slice(strokesRef.current.length)
       const normalized = safeInkStrokes(added.map((stroke) => {
@@ -3940,7 +3962,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         loadedDrawingIdRef.current = openId
         if (openId) drawingIdRef.current = openId
       }
-      return
     }
     if (step === 'acknowledge') loadedDrawingJsonRef.current = initialDrawingJson
     const sourceId = drawingId ?? null
@@ -8909,7 +8930,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     restoringCanvasRef.current = false
     exportingCanvasRef.current = false
     exportReleaseRef.current()
+    // The model is back: what arrived from other people meanwhile joins it now, before any waiting save builds its payload.
+    const arrived = afterExportRef.current
+    afterExportRef.current = []
     if (!mountedRef.current) return
+    for (const apply of arrived) apply()
     committedCanvasDirtyRef.current = true
     canvasQualityKeyRef.current = ''
     updateHistoryState()
@@ -11157,6 +11182,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const handleKeyboard = (event: React.KeyboardEvent) => {
+    // Duplicate, nudge, delete and the rest edit the model an export is about to put back over them.
+    if (exportingCanvasRef.current || restoringCanvasRef.current) return
     const keyTarget = event.target
     if (keyTarget instanceof Element && keyTarget.closest('.lw-tth-dialog, .lw-tth-backdrop, .lw-graph-panel')) return
     if (event.key === 'Escape' && mathCorrectionSession) {
