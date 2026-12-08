@@ -251,11 +251,14 @@ try {
   await B.engine.login('fabio@example.com', 'korrektes pferd batterie')
   // KDF no-downgrade: the floor, the per-account memory and a server that offers fewer iterations.
   {
-    assert.equal(crypto.KDF_MIN_ITERATIONS, 600_000)
-    assert.ok(!crypto.isValidKdf({ ...crypto.newKdf(), iterations: 599_999 }), 'below the floor is not a usable KDF')
-    assert.ok(crypto.isValidKdf({ ...crypto.newKdf(), iterations: 600_000 }))
-    assert.ok(crypto.isKdfDowngrade({ iterations: 100_000 }) && crypto.isKdfDowngrade({ iterations: 599_999 }))
-    assert.ok(!crypto.isKdfDowngrade({ iterations: 600_000 }) && !crypto.isKdfDowngrade({ iterations: 900_000 }, 900_000))
+    assert.equal(crypto.KDF_MIN_ITERATIONS, 300_000, 'the floor is the server minimum (one real account has 300_000)')
+    assert.equal(crypto.newKdf().iterations, 600_000, 'new accounts still use 600_000')
+    assert.ok(!crypto.isValidKdf({ ...crypto.newKdf(), iterations: 299_999 }), 'below the floor is not a usable KDF')
+    assert.ok(crypto.isValidKdf({ ...crypto.newKdf(), iterations: 300_000 }))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 100_000 }) && crypto.isKdfDowngrade({ iterations: 299_999 }))
+    assert.ok(!crypto.isKdfDowngrade({ iterations: 300_000 }) && !crypto.isKdfDowngrade({ iterations: 900_000 }, 900_000))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 300_000 }, 600_000), 'a 300k KDF is refused once 600k is remembered')
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { old: 300_000 } })).accounts, { old: 300_000 }, 'a remembered 300k account is kept')
     assert.ok(crypto.isKdfDowngrade({ iterations: 700_000 }, 900_000), 'below what the account used before')
     const memory = crypto.parseKdfMemory(null)
     assert.ok(crypto.rememberKdf(memory, ['Fabio@Example.com', null, ''], 900_000))
@@ -269,6 +272,37 @@ try {
     assert.equal(remembered.length, 1)
     assert.equal(remembered[0].kind, 'kdf-floor')
     assert.equal(remembered[0].accounts['fabio@example.com'], 600_000)
+
+    // The real 300k account: no memory yet, the server names 300_000, and the sign-in works (vault key unwraps only
+    // with the key derived at that count, so the account is registered at 300k through the API first).
+    {
+      const legacyKdf = { ...crypto.newKdf(), iterations: 300_000 }
+      const legacy = await crypto.deriveFromPassword('korrektes pferd batterie', legacyKdf)
+      const legacySecret = crypto.newVaultSecret()
+      const legacyApi = new SyncApi(ORIGIN)
+      await legacyApi.register({ email: 'legacy300k@example.com', authKey: legacy.authKey, kdf: legacyKdf, vaultKeyWrap: await crypto.wrapVaultSecret(legacySecret, legacy.wrappingKey), device: { name: 'Alt', platform: 'linux' } })
+      const legacyHost = createFakeHost('kdf-legacy')
+      const legacyEngine = createEngine(legacyHost, 'Alt')
+      await legacyEngine.engine.start()
+      await legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie')
+      assert.ok(legacyEngine.engine.getState().account, 'a 300_000 account without memory signs in')
+      const kept = [...legacyHost.store.state.values()].map((json) => JSON.parse(json)).find((entry) => entry.kind === 'kdf-floor')
+      assert.equal(kept.accounts['legacy300k@example.com'], 300_000)
+      // Once 600k is remembered for it, a 300k prelogin is refused.
+      const memoryKey = [...legacyHost.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
+      legacyHost.store.state.set(memoryKey, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'legacy300k@example.com': 600_000 } }))
+      await legacyEngine.engine.logout()
+      await assert.rejects(legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+      // 299_999 is below the floor whatever is remembered.
+      const belowFloor = new SyncEngine(new SyncApi(ORIGIN, (input, init) => nodeFetch(input, init).then(async (response) => {
+        if (!String(input).endsWith('/prelogin')) return response
+        const body = await response.json()
+        return new Response(JSON.stringify({ ...body, kdf: { ...body.kdf, iterations: 299_999 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      })))
+      belowFloor.attach(createFakeHost('kdf-below'), { platform: 'linux', deviceName: () => 'Below', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+      await belowFloor.start()
+      await assert.rejects(belowFloor.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+    }
 
     // A server that answers prelogin with a cheaper KDF is refused before the password is used.
     const downgrading = (iterations) => (input, init) => nodeFetch(input, init).then(async (response) => {
