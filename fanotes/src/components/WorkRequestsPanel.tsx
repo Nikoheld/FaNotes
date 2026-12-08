@@ -2,7 +2,7 @@ import { Bug, Camera, Check, ExternalLink, Lightbulb, LoaderCircle, MessageSquar
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getUiDateLocale } from '../i18n'
 import { DialogFrame } from './DialogFrame'
-import { diagnosticLog } from '../lib/bugReport'
+import { diagnosticLog, workRequestLogs } from '../lib/bugReport'
 import {
   WORK_REQUEST_DESCRIPTION_MAX, WORK_REQUEST_MESSAGE_MAX, WORK_REQUEST_TITLE_MAX, WorkRequestError, canApprove, canCancel, canMessage,
   ciLabel, describeEvent, draftProblemText, progressPercent, statusInfo, validateDraft,
@@ -61,7 +61,7 @@ export function WorkRequestsPanel({ client, version, platform, onClose, onSent }
   }
 
   const send = async () => {
-    const draft = { kind, title, description, priority, screenshot, logs: withLogs ? diagnosticLog.snapshot() : null, version, platform }
+    const draft = { kind, title, description, priority, screenshot, logs: withLogs ? workRequestLogs(diagnosticLog.snapshot()) : null, version, platform }
     const problem = validateDraft(draft)
     if (problem) { setError(draftProblemText(problem)); return }
     setBusy(true)

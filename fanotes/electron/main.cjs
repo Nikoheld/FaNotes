@@ -6209,7 +6209,9 @@ function registerIpcHandlers() {
         const text = (await readRegularFileNoFollow(path.join(directory, name), ACCOUNT_STATS_MAX_BYTES)).toString('utf8')
         out.push({ device: name.slice(0, -'.json'.length), text })
       } catch {
-        // Too big, a link or unreadable: statistics only, the other devices still count.
+        // Too big, a link or unreadable: statistics only, the other devices still count. It is reported so that a
+        // device never replaces its own unreadable file with an empty one.
+        out.push({ device: name.slice(0, -'.json'.length), text: '', unreadable: true })
       }
     }
     return out
