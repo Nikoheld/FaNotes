@@ -1,7 +1,6 @@
 import {
   CALENDAR_COLORS,
   createEvent,
-  dateKey,
   loadCalendarMarkdown,
   parseDateKey,
   sanitizeCalendarDocument,
@@ -99,5 +98,3 @@ export const calendarMarkdownWithHomework = (calendarMarkdown: string, homework:
   if (!loaded.ok) return null
   return serializeCalendarMarkdown(applyHomeworkToCalendar(loaded.document, homework))
 }
-
-export const homeworkDueKey = (task: HomeworkTask) => task.dueDate ? dateKey(parseDateKey(task.dueDate) ?? new Date(task.dueDate)) : ''

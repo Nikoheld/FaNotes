@@ -8,7 +8,6 @@ import {
 } from './noteCanvas'
 import { decideNoteTextGesture, paperNoteTextOf } from './noteTextStay'
 
-export const PAPER_VIEW_SCROLLER_SELECTOR = '.paper-view, .unified-note-view'
 export const EDITOR_LAYER_SCROLLER_SELECTOR = '.cm-scroller, .cm-editor, .markdown-editor, .editor-pane'
 
 const WRITE_PAGE_EDITOR_SELECTOR = '.unified-paper, .paper-view'
@@ -62,8 +61,6 @@ export const sealNestedEditorScroll = <T extends { scrollTop: number; scrollLeft
   sealedEditorLayers.add(layer)
   return layer
 }
-
-export const editorIsOnWritePage = (element: HTMLElement | null) => isWritePageEditor(element)
 
 export const resolvePaperCaretScroller = (
   from: { closest: (selector: string) => HTMLElement | null } | null,
@@ -404,16 +401,6 @@ export const applyLiveStayPutStep = (
   return next
 }
 
-export const applyLiveWriteStayPut = (
-  state: StayPutState,
-  live: Parameters<typeof liveWriteStayPut>[1],
-  paperScroller: HTMLElement | null = null,
-): StayPutState => {
-  const next = liveWriteStayPut(state, live)
-  if (paperScroller) pinPaperViewportAfterExtentGrow(paperScroller, { x: next.camX, y: next.camY })
-  return next
-}
-
 /**
  * Split or window-width cut: same stay-put reducer, then pin the camera and
  * seal nested editor scroll so already-written glyphs do not jump.
@@ -578,11 +565,6 @@ export const refreshPaperCanvasSurface = (
   const next = (Number.isFinite(current) ? current : 0) + 1
   surface.setAttribute(PAPER_CANVAS_SURFACE_REFRESH_ATTR, String(next))
   return next
-}
-
-export const paperCanvasSurfaceRefreshGen = (surface: PaperCanvasSurfaceHost | null) => {
-  const current = Number.parseInt(surface?.getAttribute?.(PAPER_CANVAS_SURFACE_REFRESH_ATTR) || '0', 10)
-  return Number.isFinite(current) ? current : 0
 }
 
 /**

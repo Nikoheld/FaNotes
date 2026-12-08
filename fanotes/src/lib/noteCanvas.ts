@@ -399,7 +399,6 @@ export const liveWriteStayPut = (
 export const PAPER_TEXT_COLUMN_WIDTH = 820
 /** Horizontal pad of typed text on the sheet — paper px, never `vw`. */
 export const PAPER_TEXT_PAD_X = 72
-export const PAPER_TEXT_PAD_Y = 78
 
 export const paperTextColumnWidth = (_paneWidth = 0) => PAPER_TEXT_COLUMN_WIDTH
 export const paperTextPadX = (_paneWidth = 0) => PAPER_TEXT_PAD_X

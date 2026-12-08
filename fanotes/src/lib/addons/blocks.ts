@@ -127,5 +127,3 @@ export const normaliseAddonBlocks = (raw: unknown): AddonBlock[] => {
   const budget = { left: ADDON_BLOCK_LIMITS.maxBlocks }
   return list.map((block) => normaliseBlock(block, 0, budget)).filter((block): block is AddonBlock => block !== null)
 }
-
-export const countAddonBlocks = (blocks: AddonBlock[]): number => blocks.reduce((total, block) => total + 1 + (block.type === 'row' ? countAddonBlocks(block.children) : 0), 0)
