@@ -48,6 +48,8 @@ jobs:
       - run: npm run check:calendar-recurrence
       - run: npm run check:ics-import
       - run: node scripts/check-famd-line-endings.mjs
+      - run: node scripts/check-scribble-erase-long.mjs
+      - run: node scripts/check-markdown-diff-repeats.mjs
       - run: node scripts/check-trocr-client.mjs
       - run: node scripts/check-ink-pieces-scale.mjs
       # The neural recognition modules import root dependencies (hershey).
