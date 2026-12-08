@@ -56,6 +56,7 @@ on:
       - 'fanotes/scripts/check-large-pdf-perf.mjs'
       - 'fanotes/scripts/check-pdf-render-perf.mjs'
       - 'fanotes/scripts/check-ocr-throttle.mjs'
+      - 'fanotes/scripts/check-pdf-ink-tall-sheet.mjs'
       - 'fanotes/scripts/lib/scan-pdf-fixture.mjs'
       - 'fanotes/src/lib/docSearch/ocrShared.ts'
       - 'fanotes/src/lib/pdfOcrRun.ts'
@@ -181,6 +182,8 @@ jobs:
         run: |
           npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
           npm run check:zoom-max-migration
+      - name: Handwriting on a long PDF note survives closing and reopening it (sheet taller than the writing page cap)
+        run: npm run check:pdf-ink-tall-sheet || { echo "::warning::pdf ink tall sheet failed once; retrying"; npm run check:pdf-ink-tall-sheet; }
       - name: Background text recognition stays gentle (at most about one core, no long tasks while scrolling, second open reads nothing)
         run: npm run check:ocr-throttle || { echo "::warning::ocr throttle check failed once; retrying"; npm run check:ocr-throttle; }
       - name: Text in deine Handschrift (dialog, empty state, insert, undo)
