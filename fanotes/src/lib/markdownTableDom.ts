@@ -1,5 +1,6 @@
 /** DOM helpers for the table editor: inline Markdown rendering of a cell and HTML table paste. */
 import { wikiLinkHref } from './hyperlinks'
+import { joinRuns } from './markdownRuns'
 import { escapeTableCell, serializeTable, type TableAlign, type TableModel } from './markdownTable'
 
 export type InlineRenderContext = {
@@ -75,7 +76,7 @@ const inlineMarkdown = (node: Node): string => {
   const tag = element.tagName.toLowerCase()
   if (tag === 'script' || tag === 'style') return ''
   if (tag === 'br') return '<br>'
-  const inner = Array.from(element.childNodes).map(inlineMarkdown).join('')
+  const inner = joinRuns(Array.from(element.childNodes).map(inlineMarkdown))
   const style = element.getAttribute('style') ?? ''
   const bold = tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(?:bold|[6-9]00)/iu.test(style)
   const italic = tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/iu.test(style)
@@ -97,7 +98,7 @@ const inlineMarkdown = (node: Node): string => {
 }
 
 const cellMarkdown = (cell: Element): string => {
-  const raw = Array.from(cell.childNodes).map(inlineMarkdown).join('')
+  const raw = joinRuns(Array.from(cell.childNodes).map(inlineMarkdown))
   return escapeTableCell(raw.replace(/(?:<br>\s*)+$/u, '').replace(/^(?:\s*<br>)+/u, '').replace(/\s+/gu, ' ').replace(/ ?<br> ?/gu, '<br>'))
 }
 
@@ -127,20 +128,36 @@ export function htmlTableToMarkdown(html: string): string | null {
   const grid = rowElements.map((row) => Array.from(row.children).filter((cell) => /^t[dh]$/iu.test(cell.tagName)))
     .filter((cells) => cells.length > 0)
   if (grid.length === 0) return null
+  // One copied spreadsheet cell is a value, not a table.
+  if (grid.length === 1 && grid[0].length === 1 && Number(grid[0][0].getAttribute('colspan') || 1) <= 1) return null
   const spanOf = (cell: Element) => Math.min(1000, Math.max(1, Number(cell.getAttribute('colspan')) || 1))
-  const columns = Math.max(...grid.map((cells) => cells.reduce((sum, cell) => sum + spanOf(cell), 0)))
-  const lines = grid.map((cells) => {
+  const rowspanOf = (cell: Element) => Math.min(1000, Math.max(1, Number(cell.getAttribute('rowspan')) || 1))
+  // Cells covered by a rowspan from above are skipped, so the cells of this row keep their column.
+  const lines: string[][] = []
+  const align: TableAlign[] = []
+  const covered: number[] = []
+  grid.forEach((cells, rowIndex) => {
     const values: string[] = []
+    const blocked = covered.map((rows) => rows > 0)
+    const started: Array<[number, number]> = []
+    const put = (column: number, value: string) => { while (values.length < column) values.push(''); values[column] = value }
+    let column = 0
     for (const cell of cells) {
-      values.push(cellMarkdown(cell))
-      for (let extra = 1; extra < spanOf(cell); extra += 1) values.push('')
+      while (blocked[column]) column += 1
+      const span = spanOf(cell)
+      put(column, cellMarkdown(cell))
+      if (rowIndex === 0) { align[column] = cellAlign(cell); for (let extra = 1; extra < span; extra += 1) align[column + extra] = null }
+      for (let extra = 0; extra < span; extra += 1) { put(column + extra, extra === 0 ? values[column] : ''); started.push([column + extra, rowspanOf(cell) - 1]) }
+      column += span
     }
-    while (values.length < columns) values.push('')
-    return values.slice(0, columns)
+    blocked.forEach((was, at) => { if (was) covered[at] -= 1 })
+    for (const [at, rows] of started) covered[at] = rows
+    lines.push(values)
   })
+  const columns = Math.max(1, ...lines.map((values) => values.length))
+  for (const values of lines) while (values.length < columns) values.push('')
   const [header, ...rows] = lines
-  const align = grid[0].flatMap((cell) => [cellAlign(cell), ...Array.from({ length: spanOf(cell) - 1 }, () => null)])
-  while (align.length < columns) align.push(null)
+  for (let at = 0; at < columns; at += 1) align[at] ??= null
   const model: TableModel = { indent: '', header, align: align.slice(0, columns), rows }
   if (rows.length === 0) model.rows.push(Array.from({ length: columns }, () => ''))
   return serializeTable(model)

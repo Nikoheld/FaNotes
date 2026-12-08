@@ -53,6 +53,33 @@ try {
     assert.equal(md.split('\n')[0].split('|').length - 2, 30)
     assert.ok(md.includes('c29'))
   })
+  await test('adjacent runs of one format are joined (Word and web pages split a bold stretch into elements)', () => {
+    assert.equal(htmlToMarkdown('<p><b>a</b><b>b</b> c</p>'), '**ab** c')
+    assert.equal(htmlToMarkdown('<p><b><span>Fett</span></b><b><span>er</span></b></p>'), '**Fetter**')
+    assert.equal(htmlToMarkdown('<p><b><i>a</i></b><b><i>b</i></b></p>'), '***ab***')
+    assert.equal(htmlToMarkdown('<p><i>a</i><i>b</i> <s>c</s><s>d</s></p>'), '*ab* ~~cd~~')
+    assert.equal(htmlToMarkdown('<p><b>a</b> <b>b</b></p>'), '**a** **b**')
+    assert.equal(htmlToMarkdown('<p><b>a</b><i>b</i></p>'), '**a***b*')
+    assert.equal(htmlToMarkdown('<p>*<b>a</b>*<b>b</b></p>'), '\\***a**\\***b**')
+  })
+  await test('one copied spreadsheet cell is not turned into a table', () => {
+    assert.equal(tableDom.htmlTableToMarkdown('<table><tr><td>42</td></tr></table>'), null)
+    assert.equal(htmlToMarkdown('<table><tr><td>42</td></tr></table>'), null)
+    assert.ok(tableDom.htmlTableToMarkdown('<table><tr><td>a</td><td>b</td></tr></table>'), 'a row of two cells stays a table')
+  })
+  await test('a rowspan keeps the cells of the rows below in their own columns', () => {
+    assert.equal(
+      tableDom.htmlTableToMarkdown('<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>'),
+      '| a | b |\n| --- | --- |\n|  | c |',
+    )
+    assert.equal(
+      tableDom.htmlTableToMarkdown('<table><tr><td>h1</td><td>h2</td><td>h3</td></tr><tr><td>x</td><td rowspan="2">y</td><td>z</td></tr><tr><td>p</td><td>q</td></tr></table>'),
+      '| h1 | h2 | h3 |\n| --- | --- | --- |\n| x | y | z |\n| p |  | q |',
+    )
+  })
+  await test('adjacent bold runs in a table cell are joined', () => {
+    assert.equal(tableDom.htmlTableToMarkdown('<table><tr><td><b>a</b><b>b</b></td><td>x</td></tr><tr><td>1</td><td>2</td></tr></table>'), '| **ab** | x |\n| --- | --- |\n| 1 | 2 |')
+  })
   await test('real headings and lists are still produced', () => {
     assert.equal(htmlToMarkdown('<h2># Eins</h2>'), '## \\# Eins')
     assert.equal(htmlToMarkdown('<ul><li><b>a</b></li><li>b</li></ul>'), '- **a**\n- b')
