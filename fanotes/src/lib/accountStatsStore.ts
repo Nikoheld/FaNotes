@@ -25,7 +25,8 @@ import {
 } from './accountStats'
 
 export type AccountStatsHost = {
-  readAccountStats?: () => Promise<Array<{ device: string; text: string }>>
+  /** `unreadable`: the file exists but the host could not read it (locked, too big, a link): its text is not here. */
+  readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>
   writeAccountStats?: (device: string, text: string) => Promise<boolean>
   getTree?: () => Promise<unknown[]>
   readNotePageStats?: (path: string) => Promise<unknown>
@@ -69,6 +70,8 @@ export const createAccountStatsStore = (options: {
   let canCreate = false
   let vault: string | null = null
   let migrated = false
+  /** This device's own file was read or written in this vault: it must not be missing from a later read. */
+  let ownSeen = false
   let migrating: Promise<void> | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let chain: Promise<unknown> = Promise.resolve()
@@ -100,7 +103,10 @@ export const createAccountStatsStore = (options: {
         const files = await host.readAccountStats()
         // The vault was switched meanwhile: this activity belongs to the other vault, which the host no longer serves.
         if (vault !== forVault) return
-        const ownText = files.find((file) => file.device === device)?.text ?? null
+        const ownFile = files.find((file) => file.device === device)
+        // A read that silently dropped the own file must not make an empty one replace the history it holds.
+        if (ownFile?.unreadable || (!ownFile && ownSeen)) throw new Error('own statistics file not readable')
+        const ownText = ownFile?.text ?? null
         let stored = ownText ? parseAccountStats(ownText, device) : null
         if (!stored && !canCreate) throw new Error('waiting for the first sync cycle')
         // A damaged own file is replaced: its numbers cannot be read anyway, and nobody else writes it.
@@ -110,8 +116,9 @@ export const createAccountStatsStore = (options: {
         const text = serializeAccountStats(stored)
         if (text !== ownText && vault === forVault) {
           await host.writeAccountStats(device, text)
+          ownSeen = true
           options.onWritten?.()
-        }
+        } else if (ownText) ownSeen = true
       } catch {
         if (vault !== forVault) return
         // Not written: keep the batch for the next try (the activity since then is added on top).
@@ -136,6 +143,7 @@ export const createAccountStatsStore = (options: {
       if (!host?.readAccountStats || !host.writeAccountStats || !host.getTree || !host.readNotePageStats) return
       const files = await host.readAccountStats()
       const own = files.find((file) => file.device === device)
+      if (own?.unreadable || (!own && ownSeen)) return
       if ((own && parseAccountStats(own.text, device)?.base) || pending.base) { migrated = true; return }
       const paths = notePathsOf(await host.getTree())
       const entries: Array<{ path: string; stats: LegacyPageStats }> = []
@@ -176,6 +184,7 @@ export const createAccountStatsStore = (options: {
       if (path === vault) return
       vault = path
       migrated = false
+      ownSeen = false
       canCreate = false
       if (timer) { clearTimeout(timer); timer = null }
       pending = emptyAccountStats(device, kind, now())

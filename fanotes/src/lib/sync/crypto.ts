@@ -13,11 +13,12 @@
 
 export const KDF_ITERATIONS = 600_000
 /**
- * The fewest PBKDF2 iterations a client accepts from a server. Every shipped client (desktop since the first sync
- * release, Android since its first build) has always created accounts with 600_000, so no real account is below it;
- * the server must not be able to talk a client into a cheaper hash. Keep in step with SyncCrypto.kt.
+ * The fewest PBKDF2 iterations a client accepts from a server: the server's own minimum (MIN_KDF_ITERATIONS in
+ * sync-api.mjs), because one real account was created with 300_000 (no shipped client creates that: new accounts
+ * use KDF_ITERATIONS). A higher floor would lock that account out. The protection against a server lowering the
+ * count is the per-account memory below: once a sign-in worked, a lower count is refused. Keep in step with SyncCrypto.kt.
  */
-export const KDF_MIN_ITERATIONS = KDF_ITERATIONS
+export const KDF_MIN_ITERATIONS = 300_000
 const KDF_MAX_ITERATIONS = 5_000_000
 const KDF_ALGORITHM = 'pbkdf2-sha256'
 const HKDF_SALT = new TextEncoder().encode('fanotes-sync-v1')

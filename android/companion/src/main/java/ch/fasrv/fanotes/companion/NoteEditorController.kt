@@ -38,6 +38,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 ) : TextBoxHost {
     var note by mutableStateOf<OpenNote?>(null); private set
     var markdown by mutableStateOf(""); private set
+    /** Counts finished loads: a reload replaces [markdown], so views holding their own copy of the text must resync. */
+    var loadGeneration by mutableIntStateOf(0); private set
     var document by mutableStateOf<InkDocument?>(null); private set
     var session: InkSession? = null; private set
     var loading by mutableStateOf(true); private set
@@ -100,6 +102,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 note = loaded
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.
                 markdown = loaded.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\\s*-->"), "").trimEnd()
+                loadGeneration++
                 session = InkSession(loaded.document).also { it.fixedSheet = loaded.kind == NoteKind.PDF }
                 document = loaded.document
                 pdfSetup = null

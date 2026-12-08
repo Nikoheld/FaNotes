@@ -17,7 +17,7 @@ const signIn = async (store = createMemoryStore()) => {
 
 describe('sign-in key split', () => {
   it('splits the PBKDF2 output into a wrapping half that stays and an auth half that is sent', async () => {
-    const kdf = newKdf() // the floor: a client never derives with fewer iterations
+    const kdf = newKdf() // what new accounts use; the floor (300_000) is the server minimum
     const first = await deriveFromPassword('pässwörd', kdf)
     const again = await deriveFromPassword('pässwörd'.normalize('NFD'), kdf)
     expect(first.authKey).toBe(again.authKey)

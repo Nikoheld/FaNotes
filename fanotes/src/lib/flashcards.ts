@@ -308,3 +308,11 @@ export const parseCardsTsv = (text: string): Array<{ front: string; back: string
 
 /** How long a card would rest after each answer, for the buttons. */
 export const gradePreviewDays = (card: FlashCard, grade: FlashGrade, now = new Date()) => reviewCard(card, grade, now).intervalDays
+
+/**
+ * The review dialog works on a copy of the note. When the note changes underneath it (a sync or another program
+ * rewrote the file) the copy must follow, or the next grade writes the old text back over the change. The
+ * dialog's own saves come back through the prop as well and are not external.
+ */
+export const shouldAdoptExternalMarkdown = (incoming: string, current: string, ownSaves: readonly string[]): boolean =>
+  incoming !== current && !ownSaves.includes(incoming)

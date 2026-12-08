@@ -128,7 +128,7 @@ export const drawnPaths = (drawing: PointDrawing) => drawing.paths.filter((path)
 
 export const pointDrawingIsEmpty = (drawing: PointDrawing) => drawnPaths(drawing).length === 0
 
-/** Changing the grid keeps lines whose dots still exist on the new grid. */
+/** Changing the density keeps lines whose dots still fit; changing the grid kind starts a new drawing (dot positions mean different places on a square and an iso grid). */
 export const reshapePointDrawing = (drawing: PointDrawing, grid: PointGridKind, cells: number): PointDrawing => {
   const nextCells = clampPointGridCells(cells)
   if (grid !== drawing.grid) return emptyPointDrawing(grid, nextCells)

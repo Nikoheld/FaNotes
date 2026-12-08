@@ -1,7 +1,9 @@
 package ch.fasrv.fanotes.ink
 
+import ch.fasrv.fanotes.fanote.*
 import ch.fasrv.fanotes.json.*
 import ch.fasrv.fanotes.vault.DirectoryVault
+import ch.fasrv.fanotes.vault.FanoteTestVault
 import ch.fasrv.fanotes.vault.NoteStore
 import java.nio.file.Files
 import java.io.File
@@ -117,6 +119,22 @@ class PersonalHandwritingTest {
         vault.write("Page.famd", "{broken".toByteArray())
         assertEquals(1, store.scan(vault, emptyList()).pageCount)
         notes.save(note, note.document.copy(strokes = emptyList()), note.markdown)
+        assertEquals(0, store.scan(vault, emptyList()).pageCount)
+    }
+    @Test fun convertedFanoteArchivesAreLearnedFromAndRetractedWhenDeleted() {
+        val dir = Files.createTempDirectory("writing-fanote")
+        val vault = DirectoryVault(dir.resolve("vault")); val notes = NoteStore(vault)
+        val path = notes.createMarkdown("", "Page"); val note = notes.readNote(path)
+        notes.save(note, realPage(), note.markdown)
+        val famd = vault.read("Page.famd")!!
+        vault.delete("Page.famd"); vault.delete("Page.md")
+        val archive = writeFanote(FanoteWriteInput("famd", "Page", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z",
+            FanoteTestVault.generator, mapOf(ENTRY_NOTE_FAMD to famd, ENTRY_NOTE_MD to "# Page\n".toByteArray()))).bytes
+        vault.write("Page.fanote", archive)
+        val store = WritingLearningStore(dir.resolve("model").toFile())
+        assertEquals(1, store.scan(vault, emptyList()).pageCount)
+        assertTrue(store.failedPages.isEmpty())
+        vault.delete("Page.fanote")
         assertEquals(0, store.scan(vault, emptyList()).pageCount)
     }
     @Test fun largeCollectionsKeepBoundedTrajectoriesAndUseAllPageSummaries() {
