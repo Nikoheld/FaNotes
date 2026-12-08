@@ -162,12 +162,19 @@ const runOnce = async (profile, { first }) => {
     let nextBurst = Date.now() + 3000
     let previous = sample(app.child.pid)
     let doneAt = null
-    /** The transcript file on disk has text for the last page. */
+    /**
+     * The transcript file on disk has text for every page. The open note reads the page on screen first and then the
+     * ones after it, so with a scrolling reader the last page can be stored long before the first ones: waiting for
+     * the last page alone ended the first open with pages unread, and the second open then (rightly) read them.
+     */
     const lastPageOnDisk = () => {
       const dir = path.join(profile.vault, '.fanotes', 'pdf-ocr')
       try {
         return fs.readdirSync(dir).some((name) => {
-          try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).pages.some((entry) => entry.page === PAGES && entry.text.trim().length > 0) } catch { return false }
+          try {
+            const pages = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).pages
+            return Array.from({ length: PAGES }, (_, index) => index + 1).every((number) => pages.some((entry) => entry.page === number && entry.text.trim().length > 0))
+          } catch { return false }
         })
       } catch { return false }
     }
@@ -194,7 +201,7 @@ const runOnce = async (profile, { first }) => {
       const label = await findCount(page)
       if (first && process.env.FANOTES_OCR_SHOTS && !result.shot && Date.now() - opened > 25_000) { result.shot = true; fs.mkdirSync(process.env.FANOTES_OCR_SHOTS, { recursive: true }); await page.screenshot({ path: path.join(process.env.FANOTES_OCR_SHOTS, 'indexing-while-reading.png') }) }
       if (result.searchPage1Ms === null && found(label)) result.searchPage1Ms = Date.now() - searchStart
-      // The last page's text reaches the disk with the final write (the app writes every second page and at the end).
+      // Every page's text is on disk once the last write is done (the app writes every second page and at the end).
       if (first && result.lastPageMs === null && lastPageOnDisk()) result.lastPageMs = Date.now() - opened
       if (first && result.lastPageMs !== null) { doneAt = Date.now(); break }
       if (!first && result.searchPage1Ms !== null && Date.now() - opened > 6000) { doneAt = Date.now(); break }
