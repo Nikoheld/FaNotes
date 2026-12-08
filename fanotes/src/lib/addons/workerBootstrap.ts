@@ -49,22 +49,30 @@ export const ADDON_WORKER_BOOTSTRAP = String.raw`
   let moduleExports = null;
 
   const serializeError = (error) => {
-    if (error instanceof Error) {
-      return { name: error.name || 'Error', message: error.message || String(error), stack: typeof error.stack === 'string' ? error.stack.slice(0, 4000) : undefined, code: typeof error.code === 'string' ? error.code : undefined };
+    try {
+      if (error instanceof Error) {
+        return { name: error.name || 'Error', message: error.message || String(error), stack: typeof error.stack === 'string' ? error.stack.slice(0, 4000) : undefined, code: typeof error.code === 'string' ? error.code : undefined };
+      }
+      if (error && typeof error === 'object') {
+        return { name: String(error.name || 'Error'), message: String(error.message || JSON.stringify(error)).slice(0, 2000), code: typeof error.code === 'string' ? error.code : undefined };
+      }
+      return { name: 'Error', message: String(error === undefined ? 'Unknown error' : error) };
+    } catch (_) {
+      // A thrown circular object, a BigInt or a hostile getter must still become a reply: the host waits for it.
+      return { name: 'Error', message: 'Unserialisable error' };
     }
-    if (error && typeof error === 'object') {
-      return { name: String(error.name || 'Error'), message: String(error.message || JSON.stringify(error)).slice(0, 2000), code: typeof error.code === 'string' ? error.code : undefined };
-    }
-    return { name: 'Error', message: String(error === undefined ? 'Unknown error' : error) };
   };
 
+  // Returns false when the message could not be sent (a function, a DOM node or a Symbol somewhere inside it).
   const post = (message) => {
     try {
       self.postMessage(message);
+      return true;
     } catch (error) {
       try {
         self.postMessage({ t: 'log', level: 'error', text: 'Unserialisable message: ' + (error && error.message ? error.message : String(error)) });
       } catch (_) { /* nothing left to do */ }
+      return false;
     }
   };
 
@@ -79,7 +87,11 @@ export const ADDON_WORKER_BOOTSTRAP = String.raw`
   const call = (method, args) => new Promise((resolve, reject) => {
     const id = ++sequence;
     pending.set(id, { resolve, reject });
-    post({ t: 'call', id, method, args: Array.isArray(args) ? args : [] });
+    // Arguments that cannot be cloned fail at once instead of leaving the add-on waiting for the host's timeout.
+    if (!post({ t: 'call', id, method, args: Array.isArray(args) ? args : [] })) {
+      pending.delete(id);
+      reject(new FaNotesError('E_ARGS', method + ': the arguments cannot be sent to the app (functions and DOM objects are not allowed)'));
+    }
   });
 
   const api = (namespace, names) => {
@@ -309,7 +321,11 @@ export const ADDON_WORKER_BOOTSTRAP = String.raw`
     if (message.t === 'invoke') {
       Promise.resolve()
         .then(() => runInvoke(message))
-        .then((value) => post({ t: 'result', id: message.id, ok: true, value: value === undefined ? null : value }))
+        .then((value) => {
+          if (!post({ t: 'result', id: message.id, ok: true, value: value === undefined ? null : value })) {
+            post({ t: 'result', id: message.id, ok: false, error: { name: 'Error', message: 'The return value cannot be sent to the app (functions and DOM objects are not allowed)', code: 'E_RESULT' } });
+          }
+        })
         .catch((error) => post({ t: 'result', id: message.id, ok: false, error: serializeError(error) }));
       return;
     }

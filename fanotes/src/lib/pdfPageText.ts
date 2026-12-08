@@ -17,23 +17,32 @@ export const PDF_IMPORTANT_CHAR_BUDGET = 48_000
 export const PDF_IMPORTANT_PAGE_BUDGET = 60
 const MIN_PAGE_TEXT = PDF_OCR_MIN_TEXT
 
-const storedOcr = async (relativePath: string, bytes: Uint8Array): Promise<PdfOcrCache | null> => {
+/** The identity of the file bytes the stored recognition has to match. */
+type PdfBytesIdentity = { size: number; stamp: string }
+
+const storedOcr = async (relativePath: string, identity: PdfBytesIdentity): Promise<PdfOcrCache | null> => {
   const read = window.fanotes.readPdfOcr
   if (typeof read !== 'function') return null
   try {
     const cache = sanitizePdfOcrCache(await read(relativePath))
-    return pdfOcrCacheUsable(cache, { size: bytes.byteLength, stamp: pdfByteStamp(bytes) }) ? cache : null
+    return pdfOcrCacheUsable(cache, identity) ? cache : null
   } catch {
     return null
   }
 }
 
 /** Extractable text, capped so a long PDF still fits one model request. */
-export const readPdfPageTexts = async (relativePath: string): Promise<{ pages: PdfPageText[]; truncated: boolean }> => {
-  const bytes = await loadVaultPdfBytes(relativePath)
-  const { pdf, task } = await openPdfDocument(bytes)
+export const readPdfPageTexts = async (
+  relativePath: string,
+  deps: { loadBytes?: typeof loadVaultPdfBytes; open?: typeof openPdfDocument } = {},
+): Promise<{ pages: PdfPageText[]; truncated: boolean }> => {
+  const bytes = await (deps.loadBytes ?? loadVaultPdfBytes)(relativePath)
+  // pdf.js takes over the buffer it is given (it is transferred to the worker), so `bytes` is empty
+  // after the open: the identity of the file has to be read first or no stored recognition ever matches.
+  const identity = { size: bytes.byteLength, stamp: pdfByteStamp(bytes) }
+  const { pdf, task } = await (deps.open ?? openPdfDocument)(bytes)
   try {
-    const cache = await storedOcr(relativePath, bytes)
+    const cache = await storedOcr(relativePath, identity)
     const pages: PdfPageText[] = []
     let used = 0
     let truncated = pdf.numPages > PDF_IMPORTANT_PAGE_BUDGET

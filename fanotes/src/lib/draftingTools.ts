@@ -333,19 +333,6 @@ export const compassRadiiNorm = (
   return { rx, ry: rx * (width / height) }
 }
 
-export const compassPencilPoint = (
-  pose: CompassPose,
-  sourceWidth: number,
-  sourceHeight: number,
-  display?: DraftingDisplay,
-) => {
-  const { rx, ry } = compassRadiiNorm(pose.radiusMm, sourceWidth, sourceHeight, display)
-  return {
-    x: pose.x + Math.cos(pose.rotation) * rx,
-    y: pose.y + Math.sin(pose.rotation) * ry,
-  }
-}
-
 export const radiusMmBetween = (
   ax: number,
   ay: number,
@@ -380,6 +367,9 @@ export const snapRadiusMm = (mm: number) => {
 
 export const shortestAngleDelta = (from: number, to: number) => {
   let delta = to - from
+  // An infinite or huge delta never gets below π by subtracting turns one at a time: that loop did not end.
+  if (!Number.isFinite(delta)) return 0
+  if (Math.abs(delta) > Math.PI * 4) delta %= Math.PI * 2
   while (delta > Math.PI) delta -= Math.PI * 2
   while (delta < -Math.PI) delta += Math.PI * 2
   return delta
