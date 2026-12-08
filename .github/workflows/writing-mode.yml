@@ -114,6 +114,8 @@ jobs:
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
       - run: node scripts/check-sync-share-merge.mjs
+      # The share list never drops the owner key of a live link.
+      - run: node scripts/check-sync-share-directory.mjs
       - run: node scripts/check-sync-clear.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
