@@ -6074,6 +6074,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reviewFlashcard(cardId: String, grade: String) {
         val today = java.time.LocalDate.now().toString()
+        if (ch.fasrv.fanotes.desk.storedCardsUnreadable(markdown.value)) {
+            message.value = "Die Karte konnte nicht gespeichert werden."
+            return
+        }
         val next = applyReview(markdown.value, cardId, grade, today)
         updateMarkdown(next)
     }
@@ -6184,6 +6188,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val next = withContext(Dispatchers.IO) {
                 runCatching {
                     val note = graph.store.readNote(card.path)
+                    check(!ch.fasrv.fanotes.desk.storedCardsUnreadable(note.markdown)) { "unreadable cards block" }
                     val updated = ch.fasrv.fanotes.desk.applyReview(note.markdown, card.card.id, grade, today)
                     graph.store.save(note, note.document, updated)
                     updated

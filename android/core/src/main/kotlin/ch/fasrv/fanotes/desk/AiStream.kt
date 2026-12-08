@@ -384,10 +384,14 @@ class AiStreamClient(
             try {
                 val source = body.source()
                 val buffer = okio.Buffer()
+                val decoder = Utf8StreamDecoder()
                 while (source.read(buffer, 8192) != -1L) {
                     if (!started) { started = true; onStatus("generating") }
-                    parser(buffer.readUtf8())
+                    // A read can end inside a multi-byte character: the decoder keeps the partial bytes for the next read.
+                    val text = decoder.push(buffer.readByteArray())
+                    if (text.isNotEmpty()) parser(text)
                 }
+                decoder.finish().takeIf { it.isNotEmpty() }?.let(parser)
             } catch (error: IOException) {
                 if (cancel.cancelled) throw AiProviderException(AiFailure.Cancelled, provider)
                 throw AiProviderException(if (error is java.net.SocketTimeoutException) AiFailure.Timeout else AiFailure.Stalled, provider)
@@ -401,5 +405,27 @@ class AiStreamClient(
         val text = stripReasoning(state.raw.toString())
         if (text.isEmpty()) throw AiProviderException(if (state.reasoning.isNotBlank() && state.finish == "length") AiFailure.ReasoningOnly else AiFailure.Empty, provider)
         return AiStreamResult(text, state.inputTokens, state.outputTokens, state.finish == "length")
+    }
+}
+
+/** Decodes UTF-8 arriving in slices that may split a character; the unfinished bytes wait for the next slice. */
+internal class Utf8StreamDecoder {
+    private val decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
+    private var pending = ByteArray(0)
+
+    fun push(bytes: ByteArray): String = decode(pending + bytes, false)
+
+    fun finish(): String = decode(pending, true)
+
+    private fun decode(all: ByteArray, end: Boolean): String {
+        val input = java.nio.ByteBuffer.wrap(all)
+        val output = java.nio.CharBuffer.allocate(all.size + 4)
+        decoder.decode(input, output, end)
+        if (end) { decoder.flush(output); decoder.reset() }
+        pending = ByteArray(input.remaining()).also { input.get(it) }
+        output.flip()
+        return output.toString()
     }
 }
