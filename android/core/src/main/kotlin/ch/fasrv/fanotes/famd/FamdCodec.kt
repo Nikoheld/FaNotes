@@ -139,10 +139,11 @@ fun stripFamdPayload(source: String): String {
 internal fun finishFamdStrip(cutText: String): String {
     val text = cutText.trimEnd()
     if (isFamdSidecarJson(text)) return ""
-    val trailing = Regex("""\n(\{[\s\S]*\})\s*$""").find(text)
-    if (trailing != null && isFamdSidecarJson(trailing.groupValues[1])) {
-        return text.substring(0, trailing.range.first).trimEnd()
-    }
+    // The first line that opens with `{`, when the text ends with `}`. (A regex `\n(\{[\s\S]*\})\s*$` found the same
+    // block, but without a closing brace it backtracked to the end of the note from every such line: quadratic.)
+    if (!text.endsWith('}')) return text
+    val open = text.indexOf("\n{")
+    if (open >= 0 && isFamdSidecarJson(text.substring(open + 1))) return text.substring(0, open).trimEnd()
     return text
 }
 
