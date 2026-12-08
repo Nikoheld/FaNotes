@@ -75,7 +75,7 @@ assert.doesNotMatch(switchEffect, /overlayInkLoadOnNoteSwitch/, 'keyboard-mode s
 assert.doesNotMatch(app, /overlayInkLoadOnNoteSwitch/)
 assert.match(switchEffect, /readNoteInk\(path, content\)/)
 assert.match(switchEffect, /\.\.\.overlaySessionAfterInkReady\(drawingOpenRef\.current, drawingSessionFromLoad\(requestId, document\)\),\s*path,/)
-assert.match(switchEffect, /setDrawingSession\(\{ \.\.\.overlaySessionAfterNoteSwitch\(switched\), path \}\)/)
+assert.match(switchEffect, /setDrawingSession\(\{ \.\.\.overlaySessionAfterNoteSwitch\(switched\), path, pending: true \}\)/)
 // Prepared ink (prepareDocumentOpen) mounts in the switch commit, the start note's too;
 // an unprepared read starts at once instead of when the window is next idle.
 assert.doesNotMatch(switchEffect, /initialNoteLoad|requestIdleCallback\(load/, 'the ink read never waits for idle time')
