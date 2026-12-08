@@ -32,6 +32,7 @@ function createInkOcr({ appPath, resourcesPath, packaged, userDataPath, threadsF
   const location = { packaged, resourcesPath, appPath }
   let baseModelPromise = null
   const hosts = new Map()
+  const hostStarts = new Map()
   const idleTimers = new Map()
 
   const resolvedModelDirectory = () => {
@@ -86,8 +87,17 @@ function createInkOcr({ appPath, resourcesPath, packaged, userDataPath, threadsF
     }
   }
 
-  const hostFor = async (kind) => {
-    if (hosts.has(kind)) return hosts.get(kind)
+  // Parallel first lines must share one host: a second one would leave the first sidecar process running untracked.
+  const hostFor = (kind) => {
+    if (hosts.has(kind)) return Promise.resolve(hosts.get(kind))
+    if (!hostStarts.has(kind)) {
+      const starting = createHost(kind).finally(() => { hostStarts.delete(kind) })
+      hostStarts.set(kind, starting)
+    }
+    return hostStarts.get(kind)
+  }
+
+  const createHost = async (kind) => {
     let model
     if (kind === 'personal') {
       const report = await readPersonalReport()
