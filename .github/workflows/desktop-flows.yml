@@ -35,6 +35,7 @@ on:
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'
       - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
       - 'fanotes/scripts/check-toolbar-wheel-electron.mjs'
+      - 'fanotes/scripts/check-pen-configurator-keyboard-electron.mjs'
       - 'fanotes/scripts/check-pen-buttons-electron.mjs'
       - 'fanotes/src/lib/pen*.ts'
       - 'fanotes/src/lib/tablet*.ts'
@@ -148,6 +149,8 @@ jobs:
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
         run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
+      - name: Pen configurator from the keyboard (focus trap, Enter picks a key and an action, Escape cancels learning, then closes)
+        run: npm run check:pen-configurator-keyboard || { echo "::warning::pen configurator keyboard check failed once; retrying"; npm run check:pen-configurator-keyboard; }
       - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
         run: npm run check:pen-bindings && (npm run check:pen-buttons-electron || { echo "::warning::pen buttons check failed once; retrying"; npm run check:pen-buttons-electron; })
       - name: Marker seams, width memory and hairline pen widths
