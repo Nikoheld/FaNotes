@@ -39,6 +39,35 @@ const schoolLanding = (url) => {
   return path.endsWith('/aksa') || path === ''
 }
 
+const SHAPE_MARKERS = [
+  ['ConvergedSignIn', /ConvergedSignIn/u],
+  ['ConvergedTFA', /ConvergedTFA/u],
+  ['ProofUp', /ProofUp/u],
+  ['Kmsi', /KmsiInterrupt/u],
+  ['hiddenform', /name=["']?hiddenform/iu],
+  ['sso_reload', /sso_reload/iu],
+  ['password', /type=["']?password/iu],
+  ['loginfmt', /name=["']?loginfmt/iu],
+]
+
+/**
+ * What a page that ended a sign-in looked like, for the log: host kind, path, status, page markers
+ * and Microsoft error codes. Never a query, cookie, token or page text. Tenant ids become <tenant>.
+ */
+export const signInPageShape = (url, html, status) => {
+  let parsed = null
+  try { parsed = new URL(String(url || '')) } catch { parsed = null }
+  const host = parsed ? (microsoftLoginHost(parsed.hostname) ? 'microsoft' : schoolHostAllowed(parsed.hostname) ? 'school' : 'other') : 'none'
+  const path = (parsed?.pathname || '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu, '<tenant>')
+    .replace(/[^A-Za-z0-9/._<>-]/gu, '')
+    .slice(0, 80)
+  const text = String(html || '')
+  const markers = SHAPE_MARKERS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name)
+  const codes = [...new Set([...text.matchAll(/AADSTS(\d{5,6})/gu)].map((match) => match[1]))].slice(0, 3)
+  return `host=${host} path=${path || '-'} status=${Number(status) || 0} markers=${markers.join(',') || '-'} codes=${codes.join(',') || '-'}`
+}
+
 export const establishWebSession = async (baseUrl, ssoCookies, fetchImpl, userAgent = USER_AGENT) => {
   const sso = {}
   for (const [host, value] of Object.entries(ssoCookies || {})) sso[host] = stripPhpSession(value)
@@ -71,19 +100,19 @@ export const establishWebSession = async (baseUrl, ssoCookies, fetchImpl, userAg
     }
     html = await response.text()
     const problem = sessionProblem(url, html)
-    if (problem === 'microsoft') return { needsInteraction: true, error: 'microsoft' }
+    if (problem === 'microsoft') return { needsInteraction: true, error: 'microsoft', shape: signInPageShape(url, html, response.status) }
     if (problem === 'ip' || problem === 'inactivity' || problem === 'login') {
       if (hop === 0) {
         url = `${baseUrl.replace(/\/+$/u, '')}/index.php?pageid=1`
         continue
       }
-      return { needsInteraction: true, error: problem }
+      return { needsInteraction: true, error: problem, shape: signInPageShape(url, html, response.status) }
     }
     const ids = extractWebIds(url, html)
     const php = /PHPSESSID=([^;]+)/i.exec(jar[current.host] || '')?.[1] || ''
     if (ids && php) return { php, id: ids.id, transid: ids.transid, html, jar, userAgent }
-    if (microsoftLoginHost(current.hostname) && /type=["']password["']/i.test(html)) return { needsInteraction: true, error: 'password' }
-    return { needsInteraction: true, error: 'no-session' }
+    if (microsoftLoginHost(current.hostname) && /type=["']password["']/i.test(html)) return { needsInteraction: true, error: 'password', shape: signInPageShape(url, html, response.status) }
+    return { needsInteraction: true, error: 'no-session', shape: signInPageShape(url, html, response.status) }
   }
   return { needsInteraction: true, error: 'hops' }
 }

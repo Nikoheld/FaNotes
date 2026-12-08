@@ -13,7 +13,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -461,6 +461,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     if (!Object.keys(sealedSource).length) fail(400, 'Die Microsoft-Cookies fehlen.')
     const existing = await readLink(accountId)
+    const fcmTokens = storedFcmTokens(existing)
+    const kept = new Set(fcmTokens.map(tokenKey))
     const record = {
       mode: 'web',
       baseUrl,
@@ -472,7 +474,14 @@ export const createSchulnetzRuntime = (options = {}) => {
       needsReauth: false,
       lastError: '',
       lastPollAt: existing?.lastPollAt || '',
-      fcmTokens: storedFcmTokens(existing),
+      fcmTokens,
+      // The phone hands over fresh cookies by itself now and then: its push keys (sealed notices, the
+      // grade promise) and its settings stamp stay.
+      ...(plainObject(existing?.pushKeys) ? { pushKeys: Object.fromEntries(Object.entries(existing.pushKeys).filter(([name]) => kept.has(name))) } : {}),
+      ...(existing?.settingsUpdatedAt ? { settingsUpdatedAt: existing.settingsUpdatedAt } : {}),
+      // The phone that repairs a lost sign-in already knows about it: no second "sign in again" push
+      // if these cookies do not work on the server either. A working read clears the flag.
+      loginPushSent: existing?.needsReauth === true && existing?.loginPushSent === true,
       settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
       revision: existing?.revision || 0,
     }
@@ -573,9 +582,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, gradesTaken)
     link.revision = snapshot.revision
     link.lastPollAt = snapshot.fetchedAt
-    link.needsReauth = false
-    link.loginPushSent = false
-    link.lastError = ''
+    // The phone's own read says nothing about the server's web sign-in: only new cookies (PUT /link)
+    // or a working server read end it. Clearing it here made the server retry stale cookies after every
+    // upload and send "sign in again" each time.
+    if (!(link.mode === 'web' && link.needsReauth === true)) {
+      link.needsReauth = false
+      link.loginPushSent = false
+      link.lastError = ''
+    }
     await writeJson(resolve(accountDir(accountId), 'snapshot.json'), snapshot)
     await saveLink(accountId, link)
     return { revision: snapshot.revision, changes: changes.length }
@@ -1354,7 +1368,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     const material = await key()
     const link = await readLink(accountId)
-    if (!material || !link || link.needsReauth) return { skipped: true }
+    if (!material || !link) return { skipped: true }
+    if (link.needsReauth) {
+      // A web sign-in that ended is tried again now and then with the stored Microsoft cookies (GET
+      // only): Microsoft or Schulnetz may have failed only for a while. No second push.
+      if (!(link.mode === 'web' && link.sso && signInRetryDue(link.signInRetryAt, now().getTime()))) return { skipped: true }
+      link.signInRetryAt = now().toISOString()
+      await saveLink(accountId, link)
+    }
     // The phone reads a device link itself; there is nothing on the server to sign in with.
     if (link.mode === 'device') return { skipped: true }
     if (link.mode === 'web') {
@@ -1543,9 +1564,12 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (scraped.problem) {
       const established = await establishWebSession(baseUrl, cookies, fetchImpl, userAgent)
       if (established.needsInteraction) {
+        // Shape only (host kind, path, status, markers, error codes): why Microsoft did not sign in silently.
+        log('info', `Anmeldung nicht erneuert ${accountId.slice(0, 8)} error=${established.error || '-'} ${established.shape || ''}`.trim())
         link.needsReauth = true
         link.lastError = established.error || 'reauth'
         link.serverSession = null
+        link.signInRetryAt = now().toISOString()
         await saveLink(accountId, link)
         if (link.loginPushSent !== true) {
           await ping(accountId, link, 'reauth')
@@ -1568,6 +1592,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         link.needsReauth = true
         link.lastError = 'microsoft'
         link.serverSession = null
+        link.signInRetryAt = now().toISOString()
         if (link.loginPushSent !== true) {
           await ping(accountId, link, 'reauth')
           link.loginPushSent = true
@@ -1629,6 +1654,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     link.lastPollAt = snapshot.fetchedAt
     link.lastError = ''
     link.needsReauth = false
+    // Signed in again: the next lost sign-in is announced again.
+    link.loginPushSent = false
+    delete link.signInRetryAt
     await writeJson(resolve(accountDir(accountId), 'snapshot.json'), snapshot)
     await saveLink(accountId, link)
     // A failed school read (sign-in wall, read error) counts for the poller's backoff.

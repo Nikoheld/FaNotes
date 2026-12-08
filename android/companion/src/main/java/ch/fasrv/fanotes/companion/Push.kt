@@ -143,16 +143,6 @@ object CompanionAlerts {
         work.cancelUniqueWork(SCHOOL_WORK)
     }
 
-    fun showReauth(context: Context, scope: AlertScope = AlertScope.PRIMARY) {
-        show(scope, context, ch.fasrv.fanotes.schulnetz.linkedChange(
-            "schulnetz-login-required",
-            "event",
-            "Bei Schulnetz neu anmelden",
-            "Die Microsoft-Anmeldung ist abgelaufen. In Kanti+ neu anmelden.",
-            targetId = "settings",
-        ))
-    }
-
     /** Two days before the server's sign-in ends: renewing now keeps grade alerts on time. */
     fun showReauthSoon(context: Context, scope: AlertScope = AlertScope.PRIMARY) {
         show(scope, context, ch.fasrv.fanotes.schulnetz.linkedChange(
@@ -611,6 +601,27 @@ fun enqueuePushSync(context: Context, route: String?) {
     WorkManager.getInstance(context).enqueueUniqueWork(pushWorkName(route), ExistingWorkPolicy.REPLACE, builder.build())
 }
 
+/** After a "reauth" push: read Schulnetz on the phone and hand the server fresh cookies (SignInHealWorker). */
+fun enqueueSignInHeal(context: Context, route: String?) {
+    val builder = OneTimeWorkRequestBuilder<SignInHealWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setInputData(workDataOf("route" to route.orEmpty()))
+    if (android.os.Build.VERSION.SDK_INT >= 31) builder.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+    WorkManager.getInstance(context).enqueueUniqueWork("$SIGN_IN_HEAL-${route.orEmpty()}", ExistingWorkPolicy.KEEP, builder.build())
+}
+
+internal const val SIGN_IN_HEAL = "kanti-sign-in-heal"
+
+class SignInHealWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? CompanionApplication ?: return Result.success()
+        val route = inputData.getString("route")?.takeIf { it.isNotBlank() }
+        // A whole read with the Microsoft chain can take a minute; the read's own rules decide about the alert.
+        withTimeoutOrNull(150_000) { runCatching { app.graph.healServerSignOut(route) } }
+        return Result.success()
+    }
+}
+
 internal fun pushWorkName(route: String?): String = if (route.isNullOrBlank()) SCHOOL_PUSH else "$SCHOOL_PUSH-$route"
 
 class SchoolPushWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -754,7 +765,9 @@ class CompanionFcmService : FirebaseMessagingService() {
                     app.graph.commute.refresh(force = true)
                 }
             }
-            "reauth" -> CompanionAlerts.showReauth(applicationContext, runBlocking { app.graph.alertScopeForRoute(message.data["route"]) })
+            // The server lost its own sign-in. The phone repairs it silently with its own (the same
+            // Microsoft sign-in); it asks the user only when its own silent sign-in fails too.
+            "reauth" -> enqueueSignInHeal(applicationContext, message.data["route"])
             "reauth-soon" -> CompanionAlerts.showReauthSoon(applicationContext, runBlocking { app.graph.alertScopeForRoute(message.data["route"]) })
             "test" -> CompanionAlerts.showTest(applicationContext)
         }

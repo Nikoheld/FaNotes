@@ -1,6 +1,14 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.schulnetz.PlannedAbsence
+import ch.fasrv.fanotes.schulnetz.pageToken
+import ch.fasrv.fanotes.schulnetz.unloadedPage
+import ch.fasrv.fanotes.schulnetz.serverRelinkDue
+import ch.fasrv.fanotes.schulnetz.signInAlertDue
+import ch.fasrv.fanotes.schulnetz.afterSilentAttempt
+import ch.fasrv.fanotes.schulnetz.silentAttemptAllowed
+import ch.fasrv.fanotes.schulnetz.SilentSignInState
+import ch.fasrv.fanotes.schulnetz.SilentOutcome
 import ch.fasrv.fanotes.schulnetz.serializeChangeHistory
 import ch.fasrv.fanotes.schulnetz.recordChanges
 import ch.fasrv.fanotes.schulnetz.parseChangeHistory
@@ -711,6 +719,16 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         for (session in all) session.refreshSchulnetz(caller)
     }
 
+    /**
+     * The server's own sign-in ended ("reauth" push for [route]). The phone repairs it silently when its
+     * own sign-in still works; it asks the user only when signing in silently really failed.
+     */
+    suspend fun healServerSignOut(route: String?) {
+        awaitBoot()
+        val target = sessions().firstOrNull { !route.isNullOrBlank() && it.routeKey() == route } ?: current()
+        target.healAfterServerSignOut("reauth-push")
+    }
+
     /** Refreshes the shown connection only (its refresh button). */
     suspend fun refreshShown(caller: String) = current().refreshSchulnetz(caller)
 
@@ -1255,7 +1273,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val OWN_READ_PREF = "last-own-read"
         const val TAM_ICS_PREF = "tam-ics-url"
         const val TAM_PERSON_PREF = "tam-person-id"
-        private const val SILENT_GAP_MS = 3 * 60 * 1000L
+        /** The silent sign-in history (see SilentSignIn.kt): failures, answered failures, first answered failure, prompts in a row. */
+        const val SILENT_FAILURES = "schulnetz-silent-failures"
+        const val SILENT_ANSWERED = "schulnetz-silent-answered"
+        const val SILENT_FIRST_ANSWERED_AT = "schulnetz-silent-first-answered-at"
+        const val SILENT_PROMPTS = "schulnetz-silent-prompts"
+        /** When the phone last handed its Microsoft cookies to the server (PUT /link). */
+        const val RELINK_AT = "schulnetz-relink-at"
         private const val EXIT_SEEN = "schulnetz-exit-seen"
 
         private fun exitReasonToken(reason: Int): String = when (reason) {
@@ -1290,7 +1314,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** Keys of one connection (namespaced in further slots), removed when its storage is wiped. */
         val SLOT_KEYS = listOf(
             "web-session", "schulnetz-base", "school-linked", "school-disconnected", "push-topic", "push-server",
-            "change-cursor", "last-check", "last-check-error", SILENT_AT, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
+            "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
             "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
         )
@@ -1651,12 +1675,19 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             link.value = remote.copy(needsReauth = false)
             if (remote.linked) syncShared(session, remote)
             if (usesWebsiteSession(baseUrl())) {
+                freshSignIn = false
                 val scraped = refreshWebsite(previous)
                 if (scraped != null) {
                     link.value = link.value.copy(needsReauth = false, lastError = "")
                     publishSnapshot(previous, scraped, notifySettings())
                     runCatching { client.uploadSnapshot(session, scraped) }
                         .onFailure { schulnetzLog.error(it) }
+                    // The phone reads fine: a server that lost its own sign-in gets the phone's cookies,
+                    // and so does every server after the phone signed in again by itself.
+                    val serverSignedOut = remote.linked && remote.needsReauth
+                    if (serverRelinkDue(ownReadOk = true, freshSignIn = freshSignIn, serverNeedsReauth = serverSignedOut, lastRelinkAt = prefs.getLong(RELINK_AT, 0L), now = System.currentTimeMillis())) {
+                        relinkServer(session, if (freshSignIn) "silent-sign-in" else "server-signed-out")
+                    }
                 } else if (remote.linked && !link.value.needsReauth) {
                     val body = runCatching { client.snapshot(session) }.getOrNull()
                     // The server copy can be partial; it never empties lessons or grades this app holds.
@@ -1819,7 +1850,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val serverLinked = schoolLinked()
             val pulled = if (serverLinked) pullChangeDelta() else true
             val now = System.currentTimeMillis()
-            val due = ownRead || ownReadDue(serverLinked, prefs.getLong(SERVER_FETCHED_PREF, 0L), link.value.needsReauth, prefs.getLong(OWN_READ_PREF, 0L), now)
+            // A phone that is waiting to sign in again silently keeps trying on every opening.
+            val due = ownRead || ownReadDue(serverLinked, prefs.getLong(SERVER_FETCHED_PREF, 0L), link.value.needsReauth || signedOut, prefs.getLong(OWN_READ_PREF, 0L), now)
             if (!due) return pulled
             return runCatching { refreshSchulnetz(caller); true }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -1908,43 +1940,43 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             storeCaptures(bundle)
             if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {
                 val kept = recoverOauth(previous, bundle)
-                signedOut = false
-                link.value = link.value.copy(needsReauth = false, lastError = "")
+                signedInAgain()
                 return kept
             }
-            if (bundle?.problem == SessionProblem.INTERACTIVE) {
-                schulnetzLog.info("interactive login required lockHeld=true holder=${gate.holder.orEmpty()}")
-                keepDebug(bundle.debugHtml)
-                markLoginRequired()
-                return null
-            }
             if (bundle == null || bundle.problem != SessionProblem.NONE) {
+                // Also a Microsoft page (INTERACTIVE): the hidden browser tries once more on its own
+                // before anyone is asked, and asks only when signInAlertDue says so.
                 schulnetzLog.info("session problem=${bundle?.problem ?: "load-failed"} lockHeld=true holder=${gate.holder.orEmpty()}")
                 keepDebug(bundle?.debugHtml.orEmpty())
-                val silent = silentLogin("session-problem")
+                val attempt = silentLogin("session-problem")
+                val silent = attempt.session
                 if (silent == null) {
-                    markLoginRequired()
+                    noteSilentFailure(attempt.outcome, "session-problem")
                     return null
                 }
                 current = silent
                 bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot()) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
                 if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {
-                    signedOut = false
-                    link.value = link.value.copy(needsReauth = false, lastError = "")
+                    signedInAgain()
                     return keepLoaded(previous, bundle.snapshot)
                 }
                 if (bundle == null || bundle.problem != SessionProblem.NONE) {
                     keepDebug(bundle?.debugHtml.orEmpty())
-                    markLoginRequired()
+                    // Signed in, but the pages still did not read: an answered failure, never the backoff.
+                    noteSilentFailure(if (bundle?.problem == SessionProblem.INTERACTIVE) SilentOutcome.INTERACTIVE else SilentOutcome.FAILED, "after-silent-sign-in")
                     return null
                 }
             }
             if (bundle.session.id.isNotBlank()) saveWebSession(bundle.session.copy(phpSessionId = phpSessionCookie(baseUrl(), slot)))
             keepDebug(bundle.debugHtml)
-            if (bundle.okPages > 0 && bundle.problem != SessionProblem.LOGIN_WALL && bundle.problem != SessionProblem.INTERACTIVE) {
-                signedOut = false
-                link.value = link.value.copy(needsReauth = false, lastError = "")
+            // Nothing loaded (offline, or the start page never finished): no new data, no sign-in verdict.
+            if (bundle.okPages == 0) {
+                schulnetzLog.info("refresh read nothing okPages=0 lockHeld=true")
+                return null
+            }
+            if (bundle.problem != SessionProblem.LOGIN_WALL && bundle.problem != SessionProblem.INTERACTIVE) {
+                signedInAgain()
                 schulnetzLog.info("login required cleared okPages=${bundle.okPages} lockHeld=true")
             }
             return keepLoaded(previous, bundle.snapshot).copy(readErrors = bundle.snapshot.readErrors.filter { it != "Bei Schulnetz neu anmelden" })
@@ -1959,7 +1991,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             keepDebug(bundle.debugHtml)
             val partial = keepLoaded(previous, bundle.snapshot)
             delay(2_000)
-            val fresh = silentLogin("oauth-retry") ?: return partial
+            val attempt = silentLogin("oauth-retry")
+            val fresh = attempt.session
+            if (fresh == null) {
+                // Part of the read worked: remember the attempt for the retry gap, but never ask the user here.
+                if (attempt.outcome != SilentOutcome.BACKOFF) saveSilentState(afterSilentAttempt(silentState(), attempt.outcome, System.currentTimeMillis()))
+                return partial
+            }
             val pageId = bundle.oauthPage ?: return partial
             if (pageId == "1" || pageId == "scheduler" || pageId == "ical") return partial
             val html = debugHtml()
@@ -1976,35 +2014,123 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             return keepLoaded(previous, client.mergePage(partial, pageId, page.body))
         }
 
-        private suspend fun silentLogin(caller: String): WebSession? {
-            if (!silentLoginAllowed()) {
-                schulnetzLog.info("silent login suppressed caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} reason=backoff")
-                return null
+        /** One silent sign-in: how it ended, and the new page session when it worked. */
+        private inner class SilentAttempt(val outcome: SilentOutcome, val session: WebSession? = null)
+
+        private fun silentState(): SilentSignInState = SilentSignInState(
+            lastAttemptAt = prefs.getLong(SILENT_AT, 0L),
+            failures = prefs.getInt(SILENT_FAILURES, 0),
+            answeredFailures = prefs.getInt(SILENT_ANSWERED, 0),
+            firstAnsweredFailureAt = prefs.getLong(SILENT_FIRST_ANSWERED_AT, 0L),
+            interactiveInRow = prefs.getInt(SILENT_PROMPTS, 0),
+        )
+
+        private fun saveSilentState(state: SilentSignInState) {
+            prefs.edit()
+                .putLong(SILENT_AT, state.lastAttemptAt)
+                .putInt(SILENT_FAILURES, state.failures)
+                .putInt(SILENT_ANSWERED, state.answeredFailures)
+                .putLong(SILENT_FIRST_ANSWERED_AT, state.firstAnsweredFailureAt)
+                .putInt(SILENT_PROMPTS, state.interactiveInRow)
+                .apply()
+        }
+
+        /** Set when this refresh signed in again silently; the server then gets the fresh cookies too. */
+        @Volatile private var freshSignIn = false
+
+        /**
+         * Opens Schulnetz's start page in the hidden WebView: the same page, cookie jar and user agent
+         * the visible sign-in uses. The browser waits until the Microsoft chain settles (see
+         * SchulnetzBrowser.scheduleCapture), so a page Microsoft only passes through is never the result.
+         */
+        private suspend fun silentLogin(caller: String): SilentAttempt {
+            val now = System.currentTimeMillis()
+            val state = silentState()
+            if (!silentAttemptAllowed(state, now)) {
+                schulnetzLog.info("silent login suppressed caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} reason=backoff failures=${state.failures}")
+                return SilentAttempt(SilentOutcome.BACKOFF)
             }
             if (!hasMicrosoftCookies(slot)) {
                 schulnetzLog.info("silent login skipped caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} reason=no-microsoft-cookies")
-                return null
+                return SilentAttempt(SilentOutcome.NO_COOKIES)
             }
-            prefs.edit().putLong(SILENT_AT, System.currentTimeMillis()).apply()
-            schulnetzLog.info("silent login attempt caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} url=${webLoginUrl(baseUrl())}")
+            // The attempt time first: a crash or a kill mid-chain still counts for the gap.
+            prefs.edit().putLong(SILENT_AT, now).apply()
+            schulnetzLog.info("silent login attempt caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} failures=${state.failures} url=${webLoginUrl(baseUrl())}")
             val landed = runCatching { browser.load(webLoginUrl(baseUrl())) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             val html = landed?.body.orEmpty()
             val url = landed?.finalUrl.orEmpty()
+            if (landed == null || unloadedPage(html, landed.error)) {
+                schulnetzLog.info("silent login unsettled caller=$caller error=${landed?.error ?: "exception"} final=${pageToken(url)}")
+                return SilentAttempt(SilentOutcome.UNSETTLED)
+            }
             val classified = classifySchulnetzPage(url, html)
             schulnetzLog.info("silent login finished caller=$caller rule=${classified.rule} lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} final=${redactSchulnetzSecrets(url)}")
             keepDebug(html)
-            if (landed == null || classified.problem == SessionProblem.INTERACTIVE || classified.problem == SessionProblem.OAUTH_FAILED || !isLoggedInLanding(url, html)) {
-                return null
-            }
+            if (classified.problem == SessionProblem.INTERACTIVE) return SilentAttempt(SilentOutcome.INTERACTIVE)
+            if (classified.problem == SessionProblem.OAUTH_FAILED || !isLoggedInLanding(url, html)) return SilentAttempt(SilentOutcome.FAILED)
             val ids = sessionIdsFromPage(url, html) ?: extractWebSession(url, html, baseUrl())?.let {
                 ch.fasrv.fanotes.schulnetz.PageSessionIds(it.id, it.transid, "extract")
-            } ?: return null
+            } ?: return SilentAttempt(SilentOutcome.FAILED)
             val previousId = readWebSession()?.id.orEmpty()
             val fresh = WebSession(baseUrl(), phpSessionCookie(baseUrl(), slot), ids.id, ids.transid)
             saveWebSession(fresh)
             signedOut = false
+            freshSignIn = true
+            saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
             schulnetzLog.info("discarded previous session previousId=$previousId newId=${ids.id} source=${ids.source} caller=$caller")
-            return fresh
+            return SilentAttempt(SilentOutcome.SIGNED_IN, fresh)
+        }
+
+        /**
+         * A silent sign-in did not work. The next refresh tries again (signedOut makes it start with the
+         * Microsoft chain); the user is asked only when [signInAlertDue] says so, never for the backoff.
+         */
+        private fun noteSilentFailure(outcome: SilentOutcome, caller: String) {
+            val now = System.currentTimeMillis()
+            val state = afterSilentAttempt(silentState(), outcome, now)
+            if (outcome != SilentOutcome.BACKOFF) saveSilentState(state)
+            signedOut = true
+            val alert = signInAlertDue(state, outcome, now)
+            schulnetzLog.info("silent login failed caller=$caller outcome=${outcome.name.lowercase()} failures=${state.failures} answered=${state.answeredFailures} prompts=${state.interactiveInRow} alert=$alert")
+            if (alert) markLoginRequired()
+        }
+
+        /** The phone reads Schulnetz again: the silent history starts over and a shown sign-in alert goes away. */
+        private fun signedInAgain() {
+            val hadTrouble = signedOut || link.value.needsReauth || prefs.getInt(SILENT_FAILURES, 0) > 0
+            // A read that started signed out ran the Microsoft chain itself: its cookies are fresh too.
+            if (signedOut) freshSignIn = true
+            signedOut = false
+            link.value = link.value.copy(needsReauth = false, lastError = "")
+            if (!hadTrouble) return
+            saveSilentState(afterSilentAttempt(silentState(), SilentOutcome.SIGNED_IN, prefs.getLong(SILENT_AT, 0L)))
+            CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
+        }
+
+        /**
+         * Hands the phone's current Microsoft cookies to the server, exactly like the visible sign-in
+         * does, so the server's own grade checks run again. Our server only; nothing is sent to Schulnetz.
+         */
+        private fun relinkServer(auth: SchoolAuth, reason: String) {
+            if (connection.provider != SchoolProvider.SCHULNETZ || !hasMicrosoftCookies(slot)) return
+            prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).apply()
+            runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
+                .onSuccess { linked ->
+                    link.value = linked.copy(needsReauth = false)
+                    schulnetzLog.info("server sign-in renewed reason=$reason serverNeedsReauth=${linked.needsReauth}")
+                }
+                .onFailure { schulnetzLog.error(it) }
+        }
+
+        /**
+         * The server says its own sign-in ended (a "reauth" push). The phone first reads Schulnetz
+         * itself, signing in silently when needed, and hands its cookies to the server; it asks the
+         * user only when that fails the way [signInAlertDue] requires.
+         */
+        suspend fun healAfterServerSignOut(caller: String) {
+            if (demoActive() || schoolDisconnected() || connection.provider != SchoolProvider.SCHULNETZ) return
+            refreshSchulnetz(caller)
         }
 
         suspend fun runVisibleLogin(caller: String) {
@@ -2045,6 +2171,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                             withContext(Dispatchers.IO) {
                                 val auth = if (connection.provider == SchoolProvider.SCHULNETZ) runCatching { schoolAuth() }.getOrNull() else null
                                 if (auth != null) {
+                                    prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).apply()
                                     runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
                                         .onSuccess { link.value = it }
                                         .onFailure { schulnetzLog.error(it) }
@@ -2125,6 +2252,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val previousId = readWebSession()?.id.orEmpty()
             saveWebSession(session)
             signedOut = false
+            // The user's sign-in starts the silent history over.
+            saveSilentState(SilentSignInState(lastAttemptAt = prefs.getLong(SILENT_AT, 0L)))
             schulnetzLog.info("visible login finished caller=activity lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} previousId=$previousId newId=${session.id}")
             loginResult?.complete(true)
         }
@@ -2158,11 +2287,6 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             icalFetchedAt = next.icalFetchedAt.ifBlank { previous.icalFetchedAt },
             revision = previous.revision + 1,
         ).withOwnExams()
-
-        private fun silentLoginAllowed(): Boolean {
-            val last = prefs.getLong(SILENT_AT, 0L)
-            return System.currentTimeMillis() - last >= SILENT_GAP_MS
-        }
 
         fun clearLoginPrompt() {
             CompanionAlerts.forget(alerts, context, "schulnetz-login-required")

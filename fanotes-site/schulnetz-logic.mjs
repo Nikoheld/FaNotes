@@ -3652,3 +3652,13 @@ export const createPollScheduler = ({ listAccounts, pollAccount, readSnapshot, n
   }
   return { tick, due, gradeDue, failures, pollErrors }
 }
+
+/** A web sign-in that ended is tried again with the stored Microsoft cookies at most this often. */
+export const SIGN_IN_RETRY_MS = 60 * 60 * 1000
+
+/** True when a signed-out web link may try its stored cookies again ([lastRetryAt]: ISO time or empty). */
+export const signInRetryDue = (lastRetryAt, nowMs) => {
+  const last = Date.parse(String(lastRetryAt || ''))
+  if (!Number.isFinite(last) || nowMs < last) return true
+  return nowMs - last >= SIGN_IN_RETRY_MS
+}
