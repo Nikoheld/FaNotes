@@ -6,6 +6,7 @@
 //! frames to give every character its span, confidence and visual alternatives.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use serde::Serialize;
 
@@ -98,6 +99,33 @@ pub struct BeamDecoded {
 }
 
 const NEG_INF: f64 = f64::NEG_INFINITY;
+
+/// FNV-1a over the prefix bytes. The beam maps hash short byte strings tens of thousands of
+/// times per line; SipHash was a large share of the decode. Keys come from the model's own
+/// symbols, so there is nothing to defend against, and a fixed hasher makes tie order
+/// reproducible between runs.
+#[derive(Default)]
+struct PrefixHasher(u64);
+
+impl Hasher for PrefixHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &byte in bytes {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+}
+
+type PrefixMap<V> = HashMap<Vec<u8>, V, BuildHasherDefault<PrefixHasher>>;
 
 fn log_add(a: f64, b: f64) -> f64 {
     if a == NEG_INF {
@@ -208,7 +236,7 @@ pub fn beam_decode(
     let words = Words { alphabet, lexicon };
     let history_length = lm.map_or(0, |model| model.order() - 1);
 
-    let mut beams: HashMap<Vec<u8>, Beam> = HashMap::new();
+    let mut beams: PrefixMap<Beam> = PrefixMap::default();
     beams.insert(
         Vec::new(),
         Beam {
@@ -216,7 +244,10 @@ pub fn beam_decode(
             other: NEG_INF,
         },
     );
-    let mut lm_cache: HashMap<(Vec<u8>, u8), f64> = HashMap::new();
+    // Per history, the cost of each next symbol (`NaN` = not computed yet). Looked up by slice,
+    // so a hit allocates nothing.
+    let mut lm_cache: PrefixMap<Vec<f64>> = PrefixMap::default();
+    let mut history: Vec<u8> = Vec::with_capacity(history_length);
 
     for frame in 0..frames {
         let row = &log_probs[frame * classes..(frame + 1) * classes];
@@ -227,8 +258,10 @@ pub fn beam_decode(
         candidates.sort_by(|&a, &b| row[b].total_cmp(&row[a]));
         candidates.truncate(options.max_candidates);
 
-        let mut next: HashMap<Vec<u8>, Beam> =
-            HashMap::with_capacity(beams.len() * (candidates.len() + 1));
+        let mut next: PrefixMap<Beam> = PrefixMap::with_capacity_and_hasher(
+            beams.len() * (candidates.len() + 1),
+            BuildHasherDefault::default(),
+        );
         for (prefix, beam) in &beams {
             let total = beam.total();
             let stay = next.entry(prefix.clone()).or_insert(Beam {
@@ -239,25 +272,38 @@ pub fn beam_decode(
             if let Some(&last) = prefix.last() {
                 stay.other = log_add(stay.other, beam.other + row[usize::from(last)]);
             }
+            if lm.is_some() {
+                history.clear();
+                let take = prefix.len().min(history_length);
+                if take < history_length {
+                    history.push(0);
+                }
+                history.extend_from_slice(&prefix[prefix.len() - take..]);
+                if !lm_cache.contains_key(history.as_slice()) {
+                    lm_cache.insert(history.clone(), vec![f64::NAN; classes]);
+                }
+            }
+            // The lexicon verdict depends on the prefix only; ask it once, and only if a
+            // candidate ends a word.
+            let mut verdict: Option<Option<bool>> = None;
             for &class in &candidates {
                 let symbol = class as u8;
                 let mut extension = row[class] + options.insertion_bonus;
                 if let Some(model) = lm {
-                    let take = prefix.len().min(history_length);
-                    let mut history = Vec::with_capacity(history_length);
-                    if take < history_length {
-                        history.push(0);
+                    let costs = lm_cache
+                        .get_mut(history.as_slice())
+                        .expect("inserted above");
+                    let slot = &mut costs[class];
+                    if slot.is_nan() {
+                        *slot = f64::from(model.cost(&history, symbol));
                     }
-                    history.extend_from_slice(&prefix[prefix.len() - take..]);
-                    let cost = *lm_cache.entry((history, symbol)).or_insert_with_key(
-                        |(history, symbol)| f64::from(model.cost(history, *symbol)),
-                    );
-                    extension -= options.lm_weight * cost;
+                    extension -= options.lm_weight * *slot;
                 }
                 if !words.is_letter(symbol)
                     && prefix.last().is_some_and(|&last| words.is_letter(last))
                 {
-                    extension += word_score(words.trailing_word(prefix), options);
+                    let known = *verdict.get_or_insert_with(|| words.trailing_word(prefix));
+                    extension += word_score(known, options);
                 }
                 let mut grown = prefix.clone();
                 grown.push(symbol);
@@ -273,10 +319,20 @@ pub fn beam_decode(
                 target.other = log_add(target.other, source + extension);
             }
         }
-        let mut ranked: Vec<(Vec<u8>, Beam)> = next.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.total().total_cmp(&a.1.total()));
+        // The total is a `ln_1p(exp())`; compute it once per beam, not once per comparison.
+        let mut ranked: Vec<(Vec<u8>, Beam, f64)> = next
+            .into_iter()
+            .map(|(prefix, beam)| {
+                let total = beam.total();
+                (prefix, beam, total)
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
         ranked.truncate(options.beam_width);
-        beams = ranked.into_iter().collect();
+        beams = ranked
+            .into_iter()
+            .map(|(prefix, beam, _)| (prefix, beam))
+            .collect();
     }
 
     let mut finals: Vec<(Vec<u8>, f64)> = beams
@@ -312,7 +368,7 @@ pub fn beam_decode(
     }
     let greedy_ids = greedy_symbols(&log_probs, classes);
     let greedy_text = tidy(&greedy(&log_probs, classes, alphabet));
-    let best_score = finals.first().map(|(_, score)| *score).unwrap_or(0.0);
+    let best_score = finals.first().map_or(0.0, |(_, score)| *score);
     let mut best = Vec::new();
     let mut best_gap = usize::MAX;
     for (prefix, score) in finals.iter().take(options.n_best.max(1)) {
@@ -856,7 +912,7 @@ fn prefer_traced_completion(
         let Some((best_cost, best_symbols)) = ranked.first() else {
             continue;
         };
-        let second = ranked.get(1).map(|item| item.0).unwrap_or(f32::MAX);
+        let second = ranked.get(1).map_or(f32::MAX, |item| item.0);
         if *best_cost + 2.0 >= selected_cost || *best_cost + 1.0 >= second {
             continue;
         }
