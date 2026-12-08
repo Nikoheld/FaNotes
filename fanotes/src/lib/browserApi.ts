@@ -24,6 +24,7 @@ import { applyNoteTextFieldOps } from '../../electron/noteTextFieldMerge.mjs'
 import { parseAnnotations } from '../../electron/noteAnnotation.mjs'
 import { parseSubjectBooks, type SubjectBookRecord } from './subjectBook'
 import { isPaperStyle } from './paperStyles'
+import { settingsAfterRestore, settingsForServerBackup } from './serverBackupSettings'
 import { browserInitialFiles, browserStarterFolders, browserStarterSubjects } from './browserPreview'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
 import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
@@ -803,17 +804,7 @@ export function createBrowserApi(): FaNotesApi {
         handwriting.getImportedLabels(),
         handwriting.getMathLayoutExamples(),
       ])
-      const safeSettings = { ...settings } as Partial<AppSettings>
-      delete safeSettings.lmStudioApiToken
-      delete safeSettings.ollamaApiToken
-      delete safeSettings.openAiApiKey
-      delete safeSettings.geminiApiKey
-      delete safeSettings.anthropicApiKey
-      delete safeSettings.grokApiKey
-      delete safeSettings.grokBuildAccessToken
-      delete safeSettings.grokBuildRefreshToken
-      delete safeSettings.openCodePassword
-      delete safeSettings.homeworkApiSecret
+      const safeSettings = settingsForServerBackup(settings)
       const response = await backupFetch('/api/v1/backups/snapshot', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -945,19 +936,7 @@ export function createBrowserApi(): FaNotesApi {
       await handwriting.putMathLayoutExamples(training.layouts as Parameters<typeof handwriting.putMathLayoutExamples>[0])
 
       if (!snapshot.settings || typeof snapshot.settings !== 'object' || Array.isArray(snapshot.settings)) throw new Error('Die Einstellungen im Backup sind ungültig.')
-      const restoredSettings = {
-        ...localizedDefaults,
-        ...(snapshot.settings as Partial<AppSettings>),
-        lmStudioApiToken: settings.lmStudioApiToken,
-        ollamaApiToken: settings.ollamaApiToken,
-        openAiApiKey: settings.openAiApiKey,
-        geminiApiKey: settings.geminiApiKey,
-        anthropicApiKey: settings.anthropicApiKey,
-        grokApiKey: settings.grokApiKey,
-        grokBuildAccessToken: settings.grokBuildAccessToken,
-        grokBuildRefreshToken: settings.grokBuildRefreshToken,
-        openCodePassword: settings.openCodePassword,
-      }
+      const restoredSettings = settingsAfterRestore(localizedDefaults, snapshot.settings as Partial<AppSettings>, settings)
       serverBackup.automatic = true
       serverBackup.error = null
       serverBackupSuppressed = true
