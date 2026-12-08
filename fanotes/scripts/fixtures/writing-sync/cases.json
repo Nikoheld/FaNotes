@@ -1446,5 +1446,170 @@
     }
    }
   }
+ },
+ {
+  "name": "comment resolved on one device stays resolved when the other only edited the scene",
+  "path": "Roman.story/scenes/scene000001.json",
+  "left": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende."
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut",
+     "resolved": true
+    }
+   }
+  },
+  "right": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 2
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende. (neu)"
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut"
+    }
+   }
+  },
+  "expected": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 2
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende. (neu)"
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut",
+     "resolved": true
+    }
+   }
+  }
  }
 ]
