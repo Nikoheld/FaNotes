@@ -1,5 +1,6 @@
 import { Bug, Camera, Check, ExternalLink, Lightbulb, LoaderCircle, MessageSquare, Send } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getUiDateLocale } from '../i18n'
 import { DialogFrame } from './DialogFrame'
 import { diagnosticLog } from '../lib/bugReport'
 import {
@@ -17,7 +18,7 @@ type Props = {
 }
 
 const errorText = (error: unknown) => error instanceof WorkRequestError || error instanceof Error ? error.message : 'Das hat nicht geklappt.'
-const timeText = (at: number) => { const d = new Date(at); return Number.isNaN(d.getTime()) || !at ? '' : d.toLocaleTimeString('de-CH', { timeStyle: 'short' }) }
+const timeText = (at: number) => { const d = new Date(at); return Number.isNaN(d.getTime()) || !at ? '' : d.toLocaleTimeString(getUiDateLocale(), { timeStyle: 'short' }) }
 
 function StatusChip({ request }: { request: WorkRequest }) {
   const info = statusInfo(request.status, request.cancelled)

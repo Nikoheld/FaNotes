@@ -192,7 +192,7 @@ test('subject names: German and English names, abbreviations, accents, case', ()
     ['Wirtschaft', 'builtin:humanities'], ['Wirtschaft & Recht', 'builtin:humanities'], ['Wirtschaft und Recht', 'builtin:humanities'], ['W&R', 'builtin:humanities'], ['Philosophie', 'builtin:humanities'],
     ['Informatik', 'builtin:computing'], ['Info', 'builtin:computing'], ['Computer Science', 'builtin:computing'],
     ['Bildnerisches Gestalten', 'builtin:arts'], ['BG', 'builtin:arts'], ['Musik', 'builtin:arts'], ['Music', 'builtin:arts'],
-    ['Mathe 3a', 'builtin:math'], ['05 Deutsch', 'builtin:languages'], ['Bio-2', 'builtin:biology'], ['  Mathe  ', 'builtin:math'], ['Mathe_', 'builtin:math'],
+    ['Mathe 3a', 'builtin:math'], ['Mathe 2026', 'builtin:math'], ['Mathe 2025/26', 'builtin:math'], ['2026 Physik', 'builtin:physics'], ['Deutsch 10b 2026', 'builtin:languages'], ['05 Deutsch', 'builtin:languages'], ['Bio-2', 'builtin:biology'], ['  Mathe  ', 'builtin:math'], ['Mathe_', 'builtin:math'],
   ]) assert.equal(id(name), expected, name)
 })
 

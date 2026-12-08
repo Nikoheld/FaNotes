@@ -1,5 +1,5 @@
 import { DialogFrame } from './DialogFrame'
-import { uiText } from '../i18n'
+import { uiFormat, uiText } from '../i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderPlus, ImageIcon, LoaderCircle, NotebookTabs, PenLine } from 'lucide-react'
 import type { OneNoteImportProgress, OneNoteImportResult, OneNoteScan } from '../types'
@@ -23,6 +23,19 @@ const safeFolderName = (value: string) => value
   .replace(/[. ]+$/u, '')
   .trim()
   .slice(0, 120)
+
+
+/** "Handschrift: 12 Striche auf 2 Seiten als .famd übernommen." with the four singular and plural forms as catalog keys. */
+const inkSavedText = (strokes: number, pages: number) => {
+  if (strokes === 1) {
+    return pages === 1
+      ? uiText('Handschrift: 1 Strich auf 1 Seite als .famd übernommen.', 'Handwriting: 1 stroke on 1 page saved as .famd.')
+      : uiFormat('Handschrift: 1 Strich auf {p2} Seiten als .famd übernommen.', 'Handwriting: 1 stroke on {p2} pages saved as .famd.', { p2: pages })
+  }
+  return pages === 1
+    ? uiFormat('Handschrift: {p1} Striche auf 1 Seite als .famd übernommen.', 'Handwriting: {p1} strokes on 1 page saved as .famd.', { p1: strokes })
+    : uiFormat('Handschrift: {p1} Striche auf {p2} Seiten als .famd übernommen.', 'Handwriting: {p1} strokes on {p2} pages saved as .famd.', { p1: strokes, p2: pages })
+}
 
 export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
   const [stage, setStage] = useState<Stage>('opening')
@@ -233,9 +246,9 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
             {result.cancelled && <p className="onenote-dialog-note">Der Import wurde abgebrochen. Die bis dahin geschriebenen Seiten sind im Vault.</p>}
             <p className="onenote-dialog-note" data-i18n-ignore>
               {result.inkPages
-                ? uiText(`Handschrift: ${result.strokeCount} Striche auf ${result.inkPages} ${result.inkPages === 1 ? 'Seite' : 'Seiten'} als .famd übernommen.`, `Handwriting: ${result.strokeCount} ${result.strokeCount === 1 ? 'stroke' : 'strokes'} on ${result.inkPages} ${result.inkPages === 1 ? 'page' : 'pages'} saved as .famd.`)
+                ? inkSavedText(result.strokeCount, result.inkPages)
                 : scan && scan.inkPageCount === 0 ? uiText('Diese Datei enthält keine Handschrift-Daten.', 'This file contains no handwriting data.') : uiText('In den gewählten Seiten wurde keine Handschrift gefunden.', 'No handwriting was found in the selected pages.')}
-              {result.layoutPages ? uiText(` ${result.layoutPages} Seiten mit Handschrift behalten das OneNote-Layout.`, ` ${result.layoutPages} ${result.layoutPages === 1 ? 'page' : 'pages'} with handwriting keep the OneNote layout.`) : ''}{result.imageCount ? uiText(` Bilder: ${result.imageCount}.`, ` Images: ${result.imageCount}.`) : ''}
+              {result.layoutPages ? ` ${result.layoutPages === 1 ? uiText('1 Seite mit Handschrift behält das OneNote-Layout.', '1 page with handwriting keeps the OneNote layout.') : uiFormat('{p1} Seiten mit Handschrift behalten das OneNote-Layout.', '{p1} pages with handwriting keep the OneNote layout.', { p1: result.layoutPages })}` : ''}{result.imageCount ? ` ${uiFormat('Bilder: {p1}.', 'Images: {p1}.', { p1: result.imageCount })}` : ''}
             </p>
             {result.skipped.length > 0 && <details><summary>{result.skipped.length} bereits importierte Seiten übersprungen</summary><ul>{result.skipped.map((item) => <li key={item.id} data-i18n-ignore>{item.title}</li>)}</ul></details>}
             {result.failed.length > 0 && <div className="onenote-dialog-errors" role="alert"><strong>Fehler pro Seite</strong><ul>{result.failed.map((item) => <li key={item.id}><b data-i18n-ignore>{item.title}</b>: {item.error}</li>)}</ul></div>}

@@ -48,6 +48,20 @@ try {
   check('the settings dialog changed a setting', (await toggle.getAttribute('aria-checked')) !== before, label ?? '')
   await sleep(2500)
   check('the last note survives a setting changed in the dialog', stored().lastOpenNotePath === 'Zweite.md', String(stored().lastOpenNotePath))
+
+  // A setting applied from the command palette waits a moment before it is saved; a note opened inside that moment must
+  // still be the remembered one (the delayed save used to write the older snapshot over it).
+  await page.keyboard.press('Escape')
+  await sleep(600)
+  await page.keyboard.press('Control+p')
+  await page.waitForSelector('.command-palette input, [role="dialog"] input', { timeout: 10_000 })
+  await page.keyboard.type('Dunkles Design')
+  await sleep(300)
+  await page.keyboard.press('Enter')
+  await page.locator('.file-tree__row', { hasText: 'Erste' }).first().click({ noWaitAfter: true })
+  check('the palette command changed the theme', await waitFor(() => stored().theme === 'dark'), String(stored().theme))
+  await sleep(2500)
+  check('a note opened right after a setting change stays the last note', stored().lastOpenNotePath === 'Erste.md', String(stored().lastOpenNotePath))
 } finally {
   await stop(app, browser)
   profile.dispose()

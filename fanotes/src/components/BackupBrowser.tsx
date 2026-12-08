@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ChevronLeft, FilePlus2, LoaderCircle, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
-import { getUiLocale, uiText } from '../i18n'
+import { getUiLocale, uiText, uiFormat } from '../i18n'
 import { companionNotePath, inkHasMarks, isPdfNotePath, parseFamd, stripFamdPayload } from '../lib/famd'
 import { diffNoteLines } from '../lib/markdownDiff'
 import { NOTE_BACKUP_BEFORE_RESTORE_LABEL, type NoteBackupSnapshot, type NoteBackupSummary } from '../lib/noteBackup'
@@ -68,7 +68,7 @@ const relativeLatest = (value: string, now = new Date()) => {
   const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000)
   if (days <= 0) return uiText('zuletzt heute', 'last today')
   if (days === 1) return uiText('zuletzt gestern', 'last yesterday')
-  return uiText(`zuletzt ${date.toLocaleDateString(getUiLocale(), { dateStyle: 'medium' })}`, `last ${date.toLocaleDateString(getUiLocale(), { dateStyle: 'medium' })}`)
+  return uiFormat('zuletzt {p1}', 'last {p1}', { p1: date.toLocaleDateString(getUiLocale(), { dateStyle: 'medium' }) })
 }
 
 const summaryOf = (path: string, backups: NoteBackupSnapshot[]): NoteBackupSummary | null => (
@@ -322,7 +322,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
                     <strong data-i18n-ignore="">{row.title}</strong>
                     {row.folder && <small className="bb-folder" data-i18n-ignore="">{row.folder}</small>}
                     <span className="bb-meta">
-                      <span className="bb-pill">{row.count === 0 ? uiText('Keine Backups', 'No backups') : row.count === 1 ? uiText('1 Backup', '1 backup') : uiText(`${row.count} Backups`, `${row.count} backups`)}</span>
+                      <span className="bb-pill">{row.count === 0 ? uiText('Keine Backups', 'No backups') : row.count === 1 ? uiText('1 Backup', '1 backup') : uiFormat('{p1} Backups', '{p1} backups', { p1: row.count })}</span>
                       {row.latest && <small>{relativeLatest(row.latest, now)}</small>}
                     </span>
                   </button>
@@ -435,7 +435,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
               <footer className="bb-footer">
                 {confirm === 'restore' && (
                   <div className="backup-inline-confirm" role="group" aria-label="Wiederherstellen bestätigen">
-                    <span data-i18n-ignore="">{uiText(`Den aktuellen Stand von „${title}“ ersetzen? Der aktuelle Stand wird vorher als Backup „Vor Wiederherstellung“ gesichert.`, `Replace the current version of “${title}”? The current version is saved first as a backup “Before restore”.`)}</span>
+                    <span data-i18n-ignore="">{uiFormat('Den aktuellen Stand von „{p1}“ ersetzen? Der aktuelle Stand wird vorher als Backup „Vor Wiederherstellung“ gesichert.', 'Replace the current version of “{p1}”? The current version is saved first as a backup “Before restore”.', { p1: title })}</span>
                     <button type="button" className="secondary-button" disabled={busy} onClick={() => setConfirm(null)}>Abbrechen</button>
                     <button
                       type="button"

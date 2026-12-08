@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Bot, Cloud, Cpu, ExternalLink, KeyRound, LoaderCircle, LogIn, RefreshCw, Server, ShieldCheck, Sparkles, Star, Terminal, Trash2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AiCliState, AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
-import { getUiLanguage, uiText } from '../i18n'
+import { getUiLanguage, uiText, uiFormat } from '../i18n'
 import { aiConnectionFromSettings, enabledCliProviders, isCliProvider, isProviderConfigured, moveProvider, orderedProviders, removeProviderChanges } from '../lib/aiProviderConnection'
 
 export type ProviderDefinition = { id: AiProviderId; title: string; short: string; description: string; kind: 'local' | 'cloud' | 'cli'; icon: ReactNode }
@@ -389,7 +389,7 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
               {status.state !== 'unknown' && (
                 <p className={`ai-status is-${status.state}`} role={status.state === 'error' ? 'alert' : 'status'}>
                   <i className={`ai-dot is-${status.state}`} aria-hidden="true" />
-                  <span>{status.state === 'testing' ? 'Verbindung wird geprüft …' : status.state === 'error' ? status.message : status.state === 'idle' ? uiText(`Verbunden · ${status.count ?? 0} Modelle, keines geladen. Das gewählte Modell lädt bei der ersten Nutzung.`, `Connected · ${status.count ?? 0} models, none loaded. The chosen model loads on first use.`) : definition.kind === 'local' && status.loaded !== undefined ? uiText(`Verbunden · ${status.count ?? 0} Modelle, ${status.loaded} geladen`, `Connected · ${status.count ?? 0} models, ${status.loaded} loaded`) : uiText(`Verbunden · ${status.count ?? 0} Modelle`, `Connected · ${status.count ?? 0} models`)}</span>
+                  <span>{status.state === 'testing' ? 'Verbindung wird geprüft …' : status.state === 'error' ? status.message : status.state === 'idle' ? uiFormat('Verbunden · {p1} Modelle, keines geladen. Das gewählte Modell lädt bei der ersten Nutzung.', 'Connected · {p1} models, none loaded. The chosen model loads on first use.', { p1: status.count ?? 0 }) : definition.kind === 'local' && status.loaded !== undefined ? uiFormat('Verbunden · {p1} Modelle, {p2} geladen', 'Connected · {p1} models, {p2} loaded', { p1: status.count ?? 0, p2: status.loaded }) : uiFormat('Verbunden · {p1} Modelle', 'Connected · {p1} models', { p1: status.count ?? 0 })}</span>
                 </p>
               )}
               {status.notice && <p className="ai-hint">{uiText(status.notice, 'The saved model no longer exists. Another one was chosen.')}</p>}

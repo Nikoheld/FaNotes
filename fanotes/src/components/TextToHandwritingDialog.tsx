@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import type { Sample } from '../../../src/types'
 import type { PaperStyle } from '../types'
 import { drawPaperBackground } from '../lib/paperStyles'
-import { getUiLocale, uiText } from '../i18n'
+import { getUiLocale, uiText, uiFormat } from '../i18n'
 import { fingerprint, type PersonalModel, type TrajectoryUnit } from '../lib/personalHandwriting.mjs'
 import type { LearningState } from '../lib/personalHandwritingClient'
 import * as legacyEngine from '../lib/textToHandwritingLegacy'
@@ -412,7 +412,7 @@ export function TextToHandwritingDialog({
               }}
             />
             <small className="tth-field__count" data-i18n-ignore>
-              {uiText(`${text.length.toLocaleString(getUiLocale())} von ${MAX_TEXT.toLocaleString(getUiLocale())} Zeichen`, `${text.length.toLocaleString(getUiLocale())} of ${MAX_TEXT.toLocaleString(getUiLocale())} characters`)}
+              {uiFormat('{p1} von {p2} Zeichen', '{p1} of {p2} characters', { p1: text.length.toLocaleString(getUiLocale()), p2: MAX_TEXT.toLocaleString(getUiLocale()) })}
             </small>
           </label>
 
@@ -471,10 +471,9 @@ export function TextToHandwritingDialog({
           >
             <div>
               <strong>Live-Vorschau</strong>
-              <small data-i18n-ignore>{uiText(
-                `${result.glyphCount} Zeichen · ${lines} ${lines === 1 ? 'Zeile' : 'Zeilen'}`,
-                `${result.glyphCount} characters · ${lines} ${lines === 1 ? 'line' : 'lines'}`,
-              )}</small>
+              <small data-i18n-ignore>{(lines === 1
+                ? uiFormat('{p1} Zeichen · 1 Zeile', '{p1} characters · 1 line', { p1: result.glyphCount })
+                : uiFormat('{p1} Zeichen · {p2} Zeilen', '{p1} characters · {p2} lines', { p1: result.glyphCount, p2: lines }))}</small>
             </div>
             <button type="button" className="secondary-button" onClick={() => setSeed(createHandwritingSeed())} disabled={!hasText} title="Alle Zeichen mit neuen natürlichen Abweichungen erzeugen">
               <RefreshCw size={14} /> Neu variieren
@@ -484,7 +483,7 @@ export function TextToHandwritingDialog({
             <HandwritingPreview result={result} pageWidth={previewWidth} pageHeight={previewHeight} paperStyle={paperStyle} squareMm={squareMm} />
             {!hasText && <div className="tth-paper__empty"><PenLine size={24} /><span>Deine Vorschau erscheint hier</span></div>}
           </div>
-          {fitToPage && hasText && result.fontSizeUsed < fontSize && <p className="tth-note" data-i18n-ignore>{uiText(`Für den verfügbaren Platz automatisch auf ${result.fontSizeUsed} px angepasst.`, `Automatically reduced to ${result.fontSizeUsed} px to fit the available space.`)}</p>}
+          {fitToPage && hasText && result.fontSizeUsed < fontSize && <p className="tth-note" data-i18n-ignore>{uiFormat('Für den verfügbaren Platz automatisch auf {p1} px angepasst.', 'Automatically reduced to {p1} px to fit the available space.', { p1: result.fontSizeUsed })}</p>}
 
           <div className="tth-letters" role="status" data-tth-letters={!samplesReady ? 'loading' : trainedLetters ? 'trained' : 'none'}>
             {!samplesReady ? (
@@ -510,7 +509,7 @@ export function TextToHandwritingDialog({
               <div className="tth-card is-warning">
                 <CircleAlert size={16} aria-hidden="true" />
                 <div>
-                  <strong data-i18n-ignore>{uiText(`${coverage.personal.length} von ${coverage.personal.length + coverage.fallback.length} Zeichen aus deiner Schrift`, `${coverage.personal.length} of ${coverage.personal.length + coverage.fallback.length} characters from your handwriting`)}</strong>
+                  <strong data-i18n-ignore>{uiFormat('{p1} von {p2} Zeichen aus deiner Schrift', '{p1} of {p2} characters from your handwriting', { p1: coverage.personal.length, p2: coverage.personal.length + coverage.fallback.length })}</strong>
                   <span>Diese Zeichen fehlen im Training und erscheinen in Schulschrift:</span>
                   <span className="tth-chips" data-tth-fallback>{formatList(coverage.fallback).map((char) => <kbd key={char}>{char}</kbd>)}{coverage.fallback.length > 14 && <kbd>…</kbd>}</span>
                 </div>
@@ -521,7 +520,7 @@ export function TextToHandwritingDialog({
                 <CircleCheck size={16} aria-hidden="true" />
                 <div>
                   <strong>{hasText ? 'Alle Zeichen stammen aus deiner Schrift' : 'Deine Buchstaben sind bereit'}</strong>
-                  <span data-i18n-ignore>{uiText(`${trainedLetters} trainierte Buchstaben`, `${trainedLetters} trained letters`)}</span>
+                  <span data-i18n-ignore>{uiFormat('{p1} trainierte Buchstaben', '{p1} trained letters', { p1: trainedLetters })}</span>
                 </div>
                 <button type="button" className="secondary-button" onClick={onRequestTraining}>Training öffnen</button>
               </div>
@@ -538,7 +537,7 @@ export function TextToHandwritingDialog({
               <CircleAlert size={16} aria-hidden="true" />
               <div>
                 <strong>Der Text passt nicht auf diese Seite</strong>
-                <span data-i18n-ignore>{uiText(`${result.overflowCharacters} Zeichen haben keinen Platz. Wähle den Seitenanfang, verkleinere die Schrift oder kürze den Text.`, `${result.overflowCharacters} characters do not fit. Choose the top of the page, make the writing smaller or shorten the text.`)}</span>
+                <span data-i18n-ignore>{uiFormat('{p1} Zeichen haben keinen Platz. Wähle den Seitenanfang, verkleinere die Schrift oder kürze den Text.', '{p1} characters do not fit. Choose the top of the page, make the writing smaller or shorten the text.', { p1: result.overflowCharacters })}</span>
               </div>
             </div>}
             {(learningError || (previewError && hasText)) && <p className="tth-note is-error" role="alert">{learningError || previewError}</p>}
@@ -548,7 +547,7 @@ export function TextToHandwritingDialog({
               }} />
               <span>
                 <b>Automatisch aus Notizen lernen</b>
-                <small data-i18n-ignore>{learning.busy ? uiText('Lernt gerade aus deinen Notizen …', 'Learning from your notes …') : learning.observationCount ? uiText(`${learning.pageCount} Handschriftseiten ausgewertet, nur auf diesem Gerät.`, `${learning.pageCount} handwritten pages analysed, on this device only.`) : uiText('Schreibe wie gewohnt; FaNotes lernt lokal auf diesem Gerät.', 'Write as usual; FaNotes learns locally on this device.')}</small>
+                <small data-i18n-ignore>{learning.busy ? uiText('Lernt gerade aus deinen Notizen …', 'Learning from your notes …') : learning.observationCount ? uiFormat('{p1} Handschriftseiten ausgewertet, nur auf diesem Gerät.', '{p1} handwritten pages analysed, on this device only.', { p1: learning.pageCount }) : uiText('Schreibe wie gewohnt; FaNotes lernt lokal auf diesem Gerät.', 'Write as usual; FaNotes learns locally on this device.')}</small>
               </span>
             </label>}
           </div>

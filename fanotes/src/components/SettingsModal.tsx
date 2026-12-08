@@ -47,7 +47,7 @@ import {
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { getUiLocale, translateUiText, uiText } from '../i18n'
+import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -1015,7 +1015,7 @@ export function SettingsModal({
                         <button
                           type="button"
                           key={color}
-                          aria-label={uiText(`Akzent ${colorSwatchName(color)}`, `Accent ${colorSwatchName(color)}`)}
+                          aria-label={uiFormat('Akzent {p1}', 'Accent {p1}', { p1: colorSwatchName(color) })}
                           className={settings.accent === color ? 'active' : ''}
                           style={{ '--swatch': color, '--swatch-contrast': bestContrastText(color) } as React.CSSProperties}
                           onClick={() => update('accent', color)}

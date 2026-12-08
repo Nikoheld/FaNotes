@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, EyeOff, MoreHorizontal, PanelTop, Plus } from 'lucide-react'
-import { translateUiText, uiText } from '../i18n'
+import { translateUiText, uiText, uiFormat } from '../i18n'
 import { toolbarItemAllowed, toolbarSurface, type ToolbarItemDef, type ToolbarPlace, type ToolbarSurfaceId } from '../lib/toolbar/registry'
 import { moveLayoutItem, nudgeLayoutItem, stateOf, type LayoutState, type ResolvedSurface } from '../lib/toolbar/profiles'
 import { toolbarItemIcon } from './toolbarItemIcons'
@@ -85,9 +85,9 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
     const place = state.placement[id]
     const group = state.order.filter((candidate) => state.placement[candidate] === place)
     const label = item ? itemLabel(item) : id
-    if (place === 'hidden') return uiText(`${label}: ausgeblendet`, `${label}: hidden`)
+    if (place === 'hidden') return uiFormat('{p1}: ausgeblendet', '{p1}: hidden', { p1: label })
     const where = place === 'bar' ? uiText('in der Leiste', 'on the bar') : uiText('im Menü „Mehr“', 'in the “More” menu')
-    return uiText(`${label}: ${where}, Position ${group.indexOf(id) + 1} von ${group.length}`, `${label}: ${where}, position ${group.indexOf(id) + 1} of ${group.length}`)
+    return uiFormat('{p1}: {p2}, Position {p3} von {p4}', '{p1}: {p2}, position {p3} of {p4}', { p1: label, p2: where, p3: group.indexOf(id) + 1, p4: group.length })
   }
 
   const apply = (next: LayoutState, id: string, focus: string) => {

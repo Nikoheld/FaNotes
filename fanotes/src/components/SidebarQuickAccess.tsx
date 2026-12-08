@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { uiText } from '../i18n'
+import { uiText, uiFormat } from '../i18n'
 import { ChevronDown, ChevronRight, Clock, File, FileText, Pin, PinOff } from 'lucide-react'
 
 export type QuickAccessNote = { path: string; title: string }
@@ -50,7 +50,7 @@ export function SidebarQuickAccess({ pinned, recent, activePath, storageKey, onO
                   <span>{note.title}</span>
                 </button>
                 {id === 'pinned' && (
-                  <button type="button" className="quick-access__unpin" aria-label={uiText(`${note.title} lösen`, `Unpin ${note.title}`)} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
+                  <button type="button" className="quick-access__unpin" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
                     <PinOff size={12} aria-hidden="true" />
                   </button>
                 )}

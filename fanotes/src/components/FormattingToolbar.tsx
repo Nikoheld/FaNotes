@@ -32,7 +32,7 @@ import {
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { editorFormatStore } from '../lib/wordEditing'
 import { createPortal } from 'react-dom'
-import { uiText } from '../i18n'
+import { uiFormat, uiText } from '../i18n'
 import { operandsForButton, simpleLatexSnippet, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import type { MarkdownFormatAction } from './MarkdownEditor'
 import { ToolbarMenu } from './ToolbarMenu'
@@ -86,12 +86,17 @@ type ActionEntry = {
 }
 
 /** Singular and plural of the table grid cell label ("1 Zeile und 1 Spalte"). */
-export const tableGridLabel = (rows: number, columns: number) => (
-  uiText(
-    `Tabelle mit ${rows} ${rows === 1 ? 'Zeile' : 'Zeilen'} und ${columns} ${columns === 1 ? 'Spalte' : 'Spalten'} einfügen`,
-    `Insert table with ${rows} ${rows === 1 ? 'row' : 'rows'} and ${columns} ${columns === 1 ? 'column' : 'columns'}`,
-  )
-)
+export const tableGridLabel = (rows: number, columns: number) => {
+  const values = { p1: rows, p2: columns }
+  if (rows === 1) {
+    return columns === 1
+      ? uiText('Tabelle mit 1 Zeile und 1 Spalte einfügen', 'Insert table with 1 row and 1 column')
+      : uiFormat('Tabelle mit 1 Zeile und {p2} Spalten einfügen', 'Insert table with 1 row and {p2} columns', values)
+  }
+  return columns === 1
+    ? uiFormat('Tabelle mit {p1} Zeilen und 1 Spalte einfügen', 'Insert table with {p1} rows and 1 column', values)
+    : uiFormat('Tabelle mit {p1} Zeilen und {p2} Spalten einfügen', 'Insert table with {p1} rows and {p2} columns', values)
+}
 
 /** Heading levels live in one menu so the bar shows no digits. */
 const HEADINGS: ActionEntry[] = [

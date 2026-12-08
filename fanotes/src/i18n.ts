@@ -89,6 +89,15 @@ export const uiText = (german: string, english: string): string => {
   return catalog?.[german] ?? english
 }
 
+/**
+ * `uiText` for a sentence with values (names, counts): the German source holds `{p1}`, `{p2}` placeholders and is the
+ * catalog key, so fr and it get a real translation instead of the English fallback. Never build the key with a template
+ * literal (`check-ui-text-dynamic` fails on it); choose between two keys for singular and plural.
+ */
+export const uiFormat = (german: string, english: string, values: Readonly<Record<string, string | number | null | undefined>>): string => (
+  uiText(german, english).replace(/\{(p\d+)\}/gu, (_, name: string) => String(values[name] ?? ''))
+)
+
 /** German or English text for places that only ship those two (templates, files written to disk): fr and it use English. */
 export function getUiContentLanguage(): 'de' | 'en' {
   return activeLanguage === 'de' ? 'de' : 'en'
@@ -105,6 +114,12 @@ export function getUiLanguage(): UiLanguage {
 
 export function getUiLocale(): 'de-CH' | 'en-US' | 'fr-CH' | 'it-CH' {
   return activeLanguage === 'de' ? 'de-CH' : activeLanguage === 'fr' ? 'fr-CH' : activeLanguage === 'it' ? 'it-CH' : 'en-US'
+}
+
+/** Locale for dates and times in the UI language; English keeps the day/month order (en-GB) the app always used. */
+export function getUiDateLocale(): 'de-CH' | 'en-GB' | 'fr-CH' | 'it-CH' {
+  const locale = getUiLocale()
+  return locale === 'en-US' ? 'en-GB' : locale
 }
 
 export function getUiLanguagePreference(): UiLanguagePreference {

@@ -1,6 +1,6 @@
 import { Check, Clock, Cloud, CloudOff, Copy, KeyRound, Laptop, LoaderCircle, LogOut, Mail, RefreshCw, Share2, ShieldCheck, Smartphone, Trash2, TriangleAlert, UserPlus, UserRound } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { getUiLocale, translateUiText, uiText } from '../i18n'
+import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { failedLabel, syncStatusLabel } from '../lib/sync/status'
 import { userShares } from '../lib/sync/userShares'
@@ -227,7 +227,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <p data-i18n-ignore>{syncState.vaultSync !== false ? `${translateUiText(syncStatusLabel(syncState))} · ${uiText('Zuletzt', 'Last synced')}: ${formatWhen(syncState.lastSyncAt)}` : translateUiText('Cloud-Sync ist aus – das Konto bleibt für Freigaben angemeldet.')}</p>
                 {syncState.error && <p className="sync-status-error">{syncState.error}</p>}
                 {(syncState.formatHeld ?? 0) > 0 && <p className="sync-status-format-held" data-i18n-ignore>{uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}</p>}
-                {usage && <p data-i18n-ignore>{uiText(`${usage.files} Dateien · ${formatBytes(usage.bytes)} von ${formatBytes(usage.quotaBytes)}`, `${usage.files} ${usage.files === 1 ? 'file' : 'files'} · ${formatBytes(usage.bytes)} of ${formatBytes(usage.quotaBytes)}`)}</p>}
+                {usage && <p data-i18n-ignore>{(usage.files === 1 ? uiFormat('1 Datei · {p2} von {p3}', '1 file · {p2} of {p3}', { p2: formatBytes(usage.bytes), p3: formatBytes(usage.quotaBytes) }) : uiFormat('{p1} Dateien · {p2} von {p3}', '{p1} files · {p2} of {p3}', { p1: usage.files, p2: formatBytes(usage.bytes), p3: formatBytes(usage.quotaBytes) }))}</p>}
                 {usage && <div className="sync-usage-bar" aria-hidden><span style={{ width: `${usagePercent}%` }} /></div>}
               </div>
               <div className="update-actions">
@@ -239,7 +239,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <div className="setting-copy">
                   <span><TriangleAlert size={14} /> Notizen eines anderen Kontos</span>
                   <small data-i18n-ignore>{syncState.foreignVault
-                    ? uiText(`Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „${syncState.foreignVault}“ synchronisiert. Cloud-Sync bleibt aus, damit sie nicht in dieses Konto kopiert werden. Schalte ihn nur ein, wenn sie in dieses Konto gehören.`, `The notes on this device were last synced with the account “${syncState.foreignVault}”. Cloud sync stays off so they are not copied into this account. Only turn it on if they belong to this account.`)
+                    ? uiFormat('Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „{p1}“ synchronisiert. Cloud-Sync bleibt aus, damit sie nicht in dieses Konto kopiert werden. Schalte ihn nur ein, wenn sie in dieses Konto gehören.', 'The notes on this device were last synced with the account “{p1}”. Cloud sync stays off so they are not copied into this account. Only turn it on if they belong to this account.', { p1: syncState.foreignVault })
                     : uiText('Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, damit sie nicht in dieses Konto kopiert werden. Schalte ihn nur ein, wenn sie in dieses Konto gehören.', 'The notes on this device were last synced with another account. Cloud sync stays off so they are not copied into this account. Only turn it on if they belong to this account.')}</small>
                 </div>
               </div>
@@ -297,7 +297,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
             {sharesState.shares.map((share) => (
               <div key={share.id} className="setting-row">
                 <div className="setting-copy">
-                  <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiText(`an ${share.peer}`, `to ${share.peer}`) : uiText(`von ${share.peer}`, `from ${share.peer}`)}</span>
+                  <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiFormat('an {p1}', 'to {p1}', { p1: share.peer }) : uiFormat('von {p1}', 'from {p1}', { p1: share.peer })}</span>
                   <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? ` · ${share.problem}` : ''}</small>
                 </div>
                 <div className="setting-control">
@@ -332,7 +332,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 {syncState.failed.slice(0, 50).map((item) => (
                   <li key={item.path}><strong>{item.path}</strong><small>{item.reason}</small></li>
                 ))}
-                {syncState.failed.length > 50 && <li><small>{uiText(`… und ${syncState.failed.length - 50} weitere`, `… and ${syncState.failed.length - 50} more`)}</small></li>}
+                {syncState.failed.length > 50 && <li><small>{uiFormat('… und {p1} weitere', '… and {p1} more', { p1: syncState.failed.length - 50 })}</small></li>}
               </ul>
             </div>
           )}

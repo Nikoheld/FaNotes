@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { Copy, PanelTop, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
-import { translateUiText, uiText } from '../i18n'
+import { translateUiText, uiText, uiFormat } from '../i18n'
 import { TOOLBAR_SURFACES, type ToolbarSurfaceId } from '../lib/toolbar/registry'
 import {
   DEFAULT_PROFILE_ID, assignFolder, autoSubjectsEnabled, createProfile, deleteProfile, diffFromLayout, foldersOfProfile,
@@ -35,8 +35,8 @@ function NewProfileForm({ onCreate, onCancel, initial = '' }: { onCreate: (name:
 
 function whereLabel(active: ActiveProfile, doc: ToolbarDoc) {
   const name = profileName(doc, active.id)
-  if (active.source === 'auto') return uiText(`Automatisch: ${name}`, `Automatic: ${translateUiText(name)}`)
-  return active.folder ? uiText(`${name} (Ordner ${active.folder})`, `${translateUiText(name)} (folder ${active.folder})`) : translateUiText(name)
+  if (active.source === 'auto') return uiFormat('Automatisch: {p1}', 'Automatic: {p1}', { p1: translateUiText(name) })
+  return active.folder ? uiFormat('{p1} (Ordner {p2})', '{p1} (folder {p2})', { p1: translateUiText(name), p2: active.folder }) : translateUiText(name)
 }
 
 type DialogProps = {
@@ -87,7 +87,9 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
   }
 
   const surfaceHasChanges = builtin ? overridden : Boolean(diff && (diff.order || diff.hidden || diff.more || diff.bar))
-  const activeText = uiText(`${activePath ? 'Aktiv für diese Notiz' : 'Aktiv'}: ${whereLabel(active, doc)}`, `${activePath ? 'Active for this note' : 'Active'}: ${whereLabel(active, doc)}`)
+  const activeText = activePath
+    ? uiFormat('Aktiv für diese Notiz: {p1}', 'Active for this note: {p1}', { p1: whereLabel(active, doc) })
+    : uiFormat('Aktiv: {p1}', 'Active: {p1}', { p1: whereLabel(active, doc) })
 
   return (
     <DialogFrame
@@ -156,7 +158,7 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
           {builtin && overridden && <button type="button" className="secondary-button" title="Verwirft deine Änderungen an diesem Fachprofil" onClick={removeProfile}><RotateCcw size={14} /> Original wiederherstellen</button>}
         </div>
         {naming === 'new' && <NewProfileForm onCreate={createFromCurrent} onCancel={() => setNaming(null)} />}
-        {naming === 'duplicate' && <NewProfileForm initial={uiText(`${profileName(doc, effectiveId)} (Kopie)`, `${translateUiText(profileName(doc, effectiveId))} (copy)`)} onCreate={createFromCurrent} onCancel={() => setNaming(null)} />}
+        {naming === 'duplicate' && <NewProfileForm initial={uiFormat('{p1} (Kopie)', '{p1} (copy)', { p1: translateUiText(profileName(doc, effectiveId)) })} onCreate={createFromCurrent} onCancel={() => setNaming(null)} />}
         {naming === 'rename' && (
           <form className="tbd-new" onSubmit={(event) => { event.preventDefault(); onChange((current) => renameProfile(current, effectiveId, renameDraft)); setNaming(null) }}>
             <label htmlFor={`${titleId}-rename`}>Neuer Name</label>
@@ -209,12 +211,12 @@ export function ToolbarFolderDialog({ folder, doc, onChange, onClose, onCustomiz
   const effective = profileForPath(doc, folder, { includeSelf: true })
   const reason = (entry: typeof inherited) => {
     const name = profileName(doc, entry.id)
-    if (entry.source === 'auto') return uiText(`Automatisch: ${name}`, `Automatic: ${translateUiText(name)}`)
-    if (entry.source === 'explicit') return uiText(`${name} (Ordner ${entry.folder})`, `${translateUiText(name)} (folder ${entry.folder})`)
+    if (entry.source === 'auto') return uiFormat('Automatisch: {p1}', 'Automatic: {p1}', { p1: translateUiText(name) })
+    if (entry.source === 'explicit') return uiFormat('{p1} (Ordner {p2})', '{p1} (folder {p2})', { p1: translateUiText(name), p2: entry.folder })
     return translateUiText(name)
   }
   const options: Array<{ value: string; label: string; hint?: string }> = [
-    { value: 'inherit', label: 'Automatisch oder vom übergeordneten Ordner', hint: uiText(`Zurzeit: ${reason(inherited)}`, `Currently: ${reason(inherited)}`) },
+    { value: 'inherit', label: 'Automatisch oder vom übergeordneten Ordner', hint: uiFormat('Zurzeit: {p1}', 'Currently: {p1}', { p1: reason(inherited) }) },
     { value: DEFAULT_PROFILE_ID, label: 'Standard', hint: 'Ignoriert Fachprofile und Profile übergeordneter Ordner' },
     ...BUILTIN_PROFILES.map((entry) => ({ value: entry.id, label: entry.name })),
     ...namedProfiles(doc).map(([id, profile]) => ({ value: id, label: profile.name || id })),
@@ -242,7 +244,7 @@ export function ToolbarFolderDialog({ folder, doc, onChange, onClose, onCustomiz
         </>
       )}
     >
-      <p className="tbd-note" role="status"><span data-i18n-ignore="">{uiText(`Gilt jetzt: ${reason(effective)}`, `Applies now: ${reason(effective)}`)}</span></p>
+      <p className="tbd-note" role="status"><span data-i18n-ignore="">{uiFormat('Gilt jetzt: {p1}', 'Applies now: {p1}', { p1: reason(effective) })}</span></p>
       <p className="dialog-frame__lede">Alle Notizen in diesem Ordner und seinen Unterordnern nutzen das gewählte Profil. Ein Unterordner mit eigenem Profil geht vor.</p>
       <div className="tbd-choices" role="radiogroup" aria-label="Profil für diesen Ordner">
         {options.map((option) => (
