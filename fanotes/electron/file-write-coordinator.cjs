@@ -10,6 +10,7 @@
 //   a pack, not the logical note).
 
 const path = require('node:path')
+const { createKeyedQueue } = require('./keyed-queue.cjs')
 
 function isInsideRoot(root, candidate) {
   const relative = path.relative(root, candidate)
@@ -18,7 +19,7 @@ function isInsideRoot(root, candidate) {
 
 function createFileWriteCoordinator() {
   const fileWriteQueues = new Map()
-  const logicalFileWriteQueues = new Map()
+  const logicalFileWriteQueues = createKeyedQueue()
   const fileMutationBarriers = new Map()
   let nextFileMutationBarrierId = 1
 
@@ -95,18 +96,11 @@ function createFileWriteCoordinator() {
   }
 
   function queueLogicalFileWrite(vaultPath, vaultGeneration, relativePath, operation) {
-    const key = `${vaultGeneration}\0${vaultPath}\0${relativePath}`
-    const previous = logicalFileWriteQueues.get(key) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(operation)
-    logicalFileWriteQueues.set(key, next)
-    next.finally(() => {
-      if (logicalFileWriteQueues.get(key) === next) logicalFileWriteQueues.delete(key)
-    }).catch(() => {})
-    return next
+    return logicalFileWriteQueues.run(`${vaultGeneration}\0${vaultPath}\0${relativePath}`, operation)
   }
 
   /** Every write accepted so far that has not finished (for an orderly shutdown or reset). */
-  const pendingWrites = () => [...fileWriteQueues.values(), ...logicalFileWriteQueues.values()]
+  const pendingWrites = () => [...fileWriteQueues.values(), ...logicalFileWriteQueues.pending()]
 
   return { beginFileMutationBarrier, pendingWrites, queueFileWrite, queueLogicalFileWrite }
 }
