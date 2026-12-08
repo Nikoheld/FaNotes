@@ -21,6 +21,8 @@ on:
       - 'fanotes/scripts/check-backup-browser.mjs'
       - 'fanotes/scripts/check-note-backup-*.mjs'
       - 'fanotes/scripts/check-night-backups.mjs'
+      - 'fanotes/scripts/check-server-backup-settings.mjs'
+      - 'fanotes/src/lib/serverBackupSettings.ts'
       - '.github/workflows/data-integrity.yml'
   workflow_dispatch:
 
@@ -61,3 +63,4 @@ jobs:
       - run: npm run check:note-backup-actions
       - run: npm run check:note-backup-roundtrip
       - run: node scripts/check-night-backups.mjs
+      - run: node scripts/check-server-backup-settings.mjs
