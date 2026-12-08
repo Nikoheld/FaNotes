@@ -1833,21 +1833,6 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return true
     }
 
-    fun revealRange(start: Int, end: Int) {
-        if (!textMode) setTextMode(true)
-        val length = editor.text?.length ?: 0
-        val from = start.coerceIn(0, length)
-        val to = end.coerceIn(from, length)
-        editor.requestFocus()
-        editor.setSelection(from, to)
-        editor.post {
-            val layout = editor.layout ?: return@post
-            val safe = from.coerceAtMost(layout.text.length)
-            val top = layout.getLineTop(layout.getLineForOffset(safe))
-            editor.scrollTo(0, ch.fasrv.fanotes.desk.revealScrollTop(top, editor.paddingTop))
-        }
-    }
-
     fun revealLine(line: Int) {
         val sourceOffset = ch.fasrv.fanotes.desk.revealLineStart(sourceMarkdown, line)
         revealSourceOffset(sourceOffset)
@@ -2123,46 +2108,6 @@ class NotePageView(context: Context) : FrameLayout(context) {
             val top = layout.getLineTop(layout.getLineForOffset(safe))
             editor.scrollTo(0, (top - editor.paddingTop).coerceAtLeast(0))
         }
-    }
-
-    private fun indentLines(outdent: Boolean) {
-        if (!textMode) setTextMode(true)
-        editor.indentSelection(outdent)
-    }
-
-    private fun moveLines(forward: Boolean) {
-        if (!textMode) setTextMode(true)
-        editor.moveSelection(forward)
-    }
-
-    private fun commentLines() {
-        if (!textMode) setTextMode(true)
-        editor.toggleComment()
-    }
-
-    private fun jumpBracket() {
-        if (!textMode) setTextMode(true)
-        editor.jumpToMatchingBracket()
-    }
-
-    private fun selectLine() {
-        if (!textMode) setTextMode(true)
-        editor.selectCurrentLine()
-    }
-
-    private fun insertIndentedNewline() {
-        if (!textMode) setTextMode(true)
-        editor.insertIndentedBreak()
-    }
-
-    private fun insertBlank() {
-        if (!textMode) setTextMode(true)
-        editor.insertBlankLine()
-    }
-
-    private fun deleteCurrentLines() {
-        if (!textMode) setTextMode(true)
-        editor.deleteLines()
     }
 
     private fun format(action: String) {
