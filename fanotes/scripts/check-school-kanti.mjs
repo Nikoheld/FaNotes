@@ -140,6 +140,33 @@ try {
   assert.equal(store.size, 0, 'unlinked: the cache is gone')
   assert.deepEqual(shown.at(-1), [false, -1])
 
+  // An expired Kanti+ link (the server's needsReauth) is not an unlink: the cached schedule and the compared state stay,
+  // so the changes that happened meanwhile are announced after the sign-in and the calendar does not go blank.
+  {
+    const source = await server.ssrLoadModule('/src/lib/schulnetz/source.ts')
+    const cache = new Map()
+    const memory = { getItem: (key) => cache.get(key) ?? null, setItem: (key, value) => { cache.set(key, value) }, removeItem: (key) => { cache.delete(key) } }
+    let status = { linked: true, needsReauth: false, revision: 1 }
+    let body = base
+    const notices = []
+    const shownStates = []
+    const expiring = controller.createSchoolSync({
+      source: source.serverSchoolSource(() => ({ Authorization: 'Bearer x' }), () => 'acc', async (route) => (route === '/status' ? status : body)),
+      storage: memory, prefs: () => ({ ...prefs }), notify: (n) => notices.push(n), today: () => today,
+      onChange: (snap, isLinked) => shownStates.push([isLinked, snap ? snap.events.length : -1]),
+    })
+    await expiring.refresh({ force: true })
+    assert.ok(cache.has(controller.SCHOOL_STORAGE_KEY), 'a linked account caches the schedule')
+    status = { linked: true, needsReauth: true, revision: 1 }
+    await expiring.refresh({ force: true })
+    assert.ok(cache.has(controller.SCHOOL_STORAGE_KEY), 'an expired link keeps the cached schedule and state')
+    assert.deepEqual(shownStates.at(-1), [true, 2], 'an expired link still shows the cached schedule')
+    status = { linked: true, needsReauth: false, revision: 2 }
+    body = { ...base, revision: 2, grades: [...base.grades, grade('g9', 'Latein', 5)] }
+    await expiring.refresh({ force: true })
+    assert.equal(notices.length, 1, 'after the sign-in the grade that arrived meanwhile is announced')
+  }
+
   // wiring
   const read = (file) => readFileSync(join(root, file), 'utf8')
   assert.match(read('src/App.tsx'), /useSchoolSync\(\{ settingsRef, accountId/u)
