@@ -167,7 +167,12 @@ export const builtinProfile = (id: string): ToolbarProfile | undefined => {
 export const normalizeFolderName = (name: string): string => {
   let text = name.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/ß/gu, 'ss').replace(/&/gu, ' und ')
   text = text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-  text = text.replace(/^\d{1,2}[a-z]? /u, '').replace(/ \d{1,2}[a-z]?$/u, '')
+  // A school year ("Mathe 2026", "Mathe 2025/26" becomes "mathe 2025 26") goes the same way, one number after the other.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const stripped = text.replace(/^(?:\d{1,2}[a-z]?|(?:19|20)\d{2}) /u, '').replace(/ (?:\d{1,2}[a-z]?|(?:19|20)\d{2})$/u, '')
+    if (stripped === text) break
+    text = stripped
+  }
   return text.trim()
 }
 
