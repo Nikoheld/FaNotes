@@ -6964,6 +6964,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
       return
     }
+    // An export borrows the live sheet and puts the saved model back when it is done: a stroke started meanwhile
+    // would be dropped by that restore (so it is not buffered for a replay either).
+    if (exportingCanvasRef.current || restoringCanvasRef.current) return
     if (!inkReadyRef.current) {
       // Still restoring: keep a pen or mouse stroke and replay it when the page is ready.
       const pointerType = event.pointerType
@@ -6984,9 +6987,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return
     }
-    // An export borrows the live sheet and puts the saved model back when it is done: a stroke started meanwhile
-    // would be dropped by that restore.
-    if (exportingCanvasRef.current || restoringCanvasRef.current) return
     // The arrow of a collapsible block under the sheet opens or closes it, with a mouse press or a finger tap (never
     // the stylus, which inks). A mouse press starts no stroke; a finger keeps its pan and toggles on a short, still lift.
     if (event.pointerType !== 'pen') {

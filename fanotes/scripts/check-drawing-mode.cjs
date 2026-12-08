@@ -24,7 +24,9 @@ const overlayInteract = fs.readFileSync(path.join(root, 'src', 'lib', 'overlayIn
 const penPointer = fs.readFileSync(path.join(root, 'src', 'lib', 'penPointer.ts'), 'utf8')
 // The saved-ink open parser moved out of DrawingBoard into inkDocument.ts (f0cd2d63).
 const inkDocument = fs.readFileSync(path.join(root, 'src', 'lib', 'inkDocument.ts'), 'utf8')
-const lockSource = [source, markdownEditor, paperCaret, inkMap, toolErase, inkPolicy, paperGrow, inkPaint, paperCanvas, defaults, appSource, drafting, bugReport, settingsModal, pdfInk, overlayInteract, penPointer, inkDocument].join('\n')
+// The stamp stroke (figure, graph, pictogram) is built by stampStrokeBase in inkBoardMath.ts.
+const inkBoardMath = fs.readFileSync(path.join(root, 'src', 'lib', 'inkBoardMath.ts'), 'utf8')
+const lockSource = [source, markdownEditor, paperCaret, inkMap, toolErase, inkPolicy, paperGrow, inkPaint, paperCanvas, defaults, appSource, drafting, bugReport, settingsModal, pdfInk, overlayInteract, penPointer, inkDocument, inkBoardMath].join('\n')
 
 const requiredBrushes = ['fineliner', 'pencil', 'marker', 'paintbrush', 'calligraphy', 'highlighter', 'watercolor', 'spray']
 const requiredEffects = ['solid', 'rainbow', 'aurora', 'sunset', 'ocean', 'gold', 'silver', 'neon']
@@ -53,7 +55,8 @@ const safeguards = [
   ["typeof raw.symbolId === 'string' && catalogs.symbolIds.has(raw.symbolId)", 'Piktogramm-Validierung beim Laden'],
   ['symbolIds: artSymbolIds as ReadonlySet<string>', 'Piktogrammkatalog geht an den Lade-Parser'],
   ['context.stroke(new Path2D(path))', 'auflösungsunabhängige Vektordarstellung'],
-  ["purpose: 'art',\n        brush: 'fineliner'", 'direkte Piktogramm-Platzierung'],
+  ["purpose: 'art' as const,\n  brush: 'fineliner' as const", 'direkte Piktogramm-Platzierung: Stempel sind Kunst-Striche mit Fineliner'],
+  ["...stampStrokeBase(firstPoint, artSymbolSize, stampInk(), strokeTextureSeed(performance.now(), event.pointerId)),\n        symbolId: activeArtSymbol.id", 'direkte Piktogramm-Platzierung: ein Tipp setzt das gewählte Piktogramm'],
   ["updateTranscript: gestureToolRef.current !== 'pen' || activeStroke?.purpose !== 'art'", 'kein unnötiger Erkennungsdurchlauf für Zeichnungen'],
   ['@media(max-width:640px){.lw-art-studio-body{grid-template-columns:1fr}', 'mobile Zeichenpalette'],
   ['@media(prefers-reduced-motion:reduce)', 'reduzierte Bewegung'],
