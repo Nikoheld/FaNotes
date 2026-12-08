@@ -182,6 +182,7 @@ check-send-data-server.mjs
 check-paper-square.mjs
 check-empty-ink-save.mjs
 check-addons.mjs
+check-web-vault-fixes.mjs
 check-homework-day.mjs
 check-search-excerpt.mjs
 check-remote-support-session.mjs
