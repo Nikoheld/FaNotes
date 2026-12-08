@@ -318,11 +318,12 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
 
   // Word keeps page size and margins per section: a paragraph's w:sectPr ends a section, the body's own w:sectPr is the last one.
   let count = 0
+  let truncated = false
   const sections = [{ sectPr: null, blocks: [] }]
   const addBlock = (html) => sections[sections.length - 1].blocks.push(html)
   for (const node of body.children) {
     count += 1
-    if (count > MAX_PARAGRAPHS) break
+    if (count > MAX_PARAGRAPHS) { truncated = true; break }
     if (node.name === 'w:p') {
       addBlock(paragraphToHtml(node))
       const ended = child(child(node, 'w:pPr'), 'w:sectPr')
@@ -337,6 +338,12 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
   }
   sections[sections.length - 1].sectPr = childrenNamed(body, 'w:sectPr').pop() ?? null
   if (sections.length > 1 && !sections[sections.length - 1].blocks.length) sections.pop()
+  // The cap must not drop the rest of a huge document silently: say so on the last page and in the warnings.
+  const warnings = []
+  if (truncated) {
+    warnings.push('Das Dokument ist so lang, dass der Rest nicht umgewandelt wurde.')
+    addBlock(`<p style="font-weight:700;color:#c00000">${esc(warnings[0])}</p>`)
+  }
   const blocks = sections.flatMap((entry) => entry.blocks)
 
   // ---- page setup ----
@@ -376,7 +383,7 @@ p,h1,h2,h3,h4,h5,h6{margin:0 0 8pt;overflow-wrap:anywhere}
 h1,h2,h3,h4,h5,h6{break-after:avoid}
 img{max-width:100%}
 td p{margin-bottom:0}`
-  return { html: documentShell({ title, css, body: bodyHtml.join('\n') }), paragraphs: blocks.length, pageSize: { widthMm, heightMm } }
+  return { html: documentShell({ title, css, body: bodyHtml.join('\n') }), paragraphs: blocks.length, pageSize: { widthMm, heightMm }, warnings }
 }
 
 module.exports = { docxToHtml }

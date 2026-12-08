@@ -2,6 +2,7 @@ check-ai-provider-button.mjs
 check-all-direction-canvas.mjs
 check-android-recognition-host.mjs
 check-arrow-lock.mjs
+check-backup-browser.mjs
 check-beautify.mjs
 check-bug-grow-down.mjs
 check-bug-ink-shift.mjs

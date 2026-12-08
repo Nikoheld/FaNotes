@@ -14,6 +14,7 @@ import {
   formatMeasure,
   legendRows,
   measureValue,
+  mergeAnnotations,
   newAnnotationId,
   nextCalloutNumber,
   parseAnnotations,
@@ -126,33 +127,83 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
   const dirtyRef = useRef(false)
   const pathRef = useRef<string | null>(null)
 
+  const replace = useCallback((next: NoteAnnotation[]) => {
+    itemsRef.current = next
+    setItems(next)
+  }, [])
+
   // ---- persistence ---------------------------------------------------------
+  // `baseRef` is the list this editor last loaded from or wrote to the companion. A save merges it with what is on disk
+  // now, so a sync pull or another window that changed the annotations meanwhile is not overwritten.
+  const baseRef = useRef<NoteAnnotation[] | null>(null)
+  const retryRef = useRef(new Map<string, { list: NoteAnnotation[]; base: NoteAnnotation[] | null }>())
+  const retryTimerRef = useRef<number | null>(null)
+
+  const writeMerged = useCallback(async (target: string, list: NoteAnnotation[], base: NoteAnnotation[] | null) => {
+    let toWrite = list
+    if (base && typeof window.fanotes.readNoteCompanion === 'function') {
+      try {
+        const companion = await window.fanotes.readNoteCompanion(target)
+        toWrite = mergeAnnotations(base, list, parseAnnotations(companion?.annotations))
+      } catch {
+        toWrite = list
+      }
+    }
+    await window.fanotes.writeNoteAnnotations?.(target, toWrite)
+    return toWrite
+  }, [])
+
   const flush = useCallback(async () => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
+    // Edits of a note that was left while its save failed: try again, they must not be lost with the switch.
+    for (const [retryTarget, entry] of [...retryRef.current]) {
+      if (retryTarget === pathRef.current) {
+        // The note is open again: fold the unsaved edits into what is shown now.
+        retryRef.current.delete(retryTarget)
+        const folded = mergeAnnotations(entry.base, entry.list, itemsRef.current)
+        if (JSON.stringify(folded) !== JSON.stringify(itemsRef.current)) { replace(folded); dirtyRef.current = true }
+        continue
+      }
+      try {
+        await writeMerged(retryTarget, entry.list, entry.base)
+        retryRef.current.delete(retryTarget)
+      } catch {
+        if (retryTimerRef.current === null) retryTimerRef.current = window.setTimeout(() => { retryTimerRef.current = null; void flush() }, 4000)
+      }
+    }
     const target = loadedPathRef.current
     if (!target || !dirtyRef.current) return
     dirtyRef.current = false
+    const list = itemsRef.current
+    const base = baseRef.current
     try {
-      await window.fanotes.writeNoteAnnotations?.(target, itemsRef.current)
+      const written = await writeMerged(target, list, base)
+      if (pathRef.current !== target) return
+      if (itemsRef.current === list) {
+        baseRef.current = written
+        if (written !== list) replace(written)
+      } else {
+        baseRef.current = list
+      }
     } catch {
-      dirtyRef.current = true
+      if (pathRef.current === target) {
+        dirtyRef.current = true
+      } else {
+        retryRef.current.set(target, { list, base })
+        if (retryTimerRef.current === null) retryTimerRef.current = window.setTimeout(() => { retryTimerRef.current = null; void flush() }, 4000)
+      }
       setStatus('Speichern fehlgeschlagen.')
     }
-  }, [])
+  }, [replace, writeMerged])
 
   const queueSave = useCallback(() => {
     dirtyRef.current = true
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
     saveTimerRef.current = window.setTimeout(() => { saveTimerRef.current = null; void flush() }, SAVE_DELAY_MS)
   }, [flush])
-
-  const replace = useCallback((next: NoteAnnotation[]) => {
-    itemsRef.current = next
-    setItems(next)
-  }, [])
 
   /** Commit a change: one undo step, then save. `before` is the list the step starts from. */
   const commit = useCallback((next: NoteAnnotation[], before: NoteAnnotation[] = itemsRef.current) => {
@@ -187,6 +238,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
     pathRef.current = path
     void flush()
     loadedPathRef.current = null
+    baseRef.current = null
     historyRef.current = createAnnotationHistory()
     replace([])
     setSelectedId(null)
@@ -198,8 +250,10 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
     void window.fanotes.readNoteCompanion(path).then((companion) => {
       if (cancelled || pathRef.current !== path) return
       loadedPathRef.current = path
-      replace(parseAnnotations(companion?.annotations))
-    }).catch(() => { if (!cancelled) loadedPathRef.current = path })
+      const loaded = parseAnnotations(companion?.annotations)
+      baseRef.current = loaded
+      replace(loaded)
+    }).catch(() => { if (!cancelled) { loadedPathRef.current = path; baseRef.current = null } })
     return () => { cancelled = true }
   }, [flush, path, replace])
 
@@ -219,6 +273,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
         setHistoryTick((tick) => tick + 1)
         setSelectedId(null)
         setCompareId(null)
+        baseRef.current = incoming
         replace(incoming)
       }).catch(() => {})
     })

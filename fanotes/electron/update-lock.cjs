@@ -88,11 +88,45 @@ const tryAcquire = (filePath, maxAgeMs, details = {}, options = {}) => {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
     }
+    const seen = readRawLock(filePath)
     const holder = liveHolder(filePath, maxAgeMs, { alive, now })
     if (holder) return holder.pid === pid
-    fs.rmSync(filePath, { force: true })
+    removeStaleLock(filePath, seen)
   }
   return false
+}
+
+const readRawLock = (filePath) => {
+  try {
+    return fs.readFileSync(filePath)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Removes the lock only while it still has the content that was judged stale. The file is first moved to a unique
+ * name (atomic), so a second racer cannot delete a fresh lock another process created in between: if the moved file
+ * is not the stale one, it is put back and left alone.
+ */
+const removeStaleLock = (filePath, seen) => {
+  const moved = `${filePath}.stale.${process.pid}.${Date.now()}`
+  try {
+    fs.renameSync(filePath, moved)
+  } catch {
+    return
+  }
+  const content = readRawLock(moved)
+  if (seen && content && content.equals(seen)) {
+    fs.rmSync(moved, { force: true })
+    return
+  }
+  try {
+    fs.linkSync(moved, filePath)
+  } catch {
+    // someone else created a lock meanwhile; theirs wins and the moved copy is dropped
+  }
+  fs.rmSync(moved, { force: true })
 }
 
 const releaseIfOwned = (filePath, pid = process.pid) => {
