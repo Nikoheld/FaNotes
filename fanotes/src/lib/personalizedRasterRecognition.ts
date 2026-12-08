@@ -1,10 +1,7 @@
-import { ENGLISH_COMMON_WORDS } from '../../../src/data/englishLanguage'
-import { GERMAN_COMMON_WORDS } from '../../../src/data/germanLanguage'
 import { BASE_CATALOG } from '../../../src/data/catalog'
 import type { RecognitionLanguage } from '../../../src/lib/recognition'
 import type { Sample, Stroke } from '../../../src/types'
 import {
-  isExtendedNeuralContextWord,
   neuralCharacterSequenceScore,
   neuralCharacterSubwordScore,
   neuralWordContextWordsOfLength,
@@ -12,6 +9,7 @@ import {
   preserveWordCase,
   wordDistance,
 } from './neuralWordContext'
+import { clamp, isCommonWord, isKnownWord, lowerCaseForLanguage, recognitionLocale } from './personalizedRecognitionCore'
 import { loadSpellingWordContext } from './spelling'
 
 export type PersonalRasterSample = Pick<Sample, 'labelId' | 'label' | 'imageData'>
@@ -105,13 +103,8 @@ const RASTER_SEQUENCE_BEAM = 512
 const RASTER_BLIND_LANGUAGE_SEQUENCE_BEAM = 128
 const RASTER_BLIND_VISUAL_SEQUENCE_BEAM = 192
 const RASTER_BOUNDARIES_PER_CUT = 14
-const COMMON_WORDS = { de: GERMAN_COMMON_WORDS, en: ENGLISH_COMMON_WORDS }
 const CATALOG_BY_CHARACTER = new Map(BASE_CATALOG.map((entry) => [entry.char, entry]))
 const PERSONAL_CHARACTER_COST_CACHE = new WeakMap<RasterSegment, Map<string, number>>()
-
-const clamp = (value: number, minimum: number, maximum: number) => (
-  Math.max(minimum, Math.min(maximum, value))
-)
 
 const loadImage = async (source: string) => {
   const image = new Image()
@@ -619,7 +612,7 @@ const personalCostForCharacter = (segment: RasterSegment, char: string, language
   }
   const cached = cachedCosts.get(char)
   if (cached !== undefined) return cached
-  const locale = language === 'de' ? 'de-CH' : 'en-US'
+  const locale = recognitionLocale(language)
   const exact = segment.classes.find((entry) => entry.char === char)
   const folded = segment.classes.find((entry) => (
     entry.char.toLocaleLowerCase(locale) === char.toLocaleLowerCase(locale)
@@ -701,7 +694,7 @@ const fuseRasterSequence = (
   language: RecognitionLanguage,
   fullyConnected: boolean,
 ) => {
-  const locale = language === 'de' ? 'de-CH' : 'en-US'
+  const locale = recognitionLocale(language)
   const alignedNeural = alignNeuralCharacters(segments, neural, language)
   const alignedValue = alignedNeural.every(Boolean) ? alignedNeural.join('') : ''
   const neuralLengthVariants = neural.length === segments.length + 1
@@ -710,8 +703,7 @@ const fuseRasterSequence = (
       ? [neural.join('')]
       : []
   const dictionaryWord = (value: string) => {
-    const lower = value.toLocaleLowerCase(locale)
-    return COMMON_WORDS[language].has(lower) || isExtendedNeuralContextWord(lower, language)
+    return isKnownWord(value.toLocaleLowerCase(locale), language)
   }
   const exactGermanCompound = (value: string) => {
     if (language !== 'de') return false
@@ -767,7 +759,7 @@ const fuseRasterSequence = (
     const cost = scored.reduce((sum, entry) => sum + entry.cost, 0)
     const dictionary = dictionaryWord(value)
     const known = dictionary || exactGermanCompound(value)
-    const common = COMMON_WORDS[language].has(value.toLocaleLowerCase(locale))
+    const common = isCommonWord(value.toLocaleLowerCase(locale), language)
     const decisiveDisagreements = segments.filter((segment, index) => {
       const aligned = alignedNeural[index]
       if (!aligned || segment.classes[0].cost > 0.08) return false
@@ -1013,7 +1005,7 @@ const fuseRasterSequence = (
   // receives an expected transcription: all same-length entries compete and
   // are prefiltered only by their per-position raster distance. The bounded
   // final set avoids inflating every beam with the complete 30k-word bucket.
-  const vocabularyLocale = language === 'de' ? 'de-CH' : 'en-US'
+  const vocabularyLocale = recognitionLocale(language)
   const supportedVocabularyCharacters = segments.map((segment) => new Set(
     segment.classes.map((entry) => entry.char.toLocaleLowerCase(vocabularyLocale)),
   ))
@@ -1356,7 +1348,7 @@ const recognizePersonalRaster = (
       : fusion.text
     if (!rawLetters.length && text && /^\p{Ll}$/u.test(text[0])) {
       const lowerCost = personalCostForCharacter(state.segments[0], text[0], language)
-      const upper = text[0].toLocaleUpperCase(language === 'de' ? 'de-CH' : 'en-US')
+      const upper = text[0].toLocaleUpperCase(recognitionLocale(language))
       const upperCost = personalCostForCharacter(state.segments[0], upper, language)
       if (upper !== text[0] && upperCost <= lowerCost + 0.035) text = upper + text.slice(1)
     }
@@ -1376,7 +1368,7 @@ const recognizePersonalRaster = (
     const countPenalty = Math.min(...lengthPriors.map(({ count, weight }) => (
       Math.abs(targetCount - count) * weight
     )))
-    const foldedText = text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
+    const foldedText = lowerCaseForLanguage(text, language)
     const supportedRawDeletion = rawLetters.length === targetCount + 1 && rawLetters.some((_character, removed) => (
       (removed === 0 || removed === rawLetters.length - 1)
       && rawLetters.filter((_value, index) => index !== removed).join('')

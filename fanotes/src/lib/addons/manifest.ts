@@ -138,6 +138,7 @@ export const parseAddonManifest = (raw: unknown, options: { expectedId?: string 
 
   const id = asString(source.id, 64)
   if (!id) errors.push('Feld "id" fehlt.')
+  else if (typeof source.id === 'string' && source.id.trim().length > 64) errors.push('"id" ist länger als 64 Zeichen.')
   else if (!ADDON_ID_PATTERN.test(id)) errors.push(`"id" (${id}) darf nur Kleinbuchstaben, Ziffern und Bindestriche enthalten (2-64 Zeichen).`)
   if (options.expectedId && id && id !== options.expectedId) errors.push(`"id" (${id}) muss dem Ordnernamen (${options.expectedId}) entsprechen.`)
 
@@ -205,7 +206,26 @@ export const parseAddonManifest = (raw: unknown, options: { expectedId?: string 
 
 const versionParts = (value: string) => value.split('-')[0].split('.').map((part) => Number.parseInt(part, 10) || 0)
 
-/** Numeric dotted comparison; a pre-release suffix sorts before its release. */
+const isNumericIdentifier = (value: string) => /^\d+$/u.test(value)
+
+/** Pre-release precedence as in SemVer 2.0: dot-separated identifiers, numbers before words, a shorter list first. */
+const comparePreRelease = (left: string, right: string) => {
+  const a = left.split('.')
+  const b = right.split('.')
+  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+    const x = a[index]
+    const y = b[index]
+    if (x === y) continue
+    const xNumber = isNumericIdentifier(x)
+    const yNumber = isNumericIdentifier(y)
+    if (xNumber && yNumber) return Number(x) < Number(y) ? -1 : Number(x) > Number(y) ? 1 : 0
+    if (xNumber !== yNumber) return xNumber ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1
+}
+
+/** Numeric dotted comparison; a pre-release sorts before its release, and pre-releases order like SemVer. */
 export const compareAddonVersions = (left: string, right: string) => {
   const a = versionParts(left)
   const b = versionParts(right)
@@ -213,10 +233,10 @@ export const compareAddonVersions = (left: string, right: string) => {
     const diff = (a[index] ?? 0) - (b[index] ?? 0)
     if (diff !== 0) return diff < 0 ? -1 : 1
   }
-  const aPre = left.includes('-')
-  const bPre = right.includes('-')
-  if (aPre !== bPre) return aPre ? -1 : 1
-  return 0
+  const aPre = left.includes('-') ? left.slice(left.indexOf('-') + 1) : null
+  const bPre = right.includes('-') ? right.slice(right.indexOf('-') + 1) : null
+  if (aPre === null || bPre === null) return aPre === bPre ? 0 : aPre !== null ? -1 : 1
+  return comparePreRelease(aPre, bPre)
 }
 
 export const appSatisfiesMinVersion = (appVersion: string | undefined, minAppVersion: string | undefined) => {

@@ -16,6 +16,8 @@ data class WebSession(
 private val HEX_VALUE = Regex("""(?i)[a-f0-9]{4,}""")
 private val HEX_ID = Regex("""(?i)(?:^|[?&])id=([a-f0-9]{4,})""")
 private val HEX_TRANS = Regex("""(?i)(?:^|[?&])transid=([a-f0-9]{4,})""")
+private val HREF_ATTRIBUTE = Regex("""(?i)href\s*=\s*["']([^"']+)["']""")
+private val HREF_PAGE_ID = Regex("""(?i)(?:^|[?&])pageid=(\d+)""")
 private val PAGE_ID_QUERY = Regex("""(?i)(?:^|&)pageid=(\d+)""")
 private val PAGE_ID_HTML = Regex("""(?i)pageid=(\d+)""")
 private val IP_REJECTED_TEXT = listOf(
@@ -131,12 +133,12 @@ fun sessionIdsFromPage(finalUrl: String, html: String): PageSessionIds? {
 
 fun navigationTargets(html: String): List<NavTarget> {
     val text = html.replace("&amp;", "&").replace("&#38;", "&")
-    return Regex("""(?i)href\s*=\s*["']([^"']+)["']""").findAll(text).mapNotNull { match ->
+    return HREF_ATTRIBUTE.findAll(text).mapNotNull { match ->
         val href = match.groupValues[1]
         if (isForcedLogoutUrl(href)) return@mapNotNull null
-        val pageId = Regex("""(?i)(?:^|[?&])pageid=(\d+)""").find(href)?.groupValues?.get(1) ?: return@mapNotNull null
-        val id = Regex("""(?i)(?:^|[?&])id=([a-f0-9]{4,})""").find(href)?.groupValues?.get(1) ?: return@mapNotNull null
-        val transid = Regex("""(?i)(?:^|[?&])transid=([a-f0-9]{4,})""").find(href)?.groupValues?.get(1) ?: return@mapNotNull null
+        val pageId = HREF_PAGE_ID.find(href)?.groupValues?.get(1) ?: return@mapNotNull null
+        val id = HEX_ID.find(href)?.groupValues?.get(1) ?: return@mapNotNull null
+        val transid = HEX_TRANS.find(href)?.groupValues?.get(1) ?: return@mapNotNull null
         NavTarget(pageId, id, transid, href)
     }.toList()
 }

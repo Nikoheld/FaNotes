@@ -716,9 +716,11 @@ fun colorKeys(name: String): List<String> {
     return listOf(full, token).filter { it.isNotEmpty() }.distinct()
 }
 
+private val HEX_COLOR_SIX = Regex("^#[0-9a-f]{6}$")
+
 private fun hexColor(value: String): String? {
     val color = value.trim().lowercase()
-    return color.takeIf { Regex("^#[0-9a-f]{6}$").matches(it) }
+    return color.takeIf { HEX_COLOR_SIX.matches(it) }
 }
 
 fun overrideColor(name: String, overrides: Map<String, String>): String? {

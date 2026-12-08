@@ -47,16 +47,5 @@ private fun homeworkTaskJson(task: HomeworkTask): String = buildString {
     append(""","createdAt":${homeworkJson(task.createdAt)},"updatedAt":${homeworkJson(task.updatedAt)}}""")
 }
 
-private fun homeworkJson(value: String) = buildString {
-    append('"')
-    for (char in value) {
-        when (char) {
-            '\\' -> append("\\\\")
-            '"' -> append("\\\"")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            else -> append(char)
-        }
-    }
-    append('"')
-}
+/** `JSON.stringify` escaping: a raw tab or other control character made the whole publish body invalid JSON. */
+private fun homeworkJson(value: String) = ch.fasrv.fanotes.json.escapeJson(value)

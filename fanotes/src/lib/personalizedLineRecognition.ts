@@ -5,26 +5,20 @@ import type {
 import type { Stroke } from '../../../src/types'
 import type { RecognitionResources } from './handwritingDb'
 import type { NeuralTextRecognitionResult } from './neuralTextRecognition'
-import { ENGLISH_COMMON_WORDS } from '../../../src/data/englishLanguage'
-import { GERMAN_COMMON_WORDS } from '../../../src/data/germanLanguage'
-import { normalizeGermanSharpS } from '../../../src/lib/orthography'
 import { decideLetterSpans, spanSupportsCharacter } from '../../../src/lib/letterSegmentation'
-import { isExtendedNeuralContextWord, wordDistance } from './neuralWordContext'
+import { wordDistance } from './neuralWordContext'
+import {
+  isKnownWord,
+  knownWordRatio,
+  lowerCaseForLanguage,
+  recognitionLocale,
+  visibleCharacterCount,
+} from './personalizedRecognitionCore'
 import {
   fusePersonalizedTextRecognition,
   personalizedTextFusionSelectionScore,
   type PersonalizedTextRecognitionResult,
 } from './personalizedTextRecognition'
-
-const knownWordRatioForLine = (value: string, language: RecognitionLanguage) => {
-  const words = normalizeGermanSharpS(value)
-    .toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
-    .match(language === 'de' ? /[a-zäöü]{2,}/giu : /[a-z]{2,}/giu) ?? []
-  if (!words.length) return 0
-  const lexicon = language === 'de' ? GERMAN_COMMON_WORDS : ENGLISH_COMMON_WORDS
-  return words.filter((word) => lexicon.has(word) || isExtendedNeuralContextWord(word, language)).length /
-    words.length
-}
 
 export type PersonalizedLineRecognition = {
   tokens: RecognitionToken[]
@@ -183,7 +177,7 @@ const recognizePhysicallySeparatedWords = (
     }
 
     const neuralCounts = neuralWords.map((word) => (
-      Array.from(word).filter((character) => !/\s/u.test(character)).length
+      visibleCharacterCount(word)
     ))
     if (neuralCounts.some((count) => count === 0)) return []
     const measuredCounts = wordStrokes.map((ink, wordIndex) => {
@@ -366,8 +360,7 @@ export const recognizePersonalizedTextLine = async (
     return primary
   }
   const candidates: RecognitionToken[][] = []
-  const neuralCharacterCount = Array.from(neural.text)
-    .filter((character) => !/\s/u.test(character)).length
+  const neuralCharacterCount = visibleCharacterCount(neural.text)
   const neuralVisibleCharacters = Array.from(neural.text).filter((character) => !/\s/u.test(character))
   const neuralLetterCount = neuralVisibleCharacters.filter((character) => /^\p{L}$/u.test(character)).length
   const neuralExplicitMath = /[=+×÷√∫∑Σ∏Π∞^_]/u.test(neural.text)
@@ -421,8 +414,7 @@ export const recognizePersonalizedTextLine = async (
     const measured = recognition.estimatePenLiftTextCharacterCount(line.strokes)
     const neuralLine = neural.lines[lineIndex]
     if (!measured || !neuralLine) return measured
-    const visibleCharacters = Array.from(neuralLine.text)
-      .filter((character) => !/\s/u.test(character)).length
+    const visibleCharacters = visibleCharacterCount(neuralLine.text)
     const visibleWords = neuralLine.text.trim().split(/\s+/u).filter(Boolean).length
     // On a multi-word line the wide blank bands can be the only distinct ink
     // gaps. In that case the pen-lift estimator returns the number of words,
@@ -492,12 +484,12 @@ export const recognizePersonalizedTextLine = async (
       const primaryCountMismatch = Math.abs(primaryVisible.length - neuralCharacterCount)
       const hasDistinctPenLiftPrior = hasPersonalSequencePrior && penLiftCounts.some((count, index) => {
         if (!count) return false
-        const neuralCount = Array.from(neural.lines[index].text).filter((character) => !/\s/u.test(character)).length
+        const neuralCount = visibleCharacterCount(neural.lines[index].text)
         return count !== neuralCount && Math.abs(count - neuralCount) <= 2
       })
       const penLiftIntermediateDeltas = [...new Set(penLiftCounts.flatMap((count, index) => {
         if (!count) return []
-        const neuralCount = Array.from(neural.lines[index].text).filter((character) => !/\s/u.test(character)).length
+        const neuralCount = visibleCharacterCount(neural.lines[index].text)
         const difference = count - neuralCount
         return Math.abs(difference) === 2 ? [Math.sign(difference)] : []
       }))]
@@ -567,14 +559,13 @@ export const recognizePersonalizedTextLine = async (
       if (
         penLiftCounts.some((count, index) => {
           if (!count) return false
-          const neuralCount = Array.from(neural.lines[index].text).filter((character) => !/\s/u.test(character)).length
+          const neuralCount = visibleCharacterCount(neural.lines[index].text)
           return count !== neuralCount
         })
       ) {
         const hasLargePenLiftDisagreement = penLiftCounts.some((count, index) => {
           if (!count) return false
-          const neuralCount = Array.from(neural.lines[index].text)
-            .filter((character) => !/\s/u.test(character)).length
+          const neuralCount = visibleCharacterCount(neural.lines[index].text)
           return Math.abs(count - neuralCount) >= 2
         })
         // Deeper exact-count cuts are expensive and often identical. Run them
@@ -594,8 +585,7 @@ export const recognizePersonalizedTextLine = async (
       strategies.forEach((strategy) => {
         const hinted = physicalLines.flatMap((line, lineIndex) => {
           const neuralLine = neural.lines[lineIndex]
-          const neuralLineCharacterCount = Array.from(neuralLine.text)
-            .filter((character) => !/\s/u.test(character)).length
+          const neuralLineCharacterCount = visibleCharacterCount(neuralLine.text)
           const characterCount = strategy.penLift
             ? penLiftCounts[lineIndex] ?? neuralLineCharacterCount
             : Math.max(1, neuralLineCharacterCount + strategy.delta)
@@ -682,13 +672,11 @@ export const recognizePersonalizedTextLine = async (
       const fusedText = fusion.text.replace(/\s+/gu, '')
       const visibleEvidence = fusion.personalizedCharacters + fusion.neuralCharacters + fusion.classicalCharacters
       const literalPersonalRatio = fusion.personalizedCharacters / Math.max(1, visibleEvidence)
-      const literalLocale = language === 'de' ? 'de-CH' : 'en-US'
-      const normalizedLiteralText = literalText.toLocaleLowerCase(literalLocale)
-      const literalKnownWord = (language === 'de' ? GERMAN_COMMON_WORDS : ENGLISH_COMMON_WORDS)
-        .has(normalizedLiteralText) || isExtendedNeuralContextWord(normalizedLiteralText, language)
+      const normalizedLiteralText = lowerCaseForLanguage(literalText, language)
+      const literalKnownWord = isKnownWord(normalizedLiteralText, language)
       const literalPersonalSequenceBonus = (
         /^\p{L}{3,24}$/u.test(literalText)
-        && normalizedLiteralText === fusedText.toLocaleLowerCase(literalLocale)
+        && normalizedLiteralText === lowerCaseForLanguage(fusedText, language)
         && literalKnownWord
         && literalPersonalRatio >= 0.55
       ) ? literalPersonalRatio * 0.72 : 0
@@ -709,8 +697,8 @@ export const recognizePersonalizedTextLine = async (
     .sort((first, second) => second.score - first.score)
   let selected = ranked[0]
   const exactNeuralCandidate = ranked.find((entry) => (
-    entry.fusion.text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
-      === textFusionNeural.text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
+    lowerCaseForLanguage(entry.fusion.text, language)
+      === lowerCaseForLanguage(textFusionNeural.text, language)
   ))
   const selectedVisibleCharacters = selected
     ? selected.fusion.personalizedCharacters
@@ -767,12 +755,8 @@ export const recognizePersonalizedTextLine = async (
   // text prior, but the independent text-mode fusion often still provides a
   // complete personal word. Previously the invalid neural value disabled the
   // raster recognizer entirely, so the old mistake could veto the correction.
-  const rasterLocale = language === 'de' ? 'de-CH' : 'en-US'
-  const rasterKnownWord = (value: string) => {
-    const normalized = value.toLocaleLowerCase(rasterLocale)
-    return (language === 'de' ? GERMAN_COMMON_WORDS : ENGLISH_COMMON_WORDS).has(normalized)
-      || isExtendedNeuralContextWord(normalized, language)
-  }
+  const rasterLocale = recognitionLocale(language)
+  const rasterKnownWord = (value: string) => isKnownWord(lowerCaseForLanguage(value, language), language)
   // Preserve a syntactically valid raw line-model word even when it is a
   // name. A fallback fusion is a weaker prior: admit an unknown fallback only
   // when most of its letters came from the writer's model. Otherwise a
@@ -926,8 +910,8 @@ export const recognizePersonalizedTextLine = async (
             : strokeRasterKnownConsensus ? 0.18 : 0.14)
         && best.cutInk <= 0.45
         && (strokeRasterKnownConsensus || !priorLetters || wordDistance(
-          rasterText.toLocaleLowerCase(language),
-          priorLetters.toLocaleLowerCase(language),
+          lowerCaseForLanguage(rasterText, language),
+          lowerCaseForLanguage(priorLetters, language),
         ) <= 3)
         // A dictionary hit is linguistic evidence, not visual evidence. It
         // must never by itself authorize a raster rewrite (the old OR let a
@@ -985,11 +969,11 @@ export const recognizePersonalizedTextLine = async (
         : undefined
       const rasterCountTextConsensus = Boolean(
         countSupportedCandidate
-        && countSupportedCandidate.fusion.text.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
-          === rasterText.toLocaleLowerCase(language === 'de' ? 'de-CH' : 'en-US')
+        && lowerCaseForLanguage(countSupportedCandidate.fusion.text, language)
+          === lowerCaseForLanguage(rasterText, language)
         && wordDistance(
-          countSupportedCandidate.fusion.text.toLocaleLowerCase(language),
-          selected.fusion.text.toLocaleLowerCase(language),
+          lowerCaseForLanguage(countSupportedCandidate.fusion.text, language),
+          lowerCaseForLanguage(selected.fusion.text, language),
         ) <= 2,
       )
       if (
@@ -1120,7 +1104,7 @@ export const recognizePersonalizedTextLine = async (
         return (
           words.length >= 2 &&
           lineConfidence >= 80 &&
-          knownWordRatioForLine(neuralLine, language) >= 0.72 &&
+          knownWordRatio(neuralLine, language) >= 0.72 &&
           reliableRatio < 0.72
         ) ? [lineIndex] : []
       })
@@ -1164,10 +1148,8 @@ export const recognizePersonalizedTextLine = async (
     })
     if (replacedLine) {
       const rebuiltText = rebuiltLines.join('\n')
-      const visibleNeuralCharacters = Array.from(textFusionNeural.text)
-        .filter((character) => !/\s/u.test(character)).length
-      const visibleSelectedCharacters = Array.from(rebuiltText)
-        .filter((character) => !/\s/u.test(character)).length
+      const visibleNeuralCharacters = visibleCharacterCount(textFusionNeural.text)
+      const visibleSelectedCharacters = visibleCharacterCount(rebuiltText)
       selected = {
         ...selected,
         fusion: {

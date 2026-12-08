@@ -1,42 +1,23 @@
-import type { Sample, Stroke, StrokePoint } from '../../../src/types'
+import type { Sample, StrokePoint } from '../../../src/types'
 import { normalizeGermanSharpS } from '../../../src/lib/orthography'
 import { WRITE_CAP_HEIGHT, WRITE_CAP_WIDTH } from './noteCanvas'
+import {
+  aliasesFor,
+  clamp,
+  createHandwritingSeed,
+  createRandom,
+  layoutSlots,
+  strokeBounds,
+  type HandwritingSynthesisBaseOptions,
+  type HandwritingSynthesisResult,
+  type Random,
+  type SynthesizedInkStroke,
+} from './handwritingSynthesisShared'
 
-export type SynthesizedInkStroke = Stroke & { color: string }
+export { createHandwritingSeed }
 
-export type HandwritingSynthesisOptions = {
-  fontSize: number
-  lineSpacing: number
-  variation: number
-  connectLetters: boolean
-  color: string
-  baseWidth: number
-  pressureEnabled: boolean
-  seed: number
-  marginLeft?: number
-  marginRight?: number
-  marginTop?: number
-  marginBottom?: number
-  startY?: number
-}
-
-export type HandwritingSynthesisResult = {
-  strokes: SynthesizedInkStroke[]
-  normalizedText: string
-  missingCharacters: string[]
-  overflow: boolean
-  overflowCharacters: number
-  glyphCount: number
-  lineCount: number
-  connectionCount: number
-  usedSampleIds: string[]
-  fontSizeUsed: number
-  bounds: [number, number, number, number] | null
-  pageWidth: number
-  pageHeight: number
-}
-
-type Random = () => number
+export type { SynthesizedInkStroke, HandwritingSynthesisResult }
+export type HandwritingSynthesisOptions = HandwritingSynthesisBaseOptions
 
 type GlyphProfile = {
   top: number
@@ -80,28 +61,8 @@ type Anchor = {
   line: number
 }
 
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const mix = (from: number, to: number, amount: number) => from + (to - from) * amount
 const between = (random: Random, min: number, max: number) => mix(min, max, random())
-
-/** A small deterministic generator keeps previews stable until “Neu variieren” is pressed. */
-const createRandom = (seed: number): Random => {
-  let value = (Number.isFinite(seed) ? Math.trunc(seed) : 1) >>> 0
-  return () => {
-    value += 0x6d2b79f5
-    let next = value
-    next = Math.imul(next ^ next >>> 15, next | 1)
-    next ^= next + Math.imul(next ^ next >>> 7, next | 61)
-    return ((next ^ next >>> 14) >>> 0) / 4_294_967_296
-  }
-}
-
-export const createHandwritingSeed = () => {
-  if (globalThis.crypto?.getRandomValues) {
-    return globalThis.crypto.getRandomValues(new Uint32Array(1))[0]
-  }
-  return Math.floor(Math.random() * 4_294_967_295)
-}
 
 const normalizeText = (value: string) => normalizeGermanSharpS(value)
   .replace(/\r\n?/gu, '\n')
@@ -121,13 +82,6 @@ const isValidSample = (sample: Sample) => sample.strokes.length > 0
   && sample.bbox[3] > 0
   && sample.sourceCanvas.width > 0
   && sample.sourceCanvas.height > 0
-
-const aliasesFor = (char: string) => {
-  if (char === '-') return new Set(['-', '−', 'operator_minus'])
-  if (char === "'") return new Set(["'", '’', '‘', 'apostrophe'])
-  if (char === '"') return new Set(['"', '“', '”', '„', 'quote'])
-  return new Set([char])
-}
 
 const samplesForCharacter = (char: string, samples: Sample[]) => {
   const aliases = aliasesFor(char)
@@ -190,6 +144,9 @@ const createPlans = (
   const globalSlant = between(random, -0.035, 0.045) * variation
   const globalWidth = 1 + between(random, -0.025, 0.025) * variation
   let previousSampleId: string | undefined
+  // The matching samples depend on the character only; scanning every sample per typed character made a long
+  // text cost characters x samples on the main thread (and again for each size tried by fit-to-page).
+  const matchesByChar = new Map<string, ReturnType<typeof samplesForCharacter>>()
 
   for (const char of text) {
     if (char === '\n') {
@@ -203,7 +160,8 @@ const createPlans = (
       continue
     }
 
-    const match = samplesForCharacter(char, samples)
+    let match = matchesByChar.get(char)
+    if (!match) { match = samplesForCharacter(char, samples); matchesByChar.set(char, match) }
     if (!match.samples.length) {
       missing.add(char)
       plans.push({ kind: 'missing', char, width: em * 0.56 })
@@ -253,18 +211,6 @@ const createPlans = (
     })
   }
   return { plans, missing: [...missing] }
-}
-
-const planWidth = (plans: Plan[]) => plans.reduce((sum, plan) => {
-  if (plan.kind === 'glyph') return sum + plan.advance
-  if (plan.kind === 'space' || plan.kind === 'missing') return sum + plan.width
-  return sum
-}, 0)
-
-const wordEnd = (plans: Plan[], start: number) => {
-  let end = start
-  while (end < plans.length && plans[end].kind !== 'space' && plans[end].kind !== 'newline') end += 1
-  return end
 }
 
 const pointDistance = (left: StrokePoint, right: StrokePoint, width: number, height: number) => Math.hypot(
@@ -467,86 +413,6 @@ const connectorStroke = (
   }
 }
 
-const strokeBounds = (
-  strokes: SynthesizedInkStroke[],
-  width: number,
-  height: number,
-): [number, number, number, number] | null => {
-  const points = strokes.flatMap((stroke) => stroke.points)
-  if (!points.length) return null
-  const left = Math.min(...points.map((point) => point.x))
-  const top = Math.min(...points.map((point) => point.y))
-  const right = Math.max(...points.map((point) => point.x))
-  const bottom = Math.max(...points.map((point) => point.y))
-  return [left * width, top * height, (right - left) * width, (bottom - top) * height]
-}
-
-type LayoutSlot = {
-  plan: Plan
-  x: number
-  baseline: number
-  line: number
-  bottom: number
-}
-
-const layoutSlots = (
-  plans: Plan[],
-  options: HandwritingSynthesisOptions,
-  width: number,
-  startHeight: number,
-): { slots: LayoutSlot[]; lineCount: number; maxBottom: number } => {
-  const em = clamp(options.fontSize, 16, 96)
-  const left = clamp(options.marginLeft ?? 72, 0, width - 24)
-  const right = Math.max(left + 12, width - clamp(options.marginRight ?? 72, 0, width - 24))
-  const top = clamp(options.marginTop ?? 72, 0, startHeight * 0.4)
-  const lineHeight = em * clamp(options.lineSpacing, 1, 2.4)
-  let baseline = Math.max(top + em * 0.92, options.startY ?? top + em * 0.92)
-  let cursorX = left
-  let line = 0
-  let lineCount = plans.length ? 1 : 0
-  let maxBottom = 0
-  const slots: LayoutSlot[] = []
-
-  const nextLine = () => {
-    cursorX = left
-    baseline += lineHeight
-    line += 1
-    lineCount += 1
-  }
-
-  for (let index = 0; index < plans.length; index += 1) {
-    const plan = plans[index]
-    if (plan.kind === 'newline') {
-      nextLine()
-      slots.push({ plan, x: cursorX, baseline, line, bottom: baseline })
-      continue
-    }
-    if (plan.kind === 'space') {
-      cursorX += plan.width
-      slots.push({ plan, x: cursorX, baseline, line, bottom: baseline })
-      continue
-    }
-
-    const previousPlan = plans[index - 1]
-    const startsWord = index === 0 || previousPlan?.kind === 'space' || previousPlan?.kind === 'newline'
-    if (startsWord && cursorX > left) {
-      const end = wordEnd(plans, index)
-      const widthOfWord = planWidth(plans.slice(index, end))
-      if (widthOfWord <= right - left && cursorX + widthOfWord > right) nextLine()
-    }
-    const requiredWidth = plan.width
-    if (cursorX > left && cursorX + requiredWidth > right) nextLine()
-
-    const planBottom = plan.kind === 'glyph' ? plan.bottom * em * plan.scaleY : em * 0.12
-    const bottom = baseline + planBottom
-    maxBottom = Math.max(maxBottom, bottom)
-    slots.push({ plan, x: cursorX, baseline, line, bottom })
-    cursorX += plan.kind === 'glyph' ? plan.advance : plan.width
-  }
-
-  return { slots, lineCount, maxBottom }
-}
-
 export const synthesizeHandwriting = (
   input: string,
   samples: Sample[],
@@ -560,7 +426,7 @@ export const synthesizeHandwriting = (
   const { plans, missing } = createPlans(text, samples, options, random)
   const em = clamp(options.fontSize, 16, 96)
   const marginBottom = clamp(options.marginBottom ?? 72, 0, startHeight * 0.4)
-  const { slots, lineCount: plannedLines, maxBottom } = layoutSlots(plans, options, width, startHeight)
+  const { slots, lineCount: plannedLines, maxBottom } = layoutSlots(plans, options, width, startHeight, false)
   const neededHeight = Math.max(startHeight, Math.ceil(maxBottom + marginBottom))
   const height = Math.min(WRITE_CAP_HEIGHT, neededHeight)
   const writableBottom = height - marginBottom
