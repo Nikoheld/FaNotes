@@ -1097,12 +1097,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     fun saveTamCalendarLink(url: String) {
-        if (graph.current().setTamCalendarUrl(url)) {
-            tamCalendarLink = graph.current().tamCalendarUrl()
-            message = t(R.string.tam_calendar_link_saved)
-            refreshSchool()
-        } else {
-            message = t(R.string.tam_calendar_link_invalid)
+        when (graph.current().setTamCalendarUrl(url)) {
+            TamLinkResult.SAVED -> {
+                tamCalendarLink = graph.current().tamCalendarUrl()
+                message = t(R.string.tam_calendar_link_saved)
+                refreshSchool()
+            }
+            TamLinkResult.INVALID -> message = t(R.string.tam_calendar_link_invalid)
+            TamLinkResult.STORAGE_FAILED -> message = t(R.string.tam_calendar_link_storage_failed)
         }
     }
 

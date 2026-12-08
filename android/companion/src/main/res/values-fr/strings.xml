@@ -1137,6 +1137,7 @@
     <string name="tam_calendar_link">Lien du calendrier TAM (facultatif)</string>
     <string name="tam_calendar_link_body">Pour les rendez-vous : dans l’intranet TAM, sous Termine, copie le lien du calendrier (iCal) et colle-le ici. Il est enregistré chiffré sur cet appareil.</string>
     <string name="tam_calendar_link_invalid">Ce n’est pas le lien du calendrier TAM de cette école.</string>
+    <string name="tam_calendar_link_storage_failed">Le lien n’a pas pu être enregistré sur cet appareil. Réessaie.</string>
     <string name="tam_calendar_link_saved">Lien du calendrier enregistré.</string>
     <string name="connection_switched">%1$s est affichée.</string>
     <string name="connection_removed">Connexion supprimée.</string>

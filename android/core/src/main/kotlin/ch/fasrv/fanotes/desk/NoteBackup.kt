@@ -91,3 +91,10 @@ private fun sanitizeBackupPath(value: String): String {
     if (path.isEmpty() || path.length > 500 || path.contains("..") || path.contains('\u0000')) return ""
     return path
 }
+
+/**
+ * A snapshot that sits exactly at the size cap may have been cut off (snapshots keep at most [NOTE_BACKUP_MAX_CHARS]).
+ * Restoring it over a longer note would silently drop the end of the note; desktop `checkNoteBackupRestore` refuses it too.
+ */
+fun noteBackupRestoreTruncates(snapshot: String, current: String): Boolean =
+    snapshot.length >= NOTE_BACKUP_MAX_CHARS && current.length > snapshot.length

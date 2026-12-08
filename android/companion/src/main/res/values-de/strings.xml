@@ -1116,6 +1116,7 @@
     <string name="tam_calendar_link">TAM-Kalenderlink (optional)</string>
     <string name="tam_calendar_link_body">Für Termine: im TAM-Intranet unter Termine den Kalenderlink (iCal) kopieren und hier einfügen. Er wird verschlüsselt auf diesem Gerät gespeichert.</string>
     <string name="tam_calendar_link_invalid">Das ist nicht der TAM-Kalenderlink dieser Schule.</string>
+    <string name="tam_calendar_link_storage_failed">Der Link konnte auf diesem Gerät nicht gespeichert werden. Bitte versuche es noch einmal.</string>
     <string name="tam_calendar_link_saved">Kalenderlink gespeichert.</string>
     <string name="connection_switched">%1$s wird angezeigt.</string>
     <string name="connection_removed">Verbindung entfernt.</string>

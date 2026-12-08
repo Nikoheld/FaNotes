@@ -63,6 +63,7 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
     private var journalLines = 0
     private var totalChars = 0L
     private var job: Job? = null
+    private val gate = ch.fasrv.fanotes.desk.RefreshGate()
     private var pending: Job? = null
 
     private fun journalFile(vaultId: String): File {
@@ -92,8 +93,15 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
 
     /** Starts an update unless one runs. Called when the app starts, when the search opens and when files changed. */
     fun refresh() {
-        if (job?.isActive == true) return
-        job = scope.launch { runCatching { build() } }
+        if (!gate.request()) return
+        job = scope.launch {
+            try {
+                do { runCatching { build() } } while (gate.finished())
+            } catch (cancelled: CancellationException) {
+                gate.abandon()
+                throw cancelled
+            }
+        }
     }
 
     /** A note was saved or synced: update in a few seconds, once for many changes. */
@@ -139,6 +147,7 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
                 // first, and the real entry (appended later, so it wins) replaces it when the extraction survives (A-77).
                 if (source.type == DOC_INDEX_PDF) append(file, docIndexLine(placeholder(source)) + "\n")
                 val made = runCatching { extract(source, sizes[source.path] ?: 0) }.getOrElse { if (it is CancellationException) throw it else emptyList() }
+                if (!ch.fasrv.fanotes.desk.stillCurrent(vaultId, graph.vaultId)) return
                 val forPath = made.ifEmpty { listOf(placeholder(source)) }
                 for (entry in forPath) {
                     entries[entry.key]?.let { totalChars -= it.text.length }

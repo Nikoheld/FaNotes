@@ -102,6 +102,7 @@ class RecognitionController(
 
     private var job: Job? = null
     private var transcriptJob: Job? = null
+    private var solutionInkJob: Job? = null
     private val indexed = HashMap<String, Pair<Int, Long>>()
 
     init {
@@ -154,6 +155,7 @@ class RecognitionController(
     private fun cancelRuns() {
         job?.cancel()
         transcriptJob?.cancel()
+        solutionInkJob?.cancel()
     }
 
     fun closeAll() {
@@ -298,7 +300,9 @@ class RecognitionController(
         val document = model.session.document
         val samples = glyphsForSynthesis(model.glyphSamples.value)
         val style = model.style.value
-        scope.launch {
+        val path = model.open.value?.path
+        solutionInkJob?.cancel()
+        solutionInkJob = scope.launch {
             val synthesis = withContext(Dispatchers.Default) {
                 var layout = solverLayout(result, rect, document.sourceWidth, document.sourceHeight)
                 fun write(placement: SolverPlacement): ch.fasrv.fanotes.ink.HandwritingSynthesisResult {
@@ -327,6 +331,8 @@ class RecognitionController(
                 if (layout.placement == SolverPlacement.SAME_LINE && out.lineCount > 1) out = write(SolverPlacement.NEXT_LINE)
                 out
             }
+            // The layout was computed for this note's page; another note may be open by now.
+            if (model.open.value?.path != path) return@launch
             when {
                 synthesis.missingCharacters.isNotEmpty() -> notice(
                     "Für die handschriftliche Lösung fehlen Trainingszeichen: ${synthesis.missingCharacters.take(8).joinToString(", ") { if (it == " ") "Leerzeichen" else "„$it“" }}. Ergänze sie in GlyphenWerk.",

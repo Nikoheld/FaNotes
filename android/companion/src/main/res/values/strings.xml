@@ -1116,6 +1116,7 @@
     <string name="tam_calendar_link">TAM calendar link (optional)</string>
     <string name="tam_calendar_link_body">For appointments: in the TAM intranet under Termine, copy your calendar (iCal) link and paste it here. It is stored encrypted on this device.</string>
     <string name="tam_calendar_link_invalid">That is not this school\'s TAM calendar link.</string>
+    <string name="tam_calendar_link_storage_failed">The link could not be stored on this device. Please try again.</string>
     <string name="tam_calendar_link_saved">Calendar link saved.</string>
     <string name="connection_switched">Showing %1$s.</string>
     <string name="connection_removed">Connection removed.</string>
