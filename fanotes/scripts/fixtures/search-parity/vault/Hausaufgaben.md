@@ -1,3 +1,0 @@
-# Hausaufgaben
-
-Geheimes Schulnetz Photosynthese

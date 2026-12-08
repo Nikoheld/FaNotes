@@ -56,7 +56,7 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   assert.match(openCodeMessage.headers.authorization, /^Basic /u)
   assert.throws(() => normalizeLocalUrl('https://example.com', 'ollama'), /localhost|privaten LAN/u)
 
-  // Shared privacy vectors (also read by crates/fanotes-host/src/policy.rs):
+  // Shared privacy vectors:
   // only real loopback, RFC 1918, link-local and fc00::/7 literals are local.
   const { isLocalAiHostname } = require('../electron/localAiHost.mjs')
   const hostVectors = JSON.parse(await fs.readFile(path.join(__dirname, 'fixtures', 'local-ai-hosts.json'), 'utf8')).cases

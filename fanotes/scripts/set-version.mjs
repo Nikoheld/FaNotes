@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Set the calendar version used by the desktop app, the Tauri shell, and the
+// Set the calendar version used by the desktop app and the
 // Android client. GitHub Actions runs this before it tags a release.
 
 import fs from 'node:fs'
@@ -53,7 +53,6 @@ const replaceJsonVersion = (filePath, times) => {
 
 replaceJsonVersion(path.join(fanotesRoot, 'package.json'), 1)
 replaceJsonVersion(path.join(fanotesRoot, 'package-lock.json'), 2)
-replaceJsonVersion(path.join(fanotesRoot, 'src-tauri', 'tauri.conf.json'), 1)
 
 for (const relative of ['android/app/build.gradle.kts', 'android/companion/build.gradle.kts']) {
   const gradlePath = path.join(repoRoot, relative)

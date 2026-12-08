@@ -118,7 +118,6 @@ async function assertSanitizerVectors() {
   // The committed bundle is what the entry and the pinned packages build.
   const { bundleOneNoteSanitizer } = await import('./build-onenote-sanitizer.mjs')
   assert.equal(await bundleOneNoteSanitizer(), fs.readFileSync(path.join(root, 'electron', 'onenote-sanitizer.bundle.cjs'), 'utf8'), 'electron/onenote-sanitizer.bundle.cjs is stale: run node scripts/build-onenote-sanitizer.mjs')
-  // Shared with crates/fanotes-host/src/onenote.rs (ammonia).
   const { cases } = JSON.parse(fs.readFileSync(path.join(fixtures, 'sanitize-vectors.json'), 'utf8'))
   assert.ok(cases.length >= 20)
   for (const { html, absent, present } of cases) {
