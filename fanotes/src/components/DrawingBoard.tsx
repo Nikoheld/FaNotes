@@ -2357,6 +2357,33 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Eraser and lasso leave construction strokes of hidden or locked layers (and all of them while construction is hidden) alone. */
   const constructionProtects = () => layersProtectAnything(layersRef.current, draftingSettingsRef.current.showConstruction)
   const strokeIsLayerProtected = (stroke: InkStroke) => strokeIsProtected(stroke, layersRef.current, draftingSettingsRef.current.showConstruction)
+  /** The layer list an undo step of ink was taken with, for the steps that change layers (deleting a layer with its strokes). */
+  const layerStepsRef = useRef(new WeakMap<InkStroke[], { layers: ConstructionLayer[]; active: string }>())
+  /**
+   * Undo and redo of a step that also changed the layers: the layers of that step come back (this device keeps what it
+   * shows) and the step on the other stack gets the layers as they are now. Strokes whose layer is not in the list
+   * (a step restored from a saved history) get an implicit layer, so no stroke ends up on a layer that does not exist.
+   */
+  const swapLayerStep = (from: InkStroke[], to: InkStroke[], strokes: InkStroke[]) => {
+    const step = layerStepsRef.current.get(from)
+    const before = layersRef.current
+    if (step) layerStepsRef.current.set(to, { layers: before, active: activeLayerRef.current })
+    const target = step
+      ? step.layers.map((layer) => {
+        const shown = before.find((candidate) => candidate.id === layer.id)
+        return shown ? { ...layer, visible: shown.visible } : layer
+      })
+      : before
+    const next = reconcileConstructionLayers(target, strokes)
+    const active = step ? step.active : activeLayerRef.current
+    if (JSON.stringify(next) === JSON.stringify(before) && active === activeLayerRef.current) return
+    layersRef.current = next
+    setConstructionLayersState(next)
+    activeLayerRef.current = next.some((layer) => layer.id === active) ? active : next[0].id
+    setActiveLayerIdState(activeLayerRef.current)
+    writeLayerView(drawingIdRef.current || layerNoteKeyRef.current, layerVisibility(next))
+  }
+
   /** One setter for all three tools; keeps the refs in step so pointer code sees the pose immediately. */
   const updateDraftingPick = useCallback((next: DraftingPick | null) => {
     draftingPickRef.current = next
@@ -8652,6 +8679,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(previous)
+    swapLayerStep(previous, redoEntry, strokesRef.current)
     // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
@@ -8697,6 +8725,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(next)
+    swapLayerStep(next, undoEntry, strokesRef.current)
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
@@ -9997,6 +10026,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const changed = next.length !== before.length || next.some((stroke, index) => stroke !== before[index])
     if (changed) {
       pushInkUndo()
+      const step = undoRef.current.at(-1)
+      if (step) layerStepsRef.current.set(step, { layers, active: activeLayerRef.current })
       selectionOriginRef.current = null
       selectionMovedRef.current = true
       noteErasedInkRef.current(before, next)
