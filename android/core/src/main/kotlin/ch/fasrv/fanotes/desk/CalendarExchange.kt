@@ -93,13 +93,22 @@ fun applyIcsImport(
     )
 }
 
+/** Our own export writes `<id>@fanotes`; that maps back to the original id so a re-import updates in place. */
+private fun eventUid(lines: List<String>): String {
+    val raw = field(lines, "UID").trim()
+    val own = if (raw.endsWith(OWN_UID_SUFFIX)) raw.dropLast(OWN_UID_SUFFIX.length) else raw
+    return own.replace(UID_UNSAFE, "").take(80)
+}
+
+private const val OWN_UID_SUFFIX = "@fanotes"
+
 private data class ParsedIcs(val events: List<CalendarEvent>, val cancelledIds: List<String>)
 
 private fun parseIcs(ics: String, calendarId: String, zone: ZoneId): ParsedIcs {
     val events = mutableListOf<CalendarEvent>()
     val cancelledIds = mutableListOf<String>()
     for (lines in splitEvents(ics)) {
-        val uid = field(lines, "UID").replace(UID_UNSAFE, "").take(80)
+        val uid = eventUid(lines)
         if (field(lines, "STATUS").trim().equals("CANCELLED", ignoreCase = true)) {
             if (uid.isNotEmpty()) cancelledIds += uid
             continue
