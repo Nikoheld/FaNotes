@@ -55,7 +55,7 @@ async function main() {
   const keyId = crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
 
   // What the fake feed currently serves.
-  const feed = { bytes: null, served: null, interruptions: 0, interruptAfter: 0, ranged: 0, requests: 0 }
+  const feed = { bytes: null, served: null, interruptions: 0, interruptAfter: 0, ranged: 0, requests: 0, slow: false }
   const setPackage = (bytes) => {
     feed.bytes = bytes
     feed.served = bytes
@@ -120,6 +120,17 @@ async function main() {
         feed.interruptions -= 1
         response.write(body.subarray(0, feed.interruptAfter))
         setTimeout(() => request.socket.destroy(), 20)
+        return undefined
+      }
+      if (feed.slow) {
+        // Trickles the package out so a test can act while the download is running.
+        let sent = 0
+        const timer = setInterval(() => {
+          if (response.destroyed || sent >= body.length) { clearInterval(timer); response.end(); return }
+          response.write(body.subarray(sent, sent + 256 * 1024))
+          sent += 256 * 1024
+        }, 25)
+        response.on('close', () => clearInterval(timer))
         return undefined
       }
       response.end(body)
@@ -376,6 +387,26 @@ async function main() {
       assert.equal(result.ok, true)
       assert.equal(result.mode, 'quiet')
       assert.match(await fsp.readFile(profile.target, 'utf8'), /fanotes-self-test/u)
+      manager.stop()
+    }
+
+    // 7. Switching the update channel during a download must not leave the old channel's package installable.
+    {
+      const profile = await createProfile('channel-switch', { settings: { installUpdatesOnQuit: true } })
+      setPackage(buildPackage({ argsFile: profile.argsFile }))
+      const manager = profile.make()
+      await manager.check({ manual: true })
+      feed.slow = true
+      const pendingDownload = manager.download()
+      await waitFor(() => manager.getState().status === 'downloading' && manager.getState().downloadedBytes > 0, 'der laufende Download')
+      profile.options.updateChannel = 'beta'
+      // The settings screen re-checks right after a channel change.
+      await manager.check({ manual: true }).catch(() => {})
+      await pendingDownload.catch(() => {})
+      feed.slow = false
+      const afterSwitch = manager.getState()
+      assert.notEqual(afterSwitch.status, 'downloaded', 'Ein Paket des alten Kanals darf nach dem Wechsel nicht als fertig gelten.')
+      assert.equal(await manager.installOnQuit(), false, 'Nach dem Kanalwechsel wird das alte Paket nicht beim Beenden installiert.')
       manager.stop()
     }
 
