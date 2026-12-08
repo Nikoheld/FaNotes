@@ -15,6 +15,8 @@ const PACKAGE_FILE = Object.freeze({
 
 let cachedReleases = null
 let lastFailure = null
+// One lookup at a time: when the cache runs out, every download and feed request used to start its own two GitHub calls.
+let inflight = null
 
 const githubPackageUrl = (version, fileName) => {
   if (!VERSION_PATTERN.test(version) || !FILE_NAME_PATTERN.test(fileName)) return null
@@ -55,6 +57,11 @@ export const loadGithubReleases = async () => {
   if (cachedReleases && now - cachedReleases.at < CACHE_MS) return cachedReleases.releases
   // After a failed lookup, fail fast for a minute so downloads use the NAS fallback instead of waiting up to 12 s each.
   if (lastFailure && now - lastFailure.at < FAILURE_MS) throw lastFailure.error
+  inflight ??= fetchGithubReleases(now).finally(() => { inflight = null })
+  return inflight
+}
+
+const fetchGithubReleases = async (now) => {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 12_000)
   try {

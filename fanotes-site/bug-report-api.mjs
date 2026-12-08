@@ -5,6 +5,7 @@ import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -102,27 +103,8 @@ const rateLimit = (key, maximum, windowMs) => {
   return true
 }
 
-const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) {
-      const error = new Error('Die Anfrage ist zu groß.')
-      error.status = 413
-      throw error
-    }
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    const error = new Error('Ungültiges JSON.')
-    error.status = 400
-    throw error
-  }
-}
+const rejectBody = (status, message) => { throw Object.assign(new Error(message), { status }) }
+const readJsonBody = (request) => readBody(request, { maxBytes: MAX_BODY_BYTES, fail: rejectBody, emptyValue: {} })
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',

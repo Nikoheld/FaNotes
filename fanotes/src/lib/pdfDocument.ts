@@ -568,6 +568,28 @@ const sharedViewerWorker = (PdfWorker: typeof PDFWorker) => {
   return viewerWorker
 }
 
+/**
+ * The document of a loading task. A task that fails (damaged file, wrong password) or is refused for
+ * its page count is destroyed here: nobody else holds it, and its private pdf.js worker thread
+ * otherwise lives on for every failed open.
+ */
+export const settlePdfLoadingTask = async (
+  task: Pick<PDFDocumentLoadingTask, 'promise' | 'destroy'>,
+): Promise<PDFDocumentProxy> => {
+  let loaded: PDFDocumentProxy
+  try {
+    loaded = await task.promise
+  } catch (error: unknown) {
+    await task.destroy().catch(() => undefined)
+    throw error
+  }
+  if (loaded.numPages > MAX_PDF_NOTE_PAGES) {
+    await task.destroy().catch(() => undefined)
+    throw new Error(`PDFs mit mehr als ${MAX_PDF_NOTE_PAGES} Seiten werden nicht geöffnet.`)
+  }
+  return loaded
+}
+
 export const openPdfDocument = async (
   bytes: Uint8Array,
   password?: string,
@@ -590,10 +612,5 @@ export const openPdfDocument = async (
     disableRange: true,
     ...pdfJsDocumentOptions(),
   })
-  const loaded = await task.promise
-  if (loaded.numPages > MAX_PDF_NOTE_PAGES) {
-    await task.destroy()
-    throw new Error(`PDFs mit mehr als ${MAX_PDF_NOTE_PAGES} Seiten werden nicht geöffnet.`)
-  }
-  return { pdf: loaded, task }
+  return { pdf: await settlePdfLoadingTask(task), task }
 }

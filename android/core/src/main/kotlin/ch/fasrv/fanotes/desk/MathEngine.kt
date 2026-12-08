@@ -24,6 +24,8 @@ import kotlin.math.tan
  */
 
 private const val MAX_INPUT_LENGTH = 512
+// A huge integer exponent such as 2^(10^9) must not loop a billion times; past this the base is evaluated as a number.
+private const val MAX_POLY_REPEAT = 100
 private val SAFE_FUNCTIONS = setOf("abs", "acos", "asin", "atan", "cos", "exp", "log", "sin", "sqrt", "tan")
 private val CONSTANTS = setOf("e", "pi")
 
@@ -215,7 +217,7 @@ private fun polynomial(expr: Expr): Map<Pair<String, Int>, Double> {
             '^' -> {
                 val exponent = asNumber(walk(node.right)) ?: throw MathEngineException("Der Exponent muss eine Zahl sein.")
                 val times = exponent.toInt()
-                if (abs(exponent - times) > 1e-9 || times < 0) {
+                if (abs(exponent - times) > 1e-9 || times < 0 || times > MAX_POLY_REPEAT) {
                     val base = asNumber(walk(node.left)) ?: throw MathEngineException("Dieser Exponent geht über den Polynom-Rechner hinaus.")
                     num(base.pow(exponent))
                 } else {

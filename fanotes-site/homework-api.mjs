@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
+import { diskHasRoom } from './disk-guard.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 const HOMEWORK_ROOT = resolve(process.env.FANOTES_HOMEWORK_DIR || '/var/lib/fanotes-homework')
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -220,20 +222,7 @@ const deleteRecord = async (channelId) => {
 }
 
 const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) fail(413, 'Die Anfrage ist zu groß.')
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    fail(400, 'Ungültiges JSON.')
-  }
+  const parsed = await readBody(request, { maxBytes: MAX_BODY_BYTES, fail, emptyValue: {} })
   // `null`, a number or an array would crash the handlers below with a TypeError.
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(400, 'Ungültiges JSON.')
   return parsed
@@ -437,6 +426,8 @@ export const handleHomeworkRequest = async (request, response, url) => {
         return true
       }
       if (secret.length < MIN_SECRET_LENGTH) fail(400, 'Das API-Passwort ist zu kurz.')
+      // Anyone may open a new channel (its id is chosen by the caller): that must not fill the disk the host needs.
+      if (!existing && !await diskHasRoom(HOMEWORK_ROOT, MAX_BODY_BYTES)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
       const credential = await createHomeworkSecretRecord(secret)
       const payload = homeworkTasksToApiPayload(body.tasks)
       await writeRecord(channelId, {

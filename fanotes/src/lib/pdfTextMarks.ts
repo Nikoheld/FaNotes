@@ -24,6 +24,13 @@ export type PdfQuoteRef = { quote: string; nth?: number }
 
 const QUOTE_MAX = 400
 
+/** A new id; the serial keeps marks added in the same millisecond apart (the AI highlighter adds many at once). */
+let pieceSerial = 0
+const pieceId = () => {
+  pieceSerial = (pieceSerial + 1) % 1_000_000
+  return `mark-${Date.now().toString(36)}-${pieceSerial.toString(36)}`
+}
+
 const cleanQuote = (value: string) => value.replace(/\s+/gu, ' ').trim().slice(0, QUOTE_MAX)
 
 export const readPdfMarks = (markdown: string): PdfTextMark[] => {
@@ -52,11 +59,23 @@ export const readPdfMarks = (markdown: string): PdfTextMark[] => {
   }
 }
 
+/** Limits the run of line breaks around `index` to one blank line. */
+const collapseBlankLinesAt = (text: string, index: number) => {
+  let from = index
+  while (from > 0 && text[from - 1] === '\n') from -= 1
+  let to = index
+  while (to < text.length && text[to] === '\n') to += 1
+  return to - from > 2 ? `${text.slice(0, from)}\n\n${text.slice(to)}` : text
+}
+
 export const writePdfMarks = (markdown: string, marks: readonly PdfTextMark[]) => {
   const existing = locateEmbeddedJsonComment(markdown, PDF_MARKS_START)
   const without = existing
     ? `${markdown.slice(0, existing.start)}${markdown.slice(existing.end)}`
     : markdown
+  // Only the seam where the old block sat is tidied. A blanket collapse of every run of blank lines
+  // used to rewrite the user's text (code blocks included) whenever the last mark was removed.
+  const seam = existing ? existing.start : -1
   const payload = {
     marks: marks.map((mark) => ({
       id: mark.id,
@@ -66,7 +85,7 @@ export const writePdfMarks = (markdown: string, marks: readonly PdfTextMark[]) =
       ...(mark.nth !== undefined ? { nth: mark.nth } : {}),
     })).filter((mark) => mark.quote),
   }
-  if (!payload.marks.length) return without.replace(/\n{3,}/gu, '\n\n')
+  if (!payload.marks.length) return seam < 0 ? without : collapseBlankLinesAt(without, seam)
   const block = `\n${PDF_MARKS_START}\n${JSON.stringify(payload, null, 2)}\n${PDF_MARKS_END}\n`
   return `${without.replace(/\s*$/u, '')}${block}`
 }
@@ -79,17 +98,12 @@ export const addPdfMark = (
   if (!quote || input.page < 1) return [...marks]
   if (marks.some((mark) => mark.page === input.page && mark.quote === quote && mark.nth === undefined)) return [...marks]
   return [...marks, {
-    id: `mark-${Date.now().toString(36)}`,
+    id: pieceId(),
     page: input.page,
     quote,
     kind: input.kind ?? 'highlight',
   }].slice(-200)
 }
-
-/** Quotes on a page, used to paint the text layer and to keep search working. */
-export const quotesOnPage = (marks: readonly PdfTextMark[], page: number) => (
-  marks.filter((mark) => mark.page === page).map((mark) => mark.quote)
-)
 
 /** Page text as the text layer joins it, and the leaf span of every character (-1: the joining space). */
 const pageTextIndex = (spanTexts: readonly string[]) => {
@@ -205,12 +219,6 @@ export const spanRangesForQuotes = (
     }
   }
   return ranges
-}
-
-let pieceSerial = 0
-const pieceId = () => {
-  pieceSerial = (pieceSerial + 1) % 1_000_000
-  return `mark-${Date.now().toString(36)}-${pieceSerial.toString(36)}`
 }
 
 /**

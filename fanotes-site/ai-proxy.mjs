@@ -9,6 +9,12 @@ const MAX_REQUESTS_PER_WINDOW = 24
 const MAX_ACTIVE_REQUESTS = 16
 // One client must not hold every slot: a few slow streams from one address leave the rest free for others.
 const MAX_ACTIVE_PER_CLIENT = 3
+// The whole request body (at most 2 MB) must arrive within this time. A client that trickles it holds one of the few
+// request slots, and the server's own request timeout is 30 minutes (sync uploads).
+const bodyTimeoutMs = () => {
+  const configured = Number(process.env.FANOTES_AI_BODY_TIMEOUT_MS)
+  return Number.isInteger(configured) && configured >= 50 ? configured : 30_000
+}
 const buckets = new Map()
 const activeByClient = new Map()
 let activeRequests = 0
@@ -42,10 +48,15 @@ const consumeRateLimit = (request) => {
 const readJson = async (request) => {
   let bytes = 0
   const chunks = []
-  for await (const chunk of request) {
-    bytes += chunk.length
-    if (bytes > MAX_BODY_BYTES) throw Object.assign(new Error('Der AI-Auftrag ist zu groß.'), { status: 413 })
-    chunks.push(chunk)
+  const timer = setTimeout(() => request.destroy(Object.assign(new Error('Der AI-Auftrag kam zu langsam an.'), { status: 408 })), bodyTimeoutMs())
+  try {
+    for await (const chunk of request) {
+      bytes += chunk.length
+      if (bytes > MAX_BODY_BYTES) throw Object.assign(new Error('Der AI-Auftrag ist zu groß.'), { status: 413 })
+      chunks.push(chunk)
+    }
+  } finally {
+    clearTimeout(timer)
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw Object.assign(new Error('Der AI-Auftrag enthält kein gültiges JSON.'), { status: 400 }) }
 }

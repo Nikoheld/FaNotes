@@ -43,8 +43,6 @@ const until = async (check, timeout = 20_000) => {
 }
 const results = []
 const ok = (name, pass, detail = '') => { results.push(pass); console.log(`${pass ? 'PASS' : 'FAIL'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 240)}` : ''}`) }
-/** NOTE_SCROLL_KNOWN_BUGS=1 adds what still drifts: images in the text, an ink note, and a note reopened after its tab was closed. */
-const knownBugs = process.env.NOTE_SCROLL_KNOWN_BUGS === '1'
 const paragraph = (title, n) => `${title} Absatz ${n}: Der schnelle braune Fuchs springt über den faulen Hund und läuft weiter über die ganze Seite.`
 
 
@@ -73,7 +71,7 @@ const png = (width, height, [r, g, b]) => {
   const raw = Buffer.concat(Array.from({ length: height }, () => row))
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 }
-const withImages = (title, count) => `# ${title}\n\n${Array.from({ length: count }, (_, i) => `${paragraph(title, i + 1)}\n\n${i % 4 === 1 && knownBugs ? `![Bild ${i}](bild-${i % 3}.png)\n\n` : ''}`).join('')}`
+const withImages = (title, count) => `# ${title}\n\n${Array.from({ length: count }, (_, i) => `${paragraph(title, i + 1)}\n\n${i % 4 === 1 ? `![Bild ${i}](bild-${i % 3}.png)\n\n` : ''}`).join('')}`
 
 const display = `:${700 + Math.floor(Math.random() * 90)}`
 const display_ = spawn(xvfb, [display, '-screen', '0', '1440x900x24', '-nolisten', 'tcp'], { stdio: 'ignore' })
@@ -207,7 +205,7 @@ try {
   const imagesLoaded = (p) => p.waitForFunction(() => { const imgs = [...document.querySelectorAll('.cm-content img')].filter((img) => !img.getAttribute('aria-hidden')); return imgs.length === 0 || imgs.every((img) => img.complete) }, null, { timeout: 20_000 }).catch(() => {})
   const scrollDown = async (p, delta) => { await p.mouse.move(700, 450); await p.mouse.wheel(0, delta); await sleep(1500); await imagesLoaded(p); await sleep(800) }
 
-  const scenarios = [['Bilder', 'Bilder Absatz', false], ...(knownBugs ? [['Skizze', 'Skizze Absatz', true]] : [])]
+  const scenarios = [['Bilder', 'Bilder Absatz', false], ['Skizze', 'Skizze Absatz', true]]
   const saved = {}
   for (const [stem, marker, pen] of scenarios) {
     await openFromTree(page, stem, marker)
@@ -217,7 +215,7 @@ try {
     await scrollDown(page, pen ? 900 : 2200)
     saved[stem] = await state(page)
     ok(`setup: ${stem} is scrolled deep into the note`, saved[stem].scroll > 500 && saved[stem].topLine.startsWith(stem), JSON.stringify(saved[stem]))
-    if (knownBugs) ok(`setup: ${stem} shows images in the text`, imageCount > 0, String(imageCount))
+    ok(`setup: ${stem} shows images in the text`, imageCount > 0, String(imageCount))
     await shot(page, `${stem}-before`)
   }
   await openFromTree(page, 'Andere', 'Andere Absatz')
@@ -241,15 +239,15 @@ try {
     ok(`restart: ${stem} reopens at its position (${pen ? 'pen' : 'keyboard'} mode)`, again.pen === pen && same(again, saved[stem]), `${JSON.stringify(again)} vs ${JSON.stringify(saved[stem])}`)
     await shot(page, `${stem}-after-restart`)
   }
-  // A closed tab opened again from the tree (drifts by about one line, so it belongs to the known issues).
-  if (knownBugs) {
-  await page.locator('.note-tab', { hasText: 'Bilder' }).first().locator('button[aria-label*="schließen"], .note-tab-close').first().click()
-  await sleep(800)
-  await openFromTree(page, 'Bilder', 'Bilder Absatz')
-  await imagesLoaded(page)
-  await sleep(2500)
-  const reopened = await state(page)
-  ok('closed and reopened: Bilder is back at its position', same(reopened, saved.Bilder), `${JSON.stringify(reopened)} vs ${JSON.stringify(saved.Bilder)}`)
+  // A closed tab opened again from the tree.
+  {
+    await page.locator('.note-tab', { hasText: 'Bilder' }).first().locator('button[aria-label*="schließen"], .note-tab-close').first().click()
+    await sleep(800)
+    await openFromTree(page, 'Bilder', 'Bilder Absatz')
+    await imagesLoaded(page)
+    await sleep(2500)
+    const reopened = await state(page)
+    ok('closed and reopened: Bilder is back at its position', same(reopened, saved.Bilder), `${JSON.stringify(reopened)} vs ${JSON.stringify(saved.Bilder)}`)
   }
   await app.quit()
   app = null

@@ -39,6 +39,8 @@ function removeSwitchValues(commandLine, name, removals) {
   if (values.length) commandLine.appendSwitch(name, values.join(','))
 }
 
+// Hyprland reads every one of these as a boolean (config values are not only `true`/`false`).
+const HYPRLAND_TRUE_WORDS = new Set(['true', 'yes', 'on', '1'])
 const HYPRLAND_MAX_FILES = 24
 const HYPRLAND_MAX_BYTES = 256 * 1024
 
@@ -106,8 +108,8 @@ function scanHyprlandForceZeroScaling(filePath, environment, readFile, visited) 
       }
       continue
     }
-    const scaling = /^force_zero_scaling\s*=\s*(true|false)\b/iu.exec(line)
-    if (scaling) last = scaling[1].toLocaleLowerCase('en-US') === 'true'
+    const scaling = /^force_zero_scaling\s*=\s*(true|yes|on|1|false|no|off|0)\b/iu.exec(line)
+    if (scaling) last = HYPRLAND_TRUE_WORDS.has(scaling[1].toLocaleLowerCase('en-US'))
   }
   return last
 }
@@ -117,9 +119,12 @@ function readHyprlandForceZeroScaling(environment = process.env, readFile = fs.r
     ? environment.FANOTES_HYPRLAND_CONFIG.trim()
     : ''
   const home = typeof environment.HOME === 'string' ? environment.HOME : ''
+  // Hyprland itself looks in $XDG_CONFIG_HOME/hypr first and falls back to ~/.config.
+  const xdg = typeof environment.XDG_CONFIG_HOME === 'string' && path.isAbsolute(environment.XDG_CONFIG_HOME) ? environment.XDG_CONFIG_HOME : ''
+  const configRoot = xdg || (home ? path.join(home, '.config') : '')
   const roots = configured
     ? [configured]
-    : (home ? [path.join(home, '.config', 'hypr', 'hyprland.conf')] : [])
+    : (configRoot ? [path.join(configRoot, 'hypr', 'hyprland.conf')] : [])
   for (const file of roots) {
     if (scanHyprlandForceZeroScaling(file, environment, readFile, new Set())) return true
   }

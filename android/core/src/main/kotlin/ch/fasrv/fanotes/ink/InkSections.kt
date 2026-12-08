@@ -20,6 +20,8 @@ data class HiddenSectionInk(
     val widthPx: Double,
     val heightPx: Double,
     val strokes: List<InkStroke>,
+    /** Stored strokes that did not parse. Kept verbatim so a re-save never drops ink we could not read. */
+    val rawStrokes: List<JsonValue> = emptyList(),
 )
 
 data class InkSection(
@@ -28,6 +30,8 @@ data class InkSection(
     val bodyTop: Double,
     val collapsed: Boolean = false,
     val hidden: HiddenSectionInk? = null,
+    /** The stored `hidden` object when it could not be read (bad width or height); written back unchanged. */
+    val rawHidden: JsonValue? = null,
 )
 
 fun sectionsOf(document: InkDocument): List<InkSection> {
@@ -37,8 +41,11 @@ fun sectionsOf(document: InkDocument): List<InkSection> {
 
 fun withSections(document: InkDocument, sections: List<InkSection>): InkDocument {
     val extras = document.extras.deepCopy() as JsonValue.Obj
-    if (sections.isEmpty()) extras.fields.remove("sections")
-    else extras.put("sections", JsonValue.Arr(sections.map { it.toJson() }.toMutableList()))
+    // Entries we cannot read (no top, bad body, not an object) stay in the file as they are.
+    val unreadable = (document.extras["sections"] as? JsonValue.Arr)?.items.orEmpty()
+        .filter { parseSection(it) == null }.map { it.deepCopy() }
+    if (sections.isEmpty() && unreadable.isEmpty()) extras.fields.remove("sections")
+    else extras.put("sections", JsonValue.Arr((sections.map { it.toJson() } + unreadable).toMutableList()))
     return document.copy(extras = extras)
 }
 
@@ -132,9 +139,14 @@ private fun expand(document: InkDocument, section: InkSection): InkDocument {
     val sections = sectionsOf(document).map { current ->
         val top = if (current.id == section.id) current.top * scale else if (current.top >= section.bodyTop) current.top * scale + delta else current.top * scale
         val body = if (current.id == section.id) current.bodyTop * scale else if (current.bodyTop >= section.bodyTop) current.bodyTop * scale + delta else current.bodyTop * scale
-        if (current.id == section.id) current.copy(top = top, bodyTop = body, collapsed = false, hidden = null) else current.copy(top = top, bodyTop = body)
+        if (current.id == section.id) current.copy(top = top, bodyTop = body, collapsed = false, hidden = null, rawHidden = null) else current.copy(top = top, bodyTop = body)
     }
-    return withSections(document.copy(sourceHeight = grownHeight, strokes = moved + restored), sections)
+    // Hidden ink we could not read has no place on the page, but it stays in the file as an opaque stroke.
+    val unreadable = hidden?.rawStrokes.orEmpty() + listOfNotNull(section.rawHidden)
+    val opaque = document.opaqueStrokes + unreadable.mapIndexed { offset, raw ->
+        OpaqueStroke(moved.size + restored.size + document.opaqueStrokes.size + offset, raw.deepCopy())
+    }
+    return withSections(document.copy(sourceHeight = grownHeight, strokes = moved + restored, opaqueStrokes = opaque), sections)
 }
 
 /**
@@ -172,33 +184,49 @@ private fun InkSection.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("top", jsonNumber(top))
     obj.put("bodyTop", jsonNumber(bodyTop))
     obj.put("collapsed", jsonBool(collapsed))
-    obj.put("hidden", hidden?.toJson())
+    obj.put("hidden", hidden?.toJson() ?: rawHidden?.deepCopy())
 }
 
 private fun HiddenSectionInk.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("widthPx", jsonNumber(widthPx))
     obj.put("heightPx", jsonNumber(heightPx))
-    obj.put("strokes", JsonValue.Arr(strokes.map { it.toJson() }.toMutableList()))
+    obj.put("strokes", JsonValue.Arr((strokes.map { it.toJson() } + rawStrokes.map { it.deepCopy() }).toMutableList()))
 }
 
 private fun parseSections(value: JsonValue): List<InkSection> {
     val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
-    return items.mapNotNull { item ->
-        val obj = item as? JsonValue.Obj ?: return@mapNotNull null
-        val top = obj.double("top") ?: return@mapNotNull null
-        val bodyTop = obj.double("bodyTop") ?: return@mapNotNull null
-        if (bodyTop <= top) return@mapNotNull null
-        val hiddenObj = obj.obj("hidden")
-        val hidden = if (obj.bool("collapsed") == true && hiddenObj != null) {
-            val width = hiddenObj.double("widthPx") ?: return@mapNotNull null
-            val height = hiddenObj.double("heightPx") ?: return@mapNotNull null
-            val strokes = hiddenObj.array("strokes")?.items.orEmpty().mapNotNull { (it as? JsonValue.Obj)?.let(::parseStroke) }
-            HiddenSectionInk(width, height, strokes)
+    return items.mapNotNull(::parseSection).sortedBy { it.top }
+}
+
+private fun parseSection(item: JsonValue): InkSection? {
+    val obj = item as? JsonValue.Obj ?: return null
+    val top = obj.double("top") ?: return null
+    val bodyTop = obj.double("bodyTop") ?: return null
+    if (bodyTop <= top) return null
+    val collapsed = obj.bool("collapsed") == true
+    val hiddenValue = obj["hidden"]
+    val hiddenObj = obj.obj("hidden")
+    var hidden: HiddenSectionInk? = null
+    var rawHidden: JsonValue? = null
+    if (hiddenObj != null) {
+        val width = hiddenObj.double("widthPx")
+        val height = hiddenObj.double("heightPx")
+        if (collapsed && width != null && height != null) {
+            val stored = hiddenObj.array("strokes")?.items.orEmpty()
+            val parsed = stored.map { (it as? JsonValue.Obj)?.let(::parseStroke) }
+            hidden = HiddenSectionInk(
+                width,
+                height,
+                parsed.filterNotNull(),
+                rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null },
+            )
         } else {
-            null
+            rawHidden = hiddenObj
         }
-        InkSection(obj.string("id") ?: "section", top, bodyTop, obj.bool("collapsed") == true, hidden)
-    }.sortedBy { it.top }
+    } else if (hiddenValue != null && hiddenValue !is JsonValue.Null) {
+        rawHidden = hiddenValue
+    }
+    return InkSection(obj.string("id") ?: "section", top, bodyTop, collapsed, hidden, rawHidden)
 }
 
 fun pointInPolygon(x: Double, y: Double, polygon: List<StrokePoint>): Boolean {

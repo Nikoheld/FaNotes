@@ -1,3 +1,0 @@
-# Notizen
-
-Säure und Base.

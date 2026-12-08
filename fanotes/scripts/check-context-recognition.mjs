@@ -327,6 +327,15 @@ try {
     2,
     'Eine rücklaufende Schleife rechts vom Wort muss als neuer Körper zählen können.',
   )
+  // A long previous snapshot (hundreds of thousands of points) must not overflow the call stack.
+  const denseBody = {
+    ...initialBody,
+    points: Array.from({ length: 300_000 }, (_, index) => ({ ...initialBody.points[0], x: 0.1 + (index % 1000) * 0.00005, y: 0.2 + (index % 7) * 0.02, t: index })),
+  }
+  assert.doesNotThrow(
+    () => incrementalTextCharacterHint({ ...incrementalState, strokes: [denseBody] }, [denseBody, rapidTStem]),
+    'Eine sehr lange Tintenvorgeschichte darf den Zusatzhinweis nicht abstürzen lassen.',
+  )
   const secondFastBody = penStroke([[0.37, 0.2], [0.39, 0.4]])
   assert.equal(
     incrementalTextCharacterHint(

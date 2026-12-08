@@ -3,9 +3,8 @@
 // node_modules, so the parser and hast-util-sanitize (the sanitiser behind the
 // app's rehype-sanitize) are bundled into one committed CommonJS file.
 //
-// The page is parsed as a fragment in a <div> context, like ammonia does in
-// crates/fanotes-host/src/onenote.rs, then cleaned with the allowlist both read
-// from electron/onenote-sanitize-policy.json.
+// The page is parsed as a fragment in a <div> context, and cleaned with the
+// allowlist in electron/onenote-sanitize-policy.json.
 
 import { parse, parseFragment, serialize } from 'parse5'
 import { fromParse5 } from 'hast-util-from-parse5'

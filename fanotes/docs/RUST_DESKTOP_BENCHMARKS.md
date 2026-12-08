@@ -1,5 +1,7 @@
 # FaNotes desktop benchmarks: Electron and Tauri (WP6)
 
+> **Removed 2026-12-08 (owner decision, Electron stays).** The native shell described here (Tauri `fanotes/src-tauri`, `crates/fanotes-host`, `fanotes-gpu`, `fanotes-story`, `fanotes-sync`, `fanotes-index`, `fanotes-updater`, `fanotes-famd`, `fanotes-ink`, `fanotes-input`, `fanotes-pdf` and `apps/paper-proto`) never shipped and was deleted from `main`. The last commit that still has all of it is `33817c418a89db4cb3ad9828532308f5a783c5a2`; use `git show 33817c418a89db4cb3ad9828532308f5a783c5a2:<path>` or check it out to read the code. Only the wasm crates (`fanotes-wasm`, `fanotes-paper`, `fanotes-raster(-wasm)`, `fanotes-recog(-wasm)`, `fanotes-spell(-wasm)`) and the `fanotes-ort` sidecar remain. This document is kept as history.
+
 > **Reference document.** Written on the closed branch `feature/rust-desktop` (PR #1163). Main has the Rust crates it describes (`fanotes-sync`, `fanotes-index`, `fanotes-story`, the host, famd and PDF deltas) and the benchmark harness `scripts/bench-desktop/`, but not the branch's Tauri shell, its renderer wiring or its packaging. Statements about the Tauri shell below describe the branch.
 
 Before/after numbers for the desktop hosts, measured with one harness on one machine in one container. The metric definitions are in `RUST_DESKTOP.md` section 5. The harness lives in `scripts/bench-desktop/`. Raw results (every run, every process, load averages) are in `scripts/bench-desktop/results/*.json`.

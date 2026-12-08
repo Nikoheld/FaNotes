@@ -139,9 +139,16 @@ fun stripFamdPayload(source: String): String {
 internal fun finishFamdStrip(cutText: String): String {
     val text = cutText.trimEnd()
     if (isFamdSidecarJson(text)) return ""
-    val trailing = Regex("""\n(\{[\s\S]*\})\s*$""").find(text)
-    if (trailing != null && isFamdSidecarJson(trailing.groupValues[1])) {
-        return text.substring(0, trailing.range.first).trimEnd()
+    // The legacy sidecar is the last JSON object that starts a line. Earlier lines of the prose may start with `{` too,
+    // so the candidates are tried from the end (at most 64), as the desktop `stripFamdPayload` does. Each try parses
+    // one tail, and a tail without the schema marker is rejected before parsing.
+    if (!text.endsWith('}')) return text
+    var from = text.length
+    for (tries in 0 until 64) {
+        val at = text.lastIndexOf("\n{", from - 1)
+        if (at < 0) break
+        if (isFamdSidecarJson(text.substring(at + 1))) return text.substring(0, at).trimEnd()
+        from = at
     }
     return text
 }

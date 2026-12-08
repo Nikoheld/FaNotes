@@ -4,7 +4,7 @@ const KNOWN = new Set([
   'mädchen', 'ärger', 'öffnen', 'über', 'straße', 'groß', 'schön', 'für', 'können', 'müssen',
   'hören', 'führen', 'während', 'später', 'früher', 'zurück', 'prüfung', 'übung', 'lösung',
   'gleichung', 'höher', 'nächste', 'größer', 'kleiner', 'zählen', 'wählen', 'gefähr',
-  'brücke', 'stücke', 'füße', 'größe', 'heißt', 'weiß', 'daß', 'daß', 'straße',
+  'brücke', 'stücke', 'füße', 'größe', 'heißt', 'weiß', 'daß',
   'räder', 'käse', 'bäume', 'häuser', 'mütter', 'väter', 'söhne', 'töne', 'höhe',
   'lösungsweg', 'bruch', 'wurzel', 'summe', 'integral',
 ])

@@ -9,6 +9,7 @@ import { emptyPersonalModel, learnPage, personalStyle, validModel, summarizeObse
 import { schoolScript } from '../src/lib/schoolScript.mjs'
 const require = createRequire(import.meta.url)
 const { parseFamd } = require('./famd.cjs')
+const { writeJsonAtomic } = require('./atomic-json.cjs')
 const { root, cache, userData } = workerData
 const policy = workerData.policy ?? desktopLearningPolicy({ cores: os.availableParallelism?.() ?? os.cpus().length, memoryBytes: os.totalmem() })
 const folderLocations = require('./folder-locations.cjs')
@@ -16,12 +17,7 @@ const key = text => createHash('sha256').update(text).digest('hex')
 let model = emptyPersonalModel(), busy = false, enabled = true, error = null, stopped = false
 let templates = schoolScript, scanned = 0, pending = false, epoch = 0
 const forced = new Map(); let changedTimer = null, changeSequence = 0
-async function atomic(file, data) {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const handle = await fs.open(`${file}.tmp`, 'w', 0o600)
-  try { await handle.writeFile(JSON.stringify(data)); await handle.sync() } finally { await handle.close() }
-  await fs.rename(`${file}.tmp`, file)
-}
+const atomic = writeJsonAtomic
 async function read(file) {
   const stat = await fs.lstat(file)
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32 * 1024 * 1024) throw Error('Invalid local learning file')
@@ -200,7 +196,14 @@ try {
   try { const aggregate = JSON.parse(await read(path.join(cache, 'aggregate.json'))); if (validModel({ ...model, population: aggregate.population })) model.population = aggregate.population } catch {}
   try { enabled = JSON.parse(await read(path.join(cache, 'settings.json'))).enabled !== false } catch {}
   try { templates = [...JSON.parse(await read(path.join(cache, 'templates.json'))), ...schoolScript] } catch {}
-  for (const file of await fs.readdir(cache)) if (/^[a-f0-9]{64}\.json$/u.test(file)) {
+  const names = await fs.readdir(cache)
+  // Temporary files of writes that a crash interrupted (each write uses a unique name).
+  // Only old ones: a write that is in flight right now (messages are already being handled) must keep its file.
+  for (const file of names) if (/\.json\.[0-9a-f-]{36}\.tmp$/u.test(file)) {
+    const stale = await fs.stat(path.join(cache, file)).then(info => Date.now() - info.mtimeMs > 600000, () => false)
+    if (stale) await fs.unlink(path.join(cache, file)).catch(() => {})
+  }
+  for (const file of names) if (/^[a-f0-9]{64}\.json$/u.test(file)) {
     try {
       const { id, stamp, contribution } = JSON.parse(await read(path.join(cache, file)))
       const candidate = { version: 2, revision: 0, pages: { check: contribution } }
@@ -211,4 +214,4 @@ try {
 await selectRepresentatives()
 void scan()
 const timer = setInterval(scan, 120000)
-parentPort.on('close', () => { stopped = true; clearInterval(timer) })
+parentPort.on('close', () => { stopped = true; clearInterval(timer); clearTimeout(changedTimer) })

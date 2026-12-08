@@ -207,21 +207,6 @@ export const applyLiveHandwritingGrow = (
   }
 }
 
-export const remapNormalizedAfterGrow = (
-  point: { x: number; y: number },
-  prevWidth: number,
-  nextWidth: number,
-  prevHeight: number,
-  nextHeight: number,
-) => {
-  const grown = applyLiveHandwritingGrow(
-    point,
-    { sourceW: prevWidth, sourceH: prevHeight, layoutW: prevWidth, layoutH: prevHeight },
-    { sourceW: nextWidth, sourceH: nextHeight, layoutW: nextWidth, layoutH: nextHeight },
-  )
-  return { x: grown.x, y: grown.y }
-}
-
 export type PendingGrowRemap = {
   prevH: number
   nextH: number

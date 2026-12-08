@@ -1,4 +1,3 @@
-import { correctionFor, type RecognitionModelBundle } from './sync/recognitionModelBundle'
 import { parseTranscriptLine } from './searchInkAnchor'
 
 const MARGIN_LINE_LIMIT = 80
@@ -57,17 +56,4 @@ export const replaceTranscriptWord = (
     break
   }
   return lines.join('\n')
-}
-
-export const applyMarginCorrection = (
-  transcript: string,
-  bundle: RecognitionModelBundle | null,
-  word: string,
-  lineIndex?: number,
-  occurrence = 0,
-) => {
-  const learned = correctionFor(bundle, word)
-  return learned
-    ? { transcript: replaceTranscriptWord(transcript, word, learned, lineIndex, occurrence), replacement: learned }
-    : null
 }

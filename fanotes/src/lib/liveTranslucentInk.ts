@@ -318,7 +318,6 @@ export const paintGrowingTranslucentStroke = (input: LiveTranslucentPaintInput) 
   // once the dirty box has been cleared; other brushes source-over.
   const composite = brush === 'highlighter' ? 'multiply' : 'source-over'
   const preview = input.settle ? [] : input.previewPoints ?? []
-  const tailStroke = count === 1 ? input.stroke : input.stroke
   let tail: Rect | null = null
   const paintTail = !input.settle && count >= 1
   if (paintTail && count === 1) tail = box(input.stroke.points, 0, 0)
@@ -342,7 +341,7 @@ export const paintGrowingTranslucentStroke = (input: LiveTranslucentPaintInput) 
       patch.context.drawImage(layer.canvas as CanvasImageSource, dirty.x, dirty.y, dirty.w, dirty.h, 0, 0, dirty.w, dirty.h)
       patch.context.setTransform(1, 0, 0, 1, input.originX - dirty.x, input.originY - dirty.y)
       if (count === 1) {
-        drawInkStroke(patch.context, tailStroke, input.pageWidth, input.pageHeight, input.smoothing, 1, input.sourceWidth, input.layoutWidth, 1, { ...input.options, flatPass: index })
+        drawInkStroke(patch.context, input.stroke, input.pageWidth, input.pageHeight, input.smoothing, 1, input.sourceWidth, input.layoutWidth, 1, { ...input.options, flatPass: index })
       } else {
         drawInkStroke(patch.context, input.stroke, input.pageWidth, input.pageHeight, input.smoothing, Math.max(1, count - 1), input.sourceWidth, input.layoutWidth, count, { ...input.options, flatPass: index })
       }

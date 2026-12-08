@@ -92,6 +92,29 @@ const hashFile = (filename) => new Promise((resolve, reject) => {
   stream.once('end', () => resolve(hash.digest('hex')))
 })
 
+/** Write through a unique temporary name so overlapping writers (this process or another) never share one temp file. */
+async function writeFileAtomic(target, data, mode = 0o600) {
+  const temporary = `${target}.${crypto.randomUUID()}.tmp`
+  try {
+    await fsp.writeFile(temporary, data, { mode })
+    await fsp.rename(temporary, target)
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+/** Environment for Python children: a guaranteed PATH and UTF-8 stdio, nothing pinned that would hide devices or user-site installs. */
+const pythonChildEnv = (extra = {}) => ({
+  ...process.env,
+  PATH: process.env.PATH || (process.platform === 'win32'
+    ? 'C:\\Windows\\System32;C:\\Windows'
+    : '/usr/local/bin:/usr/bin:/bin'),
+  PYTHONUTF8: '1',
+  PYTHONUNBUFFERED: '1',
+  ...extra,
+})
+
 const isAsarPath = (candidate) => String(candidate).includes(`${path.sep}app.asar${path.sep}`) || String(candidate).includes('/app.asar/')
 
 const resolvePackagedWorkerSource = () => path.join(__dirname, 'qwen-vision-worker.py')
@@ -115,11 +138,9 @@ const findOnPath = (command, pathValue = process.env.PATH) => {
 const lookUpCommand = async (command, spawnImpl) => {
   if (path.isAbsolute(command) && fs.existsSync(command)) return command
   if (process.platform !== 'win32') return findOnPath(command)
-  const locator = process.platform === 'win32' ? 'where' : 'command'
-  const locatorArgs = process.platform === 'win32' ? [command] : ['-v', command]
   try {
     const found = await new Promise((resolve, reject) => {
-      const child = spawnImpl(locator, locatorArgs, {
+      const child = spawnImpl('where', [command], {
         env: process.env,
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
@@ -208,15 +229,7 @@ function createQwenVisionService({
     new Promise((resolve, reject) => {
       const child = spawnImpl(command, args, {
         cwd,
-        env: {
-          ...process.env,
-          PATH: process.env.PATH || (process.platform === 'win32'
-            ? 'C:\\Windows\\System32;C:\\Windows'
-            : '/usr/local/bin:/usr/bin:/bin'),
-          PYTHONUTF8: '1',
-          PYTHONUNBUFFERED: '1',
-          PIP_DISABLE_PIP_VERSION_CHECK: '1',
-        },
+        env: pythonChildEnv({ PIP_DISABLE_PIP_VERSION_CHECK: '1' }),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       })
@@ -278,14 +291,10 @@ function createQwenVisionService({
     } catch {
       needsWrite = true
     }
-    if (needsWrite) {
-      const temporary = `${materializedWorkerPath}.${process.pid}.tmp`
-      await fsp.writeFile(temporary, sourceBytes, { mode: 0o600 })
-      await fsp.rename(temporary, materializedWorkerPath)
-    }
     if (isAsarPath(materializedWorkerPath)) {
       throw new Error('Qwen-Vision-Worker konnte nicht aus dem App-Paket materialisiert werden.')
     }
+    if (needsWrite) await writeFileAtomic(materializedWorkerPath, sourceBytes)
     return materializedWorkerPath
   }
 
@@ -408,9 +417,7 @@ function createQwenVisionService({
         genaiVersion,
         packages: [...RUNTIME_PIP_PACKAGES],
       }
-      const temporary = `${runtimeMarkerPath}.${process.pid}.tmp`
-      await fsp.writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 })
-      await fsp.rename(temporary, runtimeMarkerPath)
+      await writeFileAtomic(runtimeMarkerPath, `${JSON.stringify(marker, null, 2)}\n`)
 
       resolvedPython = venvPythonPath
       runtimePhase = 'ready'
@@ -451,18 +458,10 @@ function createQwenVisionService({
       const result = await new Promise((resolve, reject) => {
         const child = spawnImpl(python, [worker], {
           cwd,
-          env: {
-            ...process.env,
-            PATH: process.env.PATH || (process.platform === 'win32'
-              ? 'C:\\Windows\\System32;C:\\Windows'
-              : '/usr/local/bin:/usr/bin:/bin'),
-            // Allow user-site OpenVINO installs (`pip install --user openvino …`).
-            // Do not force PYTHONNOUSERSITE=1 — that hid intentionally installed packages.
-            PYTHONUTF8: '1',
-            PYTHONUNBUFFERED: '1',
-            // Do not force OPENVINO_DEVICE / OV_NPU_PLATFORM here: probe must see
-            // all devices, and newer NPUs break when pinned to MTL platform 3720.
-          },
+          // Allow user-site OpenVINO installs (`pip install --user openvino …`): no PYTHONNOUSERSITE.
+          // Do not force OPENVINO_DEVICE / OV_NPU_PLATFORM here: probe must see
+          // all devices, and newer NPUs break when pinned to MTL platform 3720.
+          env: pythonChildEnv(),
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         })
@@ -508,6 +507,9 @@ function createQwenVisionService({
             reject(new Error(`Ungültige Worker-Antwort: ${line.slice(0, 200)}`))
           }
         })
+        // A worker that dies before reading its request closes the pipe: the 'close' handler reports why.
+        // Without a listener the EPIPE would be an uncaught exception in the main process.
+        child.stdin.on('error', () => {})
         child.stdin.end(`${JSON.stringify(payload)}\n`)
       })
       return result
@@ -573,9 +575,7 @@ function createQwenVisionService({
       createdAt: new Date().toISOString(),
       files,
     }
-    const temporary = `${integrityPath}.${process.pid}.tmp`
-    await fsp.writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
-    await fsp.rename(temporary, integrityPath)
+    await writeFileAtomic(integrityPath, `${JSON.stringify(payload, null, 2)}\n`)
   }
 
   const verifyInstalled = async () => {
@@ -600,9 +600,10 @@ function createQwenVisionService({
     const raw = typeof runtime?.error === 'string' ? runtime.error : ''
     const missingOpenvino = /No module named ['"]openvino['"]|OpenVINO ist nicht verfügbar/iu.test(raw)
     const missingGenai = /No module named ['"]openvino_genai['"]|openvino-genai fehlt|GenAI/iu.test(raw)
+    // Literal strings: the renderer translates them by their German source text through the i18n catalogs.
     const installHint = process.platform === 'win32'
-      ? 'Im Terminal: py -3 -m pip install --user "openvino>=2024.4" "openvino-genai>=2024.4" pillow'
-      : 'Im Terminal: python3 -m pip install --user "openvino>=2024.4" "openvino-genai>=2024.4" pillow'
+      ? 'Im Terminal: py -3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
+      : 'Im Terminal: python3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
     if (missingOpenvino || (raw && !runtime.ok && !runtime.genai && !runtime.npu && /openvino/iu.test(raw))) {
       return (
         'OpenVINO fehlt in deinem Python. Qwen3-VL braucht die Pakete openvino und openvino-genai '
@@ -806,13 +807,6 @@ function createQwenVisionService({
       .replace(/^(?:hier ist der text\s*[:\-]?\s*)/iu, '')
       .replace(/^["'„“”«»]+|["'„“”«»]+$/gu, '')
       .trim()
-    if (
-      (text.startsWith('"') && text.endsWith('"'))
-      || (text.startsWith('“') && text.endsWith('”'))
-      || (text.startsWith('„') && text.endsWith('“'))
-    ) {
-      text = text.slice(1, -1).trim()
-    }
     // Collapse accidental triple blank lines from the model.
     text = text.replace(/\n{3,}/gu, '\n\n')
     if (text.length > MAX_OUTPUT_CHARS) text = text.slice(0, MAX_OUTPUT_CHARS).trim()
