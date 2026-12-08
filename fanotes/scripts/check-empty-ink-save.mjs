@@ -289,7 +289,7 @@ const setDirty = section(board, 'const setDirty = useCallback(', '}, [inkLoadBlo
 assert.match(setDirty, /onDirtyChange\?\.\(dirty && inkPagePersists\([^\n]*\) && !inkLoadBlocksSave\(\)\)/u, 'a page that is not in yet never reports dirty to the host')
 const save = section(board, 'const saveDrawing = useCallback(', '  useEffect(() => {\n    saveLatestRef.current', 'saveDrawing')
 assert.match(save, /^const saveDrawing = useCallback\(\(insertAfterSave: boolean, silent = false\) => \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) \{/u, 'saveDrawing checks the load before anything else')
-assert.match(save, /try \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) return\n\s+const result = await writeInkPage\(drawingPayload\(insertAfterSave\)\)/u, 'a queued save checks again before it writes')
+assert.match(save, /try \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) return\n\s+const payload = drawingPayload\(insertAfterSave\)[\s\S]{0,160}?const result = await writeInkPage\(payload\)/u, 'a queued save checks again before it writes')
 const flush = section(board, 'flush: async () => {', 'refreshTraining: async () => {', 'flush')
 assert.match(flush, /for \(let attempt = 0; attempt < INK_FLUSH_MAX_ROUNDS; attempt \+= 1\) \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) return\n/u, 'flush checks the load in every round')
 // Every write goes through saveDrawing's run or flush; nothing else calls writeInkPage or onSaveDrawing.

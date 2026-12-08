@@ -68,6 +68,7 @@ try {
   // A deferred beautify flush must not touch a closed board.
   const beautify = board.slice(board.indexOf('const flushBeautify = useCallback('))
   assert.match(beautify.slice(0, 400), /if \(!mountedRef\.current\) return/)
+  assert.match(board, /useEffect\(\(\) => \(\) => \{\n    if \(inkMoveFrameRef\.current !== null\) cancelAnimationFrame\(inkMoveFrameRef\.current\)\n    inkMoveFrameRef\.current = null\n  \}, \[\]\)/, 'a queued selection move is cancelled at unmount')
   console.log('board lifecycle ok')
 } finally {
   await server.close()

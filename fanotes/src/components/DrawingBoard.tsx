@@ -9325,6 +9325,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
   }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
 
+  // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
+  // would change the strokes of a gone board and mark its note dirty again.
+  useEffect(() => () => {
+    if (inkMoveFrameRef.current !== null) cancelAnimationFrame(inkMoveFrameRef.current)
+    inkMoveFrameRef.current = null
+  }, [])
+
   // The board closes (note switch, app close) while a dot still waits out its double-tap window (a full stop, an
   // i-dot): the dot belongs to the page, so it joins the strokes before the unmount save below writes them. This
   // effect has no dependencies, so it only runs at unmount, and it is declared before that save.
