@@ -131,3 +131,13 @@ export const liveInkSegmentBox = (
     y1: Math.ceil(y1 + margin),
   }
 }
+
+const TEXTURE_SEED_MODULUS = 2_147_483_647
+
+/**
+ * Seed for a stroke's texture noise (1..2^31-2): the clock in microseconds,
+ * shifted by the pointer id so two strokes started in the same millisecond differ.
+ */
+export const strokeTextureSeed = (nowMs: number, pointerId = 0, salt = 0): number => (
+  Math.max(1, Math.round((nowMs * 1_000 + pointerId * 7_919 + salt) % TEXTURE_SEED_MODULUS))
+)

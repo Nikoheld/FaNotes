@@ -33,7 +33,7 @@ assert.match(handler, /event\.key === 'Delete' \|\| event\.key === 'Backspace'[\
 assert.match(handler, /key\.toLowerCase\(\) === 'd'[\s\S]{0,80}copySelectedInk\(\)/)
 assert.doesNotMatch(handler, /ctrlKey \|\| event\.metaKey\) && event\.key\.toLowerCase\(\) === 'd'/, 'Ctrl+D is the app-wide Stift toggle')
 const nudge = board.slice(board.indexOf('const nudgeSelectedInk = useCallback('), board.indexOf('const beginSelectionRecognition'))
-assert.match(nudge, /pushInkUndoStep\(undoRef\.current, /, 'a nudge is undoable')
+assert.match(nudge, /pushInkUndo(?:Step)?\(/, 'a nudge is undoable')
 assert.match(nudge, /nudgeBurstRef/, 'a burst of key presses is one undo step')
 assert.match(nudge, /moveInkSelection\(strokesRef\.current, indexes, dx, dy\)/)
 

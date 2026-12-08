@@ -233,6 +233,7 @@ import {
   median,
   selectionBetween,
   strokeCenterY,
+  strokeTextureSeed,
   strokeIntersectsSelection,
   unionLiveInkRect,
   type LiveInkRect,
@@ -331,6 +332,8 @@ import {
   sameLiveInkSlice,
 } from '../lib/inkWindowPlan'
 import { mapClientToSheet } from '../lib/paperCanvas'
+import { watchPointerLift } from '../lib/tapLift'
+import { autosaveDelayMs } from '../lib/inkAutosave'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -2046,6 +2049,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const revisionRef = useRef(0)
   const inkRevisionRef = useRef(0)
   const dirtyRef = useRef(false)
+  /** When the page first became dirty since the last write started; caps how long autosave may wait for a pause. */
+  const dirtySinceRef = useRef<number | null>(null)
   /** A canvas PDF is borrowing the live sheet. Saves and the dirty flag wait. */
   const exportingCanvasRef = useRef(false)
   /** The model is restored. Page grows wait until the folds are back and we paint. */
@@ -2577,6 +2582,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const setDirty = useCallback((dirty: boolean) => {
     if (exportingCanvasRef.current) return
     dirtyRef.current = dirty
+    if (!dirty) dirtySinceRef.current = null
+    else dirtySinceRef.current ??= performance.now()
     setIsDirty(dirty)
     // The host guards note switches and the window close with this flag. A
     // page that has nothing to write (no strokes, no record: only its extent
@@ -4952,7 +4959,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         cancelAnimationFrame(visualGrowFrameRef.current)
         visualGrowFrameRef.current = null
       }
-      if (pendingSolverTapRef.current) window.clearTimeout(pendingSolverTapRef.current.timer)
     }
   }, [flushPaintedLayoutGrow, paperView, planInkWindowNow, redraw, resolvePaperElement, syncInkWindow, zoomInFlight])
 
@@ -6857,7 +6863,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const polylines = pointDrawingPolylines(drawing, { x: center.x * sourceWidth, y: center.y * sourceHeight }, figureSize)
     if (!polylines.length) return false
     const drawingInk = inkMode === 'drawing'
-    const seed = Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647))
+    const seed = strokeTextureSeed(performance.now())
     const strokes: InkStroke[] = polylines.map((line, index) => ({
       points: line.map((point, step) => ({
         x: point.x / sourceWidth,
@@ -6942,13 +6948,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           details.open = !details.open
           return
         }
-        const lift = (up: PointerEvent) => {
-          if (up.pointerId !== downAt.id) return
-          window.removeEventListener('pointerup', lift, true)
+        watchPointerLift(window, downAt.id, (up) => {
           if (Math.hypot(up.clientX - downAt.x, up.clientY - downAt.y) < 10 && performance.now() - downAt.time < 500 && details.isConnected) details.open = !details.open
-        }
-        window.addEventListener('pointerup', lift, true)
-        window.addEventListener('pointercancel', () => window.removeEventListener('pointerup', lift, true), { once: true, capture: true })
+        })
       }
     }
     // Picking points for "through two points": a tap marks a point, it never inks or selects.
@@ -7193,7 +7195,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           brush: 'fineliner',
           colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
           opacity: inkMode === 'drawing' ? artOpacity : 1,
-          textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+          textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
           graphExpression: stamp.expression,
           graphXMin: stamp.xMin,
           graphXMax: stamp.xMax,
@@ -7255,7 +7257,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         brush: 'fineliner',
         colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
         opacity: inkMode === 'drawing' ? artOpacity : 1,
-        textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         figureId,
         figureParams: { ...figureParams },
         figureLineWidth: clampFigureLineWidth(figureLineWidth, figureLineWidthForSize(figureSize)),
@@ -7299,7 +7301,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         brush: 'fineliner',
         colorEffect: artEffect,
         opacity: artOpacity,
-        textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         symbolId: activeArtSymbol.id,
         symbolRotation: artSymbolRotation,
       }
@@ -7352,7 +7354,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           colorEffect: artEffect,
           opacity: artOpacity,
           keepColor: (artBrush === 'marker' || artBrush === 'highlighter') && markerKeepColor ? true : undefined,
-          textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + event.pointerId * 7_919) % 2_147_483_647)),
+          textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
         } : {
           points: [],
           baseWidth: penWidth,
@@ -7477,6 +7479,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const flushBeautify = useCallback((batch?: InkStroke[]) => {
+    // Deferred flushes (the 0 and 300 ms timers) can fire after the board closed; they must not touch the page of
+    // a board that is gone, nor tell the host that a note it no longer shows is dirty.
+    if (!mountedRef.current) return
     const live = beautifyLiveRef.current
     const pending = batch ?? beautifyPendingRef.current
     if (!batch) {
@@ -7898,7 +7903,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             colorEffect: artEffect,
             opacity: artOpacity,
             keepColor: (artBrush === 'marker' || artBrush === 'highlighter') && markerKeepColor ? true : undefined,
-            textureSeed: Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647)),
+            textureSeed: strokeTextureSeed(performance.now()),
           }
         : {
             points,
@@ -8189,14 +8194,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A finger may be about to pan or pinch: only a tap that stays put counts.
       if (!event.isPrimary) return true
       const start = { id: event.pointerId, x: event.clientX, y: event.clientY, native: event.nativeEvent }
-      const settle = (up: PointerEvent) => {
-        if (up.pointerId !== start.id) return
-        window.removeEventListener('pointerup', settle, true)
-        window.removeEventListener('pointercancel', settle, true)
-        if (up.type === 'pointerup' && Math.hypot(up.clientX - start.x, up.clientY - start.y) < 12) take(start.native)
-      }
-      window.addEventListener('pointerup', settle, true)
-      window.addEventListener('pointercancel', settle, true)
+      watchPointerLift(window, start.id, (up) => {
+        if (Math.hypot(up.clientX - start.x, up.clientY - start.y) < 12) take(start.native)
+      })
       return true
     }
     take(event.nativeEvent)
@@ -9268,7 +9268,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       try {
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
-        const result = await writeInkPage(drawingPayload(insertAfterSave))
+        const payload = drawingPayload(insertAfterSave)
+        // Changes after this point belong to the next write: its wait starts now.
+        dirtySinceRef.current = null
+        const result = await writeInkPage(payload)
         if (!mountedRef.current) {
           // The unmount save of a closing board: no state left to set, but the
           // host must learn the page is clean or it keeps guarding a saved page.
@@ -9333,6 +9336,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A pen still on the sheet while the note switches or the app closes:
       // commit that stroke first so the written page contains it.
       if (activePointerRef.current !== null || activeStrokeRef.current) forceEndActivePointerRef.current('blur')
+      // A dot in its double-tap window is part of the page the caller wants written.
+      commitPendingSolverTap()
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
       // Strokes drawn while a write is in flight bump the revision; only a
@@ -9410,7 +9415,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportPdfNoteMarks,
     finishCanvasExport,
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-  }), [drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+
+  // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
+  // would change the strokes of a gone board and mark its note dirty again.
+  useEffect(() => () => {
+    if (inkMoveFrameRef.current !== null) cancelAnimationFrame(inkMoveFrameRef.current)
+    inkMoveFrameRef.current = null
+  }, [])
+
+  // The board closes (note switch, app close) while a dot still waits out its double-tap window (a full stop, an
+  // i-dot): the dot belongs to the page, so it joins the strokes before the unmount save below writes them. This
+  // effect has no dependencies, so it only runs at unmount, and it is declared before that save.
+  useEffect(() => () => {
+    const tap = pendingSolverTapRef.current
+    if (!tap) return
+    window.clearTimeout(tap.timer)
+    pendingSolverTapRef.current = null
+    pushInkUndoStep(undoRef.current, tap.snapshot)
+    redoRef.current = []
+    strokesRef.current.push(tap.stroke)
+    dirtyRef.current = true
+  }, [])
 
   useEffect(() => () => {
     if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
@@ -9922,13 +9948,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     askAiAboutInk({ imageDataUrl, rect: box ? { left: box.left, top: box.top, bottom: box.bottom } : { left: window.innerWidth / 2 - 180, top: 80, bottom: 80 } })
   }, [])
 
-  const copySelectedInk = useCallback(() => {
-    const indexes = selectedStrokeIndexesRef.current
-    if (!indexes.length) return
+  /** One undo step for an edit of the selected ink: the page as the selection found it, then the redo stack is cleared. */
+  const pushInkUndo = useCallback(() => {
     pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
     redoRef.current = []
+  }, [])
+
+  const copySelectedInk = useCallback(() => {
+    const indexes = selectedStrokeIndexesRef.current
+    if (!indexes.length) return
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     const copied = copyInkSelection(strokesRef.current, indexes, 0.03, 0.03)
@@ -9940,15 +9971,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     bumpInkRevision()
-  }, [bumpInkRevision, scheduleRedraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
 
   const deleteSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
     if (!indexes.size) return
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     const before = strokesRef.current
@@ -9966,7 +9994,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
     // The focused button vanishes with the selection; keep keyboard shortcuts alive.
     queueMicrotask(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [bumpInkRevision, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, fitPageToInk, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
 
   // ── Construction layers ────────────────────────────────────────────────────────────────────────
   /**
@@ -10000,12 +10028,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (active && !active.visible) setLayerVisible(active.id, true)
   }
 
-  const pushInkUndo = useCallback(() => {
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
-  }, [])
 
   const addConstructionLayer = useCallback(() => {
     const word = translateUiText('Konstruktion')
@@ -10080,10 +10102,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const indexes = selectedStrokeIndexesRef.current
     if (!indexes.length) return
     if (!selectionMovedRef.current || !nudgeBurstRef.current) {
-      pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-        ? selectionOriginRef.current
-        : inkEditUndoSnapshot(strokesRef.current))
-      redoRef.current = []
+      pushInkUndo()
       selectionOriginRef.current = null
       selectionMovedRef.current = true
     }
@@ -10092,21 +10111,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
     commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy), true)
     setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
-  }, [commitTransformedInk])
+  }, [commitTransformedInk, pushInkUndo])
 
   /** Paints the selected strokes in the current pen color (one undo step). */
   const recolorSelectedInk = useCallback(() => {
     // Construction strokes keep the colour of their layer; only ordinary strokes of the selection are repainted.
     const indexes = new Set(selectedStrokeIndexesRef.current.filter((index) => strokesRef.current[index]?.construction !== true))
     if (!indexes.size) return
-    pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-      ? selectionOriginRef.current
-      : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
+    pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)), true)
-  }, [commitTransformedInk, penColor])
+  }, [commitTransformedInk, penColor, pushInkUndo])
 
   /** Ctrl+A in the select tool: every stroke on the page becomes the selection. */
   const selectAllInk = useCallback(() => {
@@ -10326,7 +10342,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     let idleId: number | null = null
     const saveTimer = window.setTimeout(() => {
       idleId = window.requestIdleCallback(() => { void saveDrawing(false, true) }, { timeout: 2_500 })
-    }, 900)
+    }, autosaveDelayMs(performance.now(), dirtySinceRef.current))
     return () => {
       window.clearTimeout(saveTimer)
       if (idleId !== null) window.cancelIdleCallback(idleId)
@@ -10964,7 +10980,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       brush: FILL_BRUSH,
       colorEffect: drawing ? artEffect : 'solid',
       opacity: drawing ? artOpacity : 1,
-      textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + pointerId * 7_919) % 2_147_483_647)),
+      textureSeed: strokeTextureSeed(performance.now(), pointerId),
     }
     const snapshot = snapshotStrokes(strokesRef.current)
     clearRecognitionScope()
@@ -10997,7 +11013,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return true
     }
     const centre = midpointOf(first, target)
-    const seedBase = performance.now() * 1_000 + pointerId * 7_919
+    const seedBaseMs = performance.now()
     const marks: InkStroke[] = midpointMarkSegments(centre, box.width, box.height).map((segment, index) => ({
       points: segment.map((sample) => ({ x: sample.x, y: sample.y, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
       baseWidth: midpointMarkWidth(penWidth),
@@ -11007,7 +11023,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       brush: 'fineliner',
       colorEffect: 'solid',
       opacity: 1,
-      textureSeed: Math.max(1, Math.round((seedBase + index * 31) % 2_147_483_647)),
+      textureSeed: strokeTextureSeed(seedBaseMs, pointerId, index * 31),
     }))
     const snapshot = snapshotStrokes(strokesRef.current)
     clearRecognitionScope()
@@ -12776,10 +12792,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 const dx = x - drag.startX
                 const dy = y - drag.startY
                 if (!drag.committed && (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001)) {
-                  pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
-                    ? selectionOriginRef.current
-                    : inkEditUndoSnapshot(strokesRef.current))
-                  redoRef.current = []
+                  pushInkUndo()
                   selectionOriginRef.current = null
                   selectionMovedRef.current = true
                   drag.committed = true
