@@ -300,6 +300,82 @@ const attaches = (mark: PieceBounds, host: PieceBounds) => {
   return gap <= Math.min(36, Math.max(18, host.height * 0.45))
 }
 
+const HOST_CELL = 64
+/** A host reaches 8 px sideways and 36 px vertically past its own box (see `attaches`). */
+const HOST_REACH_X = 8
+const HOST_REACH_Y = 36
+const OVERSIZE_CELLS = 400
+
+/**
+ * Groups every mark with its nearest host letter. Letters are filed in a grid of 64 px cells over the box
+ * a mark could attach from, so a mark only compares with the letters near it, not with every letter of the
+ * page (20k strokes took 3-4 s, 40k 33 s). Candidates are visited in the original piece order, so a tie
+ * resolves exactly as the full scan did.
+ */
+const attachMarks = <T>(pieces: Array<InkPiece<T>>) => {
+  const cells = new Map<number, number[]>()
+  const oversize: number[] = []
+  const cellOf = (value: number) => Math.floor(value / HOST_CELL) + (1 << 20)
+  const keyOf = (cx: number, cy: number) => cx * 4_194_304 + cy
+  let any = false
+  pieces.forEach((piece, order) => {
+    if (piece.kind !== 'letter') return
+    any = true
+    const { minX, maxX, minY, maxY } = piece.bounds
+    const x0 = cellOf(minX - HOST_REACH_X)
+    const x1 = cellOf(maxX + HOST_REACH_X)
+    const y0 = cellOf(minY)
+    const y1 = cellOf(maxY)
+    if (!Number.isFinite(x0 + x1 + y0 + y1) || (x1 - x0 + 1) * (y1 - y0 + 1) > OVERSIZE_CELLS) {
+      oversize.push(order)
+      return
+    }
+    for (let cx = x0; cx <= x1; cx += 1) {
+      for (let cy = y0; cy <= y1; cy += 1) {
+        const key = keyOf(cx, cy)
+        const list = cells.get(key)
+        if (list) list.push(order)
+        else cells.set(key, [order])
+      }
+    }
+  })
+  if (!any) return
+  for (const mark of pieces) {
+    if (mark.kind !== 'mark') continue
+    const centerX = (mark.bounds.minX + mark.bounds.maxX) / 2
+    const centerY = (mark.bounds.minY + mark.bounds.maxY) / 2
+    const found = new Set<number>(oversize)
+    const cx = cellOf(centerX)
+    const y0 = cellOf(mark.bounds.minY - HOST_REACH_Y - 1)
+    const y1 = cellOf(mark.bounds.maxY + HOST_REACH_Y + 1)
+    // The mark's centre x must lie inside the host's x range, so the centre's own column holds every host.
+    if (Number.isFinite(cx + y0 + y1) && y1 - y0 < OVERSIZE_CELLS) {
+      for (let cy = y0; cy <= y1; cy += 1) {
+        const list = cells.get(keyOf(cx, cy))
+        if (list) for (const order of list) found.add(order)
+      }
+    } else {
+      pieces.forEach((piece, order) => { if (piece.kind === 'letter') found.add(order) })
+    }
+    let host: InkPiece<T> | null = null
+    let bestGap = Number.POSITIVE_INFINITY
+    for (const order of [...found].sort((a, b) => a - b)) {
+      const letter = pieces[order]
+      if (letter.strokeIndex === mark.strokeIndex && letter.start === mark.start) continue
+      if (!attaches(mark.bounds, letter.bounds)) continue
+      const gap = Math.hypot(
+        centerX - (letter.bounds.minX + letter.bounds.maxX) / 2,
+        centerY - (letter.bounds.minY + letter.bounds.maxY) / 2,
+      )
+      if (gap < bestGap) {
+        bestGap = gap
+        host = letter
+      }
+    }
+    if (host) mark.group = host.group
+  }
+}
+
 /** Letter pieces for every stroke, with dots and crossbars grouped onto their letter. */
 export const planInkPieces = <T extends InkPieceStroke>(
   strokes: readonly T[],
@@ -324,24 +400,7 @@ export const planInkPieces = <T extends InkPieceStroke>(
     }
   })
 
-  for (const mark of pieces) {
-    if (mark.kind !== 'mark') continue
-    let host: InkPiece<T> | null = null
-    let bestGap = Number.POSITIVE_INFINITY
-    for (const letter of pieces) {
-      if (letter.kind !== 'letter' || letter.strokeIndex === mark.strokeIndex && letter.start === mark.start) continue
-      if (!attaches(mark.bounds, letter.bounds)) continue
-      const gap = Math.hypot(
-        (mark.bounds.minX + mark.bounds.maxX) / 2 - (letter.bounds.minX + letter.bounds.maxX) / 2,
-        (mark.bounds.minY + mark.bounds.maxY) / 2 - (letter.bounds.minY + letter.bounds.maxY) / 2,
-      )
-      if (gap < bestGap) {
-        bestGap = gap
-        host = letter
-      }
-    }
-    if (host) mark.group = host.group
-  }
+  attachMarks(pieces)
   return pieces
 }
 
