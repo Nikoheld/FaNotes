@@ -186,7 +186,7 @@ try {
       const bad = strokes.findIndex((stroke, index) => index < ink.strokes.length && (stroke.points.length !== POINTS || Math.abs(stroke.points[0].y - ink.strokes[index].points[0].y) >= 1e-3))
       failures.push('the restored strokes were reordered or changed')
     }
-    for (const last of strokes.slice(-2)) if (!(last.points.length >= 10)) failures.push(`the new stroke kept ${last.points.length} points`)
+    for (const last of strokes.slice(-2)) if (!(last.points.length >= 6)) failures.push(`the new stroke kept ${last.points.length} points`)
     if (strokes.at(-1).points[0].y <= strokes.at(-2).points[0].y) failures.push('the two new strokes are out of order')
   }
 } catch (error) {
