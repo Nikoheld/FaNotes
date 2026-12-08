@@ -205,3 +205,4 @@ check-note-canvas.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-visible.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-paper-canvas.mjs
+check-editor-data-fixes.mjs
