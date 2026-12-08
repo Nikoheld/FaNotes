@@ -7,6 +7,7 @@ import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { syncAccountGone, syncAccountIdForUsername } from './sync-api.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
 // and not a note share (/api/v1/share). The record is a name, the claim time,
@@ -102,21 +103,7 @@ const writeOwnerName = async (ownerId, username) => {
   await writeFileAtomic(target, username)
 }
 
-const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > MAX_BODY_BYTES) fail(413, 'Die Anfrage ist zu groß.')
-    chunks.push(chunk)
-  }
-  if (!chunks.length) fail(400, 'Ungültiges Profil.')
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    fail(400, 'Ungültiges JSON.')
-  }
-}
+const readJsonBody = (request) => readBody(request, { maxBytes: MAX_BODY_BYTES, fail, emptyMessage: 'Ungültiges Profil.' })
 
 // Names that became reserved after someone already held a profile under them (the shared list is longer than
 // the one this server used to have). Such a profile keeps working; nobody can newly claim the name.

@@ -163,14 +163,21 @@ export const createAnalyticsService = async ({ directory }) => {
     return bucket.count <= 30
   }
 
+  // Events that arrive while a save is still waiting to start share it (the whole store is rewritten and fsynced
+  // each time, so one save per event would queue up under traffic). A save that has started does not take later events.
+  let queuedSave = null
   const persist = () => {
-    writeQueue = writeQueue.catch(() => {}).then(async () => {
+    if (queuedSave) return queuedSave
+    const save = writeQueue.catch(() => {}).then(async () => {
+      if (queuedSave === save) queuedSave = null
       store.updatedAt = new Date().toISOString()
       const body = `${JSON.stringify(store)}\n`
       if (Buffer.byteLength(body, 'utf8') > MAX_STORE_BYTES) throw new Error('Die aggregierte Statistikdatei überschreitet das sichere Größenlimit.')
       await writeFileAtomic(storagePath, body)
     })
-    return writeQueue
+    queuedSave = save
+    writeQueue = save
+    return save
   }
 
   const record = async ({ metric, country, platform = null, version = null, artifact = null }) => {

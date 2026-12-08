@@ -6,6 +6,7 @@ import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
+import { readJsonBody as readBody } from './request-body.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
@@ -65,10 +66,6 @@ const sanitizeLinux = (raw) => {
   const ozone = clipText(raw.ozone, 24)
   const desktop = clipText(raw.desktop, 80)
   const hyprland = raw.hyprland === true
-  if (!ozone && !desktop && !hyprland && platform === 'linux') {
-    // Generic linux-only label is not enough to diagnose Hyprland; still persist
-    // the structured fields so later ticks with real compositor facts are stored.
-  }
   return {
     platform,
     ozone,
@@ -130,27 +127,8 @@ const rateLimit = (key, maximum, windowMs) => {
   return true
 }
 
-const readJsonBody = async (request) => {
-  const chunks = []
-  let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > SEND_DATA_MAX_BODY_BYTES) {
-      const error = new Error('Die Anfrage ist zu groß.')
-      error.status = 413
-      throw error
-    }
-    chunks.push(chunk)
-  }
-  if (!chunks.length) return {}
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    const error = new Error('Ungültiges JSON.')
-    error.status = 400
-    throw error
-  }
-}
+const rejectBody = (status, message) => { throw Object.assign(new Error(message), { status }) }
+const readJsonBody = (request) => readBody(request, { maxBytes: SEND_DATA_MAX_BODY_BYTES, fail: rejectBody, emptyValue: {} })
 
 export const sendDataCorsHeaders = {
   'Access-Control-Allow-Origin': '*',
