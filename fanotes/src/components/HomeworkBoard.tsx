@@ -195,6 +195,12 @@ const bucketLabel = (bucket: HomeworkBucket) => {
 
 const homeworkLocale = () => (getUiLanguage() === 'en' ? 'en-GB' : getUiLocale())
 
+const isoDay = (day: Date) => {
+  const month = `${day.getMonth() + 1}`.padStart(2, '0')
+  const date = `${day.getDate()}`.padStart(2, '0')
+  return `${day.getFullYear()}-${month}-${date}`
+}
+
 const startOfMondayWeek = (date: Date) => {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate())
   start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
@@ -385,6 +391,24 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return () => { cancelled = true }
   }, [reloadToken])
 
+  // The day the buckets are sorted by. A board left open overnight (or through sleep) moves on at midnight.
+  const [dayKey, setDayKey] = useState(() => isoDay(new Date()))
+  useEffect(() => {
+    const sync = () => setDayKey(isoDay(new Date()))
+    const now = new Date()
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
+    // Capped: a timer that long may fire late or be throttled, so visibility and focus re-check as well.
+    const timer = window.setTimeout(sync, Math.min(Math.max(nextMidnight - now.getTime() + 500, 1000), 2 ** 31 - 1))
+    const onVisible = () => { if (!globalThis.document.hidden) sync() }
+    globalThis.document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', sync)
+    return () => {
+      window.clearTimeout(timer)
+      globalThis.document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', sync)
+    }
+  }, [dayKey])
+
   const tasks = useMemo(() => sortHomeworkTasks(document.tasks), [document.tasks])
 
   const visibleTasks = useMemo(() => tasks.filter((task) => {
@@ -407,7 +431,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       groups[classifyHomeworkTask(task)].push(task)
     }
     return groups
-  }, [visibleTasks])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dayKey: the buckets depend on today's date
+  }, [visibleTasks, dayKey])
 
   const stats = useMemo(() => {
     const open = tasks.filter((task) => !task.done)
@@ -415,7 +440,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     const today = open.filter((task) => classifyHomeworkTask(task) === 'today').length
     const appointments = open.filter((task) => task.kind === 'appointment').length
     return { open: open.length, overdue, today, appointments, done: tasks.length - open.length }
-  }, [tasks])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dayKey: overdue/today depend on today's date
+  }, [tasks, dayKey])
 
   const subjectOptions = useMemo(() => {
     const set = new Set<string>(subjects.filter(Boolean))
@@ -633,13 +659,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return map
   }, [visibleTasks])
 
-  const isoDay = (day: Date) => {
-    const month = `${day.getMonth() + 1}`.padStart(2, '0')
-    const date = `${day.getDate()}`.padStart(2, '0')
-    return `${day.getFullYear()}-${month}-${date}`
-  }
 
-  const todayIso = isoDay(new Date())
+  const todayIso = dayKey
   const calendarLabel = plannerView === 'week'
     ? `${homeworkText().weekPrefix} ${calendarDays[0] ? dateFormatter().format(calendarDays[0]) : ''} – ${calendarDays[6] ? dateFormatter().format(calendarDays[6]) : ''}`
     : new Intl.DateTimeFormat(homeworkLocale(), { month: 'long', year: 'numeric' }).format(calendarCursor)
