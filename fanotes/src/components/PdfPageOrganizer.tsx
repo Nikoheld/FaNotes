@@ -4,6 +4,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { enqueuePdfRender, loadVaultPdfBytes } from '../lib/pdfDocument'
 import { buildPdfFromEntries, insertAfter, moveEntry, rotateEntry, type BlankPageStyle, type OrganizerEntry } from '../lib/pdfPageOrder'
 import { keyOf } from '../lib/shortcutGuards'
+import { useModalFocus } from '../lib/useModalFocus'
 
 const TILE_WIDTH = 110
 
@@ -78,8 +79,9 @@ export function PdfPageOrganizer({
   onCreated: (relativePath: string) => void
 }) {
   const initial = useMemo<OrganizerEntry[]>(() => Array.from({ length: pdf.numPages }, (_, index) => ({ id: index + 1, src: index + 1, rot: 0 })), [pdf])
-  const [entries, setEntries] = useState<OrganizerEntry[]>(initial)
-  const [history, setHistory] = useState<OrganizerEntry[][]>([])
+  // Entries and their undo history live in one state so the updaters stay pure (StrictMode runs them twice).
+  const [doc, setDoc] = useState<{ entries: OrganizerEntry[]; history: OrganizerEntry[][] }>({ entries: initial, history: [] })
+  const { entries, history } = doc
   const nextId = useRef(pdf.numPages + 1)
   const [blankStyle, setBlankStyle] = useState<BlankPageStyle>('plain')
   const [busy, setBusy] = useState(false)
@@ -89,29 +91,38 @@ export function PdfPageOrganizer({
   const changed = entries.length !== initial.length || entries.some((entry, index) => entry.src !== initial[index].src || entry.rot !== 0)
   // Every edit goes through here so Ctrl+Z can step back (deleting a page by mistake is the common case).
   const edit = useCallback((change: (current: OrganizerEntry[]) => OrganizerEntry[]) => {
-    setEntries((current) => {
-      const next = change(current)
-      if (next !== current) setHistory((past) => [...past.slice(-49), current])
-      return next
+    setDoc((current) => {
+      const next = change(current.entries)
+      return next === current.entries ? current : { entries: next, history: [...current.history.slice(-49), current.entries] }
     })
   }, [])
   const undo = useCallback(() => {
-    setHistory((past) => {
-      if (!past.length) return past
-      setEntries(past[past.length - 1])
-      return past.slice(0, -1)
-    })
+    setDoc((current) => (current.history.length ? { entries: current.history[current.history.length - 1], history: current.history.slice(0, -1) } : current))
   }, [])
+  const resetAll = () => setDoc((current) => ({ entries: initial, history: [...current.history, current.entries] }))
+
+  // Closing with unsaved page edits asks first; the arrangement is not stored anywhere else.
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const dialogRef = useRef<HTMLElement>(null)
+  const requestClose = () => {
+    if (busy) return
+    if (changed) setConfirmDiscard(true)
+    else onClose()
+  }
+  const keepEditingRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (confirmDiscard) keepEditingRef.current?.focus() }, [confirmDiscard])
+  const requestCloseRef = useRef(requestClose)
+  requestCloseRef.current = requestClose
+  useModalFocus(dialogRef, { onEscape: () => { if (confirmDiscard) setConfirmDiscard(false); else requestCloseRef.current() } })
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (busy) return
-      if (event.key === 'Escape') onClose()
-      else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'z') { event.preventDefault(); undo() }
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'z') { event.preventDefault(); undo() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onClose, undo])
+  }, [busy, undo])
 
   // Open on the page the user was reading.
   useEffect(() => {
@@ -136,14 +147,14 @@ export function PdfPageOrganizer({
   }
 
   return (
-    <div className="modal-backdrop confirm-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
-      <section className="confirm-dialog pdf-organizer" role="dialog" aria-modal="true" aria-label="Seiten verwalten" onPointerDown={(event) => event.stopPropagation()}>
+    <div className="modal-backdrop confirm-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) requestClose() }}>
+      <section ref={dialogRef} className="confirm-dialog pdf-organizer" role="dialog" aria-modal="true" aria-label="Seiten verwalten" onPointerDown={(event) => event.stopPropagation()}>
         <header className="confirm-dialog-header">
           <div>
             <p className="eyebrow">PDF</p>
             <h3 data-i18n-ignore>{title}</h3>
           </div>
-          <button type="button" className="icon-button" aria-label="Schließen" disabled={busy} onClick={onClose}><X size={16} /></button>
+          <button type="button" className="icon-button" aria-label="Schließen" disabled={busy} onClick={requestClose}><X size={16} /></button>
         </header>
         <p className="pdf-organizer__hint">Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.</p>
         <div className="pdf-organizer__grid" ref={gridRef}>
@@ -176,9 +187,16 @@ export function PdfPageOrganizer({
           ))}
         </div>
         {error ? <p className="pdf-organizer__error" role="alert">{error}</p> : null}
+        {confirmDiscard ? (
+          <div className="pdf-organizer__discard" role="alertdialog" aria-labelledby="pdf-organizer-discard">
+            <span id="pdf-organizer-discard">Änderungen an den Seiten verwerfen?</span>
+            <button ref={keepEditingRef} type="button" className="secondary-button" onClick={() => setConfirmDiscard(false)}>Weiter bearbeiten</button>
+            <button type="button" className="danger-button" onClick={onClose}>Verwerfen</button>
+          </div>
+        ) : null}
         <footer className="pdf-organizer__footer">
           <button type="button" className="secondary-button" disabled={busy || !history.length} title="Rückgängig (Strg+Z)" onClick={undo}><Undo2 size={14} /> Rückgängig</button>
-          <button type="button" className="secondary-button" disabled={busy || !changed} onClick={() => { setHistory((past) => changed ? [...past, entries] : past); setEntries(initial) }}><RotateCcw size={14} /> Zurücksetzen</button>
+          <button type="button" className="secondary-button" disabled={busy || !changed} onClick={resetAll}><RotateCcw size={14} /> Zurücksetzen</button>
           <label className="pdf-organizer__blank-style">
             <span>Leere Seite</span>
             <select value={blankStyle} aria-label="Muster neuer leerer Seiten" onChange={(event) => setBlankStyle(event.target.value as BlankPageStyle)}>

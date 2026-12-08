@@ -9,6 +9,8 @@ on:
       - 'fanotes/src/**'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/scripts/check-a11y.mjs'
+      - 'fanotes/scripts/check-pdf-organizer-browser.mjs'
+      - 'fanotes/scripts/pdf-organizer-harness/**'
       - '.github/workflows/a11y.yml'
   workflow_dispatch:
 
@@ -42,5 +44,9 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0 axe-core@4.14.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Dialog keyboard checks (browser)
+        run: |
+          npx playwright-core install --with-deps chromium
+          npm run check:pdf-organizer-browser
       - name: Accessibility
         run: npm run check:a11y || { echo "::warning::a11y check failed once; retrying"; npm run check:a11y; }
