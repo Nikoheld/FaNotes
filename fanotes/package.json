@@ -148,6 +148,7 @@
     "check:serial-queue": "node scripts/check-serial-queue.mjs",
     "check:personalized-core": "node scripts/check-personalized-recognition-core.mjs",
     "check:handwriting-db": "node scripts/check-handwriting-db.mjs",
+    "check:pdf-ocr-retry": "node scripts/check-pdf-ocr-retry.mjs",
     "check:recognition:fusion": "node scripts/check-recognition-fusion.mjs",
     "audit:recognition": "node scripts/audit-personal-recognition.mjs",
     "audit:recognition:uji": "node scripts/audit-uji-personal-recognition.mjs",

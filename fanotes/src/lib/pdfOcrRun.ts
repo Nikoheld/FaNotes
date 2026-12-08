@@ -183,7 +183,9 @@ export const runLocalPdfOcr = async (input: {
       // Leaves the page unfinished (and uncached) when the document is closed.
       if (!outcome || cancelled()) break
       if (outcome.unreadable) {
-        known.set(pageNumber, '')
+        // The page could not be rendered (memory pressure, a canvas failure). It stays out of the transcript, so
+        // it is tried again the next time the document is opened, instead of being remembered as empty for good.
+        continue
       } else {
         known.set(pageNumber, outcome.text)
         if (outcome.text.trim()) rememberOcrPage(docKey, pageNumber, { text: outcome.text, confidence: outcome.confidence }, 'note')
