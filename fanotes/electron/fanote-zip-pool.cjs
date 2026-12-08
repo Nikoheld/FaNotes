@@ -91,6 +91,11 @@ async function writeFanote(core, args) {
 function close() {
   const current = worker
   worker = null
+  // Work still in flight would never be answered once the worker is gone (its exit event is ignored for a worker
+  // that was already detached), so every waiter gets a rejection instead of hanging at quit.
+  const waiters = [...pending.values()]
+  pending.clear()
+  for (const waiter of waiters) waiter.reject(Object.assign(new Error('The archive worker was closed.'), { fromWorker: true }))
   return current ? current.terminate() : Promise.resolve(0)
 }
 
