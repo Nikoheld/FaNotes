@@ -119,3 +119,26 @@ test('a hidden folder whose name starts with two dots is still a hidden home fol
   assert.ok(locations.sensitiveLocationReason('C:\\Users\\Lena\\..cache', win), '..cache is hidden on Windows too')
   assert.equal(locations.sensitiveLocationReason('C:\\Users\\Lena\\Schule', win), null)
 })
+
+test('a move across devices keeps the modification time and never deletes an unverified source', async () => {
+  const { dir, extra, other } = scratch()
+  const exdev = async () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }) }
+  const note = path.join(extra, 'Alt.md')
+  fs.writeFileSync(note, '# Alt\n')
+  const old = new Date('2024-01-02T03:04:05Z')
+  fs.utimesSync(note, old, old)
+  const report = await locations.moveContents(extra, other, { rename: exdev })
+  assert.equal(report.moved, 1)
+  const moved = path.join(other, 'Alt.md')
+  assert.equal(fs.readFileSync(moved, 'utf8'), '# Alt\n')
+  assert.equal(fs.statSync(moved).mtimeMs, old.getTime(), 'mtime kept')
+  assert.equal(fs.existsSync(note), false)
+  // A destination that appears during the copy is never overwritten, and the source stays.
+  const again = path.join(extra, 'Neu.md')
+  fs.writeFileSync(again, 'source\n')
+  const racing = async (source, destination) => { fs.writeFileSync(destination, 'theirs\n'); return exdev() }
+  await assert.rejects(locations.moveContents(extra, other, { rename: racing }))
+  assert.equal(fs.readFileSync(path.join(other, 'Neu.md'), 'utf8'), 'theirs\n')
+  assert.equal(fs.readFileSync(again, 'utf8'), 'source\n')
+  fs.rmSync(dir, { recursive: true, force: true })
+})

@@ -1058,7 +1058,14 @@ const diagnoseUpdateFailure = ({
   let summary = 'Update fehlgeschlagen'
   let message = safeErrorMessage(error)
 
-  if (status >= 300 && status < 400) {
+  if (!status && /^(ENOSPC|EDQUOT|EFBIG)$/u.test(code)) {
+    // The file system refused the write: no network cause, and the raw Node message is English.
+    kind = 'disk-full'
+    summary = 'Speicher voll'
+    message = phase === 'check'
+      ? 'Auf dem Laufwerk ist nicht genug freier Speicherplatz. Gib Speicherplatz frei und versuche es erneut.'
+      : 'Das Update konnte nicht gespeichert werden, weil auf dem Laufwerk nicht genug freier Speicherplatz ist. Gib Speicherplatz frei und versuche es erneut.'
+  } else if (status >= 300 && status < 400) {
     kind = 'redirect'
     summary = 'Umleitung (Anmeldeseite / Filter)'
     message = `${phaseLabel} von ${host} wurde mit HTTP ${status} umgeleitet${locationHost ? ` nach ${locationHost}` : ''}${pageTitle ? ` („${pageTitle}“)` : ''}. So blockiert oft ein Schul-WLAN oder eine Anmeldeseite den Update-Server.`

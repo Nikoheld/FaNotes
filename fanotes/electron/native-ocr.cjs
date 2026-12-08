@@ -75,6 +75,8 @@ function validDims(dims, payloadLength) {
   return dims.reduce((total, dim) => total * dim, 1) * Float32Array.BYTES_PER_ELEMENT === payloadLength
 }
 
+const verifiedExecutables = new Map()
+
 function checkedExecutable(executable) {
   let info = null
   try {
@@ -90,7 +92,12 @@ function checkedExecutable(executable) {
     || info.size > MAX_EXECUTABLE_BYTES
     || (process.platform !== 'win32' && (info.mode & 0o111) === 0)
   ) throw new Error('Die native OCR-Laufzeit ist nicht verfügbar.')
-  verifyExecutableDigest(executable, info.size)
+  // Hashing up to 64 MB blocks the main process; a sidecar restart of the same, unchanged file needs no second hash.
+  const stamp = `${info.size}:${info.mtimeMs}:${info.ino}`
+  if (verifiedExecutables.get(executable) !== stamp) {
+    verifyExecutableDigest(executable, info.size)
+    verifiedExecutables.set(executable, stamp)
+  }
   return executable
 }
 

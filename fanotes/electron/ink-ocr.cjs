@@ -14,6 +14,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 
+const { writeFileAtomic } = require('./atomic-file.cjs')
 const { createNativeOcrHost, nativeOcrExecutable, nativeOcrRuntime } = require('./native-ocr.cjs')
 
 const MODEL_HEIGHT = 64
@@ -206,10 +207,10 @@ function createInkOcr({ appPath, resourcesPath, packaged, userDataPath, threadsF
       errorAfter: number('errorAfter'),
     }
     await fsp.mkdir(personalDirectory, { recursive: true })
-    const temporary = `${personalModelPath}.${crypto.randomUUID()}.tmp`
-    await fsp.writeFile(temporary, buffer, { mode: 0o600 })
-    await fsp.rename(temporary, personalModelPath)
-    await fsp.writeFile(personalReportPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 })
+    // Both files are replaced atomically. An interrupted install leaves the new model beside the old report, whose
+    // size or digest no longer matches: that reads as "not installed", never as a damaged model that is started.
+    await writeFileAtomic(personalModelPath, buffer)
+    await writeFileAtomic(personalReportPath, `${JSON.stringify(report, null, 2)}\n`)
     stopHost('personal')
     return personalState()
   }

@@ -39,3 +39,14 @@ test('concurrent first lines share one sidecar host', async () => {
   ocr.stop()
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+test('installing a personal model leaves exactly the model and its report', async () => {
+  const { root, ocr } = fixture()
+  const bytes = new Uint8Array(1_000_001)
+  bytes[0] = 0x08
+  const state = await ocr.installPersonalModel({ bytes, report: { name: 'mine.onnx' } })
+  assert.equal(state.installed, true)
+  assert.deepEqual(fs.readdirSync(path.join(root, 'ink-recognition')).sort(), ['personal-model.json', 'personal-model.onnx'])
+  ocr.stop()
+  fs.rmSync(root, { recursive: true, force: true })
+})

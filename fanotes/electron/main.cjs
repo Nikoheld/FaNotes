@@ -64,6 +64,7 @@ try {
 const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const { decodeImportedText } = require('./text-decode.cjs')
 const folderLocations = require('./folder-locations.cjs')
+const { writeFileAtomicSync } = require('./atomic-file.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -8887,7 +8888,7 @@ function applyThemeToShell(theme) {
     if (!window.isDestroyed()) window.setBackgroundColor(background)
   }
   try {
-    fs.writeFileSync(themeHintPath(), JSON.stringify(known === 'hyprland' ? { theme: known, background, dark } : { theme: known }))
+    writeFileAtomicSync(themeHintPath(), JSON.stringify(known === 'hyprland' ? { theme: known, background, dark } : { theme: known }))
   } catch { /* the hint is optional */ }
 }
 
@@ -8914,7 +8915,7 @@ function readWindowState() {
 let shellStateCache = {}
 function writeShellState(patch) {
   shellStateCache = { ...shellStateCache, ...patch }
-  try { fs.writeFileSync(windowStatePath(), JSON.stringify(shellStateCache)) } catch { /* remembering is optional */ }
+  try { writeFileAtomicSync(windowStatePath(), JSON.stringify(shellStateCache)) } catch { /* remembering is optional */ }
 }
 function trackWindowState(win, initial) {
   let timer = null
