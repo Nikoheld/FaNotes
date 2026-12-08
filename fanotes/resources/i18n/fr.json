@@ -2715,6 +2715,7 @@
   "Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.": "Cette sauvegarde est incomplète (la note était trop grande lors de l’enregistrement). Elle n’écrasera pas la note plus longue.",
   "Dieses Backup überschreitet das Limit von 512 MB.": "Cette sauvegarde dépasse la limite de 512 MB.",
   "Dieses Bildformat kann nicht auf das Blatt gelegt werden.": "Ce format d’image ne peut pas être placé sur la feuille.",
+  "Dieses CSS wird nicht angewandt und beim Speichern entfernt: Es enthält url(), image(), @import oder eine andere Anweisung, die externe Dateien laden könnte. Entferne diese Teile, sonst geht der Text verloren.": "Ce CSS n'est pas appliqué et sera supprimé à l'enregistrement : il contient url(), image(), @import ou une autre instruction pouvant charger des fichiers externes. Supprime ces parties, sinon le texte sera perdu.",
   "dieses Gerät": "cet appareil",
   "Dieses Gerät": "Cet appareil",
   "Dieses Gerät hat keine eigenen Tasten. Wähle ein anderes Tablett, wenn deine Tasten fehlen.": "Cet appareil n’a pas de boutons propres. Choisis une autre tablette si tes boutons manquent.",
