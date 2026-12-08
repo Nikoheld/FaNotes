@@ -236,7 +236,12 @@ try {
     const { buildPdfWithPages, ENCRYPTED_PDF_PAGES_MESSAGE } = await vite.ssrLoadModule('/src/lib/pdfPageOrder.ts')
     await assert.rejects(buildPdfWithPages(encrypted, [1]), (error) => error.message === ENCRYPTED_PDF_PAGES_MESSAGE && /Passwort/u.test(error.message))
     const { exportAnnotatedPdfNote, ENCRYPTED_PDF_EXPORT_MESSAGE } = await vite.ssrLoadModule('/src/lib/noteExport/pdfNote.ts')
-    await assert.rejects(exportAnnotatedPdfNote({ original: encrypted, snapshot: null, marks: [], loadFont: async () => new Uint8Array() }), (error) => error.message === ENCRYPTED_PDF_EXPORT_MESSAGE)
+    // Nothing to draw: the protected file is exported as it is (the default export dialog has annotations on).
+    const plainExport = await exportAnnotatedPdfNote({ original: encrypted, snapshot: null, marks: [], loadFont: async () => new Uint8Array() })
+    assert.deepEqual([...plainExport], [...encrypted], 'an encrypted PDF without marks exports unchanged')
+    // Marks cannot be drawn into it: the German message.
+    const marked = { paperWidth: 100, paperHeight: 100, smoothing: 0, pages: [{ page: 1, side: false, left: 0, top: 0, width: 100, height: 100, rotation: 0 }], strokes: [], fields: [{ id: 'f', page: 1, left: 5, top: 5, width: 50, fontSize: 12, text: 'Hallo' }] }
+    await assert.rejects(exportAnnotatedPdfNote({ original: encrypted, snapshot: marked, marks: [], loadFont: async () => new Uint8Array() }), (error) => error.message === ENCRYPTED_PDF_EXPORT_MESSAGE)
   })
 
   await test('PD3 page organizer: thumbnails only exist near the viewport', async () => {
