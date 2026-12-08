@@ -60,7 +60,7 @@
     page.style.removeProperty('--violet')
     page.style.removeProperty('--violet-bright')
     page.style.removeProperty('--mint')
-    if (!THEMES[theme]) {
+    if (!Object.prototype.hasOwnProperty.call(THEMES, theme)) {
       page.removeAttribute('data-appearance')
       if (meta) meta.setAttribute('content', '#0b0b12')
       return
@@ -196,11 +196,11 @@
     block.appendChild(element('h2', '', 'Aktive Tage'))
     var panel = element('div', 'profile-cal')
     panel.setAttribute('data-active-days', active.join(' '))
+    panel.setAttribute('role', 'group')
+    panel.setAttribute('aria-label', 'Aktive Tage')
     var total = 0
-    var seenDays = {}
-    active.forEach(function (day) {
-      if (seenDays[day]) return
-      seenDays[day] = true
+    var activeSet = new Set(active)
+    activeSet.forEach(function (day) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return
       if (day >= rangeStart && day <= todayKey) total += 1
     })
@@ -238,7 +238,7 @@
           var key = localDay(date)
           var future = key > todayKey
           var noted = counts && typeof counts[key] === 'number' ? counts[key] : 0
-          var count = noted > 0 ? noted : (!future && active.indexOf(key) !== -1 ? 1 : 0)
+          var count = noted > 0 ? noted : (!future && activeSet.has(key) ? 1 : 0)
           var level = future ? 0 : levelFor(count)
           var cell = element('span', 'profile-cal-cell' + (level ? ' is-on is-l' + level : '') + (future ? ' is-future' : ''))
           cell.title = tipFor(key, count, hasCounts, future)
@@ -290,7 +290,7 @@
 
     var notes = element('article', 'profile-stat is-notes')
     notes.appendChild(element('span', '', 'Notizen'))
-    notes.appendChild(element('strong', 'profile-notes', String(payload.noteCount)))
+    notes.appendChild(element('strong', 'profile-notes', String(Number.isFinite(payload.noteCount) ? payload.noteCount : 0)))
 
     var duration = element('article', 'profile-stat is-time')
     duration.appendChild(element('span', '', 'Zeit in FaNotes'))

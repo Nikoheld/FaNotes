@@ -10,7 +10,7 @@
     <link rel="icon" href="/assets/favicon.ico" sizes="48x48" />
     <link rel="icon" href="/assets/fanotes.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/stats/stats.css?v=20260715.1" />
-    <script src="/stats/stats.js?v=20260715.1" defer></script>
+    <script src="/stats/stats.js?v=20261208.1" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -19,7 +19,7 @@
         <b>FaNotes</b>
       </a>
       <div class="live"><i></i><span data-copy="live">Live · anonym aggregiert</span></div>
-      <button class="refresh" type="button" data-refresh><span>↻</span><b data-copy="refresh">Aktualisieren</b></button>
+      <button class="refresh" type="button" data-refresh data-aria="refresh"><span>↻</span><b data-copy="refresh">Aktualisieren</b></button>
     </header>
 
     <main>
@@ -35,10 +35,10 @@
       </section>
 
       <nav class="periods" aria-label="Zeitraum" data-aria="period">
-        <button type="button" data-days="7" data-copy="days7">7 Tage</button>
-        <button class="active" type="button" data-days="30" data-copy="days30">30 Tage</button>
-        <button type="button" data-days="90" data-copy="days90">90 Tage</button>
-        <button type="button" data-days="all" data-copy="all">Gesamt</button>
+        <button type="button" aria-pressed="false" data-days="7" data-copy="days7">7 Tage</button>
+        <button class="active" type="button" aria-pressed="true" data-days="30" data-copy="days30">30 Tage</button>
+        <button type="button" aria-pressed="false" data-days="90" data-copy="days90">90 Tage</button>
+        <button type="button" aria-pressed="false" data-days="all" data-copy="all">Gesamt</button>
       </nav>
 
       <section class="metrics" aria-label="Kennzahlen" data-aria="metrics">
@@ -82,6 +82,6 @@
       </section>
     </main>
 
-    <div class="error" data-error hidden><strong data-copy="errorTitle">Statistik nicht erreichbar</strong><span data-error-message></span></div>
+    <div class="error" data-error role="alert" hidden><strong data-copy="errorTitle">Statistik nicht erreichbar</strong><span data-error-message></span></div>
   </body>
 </html>

@@ -159,7 +159,7 @@
         emitted = true
         continue
       }
-      var heading = /^(#{1,6})\s+(\S.*)$/u.exec(line)
+      var heading = /^(#{1,6})\s+(\S[\s\S]*)$/u.exec(line)
       if (heading) {
         addBlock('h' + heading[1].length, heading[2].trim())
         index += 1
@@ -180,12 +180,12 @@
         addPieces('blockquote', quote)
         continue
       }
-      var item = /^(\s*)(?:[-*+]|\d+[.)])\s+(\S.*)$/u.exec(line)
+      var item = /^(\s*)(?:[-*+]|\d+[.)])\s+(\S[\s\S]*)$/u.exec(line)
       if (item) {
         var ordered = /^\s*\d+[.)]\s+/u.test(line)
         var list = document.createElement(ordered ? 'ol' : 'ul')
         while (index < lines.length) {
-          var nextItem = /^(\s*)(?:[-*+]|\d+[.)])\s+(\S.*)$/u.exec(lines[index])
+          var nextItem = /^(\s*)(?:[-*+]|\d+[.)])\s+(\S[\s\S]*)$/u.exec(lines[index])
           if (!nextItem) break
           var li = document.createElement('li')
           var body = nextItem[2]
@@ -208,7 +208,12 @@
         paragraphLines.push(lines[index].trim())
         index += 1
       }
-      if (paragraphLines.length) addPieces('p', paragraphLines)
+      if (!paragraphLines.length) {
+        // Never stall on a line no block rule took (the loop above stops at block starts only).
+        paragraphLines.push(line.trim())
+        index += 1
+      }
+      addPieces('p', paragraphLines)
     }
     return emitted
   }
@@ -257,12 +262,15 @@
     svg.setAttribute('aria-label', 'Handschrift')
     var drawn = false
     ink.strokes.forEach(function (stroke) {
-      if (!stroke || !Array.isArray(stroke.points) || !stroke.points.length) return
+      if (!stroke || !Array.isArray(stroke.points)) return
+      // A broken point (null, a number) is skipped instead of throwing away the whole note.
+      var points = stroke.points.filter(function (point) { return point && typeof point === 'object' })
+      if (!points.length) return
       var color = /^#[0-9a-fA-F]{6}$/u.test(stroke.color) ? stroke.color : '#20222b'
       var opacity = Math.max(0.08, Math.min(1, finite(stroke.opacity, 1)))
       var pen = Math.max(0.5, Math.min(48, finite(stroke.width, 3.5)))
-      if (stroke.points.length === 1) {
-        var point = stroke.points[0]
+      if (points.length === 1) {
+        var point = points[0]
         var dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
         dot.setAttribute('cx', String(finite(point.x, 0) * width))
         dot.setAttribute('cy', String(finite(point.y, 0) * height))
@@ -280,7 +288,7 @@
       poly.setAttribute('stroke-linecap', 'round')
       poly.setAttribute('stroke-linejoin', 'round')
       poly.setAttribute('opacity', String(opacity))
-      poly.setAttribute('points', stroke.points.map(function (point) {
+      poly.setAttribute('points', points.map(function (point) {
         return (finite(point.x, 0) * width) + ',' + (finite(point.y, 0) * height)
       }).join(' '))
       svg.appendChild(poly)
@@ -399,7 +407,7 @@
       row.className += ' is-blank'
       return false
     }
-    var heading = /^(\s*)(#{1,6})\s+(\S.*)$/u.exec(line)
+    var heading = /^(\s*)(#{1,6})\s+(\S[\s\S]*)$/u.exec(line)
     if (heading) {
       row.className += ' is-heading is-h' + heading[2].length
       appendInline(row, heading[3].trim())
@@ -409,20 +417,20 @@
       row.className += ' is-rule'
       return false
     }
-    var quote = /^(\s*)>\s?(.*)$/u.exec(line)
+    var quote = /^(\s*)>\s?([\s\S]*)$/u.exec(line)
     if (quote) {
       row.className += ' is-quote'
       appendInline(row, quote[2])
       return false
     }
-    var task = /^(\s*)(?:[-*+]|\d+[.)])\s+\[( |x|X)\]\s+(\S.*)$/u.exec(line)
+    var task = /^(\s*)(?:[-*+]|\d+[.)])\s+\[( |x|X)\]\s+(\S[\s\S]*)$/u.exec(line)
     if (task) {
       row.className += ' is-task'
       row.appendChild(document.createTextNode(task[2] === ' ' ? '☐ ' : '☑ '))
       appendInline(row, task[3])
       return false
     }
-    var item = /^(\s*)([-*+]|\d+[.)])\s+(\S.*)$/u.exec(line)
+    var item = /^(\s*)([-*+]|\d+[.)])\s+(\S[\s\S]*)$/u.exec(line)
     if (item) {
       var ordered = /^\d/u.test(item[2])
       row.className += ordered ? ' is-ordered' : ' is-item'
@@ -465,6 +473,9 @@
       pdfLibrary = pdfLibrary || import(PDFJS_URL).then(function (pdfjs) {
         pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL
         return pdfjs
+      }, function (error) {
+        pdfLibrary = null // a failed module load (offline blip) is tried again on the next paint
+        throw error
       })
       pdfDocuments[file.hash] = Promise.all([
         pdfLibrary,
@@ -648,6 +659,9 @@
     image.className = 'share-image'
     image.alt = note.title || ''
     image.decoding = 'async'
+    image.addEventListener('error', function () {
+      if (image.parentNode) image.parentNode.replaceChild(paragraph('share-ink-missing', 'Das Bild kann hier nicht angezeigt werden.'), image)
+    })
     image.src = shareFileUrl(note.file)
     article.appendChild(image)
     root.appendChild(article)
@@ -946,6 +960,7 @@
   // The server answers a watch within about 25 s; a request that is silent for longer is dead (half-open link).
   var WATCH_TIMEOUT_MS = 45000
   var FALLBACK_POLL_MS = 5000
+  var WATCH_MIN_HOLD_MS = 500
 
   function revisionOf(body) {
     var revision = Number(body && body.revision)
@@ -993,6 +1008,7 @@
       ? '/api/v1/share/' + id
       : '/api/v1/share/' + id + '/watch?rev=' + live.payload.revision
     live.inFlight = true
+    var startedAt = Date.now()
     var controller = typeof AbortController === 'function' ? new AbortController() : null
     var cutoff = controller ? window.setTimeout(function () { controller.abort() }, WATCH_TIMEOUT_MS) : 0
     fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller ? controller.signal : undefined })
@@ -1020,7 +1036,9 @@
         var current = live.payload
         var revision = revisionOf(body)
         var presentChanged = Array.isArray(body.present) && JSON.stringify(body.present) !== JSON.stringify(current.__present || [])
+        var moved = false
         if (!body.unchanged && revision !== current.revision && Array.isArray(body.notes)) {
+          moved = true
           var next = {}
           Object.keys(current).forEach(function (key) { next[key] = current[key] })
           next.notes = live.fallback ? body.notes : mergeWatchedNotes(current.notes || [], body.notes)
@@ -1030,6 +1048,7 @@
           live.payload = next
           repaint(next)
         } else if (presentChanged) {
+          moved = true
           var shown = {}
           Object.keys(current).forEach(function (key) { shown[key] = current[key] })
           shown.__present = body.present
@@ -1039,7 +1058,9 @@
         } else if (revision > current.revision) {
           current.revision = revision
         }
-        scheduleWatch(live.fallback ? FALLBACK_POLL_MS : 0)
+        // A held request that returns at once with nothing new (proxy, cache) must not become a request loop.
+        var idle = !moved && Date.now() - startedAt < WATCH_MIN_HOLD_MS
+        scheduleWatch(live.fallback ? FALLBACK_POLL_MS : idle ? WATCH_RETRY_MIN_MS : 0)
       })
       .catch(function () {
         window.clearTimeout(cutoff)

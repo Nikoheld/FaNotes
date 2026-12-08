@@ -4,7 +4,7 @@
   const copy = english ? {
     live:'Live · anonymously aggregated',refresh:'Refresh',eyebrow:'Private product statistics',title:'Where FaNotes<br><em>is making an impact.</em>',lead:'Website, downloads, and app launches at a glance — without profiles, cookies, or device identifiers.',days7:'7 days',days30:'30 days',days90:'90 days',all:'All time',websiteViews:'Website sessions',downloads:'Downloads',desktopOpens:'Desktop app launches',webOpens:'Web app launches',development:'Development',activity:'Activity in the selected period',websiteShort:'Website',desktopShort:'Desktop',webShort:'Web app',noData:'No data in this period yet.',origin:'Origin',countries:'Countries',countryHint:'Country codes only, no IP addresses',distribution:'Distribution',downloadTypes:'Download types',usage:'Usage',appStarts:'App launches',anonymousTitle:'Truly anonymous',anonymousText:'Only daily totals by country, platform, and version are stored. No IP address, cookie, device ID, or individual raw event is written to the statistics file.',daily:'DAILY AGGREGATES',errorTitle:'Statistics unavailable',today:'today',collecting:'Collecting since {date}',country:'Country',website:'Website',desktop:'Desktop',web:'Web app',unknown:'Unknown',installer:'Windows installer',windowsPortable:'Windows portable',appimage:'Linux AppImage',linuxPortable:'Linux portable',linux:'Linux',windows:'Windows',version:'Version',total:'Total',documentTitle:'FaNotes Statistics',description:'Private FaNotes product statistics: anonymous totals for the website, downloads, and app launches.',brand:'FaNotes website',period:'Period',metrics:'Metrics',timeline:'Timeline',loading:'Loading statistics …',
   } : {
-    live:'Live · anonym aggregiert',refresh:'Aktualisieren',eyebrow:'Private Produktstatistik',title:'Was FaNotes<br><em>gerade erreicht.</em>',lead:'Website, Downloads und App-Starts auf einen Blick – ohne Profile, Cookies oder Gerätekennungen.',days7:'7 Tage',days30:'30 Tage',days90:'90 Tage',all:'Gesamt',websiteViews:'Website-Sitzungen',downloads:'Downloads',desktopOpens:'Desktop-App-Starts',webOpens:'Web-App-Starts',development:'Entwicklung',activity:'Aktivität im gewählten Zeitraum',websiteShort:'Website',desktopShort:'Desktop',webShort:'Web-App',noData:'Noch keine Daten in diesem Zeitraum.',origin:'Herkunft',countries:'Länder',countryHint:'Nur Ländercodes, keine IP-Adressen',distribution:'Verteilung',downloadTypes:'Download-Typen',usage:'Nutzung',appStarts:'App-Starts',anonymousTitle:'Tatsächlich anonym',anonymousText:'Gespeichert werden ausschließlich tägliche Summen nach Land, Plattform und Version. Keine IP-Adresse, kein Cookie, keine Geräte-ID und kein einzelnes Rohereignis landet in der Statistikdatei.',daily:'DAILY AGGREGATES',errorTitle:'Statistik nicht erreichbar',today:'heute',collecting:'Erfassung seit {date}',country:'Land',website:'Website',desktop:'Desktop',web:'Web-App',unknown:'Unbekannt',installer:'Windows Installer',windowsPortable:'Windows Portable',appimage:'Linux AppImage',linuxPortable:'Linux Portable',linux:'Linux',windows:'Windows',version:'Version',total:'Gesamt',documentTitle:'FaNotes Statistik',description:'Private Produktstatistik von FaNotes: anonyme Summen für Website, Downloads und App-Starts.',brand:'FaNotes-Website',period:'Zeitraum',metrics:'Kennzahlen',timeline:'Zeitverlauf',loading:'Erfassung wird geladen …',
+    live:'Live · anonym aggregiert',refresh:'Aktualisieren',eyebrow:'Private Produktstatistik',title:'Was FaNotes<br><em>gerade erreicht.</em>',lead:'Website, Downloads und App-Starts auf einen Blick – ohne Profile, Cookies oder Gerätekennungen.',days7:'7 Tage',days30:'30 Tage',days90:'90 Tage',all:'Gesamt',websiteViews:'Website-Sitzungen',downloads:'Downloads',desktopOpens:'Desktop-App-Starts',webOpens:'Web-App-Starts',development:'Entwicklung',activity:'Aktivität im gewählten Zeitraum',websiteShort:'Website',desktopShort:'Desktop',webShort:'Web-App',noData:'Noch keine Daten in diesem Zeitraum.',origin:'Herkunft',countries:'Länder',countryHint:'Nur Ländercodes, keine IP-Adressen',distribution:'Verteilung',downloadTypes:'Download-Typen',usage:'Nutzung',appStarts:'App-Starts',anonymousTitle:'Tatsächlich anonym',anonymousText:'Gespeichert werden ausschließlich tägliche Summen nach Land, Plattform und Version. Keine IP-Adresse, kein Cookie, keine Geräte-ID und kein einzelnes Rohereignis landet in der Statistikdatei.',daily:'TAGESSUMMEN',errorTitle:'Statistik nicht erreichbar',today:'heute',collecting:'Erfassung seit {date}',country:'Land',website:'Website',desktop:'Desktop',web:'Web-App',unknown:'Unbekannt',installer:'Windows Installer',windowsPortable:'Windows Portable',appimage:'Linux AppImage',linuxPortable:'Linux Portable',linux:'Linux',windows:'Windows',version:'Version',total:'Gesamt',documentTitle:'FaNotes Statistik',description:'Private Produktstatistik von FaNotes: anonyme Summen für Website, Downloads und App-Starts.',brand:'FaNotes-Website',period:'Zeitraum',metrics:'Kennzahlen',timeline:'Zeitverlauf',loading:'Erfassung wird geladen …',
   }
   document.documentElement.lang = english ? 'en' : 'de-CH'
   document.title = copy.documentTitle
@@ -16,12 +16,21 @@
   })
   document.querySelectorAll('[data-copy]').forEach((element) => {
     const value = copy[element.dataset.copy]
-    if (value) value.includes('<') ? element.innerHTML = value : element.textContent = value
+    if (!value) return
+    // Only the headline carries markup ("line<br><em>emphasis</em>"); it is built from nodes, never parsed as HTML.
+    const rich = /^(.*)<br><em>(.*)<\/em>$/su.exec(value)
+    if (rich) {
+      const emphasis = document.createElement('em')
+      emphasis.textContent = rich[2]
+      element.replaceChildren(rich[1], document.createElement('br'), emphasis)
+    } else element.textContent = value
   })
   const collecting = document.querySelector('[data-collecting]')
   if (collecting) collecting.textContent = copy.loading
 
-  const number = new Intl.NumberFormat(locale)
+  const numberFormat = new Intl.NumberFormat(locale)
+  // The summary comes from the server: a missing or odd value reads as 0, never "NaN".
+  const number = { format: (value) => numberFormat.format(Number.isFinite(Number(value)) ? Number(value) : 0) }
   const shortDate = new Intl.DateTimeFormat(locale, { day:'2-digit', month:'short' })
   const longDate = new Intl.DateTimeFormat(locale, { dateStyle:'medium' })
   const displayNames = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([locale], { type:'region' }) : null
@@ -77,7 +86,7 @@
   const render = () => {
     const rows=selectedRows();const values=selectedDays==='all'?summary.totals:sumRows(rows)
     metricKeys.forEach((key)=>{document.querySelector(`[data-metric="${key}"]`).textContent=number.format(values[key]);document.querySelector(`[data-today="${key}"]`).textContent=`${number.format(summary.today[key])} ${copy.today}`})
-    document.querySelectorAll('[data-days]').forEach((button)=>button.classList.toggle('active',String(button.dataset.days)===String(selectedDays)))
+    document.querySelectorAll('[data-days]').forEach((button)=>{const on=String(button.dataset.days)===String(selectedDays);button.classList.toggle('active',on);button.setAttribute('aria-pressed',String(on))})
     document.querySelectorAll('.chart-labels').forEach((element)=>element.remove());renderChart(rows);renderCountries()
     renderBreakdown(document.querySelector('[data-downloads]'),Object.entries(summary.downloadsByArtifact).sort((a,b)=>b[1]-a[1]),labelForArtifact)
     renderBreakdown(document.querySelector('[data-platforms]'),Object.entries(summary.appOpensByPlatform).sort((a,b)=>b[1]-a[1]),(key)=>copy[key]||key)
@@ -85,11 +94,15 @@
     document.querySelector('[data-collecting]').textContent=copy.collecting.replace('{date}',longDate.format(new Date(summary.collectingSince)))
   }
 
+  let loading = false
   const load = async () => {
-    const button=document.querySelector('[data-refresh]');button.classList.add('loading');document.querySelector('[data-error]').hidden=true
+    // One request at a time: a second click must not let an older answer overwrite a newer one.
+    if (loading) return
+    loading = true
+    const button=document.querySelector('[data-refresh]');button.classList.add('loading');button.setAttribute('aria-busy','true');document.querySelector('[data-error]').hidden=true
     try { const response=await fetch('/api/v1/analytics/summary',{headers:{Accept:'application/json'},cache:'no-store'});if(!response.ok)throw new Error(`HTTP ${response.status}`);summary=await response.json();render() }
     catch(error){document.querySelector('[data-error]').hidden=false;document.querySelector('[data-error-message]').textContent=error instanceof Error?error.message:String(error)}
-    finally{button.classList.remove('loading')}
+    finally{loading=false;button.classList.remove('loading');button.removeAttribute('aria-busy')}
   }
   document.querySelectorAll('[data-days]').forEach((button)=>button.addEventListener('click',()=>{selectedDays=button.dataset.days==='all'?'all':Number(button.dataset.days);if(summary)render()}))
   document.querySelector('[data-refresh]').addEventListener('click',()=>void load())

@@ -32,22 +32,26 @@
   const attributeTranslations = new WeakMap()
   const germanHint = /[ÄÖÜäöüß]|\b(?:der|die|das|den|dem|des|ein|eine|einen|einem|und|oder|für|mit|ohne|von|bei|auf|aus|zu|zum|zur|dein|deine|wird|werden|ist|sind|nicht|noch|nur|alle|keine|bitte)\b|(?:ung|keit|heit|lich|isch|ieren|zeichen|schrift|farbe|ordner|notiz|seite|speicher|erkenn|install|herunter|öffnen|laden)/iu
 
+  // Own keys only: a text node that reads "constructor" must not pick up Object.prototype members.
+  const lookup = (key) => (Object.hasOwn(catalog, key) ? catalog[key] : undefined)
+
   const translate = (value) => {
     if (!value?.trim()) return value
     const leading = value.match(/^\s*/u)?.[0] || ''
     const trailing = value.match(/\s*$/u)?.[0] || ''
     const source = value.trim()
-    if (catalog[source] !== undefined) return `${leading}${catalog[source]}${trailing}`
+    const direct = lookup(source)
+    if (direct !== undefined) return `${leading}${direct}${trailing}`
     const versionTemplate = source.replace(/\b\d+\.\d+\.\d+\b/gu, 'VERSION')
-    if (versionTemplate !== source && catalog[versionTemplate] !== undefined) {
+    if (versionTemplate !== source && lookup(versionTemplate) !== undefined) {
       const versions = source.match(/\b\d+\.\d+\.\d+\b/gu) || []
-      let translated = catalog[versionTemplate]
+      let translated = lookup(versionTemplate)
       for (const version of versions) translated = translated.replace('VERSION', version)
       return `${leading}${translated}${trailing}`
     }
     if (!germanHint.test(source)) return value
     const result = replacementExpression
-      ? source.replace(replacementExpression, (german) => catalog[german] ?? german)
+      ? source.replace(replacementExpression, (german) => lookup(german) ?? german)
       : source
     return `${leading}${result}${trailing}`
   }
