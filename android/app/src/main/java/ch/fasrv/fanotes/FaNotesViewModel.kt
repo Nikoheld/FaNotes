@@ -6339,6 +6339,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         conflictReview.value = null
     }
 
+    /** The text of an open note against its file: line endings and the final newline do not count as an edit. */
+    private fun sameNoteText(open: String, disk: String?): Boolean =
+        disk != null && open.replace("\r\n", "\n").trimEnd('\n') == disk.replace("\r\n", "\n").trimEnd('\n')
+
     fun resolveConflict(conflict: SyncConflict, choice: String) {
         viewModelScope.launch {
             // Unsaved edits of the open note must survive the choice: other notes are untouched, a plain markdown
@@ -6346,7 +6350,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val openNote = open.value?.takeIf { it.path == conflict.path }
             var pendingText: String? = null
             if (openNote != null && dirty) {
-                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF) {
+                // An edit that left the text as it is on disk (a pen stroke, a moved box) has nothing to keep as a text
+                // copy: the reload would drop it. It is saved like any other note's edit, before the files change.
+                val textOnDisk = if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path)) {
+                    withContext(Dispatchers.IO) { runCatching { graph.vault.read(conflict.path)?.decodeToString() }.getOrNull() }
+                } else null
+                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF && sameNoteText(markdown.value, textOnDisk).not()) {
                     pendingText = markdown.value
                 } else {
                     val saved = try { saveNow(); !dirty } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }

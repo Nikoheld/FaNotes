@@ -435,6 +435,28 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun anInkOnlyEditSurvivesResolvingAConflictOfTheOpenNote() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        val stroke = ch.fasrv.fanotes.ink.InkStroke(listOf(
+            ch.fasrv.fanotes.ink.StrokePoint(10.0, 10.0, 0.0, .5, 0.0, 0.0, "pen"),
+            ch.fasrv.fanotes.ink.StrokePoint(60.0, 40.0, 20.0, .5, 0.0, 0.0, "pen")), 3.0, true, "#202333")
+        model.session.updateDocument(model.session.document.copy(strokes = listOf(stroke)))
+        model.noteChanged()
+        write("A (Konflikt).md", "# A\n\nfrom the other device\n")
+        model.resolveConflict(ch.fasrv.fanotes.sync.SyncConflict("A.md", "A (Konflikt).md", "2026-12-08T00:00:00Z"), "remote")
+        settle("conflict resolved") { !file("A (Konflikt).md").exists() && model.message.value?.startsWith("Konflikt gelöst") == true }
+        settle("reloaded") { model.open.value?.path == "A.md" }
+        idle()
+        advance(3_000)
+        idle()
+        val onDisk = file("A.famd").takeIf { it.exists() }?.readText().orEmpty()
+        assertTrue("the ink-only edit is neither open nor on disk; session=${model.session.document.strokes.size} disk=${onDisk.length}",
+            model.session.document.strokes.size == 1 || onDisk.contains("\"strokes\":[{"))
+    }
+
+    @Test
     fun theCalendarExportWritesTheFileOffTheMainThread() {
         write("A.md", "# A\n")
         graph.writeDesk(mapOf("last-open" to "A.md"))
