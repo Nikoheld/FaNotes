@@ -84,6 +84,7 @@ import {
   createFetchSharePort,
   loadShareEntries,
   parseShareDirectory,
+  rebaseShareDirectory,
   publishShare,
   refreshSharesOpenedInSettings,
   resolveShareOrigin,
@@ -707,6 +708,7 @@ export function SettingsModal({
     if (!sharePath || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
     setSharePublishing(true)
     setShareNotice(null)
+    const shareBase = parseShareDirectory(settings.shareRecent)
     try {
       const entries = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
@@ -722,9 +724,9 @@ export function SettingsModal({
         mode: settings.shareMode === 'live' ? 'live' : settings.shareMode === 'edit' ? 'edit' : 'copy',
         port: sharePort,
         origin: shareOrigin,
-        directory: parseShareDirectory(settings.shareRecent),
+        directory: shareBase,
       })
-      onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
+      onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)
       setShareNotice('Die Freigabe wurde erstellt.')
     } catch (error) {
@@ -1538,7 +1540,10 @@ export function SettingsModal({
                 lastLink={shareLink}
                 notice={shareNotice}
                 onPublish={() => { void publishFromSettings() }}
-                onDirectory={(next) => update('shareRecent', serializeShareDirectory(next))}
+                onDirectory={(next, base) => onChange({
+                  ...settingsRef.current,
+                  shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), base, next)),
+                })}
                 port={sharePort}
                 origin={shareOrigin}
               />

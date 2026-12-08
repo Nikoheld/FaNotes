@@ -885,6 +885,23 @@ export const markShareStopped = (directory: ShareDirectory, id: string): ShareDi
   shares: directory.shares.map((share) => share.id === id ? { ...share, stopped: true } : share),
 })
 
+/**
+ * A stop (or a removal) is built from the list as it was when the button was pressed, and answers seconds later.
+ * Only what it changed against that `base` is applied to the list as it is now, so a link published meanwhile stays.
+ */
+export const rebaseShareDirectory = (latest: ShareDirectory, base: ShareDirectory, next: ShareDirectory): ShareDirectory => {
+  const before = new Map(base.shares.map((share) => [share.id, JSON.stringify(share)]))
+  const after = new Map(next.shares.map((share) => [share.id, share]))
+  const kept = latest.shares.flatMap((share) => {
+    if (!before.has(share.id)) return [share]
+    const changed = after.get(share.id)
+    if (!changed) return []
+    return [JSON.stringify(changed) === before.get(share.id) ? share : changed]
+  })
+  const known = new Set(latest.shares.map((share) => share.id))
+  return { shares: [...kept, ...next.shares.filter((share) => !before.has(share.id) && !known.has(share.id))] }
+}
+
 export const listRecentShares = (directory: ShareDirectory) => directory.shares
 
 export function createFetchSharePort(fetchImpl: typeof fetch = fetch): SharePort {

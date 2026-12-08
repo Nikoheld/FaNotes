@@ -36,6 +36,7 @@ check-fix9-lib.mjs
 check-fast-scroll-text.mjs
 check-final-main.mjs
 check-flashcards.mjs
+check-components-fixes.mjs
 check-function-graph.mjs
 check-ghost-ink.mjs
 check-ghost-report.mjs

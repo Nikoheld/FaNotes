@@ -65,6 +65,7 @@ import { useToolbarSurface } from '../lib/toolbar/layout'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
+import { reviveSanitizedStroke } from '../lib/liveInkRevive'
 import { BASE_CATALOG } from '../../../src/data/catalog'
 import type {
   AutomaticRecognitionResult,
@@ -201,6 +202,7 @@ import {
   hasUnpositionedTranscriptLines,
   mergeTranscriptRun,
   planTranscriptRun,
+  transcriptAfterConversion,
   type TranscriptEntry,
 } from '../lib/transcriptUpdate'
 import { detectScribbleErase } from '../lib/scribbleErase'
@@ -2637,7 +2639,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     liveAttachedRef.current = false
     const revive = (value: Record<string, unknown>) => {
       const raw = value as { baseWidth?: number; width?: number }
-      return safeInkStrokes([{ ...value, baseWidth: raw.baseWidth ?? raw.width }], initialColorRef.current)[0] ?? (value as unknown as InkStroke)
+      return reviveSanitizedStroke(safeInkStrokes([{ ...value, baseWidth: raw.baseWidth ?? raw.width }], initialColorRef.current))
     }
     const ink = liveNote.attachInk<InkStroke>((change) => {
       if (exportingCanvasRef.current || restoringCanvasRef.current) {
@@ -10557,10 +10559,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      searchTranscriptRef.current = cleaned
+      searchTranscriptRef.current = transcriptAfterConversion(searchTranscriptRef.current, cleaned, recognitionScope)
       transcriptUpdatedAtRef.current = new Date().toISOString()
-      indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
-      transcriptNeedsFullRebuildRef.current = false
+      if (recognitionScope === 'page') {
+        indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
+        transcriptNeedsFullRebuildRef.current = false
+      }
       await saveDrawing(false, true)
       if (!settings.keepDrawingAfterInsert) {
         clear()
@@ -10571,7 +10575,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Konvertierung konnte nicht eingefügt werden.' })
       }
     }
-  }, [activeMode, clear, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, wholeFormulaResult])
+  }, [activeMode, clear, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, recognitionScope, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, wholeFormulaResult])
 
   const importTraining = useCallback(async (file: File) => {
     setIsImporting(true)
