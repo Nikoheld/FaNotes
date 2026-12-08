@@ -208,6 +208,248 @@ class SyncEngineTest {
         }
     }
 
+    // ---- Merge parity with the desktop (AutoMerge.kt, FanoteMerge.kt) ----
+
+    private fun inkNote(markdown: String, vararg strokes: Int): ByteArray {
+        val payload = emptyFamdPayload("2026-12-01T10:00:00.000Z")
+        val list = strokes.map { n ->
+            val stroke = JsonValue.Obj()
+            stroke.put("tool", jsonString("pen"))
+            stroke.put("width", JsonValue.Num("2", 2.0))
+            val point = JsonValue.Obj()
+            point.put("x", JsonValue.Num("0.$n", "0.$n".toDouble()))
+            point.put("y", JsonValue.Num("0.5", 0.5))
+            stroke.put("points", JsonValue.Arr(mutableListOf(point)))
+            stroke as JsonValue
+        }
+        val ink = JsonValue.Obj()
+        ink.put("strokes", JsonValue.Arr(list.toMutableList()))
+        ink.put("sourceWidth", JsonValue.Num("1000", 1000.0))
+        ink.put("updatedAt", jsonString("2026-12-01T10:00:00.000Z"))
+        payload.put("ink", ink)
+        return serializeFamd(markdown, payload).encodeToByteArray()
+    }
+
+    private fun strokeCount(bytes: ByteArray): Int =
+        ch.fasrv.fanotes.famd.parseFamd(bytes.decodeToString()).payload?.obj("ink")?.array("strokes")?.items?.size ?: 0
+
+    @Test
+    fun inkDrawnOnTwoDevicesIsMergedWithoutAConflictCopy() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Physik.famd", inkNote("# Physik\n", 10), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            // Offline on both: A draws one more stroke, B draws another.
+            hostA.put("Physik.famd", inkNote("# Physik\n", 10, 20), 2_000)
+            hostB.put("Physik.famd", inkNote("# Physik\n", 10, 30), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(3, strokeCount(host.read("Physik.famd")), "all three strokes on both devices")
+                assertTrue(host.files.keys.none { it.contains("Konflikt") || it.contains("conflict", ignoreCase = true) }, host.files.keys.toString())
+            }
+            assertTrue(engineA.state.value.conflicts.isEmpty() && engineB.state.value.conflicts.isEmpty())
+            assertContentEquals(hostA.read("Physik.famd"), hostB.read("Physik.famd"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun textEditedOnDifferentLinesOnTwoDevicesIsMergedLineByLine() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        val text = "# T\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", text.encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Notiz.md", text.replace("two", "TWO").encodeToByteArray(), 2_000)
+            hostB.put("Notiz.md", text.replace("six", "SIX").encodeToByteArray(), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(text.replace("two", "TWO").replace("six", "SIX"), host.read("Notiz.md").decodeToString())
+                assertEquals(listOf("Notiz.md"), host.files.keys.toList())
+            }
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun theSameLineEditedOnTwoDevicesStillKeepsBothCopies() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        val text = "# T\n\none\ntwo\nthree\n"
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", text.encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Notiz.md", text.replace("two", "from A").encodeToByteArray(), 2_000)
+            hostB.put("Notiz.md", text.replace("two", "from B").encodeToByteArray(), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            // The desktop refuses this merge too: B keeps its text beside A's, nothing is lost.
+            val all = hostB.files.values.map { it.first.decodeToString() }
+            assertTrue(all.any { it.contains("from A") } && all.any { it.contains("from B") }, "both versions survive: $all")
+            assertTrue(hostB.files.size >= 2, "a conflict copy exists")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aFanoteEditedOnTwoDevicesIsMergedEntryWise() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        fun edited(archive: ByteArray, next: String, at: String) =
+            ch.fasrv.fanotes.vault.replaceFanoteEntries(archive, mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to next.encodeToByteArray()), generator, at)!!
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            val first = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", text.encodeToByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", first, 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Bio/Zelle.fanote", edited(first, text.replace("two", "TWO"), "2026-12-02T00:00:00.000Z"), 2_000)
+            hostB.put("Bio/Zelle.fanote", edited(first, text.replace("six", "SIX"), "2026-12-02T01:00:00.000Z"), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                val note = ch.fasrv.fanotes.fanote.openFanote(host.read("Bio/Zelle.fanote")).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
+                assertEquals(text.replace("two", "TWO").replace("six", "SIX"), note)
+                assertEquals(listOf("Bio/Zelle.fanote"), host.files.keys.toList(), "no conflict copy")
+            }
+            assertTrue(engineA.state.value.conflicts.isEmpty() && engineB.state.value.conflicts.isEmpty())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun withoutAStoredBaseTheClashKeepsBothCopiesAsBefore() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        val text = "# T\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", text.encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            synchronized(hostB.mergeBases) { hostB.mergeBases.clear() }
+            hostA.put("Notiz.md", text.replace("two", "TWO").encodeToByteArray(), 2_000)
+            hostB.put("Notiz.md", text.replace("six", "SIX").encodeToByteArray(), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            assertTrue(hostB.files.size >= 2, "no base: both versions are kept, as before")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    // ---- Tombstones against the desktop's rules ----
+
+    @Test
+    fun aDeleteFromAnotherDeviceAppliesToANoteOnlyResavedHere() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Physik.famd", inkNote("# Physik\n", 10), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            assertTrue(hostB.files.containsKey("Physik.famd"))
+            // A deletes the note. B only re-saved it with a newer stamp (same strokes, same text): that is no edit.
+            hostA.files.remove("Physik.famd")
+            engineA.markDeleted("Physik.famd")
+            engineA.syncNow()
+            val payload = emptyFamdPayload("2026-12-09T08:00:00.000Z")
+            payload.put("ink", ch.fasrv.fanotes.famd.parseFamd(inkNote("# Physik\n", 10).decodeToString()).payload!!.obj("ink"))
+            val resaved = serializeFamd("# Physik\n", payload).encodeToByteArray()
+            assertTrue(!inkNote("# Physik\n", 10).contentEquals(resaved))
+            hostB.put("Physik.famd", resaved, 5_000)
+            engineB.syncNow()
+            engineB.syncNow()
+            assertFalse(hostB.files.containsKey("Physik.famd"), "the delete applies; the note must not come back")
+            engineA.syncNow()
+            assertFalse(hostA.files.containsKey("Physik.famd"), "and it must not be uploaded again")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNoteReallyEditedHereSurvivesADeleteFromAnotherDevice() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", "# T\n\none\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.files.remove("Notiz.md")
+            engineA.markDeleted("Notiz.md")
+            engineA.syncNow()
+            hostB.put("Notiz.md", "# T\n\none\ntwo\n".encodeToByteArray(), 5_000)
+            engineB.syncNow()
+            engineB.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostB.read("Notiz.md").decodeToString())
+            engineA.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostA.read("Notiz.md").decodeToString(), "the edited note is uploaded over the tombstone")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
     @Test
     fun conflictingHomeworkFilesMergeTaskByTaskWithoutAConflictCopy() = runBlocking {
         val server = MemorySyncServer()
@@ -2700,6 +2942,12 @@ private class MemoryHost(private val id: String) : SyncHost {
     var failWritesWithIo = false
     private var secrets: String? = null
     private var state: String? = null
+    val mergeBases = linkedMapOf<String, String>()
+
+    override suspend fun readMergeBase(slot: String): String? = synchronized(mergeBases) { mergeBases[slot] }
+    override suspend fun writeMergeBase(slot: String, json: String?) {
+        synchronized(mergeBases) { if (json == null) mergeBases.remove(slot) else mergeBases[slot] = json }
+    }
 
     fun put(path: String, bytes: ByteArray, mtime: Long) = synchronized(files) {
         files[path] = bytes to mtime
