@@ -49,7 +49,7 @@ function isNoteLinkStyleId(value) {
 
 function sanitizeNoteLinkPath(value) {
   if (typeof value !== 'string') return ''
-  const path = value.replace(/\\/gu, '/').replace(/^\/+/u, '').trim()
+  const path = value.replace(/\\/gu, '/').replace(/^[\s/]+/u, '').trim()
   if (!path || path.length > 500 || path.includes('..') || path.includes('\0')) return ''
   return path
 }
@@ -413,10 +413,6 @@ function openFamdFile(source) {
   return { ...companion, ink: packed.slim, packedInk: packed.packedInk }
 }
 
-/**
- * The text a companion write stores. `ink === undefined` keeps the ink already
- * in the file. Callers that already hold a large file run this off the UI thread.
- */
 // A collapsed subsection parks its strokes eight levels under the famd payload.
 function inkHasMarks(value, depth = 0) {
   if (!value || depth > 24) return false
@@ -451,6 +447,10 @@ function payloadIsStatsOnly(payload, body = '') {
     && !(payload.annotations?.length)
 }
 
+/**
+ * The text a companion write stores. `ink === undefined` keeps the ink already
+ * in the file. Callers that already hold a large file run this off the UI thread.
+ */
 function composeFamdCompanion(existingSource, markdown, ink, settingsPaperStyle) {
   const encoding = v2codec.famdEncodingForSave(existingSource)
   // A v2 note is written back as v2: its stored ink stays packed, and new ink
@@ -696,7 +696,14 @@ function convertFamdDirectory(root) {
       }
       const temp = `${full}.${crypto.randomBytes(6).toString('hex')}.famd-new`
       try {
-        fs.writeFileSync(temp, result.source, { mode: 0o600 })
+        // Flush before the rename: a crash must not leave a renamed but empty note in place of the original.
+        const handle = fs.openSync(temp, 'wx', 0o600)
+        try {
+          fs.writeFileSync(handle, result.source)
+          fs.fsyncSync(handle)
+        } finally {
+          fs.closeSync(handle)
+        }
         const readBack = fs.readFileSync(temp, 'utf8')
         const originalParsed = parseFamd(text)
         const again = parseFamd(readBack)

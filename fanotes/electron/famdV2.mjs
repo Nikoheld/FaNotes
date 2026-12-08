@@ -327,10 +327,37 @@ const unpackInk = (ink) => {
   }
 }
 
-const markerRank = (source) => ({
-  v1: source.lastIndexOf('fanotes-famd:v1'),
-  v2: source.lastIndexOf(FAMD_V2_TOKEN),
-})
+const HEADER_OPENERS = {
+  v1: /<!--\s*fanotes-famd:v1\b/uy,
+  v2: /<!--\s*fanotes-famd:v2\b/uy,
+}
+
+/**
+ * Index of the `<!--` that opens the last header of this version, or -1. A real header starts a line, and the
+ * payload JSON never holds a raw newline, so a header written inside a text box or a backup (which JSON escapes) is
+ * not one. Searching for the bare token found those and made such a note unreadable.
+ */
+const lastHeaderStart = (source, version) => {
+  const opener = HEADER_OPENERS[version]
+  let at = source.lastIndexOf('<!--')
+  while (at >= 0) {
+    if (at === 0 || source[at - 1] === '\n') {
+      opener.lastIndex = at
+      if (opener.test(source)) return at
+    }
+    if (at === 0) break
+    at = source.lastIndexOf('<!--', at - 1)
+  }
+  return -1
+}
+
+/** Marker positions: a line-start header wins; a bare token counts only when the file has no header at all. */
+const markerRank = (source) => {
+  const v1 = lastHeaderStart(source, 'v1')
+  const v2 = lastHeaderStart(source, 'v2')
+  if (v1 >= 0 || v2 >= 0) return { v1, v2, headers: true }
+  return { v1: source.lastIndexOf('fanotes-famd:v1'), v2: source.lastIndexOf(FAMD_V2_TOKEN), headers: false }
+}
 
 const isActiveV2 = (source) => {
   if (typeof source !== 'string' || !source) return false
@@ -346,10 +373,15 @@ const famdEncodingForSave = (existing) => {
 }
 
 const locateV2 = (source) => {
-  const tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
-  if (tokenAt < 0) return null
-  const start = source.lastIndexOf('<!--', tokenAt)
-  if (start < 0) throw new FamdCorruptError('truncated famd v2 header')
+  let start = lastHeaderStart(source, 'v2')
+  if (start < 0) {
+    // A v1 header means a v1 note; the token elsewhere is plain text.
+    if (lastHeaderStart(source, 'v1') >= 0) return null
+    const tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
+    if (tokenAt < 0) return null
+    start = source.lastIndexOf('<!--', tokenAt)
+    if (start < 0) throw new FamdCorruptError('truncated famd v2 header')
+  }
   const slice = source.slice(start)
   const match = /^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n/u.exec(slice)
   if (!match) throw new FamdCorruptError('truncated famd v2 header')
@@ -373,7 +405,7 @@ const v2CutIndex = (source) => {
     return located ? located.cut : -1
   } catch {
     const tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
-    const start = source.lastIndexOf('<!--', tokenAt)
+    const start = lastHeaderStart(source, 'v2') >= 0 ? lastHeaderStart(source, 'v2') : source.lastIndexOf('<!--', tokenAt)
     if (start < 0) return tokenAt
     return start > 0 && source[start - 1] === '\n' ? start - 1 : start
   }
