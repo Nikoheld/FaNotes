@@ -4,6 +4,7 @@ import { resolve, sep } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -182,9 +183,7 @@ const persistReport = async (report) => {
   if (target !== BUG_REPORT_ROOT && !target.startsWith(`${BUG_REPORT_ROOT}${sep}`)) {
     throw new Error('Ungültiger Speicherpfad.')
   }
-  const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(report), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, JSON.stringify(report))
   return id
 }
 

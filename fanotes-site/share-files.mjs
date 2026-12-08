@@ -29,6 +29,10 @@ export const shareFileLimits = () => ({
 
 export const FILE_HASH = /^[a-f0-9]{64}$/u
 
+const PART_FILE = /^\.[a-f0-9]{16}\.part$/u
+/** Longer than any upload can run (the server's request timeout is 30 minutes). */
+const STALE_PART_MS = 60 * 60_000
+
 /** The types a shared file may have. Everything else is refused at the record, so it is never served. */
 export const SHARE_FILE_TYPES = new Map([
   ['application/pdf', 'pdf'],
@@ -119,7 +123,12 @@ export function createShareFiles({ root }) {
       if (Number.isFinite(declared) && declared > limits.fileBytes) fail(413, 'Die Datei ist zu groß.')
       if (await has(id, hash)) {
         // Already there: the body is drained so the connection stays usable.
-        for await (const _chunk of request) { /* drain */ }
+        let drained = 0
+        for await (const chunk of request) {
+          // Bounded: a chunked body without a length must not be read for ever just to be thrown away.
+          drained += chunk.length
+          if (drained > limits.fileBytes) fail(413, 'Die Datei ist zu groß.')
+        }
         return { stored: false, size: (await fs.stat(pathOf(id, hash))).size }
       }
       const existing = await list(id)
@@ -209,6 +218,14 @@ export function createShareFiles({ root }) {
     /** Removes files no note of `record` names (older than the orphan grace, so a racing upload survives). */
     async sweep(id, record, now = Date.now()) {
       const named = referencedFiles(record)
+      // `.part` files of an upload that died with the process are neither listed nor counted: without this they stay for ever.
+      let names = []
+      try { names = await fs.readdir(dirOf(id)) } catch { /* no files directory */ }
+      for (const name of names) {
+        if (!PART_FILE.test(name)) continue
+        const stats = await fs.stat(join(dirOf(id), name)).catch(() => null)
+        if (stats && now - stats.mtimeMs > STALE_PART_MS) await fs.rm(join(dirOf(id), name), { force: true }).catch(() => undefined)
+      }
       for (const file of await list(id)) {
         if (named.has(file.hash) || now - file.mtimeMs < limits.orphanMs) continue
         await fs.rm(join(dirOf(id), file.hash), { force: true }).catch(() => undefined)

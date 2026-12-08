@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const HOMEWORK_ROOT = resolve(process.env.FANOTES_HOMEWORK_DIR || '/var/lib/fanotes-homework')
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -211,9 +212,7 @@ const readRecord = async (channelId) => {
 const writeRecord = async (channelId, value) => {
   await fs.mkdir(HOMEWORK_ROOT, { recursive: true, mode: 0o700 })
   const target = recordPath(channelId)
-  const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, JSON.stringify(value))
 }
 
 const deleteRecord = async (channelId) => {

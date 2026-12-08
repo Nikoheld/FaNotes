@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { VERSION_PATTERN } from './releaseVersion.mjs'
 import { rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const SCHEMA_VERSION = 1
 const MAX_STORE_BYTES = 8 * 1024 * 1024
@@ -167,9 +168,7 @@ export const createAnalyticsService = async ({ directory }) => {
       store.updatedAt = new Date().toISOString()
       const body = `${JSON.stringify(store)}\n`
       if (Buffer.byteLength(body, 'utf8') > MAX_STORE_BYTES) throw new Error('Die aggregierte Statistikdatei überschreitet das sichere Größenlimit.')
-      const temporary = join(storageDirectory, `.aggregates-${process.pid}-${Date.now()}.tmp`)
-      await fs.writeFile(temporary, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-      await fs.rename(temporary, storagePath)
+      await writeFileAtomic(storagePath, body)
     })
     return writeQueue
   }

@@ -36,6 +36,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import * as Y from './vendor/yjs.mjs'
 import { mergeShareText, textEdits } from './share-edit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const num = (name, fallback) => {
   const value = Number(process.env[name])
@@ -743,10 +744,9 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     state.stored = notes
     const body = JSON.stringify({ v: 1, lineage: state.lineage, seq: state.seq, marker: state.marker, notes })
     const target = jsonPath(state.id)
-    const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`
     await fs.mkdir(root, { recursive: true, mode: 0o700 })
-    await fs.writeFile(temporary, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    await fs.rename(temporary, target)
+    // Durable before the log is emptied: a crash in between must not lose the live text.
+    await writeFileAtomic(target, body)
     await fs.writeFile(logPath(state.id), '', { encoding: 'utf8', mode: 0o600 })
     state.logLines = 0
     state.logBytes = 0

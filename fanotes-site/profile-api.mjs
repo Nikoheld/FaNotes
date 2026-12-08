@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,6 +6,7 @@ import { accountFromRequest } from './account-identity.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { syncAccountGone, syncAccountIdForUsername } from './sync-api.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
 // and not a note share (/api/v1/share). The record is a name, the claim time,
@@ -92,17 +93,13 @@ const readOwnerName = async (ownerId) => {
 const writeRecord = async (username, value) => {
   await fs.mkdir(namesDir(), { recursive: true, mode: 0o700 })
   const target = namePath(username)
-  const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, JSON.stringify(value))
 }
 
 const writeOwnerName = async (ownerId, username) => {
   await fs.mkdir(ownersDir(), { recursive: true, mode: 0o700 })
   const target = ownerPath(ownerId)
-  const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`
-  await fs.writeFile(temporary, username, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, username)
 }
 
 const readJsonBody = async (request) => {

@@ -20,6 +20,7 @@ import { scrubText } from './diagnostics-api.mjs'
 import { authenticateSyncRequest } from './sync-api.mjs'
 import { publicFailure } from './public-error.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 export const REQUESTS_MAX_BODY_BYTES = 3_600_000
 export const REQUESTS_MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
@@ -69,9 +70,7 @@ const imageKind = (bytes) => {
 const scrubLogs = (text) => text.split('\n').slice(-1_000).map((line) => scrubText(line, {}, 500)).filter(Boolean).join('\n')
 
 const writeAtomic = async (path, data) => {
-  const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`
-  await fs.writeFile(temporary, data, { mode: 0o600 })
-  await fs.rename(temporary, path)
+  await writeFileAtomic(path, data)
 }
 
 export const createWorkRequestsStore = (directory, options = {}) => {

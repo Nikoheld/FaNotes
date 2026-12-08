@@ -235,7 +235,7 @@ export const readRemoteSupportResult = (session, id) => {
 }
 
 export const handleRemoteSupportRequest = async (request, response, url) => {
-  if (!url.pathname.startsWith('/api/v1/remote-support')) return false
+  if (url.pathname !== '/api/v1/remote-support' && !url.pathname.startsWith('/api/v1/remote-support/')) return false
   if (request.method === 'OPTIONS') {
     response.writeHead(204, { ...corsHeaders, 'Access-Control-Max-Age': '600' })
     response.end()

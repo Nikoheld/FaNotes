@@ -5,6 +5,7 @@ import { scrubReportNoteId } from './bug-report-api.mjs'
 import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
+import { writeFileAtomic } from './atomic-file.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
@@ -206,9 +207,7 @@ export const persistSendDataReport = async (report, root = SEND_DATA_ROOT) => {
   if (target !== base && !target.startsWith(`${base}${sep}`)) {
     throw new Error('Ungültiger Speicherpfad.')
   }
-  const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(report), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  await fs.rename(temporary, target)
+  await writeFileAtomic(target, JSON.stringify(report))
   return id
 }
 
