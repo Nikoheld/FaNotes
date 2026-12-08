@@ -52,18 +52,19 @@ const readCommand = (command, args, cwd) => {
 }
 
 const requestedSource = process.env.FANOTES_CRISPEMBED_SOURCE?.trim()
-const temporary = requestedSource ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-crispembed-source-'))
-const source = requestedSource ? path.resolve(requestedSource) : path.join(temporary, 'CrispEmbed')
 const requestedBuildRoot = process.env.FANOTES_NATIVE_BUILD_ROOT?.trim()
 const buildRoot = requestedBuildRoot ? path.resolve(requestedBuildRoot) : os.tmpdir()
-fs.mkdirSync(buildRoot, { recursive: true, mode: 0o700 })
-const build = fs.mkdtempSync(path.join(buildRoot, 'fanotes-crispembed-build-'))
 const destination = path.join(appRoot, 'native-math', `${platform}-${arch}`)
 const stagedBinary = path.join(destination, platform === 'win32' ? 'crispembed.exe' : 'crispembed')
 if (process.env.FANOTES_NATIVE_MATH_REUSE === '1' && fs.existsSync(stagedBinary)) {
   console.log(`Native Formelmodell-Laufzeit wird wiederverwendet: ${destination}`)
   process.exit(0)
 }
+
+// Temp directories are created only after the early exits above and below, which used to leak them.
+const temporary = requestedSource ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-crispembed-source-'))
+const source = requestedSource ? path.resolve(requestedSource) : path.join(temporary, 'CrispEmbed')
+fs.mkdirSync(buildRoot, { recursive: true, mode: 0o700 })
 
 // Without cmake (typical Windows machine without Visual Studio Build Tools) a
 // source build is impossible: reuse the committed prebuilt binaries if present.
@@ -76,6 +77,7 @@ if (spawnSync('cmake', ['--version'], { stdio: 'ignore', windowsHide: true }).er
   throw new Error(`cmake wurde nicht gefunden und es gibt keine vorgebaute Laufzeit unter ${destination}. Installiere cmake (unter Windows zusätzlich die Visual Studio Build Tools mit "Desktop development with C++") oder nutze "npm run dist:windows:ci" mit vorgebauten Binärdateien.`)
 }
 
+const build = fs.mkdtempSync(path.join(buildRoot, 'fanotes-crispembed-build-'))
 try {
   if (!requestedSource) {
     run('git', ['clone', '--filter=blob:none', '--no-checkout', SOURCE_URL, source], temporary)

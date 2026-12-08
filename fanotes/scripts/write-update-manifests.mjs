@@ -133,9 +133,14 @@ const main = () => {
   entry(directory, version, `Kanti-Plus-${version}-android.aab`, sums)
   entry(directory, version, `Kanti-Plus-${version}-native-debug-symbols.zip`, sums)
 
-  fs.writeFileSync(path.join(directory, 'SHA256SUMS'), `${sums.sort().join('\n')}\n`)
-  if (linux) fs.writeFileSync(path.join(directory, updateManifestFileName('linux', channel)), `${JSON.stringify(sign(linux, privateKeyPem))}\n`)
-  if (windows) fs.writeFileSync(path.join(directory, updateManifestFileName('windows', channel)), `${JSON.stringify(sign(windows, privateKeyPem))}\n`)
+  // Sign everything before writing anything: a key that cannot sign must not leave SHA256SUMS without manifests.
+  const outputs = [
+    ['SHA256SUMS', `${sums.sort().join('\n')}\n`],
+    ...[['linux', linux], ['windows', windows]]
+      .filter(([, manifest]) => manifest)
+      .map(([platform, manifest]) => [updateManifestFileName(platform, channel), `${JSON.stringify(sign(manifest, privateKeyPem))}\n`]),
+  ]
+  for (const [fileName, text] of outputs) fs.writeFileSync(path.join(directory, fileName), text)
   console.log(`Update-Manifeste für ${version} geschrieben.`)
 }
 

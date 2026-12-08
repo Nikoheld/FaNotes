@@ -30,6 +30,11 @@ on:
       - 'fanotes/scripts/check-channel-migration.cjs'
       - 'fanotes/electron/channel-migration.cjs'
       - 'fanotes/scripts/create-delta.cjs'
+      - 'fanotes/scripts/check-build-scripts.mjs'
+      - 'fanotes/scripts/write-update-manifests.mjs'
+      - 'fanotes/scripts/publish-github-releases.py'
+      - 'fanotes/scripts/pdfjs-assets-plugin.mjs'
+      - 'fanotes/scripts/stage-enhanced-math-runtime.cjs'
       - 'fanotes/scripts/fixtures/updater/**'
       - '.github/workflows/desktop-updater.yml'
   workflow_dispatch:
@@ -63,6 +68,7 @@ jobs:
       - run: node scripts/check-update-feed.cjs
       - run: node scripts/check-updater-vectors.mjs
       - run: node scripts/check-release-publish.mjs
+      - run: node scripts/check-build-scripts.mjs
       - run: node scripts/check-windows-release.cjs
       - run: node scripts/check-update-scheduler.cjs
       - run: node scripts/check-channel-migration.cjs
