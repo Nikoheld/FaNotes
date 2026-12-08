@@ -1,7 +1,7 @@
 // Pendelstrecken in the browser. The commute endpoints are mocked (no timetable provider in CI);
 // the page itself, its sign-in and the CSRF handling are the real ones.
 import { expect, test, type Page } from '@playwright/test'
-import { appIdentity, COMMUTE_STOPS, commuteBoard } from './seed'
+import { appIdentity, COMMUTE_STOPS, commuteBackBoard, commuteBoard } from './seed'
 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 const PROVIDER = { name: 'search.ch', occupancy: 'train-class', formation: false }
@@ -17,11 +17,17 @@ const mockCommute = async (page: Page) => {
       const q = (url.searchParams.get('q') || '').toLowerCase()
       return json({ stops: COMMUTE_STOPS.filter((stop) => stop.name.toLowerCase().includes(q)) })
     }
-    if (url.pathname.endsWith('/commute/board')) return json({ boards: state.routes.map((entry) => commuteBoard(String(entry.id))), provider: PROVIDER })
+    // Like the server: a 'next' route (both ways from now) also gets the way back.
+    const boardFor = (entry: Record<string, unknown>) => {
+      const board = commuteBoard(String(entry.id))
+      return (entry.schedule as { mode?: string } | undefined)?.mode === 'next' ? { ...board, back: commuteBackBoard(String(entry.id)) } : board
+    }
+    if (url.pathname.endsWith('/commute/board')) return json({ boards: state.routes.map(boardFor), provider: PROVIDER })
     if (url.pathname.endsWith('/commute/trip')) {
       state.tripRequests.push(url.search)
-      const board = commuteBoard(String(url.searchParams.get('route')))
-      const found = board.trips.find((entry) => entry.id === url.searchParams.get('trip'))
+      const routeId = String(url.searchParams.get('route'))
+      const board = commuteBoard(routeId)
+      const found = [...board.trips, ...commuteBackBoard(routeId).trips].find((entry) => entry.id === url.searchParams.get('trip'))
       if (!found) return json({ trip: null, gone: true, updatedAt: board.updatedAt, stale: false })
       const leg = found.legs[0] as Record<string, unknown>
       const stops = [{ name: 'Mittelstadt', stopId: 'e2e-mid', arrival: { planned: found.plannedDeparture, time: found.plannedDeparture, delay: 0 }, departure: null, platform: '2', platformChanged: false, realtime: true, cancelled: false, occupancy: { first: null, second: null } }]
@@ -81,6 +87,9 @@ test('commute: add a route in the editor, see the board and a cancellation with 
   const to = editor.getByRole('combobox', { name: 'Nach' })
   await to.fill('Schulst')
   await editor.getByRole('option', { name: /Schulstadt Bahnhof/ }).click()
+  // New routes start "both ways"; this scenario is the one-way board with its alternatives.
+  await expect(editor.getByRole('radio', { name: 'Hin und zurück' })).toHaveAttribute('aria-checked', 'true')
+  await editor.getByRole('radio', { name: 'Jetzt (keine feste Zeit)' }).click()
   await editor.getByRole('button', { name: 'Speichern' }).click()
   await expect(editor).toHaveCount(0)
 
@@ -116,6 +125,61 @@ test('commute: add a route in the editor, see the board and a cancellation with 
   await page.goto('/')
   await expect(page.locator('.commute-card').getByText('E2E Schule')).toBeVisible()
   await expect(page.locator('.commute-card')).toContainText('Diese Verbindung fällt aus')
+})
+
+test('commute: a new route shows the next connections both ways, a cancellation in place, and opens a trip of the way back', async ({ page }) => {
+  const state = await mockCommute(page)
+  await signIn(page)
+
+  await page.getByRole('button', { name: 'Strecke hinzufügen' }).first().click()
+  const editor = page.getByRole('dialog', { name: 'Neue Strecke' })
+  await expect(editor).toBeVisible()
+  // The default: both ways, no schedule questions, no fixed connection, no alert settings.
+  await expect(editor.getByRole('radio', { name: 'Hin und zurück' })).toHaveAttribute('aria-checked', 'true')
+  await expect(editor.getByText('Zeigt ab jetzt die nächsten zwei Verbindungen in beide Richtungen. Ohne Hinweise.')).toBeVisible()
+  await expect(editor.getByRole('group', { name: 'Wochentage' })).toHaveCount(0)
+  const from = editor.getByRole('combobox', { name: 'Von' })
+  await from.fill('Test')
+  await editor.getByRole('option', { name: /Testdorf Bahnhof/ }).click()
+  const to = editor.getByRole('combobox', { name: 'Nach' })
+  await to.fill('Schulst')
+  await editor.getByRole('option', { name: /Schulstadt Bahnhof/ }).click()
+  await editor.getByRole('button', { name: 'Speichern' }).click()
+  await expect(editor).toHaveCount(0)
+
+  // Saved as 'next' without pins; the client names the modes it knows.
+  const body = state.saved[0] as { routes: { schedule: { mode: string }; pins: unknown[] }[]; modes: string[] }
+  expect(body.routes[0].schedule.mode).toBe('next')
+  expect(body.routes[0].pins).toEqual([])
+  expect(body.modes).toContain('next')
+
+  // Two directions; the cancelled next train is said in place, the next one that runs follows.
+  await expect(page).toHaveURL(/\/pendeln/)
+  const outbound = page.locator('.view-commute .next-section').first()
+  const back = page.locator('.view-commute .next-section-back')
+  await expect(outbound.getByRole('heading', { name: 'Nach Schulstadt Bahnhof' })).toBeVisible()
+  await expect(outbound.getByText('Diese Verbindung fällt aus').first()).toBeVisible()
+  await expect(outbound.locator('.trip-head')).toHaveCount(2)
+  await expect(back.getByRole('heading', { name: 'Zurück nach Testdorf Bahnhof' })).toBeVisible()
+  await expect(back.locator('.trip-head')).toHaveCount(2)
+  await expect(page.getByRole('heading', { name: 'Alternativen' })).toHaveCount(0)
+
+  // A trip of the way back opens its detail, asked for with dir=back.
+  await back.locator('.trip-head').first().click()
+  const detail = page.getByRole('dialog', { name: 'Verbindungsdetail' })
+  await expect(detail).toBeVisible()
+  await expect(page).toHaveURL(/verbindung=e2e-back-1/)
+  await expect(detail.locator('.dt-leg').first()).toBeVisible()
+  expect(state.tripRequests.at(-1)).toMatch(/trip=e2e-back-1&at=.*&dir=back/u)
+  await page.keyboard.press('Escape')
+  await expect(detail).toHaveCount(0)
+
+  // Today shows both directions too.
+  await page.goto('/')
+  const card = page.locator('.commute-card')
+  await expect(card.getByRole('heading', { name: 'Nach Schulstadt Bahnhof' })).toBeVisible()
+  await expect(card.getByRole('heading', { name: 'Zurück nach Testdorf Bahnhof' })).toBeVisible()
+  await expect(card).toContainText('Diese Verbindung fällt aus')
 })
 
 // ---- Demo mode: fixed connection, the secondary list and two via stops (nothing leaves the browser) ----
@@ -171,6 +235,9 @@ test('commute demo: choose a fixed connection in the editor, per day and per wee
   await page.getByRole('button', { name: 'Strecke hinzufügen' }).first().click()
   const editor = page.getByRole('dialog', { name: 'Neue Strecke' })
   await editor.getByLabel('Name (optional)').fill('Mein Weg')
+  // A fixed connection belongs to the one-way modes: "both ways" (the default) has none.
+  await expect(editor.getByRole('radio', { name: 'Jeden Tag dieselbe' })).toHaveCount(0)
+  await editor.getByRole('radio', { name: 'Jetzt (keine feste Zeit)' }).click()
 
   // Without start and destination the picker stays disabled.
   await editor.getByRole('radio', { name: 'Jeden Tag dieselbe' }).click()

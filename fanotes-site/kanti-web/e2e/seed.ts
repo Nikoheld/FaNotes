@@ -111,10 +111,10 @@ export const COMMUTE_STOPS = [
 ]
 
 const point = (stop: { id: string; name: string }, minutes: number, platform: string) => ({ name: stop.name, stopId: stop.id, time: iso(minutes), planned: iso(minutes), delay: 0, platform, platformChanged: false })
-const trip = (id: string, minutes: number, extra: Record<string, unknown> = {}) => ({
+const trip = (id: string, minutes: number, extra: Record<string, unknown> = {}, [start, end] = [COMMUTE_STOPS[0], COMMUTE_STOPS[1]]) => ({
   id, departure: iso(minutes), arrival: iso(minutes + 20), plannedDeparture: iso(minutes), plannedArrival: iso(minutes + 20), depDelay: 0, arrDelay: 0, minutes: 20, transfers: 0,
   status: 'ok', changes: [], occupancy: { first: 1, second: 2 }, issues: [], quietest: false,
-  legs: [{ kind: 'ride', line: 'S29', category: 'S', type: 'train', operator: 'E2E', direction: 'Schulstadt', fgColor: 'ffffff', bgColor: '1f6fb5', from: point(COMMUTE_STOPS[0], minutes, '3'), to: point(COMMUTE_STOPS[1], minutes + 20, '1'), occupancy: { first: 1, second: 2 }, cancelled: false, notes: [], minutes: 20 }],
+  legs: [{ kind: 'ride', line: 'S29', category: 'S', type: 'train', operator: 'E2E', direction: 'Schulstadt', fgColor: 'ffffff', bgColor: '1f6fb5', from: point(start, minutes, '3'), to: point(end, minutes + 20, '1'), occupancy: { first: 1, second: 2 }, cancelled: false, notes: [], minutes: 20 }],
   ...extra,
 })
 
@@ -126,6 +126,16 @@ export const commuteBoard = (routeId: string) => {
     routeId,
     target: { kind: 'now', at: iso(0), timeType: 'depart', lesson: null, lessonChange: 'none', plannedAt: null },
     trips: [cancelled, alternative], alternatives: [alternative], viaDropped: false, updatedAt: iso(0), stale: false,
+  }
+}
+
+/** Mode 'next': the way back (Schulstadt → Testdorf), two trips in departure order. */
+export const commuteBackBoard = (routeId: string) => {
+  const reverse: [typeof COMMUTE_STOPS[number], typeof COMMUTE_STOPS[number]] = [COMMUTE_STOPS[1], COMMUTE_STOPS[0]]
+  return {
+    routeId,
+    target: { kind: 'now', at: iso(0), timeType: 'depart', lesson: null, lessonChange: 'none', plannedAt: null },
+    trips: [trip('e2e-back-1', 15, {}, reverse), trip('e2e-back-2', 45, {}, reverse)], alternatives: [], viaDropped: false, pinned: null, change: null, updatedAt: iso(0), stale: false,
   }
 }
 

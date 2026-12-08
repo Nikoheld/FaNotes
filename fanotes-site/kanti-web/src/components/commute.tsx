@@ -275,6 +275,13 @@ export const NextSections = ({ route, board, now, t, onOpen }: { route: Pick<Com
   const section = (title: string, trips: Trip[], back: boolean) => (
     <section className={`next-section${back ? ' next-section-back' : ''}`} aria-label={title}>
       <h3 className="next-title">{title}</h3>
+      {trips[0] && tripCancelled(trips[0]) ? (
+        // The next one does not run: said in place, as on the other boards; the next usable trips follow.
+        <Banner tone="danger" icon="warning">
+          <strong>{trips[0].status === 'broken' ? t.bannerBroken : t.bannerCancelled}: {clockOf(trips[0].plannedDeparture)}</strong>
+          {trips[0].issues[0]?.text ? <span>{trips[0].issues[0].text}</span> : null}
+        </Banner>
+      ) : null}
       <TripOpenContext.Provider value={onOpen ? (trip) => onOpen(trip, back) : null}>
         {trips.length ? <div className="trips">{trips.map((trip) => <TripCard key={trip.id} trip={trip} t={t} compact />)}</div> : <p className="muted board-empty">{t.boardNoTrips}</p>}
       </TripOpenContext.Provider>

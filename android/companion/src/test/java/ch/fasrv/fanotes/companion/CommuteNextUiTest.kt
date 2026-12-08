@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -142,6 +143,8 @@ class CommuteNextUiTest {
         gone("06:40")
         // Back: the cancelled 07:15 stays in place, then the next two that run.
         rule.onNodeWithText("07:15").assertIsDisplayed()
+        rule.onAllNodes(hasText(t(R.string.commute_trip_cancelled))).onFirst().performScrollTo().assertIsDisplayed()
+        assertEquals("only the way back has a cancelled next trip", 1, rule.onAllNodes(hasText(t(R.string.commute_trip_cancelled))).fetchSemanticsNodes().size)
         rule.onNodeWithText(t(R.string.commute_then, "07:45 · 08:15")).assertIsDisplayed()
         // The countdowns: 15 min to the next outbound trip, 55 min to the next one back that runs.
         rule.onNodeWithText(commuteInText(15)).assertIsDisplayed()
@@ -180,6 +183,7 @@ class CommuteNextUiTest {
         gone(t(R.string.commute_earlier))
         gone(t(R.string.commute_later))
         rule.onNodeWithText(t(R.string.commute_direction_back, "Testdorf, Dorfplatz")).performScrollTo().assertIsDisplayed()
+        rule.onAllNodes(hasText(t(R.string.commute_trip_cancelled))).onFirst().performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("07:45").performScrollTo().performClick()
         assertEquals(listOf("b-07:45"), opened)
     }

@@ -145,6 +145,16 @@ private fun bothWaysStale(board: RouteBoard): String? {
     return if (at.isBlank()) t(R.string.commute_stale) else t(R.string.commute_stale_since, at)
 }
 
+/** The next trip of a direction does not run: said in place, as on the other boards (the next usable trips follow). */
+@Composable
+private fun BothWaysCancelNotice(first: Trip?) {
+    if (first == null || !first.unusable) return
+    CommuteNotice(Icons.Outlined.ErrorOutline,
+        if (first.status == TripStatus.BROKEN) t(R.string.commute_connection_missed) else t(R.string.commute_trip_cancelled),
+        first.issues.firstOrNull { it.kind == "cancelled" || it.kind == "missedTransfer" }?.text.orEmpty(),
+        LocalCompanionSemantics.current.dangerSoft, MaterialTheme.colorScheme.error)
+}
+
 /** Heute: a both-ways route. Per direction the next trip in full and when the one after it leaves. */
 @Composable
 private fun BothWaysBoardCard(route: Route, board: RouteBoard, nowMs: Long, onOpen: () -> Unit, modifier: Modifier = Modifier) {
@@ -186,6 +196,7 @@ private fun BothWaysCardSide(side: BothWaysSide, nowMs: Long) {
             Text(t(R.string.commute_no_connection), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         } else {
             CommuteTripSummary(first, showArrival = true)
+            BothWaysCancelNotice(first)
             val later = side.trips.drop(1).map { isoClock(it.departure.ifBlank { it.plannedDeparture }) }.filter { it.isNotBlank() }
             if (later.isNotEmpty()) Text(t(R.string.commute_then, later.joinToString(" · ")), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
@@ -199,6 +210,7 @@ private fun LazyListScope.bothWaysDetailItems(route: Route, board: RouteBoard, n
         item(key = "side:$index") {
             Text(side.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
         }
+        side.trips.firstOrNull()?.takeIf { it.unusable }?.let { first -> item(key = "side:$index:cancelled") { BothWaysCancelNotice(first) } }
         if (side.trips.isEmpty()) item(key = "side:$index:none") {
             Text(t(R.string.commute_no_connection), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
