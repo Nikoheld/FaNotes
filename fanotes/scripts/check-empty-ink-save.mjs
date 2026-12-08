@@ -286,7 +286,7 @@ assert.match(loadEffect, /inkReadyRef\.current = false\n\s+inkHydratingRef\.curr
 const pointerDown = section(board, 'const handlePointerDown = useCallback(', 'if (!inkReadyRef.current) {', 'handlePointerDown')
 assert.match(pointerDown, /if \(inkLoadFailedRef\.current\) \{\n[^\n]*\n\s+setNotice\(\{ kind: 'error'[^\n]*\n\s+return\n/u, 'an unreadable page takes no pen or eraser and says so')
 const restoringDown = section(board, 'if (!inkReadyRef.current) {', 'lastPointerTypeRef.current = event.pointerType', 'restoring pointer-down')
-assert.match(restoringDown, /pendingInkPointerRef\.current = \{/u, 'a stroke that starts during the restore is kept and replayed')
+assert.match(restoringDown, /kept\.push\(gesture\)/u, 'a stroke that starts during the restore is kept and replayed')
 const setDirty = section(board, 'const setDirty = useCallback(', '}, [inkLoadBlocksSave, onDirtyChange])', 'setDirty')
 assert.match(setDirty, /onDirtyChange\?\.\(dirty && inkPagePersists\([^\n]*\) && !inkLoadBlocksSave\(\)\)/u, 'a page that is not in yet never reports dirty to the host')
 const save = section(board, 'const saveDrawing = useCallback(', '  useEffect(() => {\n    saveLatestRef.current', 'saveDrawing')
