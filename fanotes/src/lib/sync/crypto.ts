@@ -12,6 +12,13 @@
 // re-encrypted. Losing the password loses the vault: the server cannot help.
 
 export const KDF_ITERATIONS = 600_000
+/**
+ * The fewest PBKDF2 iterations a client accepts from a server. Every shipped client (desktop since the first sync
+ * release, Android since its first build) has always created accounts with 600_000, so no real account is below it;
+ * the server must not be able to talk a client into a cheaper hash. Keep in step with SyncCrypto.kt.
+ */
+export const KDF_MIN_ITERATIONS = KDF_ITERATIONS
+const KDF_MAX_ITERATIONS = 5_000_000
 const KDF_ALGORITHM = 'pbkdf2-sha256'
 const HKDF_SALT = new TextEncoder().encode('fanotes-sync-v1')
 const GCM_IV_BYTES = 12
@@ -55,7 +62,53 @@ export const newKdf = (): SyncKdf => ({ algorithm: KDF_ALGORITHM, iterations: KD
 export const isValidKdf = (value: unknown): value is SyncKdf => {
   if (!value || typeof value !== 'object') return false
   const kdf = value as Record<string, unknown>
-  return kdf.algorithm === KDF_ALGORITHM && Number.isInteger(kdf.iterations) && (kdf.iterations as number) >= 100_000 && (kdf.iterations as number) <= 5_000_000 && typeof kdf.salt === 'string' && kdf.salt.length >= 20
+  return kdf.algorithm === KDF_ALGORITHM && Number.isInteger(kdf.iterations) && (kdf.iterations as number) >= KDF_MIN_ITERATIONS && (kdf.iterations as number) <= KDF_MAX_ITERATIONS && typeof kdf.salt === 'string' && kdf.salt.length >= 20
+}
+
+/**
+ * True when a server-sent KDF asks for fewer iterations than the floor or than this account used before
+ * (`remembered`, the highest count a sign-in to it ever succeeded with). Only the count is compared: a KDF of the
+ * wrong shape is `isValidKdf`'s business.
+ */
+export const isKdfDowngrade = (value: unknown, remembered = 0): boolean => {
+  if (!value || typeof value !== 'object') return false
+  const iterations = (value as Record<string, unknown>).iterations
+  return typeof iterations === 'number' && Number.isInteger(iterations) && iterations < Math.max(KDF_MIN_ITERATIONS, remembered)
+}
+
+/** The German refusal shown (and logged) when a server offers weaker key derivation than the account has. */
+export const KDF_DOWNGRADE_MESSAGE = 'Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen.'
+
+/** What this device remembers per account (lower-case username or e-mail): the highest iteration count that worked. */
+export type KdfMemory = { v: 1; kind: 'kdf-floor'; accounts: Record<string, number> }
+const KDF_MEMORY_LIMIT = 200
+
+export const parseKdfMemory = (raw: string | null | undefined): KdfMemory => {
+  const memory: KdfMemory = { v: 1, kind: 'kdf-floor', accounts: {} }
+  if (!raw) return memory
+  try {
+    const parsed = JSON.parse(raw) as Partial<KdfMemory>
+    if (parsed?.v !== 1 || parsed.kind !== 'kdf-floor' || !parsed.accounts || typeof parsed.accounts !== 'object') return memory
+    for (const [key, value] of Object.entries(parsed.accounts)) {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= KDF_MIN_ITERATIONS && value <= KDF_MAX_ITERATIONS) memory.accounts[key] = value
+    }
+  } catch { /* unreadable: nothing remembered */ }
+  return memory
+}
+
+/** Records `iterations` for each name; a count is only ever raised. Returns false when nothing changed. */
+export const rememberKdf = (memory: KdfMemory, names: Array<string | null | undefined>, iterations: number): boolean => {
+  let changed = false
+  for (const name of names) {
+    const key = name?.trim().toLowerCase()
+    if (!key || (memory.accounts[key] ?? 0) >= iterations) continue
+    delete memory.accounts[key]
+    memory.accounts[key] = iterations
+    changed = true
+  }
+  const keys = Object.keys(memory.accounts)
+  for (const key of keys.slice(0, Math.max(0, keys.length - KDF_MEMORY_LIMIT))) delete memory.accounts[key]
+  return changed
 }
 
 /** Derives the wrapping key (kept) and the auth key (sent) from the password. Deliberately slow. */
