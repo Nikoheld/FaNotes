@@ -16,7 +16,7 @@
     "dev:web": "npm run build:glyphenwerk && vite --host 0.0.0.0",
     "typecheck": "tsc -b",
     "check:themes": "node scripts/check-theme-contrast.cjs",
-    "check:main-units": "node --test electron/folder-locations.test.cjs electron/ink-ocr.test.cjs electron/addons.test.cjs electron/pdfium.test.cjs electron/lm-studio.test.cjs",
+    "check:main-units": "node --test electron/folder-locations.test.cjs electron/ink-ocr.test.cjs electron/addons.test.cjs electron/pdfium.test.cjs electron/lm-studio.test.cjs electron/file-write-coordinator.test.cjs",
     "check:hyprland-theme-unit": "node --test electron/hyprland-theme.test.cjs",
     "check:hyprland-theme": "node scripts/check-hyprland-theme.mjs",
     "check:settings-layout": "node scripts/check-settings-layout.mjs",
