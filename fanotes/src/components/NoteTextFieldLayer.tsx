@@ -82,8 +82,8 @@ type NoteTextFieldLayerProps = {
 }
 
 type Gesture =
-  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; moved: boolean }
-  | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number }
+  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; moved: boolean; origin: GeometryPatch }
+  | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number; origin: GeometryPatch }
 
 /**
  * While a box is moved or resized nothing under the pointer may be selected.
@@ -548,7 +548,7 @@ export function NoteTextFieldLayer({
     event.stopPropagation()
     setSelectedId(field.id)
     beginSelectionLock()
-    gestureRef.current = { kind: 'move', id: field.id, grab, moved: false }
+    gestureRef.current = { kind: 'move', id: field.id, grab, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -565,6 +565,7 @@ export function NoteTextFieldLayer({
       startX: event.clientX,
       startWidth: field.width,
       pageWidth: box?.pageWidth ?? 1,
+      origin: { width: field.width },
     }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -602,6 +603,16 @@ export function NoteTextFieldLayer({
     layerRef.current
       ?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(gesture.id)}"]`)
       ?.focus({ preventScroll: true })
+  }
+
+  /** The system took the pointer away (palm rejection, a touch gesture): the box goes back to where it was. */
+  const cancelGesture = (event: ReactPointerEvent<HTMLElement>) => {
+    const gesture = gestureRef.current
+    gestureRef.current = null
+    endSelectionLock()
+    if (!gesture) return
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    onGeometry(gesture.id, gesture.origin, true)
   }
 
   const finish = (textarea: HTMLTextAreaElement) => {
@@ -717,7 +728,7 @@ export function NoteTextFieldLayer({
               onPointerDown={(event) => beginMove(field, event)}
               onPointerMove={(event) => applyGesture(event, false)}
               onPointerUp={endGesture}
-              onPointerCancel={endGesture}
+              onPointerCancel={cancelGesture}
             >
               <span aria-hidden="true" />
             </button>
@@ -779,7 +790,7 @@ export function NoteTextFieldLayer({
               onPointerDown={(event) => beginResize(field, event)}
               onPointerMove={(event) => applyGesture(event, false)}
               onPointerUp={endGesture}
-              onPointerCancel={endGesture}
+              onPointerCancel={cancelGesture}
             >
               <span aria-hidden="true" />
             </button>
