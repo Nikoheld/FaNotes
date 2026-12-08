@@ -26,6 +26,7 @@
   "-Prüfsumme ist ungültig.": "- Checksum is invalid.",
   "-Schlüssel eingeben": "- Enter key",
   "-Typ des Delta-Updates ist ungültig.": "- Delta update type is invalid.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "The algebra engine could not evaluate this step.",
   "– jeder Ordner erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– each folder gets its own color and appears directly in the sidebar.",
   "– jedes Fach erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– each folder gets its own color and appears directly in the sidebar.",
   ", angeheftet": ", pinned",

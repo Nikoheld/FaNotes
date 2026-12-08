@@ -26,6 +26,7 @@
   "-Prüfsumme ist ungültig.": "-Il checksum non è valido.",
   "-Schlüssel eingeben": "-Inserisci la chiave",
   "-Typ des Delta-Updates ist ungültig.": "-Il tipo di aggiornamento delta non è valido.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "Il motore algebrico non ha potuto valutare questo passaggio.",
   "– jeder Ordner erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– ogni cartella riceve un proprio colore e appare direttamente nella barra laterale.",
   "– jedes Fach erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– ogni materia riceve un proprio colore e appare direttamente nella barra laterale.",
   ", angeheftet": ", fissata",

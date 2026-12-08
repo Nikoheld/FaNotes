@@ -26,6 +26,7 @@
   "-Prüfsumme ist ungültig.": "-somme de contrôle non valide.",
   "-Schlüssel eingeben": "-clé à saisir",
   "-Typ des Delta-Updates ist ungültig.": "-type de mise à jour delta non valide.",
+  "Der Algebra-Kern konnte diesen Übergang nicht auswerten.": "Le moteur algébrique n'a pas pu évaluer cette étape.",
   "– jeder Ordner erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– chaque dossier reçoit sa propre couleur et apparaît directement dans la barre latérale.",
   "– jedes Fach erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.": "– chaque branche reçoit sa propre couleur et apparaît directement dans la barre latérale.",
   ", angeheftet": ", épinglé",
