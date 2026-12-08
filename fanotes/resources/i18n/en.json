@@ -2715,6 +2715,7 @@
   "Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.": "This backup is incomplete (the note was too large when it was saved). It will not be written over the longer note.",
   "Dieses Backup überschreitet das Limit von 512 MB.": "This backup exceeds the 512 MB limit.",
   "Dieses Bildformat kann nicht auf das Blatt gelegt werden.": "This image format cannot be placed on the sheet.",
+  "Dieses CSS wird nicht angewandt und beim Speichern entfernt: Es enthält url(), image(), @import oder eine andere Anweisung, die externe Dateien laden könnte. Entferne diese Teile, sonst geht der Text verloren.": "This CSS is not applied and is removed when saved: it contains url(), image(), @import or another rule that could load external files. Remove those parts, or the text is lost.",
   "dieses Gerät": "this device",
   "Dieses Gerät": "This device",
   "Dieses Gerät hat keine eigenen Tasten. Wähle ein anderes Tablett, wenn deine Tasten fehlen.": "This device has no buttons of its own. Choose another tablet if your buttons are missing.",

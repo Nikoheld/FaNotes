@@ -24,6 +24,7 @@ check-clipboard-image.mjs
 check-convert-standard.mjs
 check-corner-stay.mjs
 check-crypto-tools.mjs
+check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
 check-drafting-tools.mjs
