@@ -304,12 +304,12 @@ try {
     const at = { x: page.x + page.w * fx, y: page.y + page.w * fy }
     const points = []
     for (let k = 0; k <= 24; k += 1) points.push({ x: at.x + k * 3, y: at.y + Math.sin(k / 3) * 6 })
-    if (process.env.PDF_INK_TRACE) await evaluate(`(() => { window.__ev = []; for (const t of ['pointerdown','pointerup','pointercancel']) window.addEventListener(t, (e) => window.__ev.push(t + ':' + (e.target.className || e.target.tagName) + ':' + (e.defaultPrevented)), true); return true })()`)
+    if (process.env.PDF_INK_TRACE) await evaluate(`(() => { window.__ev = []; window.__inkDropTrace = []; for (const t of ['pointerdown','pointerup','pointercancel']) window.addEventListener(t, (e) => window.__ev.push(t + ':' + (e.target.className || e.target.tagName) + ':' + (e.defaultPrevented)), true); return true })()`)
     if (process.env.PDF_INK_TRACE) console.log('TRACE pre', label, await evaluate(`JSON.stringify({ at: ${JSON.stringify(at)}, el: (document.elementFromPoint(${at.x}, ${at.y}) || {}).className, active: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')), pageNow: document.querySelector('[data-pdf-page="1"]').getBoundingClientRect().toJSON(), pageThen: ${JSON.stringify(page)}, boards: document.querySelectorAll('.lw-drawing-board').length })`))
     await stroke(points)
     // Autosave runs once the pen rests (900 ms, then an idle callback).
     await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 20_000).catch(async (error) => {
-      if (process.env.PDF_INK_TRACE) console.log('TRACE fail', await evaluate(`JSON.stringify({ ev: window.__ev, active: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')), unsaved: (() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })(), boards: document.querySelectorAll('.lw-drawing-board').length, painted: null })`))
+      if (process.env.PDF_INK_TRACE) console.log('TRACE fail', await evaluate(`JSON.stringify({ drops: window.__inkDropTrace, ev: window.__ev, active: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')), unsaved: (() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })(), boards: document.querySelectorAll('.lw-drawing-board').length, painted: null })`))
       throw new Error(`${label}: not saved (${JSON.stringify(await savedInk())})\n${error.message}`)
     })
     await settleWrites(label)

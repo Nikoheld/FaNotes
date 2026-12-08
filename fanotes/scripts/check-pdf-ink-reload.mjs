@@ -258,6 +258,7 @@ try {
     const at = { x: page.x + page.w * fx, y: page.y + page.w * fy }
     const points = []
     for (let k = 0; k <= 24; k += 1) points.push({ x: at.x + k * 3, y: at.y + Math.sin(k / 3) * 6 })
+    await evaluate(`(window.__inkDropTrace = [], true)`)
     await stroke(points)
     const region = { x0: fx - 0.08, y0: fy - 0.08, x1: fx + 0.2, y1: fy + 0.08 }
     // With `reloadOnSave` the page reloads as soon as the record is written: measure the fresh stroke first.
@@ -269,6 +270,7 @@ try {
       // Autosave runs once the pen rests (900 ms, then an idle callback).
       await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 60_000).catch(async (error) => {
         // The note's record does not hold every stroke: the loss this check is about. Go on to see what reopens.
+        console.log('TRACE fail', label, JSON.stringify(await evaluate(`({ drops: window.__inkDropTrace, active: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')), boards: document.querySelectorAll('.lw-drawing-board').length })`)))
         failures.push(`${label}: the note's ink record holds ${JSON.stringify(await savedInk())} after the save (${error.message.slice(0, 60)})`)
       })
       await sleep(300)
