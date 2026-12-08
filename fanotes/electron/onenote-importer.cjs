@@ -7,6 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { renameWithRetry } = require('./fs-retry.cjs')
+const { WINDOWS_DEVICE_NAME } = require('./entry-names.cjs')
 
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024 * 1024
 const MAX_ARCHIVE_ENTRIES = 20_000
@@ -15,6 +16,8 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024
 const MAX_HTML_BYTES = 128 * 1024 * 1024
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 const TOOL_TIMEOUT_MS = 12 * 60 * 1000
+// 20,000 entries list at well under 10 MB.
+const MAX_LISTING_BYTES = 64 * 1024 * 1024
 const TOOL_MANIFEST = Object.freeze({
   linux: Object.freeze({
     one2html: Object.freeze({ fileName: 'one2html', sha256: '343c247d7a5513df08185418d2be0ecaeb00ac06e4bc427f084f1e2179af5523' }),
@@ -44,25 +47,53 @@ const isInside = (root, target) => {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
 
-const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu
+const MAX_SEGMENT_BYTES = 200
 
+/** The longest prefix of `text` that fits `maxBytes` of UTF-8 without splitting a character. */
+const clipToBytes = (text, maxBytes) => {
+  let bytes = 0
+  let end = 0
+  for (const character of text) {
+    bytes += Buffer.byteLength(character, 'utf8')
+    if (bytes > maxBytes) break
+    end += character.length
+  }
+  return text.slice(0, end)
+}
+
+// A file or folder name from the export. Leading dots go (the tree, watcher and sync skip hidden names, so the page
+// would vanish), the length is counted in bytes (a name of 120 emoji is 480 bytes and fails on write), and the
+// clipping happens before the trailing dot and space are removed.
 const safeSegment = (value, fallback = 'Unbenannt') => {
-  const safe = String(value ?? '')
-    .normalize('NFC')
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .replace(/[. ]+$/gu, '')
-    .trim()
-    .slice(0, 120)
+  const safe = clipToBytes(
+    String(value ?? '')
+      .normalize('NFC')
+      .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, ' ')
+      .replace(/\s+/gu, ' ')
+      .replace(/^[. ]+/gu, ''),
+    MAX_SEGMENT_BYTES,
+  ).replace(/[. ]+$/gu, '')
   if (!safe || safe === '.' || safe === '..' || WINDOWS_DEVICE_NAME.test(safe.split('.')[0].trim())) return fallback
   return safe
 }
 
-
+// The finished file is flushed before the rename: a crash must not leave an empty file under the final name
+// (an image is named by its content hash and reused when it exists, so an empty one would stay).
 const atomicWrite = async (target, data) => {
   const temporary = `${target}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
-  await fsp.writeFile(temporary, data, { mode: 0o600 })
-  await renameWithRetry(temporary, target)
+  try {
+    const handle = await fsp.open(temporary, 'wx', 0o600)
+    try {
+      await handle.writeFile(data)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await renameWithRetry(temporary, target)
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const hashFile = (target) => new Promise((resolve, reject) => {
@@ -74,13 +105,6 @@ const hashFile = (target) => new Promise((resolve, reject) => {
 })
 
 const hashBuffer = (data) => crypto.createHash('sha256').update(data).digest('hex')
-
-const atomicCopy = async (source, target) => {
-  const temporary = `${target}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
-  await fsp.copyFile(source, temporary, fs.constants.COPYFILE_EXCL)
-  await fsp.chmod(temporary, 0o600)
-  await fsp.rename(temporary, target)
-}
 
 function windowsAppDirectory() {
   return path.dirname(process.execPath)
@@ -139,7 +163,22 @@ async function runTool(executable, args, options = {}) {
     let stderr = ''
     let settled = false
     const collect = (current, chunk) => `${current}${chunk.toString('utf8')}`.slice(-256 * 1024)
-    child.stdout.on('data', (chunk) => { stdout = collect(stdout, chunk) })
+    // `captureBytes`: keep stdout whole (an archive listing must be checked from its first entry, not its tail).
+    const whole = options.captureBytes ? [] : null
+    let wholeBytes = 0
+    child.stdout.on('data', (chunk) => {
+      if (!whole) { stdout = collect(stdout, chunk); return }
+      wholeBytes += chunk.length
+      if (wholeBytes > options.captureBytes) {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        child.kill('SIGKILL')
+        reject(new Error('Die Ausgabe des OneNote-Werkzeugs überschreitet die sicheren Importgrenzen.'))
+        return
+      }
+      whole.push(chunk)
+    })
     child.stderr.on('data', (chunk) => { stderr = collect(stderr, chunk) })
     const timer = setTimeout(() => {
       if (settled) return
@@ -158,7 +197,7 @@ async function runTool(executable, args, options = {}) {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      if (code === 0) resolve({ stdout, stderr })
+      if (code === 0) resolve({ stdout: whole ? Buffer.concat(whole).toString('utf8') : stdout, stderr })
       else reject(new Error(`${options.label ?? 'OneNote-Werkzeug'} ist fehlgeschlagen${signal ? ` (${signal})` : ''}: ${(stderr || stdout || `Code ${code}`).trim().slice(-1800)}`))
     })
   })
@@ -220,7 +259,7 @@ async function prepareInput(inputPath, temporaryRoot, sevenZip) {
   if (extension !== '.zip' && extension !== '.onepkg') throw new Error('Unterstützt werden .one, .onetoc2, OneDrive-ZIP und .onepkg.')
   const extracted = path.join(temporaryRoot, 'extracted')
   await fsp.mkdir(extracted, { mode: 0o700 })
-  const listing = await runTool(sevenZip, ['l', '-slt', '--', inputPath], { label: 'Archivprüfung', timeoutMs: 90_000 })
+  const listing = await runTool(sevenZip, ['l', '-slt', '--', inputPath], { label: 'Archivprüfung', timeoutMs: 90_000, captureBytes: MAX_LISTING_BYTES })
   validateArchiveListing(listing.stdout)
   await runTool(sevenZip, ['x', '-y', '-bd', '-bb0', `-o${extracted}`, '--', inputPath], { label: 'Archivextraktion' })
   const files = await walkRegularFiles(extracted)
@@ -343,10 +382,12 @@ function sanitizeOneNoteHtml(html) {
 }
 
 
-function buildPageParentMap(htmlFiles, outputRoot) {
+async function buildPageParentMap(htmlFiles, outputRoot) {
   const parents = new Map()
   for (const entry of htmlFiles) {
-    const html = fs.readFileSync(entry.path, 'utf8')
+    // The same size limit as the page loop, and no synchronous read of a large export on the main thread.
+    if (entry.size > MAX_HTML_BYTES) continue
+    const html = await fsp.readFile(entry.path, 'utf8')
     if (!/<nav\b/iu.test(html)) continue
     const stack = []
     for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/giu)) {
@@ -392,8 +433,11 @@ async function readImportIndex(vaultRoot) {
     if (raw.length > MAX_INDEX_BYTES) return { version: 1, pages: {} }
     const parsed = JSON.parse(raw)
     return parsed && typeof parsed === 'object' && parsed.pages && typeof parsed.pages === 'object' ? { version: 1, pages: parsed.pages } : { version: 1, pages: {} }
-  } catch {
-    return { version: 1, pages: {} }
+  } catch (error) {
+    // A missing or corrupt index starts empty. An I/O error must not: the import would overwrite the file and
+    // forget every page imported so far.
+    if (error?.code === 'ENOENT' || error instanceof SyntaxError) return { version: 1, pages: {} }
+    throw error
   }
 }
 
@@ -442,7 +486,7 @@ async function scanOneNote({ inputPath, one2html, sevenZip, signal }) {
     if (signal?.aborted) throw new Error('Abgebrochen.')
     const outputFiles = await walkRegularFiles(outputRoot, { bytes: MAX_OUTPUT_BYTES })
     const htmlFiles = outputFiles.filter((entry) => path.extname(entry.path).toLocaleLowerCase('en-US') === '.html')
-    const parentMap = buildPageParentMap(htmlFiles, outputRoot)
+    const parentMap = await buildPageParentMap(htmlFiles, outputRoot)
     const sourceBase = path.basename(inputPath, path.extname(inputPath))
     const notebookName = safeSegment(sourceBase === 'Open Notebook' ? path.basename(path.dirname(inputPath)) : sourceBase, 'OneNote-Notizbuch')
     const pages = []
@@ -736,11 +780,15 @@ async function importOneNotePages({ session, pageIds, destination, vaultRoot, se
 module.exports = {
   decodeHtmlEntities,
   sanitizeOneNoteHtml,
+  atomicWrite,
+  buildPageParentMap,
   describeSession,
   disposeSession,
   importOneNotePages,
   materializeOneNoteTools,
+  prepareInput,
   readImportIndex,
+  runTool,
   safeSegment,
   scanOneNote,
   TOOL_MANIFEST,
