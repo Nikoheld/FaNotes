@@ -6652,6 +6652,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       fingerPanFlingRef.current = 0
     }
   }, [])
+  // A coasting fling must not outlive the board: its frames would keep scrolling whatever sheet is under the old refs.
+  useEffect(() => cancelFingerPanFling, [cancelFingerPanFling])
   const shiftSheetByFinger = useCallback((dx: number, dy: number) => {
     const paper = resolvePaperElement()
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
@@ -6982,6 +6984,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return
     }
+    // An export borrows the live sheet and puts the saved model back when it is done: a stroke started meanwhile
+    // would be dropped by that restore.
+    if (exportingCanvasRef.current || restoringCanvasRef.current) return
     // The arrow of a collapsible block under the sheet opens or closes it, with a mouse press or a finger tap (never
     // the stylus, which inks). A mouse press starts no stroke; a finger keeps its pan and toggles on a short, still lift.
     if (event.pointerType !== 'pen') {

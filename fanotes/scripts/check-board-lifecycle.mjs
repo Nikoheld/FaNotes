@@ -80,6 +80,13 @@ try {
     assert.match(board.slice(start, end), /\bsourceWidth\b/, `${name} reads sourceWidth`)
     assert.match(deps, /\bsourceWidth\b/, `${name} lists sourceWidth as a dependency`)
   }
+
+  // A finger-pan fling is cancelled when the board goes away.
+  assert.match(board, /useEffect\(\(\) => cancelFingerPanFling, \[cancelFingerPanFling\]\)/, 'the fling stops at unmount')
+  // The pen is refused while an export borrows the sheet: restoreModel puts the saved strokes back and would drop a new one.
+  const pointerDown = board.indexOf('const handlePointerDown = useCallback(')
+  const guard = board.indexOf('exportingCanvasRef.current || restoringCanvasRef.current', pointerDown)
+  assert.ok(guard > pointerDown && guard - pointerDown < 800, 'handlePointerDown refuses input during an export')
   console.log('board lifecycle ok')
 } finally {
   await server.close()
