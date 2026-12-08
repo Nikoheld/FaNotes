@@ -2453,7 +2453,10 @@ export class SyncEngine {
       this.log('warn', `„${path}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.`)
     }
     let newCopy: SyncConflict | null = null
-    if (local && !storyAdopt && (localChanged || (remoteKind === 'blank' && local.kind !== 'blank'))) {
+    // A blank version over this device's unchanged note is the other device's deliberate clear (the server takes a blank
+    // upload only with the clear flag): it applies, and the host keeps the replaced version in the note's history. A
+    // note edited here as well keeps its copy.
+    if (local && !storyAdopt && localChanged) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
       // copy is written, not after: a deferral that leaves a copy and a conflict entry behind would write a second
       // copy and a second entry for the same remote version when it is tried again.
