@@ -69,6 +69,17 @@ try {
   const beautify = board.slice(board.indexOf('const flushBeautify = useCallback('))
   assert.match(beautify.slice(0, 400), /if \(!mountedRef\.current\) return/)
   assert.match(board, /useEffect\(\(\) => \(\) => \{\n    if \(inkMoveFrameRef\.current !== null\) cancelAnimationFrame\(inkMoveFrameRef\.current\)\n    inkMoveFrameRef\.current = null\n  \}, \[\]\)/, 'a queued selection move is cancelled at unmount')
+
+  // The math tools read the page size from state: a stale width put the solver's answer and the line grouping on
+  // the old page. Source guard (the closure only goes stale in a mounted board that grew sideways).
+  for (const name of ['openMathSolverAtPoint', 'analyzeMathCorrectionSelection', 'runMathSolverAction']) {
+    const start = board.indexOf(`const ${name} = useCallback(`)
+    assert.ok(start > 0, `${name} exists`)
+    const end = board.indexOf('\n  }, [', start)
+    const deps = board.slice(end, board.indexOf('])', end))
+    assert.match(board.slice(start, end), /\bsourceWidth\b/, `${name} reads sourceWidth`)
+    assert.match(deps, /\bsourceWidth\b/, `${name} lists sourceWidth as a dependency`)
+  }
   console.log('board lifecycle ok')
 } finally {
   await server.close()
