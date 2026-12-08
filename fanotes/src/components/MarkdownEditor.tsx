@@ -708,6 +708,8 @@ export function findDetailsBlocks(state: EditorState): DetailsBlock[] {
   if (!docFlags(state.doc).details) return blocks
   for (let number = 1; number <= state.doc.lines; number += 1) {
     const line = state.doc.line(number)
+    // A `<details>` shown inside a code block is code, not a collapsible.
+    if (/^\s*<details/iu.test(line.text) && insideMarkdownCode(state, line.from + line.text.indexOf('<') + 1)) continue
     const inline = /^\s*<details(\s+open)?\s*>\s*<summary>(.*?)<\/summary>\s*(.*?)\s*<\/details>\s*$/iu.exec(line.text)
     if (inline) {
       blocks.push({
@@ -1169,6 +1171,15 @@ const wordDomHandlers = EditorView.domEventHandlers({
   },
 })
 
+/** True when `position` lies inside a code block or inline code: rich clipboard HTML must paste as plain text there. */
+export const insideMarkdownCode = (state: EditorState, position: number): boolean => {
+  const tree = syntaxTree(state)
+  for (let node: { name: string; parent: unknown } | null = tree.resolveInner(position, 0); node; node = node.parent as typeof node) {
+    if (/^(?:FencedCode|CodeBlock|InlineCode)$/u.test(node.name)) return true
+  }
+  return false
+}
+
 /** Ctrl+Shift+V pastes the plain-text flavour: remembered from the key press to the paste event right after it. */
 let plainPasteRequestedAt = 0
 
@@ -1181,6 +1192,8 @@ const tablePaste = EditorView.domEventHandlers({
   paste(event, view) {
     if (view.state.readOnly) return false
     if (Date.now() - plainPasteRequestedAt < 1000) { plainPasteRequestedAt = 0; return false }
+    // Inside code the clipboard's plain text goes in as typed: no Markdown from the HTML flavour (it would nest fences).
+    if (insideMarkdownCode(view.state, view.state.selection.main.from)) return false
     // Copied in FaNotes: the Markdown itself, formatting included.
     const internal = event.clipboardData?.getData(FANOTES_MARKDOWN_MIME) ?? ''
     if (internal) {
