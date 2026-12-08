@@ -1326,6 +1326,7 @@
   "Das Delta-Paket oder seine Quelldatei endet unerwartet.": "Il pacchetto delta o il suo file sorgente termina inaspettatamente.",
   "Das Delta-Update konnte nicht sicher rekonstruiert werden; FaNotes verwendet das signierte Vollpaket:": "Non è stato possibile ricostruire l’aggiornamento delta in modo sicuro; FaNotes usa il pacchetto completo firmato:",
   "Das Delta-Ziel darf kein symbolischer Link sein.": "La destinazione delta non può essere un link simbolico.",
+  "Das Delta-Ziel darf nicht die Quelldatei sein.": "La destinazione delta non può essere il file di origine.",
   "Das Delta-Ziel stimmt nicht mit dem signierten AppImage überein.": "La destinazione delta non corrisponde all’AppImage firmata.",
   "Das Dokument enthält eine zu große Datei.": "Il documento contiene un file troppo grande.",
   "Das Dokument enthält zu viel XML.": "Il documento contiene troppo XML.",
