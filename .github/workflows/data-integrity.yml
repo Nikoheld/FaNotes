@@ -53,6 +53,7 @@ jobs:
         working-directory: .
       - run: node scripts/check-neural-line-grouping.mjs
       - run: node scripts/check-fanote-preview-queue.mjs
+      - run: node scripts/check-addon-activation.mjs
       - run: node scripts/check-bug-report-submit.mjs
       - run: npm run check:backup-browser
       - run: npm run check:note-backup-ui
