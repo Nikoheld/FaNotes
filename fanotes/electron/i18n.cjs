@@ -2,21 +2,23 @@
 
 // Per language state: 'en' (with the rule helpers below) and the plain German -> target catalogs 'fr' and 'it'.
 const catalogs = Object.create(null)
-let englishCatalog = null
-let replacements = null
-let fragmentExpression = null
+let englishCatalogState = null
 const TRANSLATED_LANGUAGES = ['en', 'fr', 'it']
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+// Text that carries any of these is a composed label ("A · B"), a sentence or a list: fragments may be replaced.
+const COMPOSED_TEXT = /[·–—:;,()|/]|\s-\s|[.!?]\s/u
 
 // Core file operations must remain available even when a package is damaged or
 // an old delta update omitted the full localization catalog. The complete
 // catalog is still loaded lazily during normal operation; these few entries are
 // only the fail-safe needed by the main process before it can show/recover from
 // that packaging problem.
-const CORE_ENGLISH_CATALOG = Object.freeze({
+const CORE_ENGLISH_CATALOG = Object.freeze(Object.assign(Object.create(null), {
   'Unbenannte Notiz': 'Untitled note',
   'Neuer Ordner': 'New folder',
   'FaNotes konnte nicht gestartet werden': 'FaNotes failed to start',
-})
+}))
 
 function loadEnglishCatalog() {
   // electron/i18n-en.json sits in the same directory as this file. The Windows
@@ -41,6 +43,7 @@ function loadEnglishCatalog() {
   return CORE_ENGLISH_CATALOG
 }
 
+// Whole-string-only entries: too short or too common to replace inside longer text.
 const EXACT_ONLY_REPLACEMENTS = new Set(['Frei', 'Breite', 'Pinsel', 'Farben', 'Strich', 'gespeichert', 'werden', 'Holt', 'Kopie', 'Textfeld'])
 
 function translateComposedChrome(source) {
@@ -120,7 +123,46 @@ function translateUpdateDiagnosis(source) {
   return null
 }
 
+// Fixed labels of the drawing/handwriting UI that have no catalog entry of their own.
+const EXACT_UNITS = new Map([
+  ['Finde alles wieder', 'Find everything again'],
+  ['Pinsel', 'Brush'],
+  ['Farben', 'Colors'],
+  ['Piktogramme', 'Pictograms'],
+  ['Bleistift', 'Pencil'],
+  ['Kalligrafie', 'Calligraphy'],
+  ['Textmarker', 'Highlighter'],
+  ['Aquarell', 'Watercolor'],
+  ['Fineliner: klar & präzise', 'Fineliner: clear & precise'],
+  ['Bleistift: weich texturiert', 'Pencil: softly textured'],
+  ['Marker: satt & gleichmässig', 'Marker: bold & even'],
+  ['Pinsel: dynamischer Druck', 'Brush: dynamic pressure'],
+  ['Kalligrafie: schräge Breitfeder', 'Calligraphy: angled broad nib'],
+  ['Textmarker: transparent', 'Highlighter: transparent'],
+  ['Aquarell: lasierende Kanten', 'Watercolor: glazing edges'],
+  ['Spray: feine Partikel', 'Spray: fine particles'],
+  ['Breite', 'Width'],
+  ['Deckkraft', 'Opacity'],
+  ['Aktueller Strich', 'Current stroke'],
+  ['Strich', 'Stroke'],
+  ['1 Strich', '1 stroke'],
+  ['Zeilenabstand', 'Line spacing'],
+  ['Datenerfassung', 'Data capture'],
+  ['Frei', 'Free'],
+  ['Ausgewogen', 'Balanced'],
+  ['Sammlung', 'Collection'],
+  ['Erkennung testen', 'Test recognition'],
+  ['In FaNotes integriert', 'Built into FaNotes'],
+  ['Training & Modell', 'Training & model'],
+  ['Training &amp; Modell', 'Training & model'],
+  ['Trainingspaket', 'Training package'],
+  ['Was steckt im Paket?', 'What is in the package?'],
+  ['Zeichenstudio', 'Art studio'],
+])
+
 function applyEnglishUnits(source) {
+  const exact = EXACT_UNITS.get(source)
+  if (exact !== undefined) return exact
   const composed = translateComposedChrome(source)
   if (composed) return composed
   const generalOpen = /^Allgemein: (.+) öffnen$/u.exec(source)
@@ -133,39 +175,7 @@ function applyEnglishUnits(source) {
   }
   const updateMessage = translateUpdateDiagnosis(source)
   if (updateMessage) return updateMessage
-  if (source === 'Finde alles wieder') return 'Find everything again'
-  if (source === 'Pinsel') return 'Brush'
-  if (source === 'Farben') return 'Colors'
-  if (source === 'Piktogramme') return 'Pictograms'
-  if (source === 'Bleistift') return 'Pencil'
-  if (source === 'Kalligrafie') return 'Calligraphy'
-  if (source === 'Textmarker') return 'Highlighter'
-  if (source === 'Aquarell') return 'Watercolor'
-  if (source === 'Fineliner: klar & präzise') return 'Fineliner: clear & precise'
-  if (source === 'Bleistift: weich texturiert') return 'Pencil: softly textured'
-  if (source === 'Marker: satt & gleichmässig') return 'Marker: bold & even'
-  if (source === 'Pinsel: dynamischer Druck') return 'Brush: dynamic pressure'
-  if (source === 'Kalligrafie: schräge Breitfeder') return 'Calligraphy: angled broad nib'
-  if (source === 'Textmarker: transparent') return 'Highlighter: transparent'
-  if (source === 'Aquarell: lasierende Kanten') return 'Watercolor: glazing edges'
-  if (source === 'Spray: feine Partikel') return 'Spray: fine particles'
-  if (source === 'Breite') return 'Width'
-  if (source === 'Deckkraft') return 'Opacity'
-  if (source === 'Aktueller Strich') return 'Current stroke'
-  if (source === 'Strich') return 'Stroke'
-  if (source === '1 Strich') return '1 stroke'
   if (/^\d+ Striche$/u.test(source)) return source.replace('Striche', 'strokes')
-  if (source === 'Zeilenabstand') return 'Line spacing'
-  if (source === 'Datenerfassung') return 'Data capture'
-  if (source === 'Frei') return 'Free'
-  if (source === 'Ausgewogen') return 'Balanced'
-  if (source === 'Sammlung') return 'Collection'
-  if (source === 'Erkennung testen') return 'Test recognition'
-  if (source === 'In FaNotes integriert') return 'Built into FaNotes'
-  if (source === 'Training & Modell' || source === 'Training &amp; Modell') return 'Training & model'
-  if (source === 'Trainingspaket') return 'Training package'
-  if (source === 'Was steckt im Paket?') return 'What is in the package?'
-  if (source === 'Zeichenstudio') return 'Art studio'
   if (/^\d+ Werkzeuge$/u.test(source)) return source.replace('Werkzeuge', 'Tools')
   const inHistory = /^(\d+) im Verlauf$/u.exec(source)
   if (inHistory) return `${Number(inHistory[1])} in history`
@@ -206,27 +216,21 @@ function applyEnglishUnits(source) {
   return null
 }
 
-function loadForeignCatalog(language) {
-  if (catalogs[language]) return catalogs[language]
-  let loaded = {}
-  for (const candidate of [`./i18n-${language}.json`, `../resources/i18n/${language}.json`]) {
-    try {
-      const value = require(candidate)
-      if (value && typeof value === 'object' && !Array.isArray(value)) { loaded = value; break }
-    } catch { /* try the next location */ }
-  }
-  const entries = Object.entries(loaded)
+// Same rule as src/i18n.ts: whole-word fragment replacement, and only when the
+// text between the matches carries no German words (otherwise stay German).
+const GERMAN_HINT = /[ÄÖÜäöüß]|(?<![\p{L}\p{N}_])(?:der|die|das|den|dem|des|ein|eine|einen|einem|und|oder|für|mit|ohne|von|bei|auf|aus|zu|zum|zur|dein|deine|deinen|deinem|wird|werden|ist|sind|nicht|noch|nur|alle|keine|bitte|dieser|dieses|diesen|diesem|einer|jede|jeden|jeder|auch|wurde|wurden|kann|dort|sondern|nach|über|unter|zuerst|neue|neuen|weder)(?![\p{L}\p{N}_])|(?:ung|keit|heit|lich|isch|ieren)(?![\p{L}\p{N}_])/iu
+
+/** Catalog state for one language: the translations plus the fragment list/regex built lazily from them. */
+function createCatalogState(translations) {
+  const entries = Object.entries(translations)
     .filter(([source, translated]) => typeof translated === 'string' && source !== translated && source.length >= 4 && !EXACT_ONLY_REPLACEMENTS.has(source))
     .sort(([left], [right]) => right.length - left.length)
-  catalogs[language] = { translations: loaded, entries, expression: null }
-  return catalogs[language]
+  return { translations, entries, expression: null }
 }
 
-function localizeForeign(source, language) {
-  const state = loadForeignCatalog(language)
-  if (state.translations[source] !== undefined) return state.translations[source]
-  if (!/[·–—:;,()|/]|\s-\s|[.!?]\s/u.test(source) || !state.entries.length) return source
-  state.expression ??= new RegExp(`(?<![\\p{L}\\p{N}])(?:${state.entries.map(([german]) => german.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
+function replaceFragments(source, state) {
+  if (!COMPOSED_TEXT.test(source) || !state.entries.length) return source
+  state.expression ??= new RegExp(`(?<![\\p{L}\\p{N}])(?:${state.entries.map(([german]) => escapeRegExp(german)).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
   let result = ''
   let cursor = 0
   let matched = false
@@ -242,38 +246,32 @@ function localizeForeign(source, language) {
   return matched ? result + tail : source
 }
 
-function catalog() {
-  if (!englishCatalog) {
-    englishCatalog = loadEnglishCatalog()
-    replacements = Object.entries(englishCatalog)
-      .filter(([source, translated]) => typeof translated === 'string' && source !== translated && source.length >= 4 && !EXACT_ONLY_REPLACEMENTS.has(source))
-      .sort(([left], [right]) => right.length - left.length)
+function loadForeignCatalog(language) {
+  if (catalogs[language]) return catalogs[language]
+  let loaded = {}
+  for (const candidate of [`./i18n-${language}.json`, `../resources/i18n/${language}.json`]) {
+    try {
+      const value = require(candidate)
+      if (value && typeof value === 'object' && !Array.isArray(value)) { loaded = value; break }
+    } catch { /* try the next location */ }
   }
-  return englishCatalog
+  // No prototype: a text such as "constructor" must not resolve to Object.prototype members.
+  catalogs[language] = createCatalogState(Object.assign(Object.create(null), loaded))
+  return catalogs[language]
 }
 
-// Same rule as src/i18n.ts: whole-word fragment replacement, and only when the
-// text between the matches carries no German words (otherwise stay German).
-const GERMAN_HINT = /[ÄÖÜäöüß]|(?<![\p{L}\p{N}_])(?:der|die|das|den|dem|des|ein|eine|einen|einem|und|oder|für|mit|ohne|von|bei|auf|aus|zu|zum|zur|dein|deine|deinen|deinem|wird|werden|ist|sind|nicht|noch|nur|alle|keine|bitte|dieser|dieses|diesen|diesem|einer|jede|jeden|jeder|auch|wurde|wurden|kann|dort|sondern|nach|über|unter|zuerst|neue|neuen|weder)(?![\p{L}\p{N}_])|(?:ung|keit|heit|lich|isch|ieren)(?![\p{L}\p{N}_])/iu
+function localizeForeign(source, language) {
+  const state = loadForeignCatalog(language)
+  return state.translations[source] ?? replaceFragments(source, state)
+}
 
-function replaceCatalogFragments(source) {
-  if (!/[·–—:;,()|/]|\s-\s|[.!?]\s/u.test(source)) return source
-  if (!fragmentExpression) {
-    fragmentExpression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${replacements.map(([german]) => german.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
-  }
-  let result = ''
-  let cursor = 0
-  let matched = false
-  for (const match of source.matchAll(fragmentExpression)) {
-    const between = source.slice(cursor, match.index)
-    if (GERMAN_HINT.test(between)) return source
-    result += between + (englishCatalog[match[0]] ?? match[0])
-    cursor = match.index + match[0].length
-    matched = true
-  }
-  const tail = source.slice(cursor)
-  if (matched && GERMAN_HINT.test(tail)) return source
-  return matched ? result + tail : source
+function englishState() {
+  englishCatalogState ??= createCatalogState(loadEnglishCatalog())
+  return englishCatalogState
+}
+
+function catalog() {
+  return englishState().translations
 }
 
 function resolveLanguage(preference = 'system', systemLocale = '') {
@@ -299,7 +297,7 @@ function localizeText(value, language) {
   if (translations[source] !== undefined) return `${leading}${translations[source]}${trailing}`
   const unit = applyEnglishUnits(source)
   if (unit !== null) return `${leading}${unit}${trailing}`
-  return `${leading}${replaceCatalogFragments(source)}${trailing}`
+  return `${leading}${replaceFragments(source, englishState())}${trailing}`
 }
 
 function localizeDialogOptions(options, language) {

@@ -1073,9 +1073,9 @@ class SchulnetzClient(
             ),
             form,
         )
-        val tokens = runCatching { parseTokenJson(body) }.getOrElse { SchulnetzTokens("", "", null, "invalid") }
+        val tokens = runCatching { parseTokenJson(body) }.getOrElse { SchulnetzTokens("", "", null, null) }
         if (status !in 200..299 || tokens.accessToken.isBlank()) {
-            val reason = tokens.error?.takeIf { it.isNotBlank() && !it.contains(tokens.accessToken) } ?: "http-$status"
+            val reason = tokens.error?.takeIf { it.isNotBlank() && (tokens.accessToken.isBlank() || !it.contains(tokens.accessToken)) } ?: "http-$status"
             throw SchulnetzHttpException(status, "Schulnetz hat die Anmeldung abgelehnt ($reason).")
         }
         if (tokens.refreshToken.isBlank()) {

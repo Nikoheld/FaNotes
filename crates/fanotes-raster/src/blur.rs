@@ -1,7 +1,13 @@
 //! Canvas `shadowBlur`: a Gaussian with σ = blur / 2, approximated by three box blurs.
 
+/// Largest σ honoured. A canvas never blurs further than a page is wide; a hostile or corrupt
+/// stroke width must not turn into an `usize::MAX` window (overflow in `blur_line`) or a
+/// gigabyte scratch buffer.
+const MAX_SIGMA: f64 = 2048.0;
+
 /// Box width for three passes that approximate σ (SVG filter effects, feGaussianBlur).
 fn box_size(sigma: f64) -> usize {
+    let sigma = sigma.min(MAX_SIGMA);
     let size = (sigma * 3.0 * (2.0 * std::f64::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
     size.max(1) | 1
 }
@@ -68,6 +74,16 @@ pub fn blur_alpha(alpha: &mut [f32], width: usize, height: usize, blur: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_or_infinite_blur_is_clamped_instead_of_overflowing() {
+        for blur in [1e9, f64::MAX, f64::INFINITY] {
+            let mut alpha = vec![1.0_f32; 16 * 16];
+            blur_alpha(&mut alpha, 16, 16, blur);
+            assert!(alpha.iter().all(|value| value.is_finite()));
+            assert!(blur_reach(blur) <= 3 * 4000);
+        }
+    }
 
     #[test]
     fn blur_spreads_coverage_and_keeps_its_mass() {

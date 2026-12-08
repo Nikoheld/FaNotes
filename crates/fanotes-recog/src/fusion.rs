@@ -317,7 +317,12 @@ fn suppress_conflicts(entries: &mut [Entry]) {
                         && other.created_at > entry.created_at + 60_000.0
                         && has_newer)
             })
-            .filter(|candidate| (entries[*candidate].stroke_count - entry.stroke_count).abs() <= 1)
+            .filter(|candidate| {
+                entries[*candidate]
+                    .stroke_count
+                    .abs_diff(entry.stroke_count)
+                    <= 1
+            })
             .map(|candidate| {
                 (
                     candidate,
@@ -1033,10 +1038,7 @@ fn channel_distances(first: &Entry, second: &Entry) -> FusionWeights {
             &second.geometry.trajectory,
         ),
         holes: (first.feature.holes - second.feature.holes).abs().min(2.0) / 2.0,
-        strokes: (f64::from(first.stroke_count - second.stroke_count))
-            .abs()
-            .min(3.0)
-            / 3.0,
+        strokes: f64::from(first.stroke_count.abs_diff(second.stroke_count)).min(3.0) / 3.0,
     }
 }
 
@@ -1052,7 +1054,20 @@ fn weighted_distance(channels: &FusionWeights, weights: FusionWeights) -> f64 {
         + channels.strokes * weights.strokes
 }
 
+/// `values` as exactly `length` samples: a short vector from a malformed payload is padded with
+/// zeros, so the fixed-size loops below can never index past its end.
+fn padded(values: &[f32], length: usize) -> std::borrow::Cow<'_, [f32]> {
+    if values.len() >= length {
+        return std::borrow::Cow::Borrowed(values);
+    }
+    let mut out = values.to_vec();
+    out.resize(length, 0.0);
+    std::borrow::Cow::Owned(out)
+}
+
 fn shifted_cosine(first: &[f32], second: &[f32]) -> f64 {
+    let first = &*padded(first, FEATURE_SIZE * FEATURE_SIZE);
+    let second = &*padded(second, FEATURE_SIZE * FEATURE_SIZE);
     let mut best = 0.0f64;
     for shift_y in -1..=1 {
         for shift_x in -1..=1 {
@@ -1116,15 +1131,16 @@ fn mean_distance(first: &[f32], second: &[f32]) -> f64 {
 }
 
 fn projection_distance(first: &Entry, second: &Entry) -> f64 {
-    let mut distance = 0.0;
-    for index in 0..FEATURE_SIZE {
-        distance += (f64::from(first.feature.projection_x[index])
-            - f64::from(second.feature.projection_x[index]))
-        .abs();
-        distance += (f64::from(first.feature.projection_y[index])
-            - f64::from(second.feature.projection_y[index]))
-        .abs();
-    }
+    let axis = |first: &[f32], second: &[f32]| -> f64 {
+        padded(first, FEATURE_SIZE)
+            .iter()
+            .zip(padded(second, FEATURE_SIZE).iter())
+            .take(FEATURE_SIZE)
+            .map(|(a, b)| (f64::from(*a) - f64::from(*b)).abs())
+            .sum()
+    };
+    let distance = axis(&first.feature.projection_x, &second.feature.projection_x)
+        + axis(&first.feature.projection_y, &second.feature.projection_y);
     distance / (FEATURE_SIZE * 2) as f64
 }
 
@@ -1462,8 +1478,4 @@ fn bits(values: &[u32]) -> Vec<f32> {
 
 fn wire_bits(values: &[f32]) -> Vec<u32> {
     values.iter().copied().map(f32::to_bits).collect()
-}
-
-impl FusionEntry {
-    // serde clone comes from Clone
 }

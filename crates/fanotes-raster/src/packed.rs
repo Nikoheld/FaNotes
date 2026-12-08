@@ -22,6 +22,15 @@ fn finite_or(value: f64, fallback: f64) -> f64 {
     }
 }
 
+/// A flag field: 0 is off, any other finite number is on. `NaN` counts as off.
+fn flag(value: f64) -> bool {
+    value.is_finite() && value != 0.0
+}
+
+/// Widest pen the page can ask for, in layout px. Real pens are under 100; the cap keeps a
+/// corrupt width from sizing a paint pass, which is bounded by the target anyway.
+const MAX_BASE_WIDTH: f64 = 1024.0;
+
 fn optional(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
@@ -64,10 +73,10 @@ pub fn strokes_from_packed(
         let symbol_index = finite_or(fields[9], -1.0);
         strokes.push(InkStroke {
             points: stroke_points,
-            base_width: finite_or(fields[1], 4.0),
-            pressure_enabled: fields[2] != 0.0,
+            base_width: finite_or(fields[1], 4.0).clamp(0.0, MAX_BASE_WIDTH),
+            pressure_enabled: flag(fields[2]),
             color: finite_or(fields[3], 0.0).clamp(0.0, 16_777_215.0) as u32,
-            art: fields[4] != 0.0,
+            art: flag(fields[4]),
             brush: Brush::from_id(finite_or(fields[5], -1.0) as i64),
             effect: Effect::from_id(finite_or(fields[6], 0.0) as i64),
             opacity: optional(fields[7]),
@@ -114,6 +123,22 @@ pub fn pack_strokes(strokes: &[InkStroke], symbols: &[Arc<Symbol>]) -> (Vec<f64>
 #[cfg(test)]
 mod tests {
     use super::{strokes_from_packed, PACKED_STROKE_FIELDS};
+
+    #[test]
+    fn nan_flags_are_off_and_a_corrupt_width_is_clamped() {
+        let mut packed = header(0.0);
+        packed[2] = f64::NAN;
+        packed[4] = f64::NAN;
+        packed[1] = 1e300;
+        let strokes = strokes_from_packed(&packed, &[], &[]);
+        assert!(!strokes[0].pressure_enabled && !strokes[0].art);
+        assert_eq!(strokes[0].base_width, 1024.0);
+        packed[1] = -5.0;
+        packed[2] = 1.0;
+        let strokes = strokes_from_packed(&packed, &[], &[]);
+        assert_eq!(strokes[0].base_width, 0.0);
+        assert!(strokes[0].pressure_enabled);
+    }
 
     fn header(count: f64) -> Vec<f64> {
         let mut fields = vec![0.0; PACKED_STROKE_FIELDS];

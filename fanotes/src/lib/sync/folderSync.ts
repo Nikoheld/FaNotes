@@ -29,9 +29,18 @@ export const syncPrefixesFromSetting = (value: unknown): string[] => {
   return [...seen].slice(0, 80)
 }
 
-export const pathIsSyncExcluded = (path: string, prefixes: readonly string[]) => {
-  const normalized = path.replace(/\\/gu, '/').normalize('NFC')
-  return prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))
+/**
+ * Whether `path` lies in one of the folders kept on this device. `foldCase`: the disk holds one folder for names that
+ * differ only in case (Windows, macOS), so the setting matches in any case; without it "physik" would not hold back
+ * "Physik" and its notes would be uploaded although the user kept them local.
+ */
+export const pathIsSyncExcluded = (path: string, prefixes: readonly string[], foldCase = false) => {
+  const fold = (text: string) => (foldCase ? text.toLowerCase() : text)
+  const normalized = fold(path.replace(/\\/gu, '/').normalize('NFC'))
+  return prefixes.some((raw) => {
+    const prefix = fold(raw)
+    return normalized === prefix || normalized.startsWith(`${prefix}/`)
+  })
 }
 
 /** Adds or removes one folder line; the other lines stay as the user typed them. */

@@ -14,6 +14,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 import { promises as fs } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { writeFileAtomic } from './atomic-file.mjs'
 import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, MAX_PDF_BYTES, ROOM_NAME } from './class-timetables.mjs'
 import { accountAcceptsAuthKey, loadSyncAccountByEmail, syncAuthStamp, syncPreloginKdf } from './sync-api.mjs'
@@ -203,14 +204,7 @@ export const createKantiWebStore = (options = {}) => {
       await fs.writeFile(file, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
       return
     }
-    const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    try {
-      await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
-      await fs.rename(temporary, file)
-    } catch (error) {
-      await fs.rm(temporary, { force: true }).catch(() => undefined)
-      throw error
-    }
+    await writeFileAtomic(file, JSON.stringify(value))
   }
   const sessionPath = (hash) => {
     if (!HASH_PATTERN.test(hash)) fail(400, 'Ungültige Sitzung.')

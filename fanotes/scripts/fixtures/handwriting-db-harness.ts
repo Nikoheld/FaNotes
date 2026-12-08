@@ -78,6 +78,14 @@ const run = async () => {
   await secondInFlight
   const afterRemove = await loadRecognitionResources()
 
+  // Two writes started together must not both store the same ink: the second has to see the first one's sample.
+  await Promise.all([
+    putHandwritingSamples([sample('db-dup-a', e, 7)]),
+    putHandwritingSamples([sample('db-dup-b', e, 7)]),
+  ])
+  const concurrentStored = (await getHandwritingSamples()).map((entry) => entry.id)
+  await removeHandwritingSamples(concurrentStored)
+
   // Every write path commits and is read back.
   await putHandwritingSamples([sample('db-check-2', o, 2), sample('db-check-3', e, 3)])
   const stored = (await getHandwritingSamples()).map((entry) => entry.id)
@@ -98,6 +106,11 @@ const run = async () => {
   }
   const learned = await learnFromContextualRecognition([contextToken as never], 'de', BASE_CATALOG)
   const learnedAgain = await learnFromContextualRecognition([contextToken as never], 'de', BASE_CATALOG)
+  const concurrentToken = { ...contextToken, id: 'db-check-token-2', strokes: [{ points: strokePoints(5), baseWidth: 3.5, pressureEnabled: true }], imageData: png(5) }
+  const learnedTogether = await Promise.all([
+    learnFromContextualRecognition([concurrentToken as never], 'de', BASE_CATALOG),
+    learnFromContextualRecognition([concurrentToken as never], 'de', BASE_CATALOG),
+  ])
   const learnedSessions = (await getHandwritingSamples()).filter((entry) => entry.sessionId === 'fanotes-context-de').length
   await clearHandwritingTraining()
   const afterClear = await loadRecognitionResources()
@@ -111,6 +124,8 @@ const run = async () => {
     learned: learned.learnedSamples,
     learnedAgain: learnedAgain.learnedSamples,
     learnedSessions,
+    concurrentStored,
+    learnedTogether: learnedTogether.map((entry) => entry.learnedSamples),
     afterClearSamples: afterClear.sampleCount,
   }
 }

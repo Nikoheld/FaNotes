@@ -1575,7 +1575,6 @@
     <string name="tile_subjects">Subjects</string>
     <string name="tile_absence_left">Absence points left</string>
     <string name="glance_tile_desc">%1$s: %2$s</string>
-    <string name="mensa_more">+%1$d more</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Absent teachers</string>
     <string name="teacher_absences_excursion_inline">on excursion: %1$s</string>

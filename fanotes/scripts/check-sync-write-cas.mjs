@@ -191,6 +191,117 @@ await check('engine: a save inside the window is never replaced, the next cycle 
   assert.deepEqual(a.copies(), [])
 })
 
+// ── Sync's own deletes, restores and copies (legacy-sync review): the same window, other call sites ──
+// A host that honours `expect` like electron/sync.cjs does, and plays one user save right before the named operation.
+const sha256Of = async (bytes) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex')
+const casHost = (device, { before }) => {
+  const realWrite = device.engine.host.write
+  const realRemove = device.engine.host.remove
+  const stale = async (path, expect) => {
+    if (!expect || !('sha256' in expect)) return
+    const now = device.files.get(path)
+    const nowSha = now ? await sha256Of(now.bytes) : null
+    if (nowSha !== expect.sha256) throw new Error('SYNC_STALE: changed')
+  }
+  device.engine.host.write = async (path, bytes, mtimeMs, vault, expect) => {
+    before('write', path)
+    await stale(path, expect)
+    return realWrite(path, bytes, mtimeMs, vault, expect)
+  }
+  device.engine.host.remove = async (path, vault, expect) => {
+    before('remove', path)
+    await stale(path, expect)
+    return realRemove(path, vault, expect)
+  }
+}
+
+{
+  const fs = await import('node:fs')
+  const { createRequire } = await import('node:module')
+  const { createHash } = await import('node:crypto')
+  const { createSyncHost } = createRequire(import.meta.url)('../electron/sync.cjs')
+  const base = fs.mkdtempSync(join(tmpdir(), 'fanotes-sync-cas-rm-'))
+  const vault = join(base, 'vault')
+  fs.mkdirSync(vault)
+  const host = createSyncHost({ vaultRoot: async () => vault, userDataDirectory: join(base, 'user'), safeStorage: { isEncryptionAvailable: () => false }, trashItem: async (target) => { fs.rmSync(target) } })
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  await check('host: a remove that names the bytes it was decided on goes through, a changed file is kept', async () => {
+    fs.writeFileSync(join(vault, 'R.md'), 'alt\n')
+    await host.remove('R.md', undefined, { sha256: sha('alt\n') })
+    assert.equal(fs.existsSync(join(vault, 'R.md')), false)
+    fs.writeFileSync(join(vault, 'R.md'), 'vom Nutzer gespeichert\n')
+    await assert.rejects(host.remove('R.md', undefined, { sha256: sha('alt\n') }), /SYNC_STALE/u)
+    assert.equal(fs.readFileSync(join(vault, 'R.md'), 'utf8'), 'vom Nutzer gespeichert\n')
+    // A file that is already gone is a finished removal, whatever it held.
+    await host.remove('Nie-da.md', undefined, { sha256: sha('alt\n') })
+  })
+  fs.rmSync(base, { recursive: true, force: true })
+}
+
+await check('engine: a delete from another device does not remove a note saved inside the window', async () => {
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  a.put('N.md', 'eins\nzwei\ndrei\n')
+  await a.sync()
+  await b.sync()
+  b.files.delete('N.md')
+  b.engine.markDeleted('N.md')
+  await b.sync()
+  let injected = 0
+  casHost(a, { before: (op, path) => { if (op === 'remove' && path === 'N.md' && injected === 0) { injected += 1; a.put('N.md', 'eins\nzwei\ndrei\nneu vom Nutzer\n') } } })
+  await a.sync()
+  assert.equal(injected, 1, 'the save was injected into the window')
+  assert.equal(a.text('N.md'), 'eins\nzwei\ndrei\nneu vom Nutzer\n', 'the save was not removed')
+  await a.sync()
+  await b.sync()
+  assert.equal(b.text('N.md'), 'eins\nzwei\ndrei\nneu vom Nutzer\n', 'the note came back everywhere')
+})
+
+await check('engine: restoring a vanished note does not replace a file created inside the window', async () => {
+  const [a] = await world(['Laptop'])
+  a.put('N.md', 'eins\nzwei\ndrei\n')
+  await a.sync()
+  a.files.delete('N.md')
+  let injected = 0
+  casHost(a, { before: (op, path) => { if (op === 'write' && path === 'N.md' && injected === 0) { injected += 1; a.put('N.md', 'frisch angelegt\n') } } })
+  await a.sync()
+  assert.equal(injected, 1, 'the new file was injected into the window')
+  assert.equal(a.text('N.md'), 'frisch angelegt\n', 'the new file was not replaced by the server copy')
+})
+
+await check('engine: putting the server copy back over a shrunk note does not replace a save from the download window', async () => {
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  const big = `${'Zeile mit Inhalt, die lange genug ist.\n'.repeat(200)}`
+  a.put('N.md', big)
+  await a.sync()
+  await b.sync()
+  a.put('N.md', 'x\n')
+  let injected = 0
+  casHost(a, { before: (op, path) => { if (op === 'write' && /\(Konflikt/u.test(path) && injected === 0) { injected += 1; a.put('N.md', 'Nutzer tippt neu\n') } } })
+  await a.sync()
+  assert.equal(injected, 1, 'the save was injected into the window')
+  assert.equal(a.text('N.md'), 'Nutzer tippt neu\n', 'the save was not replaced')
+  assert.deepEqual(a.copies(), [], 'no copy of outdated bytes is left behind')
+})
+
+await check('engine: a state file that cannot be saved does not become an unhandled rejection', async () => {
+  const [a] = await world(['Laptop'])
+  a.put('N.md', 'eins\n')
+  await a.sync()
+  const seen = []
+  const listener = (reason) => seen.push(reason)
+  process.on('unhandledRejection', listener)
+  try {
+    a.engine.host.writeState = async () => { throw new Error('disk full') }
+    a.engine.markDeleted('N.md')
+    a.engine.dismissConflict('none')
+    a.engine.clearConflicts()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  } finally {
+    process.off('unhandledRejection', listener)
+  }
+  assert.deepEqual(seen.map(String), [], 'no unhandled rejection')
+})
+
 console.log(`check-sync-write-cas: ok (${passed} checks)`)
 await vite.close()
 httpServer.close()

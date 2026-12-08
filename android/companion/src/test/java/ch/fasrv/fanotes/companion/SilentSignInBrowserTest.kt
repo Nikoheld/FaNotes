@@ -82,10 +82,13 @@ class SilentSignInBrowserTest {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!browser.hasPendingLoad() && System.nanoTime() < deadline) Thread.sleep(2)
         assertTrue(browser.hasPendingLoad())
-        // The load is pending before the worker posts the WebView's loadUrl to the main looper: run the looper
-        // until that post has arrived and run, not just once (once raced the worker on a busy machine).
-        while (view?.loaded.isNullOrEmpty() && System.nanoTime() < deadline) { idle(); Thread.sleep(2) }
-        assertEquals(listOf(url), view!!.loaded)
+        // The pending slot is set before the worker posts the WebView work to the main looper, so one
+        // idle() can run before that post and find nothing. Keep draining until the load arrives.
+        while (view?.loaded.isNullOrEmpty() && System.nanoTime() < deadline) {
+            idle()
+            if (view?.loaded.isNullOrEmpty()) Thread.sleep(2)
+        }
+        assertEquals(listOf(url), view?.loaded)
         return result
     }
 
