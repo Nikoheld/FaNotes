@@ -58,6 +58,21 @@ export function ConstructionLayersPanel(props: Props) {
     return () => window.removeEventListener('keydown', onKey, true)
   })
 
+  // Opened from the keyboard: the focus moves into the panel (it sits at the end of the page, far from the tool that
+  // opened it) and returns to that tool when the panel closes. A pointer or pen opening leaves the focus alone: a
+  // focused control would keep the pen from writing.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    const root = rootRef.current
+    let byKeyboard = false
+    try { byKeyboard = Boolean(opener?.matches(':focus-visible')) } catch { /* old engine */ }
+    if (byKeyboard) root?.querySelector<HTMLElement>('input.lw-layer-radio:checked, input.lw-layer-radio')?.focus()
+    return () => {
+      const active = document.activeElement
+      if (byKeyboard && opener?.isConnected && (!active || active === document.body || root?.contains(active))) opener.focus()
+    }
+  }, [])
+
   const indexAt = (clientY: number) => {
     const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-layer-row]') ?? [])
     let index = rows.length - 1

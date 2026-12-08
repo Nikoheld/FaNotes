@@ -33,6 +33,7 @@ on:
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'
+      - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
       - 'fanotes/scripts/check-pen-buttons-electron.mjs'
       - 'fanotes/src/lib/pen*.ts'
       - 'fanotes/src/lib/tablet*.ts'
@@ -138,7 +139,7 @@ jobs:
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
-        run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; })
+        run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
       - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
