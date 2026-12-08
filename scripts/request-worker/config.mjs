@@ -17,7 +17,13 @@ function intEnv(env, key, def, min = 1) {
 export function loadConfig(env = process.env) {
   const origin = (env.FANOTES_SERVER_ORIGIN || '').trim().replace(/\/+$/, '')
   if (!origin) throw new Error('FANOTES_SERVER_ORIGIN is required')
-  if (!/^https?:\/\//.test(origin)) throw new Error('FANOTES_SERVER_ORIGIN must start with http:// or https://')
+  let url
+  try { url = new URL(origin) } catch { throw new Error('FANOTES_SERVER_ORIGIN must be an http:// or https:// URL') }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('FANOTES_SERVER_ORIGIN must start with http:// or https://')
+  // The bearer token goes with every request: plain http is only acceptable on the local machine.
+  if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    throw new Error('FANOTES_SERVER_ORIGIN must use https:// (http:// is only allowed for localhost)')
+  }
   const token = env.FANOTES_AGENT_TOKEN || ''
   if (!token) throw new Error('FANOTES_AGENT_TOKEN is required (from the environment only)')
   const repoPath = env.FANOTES_REPO_PATH || '/srv/agents/fanotes/chats/writing-mode/repo'

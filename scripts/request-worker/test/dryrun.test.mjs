@@ -86,7 +86,7 @@ test('happy path: claim -> pr_open -> waiting_for_you -> approve -> merged', asy
   assert.ok(texts.includes('Liest App.tsx'), texts.join('|'))
   assert.ok(texts.includes('Führt Tests aus'))
   assert.ok(texts.includes('Erstellt PR #4242'))
-  assert.deepEqual(s.ghLog(), ['pr merge 4242 --merge'])
+  assert.deepEqual(s.ghLog(), ['pr merge 4242 --merge --match-head-commit abc123def456'])
   const run = s.claudeRuns()[0]
   assert.equal(run.hasToken, false, 'token must not reach claude')
   assert.ok(run.args.includes('stream-json') && run.args.includes('--verbose'))
@@ -132,6 +132,15 @@ test('follow-up while waiting resumes the session, then merges', async (t) => {
   assert.deepEqual(s.server.rec.statuses.map((x) => x.status), ['working', 'pr_open', 'waiting_for_you', 'working', 'pr_open', 'waiting_for_you', 'merged'])
 })
 
+test('a pull request that is not on the request branch is never adopted or merged', async (t) => {
+  const s = await setup(t, { env: { FAKE_SCENARIO: 'foreignpr', FAKE_GH_FOREIGN_PR: '9999' }, onWaiting: (rec) => { rec.control = { status: 'waiting_for_you', approved: true, cancelled: false, messages: [] } } })
+  s.server.rec.queue.push({ ...REQ })
+  await s.worker.loop()
+  assert.equal(s.server.rec.statuses.at(-1).status, 'failed')
+  assert.ok(!s.server.rec.statuses.some((x) => x.status === 'pr_open'))
+  assert.equal(s.ghLog().length, 0, 'nothing was merged')
+})
+
 test('red CI is not merged after limited fix attempts', async (t) => {
   const s = await setup(t, { env: { FAKE_GH_CI: 'fail' } })
   s.server.rec.queue.push({ ...REQ })
@@ -154,7 +163,7 @@ test('a PR that conflicts with main goes back to Claude, then merges', async (t)
   assert.ok(runs[1].args.includes('--resume') && runs[1].prompt.includes('merge conflicts'))
   assert.ok(s.server.rec.events.some((e) => /Konflikt mit main/.test(e.text)))
   assert.equal(s.server.rec.statuses.at(-1).status, 'merged')
-  assert.deepEqual(s.ghLog(), ['pr merge 4242 --merge'])
+  assert.deepEqual(s.ghLog(), ['pr merge 4242 --merge --match-head-commit abc123def456'])
 })
 
 test('crash recovery: persisted running job resumes the session', async (t) => {

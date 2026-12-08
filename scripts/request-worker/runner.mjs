@@ -14,7 +14,11 @@ export function buildClaudeArgs(config, { sessionId } = {}) {
 // The prompt goes in via stdin (equivalent to `claude -p "<prompt>"`, but keeps it out of `ps`).
 // Returns {child, done}; done resolves {code, signal, timedOut} once the process exits.
 export function startClaude(config, { cwd, env, prompt, sessionId, onItem, onLine }) {
-  const child = spawn(config.claudeBin, buildClaudeArgs(config, { sessionId }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  // Own process group: the Bash tool starts builds and dev servers, and killing only `claude` would leave them running.
+  const child = spawn(config.claudeBin, buildClaudeArgs(config, { sessionId }), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+  const signalGroup = (signal) => {
+    try { process.kill(-child.pid, signal) } catch { try { child.kill(signal) } catch { /* already gone */ } }
+  }
   child.stdin.on('error', () => {})
   child.stdin.end(prompt)
   const rl = readline.createInterface({ input: child.stdout })
@@ -28,12 +32,14 @@ export function startClaude(config, { cwd, env, prompt, sessionId, onItem, onLin
   child.stderr.on('data', (d) => { stderrTail = (stderrTail + d).slice(-2000) })
   const done = new Promise((resolve) => {
     child.on('error', (e) => resolve({ code: -1, signal: null, error: e.message, stderrTail }))
+    // Whatever the run left behind (a dev server holding our stdout pipe would also keep `close` from firing).
+    child.on('exit', () => signalGroup('SIGKILL'))
     child.on('close', (code, signal) => resolve({ code, signal, stderrTail }))
   })
   const kill = () => {
     if (child.exitCode !== null || child.killed) return
-    child.kill('SIGTERM')
-    setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL') }, 5000).unref()
+    signalGroup('SIGTERM')
+    setTimeout(() => { if (child.exitCode === null) signalGroup('SIGKILL') }, 5000).unref()
   }
   return { child, done, kill }
 }
