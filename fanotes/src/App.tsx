@@ -2403,6 +2403,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!path || settingsRef.current.lastOpenNotePath === path) return
     const nextSettings = { ...settingsRef.current, lastOpenNotePath: path }
     settingsRef.current = nextSettings
+    // The state copy too: the settings dialog saves the copy it was opened with, which would put the older note back.
+    setSettings(nextSettings)
     void window.fanotes.saveSettings(nextSettings).catch(() => undefined)
   }, [])
 

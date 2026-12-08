@@ -62,6 +62,7 @@ on:
       - 'fanotes/src/lib/pdfOcrRun.ts'
       - 'fanotes/electron/ocr-host.cjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
+      - 'fanotes/scripts/check-settings-last-note-electron.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
@@ -246,6 +247,8 @@ jobs:
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
       - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
         run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
+      - name: Settings dialog keeps the last opened note (a saved copy must not roll it back)
+        run: npm run check:settings-last-note || { echo "::warning::settings last note check failed once; retrying"; npm run check:settings-last-note; }
       - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
         run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
       - name: Section height handle and move grip in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
