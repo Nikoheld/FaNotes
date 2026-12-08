@@ -783,6 +783,8 @@ export function PdfNoteView({
   const [passwordDraft, setPasswordDraft] = useState('')
   const [password, setPassword] = useState('')
   const [needsPassword, setNeedsPassword] = useState(false)
+  // The password just tried was refused: the form stays, so it has to say why.
+  const [passwordWrong, setPasswordWrong] = useState(false)
   const [pageCount, setPageCount] = useState(0)
   const [currentPage, setCurrentPage] = useState(1)
   const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null)
@@ -938,6 +940,7 @@ export function PdfNoteView({
     setError(null)
     setNeedsPassword(false)
     setPasswordDraft('')
+    if (!password) setPasswordWrong(false)
     setPdf(null)
     setOutline([])
     setOcrPages(new Map())
@@ -1016,6 +1019,7 @@ export function PdfNoteView({
         } catch (reason: unknown) {
           const name = reason && typeof reason === 'object' && 'name' in reason ? String(reason.name) : ''
           if (name === 'PasswordException') {
+            setPasswordWrong(Boolean(password))
             setNeedsPassword(true)
             setLoading(false)
             setError(null)
@@ -1966,8 +1970,10 @@ export function PdfNoteView({
             onChange={(event) => setPasswordDraft(event.target.value)}
             placeholder="Passwort"
             aria-label="PDF-Passwort"
+            aria-invalid={passwordWrong || undefined}
             autoFocus
           />
+          {passwordWrong && <span className="pdf-note-password-error" role="alert">Falsches Passwort.</span>}
           <button type="submit" className="primary-button">Öffnen</button>
         </form>
       )}
