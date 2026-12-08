@@ -21,8 +21,6 @@ private val WALL = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
 private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmm'00'")
 private val DATE_STAMP = DateTimeFormatter.ofPattern("yyyyMMdd")
 private val UID_UNSAFE = Regex("[^\\w.-]")
-private val UNTIL_DAY = Regex("""UNTIL=(\d{8})""")
-private val FREQ = Regex("""FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)""", RegexOption.IGNORE_CASE)
 private const val HOMEWORK_COLOR = "#e15b64"
 
 const val HOMEWORK_CALENDAR_NAME = "Hausaufgaben"
@@ -73,7 +71,13 @@ fun applyIcsImport(
         }
         val next = incoming.remove(event.id)
         if (next == null) {
-            kept += event
+            // Overrides in a file without the series itself still skip those days in the stored series.
+            val skipped = parsed.exceptions[event.id]
+            kept += if (skipped != null && event.recurrence != "none") {
+                event.copy(exceptionDates = (event.exceptionDates + skipped).distinct().take(400))
+            } else {
+                event
+            }
             continue
         }
         updated += 1
@@ -93,31 +97,61 @@ fun applyIcsImport(
     )
 }
 
-private data class ParsedIcs(val events: List<CalendarEvent>, val cancelledIds: List<String>)
+/** Our own export writes `<id>@fanotes`; that maps back to the original id so a re-import updates in place. */
+private fun eventUid(lines: List<String>): String {
+    val raw = field(lines, "UID").trim()
+    val own = if (raw.endsWith(OWN_UID_SUFFIX)) raw.dropLast(OWN_UID_SUFFIX.length) else raw
+    return own.replace(UID_UNSAFE, "").take(80)
+}
+
+private const val OWN_UID_SUFFIX = "@fanotes"
+
+private data class ParsedIcs(
+    val events: List<CalendarEvent>,
+    val cancelledIds: List<String>,
+    /** Instance days to skip per series UID (moved or cancelled single instances). */
+    val exceptions: Map<String, List<String>>,
+)
+
+private fun overrideId(uid: String, day: String) = "${uid.take(60)}-r${day.replace("-", "")}"
 
 private fun parseIcs(ics: String, calendarId: String, zone: ZoneId): ParsedIcs {
     val events = mutableListOf<CalendarEvent>()
     val cancelledIds = mutableListOf<String>()
+    val exceptions = linkedMapOf<String, List<String>>()
+    fun addException(uid: String, day: String) {
+        exceptions[uid] = ((exceptions[uid] ?: emptyList()) + day).distinct()
+    }
     for (lines in splitEvents(ics)) {
-        val uid = field(lines, "UID").replace(UID_UNSAFE, "").take(80)
-        if (field(lines, "STATUS").trim().equals("CANCELLED", ignoreCase = true)) {
-            if (uid.isNotEmpty()) cancelledIds += uid
+        val uid = eventUid(lines)
+        val cancelled = field(lines, "STATUS").trim().equals("CANCELLED", ignoreCase = true)
+        val startProp = property(lines, "DTSTART")
+        val startZone = startProp?.params?.get("TZID")
+        val recurrenceIdProp = property(lines, "RECURRENCE-ID")
+        val instance = if (recurrenceIdProp != null && uid.isNotEmpty()) {
+            parseIcsDate(recurrenceIdProp.value, zone, recurrenceIdProp.params["TZID"] ?: startZone)
+        } else {
+            null
+        }
+        val instanceDay = instance?.moment?.toLocalDate()?.toString()
+        if (cancelled) {
+            if (uid.isNotEmpty() && instanceDay != null) {
+                // One cancelled instance of a series: skip that day, drop a moved copy of it, keep the series.
+                addException(uid, instanceDay)
+                cancelledIds += overrideId(uid, instanceDay)
+            } else if (uid.isNotEmpty()) {
+                cancelledIds += uid
+            }
             continue
         }
         val summary = field(lines, "SUMMARY").trim().take(240)
-        val startRaw = lines.find { it.startsWith("DTSTART") } ?: continue
-        if (summary.isEmpty()) continue
-        val start = parseIcsDate(startRaw.substring(startRaw.indexOf(':') + 1), zone) ?: continue
-        val endRaw = lines.find { it.startsWith("DTEND") }
-        val end = endRaw?.let { parseIcsDate(it.substring(it.indexOf(':') + 1), zone) }
+        if (startProp == null || summary.isEmpty()) continue
+        val start = parseIcsDate(startProp.value, zone, startZone) ?: continue
+        val endProp = property(lines, "DTEND")
+        val end = endProp?.let { parseIcsDate(it.value, zone, it.params["TZID"] ?: startZone) }
         val durationEnd = if (end == null) applyDuration(start.moment, start.allDay, field(lines, "DURATION")) else null
-        val rule = field(lines, "RRULE")
-        val untilRaw = UNTIL_DAY.find(rule)
-        val until = untilRaw?.groupValues?.get(1)?.let { raw ->
-            "${raw.substring(0, 4)}-${raw.substring(4, 6)}-${raw.substring(6, 8)}"
-        }
-        val recurrence = recurrenceFromRule(rule)
-        val exceptions = if (recurrence == "none") emptyList() else exceptionDatesFrom(lines, zone)
+        val isOverride = uid.isNotEmpty() && instanceDay != null
+        val rule = parseRule(if (isOverride) "" else field(lines, "RRULE"), start.moment)
         val built = eventFromRange(
             calendarId = calendarId,
             title = summary,
@@ -127,14 +161,101 @@ private fun parseIcs(ics: String, calendarId: String, zone: ZoneId): ParsedIcs {
             location = field(lines, "LOCATION"),
             notes = field(lines, "DESCRIPTION"),
         )
-        events += built.copy(
+        if (isOverride && instanceDay != null) {
+            // A moved or edited instance: a separate one-off event, and the series skips the original day.
+            addException(uid, instanceDay)
+            events += built.copy(id = overrideId(uid, instanceDay))
+            continue
+        }
+        val series = built.copy(
             id = uid.ifEmpty { built.id },
-            recurrence = recurrence,
-            recurrenceUntil = if (recurrence == "none") null else until,
-            exceptionDates = exceptions,
+            recurrence = rule.recurrence,
+            recurrenceUntil = null,
+            exceptionDates = if (rule.recurrence == "none") emptyList() else exceptionDatesFrom(lines, zone),
+            recurrenceInterval = if (rule.recurrence != "none" && rule.interval > 1) rule.interval else 0,
+            recurrenceDays = rule.days,
+            recurrenceMonthDays = rule.monthDays,
         )
+        events += series.copy(recurrenceUntil = recurrenceUntilFor(rule, series, start.moment, zone, startZone))
     }
-    return ParsedIcs(events.take(2_000), cancelledIds)
+    val withSkips = events.map { event ->
+        val skipped = exceptions[event.id]
+        if (skipped != null && event.recurrence != "none") {
+            event.copy(exceptionDates = (event.exceptionDates + skipped).distinct().take(400))
+        } else {
+            event
+        }
+    }
+    return ParsedIcs(withSkips.take(2_000), cancelledIds, exceptions)
+}
+
+private val WEEKDAY_CODES = listOf("SU", "MO", "TU", "WE", "TH", "FR", "SA")
+
+private data class IcsRule(
+    val recurrence: String,
+    val interval: Int,
+    val days: List<Int>,
+    val monthDays: List<Int>,
+    val count: Int,
+    val untilRaw: String,
+)
+
+/** RRULE parts the calendar keeps: FREQ, INTERVAL, BYDAY (weekly), BYMONTHDAY (monthly), COUNT, UNTIL. */
+private fun parseRule(rule: String, start: LocalDateTime): IcsRule {
+    val parts = linkedMapOf<String, String>()
+    for (part in rule.split(';')) {
+        val index = part.indexOf('=')
+        if (index > 0) parts[part.substring(0, index).trim().uppercase()] = part.substring(index + 1).trim()
+    }
+    val freq = parts["FREQ"]?.lowercase()
+    val recurrence = if (freq == "daily" || freq == "weekly" || freq == "monthly" || freq == "yearly") freq else "none"
+    val interval = parts["INTERVAL"]?.toIntOrNull() ?: 1
+    val count = parts["COUNT"]?.toIntOrNull() ?: 0
+    var days = emptyList<Int>()
+    if (recurrence == "weekly") {
+        days = (parts["BYDAY"] ?: "").split(',')
+            .map { token -> WEEKDAY_CODES.indexOf(token.trim().replace(Regex("^[+-]?\\d*"), "").uppercase()) }
+            .filter { it >= 0 }.distinct().sorted()
+        if (days.size == 1 && days[0] == start.dayOfWeek.value % 7) days = emptyList()
+    }
+    var monthDays = emptyList<Int>()
+    if (recurrence == "monthly") {
+        monthDays = (parts["BYMONTHDAY"] ?: "").split(',')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..31 }.distinct().sorted()
+        if (monthDays.size == 1 && monthDays[0] == start.dayOfMonth) monthDays = emptyList()
+    }
+    return IcsRule(
+        recurrence = recurrence,
+        interval = if (interval in 1..999) interval else 1,
+        days = days,
+        monthDays = monthDays,
+        count = if (count in 1..20_000) count else 0,
+        untilRaw = parts["UNTIL"].orEmpty(),
+    )
+}
+
+/**
+ * Last day the series should show. A date-only UNTIL includes that whole day. A date-time UNTIL includes that day
+ * only when the instance starts at or before that instant. COUNT counts instances of the real series.
+ */
+private fun recurrenceUntilFor(rule: IcsRule, event: CalendarEvent, start: LocalDateTime, zone: ZoneId, zoneName: String?): String? {
+    if (rule.recurrence == "none") return null
+    var untilKey: String? = null
+    if (rule.untilRaw.isNotEmpty()) {
+        val parsed = parseIcsDate(rule.untilRaw, zone, zoneName)
+        if (parsed != null && parsed.allDay) {
+            untilKey = parsed.moment.toLocalDate().toString()
+        } else if (parsed != null) {
+            val last = calendarLastInstanceOnOrBefore(event.copy(recurrenceUntil = null), parsed.moment)
+            untilKey = (last?.toLocalDate() ?: start.toLocalDate().minusDays(1)).toString()
+        }
+    }
+    var countKey: String? = null
+    if (rule.count > 0) {
+        calendarNthInstance(event.copy(recurrenceUntil = null), rule.count)?.let { countKey = it.toLocalDate().toString() }
+    }
+    return listOfNotNull(untilKey, countKey).minOrNull()
 }
 
 fun exportIcs(document: CalendarDocument, calendarId: String? = null): String {
@@ -295,37 +416,34 @@ private fun endDate(moment: LocalDateTime) = moment.format(DATE_STAMP)
 private fun ruleFor(event: CalendarEvent): String {
     if (event.recurrence == "none") return ""
     val until = event.recurrenceUntil?.let { ";UNTIL=${it.replace("-", "")}" }.orEmpty()
-    return "RRULE:FREQ=${event.recurrence.uppercase()}$until"
+    val interval = if (event.recurrenceInterval > 1) ";INTERVAL=${event.recurrenceInterval}" else ""
+    val byDay = if (event.recurrence == "weekly" && event.recurrenceDays.isNotEmpty()) {
+        ";BYDAY=${event.recurrenceDays.joinToString(",") { WEEKDAY_CODES.getOrElse(it) { "MO" } }}"
+    } else {
+        ""
+    }
+    val byMonthDay = if (event.recurrence == "monthly" && event.recurrenceMonthDays.isNotEmpty()) {
+        ";BYMONTHDAY=${event.recurrenceMonthDays.joinToString(",")}"
+    } else {
+        ""
+    }
+    return "RRULE:FREQ=${event.recurrence.uppercase()}$interval$byDay$byMonthDay$until"
 }
 
 private fun exceptionDatesFrom(lines: List<String>, zone: ZoneId): List<String> {
     val dates = linkedSetOf<String>()
     for (line in lines) {
         if (!line.startsWith("EXDATE")) continue
-        val colon = line.indexOf(':')
-        if (colon < 0) continue
-        val dateOnly = line.substring(0, colon).contains("VALUE=DATE", ignoreCase = true)
-        for (part in line.substring(colon + 1).split(',')) {
+        val parts = lineParts(line) ?: continue
+        val named = parts.params["TZID"]
+        for (part in parts.value.split(',')) {
             val raw = part.trim()
             if (raw.isEmpty()) continue
-            if (dateOnly || Regex("""^\d{8}$""").matches(raw)) {
-                val day = Regex("""^(\d{4})(\d{2})(\d{2})$""").find(raw) ?: continue
-                val date = runCatching {
-                    LocalDate.of(day.groupValues[1].toInt(), day.groupValues[2].toInt(), day.groupValues[3].toInt())
-                }.getOrNull() ?: continue
-                dates += date.toString()
-                continue
-            }
-            val parsed = parseIcsDate(raw, zone) ?: continue
+            val parsed = parseIcsDate(raw, zone, named) ?: continue
             dates += parsed.moment.toLocalDate().toString()
         }
     }
     return dates.take(400)
-}
-
-private fun recurrenceFromRule(rule: String): String {
-    val freq = FREQ.find(rule)?.groupValues?.get(1)?.lowercase()
-    return if (freq == "daily" || freq == "weekly" || freq == "monthly" || freq == "yearly") freq else "none"
 }
 
 private val DURATION_RE = Regex(
@@ -350,7 +468,7 @@ private fun applyDuration(start: LocalDateTime, allDay: Boolean, raw: String): L
         .plusSeconds(sign * seconds)
 }
 
-private fun parseIcsDate(raw: String, zone: ZoneId): IcsMoment? {
+private fun parseIcsDate(raw: String, zone: ZoneId, zoneName: String? = null): IcsMoment? {
     val value = raw.trim()
     val day = Regex("""^(\d{4})(\d{2})(\d{2})$""").find(value)
     if (day != null) {
@@ -387,7 +505,11 @@ private fun parseIcsDate(raw: String, zone: ZoneId): IcsMoment? {
                     .atZoneSameInstant(zone)
                     .toLocalDateTime()
             }
-            else -> LocalDateTime.of(year, month, dayOfMonth, hour, minute, second)
+            else -> {
+                val named = zoneName?.let(::resolveIcsZone)
+                val wall = LocalDateTime.of(year, month, dayOfMonth, hour, minute, second)
+                if (named != null) wall.atZone(named).withZoneSameInstant(zone).toLocalDateTime() else wall
+            }
         }
     }.getOrNull() ?: return null
     return IcsMoment(moment, false)
@@ -413,6 +535,78 @@ private fun field(lines: List<String>, name: String): String {
     val line = lines.find { it.startsWith("$name:") || it.startsWith("$name;") } ?: return ""
     val index = line.indexOf(':')
     return if (index >= 0) icsUnescape(line.substring(index + 1)) else ""
+}
+
+/** Split a content line into name, parameters and value. Colons inside quoted parameters are skipped. */
+private class IcsLine(val name: String, val params: Map<String, String>, val value: String)
+
+private fun lineParts(line: String): IcsLine? {
+    var quoted = false
+    var colon = -1
+    for (index in line.indices) {
+        val char = line[index]
+        if (char == '"') quoted = !quoted else if (char == ':' && !quoted) {
+            colon = index
+            break
+        }
+    }
+    if (colon < 0) return null
+    val head = Regex("""(?:[^;"]|"[^"]*")+""").findAll(line.substring(0, colon)).map { it.value }.toList()
+    val params = linkedMapOf<String, String>()
+    for (param in head.drop(1)) {
+        val eq = param.indexOf('=')
+        if (eq > 0) params[param.substring(0, eq).uppercase()] = param.substring(eq + 1).removeSurrounding("\"")
+    }
+    return IcsLine(head.firstOrNull().orEmpty().uppercase(), params, line.substring(colon + 1))
+}
+
+private fun property(lines: List<String>, name: String): IcsLine? {
+    val line = lines.find { it.startsWith("$name:") || it.startsWith("$name;") } ?: return null
+    return lineParts(line)
+}
+
+/** Common Windows (Outlook/Exchange) zone names mapped to IANA names. Keys are lower case. */
+private val WINDOWS_ZONES = mapOf(
+    "utc" to "UTC",
+    "greenwich standard time" to "Atlantic/Reykjavik",
+    "gmt standard time" to "Europe/London",
+    "w. europe standard time" to "Europe/Berlin",
+    "central europe standard time" to "Europe/Budapest",
+    "central european standard time" to "Europe/Warsaw",
+    "romance standard time" to "Europe/Paris",
+    "e. europe standard time" to "Europe/Chisinau",
+    "fle standard time" to "Europe/Kiev",
+    "gtb standard time" to "Europe/Bucharest",
+    "turkey standard time" to "Europe/Istanbul",
+    "russian standard time" to "Europe/Moscow",
+    "eastern standard time" to "America/New_York",
+    "central standard time" to "America/Chicago",
+    "mountain standard time" to "America/Denver",
+    "us mountain standard time" to "America/Phoenix",
+    "pacific standard time" to "America/Los_Angeles",
+    "alaskan standard time" to "America/Anchorage",
+    "canada central standard time" to "America/Regina",
+    "atlantic standard time" to "America/Halifax",
+    "e. south america standard time" to "America/Sao_Paulo",
+    "india standard time" to "Asia/Kolkata",
+    "china standard time" to "Asia/Shanghai",
+    "tokyo standard time" to "Asia/Tokyo",
+    "korea standard time" to "Asia/Seoul",
+    "singapore standard time" to "Asia/Singapore",
+    "arabian standard time" to "Asia/Dubai",
+    "israel standard time" to "Asia/Jerusalem",
+    "south africa standard time" to "Africa/Johannesburg",
+    "egypt standard time" to "Africa/Cairo",
+    "aus eastern standard time" to "Australia/Sydney",
+    "new zealand standard time" to "Pacific/Auckland",
+)
+
+/** A zone the runtime knows, from an IANA or Windows zone name. Null when unknown (the time then stays floating). */
+private fun resolveIcsZone(raw: String): ZoneId? {
+    val name = raw.trim().removeSurrounding("\"").removePrefix("/")
+    if (name.isEmpty()) return null
+    val mapped = WINDOWS_ZONES[name.lowercase()] ?: name
+    return runCatching { ZoneId.of(mapped) }.getOrNull()
 }
 
 private fun unfold(value: String) = value.replace("\r\n", "\n").replace(Regex("""\n[ \t]"""), "")
@@ -454,22 +648,26 @@ private fun expandOccurrences(document: CalendarDocument, rangeStart: ZonedDateT
         val until = event.recurrenceUntil?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val untilEnd = until?.plusDays(1)?.atStartOfDay(zone)
         val skipped = event.exceptionDates.toSet()
-        var step = calendarFirstStep(bounds.first.toLocalDateTime(), rangeStart.toLocalDateTime(), duration, event.recurrence)
-        var cursor = nextInstance(bounds.first, step, event.recurrence)
-        var guard = 0
-        while (cursor.isBefore(rangeEnd) && guard < 500) {
-            if (untilEnd != null && !cursor.isBefore(untilEnd)) break
-            val end = cursor.plus(duration)
-            val dayKey = cursor.toLocalDate().toString()
-            if (dayKey !in skipped && end.isAfter(rangeStart) && cursor.isBefore(rangeEnd)) {
-                occurrences += Occurrence(event, cursor, end, "${event.id}@$dayKey")
+        val seen = mutableSetOf<String>()
+        val origin = bounds.first
+        for (series in calendarSeriesFor(event, origin.toLocalDateTime())) {
+            var step = series.firstStep(rangeStart.toLocalDateTime(), duration)
+            var cursor = zonedInstance(origin, series.start(step))
+            var guard = 0
+            while (cursor.isBefore(rangeEnd) && guard < 500) {
+                if (untilEnd != null && !cursor.isBefore(untilEnd)) break
+                val end = cursor.plus(duration)
+                val dayKey = cursor.toLocalDate().toString()
+                if (dayKey !in skipped && seen.add(dayKey) && end.isAfter(rangeStart) && cursor.isBefore(rangeEnd)) {
+                    occurrences += Occurrence(event, cursor, end, "${event.id}@$dayKey")
+                }
+                if (event.recurrence == "none") break
+                step += 1
+                val next = zonedInstance(origin, series.start(step))
+                if (!next.isAfter(cursor)) break
+                cursor = next
+                guard += 1
             }
-            if (event.recurrence == "none") break
-            step += 1
-            val next = nextInstance(bounds.first, step, event.recurrence)
-            if (!next.isAfter(cursor)) break
-            cursor = next
-            guard += 1
         }
     }
     return occurrences.sortedWith(compareBy<Occurrence> { it.start.toInstant() }.thenBy { it.event.title })
@@ -487,10 +685,8 @@ private fun eventBounds(event: CalendarEvent, zone: ZoneId): Pair<ZonedDateTime,
     return start to end
 }
 
-private fun nextInstance(origin: ZonedDateTime, step: Int, recurrence: String): ZonedDateTime {
-    val local = calendarInstanceStart(origin.toLocalDateTime(), step, recurrence)
-    return ZonedDateTime.ofLocal(local, origin.zone, origin.offset)
-}
+private fun zonedInstance(origin: ZonedDateTime, local: LocalDateTime): ZonedDateTime =
+    if (local == LocalDateTime.MAX) ZonedDateTime.of(LocalDateTime.MAX, origin.zone) else ZonedDateTime.ofLocal(local, origin.zone, origin.offset)
 
 /** One start of an event inside a time range, recurrences expanded (hidden calendars left out). */
 data class CalendarOccurrenceInfo(

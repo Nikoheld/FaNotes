@@ -29,12 +29,11 @@ fun sourceSyntaxMarks(text: String, selectionStart: Int, selectionEnd: Int): Lis
     if (text.isEmpty()) return emptyList()
     val from = selectionStart.coerceIn(0, text.length)
     val to = selectionEnd.coerceIn(0, text.length)
-    val lines = sourceLines(text)
-    val active = setOf(sourceLineAt(lines, minOf(from, to)), sourceLineAt(lines, maxOf(from, to)))
-    val fenced = HashSet<Int>()
-    for (block in codeFenceBlocks(text)) {
-        for (number in block.openLine..block.closeLine) fenced += number
-    }
+    val tables = textTables(text)
+    val lines = tables.lines
+    val fenced = tables.fenced
+    val activeNumbers = setOf(sourceLineAt(lines, minOf(from, to)), sourceLineAt(lines, maxOf(from, to)))
+    val active = activeNumbers.map { lines[it - 1] }
     val occupied = ArrayList<Pair<Int, Int>>()
     val marks = ArrayList<SyntaxMark>()
     fun reserve(start: Int, end: Int): Boolean {
@@ -45,23 +44,16 @@ fun sourceSyntaxMarks(text: String, selectionStart: Int, selectionEnd: Int): Lis
     fun add(start: Int, end: Int, style: SourceSyntax) {
         if (end > start) marks += SyntaxMark(start, end, style)
     }
-    for (comment in COMMENT.findAll(text)) {
-        val start = comment.range.first
-        val end = comment.range.last + 1
-        if (fenced.any { number ->
-            val line = lines[number - 1]
-            start < line.to && end > line.from
-        }) continue
+    for ((start, end) in tables.comments) {
         if (!reserve(start, end)) continue
-        for (line in lines) {
-            if (line.number !in active || line.number in fenced) continue
+        for (line in active) {
+            if (line.number in fenced) continue
             val clipStart = maxOf(start, line.from)
             val clipEnd = minOf(end, line.to)
             add(clipStart, clipEnd, SourceSyntax.COMMENT)
         }
     }
-    for (line in lines) {
-        if (line.number !in active) continue
+    for (line in active) {
         if (line.number in fenced) {
             val opener = FENCE_OPEN.matchEntire(line.text) ?: continue
             val info = opener.groupValues[2].trim()
@@ -133,7 +125,55 @@ private fun uncovered(from: Int, to: Int, occupied: List<Pair<Int, Int>>): List<
     return gaps
 }
 
-private data class SourceLine(val number: Int, val from: Int, val to: Int, val text: String)
+internal data class SourceLine(val number: Int, val from: Int, val to: Int, val text: String)
+
+/**
+ * What every call needs from the whole text: its lines, its fenced blocks and the comments outside them. Built once
+ * per text version, so a caret move or a keystroke elsewhere in the app does not rescan the note.
+ */
+internal class TextTables(
+    val lines: List<SourceLine>,
+    val fences: List<CodeFenceBlock>,
+    val fenced: Set<Int>,
+    val comments: List<Pair<Int, Int>>,
+)
+
+private class TablesCache {
+    private var entry: Pair<String, TextTables>? = null
+
+    @Synchronized
+    fun get(text: String): TextTables {
+        val cached = entry
+        if (cached != null && (cached.first === text || cached.first == text)) return cached.second
+        val built = buildTables(text)
+        entry = text to built
+        return built
+    }
+}
+
+private val tablesCache = TablesCache()
+
+internal fun textTables(text: String): TextTables = tablesCache.get(text)
+
+private fun buildTables(text: String): TextTables {
+    val lines = sourceLines(text)
+    val fences = codeFenceBlocks(text)
+    val fenced = HashSet<Int>()
+    for (block in fences) {
+        for (number in block.openLine..block.closeLine) fenced += number
+    }
+    val comments = ArrayList<Pair<Int, Int>>()
+    for (comment in COMMENT.findAll(text)) {
+        val start = comment.range.first
+        val end = comment.range.last + 1
+        if (fenced.any { number ->
+            val line = lines[number - 1]
+            start < line.to && end > line.from
+        }) continue
+        comments += start to end
+    }
+    return TextTables(lines, fences, fenced, comments)
+}
 
 private fun sourceLines(text: String): List<SourceLine> {
     val lines = ArrayList<SourceLine>()
@@ -150,10 +190,16 @@ private fun sourceLines(text: String): List<SourceLine> {
     return lines
 }
 
+/** The line holding [offset] (a line owns its newline), by binary search. */
 private fun sourceLineAt(lines: List<SourceLine>, offset: Int): Int {
     val at = offset.coerceIn(0, lines.lastOrNull()?.let { if (offset >= it.to) it.to else offset } ?: 0)
-    for (line in lines) if (at <= line.to) return line.number
-    return lines.last().number
+    var low = 0
+    var high = lines.size - 1
+    while (low < high) {
+        val middle = (low + high) / 2
+        if (at <= lines[middle].to) high = middle else low = middle + 1
+    }
+    return lines[low].number
 }
 
 private val HEADING = Regex("""^(\s*)(#{1,6})\s+""")

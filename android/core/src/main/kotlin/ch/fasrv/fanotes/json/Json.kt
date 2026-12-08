@@ -268,13 +268,37 @@ fun escapeJson(value: String): String = buildString(value.length + 2) {
     append('"')
 }
 
+/**
+ * `Number.prototype.toString` of ECMAScript for a finite number: plain digits from 1e-6 up to 1e21, `1e-7` and
+ * `1.5e+21` beyond. `Double.toString` switches to `1.0E-4` at 1e-3 and at 1e7, which `JSON.stringify` never writes,
+ * so a number written here would differ from the same number written by the desktop client.
+ */
 fun jsNumber(value: Double): String {
     if (value == 0.0) return "0"
     val whole = value.toLong()
     if (whole.toDouble() == value && value >= -9_007_199_254_740_992.0 && value <= 9_007_199_254_740_992.0) {
         return whole.toString()
     }
-    return value.toString().replace('E', 'e')
+    var decimal = java.math.BigDecimal(java.lang.Double.toString(Math.abs(value))).stripTrailingZeros()
+    // Double.toString writes at least two digits (4.9E-324); ECMAScript wants the shortest that round-trips (5e-324).
+    if (decimal.precision() == 2) {
+        val one = decimal.round(java.math.MathContext(1))
+        if (one.toDouble() == Math.abs(value)) decimal = one.stripTrailingZeros()
+    }
+    val digits = decimal.unscaledValue().toString()
+    val count = digits.length
+    val point = count - decimal.scale() // value = 0.<digits> * 10^point
+    val body = when {
+        point in count..21 -> digits + "0".repeat(point - count)
+        point in 1..21 -> digits.substring(0, point) + "." + digits.substring(point)
+        point in -5..0 -> "0." + "0".repeat(-point) + digits
+        else -> {
+            val exponent = point - 1
+            val mantissa = if (count == 1) digits else digits[0] + "." + digits.substring(1)
+            mantissa + "e" + (if (exponent < 0) "-" else "+") + Math.abs(exponent)
+        }
+    }
+    return if (value < 0) "-$body" else body
 }
 
 /** Bounded traversal counts aliases per occurrence: an exponential DAG is not a cheap tree. */

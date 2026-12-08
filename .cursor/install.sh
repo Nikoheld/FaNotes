@@ -40,17 +40,6 @@ if [ ! -e /usr/bin/chromium ]; then
   fi
 fi
 
-# Tauri 2 (fanotes/src-tauri) links the system WebKitGTK 4.1. A fresh image
-# does not ship those headers, so cargo check -p fanotes-tauri fails until
-# they are installed.
-if ! pkg-config --exists webkit2gtk-4.1; then
-  sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    build-essential pkg-config patchelf file \
-    libwebkit2gtk-4.1-dev libssl-dev \
-    libayatana-appindicator3-dev librsvg2-dev
-fi
-
 # rust-toolchain.toml selects the compiler. Install that toolchain, the wasm32
 # target used by fanotes/scripts/build-rust-wasm.mjs, and the matching
 # wasm-bindgen CLI. The image's default toolchain is older than the pin.

@@ -3,7 +3,9 @@
 // copies stay, so neither edit is dropped. Ink and text fields follow the
 // same rule: an untouched side keeps the base, and additions from either side stay.
 
-const linesOf = (value) => String(value ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n').split('\n')
+const normalizeNewlines = (value) => String(value ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n')
+
+const linesOf = (value) => normalizeNewlines(value).split('\n')
 
 // One POST /edit may run many line diffs (every changed note and text box). They share this budget of table cells,
 // so a request cannot keep the server busy: past it, a text keeps both copies (as for one table over 250,000 cells).
@@ -108,9 +110,9 @@ const applyHunks = (baseLines, leftHunks, rightHunks) => {
 
 /** Three-way line merge. `current` is the server copy, `incoming` is the other writer. */
 export const mergeShareText = (base, current, incoming) => {
-  const baseText = String(base ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n')
-  const currentText = String(current ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n')
-  const incomingText = String(incoming ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n')
+  const baseText = normalizeNewlines(base)
+  const currentText = normalizeNewlines(current)
+  const incomingText = normalizeNewlines(incoming)
   if (incomingText === currentText || incomingText === baseText) return currentText
   if (currentText === baseText) return incomingText
   const baseLines = linesOf(baseText)

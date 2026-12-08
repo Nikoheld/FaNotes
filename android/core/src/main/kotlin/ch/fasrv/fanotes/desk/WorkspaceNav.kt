@@ -511,6 +511,9 @@ private val switcherCollator: Collator = Collator.getInstance(Locale.GERMAN).app
 }
 
 private val numberChunk = Regex("\\d+|\\D+")
+// Compiled once: the switcher scores every note title and path on each keystroke.
+private val COMBINING_MARKS = Regex("\\p{M}+")
+private val ANY_SPACE = Regex("\\s+")
 
 /** German base collation, with digit runs compared as whole numbers (`numeric: true`). */
 private fun compareNatural(left: String, right: String): Int {
@@ -536,7 +539,7 @@ private fun compareNatural(left: String, right: String): Int {
 private fun normalizeForMatch(text: String): String {
     val lower = text.lowercase(Locale.GERMAN)
     val decomposed = Normalizer.normalize(lower, Normalizer.Form.NFD)
-    return decomposed.replace(Regex("\\p{M}+"), "").replace("ß", "ss")
+    return decomposed.replace(COMBINING_MARKS, "").replace("ß", "ss")
 }
 
 private fun wordStart(haystack: String, at: Int) =
@@ -547,7 +550,7 @@ private fun wordStart(haystack: String, at: Int) =
  * A title match outranks the same match deep in a folder.
  */
 fun fuzzyScore(query: String, text: String): Int {
-    val needle = normalizeForMatch(query).replace(Regex("\\s+"), "")
+    val needle = normalizeForMatch(query).replace(ANY_SPACE, "")
     if (needle.isEmpty()) return 1
     val haystack = normalizeForMatch(text)
     val direct = haystack.indexOf(needle)

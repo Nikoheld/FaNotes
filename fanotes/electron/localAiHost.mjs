@@ -14,8 +14,8 @@
 // already canonicalised: decimal, octal and hex IPv4 forms become dotted
 // decimal, and IPv6 literals keep their brackets.
 //
-// The Rust host (`crates/fanotes-host/src/policy.rs`) applies the same rule;
-// both read `scripts/fixtures/local-ai-hosts.json`.
+// `scripts/check-ai-providers.cjs` checks this rule against
+// `scripts/fixtures/local-ai-hosts.json`.
 
 const DOTTED_OCTET = /^(?:0|[1-9][0-9]{0,2})$/u
 const HEX_GROUP = /^[0-9a-f]{1,4}$/u

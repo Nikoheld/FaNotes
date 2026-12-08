@@ -118,6 +118,7 @@ export const sanitizeNoteLink = (value: unknown): NoteLinkRecord | null => {
   if (!/\.md$/iu.test(targetPath)) return null
   const id = typeof raw.id === 'string' && NOTE_LINK_ID.test(raw.id) ? raw.id : newNoteLinkId()
   const style = isNoteLinkStyleId(raw.style) ? raw.style : 'symbol'
+  const aspect = clampAspect(raw.aspect)
   const label = sanitizeLabel(raw.label, linkedNoteDefaultLabel(targetPath))
   return {
     id,
@@ -129,7 +130,7 @@ export const sanitizeNoteLink = (value: unknown): NoteLinkRecord | null => {
     style,
     label,
     ...(raw.side === true ? { side: true } : {}),
-    ...(clampAspect(raw.aspect) !== undefined ? { aspect: clampAspect(raw.aspect) } : {}),
+    ...(aspect !== undefined ? { aspect } : {}),
   }
 }
 
@@ -242,11 +243,6 @@ export const goBackNoteNav = (stack: string[] | null | undefined, current: strin
   return { stack: next, current: previous }
 }
 
-/**
- * Stored note-link x/y are 0–1 of the painted sheet, the same space as ink.
- * A min-edge pad moves text by CSS px and ink by `keepMarkOnPage`. Leaving
- * the fraction untouched parks the pin on the pre-grow paper point.
- */
 /** Links without a sheet basis get `sheetAspect` (typed notes; links on a PDF page keep none). */
 export const noteLinksWithBasis = <T extends { aspect?: number }>(links: readonly T[], sheetAspect: number): readonly T[] => {
   const aspect = clampAspect(sheetAspect)
@@ -254,6 +250,11 @@ export const noteLinksWithBasis = <T extends { aspect?: number }>(links: readonl
   return links.map((link) => (link.aspect === undefined ? { ...link, aspect } : link))
 }
 
+/**
+ * Stored note-link x/y are 0–1 of the painted sheet, the same space as ink.
+ * A min-edge pad moves text by CSS px and ink by `keepMarkOnPage`. Leaving
+ * the fraction untouched parks the pin on the pre-grow paper point.
+ */
 export const noteLinksAfterOriginGrow = <T extends { x: number; y: number; aspect?: number }>(
   links: readonly T[],
   prev: { width: number; height: number },

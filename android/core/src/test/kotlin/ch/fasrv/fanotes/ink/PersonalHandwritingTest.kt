@@ -186,3 +186,24 @@ class PersonalHandwritingTest {
         assertEquals(0, WritingLearningStore(cache).load().pageCount)
     }
 }
+
+class PersonalHandwritingRescanTest {
+    private class CountingVault(val inner: DirectoryVault) : ch.fasrv.fanotes.vault.VaultIo by inner {
+        var reads = 0
+        override fun read(path: String): ByteArray? { reads++; return inner.read(path) }
+    }
+
+    @Test
+    fun aRescanDoesNotReopenNotesThatHaveNoInkAndDidNotChange() {
+        val dir = Files.createTempDirectory("writing-rescan")
+        val vault = DirectoryVault(dir.resolve("vault"))
+        for (i in 0 until 5) vault.write("Plain $i.md", "# Plain $i\n".toByteArray())
+        val counting = CountingVault(vault)
+        val store = WritingLearningStore(dir.resolve("private-model").toFile())
+        store.scan(counting, emptyList())
+        assertTrue(counting.reads > 0)
+        counting.reads = 0
+        store.scan(counting, emptyList())
+        assertEquals(0, counting.reads)
+    }
+}

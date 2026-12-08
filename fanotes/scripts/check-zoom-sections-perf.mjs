@@ -15,7 +15,7 @@
 // The assertions are structural or generous (CI runners are slower than this
 // machine): no section band is rewritten by a zoom (main re-rendered all 48
 // at every settle, 40-50 ms of React work), the commit restyles at most
-// MAX_RESTYLED elements, no single main-thread task is longer than
+// 90 % of the sheet's elements, no single main-thread task is longer than
 // LONGEST_TASK_MS, and the sharp bitmap is up within SHARP_BUDGET_MS.
 //   FANOTES_ZOOM_PERF_REPORT=1        print every case's numbers (before/after)
 //   FANOTES_ZOOM_PERF_TRACE=<case>    record a CDP trace of the matching case and
@@ -33,6 +33,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CALIBRATION, REFERENCE_MS, median, speedFactor } from './lib/runner-speed.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -65,11 +66,13 @@ const WITH_INK = process.env.FANOTES_ZOOM_PERF_INK !== '0'
 /** No single main-thread task during a zoom may take longer than this. */
 const LONGEST_TASK_MS = 400
 /**
- * Elements one zoom commit restyles at most. CSS zoom restyles the sheet;
- * the 48 bands hold about 1,100 elements, and those far from the view must
- * not be among them (main restyled 1,477 here, the fix about 630).
+ * Share of the sheet's elements one zoom commit may restyle at most. CSS zoom restyles the sheet; the 48 bands hold
+ * about 1,100 of its ~1,300 elements, and those far from the view must not be among them. The fix restyles about
+ * 55-60 % (733 of 1,276 here; 1,037 once under a loaded runner, when an unrelated restyle was folded into the same
+ * layout pass). The regression restyles every element, so 90 % separates the two with room on both sides. It was a
+ * fixed 1,000, which sat inside the noise of the good case.
  */
-const MAX_RESTYLED = 1000
+const MAX_RESTYLED_SHARE = 0.9
 /** Last zoom input to the sharp bitmap on screen. */
 const SHARP_BUDGET_MS = 900
 
@@ -325,12 +328,13 @@ child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
 let browser
 let crashed = null
+let lastConnectError = ''
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await (playwright.chromium ?? playwright.default.chromium).connectOverCDP(`http://127.0.0.1:${port}`) } catch (error) { lastConnectError = String(error.message).split('\n')[0]; await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
-  if (!browser) throw new Error('Electron did not open a debugging port')
+  if (!browser) throw new Error(`Electron did not open a debugging port (${lastConnectError}): ${output.slice(-500)}`)
   let page = null
   for (let tries = 0; tries < 120 && !page; tries += 1) {
     page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => !candidate.url().startsWith('devtools')) ?? null
@@ -415,7 +419,14 @@ try {
     }
   }
 
+  // Time budgets scale with the measured speed of this runner (lib/runner-speed.mjs, at most 3x), so a slow CI machine does
+  // not fail the check while a task several times over budget still does. The structural checks (section writes, restyled
+  // elements, the zoom changing) do not depend on the speed.
+  const calibrations = []
   const run = async (label, act, { restyle = false } = {}) => {
+    calibrations.push(await page.evaluate(CALIBRATION))
+    const scale = Math.max(slack, speedFactor(calibrations))
+    if (report) console.log(`    runner speed: calibration median ${Math.round(median(calibrations))} ms (reference ${REFERENCE_MS}), budget factor ${scale.toFixed(2)}`)
     const detailed = traceCase && label.includes(traceCase)
     const tracing = detailed || cpuMode || restyle
     const profiling = profileCase && label.includes(profileCase)
@@ -495,10 +506,12 @@ try {
       console.log(`    cpu ms: main ${result.cpu.main}, raster ${result.cpu.raster}, viz ${result.cpu.viz}, compositor ${result.cpu.compositor}`)
     }
     if (restyle) {
+      result.sheetElements = await page.evaluate(() => document.querySelectorAll('.paper-view .paper-sheet-plane *').length)
       const main = new Set(traceEvents.filter((event) => event.name === 'thread_name' && event.args?.name === 'CrRendererMain').map((event) => `${event.pid}:${event.tid}`))
       result.restyled = Math.max(0, ...traceEvents.filter((event) => event.name === 'UpdateLayoutTree' && main.has(`${event.pid}:${event.tid}`)).map((event) => event.args?.elementCount ?? 0))
-      console.log(`    the zoom commit restyled ${result.restyled} elements (at most ${MAX_RESTYLED})`)
-      if (WITH_BANDS && result.restyled > MAX_RESTYLED) failures.push(`${label}: the zoom commit restyled ${result.restyled} elements (at most ${MAX_RESTYLED}): the section bands far from the view are restyled too`)
+      console.log(`    the zoom commit restyled ${result.restyled} of ${result.sheetElements} sheet elements (at most ${Math.round(MAX_RESTYLED_SHARE * result.sheetElements)})`)
+      const restyleLimit = Math.round(MAX_RESTYLED_SHARE * result.sheetElements)
+      if (WITH_BANDS && result.restyled > restyleLimit) failures.push(`${label}: the zoom commit restyled ${result.restyled} of ${result.sheetElements} sheet elements (at most ${restyleLimit}): the section bands far from the view are restyled too`)
       if (!result.restyled) failures.push(`${label}: no restyle found in the trace`)
     }
     results.push(result)
@@ -506,8 +519,8 @@ try {
     if (report && result.mutationSamples.length) console.log(`    ${result.mutationSamples.join(' | ')}`)
     if (Math.abs(result.zoom - result.from) < 2) failures.push(`${label}: the zoom did not change (${result.zoom} %)`)
     if (WITH_BANDS && result.mutations > 0) failures.push(`${label}: the zoom rewrote the section bands ${result.mutations} times (${result.mutationSamples.join(' | ')})`)
-    if (result.taskMax > LONGEST_TASK_MS * slack) failures.push(`${label}: a main-thread task took ${result.taskMax} ms (budget ${Math.round(LONGEST_TASK_MS * slack)} ms)`)
-    if (result.sharpAfter > SHARP_BUDGET_MS * slack) failures.push(`${label}: sharp ink after ${result.sharpAfter} ms (budget ${Math.round(SHARP_BUDGET_MS * slack)} ms)`)
+    if (result.taskMax > LONGEST_TASK_MS * scale) failures.push(`${label}: a main-thread task took ${result.taskMax} ms (budget ${Math.round(LONGEST_TASK_MS * scale)} ms)`)
+    if (result.sharpAfter > SHARP_BUDGET_MS * scale) failures.push(`${label}: sharp ink after ${result.sharpAfter} ms (budget ${Math.round(SHARP_BUDGET_MS * scale)} ms)`)
     return result
   }
 

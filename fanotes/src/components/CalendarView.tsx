@@ -250,7 +250,8 @@ const minutesFromPointer = (column: HTMLElement, clientY: number) => {
   return Math.min(24 * 60 - SNAP, Math.max(0, minutes))
 }
 
-const atMinutes = (day: Date, minutes: number) => addMinutes(startOfDay(day), minutes)
+// Wall-clock minutes: on a day the clocks change, 90 minutes after midnight is still 01:30 on the clock.
+const atMinutes = (day: Date, minutes: number) => addWallMinutes(startOfDay(day), minutes)
 
 export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily, onOpenLesson, focusDay = null }: CalendarViewProps) {
   const copy = text()
@@ -297,6 +298,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     key?: string
     day: Date
     origin: number
+    /** Move: minutes between the event's top edge and where the pointer took hold of it. */
+    grab?: number
     start: Date
     end: Date
     moved: boolean
@@ -565,7 +568,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         drag.moved = true
         const duration = wallMinutesBetween(drag.start, drag.end)
         drag.day = day
-        drag.start = atMinutes(day, minutes)
+        drag.start = atMinutes(day, Math.min(24 * 60 - SNAP, Math.max(0, minutes - (drag.grab ?? 0))))
         drag.end = addWallMinutes(drag.start, duration)
         setDraftSpan({ day, start: drag.start, end: drag.end })
         return
@@ -659,12 +662,17 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
   const onEventPointerDown = (occurrence: CalendarOccurrence, day: Date, event: React.PointerEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     if (isSchoolEvent(occurrence.event)) return
+    // Taking hold in the middle of an event keeps that spot under the pointer instead of snapping the top edge to it.
+    const column = event.currentTarget.closest<HTMLElement>('.cal-day-col')
+    const topMinutes = sameDay(occurrence.start, day) ? minutesSinceMidnight(occurrence.start) : 0
+    const held = column ? minutesFromPointer(column, event.clientY) : topMinutes
     dragRef.current = {
       kind: 'move',
       pointerId: event.pointerId,
       key: occurrence.key,
       day,
-      origin: minutesSinceMidnight(occurrence.start),
+      origin: held,
+      grab: sameDay(occurrence.start, day) ? held - topMinutes : 0,
       start: occurrence.start,
       end: occurrence.end,
       moved: false,
