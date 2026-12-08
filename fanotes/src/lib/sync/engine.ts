@@ -945,7 +945,7 @@ export class SyncEngine {
     delete this.state.uploads![path]
     if (!Object.keys(this.state.uploads!).length) delete this.state.uploads
     if (abort && this.session) await this.api.abortUpload(this.session, pending.fileId, pending.uploadId).catch(() => undefined)
-    await this.persistState().catch(() => undefined)
+    await this.persistState().catch((error) => this.reportStateFailure(error))
   }
 
   /**
@@ -1297,8 +1297,23 @@ export class SyncEngine {
       await write
       // Only a state that reached the disk counts as written.
       this.persisted = { state, vaultId, body, at: Date.now() }
+      this.stateFailureLogged = false
     }
     this.publishCounts()
+  }
+
+  /** A failed state write was reported already; cleared by the next one that reaches the disk. */
+  private stateFailureLogged = false
+
+  /**
+   * A save that nobody awaits (a delete mark, a dismissed conflict) cannot throw into its caller. Its failure still
+   * shows in the sync log, once until a save succeeds again: a state that never reaches the disk repeats the last
+   * cycle's work after a restart.
+   */
+  private reportStateFailure(error: unknown) {
+    if (this.stateFailureLogged) return
+    this.stateFailureLogged = true
+    this.log('error', `Der Sync-Zustand konnte nicht gespeichert werden (${error instanceof Error && error.message ? error.message : 'unbekannt'}).`)
   }
 
   private publishCounts() {
@@ -1327,7 +1342,7 @@ export class SyncEngine {
       // Turned on by the user: the notes here belong to this account now.
       delete this.state.foreignVault
       delete this.state.foreignAccountId
-      void this.persistState().catch(() => undefined)
+      void this.persistState().catch((error) => this.reportStateFailure(error))
     }
     this.setState({ vaultSync: this.vaultSyncOn(), foreignVault: null })
     if (this.vaultSyncOn()) void this.syncNow('manual')
@@ -1847,7 +1862,7 @@ export class SyncEngine {
     // a file that is still there changes nothing (only missing files are deleted).
     const archive = archiveOfLogicalPath(normal)
     if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
-    void this.persistState().catch(() => undefined)
+    void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
   }
 
@@ -1969,7 +1984,7 @@ export class SyncEngine {
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
-      if (!replaced) await this.persistState().catch(() => undefined)
+      if (!replaced) await this.persistState().catch((error) => this.reportStateFailure(error))
       if (replaced) {
         // Signed out while the cycle ran (an expired sign-in noticed elsewhere): that set the status and the reason.
         this.setState({ progress: null, pendingLocal: 0 })
@@ -2400,8 +2415,7 @@ export class SyncEngine {
         let result: 'written' | 'conflict' = 'written'
         if (remoteKind === 'present') {
           const at = new Date(this.options?.now?.() ?? Date.now())
-          const copyPath = await this.freeConflictCopyPath(path, at)
-          await this.host.write(copyPath, plain, meta.mtimeMs || at.getTime())
+          const copyPath = await this.writeConflictCopy(path, plain, at, meta.mtimeMs || at.getTime())
           const conflict = { path, copyPath, at: at.toISOString() }
           this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
           this.log('warn', `Konflikt bei „${path}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „${copyPath}“.`)
@@ -2477,8 +2491,7 @@ export class SyncEngine {
       // copy and a second entry for the same remote version when it is tried again.
       if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
       const at = new Date(this.options?.now?.() ?? Date.now())
-      const copyPath = await this.freeConflictCopyPath(path, at)
-      await this.host.write(copyPath, local.bytes, at.getTime())
+      const copyPath = await this.writeConflictCopy(path, local.bytes, at, at.getTime())
       newCopy = { path, copyPath, at: at.toISOString() }
       result = 'conflict'
     }
@@ -3252,8 +3265,7 @@ export class SyncEngine {
     // be made. The note is left alone and meets the next cycle's fresh look.
     if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
     const at = new Date(this.options?.now?.() ?? Date.now())
-    const copyPath = await this.freeConflictCopyPath(entry.path, at)
-    await this.host.write(copyPath, localBytes, at.getTime())
+    const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
     let stat: SyncScanEntry
     try {
       stat = await this.writeGuarded(entry.path, plain, at.getTime(), { bytes: localBytes })
@@ -3368,18 +3380,41 @@ export class SyncEngine {
     ))
   }
 
-  /** `conflictCopyPath`, numbered when a copy from the same minute exists, so no earlier copy is overwritten. */
-  private async freeConflictCopyPath(path: string, at: Date) {
+  /**
+   * Writes `bytes` as the conflict copy of `path` and returns its name: `conflictCopyPath`, numbered when a file of
+   * that name exists. The write names "must not exist" (compare-and-swap), so a file that appears at the name between
+   * the look and the write (another device's sync, the user) is never replaced: the next number is tried.
+   */
+  private async writeConflictCopy(path: string, bytes: Uint8Array, at: Date, mtimeMs: number): Promise<string> {
+    if (!this.host) throw new Error('No host.')
     const first = conflictCopyPath(path, this.deviceInfo().name, at)
-    for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? first : numberedVariant(first, number)
-      if (!(await this.exists(candidate))) return candidate
+    const names = (function* () {
+      for (let number = 1; number < 1000; number += 1) yield number === 1 ? first : numberedVariant(first, number)
+      yield numberedVariant(first, Date.now())
+    })()
+    for (const candidate of names) {
+      if (await this.exists(candidate)) continue
+      try {
+        await this.host.write(candidate, bytes, mtimeMs, undefined, { sha256: null })
+        return candidate
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('SYNC_STALE')) continue
+        throw error
+      }
     }
-    return numberedVariant(first, Date.now())
+    throw new Error(`Für „${path}“ ist keine freie Konfliktkopie möglich.`)
   }
 
+  /** Whether a file is there. `stat` where the host has it: reading a large file just to test for it costs seconds. */
   private async exists(path: string) {
     if (!this.host) return false
+    if (this.host.stat) {
+      try {
+        return (await this.host.stat(path)) !== null
+      } catch {
+        return false
+      }
+    }
     try {
       await this.host.read(path)
       return true
@@ -3459,13 +3494,13 @@ export class SyncEngine {
   clearConflicts() {
     if (!this.state) return
     this.state.conflicts = []
-    void this.persistState().catch(() => undefined)
+    void this.persistState().catch((error) => this.reportStateFailure(error))
   }
 
   dismissConflict(copyPath: string) {
     if (!this.state) return
     this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
-    void this.persistState().catch(() => undefined)
+    void this.persistState().catch((error) => this.reportStateFailure(error))
     this.setState({ conflicts: this.state.conflicts })
   }
 
@@ -3671,7 +3706,7 @@ export class SyncEngine {
         if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; versuche es noch einmal, sobald die Verbindung wieder steht.')
         throw error
       } finally {
-        await this.persistState().catch(() => undefined)
+        await this.persistState().catch((error) => this.reportStateFailure(error))
         const resting: SyncStatus = !this.session ? this.snapshot.status : offline ? 'offline' : this.restingStatus()
         this.setState({ status: resting, progress: null, pausedUntil: resting === 'paused' ? this.throttledUntil : null })
         void this.listConflicts().catch(() => undefined)

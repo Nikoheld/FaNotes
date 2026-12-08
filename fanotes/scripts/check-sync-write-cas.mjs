@@ -283,6 +283,43 @@ await check('engine: putting the server copy back over a shrunk note does not re
   assert.deepEqual(a.copies(), [], 'no copy of outdated bytes is left behind')
 })
 
+await check('engine: a conflict copy never replaces a file that appeared at its name, and its name is found without reading files', async () => {
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  a.put('Bild.png', 'eins')
+  await a.sync()
+  await b.sync()
+  b.put('Bild.png', 'vom Tablet')
+  await b.sync()
+  a.put('Bild.png', 'vom Laptop')
+  // The host answers `stat`; a read of a conflict copy's name would be a whole-file read just to test for presence.
+  a.engine.host.stat = async (path) => { const file = a.files.get(path); return file ? { size: file.bytes.byteLength, mtimeMs: file.mtimeMs } : null }
+  const reads = []
+  const realRead = a.engine.host.read
+  let copiesWritten = false
+  a.engine.host.read = async (path, vault) => { if (!copiesWritten && path.includes('(Konflikt')) reads.push(path); return realRead(path, vault) }
+  let taken = ''
+  casHost(a, { before: (op, path) => { if (op === 'write' && path.includes('(Konflikt')) { if (!taken) { taken = path; a.put(path, 'frueher da') } else copiesWritten = true } } })
+  await a.sync()
+  assert.ok(taken, 'a file appeared at the copy name inside the window')
+  assert.equal(a.text(taken), 'frueher da', 'the file that was there first is untouched')
+  assert.ok(a.copies().some((path) => path !== taken && a.text(path) === 'vom Laptop'), 'the local version is kept under the next name')
+  assert.deepEqual(reads, [], 'no conflict copy name was tested by reading the file')
+})
+
+await check('engine: a state file that cannot be saved is reported once in the sync log', async () => {
+  const [a] = await world(['Laptop'])
+  a.put('N.md', 'eins\n')
+  await a.sync()
+  a.engine.host.writeState = async () => { throw new Error('disk full') }
+  a.engine.markDeleted('N.md')
+  a.engine.markDeleted('N.md')
+  a.engine.clearConflicts()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const lines = a.engine.getState().log.filter((entry) => entry.level === 'error' && /Sync-Zustand/u.test(entry.text))
+  assert.equal(lines.length, 1, 'one error line, not one per failed save')
+  assert.ok(lines[0].text.includes('disk full'), 'it names the cause')
+})
+
 await check('engine: a state file that cannot be saved does not become an unhandled rejection', async () => {
   const [a] = await world(['Laptop'])
   a.put('N.md', 'eins\n')
