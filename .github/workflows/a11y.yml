@@ -13,6 +13,8 @@ on:
       - 'fanotes/scripts/pdf-organizer-harness/**'
       - 'fanotes/scripts/check-file-tree-browser.mjs'
       - 'fanotes/scripts/file-tree-harness/**'
+      - 'fanotes/scripts/check-dialog-layout.mjs'
+      - 'fanotes/scripts/dialog-layout-harness/**'
       - '.github/workflows/a11y.yml'
   workflow_dispatch:
 
@@ -56,3 +58,4 @@ jobs:
         run: |
           npx playwright-core install --with-deps chromium
           npm run check:file-tree-browser
+          npm run check:dialog-layout

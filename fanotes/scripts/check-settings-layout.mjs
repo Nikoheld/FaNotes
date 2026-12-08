@@ -71,7 +71,7 @@ try {
     }
   })
 
-  for (const [width, height] of [[1400, 900], [800, 600]]) {
+  for (const [width, height] of [[1400, 900], [800, 600], [640, 480], [533, 400]]) {
     await page.setViewportSize({ width, height })
     for (const [label, id] of THEMES) {
       await openSettings()
