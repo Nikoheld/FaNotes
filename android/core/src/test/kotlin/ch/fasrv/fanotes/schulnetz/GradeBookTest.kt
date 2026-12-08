@@ -87,6 +87,16 @@ class GradeBookTest {
     }
 
     @Test
+    fun sportStaysOutOfTheOverallAverageButKeepsItsOwn() {
+        val math = SchoolGrade("m", "Mathematik", "math", "Mathematik", "Probe", "2026-10-01", 4.0, 1.0, true, null, "")
+        val sport = SchoolGrade("s", "Sport", "sport", "Sport", "Test", "2026-10-02", 6.0, 1.0, true, null, "")
+        val courses = courseSummaries(listOf(math, sport))
+        assertEquals(6.0, courses.single { it.courseId == "sport" }.average)
+        assertEquals(4.0, overallAverage(courses))
+        assertNull(overallAverage(courses.filter { it.courseId == "sport" }))
+    }
+
+    @Test
     fun hiddenMarksStayOutOfTheOverallAverage() {
         val older = SchoolGrade("g0", "Mathematik", "math", "Mathematik", "Alte Probe", "2026-09-01", 4.0, 1.0, true, null, "")
         val grade = school.copy(id = "g1", title = "Probe", mark = 5.5)

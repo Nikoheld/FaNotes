@@ -98,9 +98,16 @@ export const stripFamdPayload = (source: string) => {
   if (cut >= 0) text = text.slice(0, cut)
   text = text.trimEnd()
   if (isFamdSidecarJson(text)) return ''
-  const trailing = text.endsWith('}') ? text.match(/\n(\{[\s\S]*\})\s*$/u) : null
-  if (trailing?.[1] && isFamdSidecarJson(trailing[1])) {
-    return text.slice(0, trailing.index).replace(/\s+$/u, '')
+  if (text.endsWith('}')) {
+    // The legacy sidecar is the last JSON object that starts a line. Earlier lines of the prose may start with `{`
+    // too, so try the candidates from the end instead of only the first one.
+    let from = text.length
+    for (let tries = 0; tries < 64; tries += 1) {
+      const at = text.lastIndexOf('\n{', from - 1)
+      if (at < 0) break
+      if (isFamdSidecarJson(text.slice(at + 1))) return text.slice(0, at).replace(/\s+$/u, '')
+      from = at
+    }
   }
   return text
 }

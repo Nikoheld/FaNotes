@@ -28,6 +28,9 @@ fun systemReducesMotion(resolver: android.content.ContentResolver): Boolean {
     return scale == 0f || !android.animation.ValueAnimator.areAnimatorsEnabled()
 }
 
+/** The launch intent's notification route is applied once, not again every time the activity is recreated. */
+internal fun launchNoticeApplies(restored: Boolean): Boolean = !restored
+
 class MainActivity : ComponentActivity() {
     private val model: CompanionModel by viewModels {
         CompanionModel.factory((application as CompanionApplication).graph)
@@ -64,7 +67,8 @@ class MainActivity : ComponentActivity() {
             runCatching { manager.registerDefaultNetworkCallback(networkCallback) }
         }
         window.isNavigationBarContrastEnforced = false
-        model.openNotify(intent)
+        // A recreated activity (rotation, split screen, theme change) still holds the launch intent; the notice was applied already.
+        if (launchNoticeApplies(savedInstanceState != null)) model.openNotify(intent)
         setContent {
             var startupNoted by remember { mutableStateOf(false) }
             SideEffect {

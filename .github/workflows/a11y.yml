@@ -17,6 +17,8 @@ on:
       - 'fanotes/scripts/dialog-layout-harness/**'
       - 'fanotes/scripts/check-layers-browser.mjs'
       - 'fanotes/scripts/layers-harness/**'
+      - 'fanotes/scripts/check-settings-write-browser.mjs'
+      - 'fanotes/scripts/settings-write-harness/**'
       - '.github/workflows/a11y.yml'
   workflow_dispatch:
 
@@ -62,3 +64,4 @@ jobs:
           npm run check:file-tree-browser
           npm run check:dialog-layout
           npm run check:layers-browser
+          npm run check:settings-write-browser

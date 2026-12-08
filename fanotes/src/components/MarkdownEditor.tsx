@@ -149,7 +149,10 @@ function loadMathRenderer() {
     import('katex'),
     import('katex/dist/katex.min.css'),
   ]).then(([module]) => module)
-  return mathRendererPromise
+  const pending = mathRendererPromise
+  // A failed import is not kept: the next widget tries again.
+  pending.catch(() => { if (mathRendererPromise === pending) mathRendererPromise = null })
+  return pending
 }
 
 export type MarkdownEditorSettings = Pick<
@@ -663,7 +666,7 @@ const renderTableCellMath = (node: HTMLElement, source: string) => {
     } catch {
       node.textContent = source
     }
-  })
+  }, () => undefined) // KaTeX unreachable: the source text stays
 }
 const tableWidgetOptions = { math: renderTableCellMath }
 
@@ -681,7 +684,7 @@ class MathWidget extends WidgetType {
       } catch {
         node.textContent = this.source
       }
-    })
+    }, () => undefined) // KaTeX unreachable: the source text stays
     return node
   }
   ignoreEvent() { return false }
@@ -1339,7 +1342,8 @@ function spellingExtensions(onLanguageDetected: (language: DetectedTextLanguage)
       const generation = ++this.generation
       this.timer = window.setTimeout(() => {
         this.timer = null
-        const run = () => { void this.check(view, generation) }
+        // A spell checker chunk that cannot load must not raise an unhandled rejection on every edit.
+        const run = () => { void this.check(view, generation).catch(() => undefined) }
         if ('requestIdleCallback' in window) {
           this.idle = window.requestIdleCallback(() => {
             this.idle = null
@@ -1681,8 +1685,10 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
     this.anchor = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
       ?? this.view.state.selection.main.anchor
     window.addEventListener('pointermove', this.pointerMove, { passive: true })
-    window.addEventListener('pointerup', this.pointerUp, { once: true })
-    window.addEventListener('pointercancel', this.pointerUp, { once: true })
+    // Not `once`: another pointer's release (a palm, a second finger) would consume the listener and the
+    // tracked pointer's own release would never arrive. `stop` removes both.
+    window.addEventListener('pointerup', this.pointerUp)
+    window.addEventListener('pointercancel', this.pointerUp)
     this.schedule()
   }
 

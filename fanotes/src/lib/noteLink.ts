@@ -394,3 +394,13 @@ export const noteLinkPageAtPoint = (
   }
   return { page: 1, ...noteLinkPointFromRect(clientX, clientY, fallback) }
 }
+
+/**
+ * The links on screen, but only when they were read for `path`. After an await (a note being created, a tree
+ * refresh) the note on screen may be another one; its list must never be written into `path`'s companion.
+ */
+export const noteLinksLoadedFor = (
+  loadedPath: string | null | undefined,
+  path: string,
+  links: readonly NoteLinkRecord[],
+): NoteLinkRecord[] => (loadedPath === path ? [...links] : [])
