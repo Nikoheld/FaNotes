@@ -8,6 +8,10 @@ claim (`picked`) -> `working` -> worktree `request/<id>` from fresh `origin/main
 -> `gh pr merge --merge` (only with green CI) -> verify main (tsc + Android `:core:test :app:compileDebugKotlin`)
 -> `merged`; otherwise `failed` with a reason. Cancel (server: `rejected`) kills the child and cleans up.
 
+Safety checks in the worker itself: the server origin must be `https://` (plain `http://` only for localhost), a pull request is only
+adopted when GitHub reports it on the branch `request/<id>`, the merge targets `main` and is pinned to the commit CI judged
+(`--match-head-commit`), and Claude runs in its own process group that is killed together with it.
+
 Hard rules given to Claude: open a PR, never merge, never push to main, never deploy/release, no secrets.
 The agent token is read from the environment only, redacted in logs, and removed from the child environment.
 

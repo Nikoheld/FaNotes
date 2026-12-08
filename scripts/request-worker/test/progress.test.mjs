@@ -33,10 +33,11 @@ test('PR url in tool result yields pr item and line', () => {
   assert.deepEqual(out[0], { kind: 'pr', url: 'https://github.com/Nikoheld/FaNotes/pull/1234', number: 1234 })
   assert.equal(out[1].text, 'Erstellt PR #1234')
   assert.equal(findPrUrl('none'), null)
+  assert.equal(findPrUrl('see https://github.com/someone/else/pull/5'), null, 'PRs of other repositories are ignored')
 })
 
 test('result event', () => {
-  const ok = mapStreamEvent({ type: 'result', subtype: 'success', is_error: false, result: 'done https://github.com/a/b/pull/7', session_id: 's' })
+  const ok = mapStreamEvent({ type: 'result', subtype: 'success', is_error: false, result: 'done https://github.com/Nikoheld/FaNotes/pull/7', session_id: 's' })
   assert.ok(ok.some((i) => i.kind === 'result' && i.ok))
   assert.ok(ok.some((i) => i.kind === 'pr' && i.number === 7))
   const bad = mapStreamEvent({ type: 'result', subtype: 'error_max_turns', is_error: true })

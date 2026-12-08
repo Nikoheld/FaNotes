@@ -24,15 +24,22 @@ export function bucketOf(check) {
   return 'fail'
 }
 
+// The pull request as GitHub reports it. The head and base refs let the worker check that the PR it
+// watches and merges is really the one on this request's branch, not one scraped from tool output.
+export async function prInfo(config, cwd, prNumber) {
+  const fields = 'statusCheckRollup,mergeable,headRefName,headRefOid,baseRefName,state'
+  const r = await run(config.ghBin, ['pr', 'view', String(prNumber), '--json', fields], { cwd, timeoutMs: 60_000 })
+  try { return JSON.parse(r.stdout) } catch { return null }
+}
+
 export async function ciState(config, cwd, prNumber) {
-  const r = await run(config.ghBin, ['pr', 'view', String(prNumber), '--json', 'statusCheckRollup,mergeable'], { cwd, timeoutMs: 60_000 })
-  try {
-    const { statusCheckRollup: rollup, mergeable } = JSON.parse(r.stdout)
-    // GitHub runs no pull_request checks while the PR conflicts with its base, so a conflict
-    // would otherwise look "pending" until the CI timeout.
-    if (mergeable === 'CONFLICTING') return { state: 'conflict', failed: [] }
-    return summarizeChecks((rollup || []).map((c) => ({ name: c.name || c.context || '', bucket: bucketOf(c) })))
-  } catch { return { state: 'pending', failed: [], error: true } }
+  const info = await prInfo(config, cwd, prNumber)
+  if (!info) return { state: 'pending', failed: [], error: true }
+  const refs = { headRef: info.headRefName || '', headSha: info.headRefOid || '', baseRef: info.baseRefName || '', prState: info.state || '' }
+  // GitHub runs no pull_request checks while the PR conflicts with its base, so a conflict
+  // would otherwise look "pending" until the CI timeout.
+  if (info.mergeable === 'CONFLICTING') return { state: 'conflict', failed: [], ...refs }
+  return { ...summarizeChecks((info.statusCheckRollup || []).map((c) => ({ name: c.name || c.context || '', bucket: bucketOf(c) }))), ...refs }
 }
 
 export async function findOpenPr(config, cwd, branch) {

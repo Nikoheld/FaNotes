@@ -1,7 +1,9 @@
 // Maps Claude Code stream-json events to short German progress lines.
 import path from 'node:path'
 
-const PR_URL_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/
+// Only pull requests of the FaNotes repository count. Tool output also contains unrelated URLs (log lines,
+// changelogs, other PRs), and the worker later merges whatever PR this finds.
+const PR_URL_RE = /https:\/\/github\.com\/Nikoheld\/FaNotes\/pull\/(\d+)/
 
 export function findPrUrl(text) {
   const m = PR_URL_RE.exec(String(text || ''))

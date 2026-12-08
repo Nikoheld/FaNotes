@@ -230,7 +230,7 @@ class Job {
     if (outcome.cancelled) { this.cancelled(); return false }
     if (outcome.timedOut) { await this.fail('Zeitbudget überschritten'); return false }
     if (this.stopping) return false
-    const pr = st.pr || (await findOpenPr(config, this.dir, branchFor(this.id)))
+    const pr = await this.resolvePr()
     if (pr) {
       st.pr = pr
       await this.postStatus({ status: 'pr_open', prNumber: pr.number, prUrl: pr.url, ci: 'pending' })
@@ -243,6 +243,19 @@ class Job {
     if ((this.state.pending || []).length > 0 && exit.code === 0) { this.go('running'); return true }
     await this.fail(exit.code === 0 ? 'Claude hat keinen Pull Request erstellt' : `Claude-Lauf fehlgeschlagen (Exit ${exit.code ?? exit.signal})`)
     return false
+  }
+
+  // The request's pull request: the open PR whose head is this request's branch. A PR number seen in
+  // Claude's tool output is only trusted after GitHub confirms that it sits on that branch.
+  async resolvePr() {
+    const branch = branchFor(this.id)
+    const found = await findOpenPr(this.config, this.dir, branch)
+    if (found) return found
+    const seen = this.state.pr
+    if (seen && (await ciState(this.config, this.dir, seen.number)).headRef === branch) return seen
+    if (seen) this.log.warn(`request ${this.id}: PR #${seen.number} is not on ${branch}; ignoring it`)
+    this.state.pr = undefined
+    return null
   }
 
   // Waits for CI. Green -> waiting_for_you. Red -> let Claude fix (limited), else fail.
@@ -299,8 +312,13 @@ class Job {
     const ci = await ciState(config, this.dir, st.pr.number)
     if (ci.state === 'conflict') return this.fixConflict()
     if (ci.state !== 'green') { await this.fail(`Nicht gemergt: CI ist nicht grün (${ci.state})`); return false }
+    // Fail closed: merge only the PR on this request's branch into main, and only the commit CI judged.
+    if (ci.headRef !== branchFor(this.id) || ci.baseRef !== 'main' || !ci.headSha) {
+      await this.fail('Nicht gemergt: Der Pull Request gehört nicht zu dieser Anfrage')
+      return false
+    }
     await this.postEvent('Merged den Pull Request', { percent: 96 })
-    const r = await run(config.ghBin, ['pr', 'merge', String(st.pr.number), '--merge'], { cwd: this.dir, timeoutMs: 120_000 })
+    const r = await run(config.ghBin, ['pr', 'merge', String(st.pr.number), '--merge', '--match-head-commit', ci.headSha], { cwd: this.dir, timeoutMs: 120_000 })
     if (r.code !== 0) {
       // main may have moved between the check and the merge.
       if ((await ciState(config, this.dir, st.pr.number)).state === 'conflict') return this.fixConflict()

@@ -89,3 +89,12 @@ test('CI summary', () => {
   assert.equal(summarizeChecks([{ name: 'a', bucket: 'pass' }, { name: 'b', bucket: 'pending' }]).state, 'pending')
   assert.deepEqual(summarizeChecks([{ name: 'a', bucket: 'fail' }]), { state: 'red', failed: ['a'] })
 })
+
+test('the agent token only travels over https or to a loopback host', () => {
+  const base = { FANOTES_AGENT_TOKEN: 'sekrit-token' }
+  assert.throws(() => loadConfig({ ...base, FANOTES_SERVER_ORIGIN: 'http://notes.example.com' }), /https/)
+  assert.throws(() => loadConfig({ ...base, FANOTES_SERVER_ORIGIN: 'http://127.0.0.1.evil.test' }), /https/)
+  assert.equal(loadConfig({ ...base, FANOTES_SERVER_ORIGIN: 'http://127.0.0.1:8080' }).origin, 'http://127.0.0.1:8080')
+  assert.equal(loadConfig({ ...base, FANOTES_SERVER_ORIGIN: 'http://localhost:8080' }).origin, 'http://localhost:8080')
+  assert.equal(loadConfig({ ...base, FANOTES_SERVER_ORIGIN: 'https://notes.example.com' }).origin, 'https://notes.example.com')
+})

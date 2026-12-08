@@ -19,5 +19,7 @@ else {
     tool('Bash', { command: 'gh pr create --title t' })
     out({ type: 'user', message: { content: [{ type: 'tool_result', content: 'https://github.com/Nikoheld/FaNotes/pull/4242' }] } })
   }
+  // Mentions a pull request that does not belong to this request (for example from `git log` output).
+  if (scenario === 'foreignpr') out({ type: 'user', message: { content: [{ type: 'tool_result', content: 'merged earlier: https://github.com/Nikoheld/FaNotes/pull/9999' }] } })
   out({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'sess-1' })
 }
