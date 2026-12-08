@@ -366,6 +366,9 @@ class WritingLearningStore(private val directory: File) {
             val checkpoint = File(directory, writingHash(file.path) + ".json")
             var stamp = "${file.mtimeMs}:${file.size}:$templateKey"
             val legacy = !file.path.endsWith(".famd", true)
+            // A page that had no ink asset and whose file is unchanged has the same stamp again: skip it without
+            // opening the note (every rescan used to read every Markdown note of the vault just to learn that).
+            if (legacy && headers!![file.path]?.stamp == stamp && file.path !in forcePages) continue
             val oldNote = if (legacy) runCatching { NoteStore(vault).readNote(file.path) }.getOrNull() else null
             val asset = oldNote?.let { noteInkId(it.markdown) }?.let { ".fanotes/assets/$it.json" }
             if (asset != null) stamp += ":${vault.mtime(asset)}"

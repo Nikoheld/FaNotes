@@ -53,7 +53,6 @@ fun detectScribbleErase(
     val diagonal = hypot(gestureBounds.width, gestureBounds.height)
     val pathRatio = if (diagonal == 0.0) 0.0 else length / diagonal
     val reversalCount = horizontalReversals(gesturePoints, gestureBounds.width)
-    val selfIntersections = selfIntersectionCount(gesturePoints)
     if (
         length < max(minimumLength, gestureBounds.width * minimumLengthRatio) ||
         pathRatio < minimumPathRatio ||
@@ -61,6 +60,8 @@ fun detectScribbleErase(
     ) {
         return null
     }
+    // Quadratic in the gesture's points: only a gesture that passed the cheap checks is worth it.
+    val selfIntersections = selfIntersectionCount(gesturePoints)
     if (
         selfIntersections < 1 &&
         (reversalCount < minimumReversals + 1 || pathRatio < minimumPathRatio + 0.5)
@@ -256,22 +257,29 @@ private fun selfIntersectionCount(points: List<PixelPoint>): Int {
 private fun collisionRuns(gesture: List<PixelPoint>, target: List<PixelPoint>, threshold: Double): Int {
     if (gesture.isEmpty() || target.isEmpty()) return 0
     if (target.size == 1) {
-        val hit = gesture.drop(1).withIndex().any { (index, point) ->
-            pointToSegmentDistance(target[0], gesture[index], point) <= threshold
+        for (index in 1 until gesture.size) {
+            if (pointToSegmentDistance(target[0], gesture[index - 1], gesture[index]) <= threshold) return 1
         }
-        return if (hit) 1 else 0
+        return 0
     }
     var runs = 0
     var exactCrossings = 0
     var colliding = false
     for (gestureIndex in 1 until gesture.size) {
         var crossing = false
-        val hit = target.drop(1).withIndex().any { (targetIndex, point) ->
-            if (segmentsIntersect(gesture[gestureIndex - 1], gesture[gestureIndex], target[targetIndex], point)) {
+        var hit = false
+        for (targetIndex in 1 until target.size) {
+            val from = target[targetIndex - 1]
+            val to = target[targetIndex]
+            if (segmentsIntersect(gesture[gestureIndex - 1], gesture[gestureIndex], from, to)) {
                 crossing = true
-                return@any true
+                hit = true
+                break
             }
-            segmentDistance(gesture[gestureIndex - 1], gesture[gestureIndex], target[targetIndex], point) <= threshold
+            if (segmentDistance(gesture[gestureIndex - 1], gesture[gestureIndex], from, to) <= threshold) {
+                hit = true
+                break
+            }
         }
         if (crossing) exactCrossings += 1
         if (hit && !colliding) runs += 1

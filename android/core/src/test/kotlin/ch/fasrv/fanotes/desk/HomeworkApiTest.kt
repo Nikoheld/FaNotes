@@ -37,4 +37,14 @@ class HomeworkApiTest {
         assertTrue(homeworkSecretReady(newHomeworkSecret()))
         assertEquals("https://fanotes.fasrv.ch/api/v1/homework/$id", homeworkPublishUrl(id))
     }
+
+    @Test
+    fun controlCharactersInATaskStayValidJson() {
+        val task = HomeworkTask(id = "a", title = "Mathe\tS. 4\u0001", notes = "Zeile\n2\u2028", createdAt = "t", updatedAt = "t")
+        val body = homeworkPublishBody(true, "secret-value-1", null, listOf(task))
+        val parsed = ch.fasrv.fanotes.json.parseJson(body) as ch.fasrv.fanotes.json.JsonValue.Obj
+        val first = parsed.array("tasks")!!.items.first() as ch.fasrv.fanotes.json.JsonValue.Obj
+        assertEquals("Mathe\tS. 4\u0001", first.string("title"))
+        assertEquals("Zeile\n2\u2028", first.string("notes"))
+    }
 }
