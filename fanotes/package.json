@@ -125,6 +125,7 @@
     "check:construction-layers-electron": "node scripts/check-construction-layers-electron.mjs",
     "check:ink-hunt-electron": "node scripts/check-ink-hunt-electron.mjs",
     "check:construction-layers-keyboard": "node scripts/check-construction-layers-keyboard.mjs",
+    "check:toolbar-wheel": "node scripts/check-toolbar-wheel-electron.mjs",
     "check:pen-bindings": "node scripts/check-pen-bindings.mjs",
     "check:pen-buttons-electron": "node scripts/check-pen-buttons-electron.mjs",
     "check:ui-cleanup-electron": "node scripts/check-ui-cleanup-electron.mjs",
