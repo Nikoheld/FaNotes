@@ -36,6 +36,7 @@
     "check:external-tabs-desktop": "node scripts/check-external-tabs-desktop.mjs",
     "check:note-state": "node scripts/check-note-state-electron.mjs",
     "check:note-scroll": "node scripts/check-note-scroll-restore-electron.mjs",
+    "check:held-note-typing": "node scripts/check-held-note-typing-electron.mjs",
     "check:switch-sections": "node scripts/check-switch-sections-electron.mjs",
     "check:folder-moves-desktop": "node scripts/check-folder-moves-desktop.mjs",
     "check:notes": "node scripts/check-note-creation.cjs",

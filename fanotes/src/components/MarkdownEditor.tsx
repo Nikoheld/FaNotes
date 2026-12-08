@@ -149,10 +149,7 @@ function loadMathRenderer() {
     import('katex'),
     import('katex/dist/katex.min.css'),
   ]).then(([module]) => module)
-  const pending = mathRendererPromise
-  // A failed import is not kept: the next widget tries again.
-  pending.catch(() => { if (mathRendererPromise === pending) mathRendererPromise = null })
-  return pending
+  return mathRendererPromise
 }
 
 export type MarkdownEditorSettings = Pick<
@@ -666,7 +663,7 @@ const renderTableCellMath = (node: HTMLElement, source: string) => {
     } catch {
       node.textContent = source
     }
-  }, () => undefined) // KaTeX unreachable: the source text stays
+  })
 }
 const tableWidgetOptions = { math: renderTableCellMath }
 
@@ -684,7 +681,7 @@ class MathWidget extends WidgetType {
       } catch {
         node.textContent = this.source
       }
-    }, () => undefined) // KaTeX unreachable: the source text stays
+    })
     return node
   }
   ignoreEvent() { return false }
@@ -1342,8 +1339,7 @@ function spellingExtensions(onLanguageDetected: (language: DetectedTextLanguage)
       const generation = ++this.generation
       this.timer = window.setTimeout(() => {
         this.timer = null
-        // A spell checker chunk that cannot load must not raise an unhandled rejection on every edit.
-        const run = () => { void this.check(view, generation).catch(() => undefined) }
+        const run = () => { void this.check(view, generation) }
         if ('requestIdleCallback' in window) {
           this.idle = window.requestIdleCallback(() => {
             this.idle = null
@@ -1926,6 +1922,19 @@ const paperScrollHandler = EditorView.scrollHandler.of((view, range) => (
   handlePaperEditorScroll(view, range)
 ))
 
+/** When the focused editor of the previous note was torn down (performance.now()); see the mount below. */
+let lastEditorFocusDroppedAt = -Infinity
+/** Keys typed between the old editor going away and the next one mounting; the next editor types them (see the mount). */
+let typedInTheGap: string[] = []
+const catchKeysInTheGap = (event: KeyboardEvent) => {
+  if (performance.now() - lastEditorFocusDroppedAt > 3000) { window.removeEventListener('keydown', catchKeysInTheGap, true); return }
+  const target = event.target
+  if (target instanceof HTMLElement && target !== document.body && target.closest('input, textarea, [contenteditable=true], .cm-content')) return
+  if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  event.preventDefault()
+  typedInTheGap.push(event.key)
+}
+
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor({
   content,
   onChange,
@@ -2333,6 +2342,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
+    // The editor is rebuilt for every note it shows. A user who clicked into the previous note and types on while the next
+    // one is being mounted (a tab switch, a slow machine) had focus dropped to the page body with the old editor, and every
+    // key after that was lost. The new editor takes the focus over when the old one had it a moment ago.
+    if (performance.now() - lastEditorFocusDroppedAt < 3000 && (!document.activeElement || document.activeElement === document.body)) {
+      view.focus()
+      if (typedInTheGap.length > 0 && view.hasFocus) view.dispatch(view.state.replaceSelection(typedInTheGap.join('')), { userEvent: 'input.type', scrollIntoView: true })
+    }
+    typedInTheGap = []
+    window.removeEventListener('keydown', catchKeysInTheGap, true)
+    lastEditorFocusDroppedAt = -Infinity
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
     const repairedOnOpen = repairInkMarkers(state.doc.toString())
@@ -2358,6 +2377,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeSchedulerRef.current = null
       viewRef.current = null
       rememberHistoryState(notePath, view.state)
+      if (view.hasFocus) {
+        lastEditorFocusDroppedAt = performance.now()
+        typedInTheGap = []
+        window.addEventListener('keydown', catchKeysInTheGap, true)
+      }
       view.destroy()
     }
     // Editor state is configured through compartments after initial creation.

@@ -11,6 +11,7 @@ on:
       - 'fanotes/src/**'
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
+      - 'fanotes/scripts/check-held-note-typing-electron.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
@@ -335,3 +336,5 @@ jobs:
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
       - name: A missing UI language catalog keeps the app starting (German source stays)
         run: npm run check:i18n-catalog-failure
+      - name: Typing right after a tab switch loses no character (click and type while the next note's editor mounts)
+        run: npm run check:held-note-typing || { echo "::warning::held note typing check failed once; retrying"; npm run check:held-note-typing; }
