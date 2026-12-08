@@ -140,20 +140,15 @@ try {
   await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
   // Hands on the paper a moment after the click, as a user starts writing: sent without asking the page anything.
   await sleep(Number(process.env.FANOTES_INK_OPEN_DRAW_DELAY || 300))
-  await mouse('mousePressed', point.x, point.y, { buttons: 1, force: 0.5, clickCount: 1 })
-  for (let k = 1; k <= 8; k += 1) {
-    await mouse('mouseMoved', point.x + k * 12, point.y + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 })
-    await sleep(3)
+  // Both strokes are queued at once (the renderer is busy restoring, so a round trip per sample would outlast the
+  // restore window); the browser dispatches them in order. A word has many strokes: all must be kept, not the first.
+  const sends = []
+  for (const dy of [0, 40]) {
+    sends.push(mouse('mousePressed', point.x, point.y + dy, { buttons: 1, force: 0.5, clickCount: 1 }))
+    for (let k = 1; k <= 8; k += 1) sends.push(mouse('mouseMoved', point.x + k * 12, point.y + dy + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 }))
+    sends.push(mouse('mouseReleased', point.x + 96, point.y + dy, { buttons: 0, force: 0 }))
   }
-  await mouse('mouseReleased', point.x + 96, point.y, { buttons: 0, force: 0 })
-  // A second stroke right after the first (a word has many): kept too, in order, not only the first of the window.
-  await sleep(10)
-  await mouse('mousePressed', point.x, point.y + 40, { buttons: 1, force: 0.5, clickCount: 1 })
-  for (let k = 1; k <= 8; k += 1) {
-    await mouse('mouseMoved', point.x + k * 12, point.y + 40 + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 })
-    await sleep(3)
-  }
-  await mouse('mouseReleased', point.x + 96, point.y + 40, { buttons: 0, force: 0 })
+  await Promise.all(sends)
   const stamps = await page.waitForFunction(() => (window.__inkStamps.done ? window.__inkStamps : false), null, { polling: 100, timeout: 90_000 }).then((handle) => handle.jsonValue())
   const during = stamps.down > 0 && stamps.lastDown < stamps.done
   console.log(`ink open draw: the pen was off for ${Math.round(stamps.done - stamps.seen)} ms (restore seen to ink ready); it went down ${Math.round(stamps.down - stamps.seen)} ms after the restore began, ${during ? 'during' : 'after'} the restore`)
