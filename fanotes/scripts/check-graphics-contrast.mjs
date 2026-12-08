@@ -65,9 +65,18 @@ const rootVars = hexVars(blocks(css, ':root'))
 const paperVars = hexVars(blocks(css, '.unified-paper'))
 const tokens = (theme) => (theme === 'dark' ? rootVars : { ...rootVars, ...hexVars(blocks(css, `.app-shell.theme-${theme}`)) })
 
-// The card the charts sit on: 70% --panel-strong over the settings modal (--bg).
-if (!/\.setting-card \{[^}]*background: color-mix\(in srgb, var\(--panel-strong\) 70%, transparent\)/.test(css)) fail('.setting-card background changed; update the card model in this check')
-if (!/\.settings-modal \{ border-radius: 12px; background: var\(--bg\)/.test(css)) fail('.settings-modal background changed; update the card model in this check')
+// The card the charts sit on is whatever the LAST top-level `.setting-card` rule in styles.css paints (the cascade, not the
+// first declaration: styles.css restyles the card further down). Only an opaque `var(--token)` is modelled; anything else
+// makes this check fail so the model gets updated instead of silently measuring a colour the app no longer uses.
+const lastBackground = (selector) => {
+  const found = [...css.matchAll(new RegExp(`(?:^|\\n)${escape(selector)}\\s*\\{([^}]*)\\}`, 'g'))]
+    .map((match) => /(?:^|[;\s])background:\s*([^;]+?)\s*(?:;|$)/.exec(match[1])?.[1])
+    .filter(Boolean)
+  return found.length ? found[found.length - 1] : ''
+}
+const cardBackground = lastBackground('.setting-card')
+const cardToken = /^var\(--([\w-]+)\)$/.exec(cardBackground)?.[1]
+if (!cardToken) fail(`.setting-card paints "${cardBackground || 'nothing'}" in the last rule that sets it; model that colour in this check`)
 
 // statistics.css: heat scale and category colours
 const heatMix = percent(stats, /--stat-heat:\s*color-mix\(in srgb, var\(--accent-readable\) (\d+)%, var\(--text\)\)/, '--stat-heat')
@@ -99,7 +108,7 @@ const measure = (label, need, value, at) => {
 
 for (const theme of THEMES) {
   const v = tokens(theme)
-  const card = over(parse(v['panel-strong']), 0.7, parse(v.bg))
+  const card = parse(v[cardToken ?? 'panel'])
   const strong = parse(v['panel-strong'])
   const text = parse(v.text)
 

@@ -11,7 +11,7 @@
 .statistics-page {
   --stat-heat: color-mix(in srgb, var(--accent-readable) 55%, var(--text));
   --stat-lvl-0: color-mix(in srgb, var(--text-muted) 16%, var(--panel-strong));
-  --stat-lvl-1: color-mix(in srgb, var(--stat-heat) 65%, var(--panel-strong));
+  --stat-lvl-1: color-mix(in srgb, var(--stat-heat) 68%, var(--panel-strong));
   --stat-lvl-2: color-mix(in srgb, var(--stat-heat) 78%, var(--panel-strong));
   --stat-lvl-3: color-mix(in srgb, var(--stat-heat) 89%, var(--panel-strong));
   --stat-lvl-4: var(--stat-heat);
