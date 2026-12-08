@@ -9,6 +9,9 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 fanotes-recog = { path = "../fanotes-recog" }
 serde = { version = "1", features = ["derive"] }

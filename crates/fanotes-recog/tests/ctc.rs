@@ -14,15 +14,15 @@ fn the_decoder_matches_the_typescript_decoder() {
         .map(|value| value.as_str().unwrap().to_owned())
         .collect();
     for case in fixture["cases"].as_array().unwrap() {
-        let characters = case["characters"]
-            .as_array()
-            .map(|values| {
+        let characters = case["characters"].as_array().map_or_else(
+            || default_characters.clone(),
+            |values| {
                 values
                     .iter()
                     .map(|value| value.as_str().unwrap().to_owned())
                     .collect()
-            })
-            .unwrap_or_else(|| default_characters.clone());
+            },
+        );
         let probabilities: Vec<f32> = case["probabilities"]
             .as_array()
             .unwrap()
