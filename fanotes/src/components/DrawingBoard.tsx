@@ -1085,6 +1085,8 @@ export type DrawingBoardProps = {
   inline?: boolean
   /** Enables pointer input without replacing or hiding the keyboard editor. */
   inputActive?: boolean
+  /** The note's saved page has not been read yet: a stroke drawn now is kept and replayed once it is in (it would be overwritten otherwise). */
+  inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
   /** Returns true only when the Markdown was actually inserted into an open note. */
   onInsertMarkdown: (markdown: string) => boolean | Promise<boolean>
@@ -1701,6 +1703,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   className = '',
   inline = false,
   inputActive = true,
+  inkPending = false,
   onSaveDrawing,
   onInsertMarkdown,
   onSettingsChange,
@@ -1807,7 +1810,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
   }
   /** False while a packed page is still becoming strokes, and until its first paint finishes. */
-  const inkReadyRef = useRef(true)
+  const inkReadyRef = useRef(!inkPending)
+  const inkPendingRef = useRef(inkPending)
+  inkPendingRef.current = inkPending
   const inkHydratingRef = useRef(false)
   /**
    * Set while the heavy page this board just loaded has not shown its first
@@ -3312,7 +3317,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? inkWindowShift(held.topPx, topPx, pixelHeight)
       : null
     const markInkPainted = () => {
-      if (!inkHydratingRef.current) markInkReadyRef.current()
+      // The first paint of an empty board is not the note's page while its saved ink is still being read.
+      if (!inkHydratingRef.current && !inkPendingRef.current) markInkReadyRef.current()
       // For the tab snapshot: when the page last showed its ink (an empty page paints nothing worth waiting for).
       if (inline && strokesRef.current.length > 0) boardRef.current?.setAttribute('data-ink-painted-at', String(performance.now()))
     }
@@ -4189,6 +4195,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })()
     return () => { cancelled = true }
   }, [bumpInkRevision, clearRecognitionScope, drawingId, initialDrawingJson, packedInk, setDirty, updateHistoryState])
+
+  // A board opened for a note switch holds no page until the note's ink is read; the pen waits for it (strokes made
+  // meanwhile are kept by the pointer-down and replayed). A read with no ink makes the empty page the note's.
+  useEffect(() => {
+    if (inkPending) {
+      // A read that never answers must not leave the pen dead.
+      const timer = window.setTimeout(() => { if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current() }, 10_000)
+      return () => window.clearTimeout(timer)
+    }
+    if (!initialDrawingJson && !inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
+    return undefined
+  }, [inkPending, initialDrawingJson])
 
   useEffect(() => {
     if (!initialDrawingJson && !mathSolverHistoryRef.current.length) {
@@ -6917,10 +6935,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     traceInkDrop('down')
     if (overlayInert(inline, inputActive) || !overlayHitEnabled(inputActive)) return traceInkDrop('overlay-inert')
     if (hitTestChrome(event.clientX, event.clientY)) return traceInkDrop('chrome')
+    if (inkLoadFailedRef.current) traceInkDrop('load-failed')
     if (inkLoadFailedRef.current) {
       // Said once per press, not silently dropped.
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
-      return traceInkDrop('load-failed')
+      return
     }
     if (!inkReadyRef.current) {
       traceInkDrop('ink-not-ready')

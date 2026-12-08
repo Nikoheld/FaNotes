@@ -248,6 +248,9 @@ try {
     nextFile.push(pdf)
     await waitFor(`Boolean(document.querySelector('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]'))`, 60_000)
     await click('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]')
+    // The previous round's note is still on screen (with its page 2) until the import has opened the new one: settle
+    // on the new note, or the first stroke lands on the old one.
+    await waitFor(`(document.querySelector('.unified-paper')?.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(`${name.replace(/\.pdf$/u, '')} · `)})`, 120_000)
     await settle()
   }
   // What the page knows about a press that painted and saved nothing; printed on failure only.
