@@ -13,6 +13,8 @@ on:
       - 'fanotes/scripts/build-spelling-filters.cjs'
       - 'fanotes/src/lib/spellWasm/**'
       - 'fanotes/src/lib/neuralWordContext.ts'
+      - 'fanotes/src/lib/neuralTextRecognition.ts'
+      - 'fanotes/scripts/check-neural-line-grouping.mjs'
       - 'fanotes/scripts/check-spell*.mjs'
       - 'fanotes/scripts/spelling-quality/**'
       - 'fanotes/scripts/export-school-vocabulary.mjs'
