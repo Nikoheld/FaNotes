@@ -2054,6 +2054,13 @@ export class SyncEngine {
     if (!pending.length) return 0
     this.setState({ progress: { phase: 'pull', done: 0, total: pending.length } })
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
+    // A `.fanote` that is open keeps its edits in a working copy; the host packs the settled ones into the archive when
+    // it scans. Looked at before that, the archive reads as "unchanged here" and the server's version replaces it; the
+    // pack that follows finds both sides changed and keeps a conflict copy for edits that merge. Scan first.
+    if (!this.scanCache && pending.some((entry) => isFanoteSyncPath(idIndex.get(entry.id) ?? ''))) {
+      const scanned = await this.host.scan().catch(() => null)
+      if (scanned) this.scanCache = new Map(scanned.map((entry) => [entry.path, entry]))
+    }
     let done = 0
     let completed = false
     this.foldIndex = null
