@@ -321,6 +321,7 @@ class SchulnetzClient(
         var sawSessionProblem = false
         var oauthPage: String? = null
         var okPages = 0
+        var startUnloaded = false
         var planNote = ""
         var planError = ""
         val captured = linkedMapOf<String, String>()
@@ -360,7 +361,13 @@ class SchulnetzClient(
                 if (label == "stundenplan") planError = error.javaClass.simpleName
                 return ""
             }
-            val classified = classifySchulnetzPage(page.finalUrl.ifBlank { url }, page.body)
+            // A load that ended without a page (timeout, blocked, cancelled) is a failed load, not a
+            // sign-in prompt, even when the Microsoft chain was on a Microsoft host at that moment.
+            val classified = if (ch.fasrv.fanotes.schulnetz.unloadedPage(page.body, page.error)) {
+                ch.fasrv.fanotes.schulnetz.PageClassification(SessionProblem.NONE, "unloaded")
+            } else {
+                classifySchulnetzPage(page.finalUrl.ifBlank { url }, page.body)
+            }
             val timedOut = page.error == "timeout"
             val cancelled = page.error == "cancelled" || page.error == "render-process-gone" || page.error == "main-thread"
             trace("result $label status=${page.status} rule=${classified.rule} class=${classified.problem} bytes=${page.body.length} durationMs=${duration()} timeout=$timedOut cancelled=$cancelled mainThread=$mainThread final=${pageToken(page.finalUrl)} $context")
@@ -383,6 +390,7 @@ class SchulnetzClient(
             }
             if (page.error != null || page.status !in 200..299 || page.body.isBlank()) {
                 errors += "Laden fehlgeschlagen"
+                if (label == "start" && classified.rule == "unloaded") startUnloaded = true
                 return ""
             }
             okPages += 1
@@ -401,7 +409,8 @@ class SchulnetzClient(
             "21312" to "pruefungen",
         )
         for ((pageId, label) in order) {
-            if (sawSessionProblem || oauthPage != null) break
+            // Without the start page the others would only run into the same unfinished load.
+            if (sawSessionProblem || oauthPage != null || startUnloaded) break
             val parents = when (pageId) {
                 "22202", "22108", "21312" -> listOf("21200", "1")
                 else -> listOf("1")

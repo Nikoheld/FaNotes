@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -13,11 +14,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import ch.fasrv.fanotes.schulnetz.SessionProblem
+import ch.fasrv.fanotes.schulnetz.MICROSOFT_SETTLE_MS
+import ch.fasrv.fanotes.schulnetz.SIGN_IN_LOAD_BUDGET_S
 import ch.fasrv.fanotes.schulnetz.bridgeCallAllowed
+import ch.fasrv.fanotes.schulnetz.capturePauseMs
 import ch.fasrv.fanotes.schulnetz.classifySchulnetzPage
 import ch.fasrv.fanotes.schulnetz.cookieNames
 import ch.fasrv.fanotes.schulnetz.isForcedLogoutUrl
 import ch.fasrv.fanotes.schulnetz.isMicrosoftLoginHost
+import ch.fasrv.fanotes.schulnetz.mayRunSignIn
+import ch.fasrv.fanotes.schulnetz.microsoftPageContinues
 import ch.fasrv.fanotes.schulnetz.newBridgeNonce
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.redactSchulnetzSecrets
@@ -158,7 +164,26 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         return slot
     }
 
-    private fun budget(url: String): Long = if (url.contains("pageid=22202")) 12L else 25L
+    /** Seconds a load may take. A load that may run the Microsoft sign-in chain gets longer. */
+    private fun budget(url: String): Long = when {
+        url.contains("pageid=22202") -> 12L
+        mayRunSignIn(url) -> SIGN_IN_LOAD_BUDGET_S
+        else -> 25L
+    }
+
+    /**
+     * Reads the page [delayMs] from now, unless another page started or finished loading meanwhile:
+     * that page schedules its own read. A Microsoft page that only hands over (its script moves on)
+     * is therefore never read as the result while the chain is still running.
+     */
+    private fun scheduleCapture(slot: Slot, delayMs: Long) {
+        val epoch = slot.epoch.get()
+        webHandler.postDelayed({
+            if (slot.generation != generation.get() || slot.done.get()) return@postDelayed
+            if (slot.epoch.get() != epoch) return@postDelayed
+            web?.evaluateJavascript(CAPTURE_JS.replace("GEN", slot.nonce), null)
+        }, delayMs)
+    }
 
     private fun await(slot: Slot, url: String): LoadedPage {
         val completed = try {
@@ -209,6 +234,13 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
     private fun client(slot: Slot, requested: String) = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url?.toString().orEmpty()
+            // A frame inside the page (Microsoft's own SSO probes, embedded widgets) is blocked when it
+            // is not allowed, but it does not end the page's load.
+            if (!request.isForMainFrame) {
+                val blocked = isForcedLogoutUrl(target) || !navigationAllowed(target)
+                if (blocked) log.info("blocked frame navigation host=${runCatching { URI(target).host }.getOrNull().orEmpty()}")
+                return blocked
+            }
             if (isForcedLogoutUrl(target)) {
                 log.info("blocked logout navigation url=${redactSchulnetzSecrets(target)}")
                 finish(slot, LoadedPage(requested, target, 0, "", "logout-blocked"))
@@ -233,9 +265,16 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             }
         }
 
+        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            if (slot.generation != generation.get() || slot.done.get()) return
+            // A new page replaces the one a pending read waits for.
+            slot.epoch.incrementAndGet()
+        }
+
         override fun onPageFinished(view: WebView, finished: String) {
             if (slot.generation != generation.get() || slot.done.get()) return
             slot.finalUrl = finished
+            slot.epoch.incrementAndGet()
             val token = slot.bumps.incrementAndGet()
             val timetable = slot.requested.contains("pageid=22202")
             if (timetable && token > 3) {
@@ -244,12 +283,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
                 finish(slot, LoadedPage(slot.requested, finished, slot.status, "", "cancelled"))
                 return
             }
-            val pause = if (timetable) 1600L else 350L
-            webHandler.postDelayed({
-                if (slot.generation != generation.get() || slot.done.get()) return@postDelayed
-                if (slot.bumps.get() != token) return@postDelayed
-                view.evaluateJavascript(CAPTURE_JS.replace("GEN", slot.nonce), null)
-            }, pause)
+            // A Microsoft page gets seconds, not milliseconds: its script may still reload or submit.
+            scheduleCapture(slot, capturePauseMs(finished, timetable))
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -329,7 +364,15 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         fun endHtml(gen: String) {
             val slot = pending ?: return
             if (!same(gen)) return
-            finish(slot, LoadedPage(slot.requested, slot.finalUrl.ifBlank { slot.requested }, slot.status, buffer.toString(), slot.error, slot.note))
+            val url = slot.finalUrl.ifBlank { slot.requested }
+            val html = buffer.toString()
+            // The form that hands the sign-in back to the school submits itself: wait for the school page.
+            if (microsoftPageContinues(url, html)) {
+                log.info("microsoft page continues page=${pageToken(url)} waitMs=$MICROSOFT_SETTLE_MS")
+                scheduleCapture(slot, MICROSOFT_SETTLE_MS)
+                return
+            }
+            finish(slot, LoadedPage(slot.requested, url, slot.status, html, slot.error, slot.note))
         }
 
         @JavascriptInterface
@@ -358,6 +401,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         val latch = CountDownLatch(1)
         val done = AtomicBoolean(false)
         val bumps = AtomicInteger()
+        /** Counts page starts and finishes; a scheduled read runs only when nothing moved since. */
+        val epoch = AtomicInteger()
         @Volatile var status: Int = 200
         @Volatile var finalUrl: String = ""
         @Volatile var error: String? = null
