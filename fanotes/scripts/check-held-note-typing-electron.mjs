@@ -197,6 +197,21 @@ try {
       for (const type of ['pointerdown', 'click', 'keydown']) document.addEventListener(type, (event) => { const e = event.target; log(`${type} on ${e?.tagName}.${String(e?.className).slice(0, 25)} ${type === 'keydown' ? event.key : ''} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 18)}`) }, true)
       new MutationObserver(() => { const c = document.querySelector('.cm-content'); const txt = c?.textContent ?? ''; const now = txt.includes('Tinte Absatz') ? 'Tinte' : txt.includes('Lang Absatz') ? 'Lang' : txt ? 'other' : 'none'; if (window.__last !== now) { window.__last = now; log(`editor shows ${now}, focus in editor=${Boolean(document.activeElement?.closest?.('.cm-content'))}`) } }).observe(document.body, { childList: true, subtree: true, characterData: true })
     })
+    // What every key did (page side, always on): the next CI run says which way a lost key went.
+    await page.evaluate(() => {
+      const t0 = performance.now()
+      const sink = window.__handoffTrace = []
+      const log = (what) => sink.push(`${Math.round(performance.now())}ms ${what}`)
+      window.__handoffT0 = t0
+      if (window.__handoffProbe) return
+      window.__handoffProbe = true
+      const describe = (event) => { const t = event.target; return `${t?.tagName}.${String(t?.className).slice(0, 12)} sel=${document.getSelection()?.rangeCount} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 12)}` }
+      window.addEventListener('keydown', (event) => { window.__handoffTrace.push(`${Math.round(performance.now())}ms keydown ${event.key} ${describe(event)} prevented=${event.defaultPrevented}`) }, false)
+      window.addEventListener('beforeinput', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms beforeinput ${event.data}`), true)
+      window.addEventListener('input', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms input ${event.data}`), true)
+      window.addEventListener('focusin', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms focusin ${event.target?.tagName}.${String(event.target?.className).slice(0, 12)}`), true)
+      window.addEventListener('focusout', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms focusout ${event.target?.tagName}.${String(event.target?.className).slice(0, 12)}`), true)
+    })
     await page.locator('.note-tab-main', { hasText: 'Tinte' }).first().click()
     const overlay = await page.evaluate(() => document.querySelectorAll('.tab-snapshot').length)
     if (process.env.HELD_WAIT) await sleep(Number(process.env.HELD_WAIT))
@@ -221,6 +236,7 @@ try {
     const inPrevious = [...word].reduce((n, _c, i) => (previous.includes(word.slice(0, i + 1)) ? i + 1 : n), 0)
     const inNew = [...word].reduce((n, _c, i) => (text.includes(word.slice(word.length - i - 1)) ? i + 1 : n), 0)
     const lost = Math.max(0, word.length - inPrevious - inNew)
+    if (lost > 0) console.log('HANDOFF TRACE', JSON.stringify(await page.evaluate(() => window.__handoffTrace), null, 1))
     ok(`typing right after the switch, round ${round}: ${MAX_LOST === 0 ? 'no' : `at most ${MAX_LOST}`} typed character lost`, lost <= MAX_LOST, `${inPrevious} of ${word.length} characters in the previous note, ${inNew} in the new one (${lost} lost${inPrevious + inNew < word.length ? `: "${word.slice(inPrevious, word.length - inNew)}" in neither` : ''})`)
   }
   // A switch from a focused text note to a PDF mounts no text editor: single-key shortcuts of the PDF view must not be swallowed.

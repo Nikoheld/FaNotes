@@ -137,7 +137,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
-import { HANDOFF_CATCH_MS, textEditorArrived, textEditorExpected } from '../lib/editorHandoff'
+import { HANDOFF_CATCH_MS, textEditorArrived, textEditorExpected, traceHandoff } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -1149,7 +1149,7 @@ const compositionFormats = new WeakMap<EditorView, { pos: number; pending: Pendi
 const selectionBeforeKey = EditorView.domEventHandlers({
   keydown: (_event, view) => {
     const selection = (view.root as Document | ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? null
-    if (selection && selection.rangeCount === 0 && view.hasFocus) view.focus()
+    if (selection && selection.rangeCount === 0 && view.hasFocus) { traceHandoff(`key ${_event instanceof KeyboardEvent ? _event.key : '?'} without a selection`); view.focus() }
     return false
   },
 })
@@ -1950,6 +1950,7 @@ const catchKeysInTheGap = (event: KeyboardEvent) => {
   if (target instanceof HTMLElement && target !== document.body && target.closest('input, textarea, [contenteditable=true], .cm-content')) return
   if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
   event.preventDefault()
+  traceHandoff(`caught ${event.key}`)
   typedInTheGap.push(event.key)
 }
 
@@ -2364,6 +2365,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // The editor is rebuilt for every note it shows. A user who clicked into the previous note and types on while the next
     // one is being mounted (a tab switch, a slow machine) had focus dropped to the page body with the old editor, and every
     // key after that was lost. The new editor takes the focus over when the old one had it a moment ago.
+    traceHandoff(`mount active=${document.activeElement?.tagName} held=${typedInTheGap.join('')} sincedrop=${Math.round(performance.now() - lastEditorFocusDroppedAt)}`)
     textEditorArrived()
     if (performance.now() - lastEditorFocusDroppedAt < HANDOFF_CATCH_MS && (!document.activeElement || document.activeElement === document.body)) {
       view.focus()
@@ -2398,6 +2400,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       viewRef.current = null
       rememberHistoryState(notePath, view.state)
       // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
+      traceHandoff(`cleanup hasFocus=${view.hasFocus} expected=${textEditorExpected()} active=${document.activeElement?.tagName}`)
       if (view.hasFocus && textEditorExpected()) {
         lastEditorFocusDroppedAt = performance.now()
         typedInTheGap = []

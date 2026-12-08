@@ -21,3 +21,9 @@ export const expectTextEditor = (willMountEditor: boolean) => {
 export const textEditorExpected = () => performance.now() - announcedAt < ANNOUNCEMENT_MS
 /** The expected editor mounted (or the switch is known to end without one). */
 export const textEditorArrived = () => { announcedAt = -Infinity }
+
+/** Lets the held-note-typing check follow a key through the hand-over: it sets `window.__handoffTrace` to an array. */
+export const traceHandoff = (what: string) => {
+  const sink = (window as unknown as { __handoffTrace?: string[] }).__handoffTrace
+  if (Array.isArray(sink)) sink.push(`${Math.round(performance.now())}ms ${what}`)
+}
