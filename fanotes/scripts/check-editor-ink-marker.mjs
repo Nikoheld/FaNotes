@@ -151,6 +151,17 @@ try {
     assert.deepEqual(ids(other.doc), ['neu1'])
     healthy(other, ['neu1'])
   })
+  await test('a remembered caret inside a marker snaps to its nearer edge', () => {
+    const doc = `Vor\n${MARK}\nNach`
+    const from = doc.indexOf('<!--')
+    const to = from + MARK.length
+    assert.equal(im.snapOutOfInkMarkers(doc, from + 3), from)
+    assert.equal(im.snapOutOfInkMarkers(doc, to - 3), to)
+    assert.equal(im.snapOutOfInkMarkers(doc, from), from)
+    assert.equal(im.snapOutOfInkMarkers(doc, to), to)
+    assert.equal(im.snapOutOfInkMarkers(doc, 2), 2)
+    assert.equal(im.snapOutOfInkMarkers('kein Marker <!-- Kommentar --> hier', 15), 15)
+  })
   await test('a damaged piece pasted next to the marker is dropped', () => {
     const e = make(`‸${MARK}`)
     e.paste('x <!-- fanotes-ink:abc')
@@ -332,6 +343,19 @@ try {
           await page.close()
         })
       }
+      await test('browser: a caret remembered inside the anchor is restored outside it', async () => {
+        const at = note.indexOf(MARK) + 10
+        const path = 'Test/Handschrift.md'
+        const page = await browser.newPage({ viewport: { width: 960, height: 560 } })
+        await page.addInitScript(([key, value]) => window.localStorage.setItem(key, value), ['fanotes.noteCaret.v1', JSON.stringify({ [path]: { anchor: at, head: at + 20 } })])
+        await page.goto(`${base}?${new URLSearchParams({ content: note, path, marks: '0' })}`)
+        await page.waitForSelector('.cm-content', { timeout: 60000 })
+        await page.waitForTimeout(300)
+        const from = note.indexOf(MARK)
+        const selection = await page.evaluate(() => window.__selection())
+        for (const position of selection) assert.ok(position <= from || position >= from + MARK.length, `caret inside the anchor at ${position}`)
+        await page.close()
+      })
       await test('browser: a note with a damaged anchor opens repaired, never shows it', async () => {
         const { page } = await open({ content: `# Titel\n\nText\n<!-- fanotes-ink:${ID}\nEnde\n` })
         const doc = await page.evaluate(() => window.__text())

@@ -18,6 +18,7 @@ const w = window as unknown as Record<string, unknown>
 w.__text = () => view().state.doc.toString()
 w.__setSelection = (anchor: number, head = anchor) => view().dispatch({ selection: { anchor, head } })
 w.__head = () => view().state.selection.main.head
+w.__selection = () => [view().state.selection.main.anchor, view().state.selection.main.head]
 
 function Harness() {
   const [showMarks, setShowMarks] = useState(params.get('marks') === '1')
@@ -40,6 +41,7 @@ function Harness() {
       <MarkdownEditor
         ref={(handle) => { editor = handle }}
         content={initial}
+        notePath={params.get('path') ?? undefined}
         onChange={() => undefined}
         onSave={() => undefined}
         settings={{ ...DEFAULT_SETTINGS, theme: theme as never, showFormattingMarks: showMarks }}
