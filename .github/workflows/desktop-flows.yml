@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
+      - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
