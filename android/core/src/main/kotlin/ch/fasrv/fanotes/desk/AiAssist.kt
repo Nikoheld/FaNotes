@@ -194,6 +194,9 @@ fun aiActionText(action: String, instruction: String): String = when (action) {
 }
 
 /** Drop a leading think block and one outer markdown fence. */
+/** A preview was computed from [source]; once the note differs, applying it would drop later edits. */
+fun aiPreviewOutdated(source: String?, current: String): Boolean = source != null && source != current
+
 fun unwrapAiMarkdown(value: String): String {
     var output = stripReasoning(value)
     val fence = Regex("""^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$""", RegexOption.IGNORE_CASE).find(output)
