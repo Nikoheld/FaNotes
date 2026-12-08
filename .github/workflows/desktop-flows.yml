@@ -101,8 +101,168 @@ jobs:
           cache: npm
           cache-dependency-path: fanotes/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          command -v xclip || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xclip) || echo "::warning::no xclip: the X11 clipboard part of the PDF pictures check is skipped"
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Desktop flows
+        run: npm run check:desktop-flows || { echo "::warning::desktop flows failed once; retrying"; npm run check:desktop-flows; }
+      - name: Spelling quality (Swiss text, autocorrect, Backspace undo) while typing
+        run: npm run check:spelling-quality-desktop || { echo "::warning::spelling quality check failed once; retrying"; npm run check:spelling-quality-desktop; }
+      - name: Book pop-out alone, PDF view writes no sidecar, broken PDF counter, reset keeps sync (QA D-5/D-6/D-32/D-40/D-41)
+        run: npm run check:qa-desktop-ui || { echo "::warning::desktop ui check failed once; retrying"; npm run check:qa-desktop-ui; }
+      - name: Pen shortcuts and lasso in the real app (QoL night)
+        run: npm run check:qol-night-pen-3-electron || { echo "::warning::pen shortcuts check failed once; retrying"; npm run check:qol-night-pen-3-electron; }
+      - name: Lasso box math (eight grips, mirror through zero, proportions, page edges)
+        run: npm run check:select-lasso
+      - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
+        run: npm run check:pen-bindings && (npm run check:pen-buttons-electron || { echo "::warning::pen buttons check failed once; retrying"; npm run check:pen-buttons-electron; })
+      - name: Share presence avatars
+        run: npm run check:share-presence
+      - name: Ink and PDF note export (vector PDF, DOCX)
+        run: npm run check:ink-vector-export && (npm run check:ink-export || { echo "::warning::ink export check failed once; retrying"; npm run check:ink-export; })
+      - name: Pictures and documents on the sheet (no worksheet bar)
+        run: npm run check:sheet-images || { echo "::warning::sheet images check failed once; retrying"; npm run check:sheet-images; }
+      - name: PDF note text boxes and ink stay visible with a pasted picture, after restart and reload
+        run: npm run check:pdf-text-boxes-worksheet || { echo "::warning::pdf text boxes with worksheet check failed once; retrying"; npm run check:pdf-text-boxes-worksheet; }
+      - name: Pictures on PDF notes (unit)
+        run: npm run check:pdf-pictures-unit
+      - name: Customizable toolbars with per-folder profiles (dialog, folder menu, subfolders, rename, hidden shortcuts)
+        run: npm run check:toolbar-profiles-flow || { echo "::warning::toolbar profiles flow failed once; retrying"; npm run check:toolbar-profiles-flow; }
+      - name: Toolbar customizer drag and drop (live preview, palette, bar, menu, reorder, keyboard)
+        run: npm run check:toolbar-dnd-flow || { echo "::warning::toolbar dnd flow failed once; retrying"; npm run check:toolbar-dnd-flow; }
+      - name: Handwriting on a long PDF note survives closing and reopening it (sheet taller than the writing page cap)
+        run: npm run check:pdf-ink-tall-sheet || { echo "::warning::pdf ink tall sheet failed once; retrying"; npm run check:pdf-ink-tall-sheet; }
+      - name: Password protected PDF note (refused password is reported, right one opens, default export hands out the file)
+        run: npm run check:pdf-encrypted-desktop || { echo "::warning::pdf encrypted check failed once; retrying"; npm run check:pdf-encrypted-desktop; }
+      - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
+        run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
+      - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
+        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:i18n-user-content && npm run check:ui-text-dynamic && npm run check:i18n-translate && npm run check:settings-search
+      - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
+        run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
+      - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
+        run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
+      - name: Hyperlinks (notes, text boxes and PDF pages open web addresses, notes, headings and PDF pages)
+        run: npm run check:hyperlinks || { echo "::warning::hyperlinks check failed once; retrying"; npm run check:hyperlinks; }
+      - name: PDF reopens where it was left, also after a find match (camera remembered)
+        run: npm run check:pdf-reading-spot-find || { echo "::warning::pdf reading spot check failed once; retrying"; npm run check:pdf-reading-spot-find; }
+      - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
+        run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
+      - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
+        run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
+
+  flows-b:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          command -v xclip || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xclip) || echo "::warning::no xclip: the X11 clipboard part of the PDF pictures check is skipped"
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Desktop shell checks (accelerators, updater and packaging guards)
         run: node scripts/check-desktop-shell.mjs
+      - name: Lasso drag of a heavy pasted selection stays smooth (long tasks, frames, one commit)
+        run: npm run check:lasso-paste-drag-electron || { echo "::warning::lasso paste drag check failed once; retrying"; npm run check:lasso-paste-drag-electron; }
+      - name: Stretching handwriting with the lasso keeps it sharp (exact points, kept widths, sharp mid-gesture frame)
+        run: npm run check:lasso-quality-electron || { echo "::warning::lasso quality check failed once; retrying"; npm run check:lasso-quality-electron; }
+      - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
+        run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
+      - name: Pen configurator from the keyboard (focus trap, Enter picks a key and an action, Escape cancels learning, then closes)
+        run: npm run check:pen-configurator-keyboard || { echo "::warning::pen configurator keyboard check failed once; retrying"; npm run check:pen-configurator-keyboard; }
+      - name: Marker seams, width memory and hairline pen widths
+        run: npm run check:pen-marker && (npm run check:pen-marker-electron || { echo "::warning::pen marker check failed once; retrying"; npm run check:pen-marker-electron; })
+      - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)
+        run: npm run check:ui-cleanup-electron || { echo "::warning::ui cleanup check failed once; retrying"; npm run check:ui-cleanup-electron; }
+      - name: Note export (PDF and Word through the real dialog)
+        run: npm run check:note-export || { echo "::warning::note export check failed once; retrying"; npm run check:note-export; }
+      - name: Windows symbol panel (Win+.) text reaches every text surface (insertText, IME composition, window blur)
+        run: npm run check:symbol-panel-input || { echo "::warning::symbol panel input check failed once; retrying"; npm run check:symbol-panel-input; }
+      - name: Insert PDF into a note (page ranges, marker line, cut and append pages; unit)
+        run: npm run check:pdf-insert
+      - name: PDF render speed and sharpness (first page, long tasks while scrolling and zooming, sharp at 800 %) and zoom limit migration
+        run: |
+          npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
+          npm run check:zoom-max-migration
+      - name: Text in deine Handschrift (dialog, empty state, insert, undo)
+        run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
+      - name: Word and PowerPoint files (convert to PDF note, reuse, changed original, zip bombs)
+        run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
+      - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
+        run: npm run check:qol-shell
+      - name: Export and print QoL checks
+        run: npm run check:qol-night-export && (npm run check:qol-night-export-desktop || { echo "::warning::export qol check failed once; retrying"; npm run check:qol-night-export-desktop; })
+      - name: Tab switch speed (text, ink, PDF within a time budget) and opening collapsible sections in every input mode
+        run: npm run check:switch-sections || { echo "::warning::switch sections check failed once; retrying"; npm run check:switch-sections; }
+      - name: Close all notes (tab bar button, shortcut, restore)
+        run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
+      - name: Empty states (empty folder, search without results)
+        run: npm run check:qol-night-onboarding-desktop || { echo "::warning::onboarding qol check failed once; retrying"; npm run check:qol-night-onboarding-desktop; }
+      - name: Tree sidecars (stem-group guard, history and OCR sidecars with rename, trash undo, folder duplicate)
+        run: npm run check:tree-sidecars
+      - name: Find bar unit checks (match label, shortcuts, floating CSS)
+        run: npm run check:editor-find
+      - name: PDF find unit checks (pattern validation, regex replace, replace all)
+        run: npm run check:pdf-find
+      - name: Long PDF performance unit checks (recognition waits and stops early, zoom bitmaps, page re-renders)
+        run: npm run check:large-pdf-perf
+      - name: PDF QoL unit checks (zoom presets, jump history, answer-box Tab order)
+        run: npm run check:qol-night-pdf
+      - name: PDF QoL in the real app (zoom menu, jump history, Space paging)
+        run: npm run check:qol-night-pdf-desktop || { echo "::warning::pdf qol check failed once; retrying"; npm run check:qol-night-pdf-desktop; }
+      - name: Theme consistency (no new hard-coded colours)
+        run: npm run check:theme-consistency
+      - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
+        run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
+      - name: Subject book import names the book after the picked file
+        run: npm run check:import-subject-book
+      - name: Settings dialog keeps the last opened note (a saved copy must not roll it back)
+        run: npm run check:settings-last-note || { echo "::warning::settings last note check failed once; retrying"; npm run check:settings-last-note; }
+      - name: Section height handle and move grip in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
+        run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }
+
+  flows-c:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)
@@ -118,151 +278,47 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Vault path stays in config.json (migration start, SIGKILL, recovery of a null config; QA D-1)
         run: npm run check:vault-path-persist || { echo "::warning::vault path check failed once; retrying"; npm run check:vault-path-persist; }
-      - name: Desktop flows
-        run: npm run check:desktop-flows || { echo "::warning::desktop flows failed once; retrying"; npm run check:desktop-flows; }
       - name: Spelling languages (German, French, vocabulary pairs, Italian) while typing
         run: npm run check:spelling-languages-desktop || { echo "::warning::spelling languages check failed once; retrying"; npm run check:spelling-languages-desktop; }
       - name: File handling (save keeps mode and hard links, hidden names, folder links, load retry; QA D-11/D-31/D-33/D-35..D-39)
         run: npm run check:qa-desktop-files || { echo "::warning::file handling check failed once; retrying"; npm run check:qa-desktop-files; }
-      - name: Spelling quality (Swiss text, autocorrect, Backspace undo) while typing
-        run: npm run check:spelling-quality-desktop || { echo "::warning::spelling quality check failed once; retrying"; npm run check:spelling-quality-desktop; }
-      - name: Book pop-out alone, PDF view writes no sidecar, broken PDF counter, reset keeps sync (QA D-5/D-6/D-32/D-40/D-41)
-        run: npm run check:qa-desktop-ui || { echo "::warning::desktop ui check failed once; retrying"; npm run check:qa-desktop-ui; }
       - name: Pen shortcuts and lasso bookkeeping (QoL night)
         run: npm run check:qol-night-pen-3
-      - name: Pen shortcuts and lasso in the real app (QoL night)
-        run: npm run check:qol-night-pen-3-electron || { echo "::warning::pen shortcuts check failed once; retrying"; npm run check:qol-night-pen-3-electron; }
-      - name: Lasso box math (eight grips, mirror through zero, proportions, page edges)
-        run: npm run check:select-lasso
       - name: Lasso box in the real app (grips, mirror, move, nudge, undo, saved note)
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
-      - name: Lasso drag of a heavy pasted selection stays smooth (long tasks, frames, one commit)
-        run: npm run check:lasso-paste-drag-electron || { echo "::warning::lasso paste drag check failed once; retrying"; npm run check:lasso-paste-drag-electron; }
-      - name: Stretching handwriting with the lasso keeps it sharp (exact points, kept widths, sharp mid-gesture frame)
-        run: npm run check:lasso-quality-electron || { echo "::warning::lasso quality check failed once; retrying"; npm run check:lasso-quality-electron; }
       - name: Inserted sections, text boxes, links and pictures stay put at the first stroke near an edge
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
-      - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
-        run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
         run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
         run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
-      - name: Pen configurator from the keyboard (focus trap, Enter picks a key and an action, Escape cancels learning, then closes)
-        run: npm run check:pen-configurator-keyboard || { echo "::warning::pen configurator keyboard check failed once; retrying"; npm run check:pen-configurator-keyboard; }
-      - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
-        run: npm run check:pen-bindings && (npm run check:pen-buttons-electron || { echo "::warning::pen buttons check failed once; retrying"; npm run check:pen-buttons-electron; })
-      - name: Marker seams, width memory and hairline pen widths
-        run: npm run check:pen-marker && (npm run check:pen-marker-electron || { echo "::warning::pen marker check failed once; retrying"; npm run check:pen-marker-electron; })
-      - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)
-        run: npm run check:ui-cleanup-electron || { echo "::warning::ui cleanup check failed once; retrying"; npm run check:ui-cleanup-electron; }
-      - name: Share presence avatars
-        run: npm run check:share-presence
       - name: Note export (unit)
         run: npm run check:note-export-unit
-      - name: Note export (PDF and Word through the real dialog)
-        run: npm run check:note-export || { echo "::warning::note export check failed once; retrying"; npm run check:note-export; }
-      - name: Ink and PDF note export (vector PDF, DOCX)
-        run: npm run check:ink-vector-export && (npm run check:ink-export || { echo "::warning::ink export check failed once; retrying"; npm run check:ink-export; })
-      - name: Pictures and documents on the sheet (no worksheet bar)
-        run: npm run check:sheet-images || { echo "::warning::sheet images check failed once; retrying"; npm run check:sheet-images; }
-      - name: PDF note text boxes and ink stay visible with a pasted picture, after restart and reload
-        run: npm run check:pdf-text-boxes-worksheet || { echo "::warning::pdf text boxes with worksheet check failed once; retrying"; npm run check:pdf-text-boxes-worksheet; }
-      - name: Pictures on PDF notes (unit)
-        run: npm run check:pdf-pictures-unit
       - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
         run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
-      - name: Customizable toolbars with per-folder profiles (dialog, folder menu, subfolders, rename, hidden shortcuts)
-        run: npm run check:toolbar-profiles-flow || { echo "::warning::toolbar profiles flow failed once; retrying"; npm run check:toolbar-profiles-flow; }
-      - name: Toolbar customizer drag and drop (live preview, palette, bar, menu, reorder, keyboard)
-        run: npm run check:toolbar-dnd-flow || { echo "::warning::toolbar dnd flow failed once; retrying"; npm run check:toolbar-dnd-flow; }
-      - name: Windows symbol panel (Win+.) text reaches every text surface (insertText, IME composition, window blur)
-        run: npm run check:symbol-panel-input || { echo "::warning::symbol panel input check failed once; retrying"; npm run check:symbol-panel-input; }
-      - name: Insert PDF into a note (page ranges, marker line, cut and append pages; unit)
-        run: npm run check:pdf-insert
       - name: Insert PDF into a note (drop, paste, menu, range, pictures, undo, rename, export, handwriting note, PDF note append and restore)
         run: npm run check:pdf-insert-desktop || { echo "::warning::pdf insert check failed once; retrying"; npm run check:pdf-insert-desktop; }
       - name: Worksheet follow-ups (export, replace keeps marks, removal on quit)
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
       - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)
         run: npm run check:large-pdf-desktop || { echo "::warning::large pdf check failed once; retrying"; npm run check:large-pdf-desktop; }
-      - name: PDF render speed and sharpness (first page, long tasks while scrolling and zooming, sharp at 800 %) and zoom limit migration
-        run: |
-          npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
-          npm run check:zoom-max-migration
-      - name: Handwriting on a long PDF note survives closing and reopening it (sheet taller than the writing page cap)
-        run: npm run check:pdf-ink-tall-sheet || { echo "::warning::pdf ink tall sheet failed once; retrying"; npm run check:pdf-ink-tall-sheet; }
-      - name: Password protected PDF note (refused password is reported, right one opens, default export hands out the file)
-        run: npm run check:pdf-encrypted-desktop || { echo "::warning::pdf encrypted check failed once; retrying"; npm run check:pdf-encrypted-desktop; }
       - name: Background text recognition stays gentle (at most about one core, no long tasks while scrolling, second open reads nothing)
         run: npm run check:ocr-throttle || { echo "::warning::ocr throttle check failed once; retrying"; npm run check:ocr-throttle; }
-      - name: Text in deine Handschrift (dialog, empty state, insert, undo)
-        run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)
         run: npm run check:ai-actions-flow || { echo "::warning::ai actions flow failed once; retrying"; npm run check:ai-actions-flow; }
       - name: AI providers (keys survive restart, update and reset; AI card inside the window and draggable; default, order, fallback; subscription CLIs)
         run: npm run check:ai-providers-e2e || { echo "::warning::ai providers e2e failed once; retrying"; npm run check:ai-providers-e2e; }
-      - name: Word and PowerPoint files (convert to PDF note, reuse, changed original, zip bombs)
-        run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
-      - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
-        run: npm run check:qol-shell
-      - name: Export and print QoL checks
-        run: npm run check:qol-night-export && (npm run check:qol-night-export-desktop || { echo "::warning::export qol check failed once; retrying"; npm run check:qol-night-export-desktop; })
       - name: Organisation QoL checks
         run: npm run check:qol-night-organisation-desktop || { echo "::warning::organisation qol check failed once; retrying"; npm run check:qol-night-organisation-desktop; }
       - name: Calendar and tasks QoL checks
         run: npm run check:qol-night-calendar-desktop || { echo "::warning::calendar qol check failed once; retrying"; npm run check:qol-night-calendar-desktop; }
       - name: Kanti+ schedule in the calendar and notifications (fake Kanti+ source)
         run: npm run check:school-kanti && (npm run check:school-kanti-desktop || { echo "::warning::kanti+ calendar check failed once; retrying"; npm run check:school-kanti-desktop; })
-      - name: Tab switch speed (text, ink, PDF within a time budget) and opening collapsible sections in every input mode
-        run: npm run check:switch-sections || { echo "::warning::switch sections check failed once; retrying"; npm run check:switch-sections; }
-      - name: Close all notes (tab bar button, shortcut, restore)
-        run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
-      - name: Empty states (empty folder, search without results)
-        run: npm run check:qol-night-onboarding-desktop || { echo "::warning::onboarding qol check failed once; retrying"; npm run check:qol-night-onboarding-desktop; }
-      - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
-        run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
-      - name: Tree sidecars (stem-group guard, history and OCR sidecars with rename, trash undo, folder duplicate)
-        run: npm run check:tree-sidecars
-      - name: Find bar unit checks (match label, shortcuts, floating CSS)
-        run: npm run check:editor-find
-      - name: PDF find unit checks (pattern validation, regex replace, replace all)
-        run: npm run check:pdf-find
-      - name: Long PDF performance unit checks (recognition waits and stops early, zoom bitmaps, page re-renders)
-        run: npm run check:large-pdf-perf
-      - name: PDF QoL unit checks (zoom presets, jump history, answer-box Tab order)
-        run: npm run check:qol-night-pdf
-      - name: PDF QoL in the real app (zoom menu, jump history, Space paging)
-        run: npm run check:qol-night-pdf-desktop || { echo "::warning::pdf qol check failed once; retrying"; npm run check:qol-night-pdf-desktop; }
       - name: Main-process unit tests (folder locations, ink OCR host, add-on store, PDFium sidecar)
         run: npm run check:main-units
-      - name: Theme consistency (no new hard-coded colours)
-        run: npm run check:theme-consistency
-      - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
-        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:i18n-user-content && npm run check:ui-text-dynamic && npm run check:i18n-translate && npm run check:settings-search
-      - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
-        run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
-      - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
-        run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
-      - name: Subject book import names the book after the picked file
-        run: npm run check:import-subject-book
-      - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
-        run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
-      - name: Hyperlinks (notes, text boxes and PDF pages open web addresses, notes, headings and PDF pages)
-        run: npm run check:hyperlinks || { echo "::warning::hyperlinks check failed once; retrying"; npm run check:hyperlinks; }
-      - name: PDF reopens where it was left, also after a find match (camera remembered)
-        run: npm run check:pdf-reading-spot-find || { echo "::warning::pdf reading spot check failed once; retrying"; npm run check:pdf-reading-spot-find; }
       - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)
         run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
-      - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
-        run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
-      - name: Settings dialog keeps the last opened note (a saved copy must not roll it back)
-        run: npm run check:settings-last-note || { echo "::warning::settings last note check failed once; retrying"; npm run check:settings-last-note; }
-      - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
-        run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
-      - name: Section height handle and move grip in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
-        run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }
