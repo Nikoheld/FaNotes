@@ -116,7 +116,7 @@ assert.doesNotMatch(app, /pendingWrites\.current\.set\(path, writePageStatsIntoN
 assert.match(main, /fanotes:read-famd-ink/u)
 assert.match(main, /fanotes:import-pdf-note/u)
 assert.match(main, /writeFamdCompanion/u)
-assert.match(main, /omitFamdCompanions/u)
+assert.match(fs.readFileSync(path.join(__dirname, '..', 'electron', 'tree-reader.cjs'), 'utf8'), /omitFamdCompanions/u)
 assert.match(preload, /readFamdInk:\s*\(relativePath\)/u)
 assert.match(app, /readFamdInk/u)
 assert.match(app, /noteRelativePath/u)
