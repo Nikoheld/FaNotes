@@ -125,6 +125,11 @@ try {
           '**Titel**\n\nZweiter Absatz',
         )
         assert.equal(await convert('<b style="font-weight:normal"><h2>Kopf</h2><ul><li>a</li><li>b</li></ul></b>'), '## Kopf\n\n- a\n- b')
+        // A bold or italic wrapper around blocks keeps its formatting on each block (Docs' normal-weight wrapper adds none).
+        assert.equal(await convert('<b><p>Eins</p><p>Zwei</p></b>'), '**Eins**\n\n**Zwei**')
+        assert.equal(await convert('<i><p>Eins</p><ul><li>a</li><li>b</li></ul></i>'), '*Eins*\n\n- *a*\n- *b*')
+        assert.equal(await convert('<span style="font-weight:700"><h2>Kopf</h2><p>Text<br>mehr</p><pre>code</pre></span>'), '## Kopf\n\n**Text**  \n**mehr**\n\n```\ncode\n```')
+        assert.equal(await convert('<b><p><b>schon</b> fett</p></b>'), '**schon fett**')
         // Word: a second-level item under a numbered item is indented to the content column (three columns).
         const word = (level, marker, text) => `<p style='mso-list:l0 level${level} lfo1'><span style='mso-list:Ignore'>${marker}</span>${text}</p>`
         assert.equal(await convert(word(1, '1.', 'Eins') + word(2, 'a.', 'Unter') + word(1, '2.', 'Zwei')), '1. Eins\n   1. Unter\n1. Zwei')
