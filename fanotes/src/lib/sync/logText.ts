@@ -28,6 +28,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Synchronisierung angehalten.', 'Sync stopped.'],
   ['Sync fehlgeschlagen.', 'Sync failed.'],
+  ['Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen.', 'The server returned weaker key parameters than this account has used so far. Sign-in was cancelled for security reasons.'],
   ['Der Server bremst kurz. Der Sync geht in {n1} s weiter.', 'The server is slowing requests down briefly. Sync resumes in {n1} s.'],
   ['Ein Eintrag konnte nicht übernommen werden und wird später erneut versucht ({c1}).', 'An entry could not be applied and will be retried later ({c1}).'],
   ['„{p1}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.', '“{p1}” was deleted elsewhere but changed here – the local version stays.'],

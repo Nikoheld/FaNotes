@@ -1919,6 +1919,7 @@
   "Der Server antwortet nur dir selbst: über stdio nur dem Programm, das ihn startet, über HTTP nur auf 127.0.0.1 mit Token.": "Le serveur ne répond qu’à toi : via stdio uniquement au programme qui le lance, via HTTP uniquement sur 127.0.0.1 avec un jeton.",
   "Der Server hat das neue Notizformat noch nicht freigegeben.": "Le serveur n’a pas encore activé le nouveau format de note.",
   "Der Server hat die Datei abgelehnt.": "Le serveur a refusé le fichier.",
+  "Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen.": "Le serveur a fourni des paramètres de clé plus faibles que ceux utilisés jusqu'ici par ce compte. La connexion a été annulée pour des raisons de sécurité.",
   "Der Server hat unbrauchbare Schlüsselparameter geliefert.": "Le serveur a fourni des paramètres de clé inutilisables.",
   "Der Server ist erreichbar, aber es wurde kein Sprachmodell gefunden. Lade zuerst ein Modell herunter.": "Le serveur est accessible, mais aucun modèle de langage n’a été trouvé. Télécharge d’abord un modèle.",
   "Der Server ist nicht erreichbar.": "Le serveur est inaccessible.",

@@ -2,6 +2,8 @@ package ch.fasrv.fanotes.sync
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SyncCryptoTest {
@@ -21,6 +23,29 @@ class SyncCryptoTest {
         val blob = encryptBytes(keys, "ab".repeat(32), "Hello FaNotes".toByteArray(), ByteArray(12) { 3 })
         assertEquals("AwMDAwMDAwMDAwMDa/u/TOb07+9QYg68DCSB96NbrivviPmQKONRz4I=", toBase64(blob))
         assertEquals("Hello FaNotes", decryptBytes(keys, "ab".repeat(32), blob).decodeToString())
+    }
+
+    @Test
+    fun keyDerivationFloorAndMemory() {
+        val salt = "BwcHBwcHBwcHBwcHBwcHBw=="
+        assertEquals(600_000, KDF_MIN_ITERATIONS)
+        assertTrue(isValidKdf(SyncKdf(KDF_ALGORITHM, 600_000, salt)))
+        assertFalse(isValidKdf(SyncKdf(KDF_ALGORITHM, 599_999, salt)))
+        assertFalse(isValidKdf(SyncKdf(KDF_ALGORITHM, 100_000, salt)))
+        assertFailsWith<IllegalArgumentException> { deriveFromPassword("correct horse", SyncKdf(KDF_ALGORITHM, 100_000, salt)) }
+        assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 599_999, salt)))
+        assertFalse(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 600_000, salt)))
+        assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 700_000, salt), remembered = 900_000))
+        assertFalse(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 900_000, salt), remembered = 900_000))
+
+        val memory = KdfMemory()
+        assertTrue(memory.remember(listOf(" Ada@Example.com ", null, ""), 900_000))
+        assertFalse(memory.remember(listOf("ada@example.com"), 700_000))
+        assertEquals(mapOf("ada@example.com" to 900_000), KdfMemory.parse(memory.encode()).accounts)
+        val junk = "{\"v\":1,\"kind\":\"kdf-floor\",\"accounts\":{\"a\":1,\"b\":\"x\",\"c\":700000,\"d\":700000.5}}"
+        assertEquals(mapOf("c" to 700_000), KdfMemory.parse(junk).accounts)
+        assertEquals(emptyMap(), KdfMemory.parse("{not json").accounts)
+        assertEquals(emptyMap(), KdfMemory.parse(null).accounts)
     }
 
     @Test

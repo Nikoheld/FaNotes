@@ -1919,6 +1919,7 @@
   "Der Server antwortet nur dir selbst: über stdio nur dem Programm, das ihn startet, über HTTP nur auf 127.0.0.1 mit Token.": "The server only answers you: over stdio only the program that starts it, over HTTP only on 127.0.0.1 with a token.",
   "Der Server hat das neue Notizformat noch nicht freigegeben.": "The server has not enabled the new note format yet.",
   "Der Server hat die Datei abgelehnt.": "The server rejected the file.",
+  "Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen.": "The server returned weaker key parameters than this account has used so far. Sign-in was cancelled for security reasons.",
   "Der Server hat unbrauchbare Schlüsselparameter geliefert.": "The server returned unusable key parameters.",
   "Der Server ist erreichbar, aber es wurde kein Sprachmodell gefunden. Lade zuerst ein Modell herunter.": "The server is reachable, but no language model was found. Download a model first.",
   "Der Server ist nicht erreichbar.": "The server cannot be reached.",
