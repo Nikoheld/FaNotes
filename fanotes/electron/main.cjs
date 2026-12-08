@@ -726,7 +726,10 @@ const { validateWorksheetBytes, validateWorksheetDocument } = worksheetDocument.
   legacyInternalDirectory: LEGACY_INTERNAL_VAULT_DIRECTORY,
 })
 const decodePngDataUrl = (imageData) => worksheetDocument.decodePngDataUrl(imageData, MAX_IMAGE_BYTES)
-const MAX_DRAWING_JSON_BYTES = 24 * 1024 * 1024
+// The most a handwriting page may weigh as JSON, in the renderer's save and in the records. A note file holds at most
+// 32 Mi chars of packed samples (about 700,000 points); the same page as plain JSON is twice that or more, so the
+// old 24 MiB refused every save of a page past 250,000 points that the note file would take.
+const MAX_DRAWING_JSON_BYTES = 128 * 1024 * 1024
 const MAX_WORKSHEET_JSON_BYTES = 4 * 1024 * 1024
 const MAX_SEARCH_RESULTS = 250
 const MAX_TREE_DEPTH = 80
