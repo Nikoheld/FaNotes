@@ -137,7 +137,7 @@ writeFileSync(htmlPath, `<!doctype html>
 </style></head>
 <body><div class="shot">${shell('clean')}${shell('gradient')}${shell('mesh')}${shell('paper')}${shell('gradient', 'is-pdf-note')}</div></body></html>`)
 
-const chromium = spawn('chromium', [
+const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
   '--headless=new',
   '--no-sandbox',
   '--disable-gpu',
