@@ -20,6 +20,8 @@ on:
       - 'fanotes/scripts/i18n-catalog-allow.json'
       - 'fanotes/scripts/lib/**'
       - 'fanotes/scripts/gen-merge-golden.mjs'
+      - 'fanotes/scripts/check-recognition-pin.mjs'
+      - 'fanotes/scripts/check-handwriting-db.mjs'
       - 'fanotes/scripts/fixtures/*merge-golden.json'
       - 'fanotes-site/public/viewer/**'
       - 'fanotes/vite.config.ts'
@@ -94,6 +96,12 @@ jobs:
           PDF_INK_WIDTH_WRITES: '1000:820,1400:1200'
           PDF_INK_WIDTH_VIEWS: '700:820,1900:820,1400:560,1400:1200'
         run: npm run check:pdf-ink-width
+      - name: Handwriting database and recognition output (headless Chrome)
+        env:
+          FANOTES_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          node scripts/check-handwriting-db.mjs
+          node scripts/check-recognition-pin.mjs
       - name: Screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4

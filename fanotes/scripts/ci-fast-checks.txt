@@ -38,7 +38,6 @@ check-function-graph.mjs
 check-ghost-ink.mjs
 check-ghost-report.mjs
 check-graphics-contrast.mjs
-check-handwriting-db.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
@@ -113,7 +112,6 @@ check-pen-quick-menu.mjs
 check-pen-text-stay.mjs
 check-personal-handwriting.mjs
 check-recognition-fusion.mjs
-check-recognition-pin.mjs
 check-scribble-erase.mjs
 check-scroll-bound-to-text.mjs
 check-scroll-text.mjs
