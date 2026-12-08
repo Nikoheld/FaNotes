@@ -251,6 +251,8 @@ jobs:
         run: npm run check:settings-last-note || { echo "::warning::settings last note check failed once; retrying"; npm run check:settings-last-note; }
       - name: Section height handle and move grip in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
         run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }
+      - name: Tap stamps (figure, function graph, pictogram) place one stroke each and leave no pointer session
+        run: npm run check:ink-stamps-electron || { echo "::warning::ink stamps check failed once; retrying"; npm run check:ink-stamps-electron; }
 
   flows-c:
     runs-on: ubuntu-24.04

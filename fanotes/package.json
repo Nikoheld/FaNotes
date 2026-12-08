@@ -126,6 +126,7 @@
     "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",
     "check:section-first-stroke-electron": "node scripts/check-section-first-stroke-electron.mjs",
     "check:ink-tools-electron": "node scripts/check-ink-tools-electron.mjs",
+    "check:ink-stamps-electron": "node scripts/check-ink-stamps-electron.mjs",
     "check:construction-layers": "node scripts/check-construction-layers.mjs",
     "check:construction-layers-electron": "node scripts/check-construction-layers-electron.mjs",
     "check:ink-hunt-electron": "node scripts/check-ink-hunt-electron.mjs",

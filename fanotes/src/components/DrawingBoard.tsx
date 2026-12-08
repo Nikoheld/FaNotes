@@ -234,10 +234,12 @@ import {
   selectionBetween,
   strokeCenterY,
   strokeTextureSeed,
+  stampStrokeBase,
   strokeIntersectsSelection,
   unionLiveInkRect,
   type LiveInkRect,
   type SelectionRect as BoardSelectionRect,
+  type StampInk,
 } from '../lib/inkBoardMath'
 import {
   measurePdfSheetFrame,
@@ -6134,7 +6136,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setMathCorrectionSession({ rect, lines: [], status: 'error', error: message })
       setNotice({ kind: 'error', text: message })
     }
-  }, [recognitionLanguage, sourceHeight, verifyMathCorrectionLines])
+  }, [recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
 
   const openMathSolverAtPoint = useCallback(async (point: Pick<StrokePoint, 'x' | 'y'>) => {
     const selection = selectMathInkAtPoint(handwritingStrokes(strokesRef.current), point, {
@@ -6212,7 +6214,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         error: message,
       })
     }
-  }, [clearRecognitionScope, recognitionLanguage, sourceHeight])
+  }, [clearRecognitionScope, recognitionLanguage, sourceHeight, sourceWidth])
 
   // ── Collapsible sections ──────────────────────────────────────────────────
   // A section is a title band (typed or handwritten) with a body below it. Collapsing lifts
@@ -6650,6 +6652,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       fingerPanFlingRef.current = 0
     }
   }, [])
+  // A coasting fling must not outlive the board: its frames would keep scrolling whatever sheet is under the old refs.
+  useEffect(() => cancelFingerPanFling, [cancelFingerPanFling])
   const shiftSheetByFinger = useCallback((dx: number, dy: number) => {
     const paper = resolvePaperElement()
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
@@ -6903,6 +6907,51 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return true
   }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
 
+  /**
+   * A press that only taps (a stamp, a tap tool, a section header) never opens a stroke: the pointer session it
+   * began is closed again here. `settle` also clears the gesture flag and, for a pen or finger, lets go of a focus
+   * the canvas would otherwise keep (the section header leaves both alone).
+   */
+  const endTapPointerSession = useCallback((event: ReactPointerEvent<HTMLElement>, settle: boolean) => {
+    if (settle) gestureChangedRef.current = false
+    activePointerRef.current = null
+    inkSessionRef.current = null
+    pointerBoundsRef.current = null
+    releasePointerCaptureSafe(event.currentTarget, event.pointerId)
+    if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
+    activePointerTargetRef.current = null
+    if (settle && (event.pointerType === 'pen' || event.pointerType === 'touch')) {
+      queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
+    }
+  }, [])
+
+  /** The ink a stamp takes: the marker brush in marker mode, the plain pen colour otherwise. */
+  const stampInk = useCallback((): StampInk<InkEffect> => ({
+    drawing: inkMode === 'drawing',
+    penColor,
+    brushColor: inkColorForBrush(artBrush, penColor, artColor),
+    effect: artEffect,
+    opacity: artOpacity,
+  }), [artBrush, artColor, artEffect, artOpacity, inkMode, penColor])
+
+  /** Puts a finished stamp stroke on the page as one undo step. */
+  const commitStampStroke = useCallback((stroke: InkStroke) => {
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    strokesRef.current.push(stroke)
+    commitStrokeToCanvas(stroke)
+    pushInkUndoStep(undoRef.current, snapshot)
+    redoRef.current = []
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, setDirty, updateHistoryState])
+
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // A packed page is still restoring strokes or painting its first slice.
     // An eraser on that partial model would delete ink the pointer never touched.
@@ -6915,6 +6964,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
       return
     }
+    // An export borrows the live sheet and puts the saved model back when it is done: a stroke started meanwhile
+    // would be dropped by that restore (so it is not buffered for a replay either).
+    if (exportingCanvasRef.current || restoringCanvasRef.current) return
     if (!inkReadyRef.current) {
       // Still restoring: keep a pen or mouse stroke and replay it when the page is ready.
       const pointerType = event.pointerType
@@ -7154,12 +7206,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (sectionPlacing) {
       // One tap places the header; the pointer session ends here, no stroke opens.
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
+      endTapPointerSession(event, false)
       if (firstPoint) {
         const placing = sectionPlacing
         setSectionPlacing(null)
@@ -7170,63 +7217,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (firstPoint && tapToolRef.current && tool === 'pen' && !pointerEraser && tapActionRef.current(firstPoint, event.pointerId)) {
       // A tap action never opens a stroke: the pointer session ends here.
-      gestureChangedRef.current = false
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
-      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
-        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
-      }
+      endTapPointerSession(event, true)
       return
     }
     if (firstPoint && graphPanelOpenRef.current && tool === 'pen' && !pointerEraser && !figureLibraryOpen) {
       const stamp = graphPlaceRef.current
       if (stamp) {
-        const snapshot = snapshotStrokes(strokesRef.current)
-        const graphStroke: InkStroke = {
-          points: [firstPoint],
-          baseWidth: figureSize,
-          pressureEnabled: false,
-          color: inkMode === 'drawing' ? inkColorForBrush(artBrush, penColor, artColor) : penColor,
-          purpose: 'art',
-          brush: 'fineliner',
-          colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
-          opacity: inkMode === 'drawing' ? artOpacity : 1,
-          textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
+        commitStampStroke({
+          ...stampStrokeBase(firstPoint, figureSize, stampInk(), strokeTextureSeed(performance.now(), event.pointerId)),
           graphExpression: stamp.expression,
           graphXMin: stamp.xMin,
           graphXMax: stamp.xMax,
           graphPaths: stamp.paths.slice(),
           figureLineWidth: clampFigureLineWidth(figureLineWidth, figureLineWidthForSize(figureSize)),
           symbolRotation: 0,
-        }
-        clearRecognitionScope()
-        closeMathSolverSelection()
-        closeMathCorrectionSession()
-        strokesRef.current.push(graphStroke)
-        commitStrokeToCanvas(graphStroke)
-        pushInkUndoStep(undoRef.current, snapshot)
-        redoRef.current = []
-        setTokens([])
-        setCorrection('')
-        setAutomaticResult(null)
-        bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
-        setDirty(true)
-        updateHistoryState()
+        })
       }
-      gestureChangedRef.current = false
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
-      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
-        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
-      }
+      endTapPointerSession(event, true)
       if (stamp) scheduleRedraw()
       return
     }
@@ -7234,100 +7241,29 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A tap on the page places the point drawing. With nothing drawn yet the tap does nothing,
       // so a stray tap while picking dots never leaves a dot of ink behind.
       placePointDrawingAt(firstPoint)
-      gestureChangedRef.current = false
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
-      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
-        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
-      }
+      endTapPointerSession(event, true)
       return
     }
     if (firstPoint && figureLibraryOpen && isMathFigureId(figureId) && tool === 'pen' && !pointerEraser) {
-      const snapshot = snapshotStrokes(strokesRef.current)
-      const figureStroke: InkStroke = {
-        points: [firstPoint],
-        baseWidth: figureSize,
-        pressureEnabled: false,
-        color: inkMode === 'drawing' ? inkColorForBrush(artBrush, penColor, artColor) : penColor,
-        purpose: 'art',
-        brush: 'fineliner',
-        colorEffect: inkMode === 'drawing' ? artEffect : 'solid',
-        opacity: inkMode === 'drawing' ? artOpacity : 1,
-        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
+      commitStampStroke({
+        ...stampStrokeBase(firstPoint, figureSize, stampInk(), strokeTextureSeed(performance.now(), event.pointerId)),
         figureId,
         figureParams: { ...figureParams },
         figureLineWidth: clampFigureLineWidth(figureLineWidth, figureLineWidthForSize(figureSize)),
         figurePaths: mathFigurePaths(figureId, figureParams),
         symbolRotation: figureRotation,
-      }
-      clearRecognitionScope()
-      closeMathSolverSelection()
-      closeMathCorrectionSession()
-      strokesRef.current.push(figureStroke)
-      commitStrokeToCanvas(figureStroke)
-      pushInkUndoStep(undoRef.current, snapshot)
-      redoRef.current = []
-      setTokens([])
-      setCorrection('')
-      setAutomaticResult(null)
-      bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
-      setDirty(true)
-      updateHistoryState()
-      gestureChangedRef.current = false
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
-      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
-        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
-      }
+      })
+      endTapPointerSession(event, true)
       scheduleRedraw()
       return
     }
     if (firstPoint && inkMode === 'drawing' && tool === 'pen' && !pointerEraser && activeArtSymbol) {
-      const snapshot = snapshotStrokes(strokesRef.current)
-      const symbolStroke: InkStroke = {
-        points: [firstPoint],
-        baseWidth: artSymbolSize,
-        pressureEnabled: false,
-        color: inkColorForBrush(artBrush, penColor, artColor),
-        purpose: 'art',
-        brush: 'fineliner',
-        colorEffect: artEffect,
-        opacity: artOpacity,
-        textureSeed: strokeTextureSeed(performance.now(), event.pointerId),
+      commitStampStroke({
+        ...stampStrokeBase(firstPoint, artSymbolSize, stampInk(), strokeTextureSeed(performance.now(), event.pointerId)),
         symbolId: activeArtSymbol.id,
         symbolRotation: artSymbolRotation,
-      }
-      clearRecognitionScope()
-      closeMathSolverSelection()
-      closeMathCorrectionSession()
-      strokesRef.current.push(symbolStroke)
-      commitStrokeToCanvas(symbolStroke)
-      pushInkUndoStep(undoRef.current, snapshot)
-      redoRef.current = []
-      setTokens([])
-      setCorrection('')
-      setAutomaticResult(null)
-      bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
-      setDirty(true)
-      updateHistoryState()
-      gestureChangedRef.current = false
-      activePointerRef.current = null
-      inkSessionRef.current = null
-      pointerBoundsRef.current = null
-      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
-      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
-      activePointerTargetRef.current = null
-      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
-        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
-      }
+      })
+      endTapPointerSession(event, true)
       scheduleRedraw()
       return
     }
@@ -7377,7 +7313,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStrokeToCanvas, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (pendingInkPointerRef.current) return
@@ -10748,7 +10684,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     } finally {
       if (mountedRef.current && runId === mathSolverRunRef.current) setIsMathSolving(false)
     }
-  }, [bumpInkRevision, closeMathSolverSelection, mathSolverInput, mathSolverInspection.inspection, mathSolverPlacement, mathSolverSelection, mathSolverVariable, penColor, penWidth, scheduleRedraw, setDirty, settings.pressureEnabled, sourceHeight, updateHistoryState])
+  }, [bumpInkRevision, closeMathSolverSelection, mathSolverInput, mathSolverInspection.inspection, mathSolverPlacement, mathSolverSelection, mathSolverVariable, penColor, penWidth, scheduleRedraw, setDirty, settings.pressureEnabled, sourceHeight, sourceWidth, updateHistoryState])
 
   const toggleMathSolver = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
