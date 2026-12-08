@@ -153,6 +153,11 @@ try {
   assert.equal(new Set(uniformBoxes.map((box) => box.height.toFixed(6))).size, 1, 'Variation 0 muss gleiche Höhen behalten.')
   assert.equal(new Set(uniformBoxes.map((box) => box.baseline.toFixed(6))).size, 1, 'Variation 0 muss die Grundlinie halten.')
 
+  // Very long texts must still produce bounds (the shared strokeBounds loops instead of spreading all points).
+  const hugeText = Array.from({ length: 400 }, () => 'eeee eeee eeee eeee eeee eeee eeee eeee').join('\n')
+  const huge = synthesizeHandwriting(hugeText, samples, { ...options, fontSize: 4 })
+  assert.ok(huge.bounds, 'Sehr lange Texte müssen Grenzen liefern.')
+
   console.log(`Text-zu-Handschrift erfolgreich: ${first.glyphCount} Glyphen, ${first.connectionCount} Verbindungen, Seitenwachstum, Variation, freie Fortsetzungsposition, Umbruch und Sicherheitsgrenzen geprüft.`)
 } finally {
   await server.close()
