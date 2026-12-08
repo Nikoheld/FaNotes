@@ -74,7 +74,8 @@ const sanitizeTask = (raw: unknown): HomeworkTask | null => {
   if (!raw || typeof raw !== 'object') return null
   const candidate = raw as Partial<HomeworkTask>
   const title = typeof candidate.title === 'string' ? candidate.title.trim() : ''
-  if (!title || title.length > 240) return null
+  // An over-long title is cut, not rejected: dropping the task here would erase it from the file on the next save.
+  if (!title) return null
   const id = typeof candidate.id === 'string' && candidate.id.trim()
     ? candidate.id.trim().slice(0, 80)
     : crypto.randomUUID()

@@ -179,10 +179,17 @@ export const topLevelSectionIndex = <S extends SectionStroke>(sections: readonly
   sortSections(sections).filter((section) => section.parentId === null).findIndex((section) => section.id === id)
 )
 
+/** Cuts to `SECTION_TITLE_MAX` UTF-16 units without leaving half a surrogate pair (an emoji) at the cut. */
+const clipSectionTitle = (title: string) => {
+  const clipped = title.slice(0, SECTION_TITLE_MAX)
+  const last = clipped.charCodeAt(clipped.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? clipped.slice(0, -1) : clipped
+}
+
 /** A saved or pasted title: no control characters, no surrounding space, capped. */
 export const readSectionTitle = (value: unknown) => {
   if (typeof value !== 'string') return ''
-  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, SECTION_TITLE_MAX)
+  return clipSectionTitle(value.replace(/[\u0000-\u001f\u007f]/g, '').trim())
 }
 
 /** Keeps a right edge inside the limits. Anything else is the sheet's right edge. */
@@ -938,7 +945,7 @@ const serializeOne = <S extends SectionStroke>(section: InkSection<S>): Serializ
   ...(section.parentId ? { parentId: section.parentId } : {}),
   ...(section.left ? { left: section.left } : {}),
   ...(section.width !== 1 ? { width: section.width } : {}),
-  ...(section.title.trim() ? { title: section.title.trim().slice(0, SECTION_TITLE_MAX) } : {}),
+  ...(section.title.trim() ? { title: clipSectionTitle(section.title.trim()) } : {}),
   hidden: section.hidden ? {
     widthPx: section.hidden.widthPx,
     heightPx: section.hidden.heightPx,

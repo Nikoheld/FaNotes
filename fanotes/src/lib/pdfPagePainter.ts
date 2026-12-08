@@ -169,7 +169,10 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
       back.width = box.pixelWidth
       back.height = box.pixelHeight
       const context = back.getContext('2d', { alpha: false })
-      if (!context) return
+      if (!context) {
+        if (token === layer.token) layer.pending = ''
+        return
+      }
       const integerScale = Math.abs(scale - Math.round(scale)) < 0.02
       context.imageSmoothingEnabled = !integerScale
       context.imageSmoothingQuality = 'high'
@@ -242,6 +245,11 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
       } finally {
         if (layer.task === task) layer.task = null
       }
+    }).catch((error: unknown) => {
+      // The job threw outside the pdf.js render (a page destroyed under it, a bitmap that cannot be sized).
+      // Without this the rejection went unhandled and `pending` kept the key, so the same box never painted again.
+      if (token === layer.token) layer.pending = ''
+      if (!isCancel(error)) console.error(`${label} konnte nicht gerendert werden.`, error)
     })
   }
 

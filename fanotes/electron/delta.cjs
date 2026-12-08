@@ -15,6 +15,8 @@ const HASH_PATTERN = /^[a-f0-9]{64}$/u
 const { VERSION_PATTERN } = require('./releaseVersion.cjs')
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+// RegExp#test turns an array like ['1.2.3'] into the string "1.2.3": only real strings are versions.
+const isVersion = (value) => typeof value === 'string' && VERSION_PATTERN.test(value)
 const isSafeOffset = (value) => Number.isSafeInteger(value) && value >= 0
 const isSafeSize = (value) => Number.isSafeInteger(value) && value > 0 && value <= MAX_TARGET_BYTES
 
@@ -43,7 +45,7 @@ const validateFileDescriptor = (candidate, label) => {
 const validateDeltaHeader = (candidate, patchSize, dataStart) => {
   if (!isPlainObject(candidate) || candidate.format !== DELTA_FORMAT) throw new Error('Das Delta-Paket besitzt ein unbekanntes Format.')
   if (!['linux', 'windows'].includes(candidate.platform)) throw new Error('Das Delta-Paket gehört zu einer unbekannten Plattform.')
-  if (!VERSION_PATTERN.test(candidate.baseVersion) || !VERSION_PATTERN.test(candidate.targetVersion)) throw new Error('Das Delta-Paket besitzt ungültige Versionsangaben.')
+  if (!isVersion(candidate.baseVersion) || !isVersion(candidate.targetVersion)) throw new Error('Das Delta-Paket besitzt ungültige Versionsangaben.')
   const source = validateFileDescriptor(candidate.source, 'Quelldatei')
   const target = validateFileDescriptor(candidate.target, 'Zieldatei')
   if ((candidate.platform === 'linux' && (source.kind !== 'appimage' || target.kind !== 'appimage')) ||
@@ -152,14 +154,26 @@ const applyDeltaPatch = async ({ patchPath, sourcePath, outputPath, expected, si
   if (await sha256File(sourcePath) !== header.source.sha256) throw new Error('Die installierte Version wurde verändert und kann nicht als Delta-Basis verwendet werden.')
   const existingOutput = await fsp.lstat(outputPath).catch(() => null)
   if (existingOutput?.isSymbolicLink()) throw new Error('Das Delta-Ziel darf kein symbolischer Link sein.')
+  // O_TRUNC on the installed source would destroy it (also through a hard link): same device and inode is the same file.
+  if (existingOutput && existingOutput.dev === sourceStats.dev && existingOutput.ino === sourceStats.ino) {
+    throw new Error('Das Delta-Ziel darf nicht die Quelldatei sein.')
+  }
 
-  const sourceHandle = await fsp.open(sourcePath, 'r')
-  const patchHandle = await fsp.open(patchPath, 'r')
-  const outputHandle = await fsp.open(outputPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600)
+  const handles = []
+  const open = async (target, flags, mode) => {
+    const handle = await fsp.open(target, flags, mode)
+    handles.push(handle)
+    return handle
+  }
   const buffer = Buffer.allocUnsafe(1024 * 1024)
   let outputOffset = 0
   let lastProgressAt = 0
+  let outputOpened = false
   try {
+    const sourceHandle = await open(sourcePath, 'r')
+    const patchHandle = await open(patchPath, 'r')
+    outputOpened = true
+    const outputHandle = await open(outputPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600)
     for (const operation of header.operations) {
       let remaining = operation.sizeBytes
       let inputOffset = operation.kind === 'copy' ? operation.sourceOffset : dataStart + operation.dataOffset
@@ -182,12 +196,12 @@ const applyDeltaPatch = async ({ patchPath, sourcePath, outputPath, expected, si
     }
     await outputHandle.sync()
   } catch (error) {
-    await outputHandle.close().catch(() => {})
-    await fsp.rm(outputPath, { force: true }).catch(() => {})
+    await Promise.allSettled(handles.map((handle) => handle.close()))
+    // A file that was never opened for writing is not ours to delete.
+    if (outputOpened) await fsp.rm(outputPath, { force: true }).catch(() => {})
     throw error
-  } finally {
-    await Promise.allSettled([sourceHandle.close(), patchHandle.close(), outputHandle.close()])
   }
+  await Promise.allSettled(handles.map((handle) => handle.close()))
   const outputStats = await fsp.lstat(outputPath)
   if (!outputStats.isFile() || outputStats.isSymbolicLink() || outputStats.size !== header.target.sizeBytes || await sha256File(outputPath) !== header.target.sha256) {
     await fsp.rm(outputPath, { force: true }).catch(() => {})
