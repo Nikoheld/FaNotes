@@ -1218,6 +1218,10 @@
         <item quantity="other">%d signalements ouverts</item>
     </plurals>
     <string name="frag_absence_report_open">Annonce d’absence en attente</string>
+    <string name="deadline_today">Délai : aujourd’hui</string>
+    <string name="deadline_tomorrow">Délai : demain</string>
+    <string name="deadline_in_days">Délai : dans %1$d jours</string>
+    <string name="phrase_excuse_expires">Justificatif bientôt expiré</string>
     <string name="frag_estimated_points">env. %1$s points (estimation)</string>
     <string name="frag_booked_points">%1$s points comptabilisés</string>
     <string name="sync_updating">Actualisation…</string>

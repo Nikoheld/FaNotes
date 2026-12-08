@@ -29,7 +29,7 @@ fun DocIndexStatusChip(model: FaNotesViewModel, query: String) {
     }
     Column(Modifier.fillMaxWidth().clickable(enabled = !status.running) { model.refreshDocIndex() }) {
         Text(
-            docIndexStatusLabel(status),
+            docIndexStatusLabel(status) { ch.fasrv.fanotes.desk.ChromeText.ui(it) },
             fontSize = 12.sp,
             color = LocalStatusInk.current.muted,
             modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),

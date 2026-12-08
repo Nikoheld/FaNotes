@@ -6,9 +6,8 @@ export const diffNoteLines = (before: string, after: string): TimelineRow[] => {
   const left = before.replace(/\r\n/gu, '\n').split('\n')
   const right = after.replace(/\r\n/gu, '\n').split('\n')
   const rows: TimelineRow[] = []
-  const limit = 400
-  const leftSlice = left.slice(0, limit)
-  const rightSlice = right.slice(0, limit)
+  const leftSlice = left
+  const rightSlice = right
   // Every right-hand line can match one left-hand line. Repeated lines (blank lines, rules)
   // are queued by position so an unchanged note does not report its own blank lines as changed.
   const seen = new Map<string, number[]>()
