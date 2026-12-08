@@ -9,7 +9,7 @@ export type InlineRenderContext = {
 }
 
 const TOKEN = new RegExp([
-  '(`+)([^`\\n]+?)\\1', // 1,2 code
+  '(?<!`)(`+)(?!`)(.+?)(?<!`)\\1(?!`)', // 1,2 code (a longer fence holds shorter backtick runs)
   '(?<!\\$)\\$([^$\\n]+?)\\$(?!\\$)', // 3 math
   '\\[\\[([^\\]\\n|]+)(?:\\|([^\\]\\n]+))?\\]\\]', // 4,5 wikilink
   '\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)', // 6,7 link
@@ -40,7 +40,8 @@ export function renderInlineMarkdown(raw: string, parent: HTMLElement, context: 
     if (match[2] !== undefined) {
       const code = doc.createElement('code')
       code.className = 'cm-live-code'
-      code.textContent = match[2]
+      // One space inside each fence only keeps a leading or trailing backtick apart from it.
+      code.textContent = /^ .*[^ ].* $/u.test(match[2]) ? match[2].slice(1, -1) : match[2]
       parent.append(code)
     } else if (match[3] !== undefined) {
       const math = doc.createElement('span')
@@ -82,7 +83,12 @@ const inlineMarkdown = (node: Node): string => {
   const italic = tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/iu.test(style)
   const strike = tag === 's' || tag === 'del' || /line-through/iu.test(style)
   if (!inner.trim()) return inner
-  if (tag === 'code' || tag === 'kbd') return `\`${element.textContent ?? ''}\``
+  if (tag === 'code' || tag === 'kbd') {
+    const code = (element.textContent ?? '').replace(/\s+/gu, ' ')
+    // A fence one backtick longer than the longest run inside; padded when the code touches a backtick.
+    const fence = '`'.repeat(Math.max(0, ...(code.match(/`+/gu) ?? []).map((run) => run.length)) + 1)
+    return code.includes('`') ? `${fence} ${code} ${fence}` : `${fence}${code}${fence}`
+  }
   if (tag === 'a') {
     const href = element.getAttribute('href') ?? ''
     return /^(?:https?:|mailto:)/iu.test(href) ? `[${inner}](${href})` : inner

@@ -135,6 +135,21 @@ try {
         assert.equal(await convert('<ol><li>a</li><ul><li>tief</li></ul></ol>'), '1. a\n   - tief')
         await page.close()
       })
+      await test('browser: code with backticks in a table cell is written with a longer fence and shown whole', async () => {
+        const { page } = await open('x')
+        const result = await page.evaluate(async () => {
+          const dom = await import('/src/lib/markdownTableDom.ts')
+          const md = dom.htmlTableToMarkdown('<table><tr><td><code>a`b</code></td><td><code>x</code></td></tr><tr><td><code>``</code></td><td><code>p|q</code></td></tr></table>')
+          const shown = (raw) => { const box = document.createElement('div'); dom.renderInlineMarkdown(raw, box, { math: () => undefined }); return Array.from(box.querySelectorAll('code')).map((node) => node.textContent) }
+          return { md, a: shown('`` a`b ``'), b: shown('`x` und `y`'), c: shown('``` `` ```'), d: shown('`` `edge ``') }
+        })
+        assert.equal(result.md, '| `` a`b `` | `x` |\n| --- | --- |\n| ``` `` ``` | `p\\|q` |')
+        assert.deepEqual(result.a, ['a`b'])
+        assert.deepEqual(result.b, ['x', 'y'])
+        assert.deepEqual(result.c, ['``'])
+        assert.deepEqual(result.d, ['`edge'])
+        await page.close()
+      })
       for (const marks of [false, true]) {
         await test(`browser: Tab nests a numbered item, Shift+Tab undoes it (${marks ? 'Markdown' : 'Word'} mode)`, async () => {
           const { page } = await open('1. a\n2. b', marks)
