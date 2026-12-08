@@ -23,11 +23,9 @@ const icsEscape = (value: string) => value
   .replace(/;/gu, '\\;')
 
 /** One pass, so a written `\\n` stays a backslash plus n instead of becoming a newline. */
-const icsUnescape = (value: string) => value.replace(/\\(.)/gu, (_match, char: string) => {
-  if (char === 'n' || char === 'N') return '\n'
-  if (char === '\\' || char === ',' || char === ';') return char
-  return char
-})
+const icsUnescape = (value: string) => value.replace(/\\(.)/gu, (_match, char: string) => (
+  char === 'n' || char === 'N' ? '\n' : char
+))
 
 const stamp = (date: Date) => {
   const pad = (part: number) => String(part).padStart(2, '0')
@@ -281,12 +279,18 @@ const recurrenceUntilFor = (rule: Rule, event: CalendarEvent, start: Date, zoneN
   return earlierDateKey(untilKey, countKey)
 }
 
+/**
+ * The property lines of every VEVENT. Nested components (VALARM) are skipped: their DESCRIPTION, SUMMARY and
+ * TRIGGER lines describe the reminder, not the event, and Google writes "This is an event reminder" there.
+ */
 const splitEvents = (text: string) => {
   const blocks: string[][] = []
   let current: string[] | null = null
+  let nested = 0
   for (const line of unfold(text).split('\n')) {
     if (line === 'BEGIN:VEVENT') {
       current = []
+      nested = 0
       continue
     }
     if (line === 'END:VEVENT') {
@@ -294,17 +298,12 @@ const splitEvents = (text: string) => {
       current = null
       continue
     }
-    if (current) current.push(line)
+    if (!current) continue
+    if (/^BEGIN:/iu.test(line)) nested += 1
+    else if (/^END:/iu.test(line)) nested = Math.max(0, nested - 1)
+    else if (nested === 0) current.push(line)
   }
   return blocks
-}
-
-const field = (lines: string[], name: string) => {
-  const prefix = `${name}`
-  const line = lines.find((entry) => entry.startsWith(`${prefix}:`) || entry.startsWith(`${prefix};`))
-  if (!line) return ''
-  const index = line.indexOf(':')
-  return index >= 0 ? icsUnescape(line.slice(index + 1)) : ''
 }
 
 /** Split a content line into name, parameters and value. Colons inside quoted parameters are skipped. */
@@ -332,6 +331,12 @@ const lineParts = (line: string) => {
 const property = (lines: string[], name: string) => {
   const line = lines.find((entry) => entry.startsWith(`${name}:`) || entry.startsWith(`${name};`))
   return line ? lineParts(line) : null
+}
+
+/** The unescaped text value of a property, or '' when it is absent. A colon inside a quoted parameter is skipped. */
+const field = (lines: string[], name: string) => {
+  const parts = property(lines, name)
+  return parts ? icsUnescape(parts.value) : ''
 }
 
 const OWN_UID_SUFFIX = '@fanotes'
@@ -499,10 +504,19 @@ export const applyIcsImport = (document: CalendarDocument, ics: string, calendar
   }
 }
 
+/** RFC 5545: UNTIL and EXDATE use the value type of DTSTART. A timed series gets date-times, or other apps ignore them. */
+const dayStamp = (day: string, event: CalendarEvent, endOfDay: boolean) => {
+  const compact = day.replace(/-/gu, '')
+  if (event.allDay) return compact
+  if (endOfDay) return `${compact}T235959`
+  const start = parseWall(event.start, false)
+  return `${compact}T${start ? stamp(start).slice(9) : '000000'}`
+}
+
 const ruleFor = (event: CalendarEvent) => {
   if (event.recurrence === 'none') return ''
   const freq = event.recurrence.toUpperCase()
-  const until = event.recurrenceUntil ? `;UNTIL=${event.recurrenceUntil.replace(/-/gu, '')}` : ''
+  const until = event.recurrenceUntil ? `;UNTIL=${dayStamp(event.recurrenceUntil, event, true)}` : ''
   const interval = event.recurrenceInterval && event.recurrenceInterval > 1 ? `;INTERVAL=${event.recurrenceInterval}` : ''
   const byDay = event.recurrence === 'weekly' && event.recurrenceDays?.length
     ? `;BYDAY=${event.recurrenceDays.map((day) => WEEKDAY_CODES[day]).join(',')}`
@@ -533,7 +547,7 @@ export const exportIcs = (document: CalendarDocument, calendarId?: string) => {
       event.notes ? `DESCRIPTION:${icsEscape(event.notes)}` : '',
       ruleFor(event).trimEnd(),
       event.recurrence !== 'none' && event.exceptionDates.length
-        ? `EXDATE;VALUE=DATE:${event.exceptionDates.map((day) => day.replace(/-/gu, '')).join(',')}`
+        ? `EXDATE${event.allDay ? ';VALUE=DATE' : ''}:${event.exceptionDates.map((day) => dayStamp(day, event, false)).join(',')}`
         : '',
       'END:VEVENT',
     ].filter(Boolean).join('\n')

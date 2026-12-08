@@ -58,6 +58,7 @@ jobs:
       - run: node scripts/check-addon-activation.mjs
       - run: node scripts/check-lib-regressions-misc.mjs
       - run: node scripts/check-lib-regressions-data.mjs
+      - run: TZ=Europe/Zurich node scripts/check-calendar-ics-regressions.mjs
       - run: node scripts/check-bug-report-submit.mjs
       - run: npm run check:backup-browser
       - run: npm run check:note-backup-ui
