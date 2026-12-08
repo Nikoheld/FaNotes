@@ -56,6 +56,7 @@ import {
   homeworkApiSecretReady,
 } from '../lib/homeworkApi'
 import { bestContrastText } from '../lib/colorContrast'
+import { isCustomCssBlocked } from '../lib/customCss'
 import { applyThemeChoice } from '../lib/snowTheme'
 import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
@@ -1963,6 +1964,7 @@ export function SettingsModal({
                   <div className="setting-card-title"><Code2 size={16} /><span>Eigenes CSS</span></div>
                   <p>Wird nur innerhalb der Oberfläche angewandt. Damit kannst du Abstände, Farben und Markdown-Elemente weiter personalisieren.</p>
                   <textarea spellCheck={false} value={settings.customCss} placeholder={":root {\n  --radius: 14px;\n}"} onChange={(event) => update('customCss', event.target.value)} />
+                  {isCustomCssBlocked(settings.customCss) && <p className="custom-css-warning" role="alert"><TriangleAlert size={14} /><span>Dieses CSS wird nicht angewandt und beim Speichern entfernt: Es enthält url(), image(), @import oder eine andere Anweisung, die externe Dateien laden könnte. Entferne diese Teile, sonst geht der Text verloren.</span></p>}
                 </div>
                 <div id="settings-reset" className="setting-card danger-zone">
                   <div className="setting-card-title"><TriangleAlert size={16} /><span>App-Daten zurücksetzen</span></div>
