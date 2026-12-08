@@ -321,6 +321,7 @@ try {
 
   await call('Page.enable')
   await call('Runtime.enable')
+  if (process.env.PDF_INK_THROTTLE) await call('Emulation.setCPUThrottlingRate', { rate: Number(process.env.PDF_INK_THROTTLE) })
   await call('DOM.enable')
   await call('Page.setInterceptFileChooserDialog', { enabled: true })
   // Every write of a page record, before the app's own code sees the API object.
