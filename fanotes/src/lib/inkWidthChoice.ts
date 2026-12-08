@@ -110,6 +110,17 @@ const wordEdits = (left: string, right: string) => {
   return previous[b.length]
 }
 
+/** Index of the only word that differs between two equally long word lists, or null when none or several differ. */
+const singleDifferingWord = (words: readonly string[], other: readonly string[]): number | null => {
+  let found: number | null = null
+  for (let index = 0; index < words.length; index += 1) {
+    if (words[index] === other[index]) continue
+    if (found !== null) return null
+    found = index
+  }
+  return found
+}
+
 /**
  * True when `alternate` rewrites exactly one dictionary word into a dictionary word one letter
  * longer, at edit distance 2, and changes nothing else (`Grad` → `Grund`).
@@ -132,20 +143,6 @@ export const largerScaleGrowsOneWord = (
   if ([...to].length !== [...from].length + 1 || wordEdits(from, to) !== 2) return false
   if (!known(from) || !known(to) || from.toLowerCase() === to.toLowerCase()) return false
   return textWithWordEdits(base, [{ index: diffs[0], from, to }]) === alternate
-}
-
-const editDistance = (left: string, right: string) => {
-  const a = Array.from(left)
-  const b = Array.from(right)
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
-  for (let i = 1; i <= a.length; i += 1) {
-    const current = [i]
-    for (let j = 1; j <= b.length; j += 1) {
-      current.push(Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + Number(a[i - 1] !== b[j - 1])))
-    }
-    previous = current
-  }
-  return previous[b.length]
 }
 
 export const hasLongUnknownWord = (
@@ -178,7 +175,7 @@ export const widthReadingKeepsKnownWords = (
       replaced = true
       continue
     }
-    if (editDistance(before, after) <= 2) continue
+    if (wordEdits(before, after) <= 2) continue
     return false
   }
   return replaced
@@ -229,7 +226,7 @@ export const narrowScaleKeepsKnownWords = (
       movedLong = true
       continue
     }
-    if (editDistance(before, after) <= 2) continue
+    if (wordEdits(before, after) <= 2) continue
     return false
   }
   return movedLong
@@ -588,12 +585,8 @@ export const unknownWordFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const letters = [...from]
@@ -630,12 +623,8 @@ export const unlistedWordFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const letters = [...from]
@@ -684,12 +673,8 @@ export const knownEndingFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     if ([...from].length < 8) continue
@@ -727,12 +712,8 @@ export const tracedShorterKnownWord = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const trace = traced[index]
@@ -771,12 +752,8 @@ export const tracedUnlistedWord = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     if (traced[index] !== to) continue
@@ -810,12 +787,8 @@ export const knownSuffixFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const fromLetters = [...from]
@@ -920,12 +893,8 @@ export const knownVowelFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const fromLetters = [...from]
@@ -1067,12 +1036,8 @@ export const shortKnownWordFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     if ([...from].length !== 4 || [...to].length !== 3) continue
@@ -1109,12 +1074,8 @@ export const functionWordBeforeStem = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const next = words[index + 1]
@@ -1156,12 +1117,8 @@ export const knownConsonantFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     if (index === 0 || from.toLowerCase() === to.toLowerCase()) continue
@@ -2477,12 +2434,8 @@ export const capitalizedNounAfterAdjective = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     if (index < 2 || from.toLowerCase() !== to.toLowerCase() || from === to) continue
@@ -2523,12 +2476,8 @@ export const unlistedEndingFromReading = (
     if (letterSkeleton(text) !== letterSkeleton(reading.text)) continue
     const other = inkWords(reading.text)
     if (other.length !== words.length) continue
-    const diffs: number[] = []
-    for (let index = 0; index < words.length; index += 1) {
-      if (words[index] !== other[index]) diffs.push(index)
-    }
-    if (diffs.length !== 1) continue
-    const index = diffs[0]
+    const index = singleDifferingWord(words, other)
+    if (index === null) continue
     const from = words[index]
     const to = other[index]
     const fromLetters = [...from]
@@ -3069,17 +3018,7 @@ export const rewriteWord = <T extends { char: string }>(
   index: number,
   to: string,
 ): T[] | null => {
-  const runs: Array<{ start: number; end: number }> = []
-  let cursor = 0
-  while (cursor < characters.length) {
-    if (!/[A-Za-zÄÖÜäöüß]/u.test(characters[cursor].char)) {
-      cursor += 1
-      continue
-    }
-    const start = cursor
-    while (cursor < characters.length && /[A-Za-zÄÖÜäöüß]/u.test(characters[cursor].char)) cursor += 1
-    runs.push({ start, end: cursor })
-  }
+  const runs = letterRuns(characters)
   const run = runs[index]
   if (!run || run.end === run.start) return null
   const letters = [...to]
@@ -3098,17 +3037,7 @@ export const rewriteSameLengthWord = <T extends { char: string }>(
   index: number,
   to: string,
 ): T[] | null => {
-  const runs: Array<{ start: number; end: number }> = []
-  let cursor = 0
-  while (cursor < characters.length) {
-    if (!/[A-Za-zÄÖÜäöüß]/u.test(characters[cursor].char)) {
-      cursor += 1
-      continue
-    }
-    const start = cursor
-    while (cursor < characters.length && /[A-Za-zÄÖÜäöüß]/u.test(characters[cursor].char)) cursor += 1
-    runs.push({ start, end: cursor })
-  }
+  const runs = letterRuns(characters)
   const run = runs[index]
   if (!run || run.end - run.start !== [...to].length) return null
   const next = characters.slice()
@@ -3214,6 +3143,10 @@ export const finalizeInkLineText = <T extends CorrectedChar>(
 ) => {
   let text = decoded.text
   let characters = decoded.characters
+  const adopt = (next: T[]) => {
+    characters = next
+    text = characters.map((character) => character.char).join('')
+  }
   const take = (edit: WordEdit | null, rewrite: (characters: T[], index: number, to: string) => T[] | null) => {
     if (!edit) return
     const next = withWord(characters, text, edit, rewrite)
@@ -3268,78 +3201,39 @@ export const finalizeInkLineText = <T extends CorrectedChar>(
   take(lowercaseMidSentenceAdverb(text, decoded.readings, options.language ?? ''), rewriteSameLengthWord)
   take(capitalizeEnglishPronoun(text, options.language ?? ''), rewriteSameLengthWord)
   const movedQuote = quoteAfterParenthesis(characters)
-  if (movedQuote) {
-    characters = movedQuote
-    text = characters.map((character) => character.char).join('')
-  }
+  if (movedQuote) adopt(movedQuote)
   const clubPeriod = periodBeforeCapitals(characters, options.language ?? '')
-  if (clubPeriod) {
-    characters = clubPeriod
-    text = characters.map((character) => character.char).join('')
-  }
+  if (clubPeriod) adopt(clubPeriod)
   const strayParen = strayParenBeforeCapital(characters)
-  if (strayParen) {
-    characters = strayParen
-    text = characters.map((character) => character.char).join('')
-  }
+  if (strayParen) adopt(strayParen)
   const quoteSpace = spaceBetweenDifferentQuotes(characters)
-  if (quoteSpace) {
-    characters = quoteSpace
-    text = characters.map((character) => character.char).join('')
-  }
+  if (quoteSpace) adopt(quoteSpace)
   const closedBracket = closeBracketAfterLetter(characters)
-  if (closedBracket) {
-    characters = closedBracket
-    text = characters.map((character) => character.char).join('')
-  }
+  if (closedBracket) adopt(closedBracket)
   const symbolSpace = spaceBetweenSymbolRuns(characters)
-  if (symbolSpace) {
-    characters = symbolSpace
-    text = characters.map((character) => character.char).join('')
-  }
+  if (symbolSpace) adopt(symbolSpace)
   const tracedBracket = openingBracketFromTrace(characters, decoded.greedyText)
-  if (tracedBracket) {
-    characters = tracedBracket
-    text = characters.map((character) => character.char).join('')
-  }
+  if (tracedBracket) adopt(tracedBracket)
   const tracedComma = tracedFinalComma(characters, decoded.readings, decoded.greedyText)
-  if (tracedComma) {
-    characters = tracedComma
-    text = characters.map((character) => character.char).join('')
-  }
+  if (tracedComma) adopt(tracedComma)
   const splitJoin = splitFunctionWordJoin(characters, decoded.readings, known)
-  if (splitJoin) {
-    characters = splitJoin
-    text = characters.map((character) => character.char).join('')
-  }
+  if (splitJoin) adopt(splitJoin)
   take(repeatedLetterGroup(text), rewriteWord)
   take(nearTripleLetterGroup(text), rewriteSameLengthWord)
   take(loneLetterBesideTriples(text), rewriteWord)
   take(capitalizeWordAfterInitial(text), rewriteSameLengthWord)
   const compoundJoin = dictionaryJoinFromReading(characters, decoded.readings, known)
-  if (compoundJoin) {
-    characters = compoundJoin
-    text = characters.map((character) => character.char).join('')
-  }
+  if (compoundJoin) adopt(compoundJoin)
   take(unknownWordFromReading(text, decoded.readings, known), rewriteSameLengthWord)
   const extraLetter = oneLetterFromCloseReading(characters, decoded.readings, known)
-  if (extraLetter) {
-    characters = extraLetter
-    text = characters.map((character) => character.char).join('')
-  }
+  if (extraLetter) adopt(extraLetter)
   take(shorterTraceBeforePeriod(text, decoded.greedyText), rewriteWord)
   take(trailingTraceDeletion(text, decoded.greedyText, known), rewriteWord)
   const restoredMit = restoreMitFromTopReading(characters, decoded.readings)
-  if (restoredMit) {
-    characters = restoredMit
-    text = characters.map((character) => character.char).join('')
-  }
+  if (restoredMit) adopt(restoredMit)
   take(restoreAllCapsTraceWord(text, decoded.greedyText, decoded.readings), rewriteWord)
   const joinedReading = joinReadingWithoutSpace(characters, decoded.readings)
-  if (joinedReading) {
-    characters = joinedReading
-    text = characters.map((character) => character.char).join('')
-  }
+  if (joinedReading) adopt(joinedReading)
   take(traceAgreedUnknownWord(text, decoded.greedyText, decoded.readings, known), rewriteSameLengthWord)
   take(unlistedWordFromReading(text, decoded.readings, known), rewriteSameLengthWord)
   take(knownEndingFromReading(text, decoded.readings, known), rewriteWord)
@@ -3347,41 +3241,23 @@ export const finalizeInkLineText = <T extends CorrectedChar>(
   take(tracedUnlistedWord(text, decoded.greedyText, decoded.readings, known), rewriteWord)
   take(knownSuffixFromReading(text, decoded.readings, known), rewriteWord)
   const joinedClose = joinedReadingFromClose(characters, decoded.readings)
-  if (joinedClose) {
-    characters = joinedClose
-    text = characters.map((character) => character.char).join('')
-  }
+  if (joinedClose) adopt(joinedClose)
   take(knownVowelFromReading(text, decoded.greedyText, decoded.readings, known), rewriteSameLengthWord)
   const camelSplit = camelSplitFromReading(characters, decoded.greedyText, decoded.readings)
-  if (camelSplit) {
-    characters = camelSplit
-    text = characters.map((character) => character.char).join('')
-  }
+  if (camelSplit) adopt(camelSplit)
   take(shortKnownWordFromReading(text, decoded.readings, known), rewriteWord)
   take(functionWordBeforeStem(text, decoded.readings, options.language ?? ''), rewriteSameLengthWord)
   take(knownConsonantFromReading(text, decoded.greedyText, decoded.readings, known), rewriteSameLengthWord)
   const splitEnding = splitAndFinalLetterFromReading(characters, decoded.readings, known)
-  if (splitEnding) {
-    characters = splitEnding
-    text = characters.map((character) => character.char).join('')
-  }
+  if (splitEnding) adopt(splitEnding)
   const greedyDigit = greedyDigitFromTrace(characters, decoded.greedyText)
-  if (greedyDigit) {
-    characters = greedyDigit
-    text = characters.map((character) => character.char).join('')
-  }
+  if (greedyDigit) adopt(greedyDigit)
   const endingDigit = endingAndDigitFromReading(characters, decoded.readings, known)
-  if (endingDigit) {
-    characters = endingDigit
-    text = characters.map((character) => character.char).join('')
-  }
+  if (endingDigit) adopt(endingDigit)
   take(capitalizedNounAfterAdjective(text, decoded.readings, options.language ?? '', known), rewriteSameLengthWord)
   take(unlistedEndingFromReading(text, decoded.greedyText, decoded.readings, known), rewriteSameLengthWord)
   const functionTail = greedyFunctionTailJoin(characters, decoded.greedyText, options.language ?? '', known)
-  if (functionTail) {
-    characters = functionTail
-    text = characters.map((character) => character.char).join('')
-  }
+  if (functionTail) adopt(functionTail)
   for (const edit of partialReadingWordEdits(text, decoded.readings, known)) take(edit, rewriteWord)
   for (const edit of penFiveFromTopReading(text, decoded.greedyText, decoded.readings, known)) take(edit, rewriteSameLengthWord)
   return { text, characters }
