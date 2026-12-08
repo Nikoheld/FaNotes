@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
+      - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
@@ -36,6 +37,8 @@ on:
       - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
       - 'fanotes/scripts/check-toolbar-wheel-electron.mjs'
       - 'fanotes/scripts/check-pen-configurator-keyboard-electron.mjs'
+      - 'fanotes/scripts/check-ink-hunt-2-electron.mjs'
+      - 'fanotes/scripts/check-pen-eraser-end.mjs'
       - 'fanotes/scripts/check-pen-buttons-electron.mjs'
       - 'fanotes/src/lib/pen*.ts'
       - 'fanotes/src/lib/tablet*.ts'
@@ -294,6 +297,8 @@ jobs:
         run: npm run check:worksheet-import-inactive || { echo "::warning::worksheet import check failed once; retrying"; npm run check:worksheet-import-inactive; }
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
+      - name: Ink hunt 2 (locked active layer, recolour, stretch and move on mixed selections, thin pen at 45 to 800 percent, pen hover, eraser end)
+        run: npm run check:pen-eraser-end && (npm run check:ink-hunt-2-electron || { echo "::warning::ink hunt 2 check failed once; retrying"; npm run check:ink-hunt-2-electron; })
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
         run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
       - name: Note export (unit)
@@ -324,3 +329,5 @@ jobs:
         run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: A missing UI language catalog keeps the app starting (German source stays)
+        run: npm run check:i18n-catalog-failure

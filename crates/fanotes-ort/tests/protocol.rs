@@ -170,3 +170,26 @@ fn long_runtime_errors_are_cut_to_what_main_cjs_kept() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn an_oversized_id_is_answered_with_a_reply_the_host_accepts() {
+    let id = "x".repeat(3000);
+    let json = format!(r#"{{"id":"{id}","width":32,"height":128,"threads":1}}"#);
+    let (hint, error) = Request::parse(&header(&json, vec![0; 32 * 128 * 4])).unwrap_err();
+    assert!(hint.is_empty(), "the oversized id is not echoed");
+    let reply = Reply::error(&hint, &error);
+    assert!(reply.header.len() <= MAX_HEADER_BYTES);
+    write_frame(&mut Vec::new(), &reply.header, &reply.payload).unwrap();
+}
+
+#[test]
+fn a_reply_whose_dims_overflow_is_an_error_not_a_wrap() {
+    let dims = [i64::MAX, 4, 3];
+    let json = format!(r#"{{"id":"a","dims":{dims:?},"engine":"e"}}"#);
+    assert!(Reply::parse(&header(&json, vec![0; 12])).is_err());
+    let json = format!(
+        r#"{{"id":"a","dims":[{},2],"engine":"e"}}"#,
+        usize::MAX / 4 + 1
+    );
+    assert!(Reply::parse(&header(&json, Vec::new())).is_err());
+}

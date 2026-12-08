@@ -279,10 +279,22 @@ const parseVacation = (obj) => {
   return { id: text(obj, 'id') || stableId('vac', name, start), name: name || 'Ferien', start, end: text(obj, 'endDate', 'end', 'to', 'dateTo') }
 }
 
-const htmlText = (raw) => String(raw)
-  .replace(/<[^>]+>/g, ' ')
-  .replace(/&nbsp;|&#160;/g, ' ')
-  .replace(/&amp;/g, '&')
+const HTML_ENTITIES = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß',
+  eacute: 'é', egrave: 'è', ecirc: 'ê', agrave: 'à', acirc: 'â', ccedil: 'ç', ocirc: 'ô', icirc: 'î', ucirc: 'û', Eacute: 'É', ndash: '–', mdash: '—',
+  euro: '€', hellip: '…', laquo: '«', raquo: '»',
+}
+
+/** Named and numeric HTML entities in one pass, so "&amp;uuml;" stays "&uuml;". Unknown or invalid ones stay as they are. */
+export const decodeHtmlEntities = (raw) => String(raw ?? '').replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,8}));/gu, (whole, dec, hex, name) => {
+  if (name) return Object.hasOwn(HTML_ENTITIES, name) ? HTML_ENTITIES[name] : whole
+  const code = dec ? Number(dec) : Number.parseInt(hex, 16)
+  if (code === 160) return ' '
+  if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return whole
+  return String.fromCodePoint(code)
+})
+
+const htmlText = (raw) => decodeHtmlEntities(String(raw).replace(/<[^>]+>/g, ' '))
   .replace(/\s+/g, ' ')
   .trim()
 
@@ -344,13 +356,10 @@ export const parseStartMessages = (html) => {
 
 const TEACHER_ABSENT_LABEL = /Abwesende(?:\s|&nbsp;|&#160;)+Lehrpersonen/iu
 const TEACHER_EXCURSION_LABEL = /Lehrpersonen(?:\s|&nbsp;|&#160;)+auf(?:\s|&nbsp;|&#160;)+Exkursion/iu
-const TEACHER_ENTITIES = { auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', eacute: 'é', egrave: 'è', agrave: 'à', ccedil: 'ç', szlig: 'ß', apos: "'", lt: '<', gt: '>' }
 export const TEACHER_ABSENCE_MAX_ENTRIES = 40
 export const TEACHER_ABSENCE_MAX_CHARS = 120
 
 const teacherText = (raw) => htmlText(raw)
-  .replace(/&#(\d{1,5});/g, (_, code) => String.fromCodePoint(Number(code)))
-  .replace(/&([A-Za-z]+);/g, (whole, name) => TEACHER_ENTITIES[name] ?? whole)
   .replace(/^[\s:\-–—]+|[\s:\-–—]+$/gu, '')
 
 /** One section of the card: text after the label up to the next label, a "---" marker or the end of the card. Entries split on <br> and paragraphs only. */
@@ -1880,6 +1889,11 @@ export const schulnetzCallAllowed = (method, url, body = '') => {
   const query = parsed.search.replace(/^\?/, '').toLowerCase()
   if (blocked(`${path}?${query}`) || blocked(String(body || '').toLowerCase())) return false
   if (path.endsWith('/authorize.php')) return false
+  // The server decodes parameter names before it reads them: "act%69on=confirm" is an action, and when a name
+  // repeats, PHP keeps the last value while the checks below read the first.
+  const params = new URLSearchParams(query)
+  if ([...params.keys()].some((key) => key.trim().toLowerCase() === 'action')) return false
+  if (params.getAll('pageid').length > 1) return false
   if (verb === 'POST') return tokenPostAllowed(path, body)
   if (path.endsWith('/token.php') || path.endsWith('/loginto.php')) return !query.includes('action=')
   const restIndex = path.indexOf('/rest/v1/')
@@ -1998,12 +2012,8 @@ export const stripPhpSession = (cookieHeader) => String(cookieHeader || '')
   .filter((part) => part && !/^PHPSESSID=/i.test(part))
   .join('; ')
 
-const clean = (value) => String(value || '')
-  .replace(/<[^>]+>/g, ' ')
-  // Schulnetz pads cells with a non-breaking space. The entity is not a mark.
-  .replace(/&nbsp;|&#0*160;|&#x0*a0;/giu, ' ')
-  .replace(/\s+/g, ' ')
-  .trim()
+// Schulnetz pads cells with a non-breaking space; the entity is not a mark.
+const clean = (value) => htmlText(value || '')
 
 /** Read own table rows/cells only; descendant exam tables never supply a course label. */
 const gradeTables = (html) => {
@@ -2160,8 +2170,7 @@ export const parseSchedulerXml = (xml) => {
   const events = []
   for (const block of String(xml).matchAll(/<event\b([^>]*)>([\s\S]*?)<\/event>/giu)) {
     const id = /id=["']([^"']+)["']/u.exec(block[1])?.[1] || ''
-    const decodeXml = (value) => String(value || '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
-    const field = (name) => decodeXml(cleanSchulnetzText(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'iu').exec(block[2])?.[1] || ''))
+    const field = (name) => decodeHtmlEntities(cleanSchulnetzText(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'iu').exec(block[2])?.[1] || ''))
     const start = schedulerStamp(field('start_date'), field('vdatum'), field('vzeit'))
     if (!start) continue
     const end = schedulerStamp(field('end_date'), field('bdatum'), field('bzeit')) || start

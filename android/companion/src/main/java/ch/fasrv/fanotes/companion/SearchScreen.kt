@@ -40,9 +40,11 @@ fun CompanionSearchScreen(model: CompanionModel) {
         loading = false
     }
     val needle = query.trim()
+    val docKeys = docs.uniqueKeys { "search-doc:${it.path}:${it.page}:${it.label}" }
     val tasks = remember(needle, model.tasks) { if (needle.length < 2) emptyList() else model.tasks.filter { "${it.title} ${it.subject} ${it.notes}".contains(needle, true) } }
     val events = remember(needle, model.snapshot.events, model.snapshot.exams) { if (needle.length < 2) emptyList() else (model.snapshot.events + model.snapshot.exams).distinctBy(::lessonTargetId).filter { "${it.label} ${it.comment}".contains(needle, true) } }
     val messages = remember(needle, model.snapshot.messages) { if (needle.length < 2) emptyList() else model.snapshot.messages.filter { "${it.title} ${it.body}".contains(needle, true) } }
+    val messageKeys = remember(messages) { messages.uniqueKeys { "search-message:${messageTargetId(it)}" } }
     val courses = remember(needle, model.snapshot.grades, model.gradeBook, model.desk.courseAliases, model.unrevealedIds, model.settings.guessGrades) { if (needle.length < 2) emptyList() else activeCourses(courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook)).filter { courseAlias(it.label, model.desk.courseAliases).contains(needle, true) } }
     val local = remember(needle, model.calendar.events) { if (needle.length < 2) emptyList() else model.calendar.events.filter { "${it.title} ${it.location} ${it.notes}".contains(needle, true) } }
     val recentNotes = remember(model.tree) { flattenNotes(model.tree).sortedByDescending { it.modifiedAt }.take(3) }
@@ -67,7 +69,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
                 if (model.notesAccount && failed) item(key = "failed") { InfoBanner(t(R.string.note_search_needs_attention), t(R.string.some_notes_could_not_be_read_your_files_have_bee), error = true) }
                 if (model.notesAccount && scope in listOf("all", "notes") && docs.isNotEmpty()) {
                     item(key = "docs-head") { SectionLabel(t(R.string.documents), count = docs.size) }
-                    itemsIndexed(docs, key = { _, it -> "search-doc:${it.path}:${it.page}:${it.label}" }) { index, hit ->
+                    itemsIndexed(docs, key = { index, _ -> docKeys[index] }) { index, hit ->
                         GroupItem(index, docs.size) { DocHitRow(hit) { model.openNote(hit.path, DocTarget(hit.page, hit.label, query.trim())) } }
                     }
                 }
@@ -95,7 +97,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
                         AgendaRow(model, entry, railPosition(index, events.size), showDay = true) { selected = entry }
                     }
                     if (messages.isNotEmpty()) item(key = "messages-head") { SectionLabel(t(R.string.school_messages), count = messages.size) }
-                    itemsIndexed(messages, key = { _, it -> "search-message:${messageTargetId(it)}" }) { index, message -> GroupItem(index, messages.size) { SettingRow(Icons.Outlined.Forum, shownText(messageHeadline(message.title, message.body)).ifBlank { t(R.string.school_message) }, plainPreview(message.body).take(100)) { model.highlightIds = setOf(messageTargetId(message)); model.navigate(Page.Updates) } } }
+                    itemsIndexed(messages, key = { index, _ -> messageKeys[index] }) { index, message -> GroupItem(index, messages.size) { SettingRow(Icons.Outlined.Forum, shownText(messageHeadline(message.title, message.body)).ifBlank { t(R.string.school_message) }, plainPreview(message.body).take(100)) { model.highlightIds = setOf(messageTargetId(message)); model.navigate(Page.Updates) } } }
                 }
                 val empty = when (scope) {
                     "notes" -> !model.notesAccount || (notes.isEmpty() && docs.isEmpty())

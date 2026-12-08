@@ -1782,7 +1782,13 @@ private fun openFollowedLink(
         model.openWikiTarget(target, anchor)
         return
     }
-    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(target))
+    val uri = android.net.Uri.parse(target.trim())
+    // Notes come from sync and imports: only web and mail links open another app (not tel:, sms:, market:, intent:).
+    if (uri.scheme?.lowercase() !in setOf("http", "https", "mailto")) {
+        model.message.value = "Der Link konnte nicht geöffnet werden."
+        return
+    }
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
     runCatching { context.startActivity(intent) }.onFailure {
         model.message.value = "Der Link konnte nicht geöffnet werden."
     }
@@ -2316,7 +2322,7 @@ private fun VaultPane(
                     localFolders, onToggleLocal, compact, rowHeightDp, radiusDp,
                     dragPath = dragPath,
                     dropDest = dropDest,
-                    onRowBounds = { box -> rowBounds[node.path] = box },
+                    onRowBounds = { path, box -> if (box == null) rowBounds.remove(path) else rowBounds[path] = box },
                     onEmptyBounds = { path, box ->
                         val key = "\u0000empty:$path"
                         if (box == null) rowBounds.remove(key) else rowBounds[key] = box
@@ -2473,7 +2479,7 @@ private fun NoteRow(
     radiusDp: Int,
     dragPath: String?,
     dropDest: String?,
-    onRowBounds: (TreeRowBox) -> Unit,
+    onRowBounds: (String, TreeRowBox?) -> Unit,
     onEmptyBounds: (String, TreeRowBox?) -> Unit,
     onDragStart: (String, Boolean) -> Unit,
     onDrag: (String, Boolean, Float, Float) -> Unit,
@@ -2484,6 +2490,8 @@ private fun NoteRow(
     val folderColor = colors[node.path]
     val folder = node.kind == NoteKind.FOLDER
     val openFolder = folder && node.path in expanded
+    // A row that leaves the tree (collapsed folder, deleted note) must not keep an old position for drops.
+    androidx.compose.runtime.DisposableEffect(node.path) { onDispose { onRowBounds(node.path, null) } }
     val dragging = dragPath == node.path
     val dropHere = !dropDest.isNullOrEmpty() && folder && node.path == dropDest
     val handleOrigin = remember { floatArrayOf(0f, 0f) }
@@ -2535,7 +2543,7 @@ private fun NoteRow(
             )
             .onGloballyPositioned {
                 val bounds = it.boundsInRoot()
-                onRowBounds(TreeRowBox(node.path, folder, TreeBox(bounds.left, bounds.top, bounds.right, bounds.bottom)))
+                onRowBounds(node.path, TreeRowBox(node.path, folder, TreeBox(bounds.left, bounds.top, bounds.right, bounds.bottom)))
             }
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3822,6 +3830,8 @@ private fun PageSurface(
     Box(modifier) {
     AndroidView(
         modifier = Modifier.matchParentSize(),
+        // The view model outlives this page: it must not keep the page (and its Activity) once the page is gone.
+        onRelease = { page -> model.detachPage(page) },
         factory = { context ->
             NotePageView(context).apply {
                 restoreStudyState(studyState.raw)
@@ -3858,6 +3868,7 @@ private fun PageSurface(
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
+            model.attachedPage = page
             page.onEditorFold = { command, offset -> model.foldEditorCommand(command, offset) }
             page.onSearchCommand = { command, selected, offset ->
                 when (command) {

@@ -7,6 +7,7 @@ import '@fontsource/dancing-script/latin-400.css'
 import '@fontsource/dancing-script/latin-ext-400.css'
 import '@fontsource/kalam/latin-400.css'
 import '@fontsource/kalam/latin-ext-400.css'
+import { minBy, maxBy } from './extent'
 
 export const STANDARD_RECOGNITION_VERSION = '5'
 export const STANDARD_RECOGNITION_SESSION = `fanotes-standard-${STANDARD_RECOGNITION_VERSION}`
@@ -88,10 +89,10 @@ const hersheyPaths = (char: string) => {
   const descriptor = romanSimplexCharacters().get(number)
   if (!descriptor?.paths.length) return null
   const points = descriptor.paths.flat()
-  const minX = Math.min(...points.map(([x]) => x))
-  const maxX = Math.max(...points.map(([x]) => x))
-  const minY = Math.min(...points.map(([, y]) => y))
-  const maxY = Math.max(...points.map(([, y]) => y))
+  const minX = minBy(points, ([x]) => x)
+  const maxX = maxBy(points, ([x]) => x)
+  const minY = minBy(points, ([, y]) => y)
+  const maxY = maxBy(points, ([, y]) => y)
   const width = Math.max(1, maxX - minX)
   const height = Math.max(1, maxY - minY)
   const scale = 0.66 / Math.max(width, height)
@@ -359,10 +360,10 @@ const strokesFromPaths = (paths: [number, number][][], baseWidth = 5): Stroke[] 
 
 const renderedStrokeGlyph = (strokes: Stroke[]) => {
   const points = strokes.flatMap((stroke) => stroke.points)
-  const minX = Math.min(...points.map((point) => point.x * SOURCE_WIDTH)) - 7.5
-  const maxX = Math.max(...points.map((point) => point.x * SOURCE_WIDTH)) + 7.5
-  const minY = Math.min(...points.map((point) => point.y * SOURCE_HEIGHT)) - 7.5
-  const maxY = Math.max(...points.map((point) => point.y * SOURCE_HEIGHT)) + 7.5
+  const minX = minBy(points, (point) => point.x * SOURCE_WIDTH) - 7.5
+  const maxX = maxBy(points, (point) => point.x * SOURCE_WIDTH) + 7.5
+  const minY = minBy(points, (point) => point.y * SOURCE_HEIGHT) - 7.5
+  const maxY = maxBy(points, (point) => point.y * SOURCE_HEIGHT) + 7.5
   const width = Math.max(15, maxX - minX)
   const height = Math.max(15, maxY - minY)
   const scale = Math.min(

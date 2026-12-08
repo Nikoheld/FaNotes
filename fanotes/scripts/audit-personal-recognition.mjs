@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -6,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
 
+const AUDIT_PIN = '9dfae6d2d15af3004d85e7a30e9bb6c4a182ef8362ab3a2eb73ca875be5c5f2c'
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-personal-audit-'))
@@ -44,7 +46,13 @@ try {
   assert.ok(encoded, `Kein Ergebnis des persönlichen Erkennungsaudits: ${stdout.slice(-1500)}`)
   const result = JSON.parse(encoded.replaceAll('&quot;', '"').replaceAll('&amp;', '&'))
   console.log(JSON.stringify(result, null, 2))
+  // Characterization pin of everything but the timing: weights, accuracies and failures recorded on the recognition
+  // code before the spread/queue clean-up. A behaviour change in recognition.ts moves this digest.
+  const { modelDurationMs: _timing, ...stable } = result
+  const auditDigest = createHash('sha256').update(JSON.stringify(stable)).digest('hex')
+  console.log(`audit digest ${auditDigest}`)
   if (process.env.FANOTES_RECOGNITION_AUDIT_STRICT === '1') {
+    assert.equal(auditDigest, AUDIT_PIN, `Audit output changed (digest ${auditDigest})`)
     assert.equal(result.failures.length, 0, `Persönliche Holdouts werden verwechselt: ${JSON.stringify(result.failures)}`)
     assert.ok(result.evaluatedSamples >= 100, `Die interne Modellwahl ist nicht breit genug über Klassen geschichtet: ${JSON.stringify(result)}`)
     // The internal score deliberately includes isolated O/0, I/l and other

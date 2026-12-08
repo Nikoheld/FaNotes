@@ -99,6 +99,15 @@ pub fn ctc_loss_and_gradient(
     classes: usize,
     labels: &[u32],
 ) -> Option<(f64, Vec<f32>)> {
+    // Callers pass untrusted lengths (the wasm facade forwards them): a ragged buffer, a label
+    // outside the alphabet or no frame at all would index out of range and abort the module.
+    if classes == 0
+        || logits.is_empty()
+        || !logits.len().is_multiple_of(classes)
+        || labels.iter().any(|&label| label as usize >= classes)
+    {
+        return None;
+    }
     let frames = logits.len() / classes;
     let states = labels.len() * 2 + 1;
     let label = |s: usize| {

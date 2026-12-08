@@ -73,7 +73,12 @@ const cloudProxy = async <T>(path: 'models' | 'transform', body: unknown): Promi
   const timeout = window.setTimeout(() => controller.abort(), path === 'models' ? 25_000 : 10 * 60_000)
   try {
     const response = await fetch(`/api/v1/ai/${path}`, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'omit', redirect: 'error', signal: controller.signal })
-    const data = await response.json() as { error?: unknown } & T
+    // A gateway error page (502/504) is HTML: report the status instead of a JSON parse error.
+    let data: { error?: unknown } & T
+    try { data = await response.json() as { error?: unknown } & T } catch {
+      if (response.ok) throw new Error('AI-Proxy: ungültige Antwort')
+      data = {} as { error?: unknown } & T
+    }
     if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `AI-Proxy: HTTP ${response.status}`)
     return data
   } catch (error) {

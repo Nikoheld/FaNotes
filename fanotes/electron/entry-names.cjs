@@ -91,6 +91,7 @@ function samePhysicalPath(left, right, platform = process.platform) {
 module.exports = {
   MAX_NAME_BYTES,
   PROTECTED_ENTRY_NAMES,
+  WINDOWS_DEVICE_NAME,
   exceedsWindowsPathBudget,
   isWindowsShortAlias,
   isWindowsUnsafePath,
