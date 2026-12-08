@@ -45,6 +45,8 @@ try {
   put('Roman.story/manifest.json', '{}', day(0))
   put('Roman.story/progress/abcd1234.json', JSON.stringify({ format: 'fanotes-story-progress-v1', writer: 'abcd1234', days: { '2026-11-14': { start: 0, words: 500 }, '2026-11-15': { start: 500, words: -20 } }, updatedAt: now.toISOString() }), day(0))
   put('Roman.story/progress/efgh5678.json', JSON.stringify({ format: 'fanotes-story-progress-v1', writer: 'efgh5678', days: { '2026-11-14': { start: 0, words: 100 } }, updatedAt: now.toISOString() }), day(0))
+  // A corrupt progress file (partial sync write) must not hide the story's other words.
+  put('Roman.story/progress/zzzz9999.json', '{"format": "fanotes-story-progress-v1", "days": {', day(0))
   put('Hausaufgaben.md', serializeHomeworkMarkdown({ version: 1, tasks: [
     createHomeworkTask({ title: 'Aufgabe 1', subject: 'Mathe', dueDate: '2026-11-10' }),
     createHomeworkTask({ title: 'Aufgabe 2', subject: 'Mathe', dueDate: '2026-11-20', done: true }),
