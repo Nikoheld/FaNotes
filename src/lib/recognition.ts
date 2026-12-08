@@ -12,21 +12,7 @@ import {
 import { SUPPLEMENTAL_CANONICAL_PROPER_NAMES } from '../data/supplementalProperNames'
 import { isStandardRecognitionSample } from './standardRecognition'
 import { normalizeGermanSharpS, preservedReadingCharacters } from './orthography'
-
-/**
- * `Math.min(...items.map(fn))` without the argument spread and the temporary array: spreading the points of
- * a long connected ink group (125k+) overflows the call stack. Same result, including NaN and the empty case.
- */
-const minBy = <T,>(items: readonly T[], value: (item: T, index: number) => number) => {
-  let result = Infinity
-  for (let index = 0; index < items.length; index += 1) result = Math.min(result, value(items[index], index))
-  return result
-}
-const maxBy = <T,>(items: readonly T[], value: (item: T, index: number) => number) => {
-  let result = -Infinity
-  for (let index = 0; index < items.length; index += 1) result = Math.max(result, value(items[index], index))
-  return result
-}
+import { minBy, maxBy } from './extent'
 
 const SOURCE_WIDTH = 900
 const SOURCE_HEIGHT = 560
@@ -1955,8 +1941,8 @@ const temporalPenLiftTextPartitions = (
       return {
         stroke,
         originalIndex,
-        start: times.length ? Math.min(...times) : originalIndex,
-        end: times.length ? Math.max(...times) : originalIndex,
+        start: times.length ? minBy(times, (value) => value) : originalIndex,
+        end: times.length ? maxBy(times, (value) => value) : originalIndex,
       }
     })
     .sort((first, second) => first.start - second.start || first.originalIndex - second.originalIndex)
@@ -2639,7 +2625,7 @@ const resemblesTimedTextContinuation = (
 ) => {
   const range = (stroke: Stroke) => {
     const times = stroke.points.map((point) => point.t).filter(Number.isFinite)
-    return times.length ? { start: Math.min(...times), end: Math.max(...times) } : null
+    return times.length ? { start: minBy(times, (value) => value), end: maxBy(times, (value) => value) } : null
   }
   const firstRange = range(firstStroke)
   const secondRange = range(secondStroke)
@@ -3130,7 +3116,7 @@ export const groupRecognitionLines = (strokes: Stroke[]): RecognitionInkLine[] =
 const renderCluster = (cluster: StrokeCluster) => {
   const strokes = cluster.strokes
   const points = strokes.flatMap((stroke) => stroke.points)
-  const widestStroke = Math.max(...strokes.map((stroke) => stroke.baseWidth * 1.5), 1)
+  const widestStroke = Math.max(maxBy(strokes, (stroke) => stroke.baseWidth * 1.5), 1)
   const minX = Math.max(0, minBy(points, (point) => point.x * SOURCE_WIDTH) - widestStroke)
   const maxX = Math.min(SOURCE_WIDTH, maxBy(points, (point) => point.x * SOURCE_WIDTH) + widestStroke)
   const minY = Math.max(0, minBy(points, (point) => point.y * SOURCE_HEIGHT) - widestStroke)
