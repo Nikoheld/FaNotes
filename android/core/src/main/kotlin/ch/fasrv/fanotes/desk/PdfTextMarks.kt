@@ -103,7 +103,7 @@ fun writePdfMarks(markdown: String, marks: List<PdfTextMark>): String {
     }
     if (payload.isEmpty()) return without.replace(Regex("""\n{3,}"""), "\n\n")
     val written = "\n$PDF_MARKS_START\n${pdfMarksJson(payload)}\n$PDF_MARKS_END\n"
-    return without.replace(Regex("""\s+$"""), "") + written
+    return trimTrailingRegexSpace(without) + written
 }
 
 /** [nth] pins the mark to one occurrence of the quote on the page; null marks every occurrence (desktop default). */
@@ -154,4 +154,11 @@ private fun pdfMarksJson(marks: List<PdfTextMark>): String {
     }"""
     }
     return "{\n  \"marks\": [\n$body\n  ]\n}"
+}
+
+// Same characters as the regex class \s; a regex "\s+$" is quadratic on long whitespace runs inside a note.
+private fun trimTrailingRegexSpace(value: String): String {
+    var end = value.length
+    while (end > 0 && value[end - 1] in " \t\n\u000B\u000C\r") end -= 1
+    return value.substring(0, end)
 }
