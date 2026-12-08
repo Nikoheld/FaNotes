@@ -1403,10 +1403,16 @@
     <string name="commute_mode_times">Feste Zeiten</string>
     <string name="commute_mode_first">Erste Lektion</string>
     <string name="commute_mode_last">Letzte Lektion</string>
-    <string name="commute_mode_none_body">Zeigt die nächsten Verbindungen ab jetzt.</string>
+    <string name="commute_mode_none_body">Zeigt die nächsten Verbindungen ab jetzt, nur in diese Richtung.</string>
     <string name="commute_mode_times_body">Bis zu 6 Abfahrtszeiten. Kanti+ zeigt die Verbindung zur nächsten.</string>
     <string name="commute_mode_first_body">Plant deine Ankunft vor der ersten Lektion des Tages. Lektionen, die du nicht besuchst, werden ausgelassen.</string>
     <string name="commute_mode_last_body">Plant deinen Heimweg nach der letzten Lektion. Fällt sie aus, zeigt Kanti+ eine frühere Verbindung.</string>
+    <string name="commute_mode_next">Hin und zurück</string>
+    <string name="commute_mode_next_body">Zeigt ab jetzt die nächsten zwei Verbindungen in beide Richtungen. Ohne Hinweise.</string>
+    <string name="commute_schedule_next_summary">Nächste Verbindungen, hin und zurück</string>
+    <string name="commute_direction_to">Nach %1$s</string>
+    <string name="commute_direction_back">Zurück nach %1$s</string>
+    <string name="commute_row_toward">→ %1$s</string>
     <string name="commute_add_time">Abfahrtszeit hinzufügen</string>
     <string name="commute_remove_time">%1$s entfernen</string>
     <string name="commute_times_limit">Bis zu %1$d Zeiten.</string>

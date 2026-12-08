@@ -6,11 +6,11 @@ import { createApi } from '../src/lib/api'
 import {
   assignPin, boardFocus, browseRequest, cleanPins, chipColors, connectionsQuery, defaultPickTime, isoWeekday, nextDateForWeekday, pickerPage, pinFromTrip, pinModeOf, readRoute, removePinDay, routeVias, zurichAt,
   clockOf, createStopSearcher, delayClass, durationLabel, emptyRoute, focusDue, isoZurich, lessonChange, mergeTrips, moveRoute,
-  newRouteId, nextTrip, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
+  newRouteId, nextTrip, nextTrips, knownMode, normalizeRoute, pollDue, relevantRoute, upsertRoute, validateRoute, MAX_ROUTES, emptySchedule, transferRequired, transferShown,
 } from '../src/lib/commute'
 import { demoCommute, demoConnections, demoFindTrip } from '../src/lib/demo-commute'
 import { STRINGS } from '../src/lib/i18n'
-import { BoardBody, PinnedFocus, DelayBadge, LessonChangeBanner, LineChip, TripCard } from '../src/components/commute'
+import { NextSections, BoardBody, PinnedFocus, DelayBadge, LessonChangeBanner, LineChip, TripCard } from '../src/components/commute'
 import { KantiProvider } from '../src/state'
 import { Today } from '../src/views/Today'
 import { Commute } from '../src/views/Commute'
@@ -244,7 +244,7 @@ describe('api client', () => {
     expect(header(read)).toBeUndefined()
     expect(write.init.method).toBe('PUT')
     expect(header(write)).toBe('tok')
-    expect(JSON.parse(write.init.body as string)).toEqual({ routes: [], settings: { delayThreshold: 3, hiddenLabels: [] } })
+    expect(JSON.parse(write.init.body as string)).toEqual({ routes: [], settings: { delayThreshold: 3, hiddenLabels: [] }, modes: ['none', 'times', 'firstLesson', 'lastLesson', 'next'] })
     expect(stopsCall.url).toBe('/api/v1/kanti-web/connections/abcdefabcdef/commute/stops?q=Schul%20stadt')
     expect(board.url).toContain('/commute/board?route=r1')
     expect(trips.url).toContain('/commute/trips?route=r1&at=2026-11-13T07%3A05%3A00%2B01%3A00&timeType=arrive')
@@ -346,7 +346,7 @@ describe('two vias and pins', () => {
     expect(routeVias({ via: null })).toEqual([])
   })
   it('saves vias (max 2, ordered, exactly as entered), via = first and cleaned pins', () => {
-    const route = normalizeRoute({ ...validRoute(), vias: [stop('x'), stop('x'), { id: '', name: '', type: 'other' }, stop('y'), stop('z')], via: null, pins: [pin({ days: [5, 1, 1] }), pin({ days: [1, 2], departure: '08:00' }), pin({ days: [3], departure: '99:00' })] })
+    const route = normalizeRoute({ ...validRoute(), schedule: emptySchedule('none'), vias: [stop('x'), stop('x'), { id: '', name: '', type: 'other' }, stop('y'), stop('z')], via: null, pins: [pin({ days: [5, 1, 1] }), pin({ days: [1, 2], departure: '08:00' }), pin({ days: [3], departure: '99:00' })] })
     expect(route.vias.map((v) => v.id)).toEqual(['x', 'x'])
     expect(route.via?.id).toBe('x')
     expect(route.pins).toHaveLength(2)
@@ -517,5 +517,77 @@ describe('official transfer times and the walking time', () => {
     // With the school block shown the card follows it; either way it no longer opens the third column before the grades.
     if (school > -1) expect(card).toBeGreaterThan(school)
     expect(card).toBeLessThan(html.indexOf(words.latestGrades))
+  })
+})
+
+describe("mode 'next' (both ways)", () => {
+  const at = (minutes: number) => isoZurich(NOW + minutes * 60_000)
+  const mk = (id: string, dep: number, extra: Partial<Trip> = {}): Trip => ({ ...schoolBoard.trips[1], id, plannedDeparture: at(dep), departure: at(dep), ...extra })
+  const ids = (trips: Trip[]) => trips.map((trip) => trip.id)
+
+  it('drops departed trips with a 60 s tolerance and orders by departure', () => {
+    const trips = [mk('c', 30), mk('old', -2), mk('edge', -1), mk('a', 5), mk('b', 12)]
+    expect(ids(nextTrips(trips, NOW))).toEqual(['edge', 'a'])
+    expect(ids(nextTrips([mk('x', -1.01)], NOW))).toEqual([])
+    expect(ids(nextTrips([mk('late', 5, { departure: at(-5) }), mk('b', 3)], NOW))).toEqual(['b'])
+    expect(ids(nextTrips(trips, NOW, 3))).toEqual(['edge', 'a', 'b'])
+  })
+  it('uses the planned departure when the real one is missing and breaks ties by it', () => {
+    const noReal = mk('p', 4, { departure: '' })
+    const tie1 = mk('t1', 9, { departure: at(10), plannedDeparture: at(9) })
+    const tie2 = mk('t2', 10, { departure: at(10), plannedDeparture: at(10) })
+    expect(ids(nextTrips([tie2, tie1, noReal], NOW, 3))).toEqual(['p', 't1', 't2'])
+  })
+  it('keeps a cancelled trip in between but counts two usable ones', () => {
+    const trips = [mk('a', 2), mk('x', 4, { status: 'cancelled' }), mk('b', 6), mk('c', 8)]
+    expect(ids(nextTrips(trips, NOW))).toEqual(['a', 'x', 'b'])
+  })
+  it('caps at count + 2 entries and handles empty input', () => {
+    const trips = [1, 2, 3, 4, 5, 6].map((n) => mk(`c${n}`, n, { status: 'broken' }))
+    expect(nextTrips(trips, NOW)).toHaveLength(4)
+    expect(nextTrips([], NOW)).toEqual([])
+  })
+
+  it('defaults new routes to next and validates from/to only', () => {
+    expect(emptyRoute().schedule.mode).toBe('next')
+    expect(validateRoute({ ...validRoute(), schedule: { ...emptySchedule('next'), days: [] } })).toEqual([])
+    expect(validateRoute(emptyRoute())).toEqual(['from', 'to'])
+    expect(validateRoute({ ...validRoute(), schedule: { ...emptySchedule('firstLesson'), days: [] } })).toEqual(['days'])
+  })
+  it('sends a next route without pins and falls back to none for unknown modes', () => {
+    const normalized = normalizeRoute({ ...validRoute(), pins: [{ days: [1], line: 'IR16', trainNo: '', stop: 'Testdorf', stopId: 'a', departure: '07:12', arrival: '', transfers: 0 }] })
+    expect(normalized.schedule.mode).toBe('next')
+    expect(normalized.pins).toEqual([])
+    expect(normalized.schedule.times).toEqual([])
+    expect(knownMode('weekly')).toBe('none')
+    expect(readRoute({ ...validRoute(), schedule: { ...emptySchedule(), mode: 'later' as never } }).schedule.mode).toBe('none')
+    expect(readRoute({ ...validRoute(), schedule: emptySchedule('next') }).schedule.mode).toBe('next')
+  })
+  it('sends dir=back on the trip detail call', async () => {
+    const seen: string[] = []
+    const api = createApi(async (url) => { seen.push(url); return new Response('{"trip":null}', { status: 200 }) })
+    await api.commuteTrip('abcdefabcdef', 'r1', 't1', at(5))
+    await api.commuteTrip('abcdefabcdef', 'r1', 't1', at(5), true)
+    expect(seen[0]).not.toContain('dir=')
+    expect(seen[1]).toMatch(/&dir=back$/u)
+  })
+  it('renders both sections, or only the outbound one without board.back', () => {
+    const route: CommuteRoute = { ...validRoute(), name: '' }
+    const back: RouteBoard = { ...schoolBoard, trips: [mk('r1', 7)] }
+    const board: RouteBoard = { ...schoolBoard, trips: [mk('o1', 3), mk('o2', 9), mk('o3', 20)], back }
+    const html = renderToString(<NextSections route={route} board={board} now={NOW} t={en} />)
+    expect(html).toContain('To Schulstadt')
+    expect(html).toContain('Back to Testdorf')
+    expect(html).toContain('data-trip="o1"')
+    expect(html).toContain('data-trip="o2"')
+    expect(html).not.toContain('data-trip="o3"')
+    expect(html).toContain('data-trip="r1"')
+    const old = renderToString(<NextSections route={route} board={{ ...board, back: undefined }} now={NOW} t={de} />)
+    expect(old).toContain('Nach Schulstadt')
+    expect(old).not.toContain('Zurück nach')
+    const empty = renderToString(<NextSections route={route} board={{ ...board, trips: [], back: { ...back, trips: [] } }} now={NOW} t={en} />)
+    expect(empty).toContain(en.boardNoTrips)
+    const body = renderToString(<BoardBody route={{ ...route, schedule: emptySchedule('next') }} board={board} trips={board.trips} t={en} />)
+    expect(body).toContain('Back to Testdorf')
   })
 })

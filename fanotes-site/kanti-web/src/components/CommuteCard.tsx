@@ -3,7 +3,7 @@ import { boardFocus, clockOf, dayLabel, delayClass, departureDelay, departurePla
 import { useCommuteLive } from '../lib/useCommuteLive'
 import { useKanti } from '../state'
 import { useClock } from '../views/common'
-import { DelayBadge, LineChip, Platform, targetLine } from './commute'
+import { DelayBadge, LineChip, NextSections, Platform, targetLine } from './commute'
 import { Button, Card, Icon, SectionLabel } from './ui'
 
 export const CommuteCard = () => {
@@ -45,6 +45,28 @@ export const CommuteCard = () => {
   const delay = trip ? departureDelay(trip) : null
   const kind = trip ? delayClass(delay, false) : 'ok'
   const { platform, changed } = trip ? departurePlatform(trip) : { platform: '', changed: false }
+
+  // Mode 'next': both directions as two short lists; every row opens its own connection.
+  if (route.schedule.mode === 'next') {
+    return (
+      <>
+        <SectionLabel action={<button type="button" className="link" onClick={open}>{t.commuteCardOpen} <Icon name="right" size={16} /></button>}>{t.commute}</SectionLabel>
+        <Card className="commute-card commute-card-ok commute-card-next" aria-label={`${t.commute}: ${routeLabel(route)}`}>
+          <div className="commute-card-head">
+            <Icon name="train" size={20} />
+            <strong>{routeLabel(route)}</strong>
+            <small className="muted">{route.from.name} ⇄ {route.to.name}</small>
+          </div>
+          {board ? (
+            <>
+              {board.stale || board.back?.stale ? <p className="commute-card-alert"><Icon name="warning" size={15} />{t.boardStale(clockOf((board.stale ? board : board.back)?.updatedAt || ''))}</p> : null}
+              <NextSections route={route} board={board} now={Date.now()} t={t} onOpen={(item, back) => kanti.navigate('commute', { strecke: route.id, verbindung: item.id, ab: item.plannedDeparture, ...(back ? { richtung: 'zurueck' } : {}) })} />
+            </>
+          ) : commute.boardError ? <p className="muted">{t.commuteCardUnreachable}</p> : <div className="loading board-loading"><span className="spinner" /></div>}
+        </Card>
+      </>
+    )
+  }
 
   return (
     <>

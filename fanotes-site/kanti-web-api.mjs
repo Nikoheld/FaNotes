@@ -944,7 +944,7 @@ export const createKantiWebApi = (options = {}) => {
       const route = queryText(params, 'route', 12)
       const trip = queryText(params, 'trip', 200)
       if (!ROUTE_ID.test(route) || !trip) fail(400, BAD_QUERY)
-      const found = await commute.tripDetail(accountId, route, trip, atParam(params))
+      const found = await commute.tripDetail(accountId, route, trip, atParam(params), queryChoice(params, 'dir', ['back'], ''))
       if (!found) fail(404, 'Diese Pendelstrecke gibt es nicht.')
       send(response, 200, found)
       return

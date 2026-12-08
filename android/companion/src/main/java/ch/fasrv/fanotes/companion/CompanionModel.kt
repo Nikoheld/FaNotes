@@ -61,11 +61,10 @@ import ch.fasrv.fanotes.schulnetz.timetableAnchor
 import ch.fasrv.fanotes.schulnetz.usesWebsiteSession
 import ch.fasrv.fanotes.schulnetz.webLoginUrl
 import ch.fasrv.fanotes.commute.Route
-import ch.fasrv.fanotes.commute.Schedule
 import ch.fasrv.fanotes.commute.Trip
 import ch.fasrv.fanotes.commute.commuteHiddenLabels
 import ch.fasrv.fanotes.commute.movedItem
-import ch.fasrv.fanotes.commute.newRouteId
+import ch.fasrv.fanotes.commute.newCommuteRoute
 import ch.fasrv.fanotes.vault.VaultNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -759,7 +758,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         commuteOpenPicker = openPicker
         val existing = routeId?.let { id -> commute.routes.firstOrNull { it.id == id } }
         commuteDraftNew = existing == null
-        commuteDraft = existing ?: Route(id = newRouteId(), schedule = Schedule())
+        // A new route shows both ways from now: typing the two stops is all it needs.
+        commuteDraft = existing ?: newCommuteRoute()
         if (!onboardingCommute) navigate(Page.CommuteEdit)
     }
 

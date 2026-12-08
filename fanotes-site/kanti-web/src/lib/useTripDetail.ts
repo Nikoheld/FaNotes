@@ -16,11 +16,11 @@ export interface TripDetailState {
   reload: () => void
 }
 
-export const useTripDetail = (commute: Pick<Commute, 'tripDetail'>, routeId: string, tripId: string, at: string): TripDetailState => {
+export const useTripDetail = (commute: Pick<Commute, 'tripDetail'>, routeId: string, tripId: string, at: string, back = false): TripDetailState => {
   const fetchRef = useRef(commute.tripDetail)
   fetchRef.current = commute.tripDetail
   const [state, setState] = useState<{ key: string; detail: TripDetail | null; loading: boolean; refreshing: boolean; failed: boolean }>({ key: '', detail: null, loading: true, refreshing: false, failed: false })
-  const key = `${routeId}|${tripId}|${at}`
+  const key = `${routeId}|${tripId}|${at}|${back ? 'back' : ''}`
   const keyRef = useRef(key)
   keyRef.current = key
   const lastAt = useRef(0)
@@ -32,7 +32,7 @@ export const useTripDetail = (commute: Pick<Commute, 'tripDetail'>, routeId: str
     const mine = keyRef.current
     setState((current) => (current.key === mine ? { ...current, refreshing: true } : { key: mine, detail: null, loading: true, refreshing: true, failed: false }))
     try {
-      const detail = await fetchRef.current(routeId, tripId, at)
+      const detail = await fetchRef.current(routeId, tripId, at, back)
       lastAt.current = Date.now()
       if (keyRef.current === mine) setState({ key: mine, detail, loading: false, refreshing: false, failed: false })
     } catch {
@@ -40,7 +40,7 @@ export const useTripDetail = (commute: Pick<Commute, 'tripDetail'>, routeId: str
     } finally {
       running.current = false
     }
-  }, [routeId, tripId, at])
+  }, [routeId, tripId, at, back])
 
   useEffect(() => {
     lastAt.current = 0

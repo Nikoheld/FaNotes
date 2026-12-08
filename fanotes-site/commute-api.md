@@ -15,7 +15,11 @@ All times are ISO 8601 with offset (`2026-11-13T07:05:00+01:00`). Minutes are in
 Stop = { id: string; name: string; type: 'train' | 'bus' | 'tram' | 'ship' | 'cableway' | 'other' }
 
 Schedule = {
-  mode: 'none' | 'times' | 'firstLesson' | 'lastLesson'
+  mode: 'none' | 'times' | 'firstLesson' | 'lastLesson' | 'next'
+                           // 'next' (default for new routes in the apps): the next connections in BOTH directions from now.
+                           // The way back is the route reversed (to → from, vias in reverse order). Days, times and buffer
+                           // do not matter; the route keeps no pins (the server stores pins [] for it); no alerts.
+                           // An unknown mode reads as 'none' (apps and server).
   times: string[]          // 'HH:MM' departure times, mode 'times' only (max 6)
   days: number[]           // 1 = Monday … 7 = Sunday; default [1,2,3,4,5]
   bufferMinutes: number    // firstLesson: arrive this many minutes early (0–60, default 10).
@@ -163,6 +167,11 @@ RouteBoard = {
                             // lastLesson before lesson end + walking time: trips leaving earlier are not listed (unreachable from school)
   pinned: PinnedState | null    // pinned routes only; the UI focuses on pinned.trip, `trips` minus it = "andere Verbindungen"
   change: Trip | null       // pinned + lesson change: the earlier way home / later way to school
+  back?: RouteBoard | null  // mode 'next' only (absent otherwise): the way back, same shape (target kind 'now', no pinned/change/back).
+                            // For 'next', `trips` of both directions = up to 4 trips leaving from now on (1 min grace) in
+                            // DEPARTURE order, cancelled/broken ones in place; `alternatives` = the usable ones of the same list
+                            // when trips[0] does not run (for apps older than 'next'). The apps show per direction the trips
+                            // that have not left until 2 usable ones are in. One direction failing marks only that board stale.
   updatedAt: string
   stale: boolean            // provider unavailable; data is the last good answer
 }
@@ -175,11 +184,11 @@ Provider = { name: 'search.ch' | 'transport.opendata.ch'; occupancy: 'train-clas
 | Method | Path | Body / query | Answer |
 |---|---|---|---|
 | GET | `/commute` | – | `{ routes: Route[], settings: CommuteSettings, provider: Provider }` |
-| PUT | `/commute` | `{ routes, settings }` (max 8 routes; invalid fields are dropped or reset) | same as GET |
+| PUT | `/commute` | `{ routes, settings, modes? }` (max 8 routes; invalid fields are dropped or reset). `modes`: the schedule modes the client knows (apps since 'next' send all five). A stored route whose mode the client does not know (no `modes` = the four older ones) and that comes back as `'none'` keeps its stored schedule and pins: an older app shows 'next' as 'none' and must not overwrite it. | same as GET |
 | GET | `/commute/stops` | `?q=Scherz` (≥ 2 chars) | `{ stops: Stop[] }` (max 10, small bus stops included) |
 | GET | `/commute/board` | `?route=<id>` optional | `{ boards: RouteBoard[], provider: Provider }` — live, for every route (or one) |
 | GET | `/commute/connections` | `?from=<stop id or name>&to=…&via=…&via=…&at=<ISO>&timeType=depart\|arrive` | `{ trips: Trip[], stale }` — the connection picker (editor, works before saving): up to 8 trips from `at`, in planned departure order. Page with the last trip's plannedDeparture + 1 min. |
-| GET | `/commute/trip` | `?route=<id>&trip=<Trip.id>&at=<Trip.plannedDeparture>` | `{ trip: Trip (with legs[].stops) \| null, position: Position, updatedAt, stale, gone, sources: { realtime: 'search.ch'\|'transport.opendata.ch', platforms: 'transport.opendata.ch'\|null, formation: null } }` — the connection detail. `gone: true` when the timetable no longer has that trip. Cached 30 s on the server; clients refresh every 30 s while the detail is visible (not in the background). Per-stop platforms and arrival forecasts come from transport.opendata.ch (own daily budget of 900 lookups; without it the stops show search.ch data only). Formation/sectors: no source without an opentransportdata.swiss key → always null. |
+| GET | `/commute/trip` | `?route=<id>&trip=<Trip.id>&at=<Trip.plannedDeparture>[&dir=back]` — `dir=back`: a trip of `RouteBoard.back` (mode 'next'); the server looks there first and, for a 'next' route, tries the other direction when the first misses (so a link without `dir` still finds it) | `{ trip: Trip (with legs[].stops) \| null, position: Position, updatedAt, stale, gone, sources: { realtime: 'search.ch'\|'transport.opendata.ch', platforms: 'transport.opendata.ch'\|null, formation: null } }` — the connection detail. `gone: true` when the timetable no longer has that trip. Cached 30 s on the server; clients refresh every 30 s while the detail is visible (not in the background). Per-stop platforms and arrival forecasts come from transport.opendata.ch (own daily budget of 900 lookups; without it the stops show search.ch data only). Formation/sectors: no source without an opentransportdata.swiss key → always null. |
 | GET | `/commute/trips` | `?route=<id>&at=<ISO>&timeType=depart\|arrive` | `{ trips: Trip[] }` — browse later/earlier |
 
 `GET /commute/board` is what the app calls on open, on pull-to-refresh, and when a commute push
@@ -204,6 +213,8 @@ Notification preferences (in the existing settings object, `PUT /settings`): `co
 Dedup: one notice per (route, trip, kind[, delay step]); ids are stable, so an app and the server
 never show the same alert twice.
 
+A 'next' route (both ways from now) has no alerts and is never checked in the background, like a 'none'
+route without pins; the apps hide its alert settings.
 A pinned route tracks only its pinned connection (no alerts about other trains); a pinned
 connection that vanishes on its day after being seen is alerted as `Fällt aus`.
 Tracked trip = the trip `/commute/board` would put first for a route's next target within its

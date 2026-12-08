@@ -31,7 +31,7 @@ export interface CommuteActions {
   stops: (query: string) => Promise<Stop[]>
   trips: (routeId: string, at: string, timeType: 'depart' | 'arrive') => Promise<Trip[]>
   /** The detail of one trip of a route's board: every stop, real times, the vehicle position. */
-  tripDetail: (routeId: string, tripId: string, at: string) => Promise<TripDetail>
+  tripDetail: (routeId: string, tripId: string, at: string, back?: boolean) => Promise<TripDetail>
   /** The connection picker of the editor (works before the route is saved). */
   connections: (query: ConnectionsQuery, stops: { from: Stop; to: Stop; vias: Stop[] }) => Promise<Trip[]>
 }
@@ -145,15 +145,15 @@ export const useCommuteStore = ({ api, connectionId, demo, ready, onUnauthorized
     return (await api.commuteTrips(connectionId, routeId, at, timeType)).trips
   }, [api, connectionId, demo])
 
-  const tripDetail = useCallback(async (routeId: string, tripId: string, at: string): Promise<TripDetail> => {
+  const tripDetail = useCallback(async (routeId: string, tripId: string, at: string, back = false): Promise<TripDetail> => {
     if (demo) {
       const board = stateRef.current.boards[routeId]
-      const known = board ? [...board.trips, ...board.alternatives, board.pinned?.trip, board.pinned?.nearest, board.change] : []
+      const known = board ? [...board.trips, ...board.alternatives, board.pinned?.trip, board.pinned?.nearest, board.change, ...(board.back ? board.back.trips : [])] : []
       const found = demoFindTrip(known, tripId, at)
       return found ? demoTripDetail(found, Date.now()) : { trip: null, gone: true }
     }
     try {
-      return await api.commuteTrip(connectionId, routeId, tripId, at)
+      return await api.commuteTrip(connectionId, routeId, tripId, at, back)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onUnauthorized()
       throw error
