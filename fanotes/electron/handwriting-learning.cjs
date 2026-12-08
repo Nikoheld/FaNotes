@@ -5,9 +5,10 @@ const crypto = require('node:crypto')
 const os = require('node:os')
 const { desktopLearningPolicy } = require('../src/lib/desktopHandwritingPolicy.mjs')
 let current = null, nextId = 0
+function failTasks(state, message) { for (const task of state.tasks.values()) { clearTimeout(task.timer); task.reject(Error(message)) }; state.tasks.clear() }
 function start(root, userData) {
   if (current?.root === root) return current
-  if (current) { for (const task of current.tasks.values()) task.reject(Error('Vault changed')); void current.worker.terminate() }
+  if (current) { failTasks(current, 'Vault changed'); void current.worker.terminate() }
   const cache = path.join(userData, 'personal-handwriting-v2', crypto.createHash('sha256').update(root).digest('hex'))
   const policy = desktopLearningPolicy({ cores: os.availableParallelism?.() ?? os.cpus().length, memoryBytes: os.totalmem() })
   const worker = new Worker(path.join(__dirname, 'handwriting-learning-worker.mjs'), { workerData: { root, cache, userData, policy }, resourceLimits: { maxOldGenerationSizeMb: policy.heapMb } })
@@ -18,8 +19,8 @@ function start(root, userData) {
     clearTimeout(task.timer); state.tasks.delete(id)
     if (error) task.reject(Error(error)); else task.resolve(result)
   })
-  worker.on('error', () => { for (const task of state.tasks.values()) { clearTimeout(task.timer); task.reject(Error('Local learner stopped; retry to resume.')) }; state.tasks.clear(); if (current === state) current = null })
-  worker.on('exit', () => { for (const task of state.tasks.values()) { clearTimeout(task.timer); task.reject(Error('Local learning stopped.')) }; state.tasks.clear(); if (current === state) current = null })
+  worker.on('error', () => { failTasks(state, 'Local learner stopped; retry to resume.'); if (current === state) current = null })
+  worker.on('exit', () => { failTasks(state, 'Local learning stopped.'); if (current === state) current = null })
   return state
 }
 module.exports.request = (root, userData, op = 'snapshot', value) => {
@@ -30,4 +31,4 @@ module.exports.request = (root, userData, op = 'snapshot', value) => {
     state.tasks.set(id, { resolve, reject, timer }); state.worker.postMessage({ id, op, value })
   })
 }
-module.exports.stop = () => { if (current) void current.worker.terminate(); current = null }
+module.exports.stop = () => { if (current) { failTasks(current, 'Local learning stopped.'); void current.worker.terminate() } current = null }
