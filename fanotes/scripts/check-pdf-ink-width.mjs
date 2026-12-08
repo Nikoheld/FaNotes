@@ -296,6 +296,17 @@ try {
     await click('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]')
     await settle()
   }
+  // What the page knows about a press that painted and saved nothing; printed on failure only.
+  const inkDropReport = async (pressedOn, pressedNote) => JSON.stringify(await evaluate(`({
+    pressedOn: ${JSON.stringify(pressedOn)},
+    noteAtPress: ${JSON.stringify(pressedNote)},
+    noteNow: document.querySelector('.unified-paper')?.getAttribute('aria-label') ?? null,
+    guards: window.__inkDropTrace ?? null,
+    events: window.__inkEvents ?? null,
+    penActive: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')),
+    boards: document.querySelectorAll('.lw-drawing-board').length,
+    ready: document.readyState,
+  })`).catch((error) => ({ error: String(error.message).slice(0, 80) })))
   // A short tick with its left end at (fx, fy) of page 1 (fractions of the page width), saved as the page's
   // `strokes`-th stroke; returns its painted box.
   const tick = async (fx, fy, label, strokes = 1) => {
@@ -304,10 +315,25 @@ try {
     const at = { x: page.x + page.w * fx, y: page.y + page.w * fy }
     const points = []
     for (let k = 0; k <= 24; k += 1) points.push({ x: at.x + k * 3, y: at.y + Math.sin(k / 3) * 6 })
+    // Diagnosis for a lost first stroke: which guard of the board's pointer-down ended without a stroke (window.__inkDropTrace),
+    // and what each press and release met on its way (target, whether prevented).
+    await evaluate(`(() => {
+      window.__inkDropTrace = []
+      window.__inkEvents = []
+      if (!window.__inkEventsHooked) {
+        window.__inkEventsHooked = true
+        for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+          window.addEventListener(type, (e) => window.__inkEvents.push(type + ':' + (e.target?.className?.baseVal ?? e.target?.className ?? e.target?.tagName) + (e.defaultPrevented ? ':prevented' : '')), true)
+        }
+      }
+      return true
+    })()`)
+    const pressedOn = await evaluate(`(() => { const el = document.elementFromPoint(${at.x}, ${at.y}); return el ? String(el.className?.baseVal ?? el.className ?? el.tagName) : null })()`)
+    const pressedNote = await evaluate(`document.querySelector('.unified-paper')?.getAttribute('aria-label') ?? null`)
     await stroke(points)
     // Autosave runs once the pen rests (900 ms, then an idle callback).
     await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 20_000).catch(async (error) => {
-      throw new Error(`${label}: not saved (${JSON.stringify(await savedInk())})\n${error.message}`)
+      throw new Error(`${label}: not saved (${JSON.stringify(await savedInk())}); press diagnosis ${await inkDropReport(pressedOn, pressedNote)}\n${error.message}`)
     })
     await settleWrites(label)
     await sleep(300)
@@ -356,6 +382,7 @@ try {
 
   await call('Page.enable')
   await call('Runtime.enable')
+  if (process.env.PDF_INK_THROTTLE) await call('Emulation.setCPUThrottlingRate', { rate: Number(process.env.PDF_INK_THROTTLE) })
   await call('DOM.enable')
   await call('Page.setInterceptFileChooserDialog', { enabled: true })
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
