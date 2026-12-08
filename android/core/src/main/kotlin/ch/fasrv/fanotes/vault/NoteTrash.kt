@@ -176,7 +176,21 @@ fun readTrashIndex(io: VaultIo): List<TrashItem> {
     }
 }
 
+/** Where an index that could not be read is kept before a new one replaces it. */
+const val TRASH_INDEX_UNREADABLE = ".fanotes/trash/index.unreadable.json"
+
+/**
+ * A damaged `index.json` reads as an empty trash. Writing the next index over it would orphan every bundle it listed
+ * for good, so the damaged text is kept beside the new index first (sync skips the whole trash directory).
+ */
+private fun keepUnreadableTrashIndex(io: VaultIo) {
+    val raw = io.read(TRASH_INDEX) ?: return
+    val readable = runCatching { (parseJson(raw.decodeToString()) as? JsonValue.Obj)?.array("items") != null }.getOrDefault(false)
+    if (!readable && raw.isNotEmpty() && io.read(TRASH_INDEX_UNREADABLE) == null) io.write(TRASH_INDEX_UNREADABLE, raw)
+}
+
 fun writeTrashIndex(io: VaultIo, items: List<TrashItem>) {
+    keepUnreadableTrashIndex(io)
     if (items.isEmpty()) {
         if (io.exists(TRASH_INDEX)) io.delete(TRASH_INDEX)
         return

@@ -214,7 +214,10 @@ private fun unclosedHtmlTag(text: String, before: Int): String? {
         }
         val closer = index + 1 < before && text[index + 1] == '/'
         val nameStart = index + if (closer) 2 else 1
-        val name = text.substring(nameStart.coerceAtMost(before), before).takeWhile { isTagChar(it) }
+        // Scan the name in place: a substring up to the caret for every `<` made typing `</` quadratic on a long note.
+        var nameEnd = nameStart.coerceAtMost(before)
+        while (nameEnd < before && isTagChar(text[nameEnd])) nameEnd++
+        val name = text.substring(nameStart.coerceAtMost(before), nameEnd)
         if (name.isEmpty() || !name[0].isLetter()) {
             index++
             continue
