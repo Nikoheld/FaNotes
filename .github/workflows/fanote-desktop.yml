@@ -56,6 +56,8 @@ jobs:
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
         run: node scripts/check-fanote-sync.mjs
+      - name: Sync pulls an archive after the working copies were packed
+        run: node scripts/check-sync-session-pack.mjs
       - name: Conflict page shows the pages of .fanote notes
         run: node scripts/check-conflict-view-fanote.mjs
       - name: Conversion of a synced vault (two devices, server migration steps, undo)
