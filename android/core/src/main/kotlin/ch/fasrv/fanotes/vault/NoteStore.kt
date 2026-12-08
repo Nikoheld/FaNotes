@@ -1115,8 +1115,7 @@ class NoteStore(
         if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
-        io.move(path, next)
-        if (!folder) moveCompanions(path, next)
+        if (folder) io.move(path, next) else moveNoteFiles(path, next)
         relocatePdfSide(path, next, folder)
         return next
     }
@@ -1124,8 +1123,8 @@ class NoteStore(
     /** A taken `.famd` or `.md` beside the new name would split one note across two files. */
     private fun companionDestinationTaken(path: String, next: String): Boolean {
         val extension = extensionOf(path).ifBlank { ".md" }
-        val companionExt = if (extension == FAMD_EXTENSION) ".md" else FAMD_EXTENSION
-        if (io.exists(companionPath(next, companionExt))) return true
+        val companionExts = if (extension == FAMD_EXTENSION) listOf(".md", ".markdown") else listOf(FAMD_EXTENSION)
+        if (companionExts.any { io.exists(companionPath(next, it)) }) return true
         return extension == ".pdf" && io.exists(companionPath(next, ".md"))
     }
 
@@ -1138,8 +1137,7 @@ class NoteStore(
         val folder = isDirectory(path)
         val next = movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
-        io.move(path, next)
-        if (!folder) moveCompanions(path, next)
+        if (folder) io.move(path, next) else moveNoteFiles(path, next)
         relocatePdfSide(path, next, folder)
         return next
     }
@@ -1181,10 +1179,26 @@ class NoteStore(
         else -> emptyList()
     }
 
-    private fun moveCompanions(path: String, next: String) {
-        for (companion in companionFiles(path)) {
-            if (!io.exists(companion)) continue
-            io.move(companion, companionPath(next, extensionOf(companion)))
+    /**
+     * Moves a note and its companions (the `.famd` with the ink, the `.md` prose) to the new name as one unit.
+     * Every destination is checked before the first move, and a move that fails halfway puts the moved files back,
+     * so a failure never leaves the ink behind under the old name while the prose has gone to the new one.
+     */
+    private fun moveNoteFiles(path: String, next: String) {
+        val pairs = listOf(path to next) + companionFiles(path).filter { io.exists(it) }
+            .map { it to companionPath(next, extensionOf(it)) }
+        for ((_, to) in pairs) {
+            if (io.exists(to)) throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
+        }
+        val done = ArrayList<Pair<String, String>>()
+        try {
+            for (pair in pairs) {
+                io.move(pair.first, pair.second)
+                done += pair
+            }
+        } catch (failure: Throwable) {
+            for ((from, to) in done.asReversed()) runCatching { io.move(to, from) }
+            throw failure
         }
     }
 
@@ -1482,15 +1496,16 @@ fun movedVaultPath(path: String, destFolder: String, occupied: (String) -> Boole
         else -> ""
     }
     fun join(folder: String, leaf: String) = if (folder.isEmpty()) leaf else "$folder/$leaf"
-    fun companionOf(candidate: String): String {
-        if (companionExt.isEmpty()) return ""
-        return candidate.replace(Regex("""\.[^.]+$"""), "") + companionExt
+    fun companionsOf(candidate: String): List<String> {
+        if (companionExt.isEmpty()) return emptyList()
+        val stem = candidate.replace(Regex("""\.[^.]+$"""), "")
+        // A `.famd` pairs with a `.markdown` prose file as well as with a `.md` one.
+        return if (companionExt == ".md") listOf("$stem.md", "$stem.markdown") else listOf(stem + companionExt)
     }
     for (index in 1..10_000) {
         val candidateName = if (index == 1) name else "$base $index$extension"
         val candidate = join(dest, candidateName)
-        val companion = companionOf(candidate)
-        if (!occupied(candidate) && (companion.isEmpty() || !occupied(companion))) return candidate
+        if (!occupied(candidate) && companionsOf(candidate).none(occupied)) return candidate
     }
     throw IllegalArgumentException("Es konnte kein eindeutiger Name erzeugt werden.")
 }

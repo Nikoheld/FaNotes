@@ -79,6 +79,8 @@ fun mathNodeShape(node: MathNode): String = when (node) {
     is MathNode.Radical -> "√(" + mathNodeShape(node.body) + ")"
 }
 
+private const val MAX_MATH_DEPTH = 200
+
 private class MathParser(private val source: String) {
     private var index = 0
 
@@ -101,9 +103,25 @@ private class MathParser(private val source: String) {
         return if (sup == null && sub == null) base else MathNode.Script(base, sup, sub)
     }
 
+    private var depth = 0
+
     private fun parseAtom(): MathNode {
         skipSpace()
         if (index >= source.length || source[index] == '}') return MathNode.Atom("")
+        // Pasted junk like thousands of nested braces or \frac must not overflow the stack while rendering.
+        if (depth >= MAX_MATH_DEPTH) {
+            index = source.length
+            return MathNode.Atom("")
+        }
+        depth += 1
+        try {
+            return parseAtomAt()
+        } finally {
+            depth -= 1
+        }
+    }
+
+    private fun parseAtomAt(): MathNode {
         return when (val char = source[index]) {
             '{' -> {
                 index += 1
