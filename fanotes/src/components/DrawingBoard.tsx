@@ -225,6 +225,20 @@ import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
+  bottomOfStrokes,
+  inkAbsoluteBounds,
+  isShortTapStroke,
+  liveInkRectsTouch,
+  liveInkSegmentBox,
+  median,
+  selectionBetween,
+  strokeCenterY,
+  strokeIntersectsSelection,
+  unionLiveInkRect,
+  type LiveInkRect,
+  type SelectionRect as BoardSelectionRect,
+} from '../lib/inkBoardMath'
+import {
   measurePdfSheetFrame,
   pdfSheetLayoutOf,
   pdfSheetLayoutRecord,
@@ -869,12 +883,7 @@ type RecognitionScope = 'page' | 'selection'
 type SelectionPurpose = 'conversion' | 'math-correction' | 'edit'
 type MathSolverPlacement = 'auto' | 'same-line' | 'next-line'
 
-type SelectionRect = {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+type SelectionRect = BoardSelectionRect
 
 type InkStroke = Stroke & {
   color: string
@@ -1158,44 +1167,7 @@ const waitForBackgroundIdle = () => new Promise<void>((resolve) => {
   window.requestIdleCallback(() => resolve(), { timeout: 1_500 })
 })
 
-const bottomOfStrokes = (strokes: InkStroke[], sourceHeight: number) => strokes.reduce((bottom, stroke) => (
-  Math.max(bottom, strokePointBounds(stroke.points).maxY * sourceHeight)
-), 0)
-
-// Per-stroke cached bounds: this ran over every point after each stroke and undo.
-const inkAbsoluteBounds = (strokes: InkStroke[], sourceWidth: number, sourceHeight: number) => {
-  let maxX = 0
-  let maxY = 0
-  for (const stroke of strokes) {
-    const bounds = strokePointBounds(stroke.points)
-    maxX = Math.max(maxX, bounds.maxX * sourceWidth)
-    maxY = Math.max(maxY, bounds.maxY * sourceHeight)
-  }
-  return { maxX, maxY }
-}
-
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value))
-
-const selectionBetween = (start: Pick<StrokePoint, 'x' | 'y'>, end: Pick<StrokePoint, 'x' | 'y'>): SelectionRect => ({
-  x: Math.min(start.x, end.x),
-  y: Math.min(start.y, end.y),
-  width: Math.abs(end.x - start.x),
-  height: Math.abs(end.y - start.y),
-})
-
-const strokeIntersectsSelection = (stroke: InkStroke, selection: SelectionRect) => {
-  if (!stroke.points.length) return false
-  const padding = Math.max(0.003, stroke.baseWidth / SOURCE_WIDTH / 2)
-  const extent = strokePointBounds(stroke.points)
-  const left = extent.minX - padding
-  const right = extent.maxX + padding
-  const top = extent.minY - padding
-  const bottom = extent.maxY + padding
-  return right >= selection.x
-    && left <= selection.x + selection.width
-    && bottom >= selection.y
-    && top <= selection.y + selection.height
-}
 
 const paperLabel: Record<PaperStyle, string> = Object.fromEntries(
   PAPER_STYLES.map((item) => [item.id, item.label]),
@@ -1328,12 +1300,6 @@ const beautifyTestFlag = () => (window as unknown as { __beautifyTest?: boolean 
 const isHandwritingStroke = (stroke: InkStroke) => stroke.purpose !== 'art'
 const handwritingStrokes = (strokes: InkStroke[]) => strokes.filter(isHandwritingStroke)
 
-const strokeCenterY = (stroke: InkStroke) => {
-  if (!stroke.points.length) return 0
-  const bounds = strokePointBounds(stroke.points)
-  return (bounds.minY + bounds.maxY) / 2
-}
-
 const loadArtPreferences = () => {
   const fallback = { brush: 'fineliner' as ArtBrush, color: '#3478df', effect: 'solid' as InkEffect, width: 3, opacity: 1, symbolSize: 72, symbolRotation: 0, keepColor: false }
   try {
@@ -1406,56 +1372,6 @@ const drawInkStroke = (
   endSegment,
   options,
 )
-
-/** Bitmap-space box (paint coordinates, inclusive edges). */
-type LiveInkRect = { x0: number; y0: number; x1: number; y1: number }
-
-const unionLiveInkRect = (a: LiveInkRect | null, b: LiveInkRect | null): LiveInkRect | null => {
-  if (!a) return b
-  if (!b) return a
-  return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }
-}
-
-const liveInkRectsTouch = (a: LiveInkRect, b: LiveInkRect) => (
-  a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
-)
-
-/**
- * Where segments `from`..`to` of a stroke (point indexes, clamped) can paint:
- * the points' box grown by the brush margin, snapped to whole bitmap px so a
- * clear and its repair meet on pixel edges. The curve stays inside the
- * neighbouring samples, so one point on each side is enough.
- */
-const liveInkSegmentBox = (
-  points: ReadonlyArray<{ x: number; y: number }>,
-  from: number,
-  to: number,
-  width: number,
-  height: number,
-  margin: number,
-): LiveInkRect | null => {
-  const last = points.length - 1
-  const start = Math.max(0, Math.min(from, to) - 1)
-  const end = Math.min(last, Math.max(from, to) + 1)
-  if (start > end) return null
-  let x0 = Number.POSITIVE_INFINITY
-  let y0 = Number.POSITIVE_INFINITY
-  let x1 = Number.NEGATIVE_INFINITY
-  let y1 = Number.NEGATIVE_INFINITY
-  const include = (px: number, py: number) => {
-    if (px < x0) x0 = px
-    if (py < y0) y0 = py
-    if (px > x1) x1 = px
-    if (py > y1) y1 = py
-  }
-  for (let index = start; index <= end; index += 1) include(points[index].x * width, points[index].y * height)
-  return {
-    x0: Math.floor(x0 - margin),
-    y0: Math.floor(y0 - margin),
-    x1: Math.ceil(x1 + margin),
-    y1: Math.ceil(y1 + margin),
-  }
-}
 
 const renderDocument = (
   canvas: HTMLCanvasElement,
@@ -1715,22 +1631,6 @@ const saveSharedMathSolverHistory = (history: MathSolverHistoryEntry[]) => {
   } catch {
     // Per-document history still preserves formatting if browser storage is unavailable.
   }
-}
-
-const median = (values: number[]) => {
-  if (!values.length) return 0
-  const sorted = [...values].sort((left, right) => left - right)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
-}
-
-const isShortTapStroke = (stroke: InkStroke, sourceWidth: number, sourceHeight: number) => {
-  if (!stroke.points.length) return false
-  const extent = strokePointBounds(stroke.points)
-  const width = (extent.maxX - extent.minX) * sourceWidth
-  const height = (extent.maxY - extent.minY) * sourceHeight
-  const duration = (stroke.points.at(-1)?.t ?? 0) - (stroke.points[0]?.t ?? 0)
-  return width <= 9 && height <= 9 && duration <= 320
 }
 
 const mathSolverActionLabel: Record<MathSolverAction, string> = {
@@ -7703,7 +7603,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (selectionPurpose === 'math-correction') setMathCorrectorEnabled(false)
         return
       }
-      const selectedStrokes = handwritingStrokes(strokesRef.current.filter((stroke) => strokeIntersectsSelection(stroke, selection)))
+      const selectedStrokes = handwritingStrokes(strokesRef.current.filter((stroke) => strokeIntersectsSelection(stroke, selection, SOURCE_WIDTH)))
       if (!selectedStrokes.length) {
         setSelectionMode(selectionPurpose === 'edit')
         setSelectionRect(null)
