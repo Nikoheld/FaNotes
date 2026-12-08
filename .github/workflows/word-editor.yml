@@ -24,6 +24,10 @@ on:
       - 'fanotes/scripts/check-markdown-table.mjs'
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-editor-text-hunt.mjs'
+      - 'fanotes/scripts/check-heading-agreement.mjs'
+      - 'fanotes/src/lib/markdownHeadings.ts'
+      - 'fanotes/src/lib/noteOutline.ts'
+      - 'fanotes/src/lib/headingFolds.ts'
       - 'fanotes/src/lib/listIndent.ts'
       - 'fanotes/src/lib/markdownRuns.ts'
       - 'fanotes/src/lib/markdownTableDom.ts'
@@ -73,3 +77,4 @@ jobs:
       - run: node scripts/check-html-paste.mjs
       - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
         run: node scripts/check-editor-text-hunt.mjs
+      - run: node scripts/check-heading-agreement.mjs

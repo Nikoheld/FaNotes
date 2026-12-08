@@ -1,3 +1,5 @@
+import { parseMarkdownHeadings } from './markdownHeadings'
+
 /**
  * Remembers which Markdown headings are folded in a note. The state lives in the
  * local profile (localStorage), never in the note file. A fold is keyed by the
@@ -13,33 +15,16 @@ export type HeadingFoldStore = Record<string, { keys: string[]; at: number }>
 
 type StorageLike = { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }
 
-const HEADING_LINE = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/
-
-/** ATX headings outside fenced code, 1-based line numbers. */
+/** Headings as the editor sees them (the same parser the outline and the handwriting sections use), 1-based lines. */
 export const listHeadings = (text: string): HeadingInfo[] => {
-  const headings: HeadingInfo[] = []
   const seen = new Map<string, number>()
-  let fence: string | null = null
-  text.split(/\r?\n/).forEach((line, index) => {
-    const fenceMatch = FENCE_LINE.exec(line)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]
-      if (fence === null) fence = marker
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null
-      return
-    }
-    if (fence !== null) return
-    const match = HEADING_LINE.exec(line)
-    if (!match) return
-    const level = match[1].length
-    const label = match[2].replace(/\s+/g, ' ').trim()
-    const base = `${level}:${label}`
+  return parseMarkdownHeadings(text).map((heading) => {
+    const label = heading.text.replace(/\s+/g, ' ').trim()
+    const base = `${heading.level}:${label}`
     const occurrence = (seen.get(base) ?? 0) + 1
     seen.set(base, occurrence)
-    headings.push({ line: index + 1, level, text: label, key: `${base}#${occurrence}` })
+    return { line: heading.line, level: heading.level, text: label, key: `${base}#${occurrence}` }
   })
-  return headings
 }
 
 /** Keys of the headings whose 1-based line numbers are in `foldedLines`. */
