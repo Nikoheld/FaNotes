@@ -983,3 +983,29 @@ test('a commute state file that is not the known shape is left in place', async 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a failed publish leaves the alert to the next check instead of marking it sent', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'commute-'))
+  let clock = parseLocal('2026-11-13 06:20:00')
+  let delay = '+6'
+  let broken = true
+  const { fetchImpl } = fakeSearch(() => answer(connection({ bus: '06:40', busArrive: '06:56', train: '07:05', arrive: '07:22', busDelay: delay, busArrDelay: delay, trainDelay: delay, z: '018299' })))
+  const published = []
+  const accountId = 'd'.repeat(32)
+  const events = [lesson('2026-11-13', '07:45', '08:30', 'Testfach A')]
+  const commute = createCommute({ root, fetch: fetchImpl, now: () => new Date(clock), lessonsFor: async () => events, publish: async (id, changes) => { if (broken) throw new Error('disk'); published.push(...changes) }, ping: async () => {} })
+  try {
+    await commute.save(accountId, { routes: [route()], settings: { delayThreshold: 3 } })
+    await assert.rejects(() => commute.checkAccount(accountId), /disk/u)
+    assert.equal(published.length, 0)
+    broken = false
+    clock += 60_000
+    commute.due.clear()
+    commute.provider.clear()
+    await commute.checkAccount(accountId)
+    assert.equal(published.length, 1)
+    assert.equal(published[0].title, 'Verspätung')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
