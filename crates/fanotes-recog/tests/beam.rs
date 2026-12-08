@@ -173,3 +173,26 @@ fn adaptation_learns_a_writer_specific_shape() {
     let second_frame = &logits[classes..2 * classes];
     assert!(second_frame[1] > second_frame[2], "{second_frame:?}");
 }
+
+#[test]
+fn ctc_loss_refuses_input_that_would_index_out_of_range() {
+    let classes = 4;
+    let logits = vec![0.0f32; classes * 6];
+    assert!(ctc_loss_and_gradient(&logits, classes, &[1, 2]).is_some());
+    assert!(
+        ctc_loss_and_gradient(&logits, classes, &[1, 4]).is_none(),
+        "label outside alphabet"
+    );
+    assert!(
+        ctc_loss_and_gradient(&logits[..classes * 6 - 1], classes, &[1]).is_none(),
+        "ragged"
+    );
+    assert!(
+        ctc_loss_and_gradient(&[], classes, &[1]).is_none(),
+        "no frames"
+    );
+    assert!(
+        ctc_loss_and_gradient(&logits, 0, &[1]).is_none(),
+        "no classes"
+    );
+}
