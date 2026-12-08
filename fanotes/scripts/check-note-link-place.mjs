@@ -13,6 +13,7 @@ const {
   activateNoteLink,
   noteLinkPageAtPoint,
   noteLinkPageHost,
+  noteLinksLoadedFor,
   placeNewNoteLink,
 } = await server.ssrLoadModule('/src/lib/noteLink.ts')
 const { emptyFamdPayload, parseFamd, serializeFamd } = await server.ssrLoadModule('/src/lib/famd.ts')
@@ -152,6 +153,11 @@ try {
   const first = runOnce()
   const second = runOnce()
   assert.deepEqual(first, second)
+  // A link placed on note A must not carry the list of note B that became active while the new note was created.
+  const onB = [{ id: 'b1', sourcePath: 'B.md', targetPath: 'T.md' }]
+  assert.deepEqual(noteLinksLoadedFor('A.md', 'A.md', onB), onB, 'the list read for this note is used')
+  assert.deepEqual(noteLinksLoadedFor('B.md', 'A.md', onB), [], 'the list of another note is not')
+  assert.deepEqual(noteLinksLoadedFor(null, 'A.md', onB), [], 'nor a list that is not loaded yet')
   console.log(JSON.stringify(first))
   console.log('note-link-place ok')
 } finally {

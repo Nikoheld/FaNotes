@@ -1596,7 +1596,6 @@
     <string name="tile_subjects">Branches</string>
     <string name="tile_absence_left">Points d’absence restants</string>
     <string name="glance_tile_desc">%1$s : %2$s</string>
-    <string name="mensa_more">+%1$d autres</string>
     <string name="mensa_price_short">CHF %1$s</string>
     <string name="teacher_absences_row">Enseignants absents</string>
     <string name="teacher_absences_excursion_inline">en excursion : %1$s</string>

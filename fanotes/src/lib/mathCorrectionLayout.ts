@@ -1,5 +1,6 @@
 import type { RecognitionToken } from '../../../src/lib/recognition'
 import type { InkSelectionRect } from './mathInkSelection'
+import { minBy, maxBy } from '../../../src/lib/extent'
 
 const usable = (tokens: RecognitionToken[]) => tokens.filter((token) => !token.isLayout && token.char.trim())
 
@@ -39,10 +40,10 @@ export const changedMathTokenRect = (
   const changed = current.filter((_, index) => !unchangedCurrent.has(index))
   if (!changed.length) return fallback
   const padding = 0.006
-  const x = Math.max(0, Math.min(...changed.map((token) => token.bbox[0])) - padding)
-  const y = Math.max(0, Math.min(...changed.map((token) => token.bbox[1])) - padding)
-  const endX = Math.min(1, Math.max(...changed.map((token) => token.bbox[0] + token.bbox[2])) + padding)
-  const endY = Math.min(1, Math.max(...changed.map((token) => token.bbox[1] + token.bbox[3])) + padding)
+  const x = Math.max(0, minBy(changed, (token) => token.bbox[0]) - padding)
+  const y = Math.max(0, minBy(changed, (token) => token.bbox[1]) - padding)
+  const endX = Math.min(1, maxBy(changed, (token) => token.bbox[0] + token.bbox[2]) + padding)
+  const endY = Math.min(1, maxBy(changed, (token) => token.bbox[1] + token.bbox[3]) + padding)
   return { x, y, width: endX - x, height: endY - y }
 }
 

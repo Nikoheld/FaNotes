@@ -650,7 +650,8 @@ pub fn paper_layout_after_column_resize(column_width: f64) -> ColumnLayout {
 
 /// Column or window resize. The write page does not shrink with the pane.
 pub fn stay_put_after_column_resize(state: StayPutState, next_column_width: f64) -> StayPutState {
-    let _layout = paper_layout_after_column_resize(next_column_width);
+    // The write page does not follow the pane: the column width never reaches the reducer.
+    let _ = next_column_width;
     apply_stay_put_op(
         state,
         StayPutOp {

@@ -48,7 +48,9 @@ export const parseAddonSource = (input: string | undefined | null): AddonSource 
     if (raw) repoUrl = `https://github.com/${raw[1]}/${raw[2]}/tree/${raw[3]}`
     return { kind: 'url', label: rawBase, indexUrl, rawBase, repoUrl }
   }
-  const match = GITHUB_SLUG.exec(text) ?? GITHUB_SLUG.exec(DEFAULT_ADDON_SOURCE)!
+  const slug = GITHUB_SLUG.exec(text)
+  // `.` and `..` segments would let `raw.githubusercontent.com/owner/../other` resolve into another repository.
+  const match = slug && ![slug[2], ...(slug[3] ?? '').split('/')].some((part) => part === '.' || part === '..') ? slug : GITHUB_SLUG.exec(DEFAULT_ADDON_SOURCE)!
   const owner = match[1]
   const repo = match[2].replace(/\.git$/u, '')
   const branch = match[3] || 'main'

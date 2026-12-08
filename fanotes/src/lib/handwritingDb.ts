@@ -16,6 +16,7 @@ import { createStandardRecognitionSamples } from '../../../src/lib/standardRecog
 import { isSupportedRecognitionLabel } from '../../../src/lib/orthography'
 import type { CategoryId, LabelDefinition, Sample, Stroke } from '../../../src/types'
 import { getUiLocale } from '../i18n'
+import { createSerialQueue } from './serialQueue'
 
 const DB_NAME = 'fanotes-handwriting'
 const LEGACY_DB_NAME = 'lernwerk-notes-handwriting'
@@ -77,6 +78,10 @@ const VALID_CATEGORIES = new Set<CategoryId>([
   'german',
   'custom',
 ])
+
+// Every write that reads the stored data first (duplicate check, quota, label merge) runs through this queue, so two
+// writes started together cannot both miss the other's data.
+const writeQueue = createSerialQueue()
 
 let cachedResources: RecognitionResources | null = null
 let pendingResources: Promise<RecognitionResources> | null = null
@@ -974,7 +979,7 @@ export const getImportedLabels = async (): Promise<LabelDefinition[]> => (
   withStore<LabelDefinition[]>(LABEL_STORE, 'readonly', (store) => store.getAll())
 )
 
-export const putHandwritingSamples = async (samples: Sample[]) => {
+const putHandwritingSamplesUnqueued = async (samples: Sample[]) => {
   if (samples.length > MAX_MANIFEST_RECORDS) throw new Error('Zu viele Trainingsbeispiele für einen Speichervorgang.')
   const validated: Sample[] = []
   let totalImageBytes = 0
@@ -994,7 +999,7 @@ export const putHandwritingSamples = async (samples: Sample[]) => {
   return unique.map((sample) => sample.id)
 }
 
-export const removeHandwritingSamples = async (ids: string[]) => {
+const removeHandwritingSamplesUnqueued = async (ids: string[]) => {
   if (ids.length > MAX_MANIFEST_RECORDS) throw new Error('Zu viele Trainingsbeispiele für einen Löschvorgang.')
   const validatedIds = [...new Set(ids.map((id) => limitedString(id, MAX_ID_LENGTH)).filter(Boolean))]
   if (validatedIds.length !== ids.length) throw new Error('Ungültige Trainingsbeispiel-ID.')
@@ -1002,7 +1007,7 @@ export const removeHandwritingSamples = async (ids: string[]) => {
   if (validatedIds.length) invalidateModel()
 }
 
-export const putHandwritingLabels = async (labels: LabelDefinition[]) => {
+const putHandwritingLabelsUnqueued = async (labels: LabelDefinition[]) => {
   if (labels.length > MAX_LABELS) throw new Error('Zu viele benutzerdefinierte Symbolklassen.')
   const baseIds = new Set(BASE_CATALOG.map((label) => label.id))
   const normalized = labels
@@ -1015,7 +1020,7 @@ export const putHandwritingLabels = async (labels: LabelDefinition[]) => {
   return unique.map((label) => label.id)
 }
 
-export const putMathLayoutExamples = async (examples: MathLayoutExample[]) => {
+const putMathLayoutExamplesUnqueued = async (examples: MathLayoutExample[]) => {
   if (examples.length > MAX_LAYOUT_RECORDS) throw new Error('Zu viele Layout-Beispiele für einen Speichervorgang.')
   const normalized = examples
     .map((example, index) => normalizeLayoutExample(example, index))
@@ -1026,7 +1031,7 @@ export const putMathLayoutExamples = async (examples: MathLayoutExample[]) => {
   if (unique.length) invalidateModel()
 }
 
-export const replaceManagedMathLayoutExamples = async (
+const replaceManagedMathLayoutExamplesUnqueued = async (
   examples: MathLayoutExample[],
   previousIds: string[],
 ) => {
@@ -1054,7 +1059,7 @@ export const replaceManagedMathLayoutExamples = async (
   return unique.map((layout) => layout.id)
 }
 
-export const clearHandwritingTraining = async () => {
+const clearHandwritingTrainingUnqueued = async () => {
   await inTransaction([SAMPLE_STORE, LAYOUT_STORE, LABEL_STORE], 'readwrite', (transaction) => {
     transaction.objectStore(SAMPLE_STORE).clear()
     transaction.objectStore(LAYOUT_STORE).clear()
@@ -1063,7 +1068,7 @@ export const clearHandwritingTraining = async () => {
   invalidateModel()
 }
 
-export const importGlyphenWerkZip = async (
+const importGlyphenWerkZipUnqueued = async (
   input: Blob | ArrayBuffer | Uint8Array,
 ): Promise<GlyphenWerkImportResult> => {
   const inputSize = input instanceof Blob ? input.size : input.byteLength
@@ -1729,7 +1734,7 @@ const learnedSample = async (
   return isStoredSampleSafe(sample) ? sample : null
 }
 
-export const learnFromRecognitionCorrection = async (
+const learnFromRecognitionCorrectionUnqueued = async (
   tokens: RecognitionToken[],
   correction: string,
   mode: 'math' | 'text',
@@ -1823,7 +1828,7 @@ export const learnFromRecognitionCorrection = async (
  * class and globally; explicit GlyphenWerk and user-corrected examples remain
  * the dominant training source in buildRecognitionModel.
  */
-export const learnFromContextualRecognition = async (
+const learnFromContextualRecognitionUnqueued = async (
   tokens: RecognitionToken[],
   language: RecognitionLanguage,
   labels: LabelDefinition[],
@@ -1898,3 +1903,13 @@ export const learnFromContextualRecognition = async (
     ...(samples.length ? {} : { reason: 'Diese sicheren Zeichenformen sind bereits im lokalen Training enthalten.' }),
   }
 }
+
+export const putHandwritingSamples: typeof putHandwritingSamplesUnqueued = (...args) => writeQueue.run(() => putHandwritingSamplesUnqueued(...args))
+export const removeHandwritingSamples: typeof removeHandwritingSamplesUnqueued = (...args) => writeQueue.run(() => removeHandwritingSamplesUnqueued(...args))
+export const putHandwritingLabels: typeof putHandwritingLabelsUnqueued = (...args) => writeQueue.run(() => putHandwritingLabelsUnqueued(...args))
+export const putMathLayoutExamples: typeof putMathLayoutExamplesUnqueued = (...args) => writeQueue.run(() => putMathLayoutExamplesUnqueued(...args))
+export const replaceManagedMathLayoutExamples: typeof replaceManagedMathLayoutExamplesUnqueued = (...args) => writeQueue.run(() => replaceManagedMathLayoutExamplesUnqueued(...args))
+export const clearHandwritingTraining: typeof clearHandwritingTrainingUnqueued = (...args) => writeQueue.run(() => clearHandwritingTrainingUnqueued(...args))
+export const importGlyphenWerkZip: typeof importGlyphenWerkZipUnqueued = (...args) => writeQueue.run(() => importGlyphenWerkZipUnqueued(...args))
+export const learnFromRecognitionCorrection: typeof learnFromRecognitionCorrectionUnqueued = (...args) => writeQueue.run(() => learnFromRecognitionCorrectionUnqueued(...args))
+export const learnFromContextualRecognition: typeof learnFromContextualRecognitionUnqueued = (...args) => writeQueue.run(() => learnFromContextualRecognitionUnqueued(...args))

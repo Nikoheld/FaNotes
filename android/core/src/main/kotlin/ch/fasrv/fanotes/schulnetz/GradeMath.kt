@@ -211,8 +211,9 @@ fun promotionTotals(courses: List<CourseSummary>): PromotionTotals {
     return PromotionTotals(plus, minus, plus + minus)
 }
 
+/** Overall average (Schnitt). Sport courses do not count; their own course average stays shown. */
 fun overallAverage(courses: List<CourseSummary>): Double? =
-    weightedAverage(courses.flatMap { countingMarks(it.marks) })
+    weightedAverage(courses.filterNot { isSportCourse(it.label) }.flatMap { countingMarks(it.marks) })
 
 /**
  * Mark required on the next exam so the weighted average becomes [target].

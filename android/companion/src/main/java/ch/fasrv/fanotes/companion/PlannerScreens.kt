@@ -321,7 +321,7 @@ private fun GlanceTileCard(icon: androidx.compose.ui.graphics.vector.ImageVector
     }
 }
 
-/** Compact Mensa card: the first dish on one line, "+N more" below. The whole card and the "Week" action open the week page. */
+/** Mensa card: every dish of the day in full (name wraps, price and description stay secondary). The whole card and the "Week" action open the week page. */
 @Composable
 private fun MensaCard(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -332,8 +332,7 @@ private fun MensaCard(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate
                 if (day.date != today) Text(mensaDayTitle(day.date), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 if (day.closed || day.menus.isEmpty()) Text(day.note.ifBlank { t(R.string.mensa_closed) }, style = MaterialTheme.typography.bodyMedium)
                 else {
-                    MensaDishLine(day.menus.first())
-                    if (day.menus.size > 1) Text(t(R.string.mensa_more, day.menus.size - 1), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    day.menus.forEach { MensaDishRow(it) }
                 }
             }
         }
@@ -827,7 +826,7 @@ private fun TasksScreen(model: CompanionModel) {
         ScreenList(Modifier.weight(1f)) {
             if (model.taskSource == "school") {
                 item(key = "school-hint") { StatusLine(t(R.string.add_school_assignment_to_your_tasks), StateTone.Neutral, Modifier.padding(vertical = 12.dp)) }
-                val tasks = model.snapshot.homework.filter { "${it.title} ${it.courseName} ${it.description}".contains(query, true) }.sortedBy { it.dueDate }
+                val tasks = model.snapshot.homework.filter { "${it.title} ${it.courseName} ${it.description}".contains(query, true) }.let(::sortSchoolHomework)
                 if (tasks.isEmpty()) item(key = "school-empty") { EmptyState(Icons.AutoMirrored.Outlined.Assignment, t(R.string.no_school_assignments), if (query.isNotBlank()) t(R.string.try_another_search) else t(R.string.assignments_appear_after_a_school_refresh_when_y)) }
                 itemsIndexed(tasks, key = { _, it -> "school-task:${it.id}" }) { index, item ->
                     val imported = model.tasks.any { it.title == item.title && it.subject == item.courseName && it.dueDate == parseDisplayDate(item.dueDate)?.toString() }

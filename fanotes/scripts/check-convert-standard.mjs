@@ -14,6 +14,7 @@ const {
   convertNoteSourceToCurrentStandard,
   convertNoteToCurrentStandard,
   isOldPixelatedNote,
+  noteEditedSinceRead,
   noteInkQuality,
   noteInkStrokes,
 } = await server.ssrLoadModule('/src/lib/noteStandard.ts')
@@ -106,6 +107,12 @@ try {
   const second = runOnce()
   assert.deepEqual(first, second)
   console.log(JSON.stringify(first))
+  // A bulk rewrite must not put older text over what the user typed while the rewrite was reading the note.
+  assert.equal(noteEditedSinceRead('# A\n\ntext', undefined), false, 'a note that is not open cannot be stale')
+  assert.equal(noteEditedSinceRead('# A\n\ntext', '# A\n\ntext'), false, 'same text')
+  assert.equal(noteEditedSinceRead('# A\n\ntext', '# A\n\ntext\n\n'), false, 'trailing whitespace is not an edit')
+  assert.equal(noteEditedSinceRead('# A\n\ntext', '# A\n\ntext, newer'), true, 'a clean tab that was typed into meanwhile is stale')
+  assert.equal(noteEditedSinceRead('', '# typed after the read'), true, 'an empty read is stale too')
   console.log('convert-standard ok')
 } finally {
   await server.close()

@@ -19,6 +19,7 @@ const ENCRYPTED = Buffer.from('JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvRXh0ZW5zaW9uc
 const { ok, failed } = createReporter()
 const profile = createProfile('pdf-encrypted-')
 fs.writeFileSync(path.join(profile.vault, 'Geschuetzt.pdf'), ENCRYPTED)
+fs.writeFileSync(path.join(profile.vault, 'Zweite.pdf'), ENCRYPTED)
 const app = launch(profile)
 let browser = null
 try {
@@ -39,6 +40,21 @@ try {
   await waitPdfRendered(page, 1)
   ok('the right password opens the pages', await page.locator('.pdf-note-password').count() === 0)
   await sleep(1500)
+  // The password belongs to the note it was typed for. Another protected note, opened in the same viewer, asks
+  // for its own and does not start with a "wrong password" from the first note's.
+  await openFile(page, 'Zweite')
+  await page.waitForSelector('.pdf-note-password', { timeout: 30_000 }).catch(() => {})
+  await sleep(1000)
+  ok('another protected PDF asks for its own password', await page.locator('.pdf-note-password').count() === 1)
+  ok('and does not call the first one\'s password wrong', await page.locator('.pdf-note-password-error').count() === 0)
+  await openFile(page, 'Geschuetzt')
+  await sleep(2500)
+  if (await page.locator('.pdf-note-password').count() > 0) {
+    await page.fill('.pdf-note-password input', 'user1')
+    await page.click('.pdf-note-password button')
+  }
+  await waitPdfRendered(page, 1)
+  await sleep(1000)
   await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
   await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
   const dialog = page.locator('.note-export-dialog')

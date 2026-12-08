@@ -1224,12 +1224,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         override suspend fun readState(vaultId: String): String? = File(stateDir, fingerprint(vaultId) + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = File(stateDir, fingerprint(vaultId) + ".json")
-            if (json == null) file.delete() else file.writeText(json)
+            if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
         override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeMergeBase(slot: String, json: String?) {
             val file = File(stateDir, fingerprint("merge-base:$slot") + ".json")
-            if (json == null) file.delete() else file.writeText(json)
+            if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
         override suspend fun readSecrets(): String? = secrets.read()
         override suspend fun writeSecrets(json: String?) { secrets.write(json) }
@@ -2590,7 +2590,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private fun writeGuestFile(auth: SchoolAuth) {
             val body = "{\"accountId\":${escapeJson(auth.accountId)},\"token\":${escapeJson(auth.token)}}"
             // Plain file only when the keystore refuses, so the identity is never lost.
-            if (secrets.put("guest", body)) guestFile.delete() else guestFile.writeText(body)
+            if (secrets.put("guest", body)) guestFile.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(guestFile, body.encodeToByteArray())
         }
 
         private fun deleteGuestFile() {

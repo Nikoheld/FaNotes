@@ -351,10 +351,14 @@ class SpellingController(private val view: EditText) {
     }
 }
 
-private object SpellingBundle {
-    private val gate = Any()
+/**
+ * The bundled dictionaries. [gate] is held while a dictionary loads (seconds); the `ready*` readers run on the UI thread
+ * while typing and so never take it: they read the published [full] and answer null until it is there.
+ */
+internal object SpellingBundle {
+    internal val gate = Any()
     private var bloom: SpellingDictionaries? = null
-    private var full: SpellingDictionaries? = null
+    @Volatile private var full: SpellingDictionaries? = null
     private var bloomFailed = false
     private var fullFailed = false
 
@@ -372,15 +376,14 @@ private object SpellingBundle {
         lexicon(emptySet())
     }
 
-    fun readyDictionaries(): SpellingDictionaries? = synchronized(gate) {
+    fun readyDictionaries(): SpellingDictionaries? {
         val dictionaries = full ?: return null
-        if (dictionaries.deWords == null || dictionaries.enWords == null) null else dictionaries
+        return if (dictionaries.deWords == null || dictionaries.enWords == null) null else dictionaries
     }
 
-    fun readyLexicon(personal: Set<String>): SpellingLexicon? = synchronized(gate) {
-        val dictionaries = full ?: return null
-        if (dictionaries.deWords == null || dictionaries.enWords == null) return null
-        SpellingLexicon(dictionaries, personal)
+    fun readyLexicon(personal: Set<String>): SpellingLexicon? {
+        val dictionaries = readyDictionaries() ?: return null
+        return SpellingLexicon(dictionaries, personal)
     }
 
     fun lexicon(personal: Set<String>): SpellingLexicon? = synchronized(gate) {
