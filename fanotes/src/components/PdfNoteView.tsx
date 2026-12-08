@@ -781,7 +781,10 @@ export function PdfNoteView({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [passwordDraft, setPasswordDraft] = useState('')
-  const [password, setPassword] = useState('')
+  // The password belongs to the note it was typed for. The viewer stays mounted when another PDF opens, and a
+  // password kept across notes opened the next protected file unasked and skipped the prepared-document hand-off.
+  const [passwordEntry, setPasswordEntry] = useState({ path, value: '' })
+  const password = passwordEntry.path === path ? passwordEntry.value : ''
   const [needsPassword, setNeedsPassword] = useState(false)
   // The password just tried was refused: the form stays, so it has to say why.
   const [passwordWrong, setPasswordWrong] = useState(false)
@@ -1962,7 +1965,7 @@ export function PdfNoteView({
           when `loading` clears a tick after `pdf` is set. */}
       {loading && !pdf && <div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird vorbereitet …</div>}
       {needsPassword && !pdf && (
-        <form className="pdf-note-password" onSubmit={(event) => { event.preventDefault(); setPassword(passwordDraft) }}>
+        <form className="pdf-note-password" onSubmit={(event) => { event.preventDefault(); setPasswordEntry({ path, value: passwordDraft }) }}>
           <strong>Dieses PDF ist geschützt</strong>
           <input
             type="password"
