@@ -67,6 +67,10 @@ export const liveLimits = () => ({
   compactLines: num('FANOTES_SHARE_LIVE_COMPACT_LINES', 400),
   compactBytes: num('FANOTES_SHARE_LIVE_COMPACT_BYTES', 2 * 1024 * 1024),
   idleUnloadMs: num('FANOTES_SHARE_LIVE_IDLE_MS', 10 * 60_000),
+  // Shares held in memory at once. Each may hold up to stateBytes, and creating shares is open to anyone with the app,
+  // so above this the least recently used idle ones are written out and unloaded early (their state stays on disk).
+  maxLoadedShares: num('FANOTES_SHARE_LIVE_MAX_LOADED', 64),
+  trimGraceMs: num('FANOTES_SHARE_LIVE_TRIM_GRACE_MS', 30_000),
 })
 
 const PRESENCE_MS = 30_000
@@ -529,7 +533,24 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       state.lineage = randomBytes(12).toString('hex')
       await compactNow(state)
     }
+    if (shares.size > limits.maxLoadedShares) void trim().catch(() => undefined)
     return state
+  }
+
+  /** Unloads the least recently used idle shares while more than `maxLoadedShares` are in memory. Takes each share's own lock, so call it without holding one. */
+  const trim = async () => {
+    const candidates = [...shares.values()]
+      .filter((state) => !state.waiters.size && !state.watchers.size && now() - state.lastUse >= limits.trimGraceMs)
+      .sort((left, right) => left.lastUse - right.lastUse)
+    for (const state of candidates) {
+      if (shares.size <= limits.maxLoadedShares) break
+      await withShareLock(state.id, async () => {
+        if (state.unloaded || state.waiters.size || state.watchers.size || now() - state.lastUse < limits.trimGraceMs) return
+        await materializeNow(state)
+        await compactNow(state)
+        unload(state)
+      })
+    }
   }
 
   /** The live state of a share that has one (in memory or on disk), with the document of every note loaded. Caller holds the lock. */
@@ -1319,6 +1340,12 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
         })
       }
     },
+
+    /** Unloads idle shares above the in-memory cap (also run after a load pushed the count over it). */
+    trim,
+
+    /** Test hook: how many shares are in memory. */
+    _loadedCount: () => shares.size,
 
     /** Test hook: forget the in-memory state (as after a restart). */
     _forget() {
