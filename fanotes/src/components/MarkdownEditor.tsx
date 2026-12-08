@@ -13,8 +13,6 @@ import {
   historyKeymap,
   redo,
   undo,
-  indentMore,
-  indentLess,
 } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
@@ -65,6 +63,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
+import { listTabCommand } from '../lib/listIndent'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
@@ -2245,8 +2244,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'ArrowDown', run: enterTableByArrow(1) },
           { key: 'ArrowUp', run: enterTableByArrow(-1) },
           { key: 'Escape', run: () => { tabEscape = true; return false } },
-          { key: 'Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return indentMore(target) } },
-          { key: 'Shift-Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return indentLess(target) } },
+          { key: 'Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return listTabCommand(false)(target) } },
+          { key: 'Shift-Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return listTabCommand(true)(target) } },
           ...closeBracketsKeymap,
           ...editorDefaultKeymap,
           { key: 'Mod-h', preventDefault: true, run: openFindAndReplace },

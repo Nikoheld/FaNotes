@@ -1,6 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { indentLess, indentMore } from '@codemirror/commands'
+import { listTabCommand } from './listIndent'
 import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdown } from '@codemirror/lang-markdown'
 import { noteMarkdownExtensions } from './wordFormat'
 import type { TextFieldEdit } from './noteTextFieldFormat'
@@ -52,6 +52,6 @@ export function indentInTextField(text: string, start: number, end: number, outd
   const from = text.lastIndexOf('\n', Math.max(0, start) - 1) + 1
   const to = text.indexOf('\n', last)
   if (!text.slice(from, to === -1 ? text.length : to).split('\n').some((line) => LIST_LINE.test(line))) return null
-  const edit = run(text, start, end, (outdent ? indentLess : indentMore) as Command)
+  const edit = run(text, start, end, listTabCommand(outdent) as Command)
   return edit && edit.text !== text ? edit : null
 }
