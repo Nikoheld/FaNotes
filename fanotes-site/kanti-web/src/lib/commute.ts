@@ -504,31 +504,46 @@ export const createStopSearcher = (
 ): StopSearcher => {
   let handle: unknown = null
   let serial = 0
-  const cancel = () => {
+  let pending = false
+  // Drops the timer and any answer still on its way. Silent: `input` starts a new search right after.
+  const reset = () => {
     serial += 1
     if (handle != null) timers.clear(handle)
     handle = null
   }
+  // Picking a stop or clearing the field mid-search: the late answer is ignored, so the spinner has to be switched
+  // off here (the answer's own handler returns early and would never do it).
+  const cancel = () => {
+    reset()
+    if (pending) {
+      pending = false
+      events.onBusy(false)
+    }
+  }
   return {
     cancel,
     input: (text) => {
-      cancel()
+      reset()
       const query = text.trim()
       if (query.length < SEARCH_MIN_CHARS) {
+        pending = false
         events.onBusy(false)
         events.onResult([])
         return
       }
       const mine = serial
+      pending = true
       events.onBusy(true)
       handle = timers.set(() => {
         handle = null
         search(query).then((stops) => {
           if (mine !== serial) return
+          pending = false
           events.onBusy(false)
           events.onResult(stops.slice(0, 10))
         }, () => {
           if (mine !== serial) return
+          pending = false
           events.onBusy(false)
           events.onError()
         })

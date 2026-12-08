@@ -53,6 +53,8 @@ import {
 import { establishWebSession, scrapeWithSession } from './schulnetz-web.mjs'
 import {
   claimPushKeys,
+  pushAttemptsAllFailed,
+  releasePushKeys,
   connectionRouteKey,
   deliverFcm,
   FCM_ACCOUNT_FILE,
@@ -1190,11 +1192,15 @@ export const createSchulnetzRuntime = (options = {}) => {
     const fresh = prepareGradeNotifications(unseen, link.settings?.guessGrades === true)
     // A grade or cancellation already handed to FCM is not handed over again, even when a second
     // read builds a new change id for the same lesson.
-    const outbound = await claimPushKeys(resolve(accountDir(accountId), 'pushed-notices.json'), fresh)
+    const ledgerFile = resolve(accountDir(accountId), 'pushed-notices.json')
+    const outbound = await claimPushKeys(ledgerFile, fresh)
     const priority = fcmPriorityForChanges(outbound, now())
     if (priority && push) {
       const report = {}
       const fcm = await ping(accountId, link, 'sync', priority, outbound, report)
+      // Every attempt failed (Google 5xx, timeouts): the keys were claimed before the send, so give them back
+      // and the next sync offers the notice again instead of losing it.
+      if (pushAttemptsAllFailed(fcm, report.web)) await releasePushKeys(ledgerFile, outbound).catch(() => undefined)
       // First sight of the change (the read that parsed it) to the FCM and Web Push HTTP responses.
       if (detectedAt > 0) await recordPush(accountId, detectedAt, fcm, outbound.filter((change) => change.category === 'grade').length, report.web)
     }

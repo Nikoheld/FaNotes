@@ -126,15 +126,17 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
   const wishTone = wish.alreadyMet ? 'success' : wish.achievable && wish.needed != null ? 'accent' : 'danger'
   const history = data.snapshot?.gradeHistory
   const removed = removedTracks(history, schoolCourse.key)
+  // A mark written by another client may have no title; the row then gets a name in the interface language.
+  const markTitle = (mark: CourseMark) => mark.grade.title || (mark.collective ? t.collectiveGrade : t.ownMark)
   const rowTools = (mark: CourseMark) => {
-    if (mark.hypothetical) return <IconButton icon="close" label={t.removeLocalMark(mark.grade.title)} onClick={() => void actions.removeHypothetical(mark.sourceId || '')} />
+    if (mark.hypothetical) return <IconButton icon="close" label={t.removeLocalMark(markTitle(mark))} onClick={() => void actions.removeHypothetical(mark.sourceId || '')} />
     if (mark.collective) {
       const stored = own.book.collective.find((item) => item.id === mark.sourceId) || null
-      return <><IconButton icon="edit" label={t.editCollectiveGrade} onClick={() => setDialog({ type: 'collective', existing: stored })} /><IconButton icon="delete" label={t.deleteCollective(mark.grade.title)} onClick={() => void actions.deleteCollective(mark.sourceId || '')} /></>
+      return <><IconButton icon="edit" label={t.editCollectiveGrade} onClick={() => setDialog({ type: 'collective', existing: stored })} /><IconButton icon="delete" label={t.deleteCollective(markTitle(mark))} onClick={() => void actions.deleteCollective(mark.sourceId || '')} /></>
     }
     if (mark.own) {
       const stored = own.book.own.find((item) => item.id === mark.sourceId) || null
-      return <><IconButton icon="edit" label={t.editYourMark} onClick={() => setDialog({ type: 'own', existing: stored })} /><IconButton icon="delete" label={t.deleteOwnMark(mark.grade.title)} onClick={() => void actions.deleteOwnGrade(mark.sourceId || '')} /></>
+      return <><IconButton icon="edit" label={t.editYourMark} onClick={() => setDialog({ type: 'own', existing: stored })} /><IconButton icon="delete" label={t.deleteOwnMark(markTitle(mark))} onClick={() => void actions.deleteOwnGrade(mark.sourceId || '')} /></>
     }
     if (mark.hidden || mark.mark == null || !mark.targetId) return null
     return <><IconButton icon="edit" label={t.adjustSchoolMark} onClick={() => setDialog({ type: 'adjust', mark })} />{mark.adjusted || mark.excluded ? <Button tone="quiet" className="button-small" onClick={() => void actions.restoreAdjustment(mark.targetId || '')}>{t.restore}</Button> : null}</>
@@ -180,7 +182,7 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
               <tr key={`${mark.own ? 'own:' : ''}${mark.grade.id}`} className={mark.hidden ? 'hidden-row' : mark.excluded ? 'excluded-row' : ''}>
                 <td className="tabular muted">{dateLabel(mark.grade.date, language, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
                 <td>
-                  <span className="mark-title">{mark.grade.title}</span>
+                  <span className="mark-title">{mark.own ? markTitle(mark) : mark.grade.title}</span>
                   {mark.own ? <> <Tag tone={mark.hypothetical ? 'warning' : 'accent'}>{mark.hypothetical ? t.whatIf : t.own}</Tag></> : null}
                   {mark.mark == null && !mark.hidden ? <> <Tag>{t.pending}</Tag></> : null}
                   {!mark.own ? <HistoryMarker track={changedTrack(history, mark.grade)} onOpen={(track) => setDialog({ type: 'history', track })} /> : null}
