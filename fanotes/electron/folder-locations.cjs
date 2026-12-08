@@ -407,7 +407,7 @@ async function occupiedNames(directories, excluding = null) {
   return occupied
 }
 
-async function moveContents(from, to) {
+async function moveContents(from, to, { rename = fsp.rename } = {}) {
   let fromInfo
   try {
     fromInfo = await fsp.lstat(from)
@@ -426,11 +426,13 @@ async function moveContents(from, to) {
 
   async function relocate(source, destination) {
     try {
-      await fsp.rename(source, destination)
+      await rename(source, destination)
       return
     } catch (error) {
       if (error?.code !== 'EXDEV') throw error
     }
+    // Across devices: copy, keep the times (a moved note must not look newer than it is, or it would win against
+    // a really newer copy elsewhere), verify the copy, and only then remove the source.
     const info = await fsp.lstat(source)
     if (info.isDirectory()) {
       await fsp.mkdir(destination, { recursive: true, mode: 0o700 })
@@ -438,7 +440,17 @@ async function moveContents(from, to) {
       await fsp.rmdir(source).catch(() => {})
       return
     }
-    await fsp.copyFile(source, destination)
+    await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
+    try {
+      await fsp.utimes(destination, info.atime, info.mtime)
+      const copy = await fsp.lstat(destination)
+      if (copy.size !== info.size) throw new Error('The copied file has a different size.')
+      const [a, b] = await Promise.all([fsp.readFile(source), fsp.readFile(destination)])
+      if (!a.equals(b)) throw new Error('The copied file differs from the original.')
+    } catch (error) {
+      await fsp.rm(destination, { force: true }).catch(() => {})
+      throw error
+    }
     await fsp.rm(source, { force: true })
   }
 
