@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { FAVICON_TARGET, PUBLIC_LIMIT, clientAddress, createPublicLimiter, isLimitedPublicPath, publicCacheControl } from './public-http.mjs'
+import { FAVICON_TARGET, PUBLIC_LIMIT, clientAddress, countsAsDownload, createPublicLimiter, isLimitedPublicPath, publicCacheControl } from './public-http.mjs'
 
 test('only content-hashed assets are immutable', () => {
   for (const name of ['/assets/screens/note-pen.17a30351.800.webp', '/assets/index-Ab12_x-9.js', '/assets/fonts/newsreader-latin-wght.v5-3-0.woff2']) assert.equal(publicCacheControl(name), 'public, max-age=2592000, immutable', name)
@@ -54,4 +54,10 @@ test('a malformed percent sequence in a path is a 400, not a release outage', ()
   const server = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8')
   assert.match(server, /try \{ decoded = decodeURIComponent\(pathname\) \} catch \{ return BAD_PATH \}/u)
   assert.match(server, /filePath === BAD_PATH[\s\S]{0,80}json\(response, 400/u)
+})
+
+test('a HEAD request is not counted as a download', () => {
+  assert.equal(countsAsDownload('GET'), true)
+  assert.equal(countsAsDownload(undefined), true)
+  assert.equal(countsAsDownload('HEAD'), false)
 })
