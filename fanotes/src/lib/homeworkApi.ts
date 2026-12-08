@@ -1,5 +1,4 @@
 import {
-  parseHomeworkMarkdown,
   type HomeworkDocument,
   type HomeworkTask,
   type HomeworkTaskPatch,
@@ -47,10 +46,6 @@ export const homeworkDocumentToApiPayload = (document: HomeworkDocument): Homewo
   schemaVersion: 1,
   tasks: document.tasks.map(homeworkTaskToApiItem),
 })
-
-export const homeworkMarkdownToApiPayload = (markdown: string): HomeworkApiPayload => (
-  homeworkDocumentToApiPayload(parseHomeworkMarkdown(markdown))
-)
 
 export const homeworkApiQueryPath = (channelId: string) => `/api/v1/homework/${channelId}`
 
@@ -160,7 +155,8 @@ export const queryHomeworkList = async (input: {
     status: response.status,
     payload: homeworkDocumentToApiPayload({
       version: 1,
-      tasks: body.tasks as HomeworkTask[],
+      // The server is ours, but one malformed entry must not turn the whole list into a TypeError.
+      tasks: body.tasks.filter((entry): entry is HomeworkTask => Boolean(entry) && typeof entry === 'object'),
     }),
   }
 }
