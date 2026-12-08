@@ -1422,10 +1422,18 @@ export class SyncEngine {
         if (unknownOutcome) throw error // the server may have created the account: keep the key for a retry or sign-in
         if (error.status === 409 && earlierPending) {
           // Taken, and we hold a key from an earlier attempt: that attempt may be the one that made it.
+          // Like a fresh account, it starts with cloud sync off until the user turns it on.
+          const syncBefore = this.options?.vaultSync?.() ?? true
+          this.newAccountHold = true
+          this.options?.setVaultSync?.(false)
           try {
             await this.loginWithDeviceKey(pendingId)
             return
-          } catch { /* not our account */ }
+          } catch {
+            // Not our account: the switch is back as the user had it.
+            this.newAccountHold = false
+            this.options?.setVaultSync?.(syncBefore)
+          }
         }
         delete pendingKeys.keys[pendingId]
         await this.writeDeviceKeys(pendingKeys).catch(() => undefined)
@@ -3688,6 +3696,15 @@ export class SyncEngine {
             }
             await this.revertChosen(uploaded, now)
             throw error
+          }
+          // The upload took a while. An edit that landed on an original in that time (autosave, external tool) is newer
+          // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
+          for (const pair of group.pairs) {
+            const seen = await host.read(pair.path).catch(() => null)
+            if (this.pathBusy(pair.path) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
+              await this.revertChosen(uploaded, now)
+              return changed
+            }
           }
           for (const pair of group.pairs) {
             const bytes = chosen.get(pair.path)!
