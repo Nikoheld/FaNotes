@@ -1252,6 +1252,7 @@
   "Das": "Le",
   "Das Add-on hat dauerhaft zu viele Anfragen gesendet und wurde gestoppt.": "L’add-on a envoyé trop de requêtes de manière continue et a été arrêté.",
   "Das Add-on hat sich nicht innerhalb von 15 s gemeldet.": "L’add-on ne s’est pas manifesté dans les 15 s.",
+  "Das Add-on konnte nicht entfernt werden:": "L’add-on n’a pas pu être supprimé :",
   "Das Add-on reagiert nicht mehr und wurde gestoppt.": "L’add-on ne répond plus et a été arrêté.",
   "Das Add-on steht nicht mehr im Verzeichnis. Es läuft weiter, bekommt aber keine Updates mehr.": "L’add-on ne figure plus dans le répertoire. Il continue de fonctionner, mais ne reçoit plus de mises à jour.",
   "Das Add-on-Dock ist abgestürzt": "Le dock des add-ons a planté",
