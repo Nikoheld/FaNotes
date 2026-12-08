@@ -223,7 +223,7 @@ try {
   // Quick edits build on the latest requested list, not on the one of the last finished save (C2).
   {
     const board = read('src/components/HomeworkBoard.tsx')
-    assert.equal(board.match(/pendingDocumentRef\.current \?\? document/gu)?.length, 3, 'add, update and remove start from the pending list')
+    assert.equal(board.match(/persistTracker\.pending\(\) \?\? document/gu)?.length, 3, 'add, update and remove start from the pending list')
     assert.doesNotMatch(board, /\.\.\.document,\s*version/u)
     assert.doesNotMatch(board, /tasks: document\.tasks\.(filter|map)/u)
   }

@@ -1,3 +1,4 @@
+import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
   Inbox,
@@ -146,7 +147,7 @@ import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
-import { convertNoteSourceToCurrentStandard, noteEditedSinceRead } from './lib/noteStandard'
+import { convertNoteSourceToCurrentStandard, noteEditedSinceRead, shouldKeepAutosaveAfterRewrite } from './lib/noteStandard'
 import { applySimpleLatexButton, noteExportBaseName, type SimpleLatexButton, type SimpleLatexOperands } from './lib/simpleLatex'
 import type { NoteExportKind } from './components/NoteExportDialog'
 import type { NoteExportOptions } from './lib/noteExport/types'
@@ -509,7 +510,8 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
-type DrawingSession = NoteOverlaySession<DrawingLibraryDocument>
+/** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
+type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
 type WorksheetSession = { key: number; documents: WorksheetDocument[] }
 type NoteTabButtonProps = {
@@ -799,14 +801,6 @@ const attachWorksheet = (content: string, id: string) => {
   if (noteWorksheetIds(content).includes(id)) return content
   const separator = content && !content.endsWith('\n') ? '\n\n' : content ? '\n' : ''
   return `${content}${separator}<!-- fanotes-worksheet:${id} -->\n`
-}
-
-const detachWorksheet = (content: string, id: string) => {
-  if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(id)) return content
-  return content
-    .replace(new RegExp(`(?:\\r?\\n)*<!--\\s*fanotes-worksheet:${id}\\s*-->\\s*`, 'gu'), '\n')
-    .replace(/\n{3,}/gu, '\n\n')
-    .replace(/^\n+/u, '')
 }
 
 const stripNoteMetadata = (content: string) => content
@@ -1607,6 +1601,8 @@ export default function App({ startupBootstrap }: AppProps) {
   // The overlay renders only the session loaded for the active note; the
   // switch effect below replaces a previous note's session one commit later.
   const noteDrawingSession = overlaySessionForNote(drawingSession, activeTab?.path ?? null)
+  // Opened for a note switch, its saved page not read yet: the board holds a stroke back until it is.
+  const noteDrawingPending = drawingSession.pending === true && drawingSession.path === (activeTab?.path ?? null) && noteDrawingSession.document === null
   // The note whose handwriting read has come back (with or without ink). Until then its sheet has not taken
   // its page, so text boxes and note links wait instead of being laid out (and stamped) on the short sheet.
   const [inkReadPath, setInkReadPath] = useState<string | null>(null)
@@ -1801,7 +1797,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setInkPagePath(null)
       return
     }
-    setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path })
+    setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path, pending: true })
     setInkReadPath(null)
     setInkPagePath(null)
 
@@ -3231,10 +3227,16 @@ export default function App({ startupBootstrap }: AppProps) {
         await window.fanotes.writeFile(readPath, result.source)
         converted += 1
         const visibleSource = stripFamdPayload(result.source)
-        const timer = saveTimers.current.get(path)
-        if (timer) window.clearTimeout(timer)
-        saveTimers.current.delete(path)
-        if (pendingWrites.current.get(path) === markdown) pendingWrites.current.delete(path)
+        // Keystrokes typed while the write was in flight armed a newer autosave: leave it alone.
+        const newerPending = pendingWrites.current.get(path)
+        if (shouldKeepAutosaveAfterRewrite(markdown, newerPending, tabsRef.current.find((tab) => tab.path === path)?.content)) {
+          // keep the timer and the pending entry
+        } else {
+          const timer = saveTimers.current.get(path)
+          if (timer) window.clearTimeout(timer)
+          saveTimers.current.delete(path)
+          if (newerPending === markdown) pendingWrites.current.delete(path)
+        }
         setTabs((current) => current.map((tab) => {
           if (tab.path !== path) return tab
           if (tab.content !== markdown && pendingWrites.current.get(path) !== markdown) return { ...tab, savedContent: visibleSource }
@@ -8314,7 +8316,8 @@ export default function App({ startupBootstrap }: AppProps) {
     writeInk: async (path, strokes, mode) => {
       const clean = sanitizeAddonStrokes(strokes)
       if (!clean) return false
-      const current = await window.fanotes.readFamdInk(path).catch(() => null)
+      // A failed read rejects: only a note without ink (null) starts a new drawing, never a damaged one.
+      const current = await window.fanotes.readFamdInk(path)
       const drawingJson = inkDocumentWithStrokes(current?.drawingJson ?? null, clean, mode)
       await window.fanotes.saveDrawing({
         id: current?.id,
@@ -9664,6 +9667,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}
+                        inkPending={!pdfSide.board && noteDrawingPending}
                         title={`Handschrift · ${activeTab.title}`}
                         inline
                         inputActive={drawingOpen}

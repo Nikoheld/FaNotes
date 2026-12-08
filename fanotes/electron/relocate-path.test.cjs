@@ -56,3 +56,32 @@ test('across devices an existing destination is not overwritten and the source s
     assert.equal(fs.readFileSync(path.join(dir, 'a.md'), 'utf8'), 'new')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('across devices a busy source is removed after a retry on Windows', async () => {
+  const dir = scratch()
+  try {
+    fs.writeFileSync(path.join(dir, 'a.md'), 'x')
+    let calls = 0
+    const remove = async (target, options) => {
+      calls += 1
+      if (calls === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return fs.promises.rm(target, options)
+    }
+    await relocatePath(path.join(dir, 'a.md'), path.join(dir, 'b.md'), { rename: async () => { throw exdev() }, remove, retry: { platform: 'win32', wait: async () => {} } })
+    assert.equal(calls, 2)
+    assert.equal(fs.existsSync(path.join(dir, 'a.md')), false)
+    assert.equal(fs.readFileSync(path.join(dir, 'b.md'), 'utf8'), 'x')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('across devices a source that cannot be removed does not fail a move whose copy is complete', async () => {
+  const dir = scratch()
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    fs.writeFileSync(path.join(dir, 'a.md'), 'x')
+    const remove = async () => { throw Object.assign(new Error('locked'), { code: 'EPERM' }) }
+    await relocatePath(path.join(dir, 'a.md'), path.join(dir, 'b.md'), { rename: async () => { throw exdev() }, remove, retry: { platform: 'win32', wait: async () => {} } })
+    assert.equal(fs.readFileSync(path.join(dir, 'b.md'), 'utf8'), 'x')
+  } finally { console.warn = warn; fs.rmSync(dir, { recursive: true, force: true }) }
+})

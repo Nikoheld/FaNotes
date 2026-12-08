@@ -99,7 +99,7 @@ import { bindPaperNoteText } from '../lib/noteTextStay'
 import { buildTextMotionDiagnosticEvent, recordTextMotionDiagnostic } from '../lib/bugReport'
 import { revealDocumentLine } from '../lib/noteOutline'
 import { announcePaperCameraMoved } from '../lib/paperViewMemory'
-import { fenceIsOpen, isFenceLine, toggleTaskLine } from '../lib/noteEveryday'
+import { fenceIsOpen, isFenceLine, liveMathPairs, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { minimalReplacement } from '../lib/textReplacement'
 import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers, snapOutOfInkMarkers } from '../lib/inkMarkers'
@@ -930,18 +930,11 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       if (hidden.to > hidden.from) decorations.push(Decoration.replace({}).range(hidden.from, hidden.to))
     }
   })
-  let mathStart: ReturnType<typeof view.state.doc.line> | null = null
   const mathPossible = docFlags(view.state.doc).math
-  for (let number = 1; mathPossible && number <= view.state.doc.lines; number += 1) {
-    const line = view.state.doc.line(number)
-    if (!/^\s*\$\$\s*$/u.test(line.text)) continue
-    if (!mathStart) {
-      mathStart = line
-      continue
-    }
-    const open = mathStart
-    const close = line
-    mathStart = null
+  const mathPairs = mathPossible ? liveMathPairs(Array.from({ length: view.state.doc.lines }, (_, index) => view.state.doc.line(index + 1).text)) : []
+  for (const [openIndex, closeIndex] of mathPairs) {
+    const open = view.state.doc.line(openIndex + 1)
+    const close = view.state.doc.line(closeIndex + 1)
     const intersectsSelection = view.state.selection.ranges.some((range) => range.to >= open.from && range.from <= close.to)
     const visible = view.visibleRanges.some((range) => range.to >= open.from && range.from <= close.to)
     if (intersectsSelection || !visible) continue

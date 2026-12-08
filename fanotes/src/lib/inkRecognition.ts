@@ -525,12 +525,15 @@ export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeig
   return grouped.map((line) => ({ ...line, strokes: line.strokes.map((index) => usable[index]) }))
 }
 
-type LineImage = { image: Float32Array; width: number; packed: Float64Array }
+type LineImage = { image: Float32Array; width: number; packed: Float64Array; stretchX: number }
+
+/** Factor that maps boxes measured on a rendered line image back to page space. Taken from the image itself so a later variant cannot leave a stale stretch behind. */
+export const boxUnstretchFor = (image: { stretchX: number }) => 1 / image.stretchX
 
 const renderLine = (packed: Float64Array, reference: number, style: InkStyle): LineImage | null => {
   const stretched = stretchPacked(packed, style.stretchX)
   const raw = inkLineImage(stretched, reference, style.penWidth, style.extraShear, style.scale)
-  return raw.length < 3 ? null : { image: raw.subarray(2), width: raw[0], packed: stretched }
+  return raw.length < 3 ? null : { image: raw.subarray(2), width: raw[0], packed: stretched, stretchX: style.stretchX }
 }
 
 const HEIGHT = 64
@@ -1325,7 +1328,7 @@ export async function recognizeInk(
     if (!decoded.text.trim()) continue
     const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
     const boxes = stitched?.boxes ?? inkSpanBoxes(activeImage.packed, reference, activePenWidth, activeShear, activeScale, spans)
-    const unstretch = 1 / activeStretch
+    const unstretch = boxUnstretchFor(activeImage)
     lines.push({
       text: decoded.text,
       greedyText: decoded.greedyText,
