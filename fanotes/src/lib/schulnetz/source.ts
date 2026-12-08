@@ -64,7 +64,10 @@ export const serverSchoolSource = (authHeaders: () => Record<string, string> | n
       if (!authHeaders()) return { linked: false, account: '', reachable: true }
       const status = await get('/status') as { linked?: unknown, needsReauth?: unknown, revision?: unknown } | null
       if (!status || typeof status !== 'object') return { linked: false, account: accountId(), reachable: false }
-      return { linked: status.linked === true && status.needsReauth !== true, account: accountId(), reachable: true, revision: typeof status.revision === 'number' ? status.revision : undefined }
+      // An expired link (needsReauth) is not an unlink: like offline, the cached schedule and the compared state stay
+      // until the user signs in again, so nothing that changed meanwhile is lost and the calendar does not go blank.
+      if (status.linked === true && status.needsReauth === true) return { linked: true, account: accountId(), reachable: false }
+      return { linked: status.linked === true, account: accountId(), reachable: true, revision: typeof status.revision === 'number' ? status.revision : undefined }
     },
     // `weeks` makes the server send every timetable week it has, not just this one.
     snapshot: async () => parseSchoolSnapshot(await get('/snapshot', { 'X-Kanti-Timetable': 'weeks' })),

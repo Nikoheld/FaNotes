@@ -1774,6 +1774,19 @@ const markdownFromSaveResult = (result: DrawingSaveResult, title: string) => {
 /** Quiet time after the last late rescale of the sheet before the page is painted once more from the model. */
 const INK_SETTLE_REPAINT_MS = 250
 
+
+/** The docked pen toolbar has no visible scrollbar: a mouse wheel over a bar wider than its row scrolls it sideways, so the "Mehr" menu at its end stays reachable. */
+const sidewaysWheelBars = new WeakSet<HTMLElement>()
+const wheelScrollsSideways = (node: HTMLElement | null) => {
+  if (!node || sidewaysWheelBars.has(node)) return
+  sidewaysWheelBars.add(node)
+  node.addEventListener('wheel', (event) => {
+    if (event.deltaX !== 0 || event.deltaY === 0 || event.ctrlKey || node.scrollWidth <= node.clientWidth) return
+    node.scrollLeft += event.deltaY
+    event.preventDefault()
+  }, { passive: false })
+}
+
 export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
   settings,
   drawingId,
@@ -12057,6 +12070,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       {(() => {
         const toolbar = (
       <div
+        ref={wheelScrollsSideways}
         className={`lw-draw-toolbar ${inline ? 'is-docked-chrome' : ''} ${inline && inputActive ? 'is-visible' : ''}`}
         aria-label="Zeichenwerkzeuge"
         data-fanotes-drawing-chrome={inline ? 'toolbar' : undefined}

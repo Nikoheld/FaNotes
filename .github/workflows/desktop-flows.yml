@@ -33,6 +33,8 @@ on:
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'
+      - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
+      - 'fanotes/scripts/check-toolbar-wheel-electron.mjs'
       - 'fanotes/scripts/check-pen-buttons-electron.mjs'
       - 'fanotes/src/lib/pen*.ts'
       - 'fanotes/src/lib/tablet*.ts'
@@ -61,6 +63,7 @@ on:
       - 'fanotes/src/lib/pdfOcrRun.ts'
       - 'fanotes/electron/ocr-host.cjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
+      - 'fanotes/scripts/check-settings-last-note-electron.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
@@ -138,9 +141,11 @@ jobs:
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
-        run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; })
+        run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; }) && (npm run check:construction-layers-keyboard || { echo "::warning::construction layers keyboard check failed once; retrying"; npm run check:construction-layers-keyboard; })
       - name: Ink hunt (locked and hidden layers vs select all and scribble erase; undo of a layer delete)
         run: npm run check:ink-hunt-electron || { echo "::warning::ink hunt check failed once; retrying"; npm run check:ink-hunt-electron; }
+      - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
+        run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
       - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
         run: npm run check:pen-bindings && (npm run check:pen-buttons-electron || { echo "::warning::pen buttons check failed once; retrying"; npm run check:pen-buttons-electron; })
       - name: Marker seams, width memory and hairline pen widths
@@ -245,6 +250,8 @@ jobs:
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
       - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
         run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
+      - name: Settings dialog keeps the last opened note (a saved copy must not roll it back)
+        run: npm run check:settings-last-note || { echo "::warning::settings last note check failed once; retrying"; npm run check:settings-last-note; }
       - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
         run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
       - name: Section height handle and move grip in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
