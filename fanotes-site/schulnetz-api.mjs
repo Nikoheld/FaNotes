@@ -455,7 +455,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       baseUrl,
       deviceId,
       displayName: String(body?.displayName || existing?.displayName || '').slice(0, 80),
-      userAgent: String(body?.userAgent || '').slice(0, 240),
+      userAgent: String(body?.userAgent || '').replace(/[^\x20-\x7e]/gu, '').slice(0, 240),
       sso: sealToken(material, JSON.stringify(sealedSource)),
       cookiesSavedAt: now().toISOString(),
       needsReauth: false,
@@ -860,7 +860,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       held.add(accountId)
       return accountScope.run(held, task)
     })
-    tails.set(accountId, run.then(() => undefined, () => undefined))
+    const tail = run.then(() => undefined, () => undefined)
+    tails.set(accountId, tail)
+    // An idle account must not stay in the map: every guest is a new id, so it grew with each one until restart.
+    tail.then(() => { if (tails.get(accountId) === tail) tails.delete(accountId) })
     return run
   }
   const withAccounts = (ids, task) => {
@@ -1749,7 +1752,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (readError?.code !== 'ENOENT') return false
       }
       const pid = Number(recorded)
-      if (pid && alive(pid)) return false
+      // After a reboot the service can get the pid the old lock names: a lock this runtime never took is stale.
+      if (pid && alive(pid) && !(pid === process.pid && !lockHandle)) return false
       await fs.rm(lockPath, { force: true })
       return acquireLock()
     }
@@ -2141,6 +2145,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     deleteGuestAccount,
     unlink,
     claimPoller: acquireLock,
+    queuedAccounts: () => tails.size,
     publicStatusOf: async (accountId) => publicStatus(await readLink(accountId)),
     commute,
     commutePublish,
