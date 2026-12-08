@@ -266,6 +266,8 @@ export type SyncPathOptions = {
   includeAttachments?: boolean
   /** This device is Windows: names from Linux or Android that NTFS cannot hold are not synced here. */
   windowsNames?: boolean
+  /** The disk folds case (Windows, macOS): a folder kept on this device is matched in any case. */
+  foldCase?: boolean
 }
 
 const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu
@@ -295,7 +297,7 @@ export const isSyncablePath = (path: string, options: SyncPathOptions = {}) => {
   if (SKIPPED_NAMES.has(name) || /\.tmp$/iu.test(name) || /^\.~lock\./u.test(name) || /^~\$/u.test(name)) return false
   if (options.windowsNames && segments.some(isWindowsUnsafeSyncName)) return false
   if (path === RECOGNITION_MODEL_SYNC_PATH && !options.includeRecognitionModel) return false
-  if (pathIsSyncExcluded(path, options.excludedPrefixes ?? [])) return false
+  if (pathIsSyncExcluded(path, options.excludedPrefixes ?? [], options.foldCase)) return false
   if (options.includeAttachments === false && !isNoteSyncPath(path)) return false
   // Notes other people shared with this account live in their own, separately encrypted share. They must not be copied into this account's cloud.
   if (segments[0] === SHARED_INBOX_FOLDER) return false
@@ -736,6 +738,7 @@ export class SyncEngine {
       includeHistory: this.options?.includeHistory?.() ?? false,
       includeAttachments: this.options?.includeAttachments?.() ?? true,
       windowsNames: this.options?.platform === 'win32',
+      foldCase: this.foldsCase(),
     }
   }
 
@@ -797,7 +800,7 @@ export class SyncEngine {
       if (value === null) {
         blocked.add(entry.path)
         problems.set(entry.path, 'Zurückgehalten: Der Textindex dieser PDF-Datei lässt sich nicht lesen, daher ist unklar, ob sie in einem lokalen Ordner liegt.')
-      } else if (pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
+      } else if (pathIsSyncExcluded(value, prefixes, this.foldsCase())) blocked.add(entry.path)
     }
     this.sidecarPaths = seen
     this.blockedSidecars = blocked
@@ -2144,12 +2147,12 @@ export class SyncEngine {
     const prefixes = [...(this.options?.excludedPrefixes?.() ?? [])]
     // A folder that syncs again gets the server's notes it missed meanwhile (also ones deleted here while it was
     // kept local): one pull from the start. Notes tracked elsewhere are at their revision already and stay as they are.
-    if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes))) this.state.cursor = 0
+    if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes, this.foldsCase()))) this.state.cursor = 0
     if (prefixes.length) this.state.excluded = prefixes
     else delete this.state.excluded
     if (!prefixes.length) return
     for (const [path, base] of Object.entries(this.state.files)) {
-      if (!pathIsSyncExcluded(path, prefixes)) continue
+      if (!pathIsSyncExcluded(path, prefixes, this.foldsCase())) continue
       delete this.state.files[path]
       if (this.state.ctimes) delete this.state.ctimes[path]
       this.dropBase(base.id)
