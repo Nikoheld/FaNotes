@@ -165,6 +165,7 @@
     "check:recognition:guided": "node scripts/check-neural-guided-personal-segmentation.mjs",
     "check:connected-recognition": "node scripts/check-connected-recognition.mjs",
     "check:incremental-prefix": "cross-env FANOTES_PREFIX_ONLY=1 node scripts/check-connected-recognition.mjs",
+    "check:neural-word-context": "node scripts/check-neural-word-context.mjs",
     "check:neural-text-recognition": "node scripts/check-neural-text-recognition.mjs",
     "check:correction-learn": "node scripts/check-correction-learn.mjs",
     "check:trocr": "node scripts/check-trocr-integration.cjs",
