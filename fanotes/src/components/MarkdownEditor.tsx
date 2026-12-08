@@ -137,7 +137,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
-import { HANDOFF_CATCH_MS, textEditorArrived, textEditorExpected, traceHandoff } from '../lib/editorHandoff'
+import { textEditorArrived, traceHandoff } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -1147,10 +1147,17 @@ const compositionFormats = new WeakMap<EditorView, { pos: number; pending: Pendi
  * browser drops it without even a beforeinput. Set the selection before the browser acts on the key.
  */
 const selectionBeforeKey = EditorView.domEventHandlers({
-  keydown: (_event, view) => {
+  keydown: (event, view) => {
     const selection = (view.root as Document | ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? null
-    if (selection && selection.rangeCount === 0 && view.hasFocus) { traceHandoff(`key ${_event instanceof KeyboardEvent ? _event.key : '?'} without a selection`); view.focus() }
-    return false
+    if (!selection || selection.rangeCount !== 0 || !view.hasFocus) return false
+    view.focus()
+    traceHandoff(`key ${event.key} without a selection, after focus: ${selection.rangeCount}`)
+    if (selection.rangeCount !== 0) return false
+    // Still nowhere for the browser to insert: type a plain character ourselves rather than lose it.
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || view.state.readOnly) return false
+    event.preventDefault()
+    view.dispatch(view.state.replaceSelection(event.key), { userEvent: 'input.type', scrollIntoView: true })
+    return true
   },
 })
 
@@ -1940,20 +1947,6 @@ const paperScrollHandler = EditorView.scrollHandler.of((view, range) => (
   handlePaperEditorScroll(view, range)
 ))
 
-/** When the focused editor of the previous note was torn down for a note switch (performance.now()); see the mount below. */
-let lastEditorFocusDroppedAt = -Infinity
-/** Keys typed between the old editor going away and the next one mounting; the next editor types them (see the mount). */
-let typedInTheGap: string[] = []
-const catchKeysInTheGap = (event: KeyboardEvent) => {
-  if (performance.now() - lastEditorFocusDroppedAt > HANDOFF_CATCH_MS) { window.removeEventListener('keydown', catchKeysInTheGap, true); return }
-  const target = event.target
-  if (target instanceof HTMLElement && target !== document.body && target.closest('input, textarea, [contenteditable=true], .cm-content')) return
-  if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-  event.preventDefault()
-  traceHandoff(`caught ${event.key}`)
-  typedInTheGap.push(event.key)
-}
-
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor({
   content,
   onChange,
@@ -2362,18 +2355,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
-    // The editor is rebuilt for every note it shows. A user who clicked into the previous note and types on while the next
-    // one is being mounted (a tab switch, a slow machine) had focus dropped to the page body with the old editor, and every
-    // key after that was lost. The new editor takes the focus over when the old one had it a moment ago.
-    traceHandoff(`mount active=${document.activeElement?.tagName} held=${typedInTheGap.join('')} sincedrop=${Math.round(performance.now() - lastEditorFocusDroppedAt)}`)
-    textEditorArrived()
-    if (performance.now() - lastEditorFocusDroppedAt < HANDOFF_CATCH_MS && (!document.activeElement || document.activeElement === document.body)) {
+    // The editor is rebuilt for every note it shows. A user who typed on while the next note's editor was being mounted (a tab
+    // switch, a slow machine) had focus dropped to the page body with the old editor; the keys held meanwhile (lib/editorHandoff)
+    // are typed here, and the new editor takes the focus.
+    const heldKeys = textEditorArrived()
+    traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
+    if (heldKeys !== null && (!document.activeElement || document.activeElement === document.body)) {
       view.focus()
-      if (typedInTheGap.length > 0 && view.contentDOM.contains(document.activeElement)) view.dispatch(view.state.replaceSelection(typedInTheGap.join('')), { userEvent: 'input.type', scrollIntoView: true })
+      if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) view.dispatch(view.state.replaceSelection(heldKeys.join('')), { userEvent: 'input.type', scrollIntoView: true })
     }
-    typedInTheGap = []
-    window.removeEventListener('keydown', catchKeysInTheGap, true)
-    lastEditorFocusDroppedAt = -Infinity
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
     const repairedOnOpen = repairInkMarkers(state.doc.toString())
@@ -2400,12 +2390,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       viewRef.current = null
       rememberHistoryState(notePath, view.state)
       // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
-      traceHandoff(`cleanup hasFocus=${view.hasFocus} expected=${textEditorExpected()} active=${document.activeElement?.tagName}`)
-      if (view.hasFocus && textEditorExpected()) {
-        lastEditorFocusDroppedAt = performance.now()
-        typedInTheGap = []
-        window.addEventListener('keydown', catchKeysInTheGap, true)
-      }
       view.destroy()
     }
     // Editor state is configured through compartments after initial creation.
