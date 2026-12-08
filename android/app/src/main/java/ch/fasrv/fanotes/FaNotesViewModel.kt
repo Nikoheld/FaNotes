@@ -820,6 +820,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteChanged()
     }
 
+    /**
+     * True from onPause until onResume. An edit that lands in that time (a pen stroke the system cancels as the window
+     * goes away) is saved at once: the process may be killed before an autosave delay has passed.
+     */
+    private var inBackground = false
+
+    /** MainActivity.onResume: the autosave delay applies again. */
+    fun appResumed() { inBackground = false }
+
     fun noteChanged() {
         dirty = true
         unsaved.value = true
@@ -828,7 +837,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         publishBusy()
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
+            if (!inBackground) kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
             var attempt = 0
             while (true) {
                 try {
@@ -1978,6 +1987,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * even when this view model is cleared. The snapshot of the note is taken here, on the main thread.
      */
     fun saveInBackground() {
+        inBackground = true
         // The split's pending edit goes too: its own save waits for the autosave delay in this view model (A-12).
         if (splitUnsaved.value) {
             val note = splitNote
