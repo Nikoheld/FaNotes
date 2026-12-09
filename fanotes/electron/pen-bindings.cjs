@@ -12,7 +12,9 @@ const MAX_PROFILES = 64
 const cleanTrigger = (value) => {
   if (!value || typeof value !== 'object') return null
   if (value.kind === 'key' && typeof value.combo === 'string' && value.combo.length <= 40) {
-    const parts = value.combo.split('+')
+    const combo = value.combo
+    const plus = combo === '+' || combo.endsWith('++')
+    const parts = plus ? [...(combo === '+' ? [] : combo.slice(0, -2).split('+')), '+'] : combo.split('+')
     const main = parts[parts.length - 1]
     if (main && !MODS.includes(main) && parts.slice(0, -1).every((part) => MODS.includes(part))) return { kind: 'key', combo: value.combo }
   }
