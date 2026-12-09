@@ -169,9 +169,94 @@ export function htmlTableToMarkdown(html: string): string | null {
   return serializeTable(model)
 }
 
-/** Tab- or line-separated clipboard text (spreadsheets) as a grid, or null for ordinary text. */
+/**
+ * Tab- or line-separated clipboard text (spreadsheets) as a grid, or null for ordinary text.
+ * Fields in double quotes (how spreadsheets copy cells with line breaks) may hold tabs and newlines.
+ */
 export function tabularText(text: string): string[][] | null {
-  const lines = text.replace(/\r\n?/gu, '\n').replace(/\n+$/u, '').split('\n')
-  if (!lines.some((line) => line.includes('\t'))) return null
-  return lines.map((line) => line.split('\t'))
+  const input = text.replace(/\r\n?/gu, '\n').replace(/\n+$/u, '')
+  if (!input.includes('\t')) return null
+  const rows: string[][] = [[]]
+  let field = ''
+  let quoted = false
+  let fieldStart = true
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index]
+    if (quoted) {
+      if (char === '"') {
+        if (input[index + 1] === '"') { field += '"'; index += 1 } else quoted = false
+      } else field += char
+      continue
+    }
+    if (char === '"' && fieldStart) { quoted = true; fieldStart = false; continue }
+    if (char === '\t' || char === '\n') {
+      rows[rows.length - 1].push(field)
+      field = ''
+      fieldStart = true
+      if (char === '\n') rows.push([])
+      continue
+    }
+    fieldStart = false
+    field += char
+  }
+  // An unbalanced quote means the text was not quoted data after all.
+  if (quoted) return input.split('\n').map((line) => line.split('\t'))
+  rows[rows.length - 1].push(field)
+  return rows
+}
+
+/** Stored cell text (`<br>` line breaks) as it is edited: a real newline per break. */
+export const cellRawToEdit = (raw: string) => raw.replace(/\s*<br\s*\/?>\s*/giu, '\n')
+
+/** Text of an editing cell or fragment: text nodes plus one newline per <br> or block boundary. */
+export function cellEditText(node: Node): string {
+  let out = ''
+  node.childNodes.forEach((child, index) => {
+    if (child.nodeType === 3) out += child.textContent ?? ''
+    else if (child.nodeType === 1) {
+      const tag = (child as Element).tagName.toLowerCase()
+      if (tag === 'br') out += '\n'
+      else {
+        if (index > 0 && (tag === 'div' || tag === 'p') && !out.endsWith('\n')) out += '\n'
+        out += cellEditText(child)
+      }
+    }
+  })
+  return out
+}
+
+/** Text offset of a DOM position inside `cell`, in the same units as cellEditText. */
+export function editOffsetOf(cell: HTMLElement, node: Node, offset: number): number {
+  const range = cell.ownerDocument.createRange()
+  range.selectNodeContents(cell)
+  range.setEnd(node, offset)
+  const holder = cell.ownerDocument.createElement('div')
+  holder.append(range.cloneContents())
+  return cellEditText(holder).length
+}
+
+/** DOM position for a text offset inside an editing cell (newline = <br> or a newline character). */
+export function domPositionAt(cell: HTMLElement, offset: number): { node: Node; offset: number } {
+  let left = offset
+  const walk = (parent: Node): { node: Node; offset: number } | null => {
+    const children = Array.from(parent.childNodes)
+    for (let index = 0; index < children.length; index += 1) {
+      const child = children[index]
+      if (child.nodeType === 3) {
+        const length = child.textContent?.length ?? 0
+        if (left <= length) return { node: child, offset: left }
+        left -= length
+      } else if (child.nodeType === 1) {
+        if ((child as Element).tagName.toLowerCase() === 'br') {
+          if (left === 0) return { node: parent, offset: index }
+          left -= 1
+        } else {
+          const found = walk(child)
+          if (found) return found
+        }
+      }
+    }
+    return null
+  }
+  return walk(cell) ?? { node: cell, offset: cell.childNodes.length }
 }
