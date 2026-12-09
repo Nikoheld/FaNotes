@@ -424,6 +424,7 @@ const IPC = Object.freeze({
   importWorksheet: 'fanotes:import-worksheet',
   importWorksheetFromData: 'fanotes:import-worksheet-from-data',
   importPdfNote: 'fanotes:import-pdf-note',
+  importFiles: 'fanotes:import-files',
   importOfficeDocument: 'fanotes:import-office-document',
   readOfficeSource: 'fanotes:read-office-source',
   createPdfNoteFromBytes: 'fanotes:create-pdf-note-from-bytes',
@@ -704,9 +705,8 @@ const WORKSHEET_FORMATS = new Map([
 const TREE_ASSET_EXTENSIONS = new Set([
   ...IMAGE_MIME_TYPES.keys(),
   '.pdf',
-  // Word and PowerPoint files are listed; opening one converts it to a PDF note (see importOfficeDocument).
-  '.docx',
-  '.pptx',
+  // Word, PowerPoint and spreadsheet files are listed; opening one converts it to a PDF note (see importOfficeDocument).
+  ...Object.keys(officeEngines.OFFICE_KINDS),
   '.mp3',
   '.wav',
   '.ogg',
@@ -721,6 +721,8 @@ const isListedTreeFile = (name, extension) => (TREE_EXTENSIONS.has(extension) ||
 const STORY_FILE = /^(.+\.story)\/((?:[A-Za-z0-9_-]{1,64}\/){0,3}[A-Za-z0-9_.-]{1,96}\.(?:json|md))$/iu
 const MAX_STORY_FILE_BYTES = 16 * 1024 * 1024
 const MAX_TEXT_BYTES = 16 * 1024 * 1024
+const IMPORT_PICTURE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const IMPORT_ONENOTE_EXTENSIONS = new Set(['.one', '.onepkg', '.onetoc2'])
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 const { assertWorksheetId } = worksheetDocument
 const { validateWorksheetBytes, validateWorksheetDocument } = worksheetDocument.createWorksheetValidation({
@@ -6744,7 +6746,8 @@ function registerIpcHandlers() {
 
   // A file dragged from the file manager onto the tree: PDF -> PDF note, Markdown/text -> note, Word/PowerPoint -> copied
   // next to the notes (converted on first open). Everything else is refused with a readable message.
-  handle(IPC.importDroppedFile, async (_event, payload) => {
+  // Copies one file (pdf, text, Office document, picture) into the vault; the name never overwrites anything.
+  async function importFileBytes(payload) {
     await ensureBootstrap()
     const rawName = typeof payload?.name === 'string' ? payload.name : ''
     const extension = path.extname(rawName).toLocaleLowerCase('en-US')
@@ -6759,9 +6762,10 @@ function registerIpcHandlers() {
       return { relativePath: created.relativePath, kind: 'pdf' }
     }
     const isText = extension === '.md' || extension === '.markdown' || extension === '.txt'
-    const isOffice = extension === '.docx' || extension === '.pptx'
-    if (!isText && !isOffice) throw new Error('Dieser Dateityp lässt sich nicht importieren. Unterstützt: PDF, Markdown, Text, Word und PowerPoint.')
-    const bytes = coerceWorksheetBytes(payload?.bytes, isOffice ? officeConvert.MAX_OFFICE_BYTES : MAX_TEXT_BYTES)
+    const isOffice = Boolean(officeEngines.OFFICE_KINDS[extension]) && !officeEngines.isOfficeTempName(rawName)
+    const isPicture = !isOffice && IMPORT_PICTURE_EXTENSIONS.has(extension)
+    if (!isText && !isOffice && !isPicture) throw new Error('Dieser Dateityp lässt sich nicht importieren. Unterstützt: PDF, Markdown, Text, Word, PowerPoint, Excel und Bilder.')
+    const bytes = coerceWorksheetBytes(payload?.bytes, isOffice ? officeConvert.MAX_OFFICE_BYTES : isPicture ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES)
     if (!bytes.length) throw new Error('Die Datei ist leer.')
     const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
     const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
@@ -6781,12 +6785,56 @@ function registerIpcHandlers() {
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, candidate)
         if (isText) await writeFamdCompanion(entry.relativePath, text).catch((error) => console.warn('FaNotes: .famd-Begleiter zur importierten Notiz fehlte:', error?.message ?? error))
-        return { relativePath: entry.relativePath, kind: isText ? 'note' : 'office' }
+        return { relativePath: entry.relativePath, kind: isText ? 'note' : isPicture ? 'image' : 'office' }
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error
       }
     }
     throw new Error('Es konnte kein eindeutiger Dateiname erzeugt werden.')
+  }
+
+  handle(IPC.importDroppedFile, async (_event, payload) => importFileBytes(payload))
+
+  // The "Importieren" button: one dialog with several files; each is routed by its type and one failure never stops the rest.
+  // .fanote and OneNote files are handed back to the renderer (they open in their own flows).
+  const IMPORT_GROUPS = [
+    { name: 'Notizen und PDF', extensions: ['pdf', 'md', 'markdown', 'txt', 'fanote'] },
+    { name: 'Word', extensions: ['docx', 'doc', 'rtf', 'odt'] },
+    { name: 'PowerPoint', extensions: ['pptx', 'ppt', 'odp'] },
+    { name: 'Excel', extensions: ['xlsx', 'xls', 'ods'] },
+    { name: 'Bilder', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
+    { name: 'OneNote', extensions: ['one', 'onepkg', 'onetoc2'] },
+  ]
+  handle(IPC.importFiles, async (_event, rawParentPath) => {
+    await ensureBootstrap()
+    const result = await dialog.showOpenDialog(mainWindow, localizedDialog({
+      title: 'Dateien importieren',
+      buttonLabel: 'Importieren',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Alle unterstützten Dateien', extensions: [...new Set(IMPORT_GROUPS.flatMap((group) => group.extensions))] }, ...IMPORT_GROUPS],
+    }))
+    if (result.canceled || !result.filePaths.length) return null
+    const parentPath = typeof rawParentPath === 'string' ? rawParentPath : ''
+    const outcome = { imported: [], skipped: [], failed: [], fanote: 0, onenote: [] }
+    for (const selectedPath of result.filePaths.slice(0, 100)) {
+      const name = path.basename(selectedPath)
+      const extension = path.extname(selectedPath).toLocaleLowerCase('en-US')
+      try {
+        if (extension === '.fanote') { await handleFanoteLaunch(selectedPath, { showContents: false }); outcome.fanote += 1; continue }
+        if (IMPORT_ONENOTE_EXTENSIONS.has(extension)) { outcome.onenote.push(selectedPath); continue }
+        const office = officeEngines.OFFICE_KINDS[extension]
+        const supported = extension === '.pdf' || extension === '.md' || extension === '.markdown' || extension === '.txt' || IMPORT_PICTURE_EXTENSIONS.has(extension) || office
+        if (!supported || (office && officeEngines.isOfficeTempName(name))) { outcome.skipped.push({ name }); continue }
+        const limit = extension === '.pdf' ? MAX_PDF_FILE_BYTES : office ? officeConvert.MAX_OFFICE_BYTES : IMPORT_PICTURE_EXTENSIONS.has(extension) ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES
+        const bytes = await readRegularFileNoFollow(selectedPath, limit)
+        const imported = await importFileBytes({ name, bytes, parentPath })
+        outcome.imported.push({ name, relativePath: imported.relativePath, kind: imported.kind })
+      } catch (error) {
+        outcome.failed.push({ name, reason: error instanceof Error ? error.message : '' })
+      }
+    }
+    outcome.skipped.push(...result.filePaths.slice(100).map((file) => ({ name: path.basename(file) })))
+    return outcome
   })
 
   async function createPdfNoteFromSource(source, rawParentPath, fileNameHint) {
@@ -7006,7 +7054,7 @@ function registerIpcHandlers() {
     if (typeof rawPath !== 'string') throw new Error('Ungültiger Pfad.')
     const relativePath = normalizeRelativePath(rawPath).split(path.sep).join('/')
     const format = documentKindOf(relativePath)
-    if (!format) throw new Error('Nur Bilder, Word-Dokumente (.docx) und PowerPoint-Präsentationen (.pptx) können umgewandelt werden.')
+    if (!format) throw new Error('Nur Bilder sowie Word-, PowerPoint- und Excel-Dokumente können umgewandelt werden.')
     if (officeEngines.isOfficeTempName(relativePath)) throw new Error('Das ist eine temporäre Office-Datei und kein Dokument.')
     const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
     const info = await fsp.lstat(target)
@@ -7031,6 +7079,7 @@ function registerIpcHandlers() {
       converted = await officeConvert.convertOfficeToPdf({
         bytes,
         kind: format.kind,
+        extension: path.extname(relativePath),
         title: splitName(path.basename(relativePath)).stem,
         scratchDir: app.getPath('temp'),
         printHtmlToPdf: (html) => printOfficeHtmlToPdf(html),

@@ -1,12 +1,13 @@
 import { isImageSourcePath } from '../../electron/officeSource.mjs'
 
-/** Word and PowerPoint files that the desktop app lists in the tree and converts to a PDF note on open. */
-export type OfficeKind = 'word' | 'powerpoint'
+/** Word, PowerPoint and spreadsheet files that the desktop app lists in the tree and converts to a PDF note on open. */
+export type OfficeKind = 'word' | 'powerpoint' | 'excel'
 
 export const officeKindOfPath = (path: string): OfficeKind | null => {
   const lower = path.toLocaleLowerCase('en-US')
-  if (lower.endsWith('.docx')) return 'word'
-  if (lower.endsWith('.pptx')) return 'powerpoint'
+  if (/\.(?:docx?|rtf|odt)$/u.test(lower)) return 'word'
+  if (/\.(?:pptx?|odp)$/u.test(lower)) return 'powerpoint'
+  if (/\.(?:xlsx?|ods)$/u.test(lower)) return 'excel'
   return null
 }
 

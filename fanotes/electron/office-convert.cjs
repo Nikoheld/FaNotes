@@ -155,17 +155,25 @@ function renderInWorker(bytes, kind, title, timeoutMs = RENDER_TIMEOUT_MS) {
   })
 }
 
-async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir, printHtmlToPdf, platform = process.platform, env = process.env, soffice, timeoutMs, renderTimeoutMs, onEngineFailure = () => {} }) {
-  const zip = validateOfficePackage(bytes, kind)
-  const extension = kind === 'word' ? '.docx' : '.pptx'
+async function convertOfficeToPdf({ bytes, kind, extension: rawExtension, title = 'Dokument', scratchDir, printHtmlToPdf, platform = process.platform, env = process.env, soffice, timeoutMs, renderTimeoutMs, onEngineFailure = () => {} }) {
+  const extension = rawExtension ? String(rawExtension).toLocaleLowerCase('en-US') : kind === 'word' ? '.docx' : '.pptx'
+  const format = engines.OFFICE_KINDS[extension]
+  if (!format || format.kind !== kind) throw new OfficeConvertError('Dieses Dateiformat kann nicht umgewandelt werden.')
+  // .docx/.pptx are inspected before any engine sees them; the other formats are only size-checked (the engines open them in a private copy).
+  let zip = null
+  if (format.builtin) zip = validateOfficePackage(bytes, kind)
+  else if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new OfficeConvertError('Die Datei ist leer.')
+  else if (bytes.length > MAX_OFFICE_BYTES) throw new OfficeConvertError('Die Datei ist zu groß (maximal 96 MB).')
   const plan = engines.planEngines({
     kind,
+    extension,
     platform,
     env,
     soffice: soffice === undefined ? engines.findSoffice({ platform, env }) : soffice,
     // Office (COM) and LibreOffice must not open a package that references outside resources; the built-in renderer reads none.
-    disabled: hasExternalRelationships(zip) ? new Set([...unavailable, 'com', 'libreoffice']) : unavailable,
+    disabled: zip && hasExternalRelationships(zip) ? new Set([...unavailable, 'com', 'libreoffice']) : unavailable,
   })
+  if (!plan.length) throw new OfficeConvertError('Für dieses Dateiformat wird LibreOffice oder Microsoft Office benötigt. Die Datei bleibt unverändert im Vault.')
   const workDir = await fsp.mkdtemp(path.join(scratchDir, 'office-'))
   try {
     const input = path.join(workDir, `input${extension}`)
@@ -204,6 +212,7 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
         if (engine === 'builtin') throw new OfficeConvertError('Das Dokument konnte nicht umgewandelt werden.')
       }
     }
+    if (!format.builtin) throw new OfficeConvertError('Das Dokument konnte nicht umgewandelt werden. Für dieses Dateiformat wird ein funktionierendes LibreOffice oder Microsoft Office benötigt.')
     throw new OfficeConvertError('Es steht keine Umwandlung zur Verfügung.')
   } finally {
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {})

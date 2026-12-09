@@ -29,6 +29,7 @@ import {
   FileDown,
   FilePlus2,
   Files,
+  FileInput,
   FileText,
   FileUp,
   History,
@@ -4981,6 +4982,65 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [openNote, refreshTree, settings.defaultFolder, toast, tree])
 
+  /** The "Importieren" button: several files of many types in one go (desktop); the web build keeps the PDF import. */
+  const importFiles = useCallback(async (parent?: string) => {
+    const pick = window.fanotes.importFiles
+    if (!pick) { await importPdfNote(parent); return }
+    const session = vaultSessionGenerationRef.current
+    vaultStructureRevisionRef.current += 1
+    const requestedParent = normalizePath(parent ?? settings.defaultFolder ?? '')
+    const targetParent = requestedParent && folderPaths(tree).has(requestedParent) ? requestedParent : undefined
+    const clean = (error: unknown) => (error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : '')
+    try {
+      const outcome = await pick(targetParent)
+      if (!outcome || session !== vaultSessionGenerationRef.current) return
+      vaultStructureRevisionRef.current += 1
+      try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
+      const convertible = outcome.imported.filter((entry) => entry.kind === 'office' || entry.kind === 'image')
+      const converted: string[] = []
+      const conversionFailed: string[] = []
+      let lastReason = ''
+      for (const [index, entry] of convertible.entries()) {
+        if (session !== vaultSessionGenerationRef.current) return
+        toast(uiFormat('Umwandlung {p1} von {p2} …', 'Converting {p1} of {p2} …', { p1: index + 1, p2: convertible.length }), 'info')
+        try {
+          const result = entry.kind === 'image'
+            ? await (await import('./lib/imagePdf')).importImageDocument(window.fanotes, entry.relativePath, () => session === vaultSessionGenerationRef.current)
+            : await window.fanotes.importOfficeDocument?.(entry.relativePath)
+          if (!result) throw new Error('')
+          converted.push(result.pdfPath)
+        } catch (error) {
+          conversionFailed.push(entry.name)
+          lastReason = clean(error)
+        }
+      }
+      if (session !== vaultSessionGenerationRef.current) return
+      if (converted.length) { vaultStructureRevisionRef.current += 1; try { await refreshTree() } catch { /* the tree refreshes on the next change */ } }
+      const openable = outcome.imported.filter((entry) => entry.kind === 'pdf' || entry.kind === 'note').map((entry) => entry.relativePath)
+      const last = converted.length ? converted[converted.length - 1] : openable[openable.length - 1]
+      if (last) await openNote(last)
+      if (outcome.onenote.length) {
+        setWorksheetImportOpen(false)
+        setOneNoteDialogOpen(true)
+        toast('Wähle die OneNote-Datei im OneNote-Import aus.', 'info')
+      }
+      const parts: string[] = []
+      const importedCount = outcome.imported.length - conversionFailed.length
+      if (importedCount > 0) parts.push(uiFormat('Importiert: {p1}.', 'Imported: {p1}.', { p1: importedCount }))
+      if (converted.length) parts.push(uiFormat('Als PDF-Notiz umgewandelt: {p1}.', 'Converted to PDF notes: {p1}.', { p1: converted.length }))
+      if (outcome.fanote) parts.push(uiFormat('.fanote-Notizen geöffnet: {p1}.', '.fanote notes opened: {p1}.', { p1: outcome.fanote }))
+      if (outcome.skipped.length) parts.push(uiFormat('Übersprungen (Dateityp nicht unterstützt): {p1}.', 'Skipped (file type not supported): {p1}.', { p1: outcome.skipped.map((entry) => entry.name).join(', ') }))
+      const failedNames = [...outcome.failed.map((entry) => entry.name), ...conversionFailed]
+      if (failedNames.length) {
+        const reason = lastReason || outcome.failed.map((entry) => entry.reason).find(Boolean) || ''
+        parts.push(uiFormat('Nicht importiert oder umgewandelt: {p1}. Originale bleiben unverändert.', 'Not imported or converted: {p1}. Originals stay unchanged.', { p1: failedNames.join(', ') }) + (reason ? ` ${reason}` : ''))
+      }
+      if (parts.length) toast(parts.join(' '), failedNames.length || (outcome.skipped.length && !importedCount && !outcome.fanote) ? 'error' : 'success')
+    } catch (error) {
+      if (session === vaultSessionGenerationRef.current) toast(clean(error) || 'Die Dateien konnten nicht importiert werden.', 'error')
+    }
+  }, [importPdfNote, openNote, refreshTree, settings.defaultFolder, toast, tree])
+
   const createFolder = useCallback(async (parent?: string, startRename = false) => {
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
@@ -5814,7 +5874,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       let relativePath = requestedPath
       // A Word or PowerPoint file is shared as the PDF note it is converted to (converted now if it never was).
-      if (/\.(docx|pptx)$/iu.test(relativePath)) {
+      if (officeKindOfPath(relativePath)) {
         const converted = window.fanotes.importOfficeDocument ? await window.fanotes.importOfficeDocument(relativePath).catch(() => null) : null
         if (!converted?.pdfPath) {
           toast('Die Datei konnte nicht in eine PDF-Notiz umgewandelt werden.', 'error')
@@ -8143,7 +8203,8 @@ export default function App({ startupBootstrap }: AppProps) {
   // keystroke and tab change (about 3.7 MB per minute of use) until the app was restarted.
   const buildPaletteActions = useCallback((): PaletteAction[] => [
     { id: 'new-note', label: 'Neue Notiz', detail: 'Markdown-Datei im Standardordner', shortcut: 'Ctrl N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
-    { id: 'import-pdf-note', label: 'PDF importieren', detail: 'PDF wird selbst zur Notiz — mit Handschrift und Viewer', group: 'Dateien', keywords: 'pdf import notiz viewer', icon: <FileText size={15} />, run: () => void importPdfNote() },
+    // The id stays `import-pdf-note`: the Android command parity test and saved palette history know it.
+    { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, Markdown, Text, .fanote und OneNote', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild markdown text onenote fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
     { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
     { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
@@ -9108,7 +9169,9 @@ export default function App({ startupBootstrap }: AppProps) {
               <div className="sidebar-actions">
                 <button className="icon-button" type="button" title="Neue Notiz" aria-label="Neue Notiz" onClick={() => void createNote(undefined, true)}><FilePlus2 size={16} /></button>
                 <button className="icon-button" type="button" title="Neuer Ordner" aria-label="Neuer Ordner" onClick={() => void createFolder(undefined, true)}><FolderPlus size={16} /></button>
-                <button className="icon-button pdf-import-button" type="button" title="PDF importieren" aria-label="PDF importieren" onClick={() => void importPdfNote()}>PDF</button>
+                {window.fanotes.importFiles
+                  ? <button className="icon-button pdf-import-button" type="button" title="Importieren" aria-label="Importieren" onClick={() => void importFiles()}><FileInput size={16} /></button>
+                  : <button className="icon-button pdf-import-button" type="button" title="PDF importieren" aria-label="PDF importieren" onClick={() => void importPdfNote()}>PDF</button>}
                 <button className="icon-button sidebar-collapse-button" type="button" title="Seitenleiste einklappen" aria-label="Seitenleiste einklappen" onClick={() => setSidebarVisible(false)}><PanelLeftClose size={16} /></button>
               </div>
             </div>
@@ -9146,7 +9209,8 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCreateNote={(parent) => createNote(parent, true)}
                 onCreateFolder={(parent) => createFolder(parent, true)}
                 renameRequest={renameRequest}
-                onImportPdf={importPdfNote}
+                onImportPdf={importFiles}
+                importAnyFile={Boolean(window.fanotes.importFiles)}
                 onCreateStory={(parent) => void createStory(parent)}
                 onImportStory={window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined}
                 onAttachBook={attachBookToSubject}
@@ -9923,7 +9987,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <p>Schreibe mit Tastatur und Stift auf derselben Seite, importiere ein PDF als eigene Notiz oder starte mit einem Arbeitsblatt.</p>
                 <div className="placeholder-actions">
                   <button className="primary-button" type="button" onClick={() => void createNote()}><FilePlus2 size={14} /> Neue Notiz</button>
-                  <button className="secondary-button" type="button" onClick={() => void importPdfNote()}><FileText size={14} /> PDF</button>
+                  <button className="secondary-button" type="button" onClick={() => void importFiles()}>{window.fanotes.importFiles ? <><FileInput size={14} /> Importieren</> : <><FileText size={14} /> PDF</>}</button>
                   <button className="secondary-button" type="button" onClick={openWorksheetImport}><FileUp size={14} /> Arbeitsblatt</button>
                 </div>
                 {recentClosedNotes.length > 0 && (

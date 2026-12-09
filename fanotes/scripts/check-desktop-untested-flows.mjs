@@ -351,8 +351,40 @@ section('export', async () => {
       // The import button in the sidebar goes through the same action.
       fs.copyFileSync(importSource, path.join(external, 'Zweiter.pdf'))
       profile.answerDialogs({ open: [path.join(external, 'Zweiter.pdf')] })
-      await page.locator('.sidebar button', { hasText: 'PDF' }).first().click()
-      ok('the PDF button in the sidebar imports a file', await waitFor(() => fs.existsSync(path.join(profile.vault, 'Zweiter.pdf')), 'sidebar import'))
+      await page.locator('.sidebar button[aria-label="Importieren"]').first().click()
+      ok('the Import button in the sidebar imports a file', await waitFor(() => fs.existsSync(path.join(profile.vault, 'Zweiter.pdf')), 'sidebar import'))
+
+      // One Import button for many types: a PDF, a Markdown note and an unsupported file in one go.
+      const mixedDir = path.join(external, 'mixed')
+      fs.mkdirSync(mixedDir, { recursive: true })
+      const mixed = [path.join(mixedDir, 'Mix.pdf'), path.join(mixedDir, 'Merkzettel.md'), path.join(mixedDir, 'Daten.xyz')]
+      fs.copyFileSync(importSource, mixed[0])
+      fs.writeFileSync(mixed[1], '# Merkzettel\n\nEin Satz.\n')
+      fs.writeFileSync(mixed[2], 'nichts')
+      profile.answerDialogs({ open: mixed })
+      await page.locator('.sidebar button[aria-label="Importieren"]').first().click()
+      ok('Import brings in a PDF and a Markdown note together', await waitFor(() => fs.existsSync(path.join(profile.vault, 'Mix.pdf')) && fs.existsSync(path.join(profile.vault, 'Merkzettel.md')), 'mixed import'))
+      ok('the unsupported file is not copied', !fs.existsSync(path.join(profile.vault, 'Daten.xyz')))
+      ok('the summary toast names the skipped file', await waitFor(async () => /Daten\.xyz/u.test(await page.locator('body').innerText()), 'skipped listed', 10_000))
+      // The same files again: numbered names, nothing overwritten.
+      fs.writeFileSync(path.join(profile.vault, 'Merkzettel.md'), '# Merkzettel\n\nGeändert.\n')
+      profile.answerDialogs({ open: mixed })
+      const second = await page.evaluate(() => window.fanotes.importFiles(''))
+      ok('a second import numbers the names (PDF and note)', second?.imported?.length === 2 && second.imported.every((entry) => !['Mix.pdf', 'Merkzettel.md'].includes(entry.relativePath)) && second.imported.every((entry) => fs.existsSync(path.join(profile.vault, entry.relativePath))), JSON.stringify(second?.imported))
+      ok('the existing note was not overwritten by the second import', fs.readFileSync(path.join(profile.vault, 'Merkzettel.md'), 'utf8').includes('Geändert'))
+      ok('the outcome lists the unsupported file as skipped', second?.skipped?.length === 1 && second.skipped[0].name === 'Daten.xyz', JSON.stringify(second?.skipped))
+      // Office formats need LibreOffice (or Word/PowerPoint on Windows): only checked where soffice exists.
+      const hasSoffice = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['soffice'], { stdio: 'ignore' }).status === 0
+      if (!hasSoffice) {
+        console.log('SKIP  Office import through LibreOffice (soffice not installed)')
+      } else {
+        const rtf = path.join(mixedDir, 'Brief.rtf')
+        fs.writeFileSync(rtf, '{\\rtf1\\ansi Hallo Import\\par}')
+        profile.answerDialogs({ open: [rtf] })
+        await page.locator('.sidebar button[aria-label="Importieren"]').first().click()
+        ok('an .rtf import keeps the original and makes a PDF note', await waitFor(() => fs.existsSync(path.join(profile.vault, 'Brief.rtf')) && fs.existsSync(path.join(profile.vault, 'Brief.pdf')), 'rtf converted', 120_000))
+      }
+      profile.answerDialogs({})
     })
   } finally {
     profile.dispose()

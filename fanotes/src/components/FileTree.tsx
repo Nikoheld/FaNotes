@@ -34,6 +34,8 @@ import {
   Files,
   FileText,
   FileImage,
+  FileInput,
+  FileSpreadsheet,
   FileType2,
   Folder,
   FileArchive,
@@ -80,6 +82,8 @@ export type FileTreeProps = {
   onCreateNote: (parentPath?: string) => MaybePromise
   onCreateFolder: (parentPath?: string) => MaybePromise
   onImportPdf?: (parentPath?: string) => MaybePromise
+  /** Desktop: the import action takes many file types (shown as "Importieren"), not only PDFs. */
+  importAnyFile?: boolean
   /** Creates a writing-mode story in this folder. */
   onCreateStory?: (parentPath?: string) => MaybePromise
   /** Imports a DOCX, Markdown or text file as a new story in the folder. */
@@ -379,6 +383,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
                 <FileType2 className="file-tree__office is-word" size={16} />
               ) : officeKindOf(entry) === 'powerpoint' ? (
                 <Presentation className="file-tree__office is-powerpoint" size={16} />
+              ) : officeKindOf(entry) === 'excel' ? (
+                <FileSpreadsheet className="file-tree__office is-excel" size={16} />
               ) : isPdfEntry(entry) ? (
                 <File size={16} />
               ) : isImageEntry(entry) ? (
@@ -449,6 +455,7 @@ export const FileTree = memo(function FileTree({
   onCreateNote,
   onCreateFolder,
   onImportPdf,
+  importAnyFile,
   onCreateStory,
   onImportStory,
   onAttachBook,
@@ -1409,13 +1416,13 @@ export const FileTree = memo(function FileTree({
               </button>
               {onImportPdf && (
                 <button
-                  aria-label="PDF importieren"
+                  aria-label={importAnyFile ? 'Importieren' : 'PDF importieren'}
                   className="file-tree__action"
                   onClick={() => void Promise.resolve(onImportPdf())}
-                  title="PDF importieren"
+                  title={importAnyFile ? 'Importieren' : 'PDF importieren'}
                   type="button"
                 >
-                  <File aria-hidden="true" size={16} />
+                  {importAnyFile ? <FileInput aria-hidden="true" size={16} /> : <File aria-hidden="true" size={16} />}
                 </button>
               )}
             </span>
@@ -1469,8 +1476,8 @@ export const FileTree = memo(function FileTree({
             : { left: contextMenu.x, top: contextMenu.y, visibility: 'hidden' }}
         >
           <div className="file-tree__menu-head">
-            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
-            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
+            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : officeKindOf(contextMenu.entry) === 'excel' ? <FileSpreadsheet size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
+            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
           </div>
           {contextMenu.entry.kind === 'folder' && (
             <>
@@ -1485,8 +1492,8 @@ export const FileTree = memo(function FileTree({
               </button>
               {onImportPdf && (
               <button onClick={() => createInFolder(contextMenu.entry, 'pdf')} role="menuitem" type="button">
-                <File aria-hidden="true" size={15} />
-                PDF importieren
+                {importAnyFile ? <FileInput aria-hidden="true" size={15} /> : <File aria-hidden="true" size={15} />}
+                {importAnyFile ? 'Importieren' : 'PDF importieren'}
               </button>
               )}
               {onCreateStory && (

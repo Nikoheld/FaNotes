@@ -269,7 +269,9 @@ const pptx = await makePptx()
 // Names and hidden/temp files.
 assert.equal(engines.officeKindOf('Bericht.DOCX').kind, 'word')
 assert.equal(engines.officeKindOf('Folien.pptx').kind, 'powerpoint')
-assert.equal(engines.officeKindOf('alt.doc'), null)
+assert.equal(engines.officeKindOf('alt.doc').kind, 'word')
+assert.equal(engines.officeKindOf('x.nope'), null)
+for (const [name, kind] of [['a.rtf', 'word'], ['a.ODT', 'word'], ['a.ppt', 'powerpoint'], ['a.odp', 'powerpoint'], ['a.xlsx', 'excel'], ['a.xls', 'excel'], ['a.ods', 'excel']]) assert.equal(engines.officeKindOf(name).kind, kind, name)
 for (const name of ['~$Bericht.docx', 'Ordner/~$Folien.pptx', '.~lock.Bericht.docx#', '.versteckt.docx']) assert.ok(engines.isOfficeTempName(name), name)
 assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
 
@@ -283,6 +285,20 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
   assert.deepEqual(plan({ kind: 'word', platform: 'win32', soffice: '/x', env: {}, disabled: new Set(['com']) }), ['libreoffice', 'builtin'])
   assert.deepEqual(plan({ kind: 'word', platform: 'win32', soffice: '/x', env: { FANOTES_OFFICE_ENGINE: 'builtin' } }), ['builtin'])
   assert.deepEqual(plan({ kind: 'word', platform: 'linux', soffice: '/x', env: { FANOTES_OFFICE_ENGINE: 'libreoffice' } }), ['libreoffice'])
+  // Import-any formats: legacy Word/PowerPoint get COM on Windows and LibreOffice; the built-in renderer only reads .docx/.pptx.
+  assert.deepEqual(plan({ kind: 'word', extension: '.doc', platform: 'win32', soffice: '/x', env: {} }), ['com', 'libreoffice'])
+  assert.deepEqual(plan({ kind: 'powerpoint', extension: '.odp', platform: 'win32', soffice: null, env: {} }), ['com'])
+  assert.deepEqual(plan({ kind: 'word', extension: '.rtf', platform: 'linux', soffice: '/x', env: {} }), ['libreoffice'])
+  assert.deepEqual(plan({ kind: 'word', extension: '.odt', platform: 'linux', soffice: null, env: {} }), [])
+  assert.deepEqual(plan({ kind: 'word', extension: '.docx', platform: 'linux', soffice: '/x', env: {} }), ['libreoffice', 'builtin'])
+  // Spreadsheets have no COM script: LibreOffice only, on every platform.
+  assert.deepEqual(plan({ kind: 'excel', extension: '.xlsx', platform: 'win32', soffice: '/x', env: {} }), ['libreoffice'])
+  assert.deepEqual(plan({ kind: 'excel', extension: '.xls', platform: 'linux', soffice: null, env: {} }), [])
+  {
+    // Without an engine the conversion says so clearly (the caller keeps the copied original).
+    await assert.rejects(convert.convertOfficeToPdf({ bytes: Buffer.from('not really an odt'), kind: 'word', extension: '.odt', title: 'T', scratchDir: temporary, soffice: null, env: {}, platform: 'linux', printHtmlToPdf: async () => Buffer.alloc(0) }), /LibreOffice oder Microsoft Office/u)
+    await assert.rejects(convert.convertOfficeToPdf({ bytes: Buffer.from('x'), kind: 'excel', extension: '.docx', title: 'T', scratchDir: temporary, soffice: null, env: {}, platform: 'linux', printHtmlToPdf: async () => Buffer.alloc(0) }), /nicht umgewandelt/u)
+  }
   // Finding LibreOffice: override, PATH, install folders, nothing.
   const exists = (set) => (file) => set.includes(file)
   assert.equal(engines.findSoffice({ platform: 'linux', env: { PATH: '/a:/b' }, exists: exists(['/b/soffice']) }), '/b/soffice')
@@ -500,7 +516,7 @@ printf '%%PDF-1.4\\n%% fake pdf from soffice with padding to look real enough ..
 // Tree and renderer wiring (source contracts).
 {
   const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
-  assert.match(main, /'\.docx',\s*'\.pptx',/u, 'tree lists docx/pptx')
+  assert.match(main, /\.\.\.Object\.keys\(officeEngines\.OFFICE_KINDS\)/u, 'tree lists every Office format')
   const treeSources = `${main}\n${fs.readFileSync(path.join(root, 'electron/tree-reader.cjs'), 'utf8')}`
   assert.equal((treeSources.match(/isListedTreeFile\(/gu) ?? []).length, 4, 'every tree scan uses the temp-file filter')
   assert.ok(!/TREE_EXTENSIONS\.has\((?:path\.extname|extensionWithDot)/u.test(main), 'no scan bypasses the filter')

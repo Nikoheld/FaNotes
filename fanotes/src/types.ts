@@ -996,6 +996,8 @@ export type FaNotesApi = {
   importWorksheet: () => Promise<WorksheetDocument | null>
   importWorksheetFromData?: (payload: { name: string; mimeType: string; bytes: Uint8Array }) => Promise<WorksheetDocument>
   importPdfNote: (parentPath?: string) => Promise<CreateResult | null>
+  /** Desktop: native multi-select dialog; copies PDFs, notes, pictures and Office files into the vault (null when cancelled). */
+  importFiles?: (parentPath?: string) => Promise<ImportFilesOutcome | null>
   /** Desktop only: asks for one PDF and returns its bytes (the page dialog comes before anything is stored). */
   pickPdfToInsert?: () => Promise<{ name: string; bytes: Uint8Array } | null>
   /** Desktop only: swaps a PDF note's PDF for the same PDF with pages appended; refuses when the file changed since `expectedSha256`. */
@@ -1299,4 +1301,14 @@ declare global {
   interface Window {
     fanotes: FaNotesApi
   }
+}
+
+export type ImportFilesOutcome = {
+  imported: Array<{ name: string; relativePath: string; kind: 'pdf' | 'note' | 'office' | 'image' }>
+  skipped: Array<{ name: string }>
+  failed: Array<{ name: string; reason: string }>
+  /** Number of .fanote files that were opened. */
+  fanote: number
+  /** OneNote files picked; the OneNote import dialog takes over. */
+  onenote: string[]
 }
