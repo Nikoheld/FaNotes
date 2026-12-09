@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/word-editor-harness/**'
       - 'fanotes/scripts/check-markdown.mjs'
       - 'fanotes/scripts/check-markdown-table.mjs'
+      - 'fanotes/scripts/check-table-writing-electron.mjs'
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-editor-text-hunt.mjs'
       - 'fanotes/scripts/check-heading-agreement.mjs'
@@ -77,6 +78,8 @@ jobs:
           for seed in 3 41 77; do INK_FUZZ_SEED=$seed INK_FUZZ_ROUNDS=150 FANOTES_SKIP_BROWSER=1 node scripts/check-editor-ink-marker.mjs; done
       - run: node scripts/check-markdown.mjs
       - run: node scripts/check-markdown-table.mjs
+      - name: Writing in table cells (arrows, IME, paste, undo, ranges)
+        run: node scripts/check-table-writing-electron.mjs
       - run: node scripts/check-html-paste.mjs
       - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
         run: node scripts/check-editor-text-hunt.mjs

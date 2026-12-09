@@ -3248,12 +3248,13 @@ private fun SplitPane(
             AndroidView(
                 modifier = Modifier.fillMaxSize().background(Color(0xFFF7F6F3)).padding(16.dp),
                 factory = { context ->
-                    SplitEditorView(context).also {
-                        it.history = splitHistory
-                        splitEditor = it
+                    SplitEditorHost(context).also {
+                        it.editor.history = splitHistory
+                        splitEditor = it.editor
                     }
                 },
-                update = { editor ->
+                update = { editorHost ->
+                    val editor = editorHost.editor
                     splitEditor = editor
                     editor.onVisibleEdit = { previous, next -> model.updateSplitVisible(previous, next) }
                     editor.onFollowLink = { target, web, anchor -> openFollowedLink(editor.context, model, target, web, anchor) }
@@ -3558,6 +3559,7 @@ private fun EditorMoreMenu(
     // Rarely needed, so these live here and not in the pen bar; a tool that is on shows in the bar until it is turned off.
     MoreGroup("Werkzeuge") {
         MoreAction("Laser") { model.runPageTool("laser") }
+        MoreAction("Geodreieck") { model.runPageTool("setsquare") }
         MoreAction("Zirkel") { model.runPageTool("compass") }
         MoreAction("Figuren") { model.runPageTool("figures") }
         MoreAction("Graph") { model.runPageTool("graph") }
@@ -3740,6 +3742,7 @@ private fun PageSurface(
                 studyState.provider = { studyStateSnapshot() }
                 attachSession(model.session)
                 ink.onChanged = { model.noteChanged() }
+                ink.onEdited = { model.inkEdited() }
                 ink.onStroke = { model.recordFinishedStroke(it) }
                 ink.onErased = { model.recordErasedStrokes(it) }
                 ink.onInkNotice = { inkNotice = it }
@@ -3756,6 +3759,7 @@ private fun PageSurface(
         update = { page ->
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
+            page.ink.onEdited = { model.inkEdited() }
             page.ink.onStroke = { model.recordFinishedStroke(it) }
             page.ink.onErased = { model.recordErasedStrokes(it) }
             page.ink.onInkNotice = { inkNotice = it }

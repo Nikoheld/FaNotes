@@ -206,7 +206,7 @@ internal class PenCards(private val context: Context, private val host: PenCardH
             box.addView(sliderRow("Grösse", host.symbolSize, ART_SYMBOL_MIN, ART_SYMBOL_MAX, 2.0, { "${it.toInt()} px" }, live = false) { host.setSymbolSize(it) })
             return box
         }
-        val (min, max, step) = if (drawing) Triple(0.75, 42.0, 0.25) else Triple(1.0, 18.0, 0.5)
+        val (min, max, step) = if (drawing) Triple(0.1, 42.0, 0.1) else Triple(0.1, 18.0, 0.1)
         val presets = LinearLayout(context)
         presets.orientation = LinearLayout.HORIZONTAL
         for (preset in ch.fasrv.fanotes.desk.penWidthPresets(drawing)) {
@@ -641,10 +641,7 @@ internal class PenCards(private val context: Context, private val host: PenCardH
 
     companion object {
         /** Desktop `artColorChoices`. */
-        val ART_COLOR_CHOICES = listOf(
-            "#000000", "#ffffff", "#6b7280", "#e81123", "#ff8c00", "#ffd000", "#10a33a",
-            "#00b294", "#00a8e8", "#1a56f0", "#5b2fd6", "#8a2be2", "#e3008c", "#8b4513",
-        )
+        val ART_COLOR_CHOICES = ch.fasrv.fanotes.ink.ART_COLOR_CHOICES
     }
 }
 

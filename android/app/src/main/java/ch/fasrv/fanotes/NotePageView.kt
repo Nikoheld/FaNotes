@@ -2810,8 +2810,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolButton("draw", "brush", "Marker", tool == InkTool.PEN && drawing && !stamping && !filling, "Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio") { activateMarker() }
         toolButton("fill", "paint-bucket", "Füllen", filling, "Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen") { toggleFillMode() }
         toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") { activatePenTool(InkTool.ERASER) }
-        toolButton("select", "move", "Verschieben", tool == InkTool.SELECT, "Handschrift einrahmen und dann verschieben") { activatePenTool(InkTool.SELECT) }
         toolButton("lasso", "lasso", "Lasso", tool == InkTool.LASSO, "Lasso: Handschrift frei umfahren und auswählen") { activatePenTool(InkTool.LASSO) }
+        // Desktop order (toolbar registry, surface ink): write, marker, fill, eraser, lasso, figures, ruler; the rest lives in "Mehr".
+        toolButton("figures", "shapes", "Figuren", ink.placingFigure != null || penCard.cardId == "figures" && penCards.figureTab != "graph", "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
+        toolButton("ruler", "ruler", "Lineal", ink.guideOn(DraftingKind.RULER), "Lineal einblenden: verschieben, drehen und an beiden Kanten nachzeichnen") { toggleGuide(DraftingKind.RULER) }
         // Laser, Zirkel, Figuren, Graph and Nur Stift live in "Mehr" (Werkzeuge); while one is on it shows here so it can be turned off.
         if (tool == InkTool.LASER) toolButton("laser", "crosshair", "Laser", true, "Laserpointer: zeigt einen Punkt, ohne zu schreiben") { activatePenTool(InkTool.LASER) }
         tools.addView(penKit.divider())
@@ -2853,10 +2855,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolButton("undo", "undo-2", "Zurück", false, "Rückgängig", enabled = canUndo) { onUndo() }
         toolButton("redo", "redo-2", "Vor", false, "Wiederholen", enabled = canRedo) { onRedo() }
         tools.addView(penKit.divider())
-        toolButton("ruler", "ruler", "Lineal", ink.guideOn(DraftingKind.RULER), "Lineal einblenden: verschieben, drehen und an beiden Kanten nachzeichnen") { toggleGuide(DraftingKind.RULER) }
-        toolButton("setsquare", "triangle", "Geodreieck", ink.guideOn(DraftingKind.SET_SQUARE), "Geodreieck einblenden: Winkel messen und an drei Kanten zeichnen") { toggleGuide(DraftingKind.SET_SQUARE) }
+        // Set square lives in "Mehr" (desktop: more menu); while it is on it shows here so it can be turned off.
+        if (ink.guideOn(DraftingKind.SET_SQUARE)) toolButton("setsquare", "triangle", "Geodreieck", true, "Geodreieck einblenden: Winkel messen und an drei Kanten zeichnen") { toggleGuide(DraftingKind.SET_SQUARE) }
         if (ink.guideOn(DraftingKind.COMPASS)) toolButton("compass", "compass", "Zirkel", true, "Zirkel: Nadel setzen, Radius messen, Bogen zeichnen") { toggleGuide(DraftingKind.COMPASS) }
-        if (ink.placingFigure != null || penCard.cardId == "figures" && penCards.figureTab != "graph") toolButton("figures", "box", "Figuren", ink.placingFigure != null, "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
         if (ink.placingGraph != null || penCard.cardId == "figures" && penCards.figureTab == "graph") toolButton("graph", "chart-spline", "Graph", ink.placingGraph != null, "Funktionsgraph einfügen: Formel wählen und auf die Seite tippen") { toggleFigures("graph") }
         tools.addView(penKit.divider())
         if (ink.penOnly) toolButton("penonly", "hand", "Nur Stift", true, "Nur Stift ist an: Finger und Handfläche zeichnen nicht. Antippen zum Ausschalten") { togglePenOnly() }
@@ -3330,6 +3331,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             "zeichenstudio" -> { activateMarker(); openCard("studio") }
             "midpoint" -> toggleMidpointMode()
             "compass" -> toggleGuide(DraftingKind.COMPASS)
+            "setsquare" -> toggleGuide(DraftingKind.SET_SQUARE)
             "figures" -> toggleFigures("plane")
             "graph" -> toggleFigures("graph")
             "pen-only" -> togglePenOnly()
@@ -3861,10 +3863,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     private companion object {
         const val FOLD_GLYPH_SETTLE_MS = 400L
-        val PenColors = listOf("#000000", "#1A56F0", "#E81123", "#10A33A", "#FFB900", "#8A2BE2")
+        /** Desktop pen palette (inkPalette.ts), same colours in the same order. */
+        val PenColors = ch.fasrv.fanotes.ink.PEN_COLOR_CHOICES
         val Papers = ch.fasrv.fanotes.desk.PAPER_STYLES.map { it.id to it.label }
-        /** Drawing colours on the bar (desktop quick-menu ring, first six). */
-        val QUICK_DRAW_COLORS = ch.fasrv.fanotes.ink.QUICK_ART_COLORS.take(6)
+        /** Drawing colours on the bar: the desktop drawing strip shows all of `ART_COLOR_CHOICES`. */
+        val QUICK_DRAW_COLORS = ch.fasrv.fanotes.ink.ART_COLOR_CHOICES
     }
 }
 

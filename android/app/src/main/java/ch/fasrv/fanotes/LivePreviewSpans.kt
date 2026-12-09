@@ -1250,6 +1250,13 @@ internal class TableBlockSpan(
     private val rowHeight = textSizePx * 1.7f
     private val hairline = (textSizePx / 16f).coerceAtLeast(1f)
 
+    /** Where the grid was drawn last, in layout coordinates; the table editor reads it to place the cell overlay. */
+    internal var geometry: TableGridGeometry? = null
+        private set
+
+    val rowCount: Int get() = cells.size
+    val columnCount: Int get() = columns
+
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         if (fm != null) {
             val half = ((rowHeight * cells.size + hairline * 2f) / lineSpacing.coerceAtLeast(1f) / 2f).toInt().coerceAtLeast(1)
@@ -1287,6 +1294,7 @@ internal class TableBlockSpan(
         val widths = FloatArray(columns) { natural[it] * factor }
         val tableTop = top + ((bottom - top) - rowHeight * cells.size) / 2f
         val gridRight = left + widths.sum()
+        geometry = TableGridGeometry(left.toFloat(), tableTop, widths, rowHeight, cells.size)
         paint.style = Paint.Style.FILL
         paint.color = headerFill
         canvas.drawRect(left.toFloat(), tableTop, gridRight, tableTop + rowHeight, paint)
@@ -1332,6 +1340,37 @@ internal class TableBlockSpan(
         paint.style = previousStyle
         paint.strokeWidth = previousStroke
         paint.color = previousColor
+    }
+}
+
+/** The drawn grid of a [TableBlockSpan]: column widths and the top-left corner, all in layout coordinates. */
+internal class TableGridGeometry(
+    val left: Float,
+    val top: Float,
+    val widths: FloatArray,
+    val rowHeight: Float,
+    val rows: Int,
+) {
+    val right: Float get() = left + widths.sum()
+
+    /** The cell rectangle, or null when the cell is outside the grid. */
+    fun cellRect(row: Int, column: Int): RectF? {
+        if (row !in 0 until rows || column !in widths.indices) return null
+        var x = left
+        for (index in 0 until column) x += widths[index]
+        return RectF(x, top + rowHeight * row, x + widths[column], top + rowHeight * (row + 1))
+    }
+
+    /** Row and column under a layout point, or null outside the grid. */
+    fun cellAt(x: Float, y: Float): Pair<Int, Int>? {
+        if (x < left || x >= right || y < top || y >= top + rowHeight * rows) return null
+        val row = ((y - top) / rowHeight).toInt().coerceIn(0, rows - 1)
+        var edge = left
+        for (column in widths.indices) {
+            edge += widths[column]
+            if (x < edge) return row to column
+        }
+        return null
     }
 }
 

@@ -98,6 +98,8 @@ class SplitEditorView(context: Context) : EditText(context) {
     private var downX = 0f
     private var downY = 0f
     private val linkPointer = PreviewLinkPointer()
+    /** The table grid editor (cell overlay and toolbar); set by [SplitEditorHost]. */
+    internal var tables: TableCellEditor? = null
     private var editBefore = ""
     private var changeStart = 0
     private var changeDeleted = 0
@@ -125,7 +127,7 @@ class SplitEditorView(context: Context) : EditText(context) {
         setPadding(0, 0, 0, 0)
         setOnFocusChangeListener { _, focused ->
             paintPreview()
-            if (!focused) tags?.hide()
+            if (!focused) tags?.hide() else tables?.close()
         }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
@@ -141,6 +143,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                 spelling.schedule(360)
                 if (!ready) return
                 paintPreview()
+                tables?.onDocumentChanged()
                 if (writing) {
                     closedBrackets.clear()
                 } else {
@@ -350,7 +353,7 @@ class SplitEditorView(context: Context) : EditText(context) {
             MotionEvent.ACTION_UP -> {
                 val tapped = abs(event.x - downX) < 24f && abs(event.y - downY) < 24f
                 val fold = tapped && event.x < foldColumn() && toggleFoldAt(event.y)
-                val handled = fold || (tapped && toggleAt(event.x, event.y))
+                val handled = fold || (tapped && (toggleAt(event.x, event.y) || tables?.onTap(event.x, event.y) == true))
                 followPreviewLinkPointer(linkPointer, event, false)
                 if (handled) return true
             }
@@ -943,7 +946,35 @@ class SplitEditorView(context: Context) : EditText(context) {
         }
         super.onDraw(canvas)
         spelling.draw(canvas)
+        tables?.onDrawn()
     }
+
+    /**
+     * Writes a table edit made by the cell editor: only the changed range is replaced, the caret stays where it was,
+     * and the step goes into the editor's own history like typing does (so undo and redo cover it).
+     */
+    internal fun applyTableEdit(next: String): Boolean {
+        val editable = text ?: return false
+        val before = editable.toString()
+        if (before == next) return false
+        val change = ch.fasrv.fanotes.desk.minimalReplacement(before, next)
+        val caretBefore = selectionEnd.coerceAtLeast(0)
+        writing = true
+        try {
+            editable.replace(change.from, change.to.coerceAtMost(editable.length), change.insert)
+        } finally {
+            writing = false
+        }
+        editBefore = next
+        rememberChange(before, next, caretBefore, selectionEnd.coerceAtLeast(0))
+        onVisibleEdit(before, next)
+        paintPreview()
+        return true
+    }
+
+    internal fun undoFromTable(): Boolean = undoTyping()
+
+    internal fun redoFromTable(): Boolean = redoTyping()
 
     private fun toggleFoldAt(y: Float): Boolean {
         val layout = layout ?: return false

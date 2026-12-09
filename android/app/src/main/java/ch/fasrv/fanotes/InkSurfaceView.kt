@@ -153,6 +153,13 @@ class InkSurfaceView @JvmOverloads constructor(
             invalidate()
         }
     var onChanged: () -> Unit = {}
+
+    /**
+     * A pen stroke was committed or an eraser frame changed ink, and this view already repainted its own tiles. Unlike
+     * [onChanged] the host need not refresh the whole canvas for it. Falls back to [onChanged] when nobody sets it.
+     */
+    var onEdited: (() -> Unit)? = null
+    private fun edited() = (onEdited ?: onChanged)()
     /** Tablet-button undo/redo through the note model (sheet-image and PDF-mark history); null falls back to the ink session. */
     var onHistoryRequest: ((redo: Boolean) -> Unit)? = null
     var onStroke: (ch.fasrv.fanotes.ink.InkStroke) -> Unit = {}
@@ -583,6 +590,17 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private data class PendingCamera(val zoom: Float, val rotation: Float, val centreX: Double, val centreY: Double)
     private var velocity: VelocityTracker? = null
+
+    // Momentum after a finger pan. Same camera and tiles as the live pan: only pageLeft/pageTop move, then invalidate().
+    private val flinger = android.widget.OverScroller(context)
+    private val flingGate = ch.fasrv.fanotes.desk.FlingGate()
+    private var flingFracX = 0f
+    private var flingFracY = 0f
+    private var flingLastLeft = 0f
+    private var flingLastTop = 0f
+    private var flingZoom = 1f
+    private var touchStoppedFling = false
+    private val flingStep = Runnable { stepFling() }
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(event: MotionEvent) {
             if (!fingerMayNavigate(palm, SystemClock.uptimeMillis())) return
@@ -991,6 +1009,9 @@ class InkSurfaceView @JvmOverloads constructor(
         val now = SystemClock.uptimeMillis()
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // Any new contact (finger or pen) stops a running fling at once; that touch is not a tap.
+                if (action == MotionEvent.ACTION_DOWN) touchStoppedFling = false
+                if (stopFling()) touchStoppedFling = true
                 if (action == MotionEvent.ACTION_DOWN) {
                     onPageFocus()
                     tapFirstDownAt = now
@@ -1205,7 +1226,15 @@ class InkSurfaceView @JvmOverloads constructor(
                     finishInk(revoked && !keepPenStroke)
                     inkPointer = MotionEvent.INVALID_POINTER_ID
                 }
-                val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked
+                val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked && !touchStoppedFling
+                val panFling = if (action == MotionEvent.ACTION_UP && fingers.size == 1 && fingers.containsKey(id) && ch.fasrv.fanotes.desk.mayStartFling(
+                        isFinger = tool == PointerTool.FINGER,
+                        cancelled = revoked,
+                        peakFingers = peakFingers,
+                        toolOwnsContact = endingInk || guideDrag != null || sheetDrag != null || tabletPanId != MotionEvent.INVALID_POINTER_ID,
+                    )
+                ) fingerFlingVelocity() else null
+                var swiped = false
                 // A system cancel ends every pointer at once; removing only this one would leave stale fingers behind.
                 if (cancelled) {
                     fingers.clear()
@@ -1217,8 +1246,9 @@ class InkSurfaceView @JvmOverloads constructor(
                     else if (taskTap && tryFollowPaperLink(event.getX(index), event.getY(index))) navTap = false
                     else if (taskTap && tryOpenStudyBlock(event.getX(index), event.getY(index))) navTap = false
                     else if (taskTap && trySelectSheetImage(event.getX(index), event.getY(index))) navTap = false
-                    else maybeSwipe(event)
+                    else swiped = maybeSwipe(event)
                     settleZoom()
+                    if (panFling != null && !swiped) startFling(panFling.first, panFling.second)
                 }
                 if (fingers.isEmpty()) {
                     velocity?.recycle()
@@ -1663,7 +1693,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 current.beginErase()
                 if (current.eraseSamples(listOf(point(event, index, x, y)), eraserRadius(), nowIso())) current.erasedBounds?.let { dropTilesIn(it) }
                 erasePdfMarks(event.getX(index), event.getY(index))
-                onChanged()
+                edited()
             }
             placingHighlight -> {
                 highlighting = true
@@ -1730,7 +1760,7 @@ class InkSurfaceView @JvmOverloads constructor(
             samples += point(event, index)
             if (current.eraseSamples(samples, eraserRadius(), nowIso())) {
                 current.erasedBounds?.let { dropTilesIn(it) }
-                onChanged()
+                edited()
             }
             erasePdfMarks(event.getX(index), event.getY(index))
         } else if (selecting) {
@@ -1876,7 +1906,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (stroke != null) {
                         if (!paintIntoTiles(current, stroke)) invalidateTiles(stroke)
                         onStroke(stroke)
-                        onChanged()
+                        edited()
                         if (tookShape) onInkNotice(InkNotice("success", FORM_TAKEN_NOTICE_TEXT))
                     }
                 }
@@ -1917,21 +1947,22 @@ class InkSurfaceView @JvmOverloads constructor(
         publishCamera()
     }
 
-    private fun maybeSwipe(event: MotionEvent) {
-        if (!ch.fasrv.fanotes.input.swipeNoteAllowed(peakFingers)) return
+    private fun maybeSwipe(event: MotionEvent): Boolean {
+        if (!ch.fasrv.fanotes.input.swipeNoteAllowed(peakFingers)) return false
         val direction = ch.fasrv.fanotes.desk.swipeDirection(event.x - navTapX, event.y - navTapY)
         val history = direction?.let { ch.fasrv.fanotes.desk.paperEdgeHistory(navTapX, width.toFloat(), it) }
         if (history != null) {
             onEdgeHistory(history)
-            return
+            return true
         }
-        val tracker = velocity ?: return
+        val tracker = velocity ?: return false
         tracker.computeCurrentVelocity(1000)
         val vx = tracker.xVelocity
         val vy = tracker.yVelocity
-        if (zoom > 1.15f) return
-        if (abs(vx) < 900f || abs(vx) < abs(vy) * 1.3f) return
+        if (zoom > 1.15f) return false
+        if (abs(vx) < 900f || abs(vx) < abs(vy) * 1.3f) return false
         onSwipeNote(if (vx < 0) 1 else -1)
+        return true
     }
 
     /** A stationary finger tap on a paper task box checks that source line. */
@@ -2525,19 +2556,68 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     /**
-     * Drops the cached tiles under [bounds] (page px: left, top, right, bottom), the box the last erase call changed.
-     * It spans the whole swept path of the frame, not only the event point, so ink erased between two
-     * frames does not stay painted from a stale tile.
+     * Repaints the cached tiles under [bounds] (page px: left, top, right, bottom), the box the last erase call changed.
+     * It spans the whole swept path of the frame, not only the event point, so ink erased between two frames does not
+     * stay painted from a stale tile. Only that box is cleared and redrawn, with just the strokes that can paint into
+     * it, so an erase frame no longer re-rasterizes every stroke of the neighbouring tiles on the UI thread. A pixel
+     * inside the box is redrawn from every stroke that reaches it, in document order: the same pixels as a fresh tile.
      */
     private fun dropTilesIn(bounds: DoubleArray) {
         tileEpoch += 1
-        val margin = TILE_PAGE.toDouble()
-        val stale = tiles.keys.filter { key ->
-            val x = (key shr 32).toInt()
-            val y = (key and 0xffffffffL).toInt()
-            bounds[2] + margin >= x && bounds[0] - margin <= x + TILE_PAGE && bounds[3] + margin >= y && bounds[1] - margin <= y + TILE_PAGE
+        val current = session
+        if (current == null) {
+            invalidateTiles()
+            return
         }
-        for (key in stale) tiles.remove(key)?.recycle()
+        val margin = 4.0
+        val left = bounds[0] - margin
+        val top = bounds[1] - margin
+        val right = bounds[2] + margin
+        val bottom = bounds[3] + margin
+        val strokes = current.document.strokes
+        val boxes = tileBounds.table(strokes)
+        val raster = ch.fasrv.fanotes.desk.committedRasterScale(cacheScale)
+        val side = ch.fasrv.fanotes.desk.tileBitmapSide(TILE_PAGE, raster)
+        val pageWidth = current.document.sourceWidth
+        val pageHeight = current.document.sourceHeight
+        val boxX = kotlin.math.floor(left).toInt()
+        val boxY = kotlin.math.floor(top).toInt()
+        val boxSide = kotlin.math.ceil(max(right - boxX, bottom - boxY)).toInt().coerceAtLeast(1)
+        var reaching: IntArray? = null
+        var reachCount = 0
+        val iterator = tiles.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val x = (entry.key shr 32).toInt()
+            val y = (entry.key and 0xffffffffL).toInt()
+            if (right < x || left > x + TILE_PAGE || bottom < y || top > y + TILE_PAGE) continue
+            // A tile no stroke reached stays empty: erasing only removes ink.
+            val bitmap = entry.value ?: continue
+            if (bitmap.isRecycled || bitmap.width != side || bitmap.height != side) {
+                bitmap.recycle()
+                iterator.remove()
+                continue
+            }
+            if (reaching == null) {
+                reaching = IntArray(strokes.size)
+                for (index in strokes.indices) {
+                    val box = boxes[index] ?: continue
+                    if (ch.fasrv.fanotes.desk.boundsNearTile(box, pageWidth, pageHeight, ch.fasrv.fanotes.desk.tileStrokePad(strokes[index]), boxX, boxY, boxSide)) reaching[reachCount++] = index
+                }
+            }
+            val tileCanvas = Canvas(bitmap)
+            tileCanvas.translate(-x * raster, -y * raster)
+            tileCanvas.scale(raster, raster)
+            tileCanvas.save()
+            tileCanvas.clipRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            tileCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            for (at in 0 until reachCount) {
+                val stroke = strokes[reaching[at]]
+                if (!intersectsTile(stroke, boxes[reaching[at]], current, x, y, TILE_PAGE)) continue
+                drawStroke(tileCanvas, stroke, 1f)
+            }
+            tileCanvas.restore()
+        }
     }
 
     private fun settleZoom() {
@@ -2992,6 +3072,65 @@ class InkSurfaceView @JvmOverloads constructor(
         val margin = 64f * resources.displayMetrics.density
         pageLeft = ch.fasrv.fanotes.desk.clampPanOffset(pageLeft, width.toFloat(), sessionWidth().toFloat() * pixelsPerPageUnit(), margin)
         pageTop = minOf(pageTop, height - margin)
+    }
+
+    /** Finger release velocity (px/s) within the system fling limits, or null when too slow to fling. */
+    private fun fingerFlingVelocity(): Pair<Float, Float>? {
+        val tracker = velocity ?: return null
+        val config = ViewConfiguration.get(context)
+        val maximum = config.scaledMaximumFlingVelocity.toFloat()
+        tracker.computeCurrentVelocity(1000, maximum)
+        val minimum = config.scaledMinimumFlingVelocity.toFloat()
+        val vx = ch.fasrv.fanotes.desk.flingVelocity(tracker.xVelocity, minimum, maximum)
+        val vy = ch.fasrv.fanotes.desk.flingVelocity(tracker.yVelocity, minimum, maximum)
+        return if (vx == 0f && vy == 0f) null else vx to vy
+    }
+
+    private fun startFling(vx: Float, vy: Float) {
+        if (width <= 0 || height <= 0) return
+        stopFling()
+        val bounded = rotation == 0f
+        val margin = 64f * resources.displayMetrics.density
+        val x = if (bounded) ch.fasrv.fanotes.desk.flingRangeX(pageLeft, width.toFloat(), sessionWidth().toFloat() * pixelsPerPageUnit(), margin)
+        else ch.fasrv.fanotes.desk.FlingRange(Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
+        val y = if (bounded) ch.fasrv.fanotes.desk.flingRangeY(pageTop, height.toFloat(), margin)
+        else ch.fasrv.fanotes.desk.FlingRange(Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
+        val startX = Math.round(pageLeft)
+        val startY = Math.round(pageTop)
+        flingFracX = pageLeft - startX
+        flingFracY = pageTop - startY
+        flinger.setFriction(ViewConfiguration.getScrollFriction())
+        flinger.fling(startX, startY, vx.toInt(), vy.toInt(), x.min, x.max, y.min, y.max, 0, 0)
+        flingLastLeft = pageLeft
+        flingLastTop = pageTop
+        flingZoom = zoom
+        flingGate.start()
+        postOnAnimation(flingStep)
+    }
+
+    /** Stops a running fling where it is. True when one was running. */
+    private fun stopFling(): Boolean {
+        removeCallbacks(flingStep)
+        if (!flinger.isFinished) flinger.abortAnimation()
+        return flingGate.stop()
+    }
+
+    private fun stepFling() {
+        if (!flingGate.active) return
+        // The camera was moved by something else (restore, zoom, reset, inset change): the fling gives way.
+        if (pageLeft != flingLastLeft || pageTop != flingLastTop || zoom != flingZoom) {
+            stopFling()
+            return
+        }
+        val more = flinger.computeScrollOffset()
+        pageLeft = flinger.currX + flingFracX
+        pageTop = flinger.currY + flingFracY
+        clampPan()
+        flingLastLeft = pageLeft
+        flingLastTop = pageTop
+        invalidate()
+        publishCamera()
+        if (more) postOnAnimation(flingStep) else stopFling()
     }
 
     private fun clampTop() {
@@ -3553,6 +3692,7 @@ class InkSurfaceView @JvmOverloads constructor(
         sheetDrag = null
         palm = PalmState()
         fingers.clear()
+        stopFling()
         velocity?.recycle()
         velocity = null
         invalidateTiles()
