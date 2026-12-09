@@ -87,6 +87,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
   const [snapshots, setSnapshots] = useState<NoteBackupSnapshot[]>([])
   const [versions, setVersions] = useState<VersionListing[]>([])
   const [timelineLoading, setTimelineLoading] = useState(false)
+  const [timelineFailed, setTimelineFailed] = useState(false)
   const [filter, setFilter] = useState<TimelineFilter>(initialFilter)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [preview, setPreview] = useState<Preview>({ status: 'loading' })
@@ -172,16 +173,20 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
     if (!selectedPath) { setSnapshots([]); setVersions([]); return undefined }
     let cancelled = false
     setTimelineLoading(true)
+    setTimelineFailed(false)
     void (async () => {
       let nextSnapshots: NoteBackupSnapshot[] = []
       let nextVersions: VersionListing[] = []
-      try { nextSnapshots = window.fanotes.readNoteBackups ? await window.fanotes.readNoteBackups(selectedPath) : [] } catch { nextSnapshots = [] }
-      try { nextVersions = window.fanotes.listNoteHistory ? await window.fanotes.listNoteHistory(historyPathFor(selectedPath)) : [] } catch { nextVersions = [] }
+      // A failed read is not "no backups": show the error and leave the note's backup count alone.
+      let failed = false
+      try { nextSnapshots = window.fanotes.readNoteBackups ? await window.fanotes.readNoteBackups(selectedPath) : [] } catch { nextSnapshots = []; failed = true }
+      try { nextVersions = window.fanotes.listNoteHistory ? await window.fanotes.listNoteHistory(historyPathFor(selectedPath)) : [] } catch { nextVersions = []; failed = true }
       if (cancelled) return
       setSnapshots(nextSnapshots)
       setVersions(nextVersions)
+      setTimelineFailed(failed)
       setTimelineLoading(false)
-      updateSummary(selectedPath, summaryOf(selectedPath, nextSnapshots))
+      if (!failed) updateSummary(selectedPath, summaryOf(selectedPath, nextSnapshots))
     })()
     return () => { cancelled = true }
   }, [selectedPath, reload, updateSummary])
@@ -352,7 +357,10 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
           <div className="bb-scroll" ref={timelineRef} onKeyDown={onTimelineKey}>
             {!selectedPath && <p className="bb-hint">Wähle links eine Notiz.</p>}
             {selectedPath && timelineLoading && <p className="bb-hint"><LoaderCircle className="spin" size={14} /> Verlauf wird geladen …</p>}
-            {selectedPath && !timelineLoading && shown.length === 0 && (
+            {selectedPath && !timelineLoading && timelineFailed && (
+              <p className="bb-hint" role="alert">Die Backups dieser Notiz konnten nicht gelesen werden. Bitte versuche es noch einmal.</p>
+            )}
+            {selectedPath && !timelineLoading && !timelineFailed && shown.length === 0 && (
               <p className="bb-hint">{filter === 'version' ? 'Noch keine automatischen Versionen. Nach dem nächsten Speichern erscheint hier der vorherige Stand.' : 'Für diese Notiz gibt es noch nichts in dieser Ansicht.'}</p>
             )}
             {groups.map((group) => (

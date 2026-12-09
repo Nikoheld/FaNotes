@@ -528,7 +528,9 @@ export async function chat(connection, request, hooks = {}, options = {}) {
         const text = await readBounded(response, provider)
         let data
         try { data = JSON.parse(text) } catch { throw new AiError('badResponse', provider, response.status) }
-        ;(adapter.readFinal ?? adapter.read)(data, state)
+        // Call through the adapter: readFinal uses `this`, which a parenthesised `??` expression would drop.
+        if (adapter.readFinal) adapter.readFinal(data, state)
+        else adapter.read(data, state)
         emit()
       } else {
         const handle = (event) => {

@@ -131,4 +131,24 @@ const fake = (n) => ({ kind: 'image', src: 'data:image/png;base64,' + 'A'.repeat
 assert.equal(A.annotationImageChars([fake(100), { kind: 'stamp' }, fake(50)]), 2 * 'data:image/png;base64,'.length + 150)
 assert.ok(A.ANNOTATION_IMAGE_BUDGET_CHARS < 16 * 1024 * 1024 / 2, 'budget leaves room for the rest of a 16 MB note')
 assert.ok(A.ANNOTATION_IMAGE_TARGET_CHARS <= 300_000 && A.ANNOTATION_IMAGE_BUDGET_CHARS >= A.ANNOTATION_IMAGE_LIMIT * A.ANNOTATION_IMAGE_NEW_MAX_CHARS, 'twelve capped images always fit the budget')
+
+// A save that raced with a remote change keeps both: remote additions/edits/deletions of untouched items are adopted,
+// local edits and local deletions stay.
+{
+  const item = (id, text) => ({ kind: 'callout', id, ax: 0.1, ay: 0.1, text })
+  const base = [item('a', 'one'), item('b', 'two'), item('c', 'three')]
+  const local = [item('a', 'one edited'), item('b', 'two')] // edited a, deleted c
+  const remote = [item('a', 'one'), item('b', 'two remote'), item('c', 'three'), item('d', 'new remote')]
+  const merged = A.mergeAnnotations(base, local, remote)
+  assert.deepEqual(merged.map((entry) => [entry.id, entry.text]), [['a', 'one edited'], ['b', 'two remote'], ['d', 'new remote']])
+  assert.deepEqual(A.mergeAnnotations(base, base, [item('a', 'one'), item('b', 'two')]).map((entry) => entry.id), ['a', 'b'], 'a remote deletion of an untouched item is adopted')
+  assert.deepEqual(A.mergeAnnotations(base, [item('a', 'one'), item('b', 'two'), item('c', 'three mine')], [item('b', 'two')]).map((entry) => entry.id), ['b', 'c'], 'a locally edited item survives a remote deletion')
+  assert.deepEqual(A.mergeAnnotations(null, local, []).map((entry) => entry.id), ['a', 'b'], 'no base: the local list is kept')
+}
+// The layer merges with the companion before every save and retries a save that failed during a note switch.
+{
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src/components/StudyAnnotationLayer.tsx'), 'utf8')
+  assert.match(source, /mergeAnnotations\(base, list, parseAnnotations\(companion\?\.annotations\)\)/u, 'a save merges with the companion on disk')
+  assert.match(source, /retryRef\.current\.set\(target, \{ list, base \}\)/u, 'a failed save of a left note is kept for a retry')
+}
 console.log('study annotation checks passed')
