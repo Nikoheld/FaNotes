@@ -1,0 +1,66 @@
+name: PDF form fields
+
+# "Formularfelder" on PDF notes: the detection of writing places (vector, text,
+# AcroForm and scanned pages) against the fixture set with precision and recall
+# limits, the fit of a text box to a field, the additive `form` key through both
+# sanitizers and the famd round trip, the exported PDF, and the desktop app under
+# Xvfb (toggle, hover ghost, click and type on the rule, Tab, comb, check box,
+# pen, restart, export, a 30 page document read in the worker). Runs on pull
+# requests that touch PDF notes, text boxes or the famd format; never builds a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/lib/pdfForm/**'
+      - 'fanotes/src/components/PdfFormFields.tsx'
+      - 'fanotes/src/components/PdfNoteView.tsx'
+      - 'fanotes/src/components/NoteTextFieldLayer.tsx'
+      - 'fanotes/src/lib/noteTextField.ts'
+      - 'fanotes/src/lib/noteExport/pdfNote.ts'
+      - 'fanotes/src/lib/noteExport/sheetCapture.ts'
+      - 'fanotes/src/lib/pdfViewRotation.ts'
+      - 'fanotes/electron/noteTextFieldMerge.mjs'
+      - 'fanotes/electron/famd.cjs'
+      - 'fanotes/scripts/check-pdf-form-fields.mjs'
+      - 'fanotes/scripts/check-pdf-form-fields-electron.mjs'
+      - 'fanotes/scripts/make-pdf-form-fixtures.mjs'
+      - 'fanotes/scripts/lib/pdf-form-fixtures.mjs'
+      - 'fanotes/scripts/lib/check-pdf-form-fit.mjs'
+      - 'fanotes/scripts/fixtures/pdf-form/**'
+      - '.github/workflows/pdf-form-fields.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - run: npx tsc -p tsconfig.app.json --noEmit
+      - name: Detection, fit, stored format and export (fixtures)
+        run: npm run check:pdf-form-fields
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer for the desktop part
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Desktop app (hover, click, type, Tab, restart, export, 30 pages)
+        run: npm run check:pdf-form-fields-electron

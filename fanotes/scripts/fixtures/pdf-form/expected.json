@@ -1,0 +1,707 @@
+{
+ "worksheet": [
+  {
+   "page": 1,
+   "source": "text",
+   "kind": "line",
+   "rect": {
+    "x": 0.15271,
+    "y": 0.11415,
+    "w": 0.24658,
+    "h": 0.01544
+   },
+   "baseline": 0.12959
+  },
+  {
+   "page": 1,
+   "source": "text",
+   "kind": "line",
+   "rect": {
+    "x": 0.49433,
+    "y": 0.11415,
+    "w": 0.08219,
+    "h": 0.01544
+   },
+   "baseline": 0.12959
+  },
+  {
+   "page": 1,
+   "source": "text",
+   "kind": "line",
+   "rect": {
+    "x": 0.67053,
+    "y": 0.11415,
+    "w": 0.12329,
+    "h": 0.01544
+   },
+   "baseline": 0.12959
+  },
+  {
+   "page": 1,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.17249,
+    "y": 0.25722,
+    "w": 0.53306,
+    "h": 0.01663
+   },
+   "baseline": 0.27385
+  },
+  {
+   "page": 1,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.17249,
+    "y": 0.33324,
+    "w": 0.33148,
+    "h": 0.01663
+   },
+   "baseline": 0.34987
+  },
+  {
+   "page": 1,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.61909,
+    "y": 0.33324,
+    "w": 0.25445,
+    "h": 0.01663
+   },
+   "baseline": 0.34987
+  },
+  {
+   "page": 1,
+   "source": "text",
+   "kind": "line",
+   "rect": {
+    "x": 0.19452,
+    "y": 0.40332,
+    "w": 0.30822,
+    "h": 0.01544
+   },
+   "baseline": 0.41876
+  },
+  {
+   "page": 1,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.48528,
+    "w": 0.3259,
+    "h": 0.01663
+   },
+   "baseline": 0.50191
+  },
+  {
+   "page": 1,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.55436,
+    "y": 0.48528,
+    "w": 0.31918,
+    "h": 0.01663
+   },
+   "baseline": 0.50191
+  },
+  {
+   "page": 2,
+   "source": "vector",
+   "kind": "lines",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.13262,
+    "w": 0.81138,
+    "h": 0.16534
+   },
+   "lineCount": 6,
+   "lineGap": 0.02851,
+   "baseline": 0.15542
+  },
+  {
+   "page": 2,
+   "source": "vector",
+   "kind": "lines",
+   "rect": {
+    "x": 0.12095,
+    "y": 0.41739,
+    "w": 0.71899,
+    "h": 0.09027
+   },
+   "lineCount": 4,
+   "lineGap": 0.02376,
+   "baseline": 0.4364
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.43005,
+    "y": 0.16392,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.61484,
+    "y": 0.16392,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.24526,
+    "y": 0.1948,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.61484,
+    "y": 0.1948,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.24526,
+    "y": 0.22568,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.43005,
+    "y": 0.22568,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.61484,
+    "y": 0.22568,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.24526,
+    "y": 0.25657,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.43005,
+    "y": 0.25657,
+    "w": 0.18479,
+    "h": 0.03088
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.34606,
+    "y": 0.39198,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.59804,
+    "y": 0.39198,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.34606,
+    "y": 0.42761,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.59804,
+    "y": 0.42761,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.34606,
+    "y": 0.46324,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "cell",
+   "rect": {
+    "x": 0.59804,
+    "y": 0.46324,
+    "w": 0.25198,
+    "h": 0.03563
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "box",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.5749,
+    "w": 0.81138,
+    "h": 0.14254
+   }
+  },
+  {
+   "page": 3,
+   "source": "vector",
+   "kind": "box",
+   "rect": {
+    "x": 0.20159,
+    "y": 0.75069,
+    "w": 0.26878,
+    "h": 0.03326
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "comb",
+   "rect": {
+    "x": 0.18479,
+    "y": 0.12116,
+    "w": 0.13439,
+    "h": 0.02851
+   },
+   "cells": 4
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "comb",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.17817,
+    "w": 0.06048,
+    "h": 0.02851
+   },
+   "cells": 2
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "comb",
+   "rect": {
+    "x": 0.33598,
+    "y": 0.17817,
+    "w": 0.06048,
+    "h": 0.02851
+   },
+   "cells": 2
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "comb",
+   "rect": {
+    "x": 0.41997,
+    "y": 0.17817,
+    "w": 0.12095,
+    "h": 0.02851
+   },
+   "cells": 4
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "comb",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.23519,
+    "w": 0.36957,
+    "h": 0.02851
+   },
+   "cells": 10
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.33734,
+    "w": 0.01848,
+    "h": 0.01307
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.18545,
+    "y": 0.33734,
+    "w": 0.01848,
+    "h": 0.01307
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.29568,
+    "y": 0.33734,
+    "w": 0.01848,
+    "h": 0.01307
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.10079,
+    "y": 0.42048,
+    "w": 0.0168,
+    "h": 0.01188
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.10079,
+    "y": 0.44424,
+    "w": 0.0168,
+    "h": 0.01188
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.10079,
+    "y": 0.46799,
+    "w": 0.0168,
+    "h": 0.01188
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.10079,
+    "y": 0.49175,
+    "w": 0.0168,
+    "h": 0.01188
+   }
+  },
+  {
+   "page": 4,
+   "source": "vector",
+   "kind": "box",
+   "rect": {
+    "x": 0.21838,
+    "y": 0.53926,
+    "w": 0.50396,
+    "h": 0.02613
+   }
+  },
+  {
+   "page": 5,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.11212,
+    "y": 0.16463,
+    "w": 0.31549,
+    "h": 0.02352
+   },
+   "baseline": 0.18815
+  },
+  {
+   "page": 5,
+   "source": "vector",
+   "kind": "line",
+   "rect": {
+    "x": 0.52857,
+    "y": 0.16463,
+    "w": 0.23162,
+    "h": 0.02352
+   },
+   "baseline": 0.18815
+  },
+  {
+   "page": 5,
+   "source": "vector",
+   "kind": "lines",
+   "rect": {
+    "x": 0.06652,
+    "y": 0.28692,
+    "w": 0.85997,
+    "h": 0.19352
+   },
+   "lineCount": 5,
+   "lineGap": 0.04032,
+   "baseline": 0.31918
+  },
+  {
+   "page": 5,
+   "source": "vector",
+   "kind": "box",
+   "rect": {
+    "x": 0.06652,
+    "y": 0.60812,
+    "w": 0.47512,
+    "h": 0.25198
+   }
+  },
+  {
+   "page": 5,
+   "source": "vector",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.5939,
+    "y": 0.67195,
+    "w": 0.01425,
+    "h": 0.02016
+   }
+  }
+ ],
+ "negative": [],
+ "acroform": [
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.12116,
+    "w": 0.36957,
+    "h": 0.02613
+   },
+   "acro": "text"
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.16392,
+    "w": 0.36957,
+    "h": 0.02613
+   },
+   "acro": "text"
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.20668,
+    "w": 0.13439,
+    "h": 0.02613
+   },
+   "acro": "comb",
+   "cells": 4
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.25419,
+    "w": 0.60476,
+    "h": 0.1069
+   },
+   "acro": "multiline"
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.3896,
+    "w": 0.02352,
+    "h": 0.01663
+   },
+   "acro": "checkbox"
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.25198,
+    "y": 0.43236,
+    "w": 0.02352,
+    "h": 0.01663
+   },
+   "acro": "checkbox"
+  },
+  {
+   "page": 1,
+   "kind": "acro",
+   "source": "acro",
+   "rect": {
+    "x": 0.41997,
+    "y": 0.43236,
+    "w": 0.02352,
+    "h": 0.01663
+   },
+   "acro": "checkbox"
+  }
+ ],
+ "scan": [
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "line",
+   "rect": {
+    "x": 0.16688,
+    "y": 0.11759,
+    "w": 0.33709,
+    "h": 0.01782
+   },
+   "baseline": 0.13541
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "line",
+   "rect": {
+    "x": 0.63277,
+    "y": 0.11759,
+    "w": 0.24077,
+    "h": 0.01782
+   },
+   "baseline": 0.13541
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "lines",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.28032,
+    "w": 0.81138,
+    "h": 0.11735
+   },
+   "lineCount": 4,
+   "lineGap": 0.03088,
+   "baseline": 0.30503
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "box",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.46182,
+    "w": 0.81138,
+    "h": 0.17817
+   }
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.09407,
+    "y": 0.69938,
+    "w": 0.02184,
+    "h": 0.01544
+   }
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.22064,
+    "y": 0.69938,
+    "w": 0.02184,
+    "h": 0.01544
+   }
+  },
+  {
+   "page": 1,
+   "source": "raster",
+   "kind": "checkbox",
+   "rect": {
+    "x": 0.37072,
+    "y": 0.69938,
+    "w": 0.02184,
+    "h": 0.01544
+   }
+  }
+ ]
+}
