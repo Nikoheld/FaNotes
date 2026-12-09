@@ -128,7 +128,23 @@ export const installPenBindingsRuntime = (getState: () => PenRuntimeState): (() 
     }
   }
 
+  // A non-passive window wheel listener makes every scroll wait for the main thread (precision touchpads on
+  // Windows feel laggy). It is attached only while learned triggers exist; pointer and key events re-check.
+  let wheelOn = false
+  let wheelCheckedFor: unknown = Symbol('unchecked')
+  const syncWheel = () => {
+    const bindings = getState().penBindings
+    if (bindings === wheelCheckedFor) return
+    wheelCheckedFor = bindings
+    const want = hasLearnedTriggers(bindings)
+    if (want === wheelOn) return
+    wheelOn = want
+    if (want) window.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    else window.removeEventListener('wheel', onWheel, true)
+  }
+
   const onPointer = (event: PointerEvent) => {
+    syncWheel()
     const now = performance.now()
     if (event.pointerType === 'pen') {
       lastPenAt = now
@@ -180,6 +196,7 @@ export const installPenBindingsRuntime = (getState: () => PenRuntimeState): (() 
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
+    syncWheel()
     if (event.repeat || isPenLearning() || !hasLearnedTriggers(getState().penBindings)) return
     const combo = comboFromKeyEvent(event)
     if (!combo) return
@@ -210,12 +227,15 @@ export const installPenBindingsRuntime = (getState: () => PenRuntimeState): (() 
   for (const type of pointerTypes) window.addEventListener(type, onPointer, true)
   window.addEventListener('contextmenu', onContextMenu, true)
   window.addEventListener('keydown', onKeyDown, true)
-  window.addEventListener('wheel', onWheel, { capture: true, passive: false })
+  // A passive listener never delays scrolling; it attaches the blocking one after a ring was learned.
+  window.addEventListener('wheel', syncWheel, { capture: true, passive: true })
+  syncWheel()
   return () => {
     for (const type of pointerTypes) window.removeEventListener(type, onPointer, true)
     window.removeEventListener('contextmenu', onContextMenu, true)
     window.removeEventListener('keydown', onKeyDown, true)
     window.removeEventListener('wheel', onWheel, true)
+    window.removeEventListener('wheel', syncWheel, true)
     clearHold()
   }
 }
