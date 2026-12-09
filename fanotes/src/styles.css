@@ -2200,7 +2200,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   box-sizing: border-box;
   overflow: visible;
   white-space: nowrap;
-  color: color-mix(in srgb, #20222b 36%, transparent);
+  color: color-mix(in srgb, var(--tf-ink, #20222b) 36%, transparent);
   font-family: var(--ui-font);
 }
 .pdf-form-ghost-text.is-mono { font-family: var(--mono-font, 'JetBrains Mono', ui-monospace, monospace); }

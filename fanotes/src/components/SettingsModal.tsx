@@ -223,6 +223,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Werkzeugleisten anpassen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste toolbar symbole ausblenden anordnen profil ordner anpassen menü mehr' },
   { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
   { label: 'Formatierungszeichen anzeigen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeichen absatzmarke pilcrow word sup sub quelltext formatting marks' },
+  { label: 'Formularfelder in PDFs', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'pdf formular ausfüllen arbeitsblatt linie kästchen feld tabelle ankreuzen textfeld form fields fill worksheet' },
   { label: 'GlyphenWerk & Training', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-glyphenwerk', keywords: 'handschrift trainieren import zip symbole mathematik' },
   { label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math', keywords: 'mathematik formel latex posformer q4 sequenzmodell lokal download' },
   { label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision', keywords: 'qwen3-vl qwen vision npu intel openvino texterkennung handschrift modell' },
@@ -574,6 +575,8 @@ export function SettingsModal({
     if (!terms.length) return []
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && (item.section === 'senddata' || item.section === 'addons')) return false
+      // The row only exists in the desktop app.
+      if (isWeb && item.label === 'Formularfelder in PDFs') return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
       const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
