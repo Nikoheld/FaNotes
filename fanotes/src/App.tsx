@@ -127,7 +127,7 @@ import { sanitizeCustomCss } from './lib/customCss'
 import { addonIndexCache } from './lib/addons/indexCache'
 import { parseAddonSource } from './lib/addons/registry'
 import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
-import { syncEngine } from './lib/sync/engine'
+import { syncEngine, type ConflictBusyReason } from './lib/sync/engine'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
 import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
@@ -3548,6 +3548,59 @@ export default function App({ startupBootstrap }: AppProps) {
     return isLogicalSyncPathBusy(path)
   }, [isLogicalSyncPathBusy])
 
+  /** Logical note paths a sync path stands for (a `.fanote`: the note it holds, under any of its paths), with the tab that owns each. */
+  const syncPathNotes = useCallback((path: string) => {
+    const logical = /\.fanote$/iu.test(path)
+      ? ['.md', '.markdown', '.famd', '.pdf'].map((extension) => `${path.slice(0, -'.fanote'.length)}${extension}`)
+      : [path]
+    return logical.map((candidate) => {
+      const owner = candidate.endsWith('.famd') ? tabsRef.current.find((tab) => companionNotePath(tab.path, '.famd') === candidate)?.path : undefined
+      return { candidate, notePath: owner ?? candidate }
+    })
+  }, [])
+
+  /**
+   * Why a conflict of this sync path cannot be resolved now, after `prepareConflictFiles` saved what it could. Unlike
+   * the sync's busy check, an open note with everything saved is no reason, also in pen mode (the board is reloaded
+   * from the resolved file afterwards). An outside change waiting for the user's decision is.
+   */
+  const conflictBusyReason = useCallback((path: string): ConflictBusyReason | null => {
+    const writing = writingPathRef.current
+    if (writing && path.startsWith(`${writing}/`)) return storySyncBusy(writing, path) ? 'story' : null
+    if (writing && /\.fanote$/iu.test(path) && writing === `${path.slice(0, -'.fanote'.length)}.story`) return 'story'
+    let reason: ConflictBusyReason | null = null
+    for (const { candidate, notePath } of syncPathNotes(path)) {
+      if (tabHoldsRef.current[notePath]) return 'hold'
+      const tab = tabsRef.current.find((entry) => entry.path === notePath)
+      if (pendingWrites.current.has(notePath) || saveTimers.current.has(notePath) || (tab && tab.content !== tab.savedContent)) reason = 'unsaved'
+      if (candidate.endsWith('.famd') && activePathRef.current === notePath && drawingDirtyRef.current) reason = 'unsaved'
+    }
+    return reason
+  }, [syncPathNotes, tabHoldsRef])
+
+  /**
+   * Before a conflict is compared or resolved: the open notes it concerns save what they hold (typing, autosave
+   * timers, ink, worksheet answers, text fields) through the usual save paths, and open `.fanote` working copies are
+   * packed. A tab paused for an outside change saves nothing (conflictBusyReason then says so).
+   */
+  const prepareConflictFiles = useCallback(async (paths: string[]) => {
+    const notes = new Set(paths.flatMap((path) => syncPathNotes(path).map((entry) => entry.notePath)).filter((notePath) => tabsRef.current.some((tab) => tab.path === notePath)))
+    const active = activePathRef.current
+    if (active && notes.has(active)) editorRef.current?.flushChanges()
+    if (splitPathRef.current && notes.has(splitPathRef.current)) splitEditorRef.current?.flushChanges()
+    // The board's ink first: saving it may change the note's text (an ink marker) and start another autosave.
+    if (active && notes.has(active)) await flushDocumentLayers()
+    for (const notePath of notes) {
+      if (tabHoldsRef.current[notePath]) continue
+      const tab = tabsRef.current.find((entry) => entry.path === notePath)
+      const latest = pendingWrites.current.get(notePath) ?? (tab && tab.content !== tab.savedContent ? tab.content : undefined)
+      if (latest !== undefined) await saveContent(notePath, latest)
+    }
+    for (const path of paths) {
+      if (/\.fanote$/iu.test(path)) await window.fanotes.flushFanoteArchive?.(path).catch(() => undefined)
+    }
+  }, [flushDocumentLayers, saveContent, syncPathNotes, tabHoldsRef])
+
   /**
    * A file changed under an open tab (another device through the sync, another
    * program through the vault watcher): take its text for a tab that holds
@@ -3629,8 +3682,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [reloadCleanTab, refreshTree])
 
-  const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast })
-  syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast }
+  /** A conflict resolution replaced an open note's files: its tab, statistics and drawing board take them from disk. */
+  const reloadAfterConflict = useCallback(async (paths: string[]) => {
+    const notes = new Set(paths.flatMap((path) => syncPathNotes(path).map((entry) => entry.notePath)))
+    for (const notePath of notes) {
+      if (tabsRef.current.some((tab) => tab.path === notePath)) await reloadCleanTab(notePath, true)
+    }
+  }, [reloadCleanTab, syncPathNotes])
+
+  const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict })
+  syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict }
 
   // Desktop: link shares carry PDF notes, handwriting pages and pictures (their files are uploaded once by hash).
   useEffect(() => {
@@ -3689,6 +3750,9 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+      prepareConflict: (paths) => syncDepsRef.current.prepareConflictFiles(paths),
+      conflictBusy: (path) => syncDepsRef.current.conflictBusyReason(path),
+      afterConflict: (paths) => syncDepsRef.current.reloadAfterConflict(paths),
       appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',

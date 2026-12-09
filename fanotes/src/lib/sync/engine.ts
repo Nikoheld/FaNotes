@@ -69,6 +69,16 @@ import {
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
 
 export type SyncConflict = { path: string; copyPath: string; at: string }
+/** Why a conflict cannot be resolved right now (see `conflictBusy` in the options). */
+export type ConflictBusyReason = 'unsaved' | 'hold' | 'story'
+/** The refusal for a conflict path the app still holds. Translated by rules in uiTemplates.ts (en) and templates.fr/it.json. */
+export const conflictBusyMessage = (path: string, reason: ConflictBusyReason) => (
+  reason === 'hold'
+    ? `„${path}“ wartet auf deine Entscheidung: die Notiz wurde ausserhalb von FaNotes geändert. Entscheide im Hinweis über der Notiz und versuche es dann erneut.`
+    : reason === 'story'
+      ? `„${path}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.`
+      : `„${path}“ ist gerade geöffnet und konnte nicht gespeichert werden. Beide Fassungen sind noch da; versuche es erneut, sobald die Notiz gespeichert ist.`
+)
 /** A file that is on this device but did not reach the server, with the reason shown in the sync status. */
 export type SyncFailure = { path: string; reason: string }
 export type SyncLogEntry = { at: string; level: 'info' | 'warn' | 'error'; text: string }
@@ -154,6 +164,21 @@ export type SyncEngineOptions = {
   setVaultSync?: (enabled: boolean) => void
   /** True while the app holds unsaved edits for the path; remote changes to it wait for the next cycle. */
   isPathBusy?: (path: string) => boolean
+  /**
+   * Before a conflict is resolved (and before its versions are read for the comparison): save whatever the app still
+   * holds for these paths (pending typing, autosave timers, ink of an open drawing board) and pack open `.fanote`
+   * working copies. Never throws; what it could not save shows in `conflictBusy` afterwards.
+   */
+  prepareConflict?: (paths: string[]) => Promise<void>
+  /**
+   * Why a conflict path cannot be resolved right now, after `prepareConflict` ran: `unsaved` (edits that could not be
+   * saved), `hold` (the user still has to decide about an outside change), `story` (open in the writing mode), or
+   * null. Unlike `isPathBusy`, a note that is merely open (also in pen mode) with everything saved is not busy here.
+   * Missing: `isPathBusy` decides, as `unsaved`.
+   */
+  conflictBusy?: (path: string) => ConflictBusyReason | null
+  /** After a resolution replaced local files of an open note: reload its tab and drawing board from disk. */
+  afterConflict?: (paths: string[]) => Promise<void>
   /** Folders that stay on this device. The rest of the vault still syncs. */
   excludedPrefixes?: () => readonly string[]
   /** The personal handwriting model is a separate encrypted blob. Off by default. */
@@ -898,6 +923,27 @@ export class SyncEngine {
 
   private fanoteGenerator() {
     return { app: 'FaNotes', version: this.options?.appVersion?.() || '0.0.0', platform: this.options?.platform === 'win32' ? 'windows' : this.options?.platform ?? 'linux' }
+  }
+
+  /** Busy for a conflict resolution (see `conflictBusy` in the options). */
+  private conflictBusy(path: string): ConflictBusyReason | null {
+    const check = this.options?.conflictBusy
+    if (!check) return this.pathBusy(path) ? 'unsaved' : null
+    return check(path)
+  }
+
+  /**
+   * Lets the app save what it still holds for the files of a conflict (see `prepareConflict` in the options). The
+   * conflicts page calls it before it reads the two versions, so the comparison shows what is really on disk.
+   */
+  async prepareConflictFiles(group: ConflictGroup): Promise<void> {
+    const prepare = this.options?.prepareConflict
+    if (!prepare) return
+    try {
+      await prepare(group.pairs.flatMap((pair) => [pair.path, pair.copyPath]))
+    } catch (error) {
+      this.log('warn', `Konflikt „${group.title}“: offene Änderungen konnten nicht gespeichert werden (${error instanceof Error ? error.message : String(error)}).`)
+    }
   }
 
   /** The renderer's busy check knows logical paths (`A/X.md`); a `.fanote` is busy when the note it holds is open under any of them. */
@@ -3716,14 +3762,22 @@ export class SyncEngine {
     for (const pair of group.pairs) {
       for (const path of [pair.path, pair.copyPath]) {
         if (!this.acceptsPath(path)) throw new Error(`„${path}“ wird nicht synchronisiert.`)
-        if (this.pathBusy(path)) throw new Error(`„${path}“ ist gerade geöffnet und noch nicht gespeichert. Speichere die Notiz und versuche es dann erneut.`)
+      }
+    }
+    // An open note is no reason to refuse: what the app still holds for it is saved first. Only what could not be
+    // saved, or an outside change the user has not decided about yet, stops the resolution.
+    await this.prepareConflictFiles(group)
+    for (const pair of group.pairs) {
+      for (const path of [pair.path, pair.copyPath]) {
+        const reason = this.conflictBusy(path)
+        if (reason) throw new Error(conflictBusyMessage(path, reason))
       }
     }
     if (keep === 'original' && group.pairs.some((pair) => expected[pair.path] === null)) {
       throw new Error('Die Originaldatei fehlt. Behalte die Kopie oder beide Fassungen.')
     }
     const changed = { status: 'changed' as const, message: 'Eine der beiden Fassungen hat sich inzwischen geändert. Vergleiche sie bitte noch einmal.' }
-    return this.exclusive(async () => {
+    const outcome = await this.exclusive(async () => {
       const session = this.session
       const host = this.host
       const keys = this.keys
@@ -3792,7 +3846,7 @@ export class SyncEngine {
           // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
           for (const pair of group.pairs) {
             const seen = await host.read(pair.path).catch(() => null)
-            if (this.pathBusy(pair.path) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
+            if (this.conflictBusy(pair.path) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
               await this.revertChosen(uploaded, now)
               return changed
             }
@@ -3859,6 +3913,14 @@ export class SyncEngine {
         void this.listConflicts().catch(() => undefined)
       }
     })
+    // The chosen version replaced the note here: an open tab and drawing board take it from disk now, so the
+    // board's session (the replaced ink) can never be saved back over it.
+    if (outcome.status === 'resolved' && keep === 'copy' && this.options?.afterConflict) {
+      await this.options.afterConflict(group.pairs.map((pair) => pair.path)).catch((error) => {
+        this.log('warn', `Konflikt „${group.title}“: die geöffnete Notiz konnte nicht neu geladen werden (${error instanceof Error ? error.message : String(error)}).`)
+      })
+    }
+    return outcome
   }
 
   /**

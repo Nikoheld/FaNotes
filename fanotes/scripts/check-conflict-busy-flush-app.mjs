@@ -1,0 +1,201 @@
+// Real app (Electron under Xvfb, temp profile, synthetic vault) against fanotes-site run locally, with a second device
+// played by a sync engine in this process: a .fanote note in conflict is open in pen mode with everything saved, and
+// the user keeps the other device's version on the conflicts page (owner report 2026-12-09: "„…/Aufgaben.fanote“ ist
+// gerade geöffnet und noch nicht gespeichert"). Expected: the resolution goes through without that message; the
+// archive holds exactly the chosen version; the open note shows it; the open drawing board never writes the replaced
+// ink back (after the idle pack the archive still holds the chosen version).
+// Not in CI by default (needs Xvfb, a vite build and playwright-core):
+//   npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.mjs xvfb-run -a node scripts/check-conflict-busy-flush-app.mjs
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createServer } from 'vite'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+
+const require = createRequire(import.meta.url)
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`conflict busy flush (electron): skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('conflict busy flush (electron): skipped (no playwright-core)'); process.exit(0) }
+
+const store = require('../electron/fanote-store.cjs')
+const famd = require('../electron/famd.cjs')
+const { ok, failed } = createReporter()
+const PASSWORD = 'correct horse battery staple'
+const ACCOUNT = 'conflict.busy'
+const at = '2026-12-01T08:00:00.000Z'
+const NOTE = 'Mathematik/Ähnlichkeit/Aufgaben.fanote'
+process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_500, previewIdleMs: 1_000, previewRetryMs: 2_000, closeCleanAfterMs: 600_000 })
+process.env.FANOTES_FANOTE_MIGRATION = '1'
+
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'conflict-busy-e2e-'))
+const site = await startSite(base)
+const profile = createProfile('conflict-busy-', { experimentalFanoteFormat: true, syncVaultEnabled: true, syncDeviceName: 'Laptop' })
+const line = (id, y) => ({
+  id, color: '#2a9d8f', baseWidth: 6, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting',
+  points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + 0.5 * k / 19, y, t: k * 8, pressure: 0.5 })),
+})
+const archive = async (text, strokes, modified = at) => (await store.core.writeFanote({
+  kind: 'famd', title: 'Aufgaben', created: at, modified, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' },
+  entries: {
+    'note.famd': new TextEncoder().encode(famd.serializeFamd(text, { ...famd.emptyFamdPayload(at), paperStyle: 'plain', textFields: [], ink: { schemaVersion: 1, title: 'Aufgaben', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: modified, strokes } })),
+    'preview.pdf': store.placeholderPreviewPdf(),
+  },
+  preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes
+const target = path.join(profile.vault, ...NOTE.split('/'))
+fs.mkdirSync(path.dirname(target), { recursive: true })
+fs.writeFileSync(target, await archive('# Aufgaben\n\nBasis\n', [line('basis', 0.12)]))
+const readArchive = async (file) => {
+  const read = await store.readFanoteFile(file)
+  const parsed = famd.parseFamd(new TextDecoder().decode(await read.archive.read('note.famd')))
+  const ink = typeof parsed.payload?.ink === 'string' ? JSON.parse(parsed.payload.ink) : parsed.payload?.ink
+  return { text: parsed.markdown.trim(), strokes: (ink?.strokes ?? []).length }
+}
+const copies = () => fs.readdirSync(path.dirname(target)).filter((name) => name.includes('(Konflikt'))
+
+// The tablet: the app's own sync engine in this process, on an in-memory vault.
+globalThis.window = Object.assign(Object.create(null), {
+  setTimeout: (...args) => setTimeout(...args), clearTimeout: (...args) => clearTimeout(...args),
+  addEventListener: () => undefined, removeEventListener: () => undefined, fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' },
+})
+const vite = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
+const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const tabletFiles = new Map()
+const tabletState = new Map()
+const tabletSecrets = { value: null }
+let clock = 1_700_000_000_000
+const tablet = new SyncEngine(new SyncApi(site.origin))
+tablet.attach({
+  async vaultId() { return 'vault-tablet' },
+  async scan() { return [...tabletFiles].map(([file, entry]) => ({ path: file, size: entry.bytes.byteLength, mtimeMs: entry.mtimeMs })) },
+  async read(file) { if (!tabletFiles.has(file)) throw new Error(`missing ${file}`); return tabletFiles.get(file).bytes },
+  async write(file, bytes, mtimeMs) { clock += 1000; tabletFiles.set(file, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path: file, size: bytes.byteLength, mtimeMs: tabletFiles.get(file).mtimeMs } },
+  async remove(file) { tabletFiles.delete(file) },
+  async readState(id) { return tabletState.get(id) ?? null },
+  async writeState(id, json) { if (json === null) tabletState.delete(id); else tabletState.set(id, json) },
+  async readSecrets() { return tabletSecrets.value },
+  async writeSecrets(json) { tabletSecrets.value = json },
+}, { platform: 'linux', deviceName: () => 'Tablet', automatic: () => false, mergeBases: true, appVersion: () => '2026.12.1' })
+
+const signIn = async (page) => {
+  await page.locator('.sync-mode-switch button', { hasText: 'Konto erstellen' }).click()
+  const form = page.locator('form.sync-form').first()
+  await form.locator('input[type=text]').first().fill(ACCOUNT)
+  await form.locator('input[type=password]').first().fill(PASSWORD)
+  await form.locator('input[type=password]').nth(1).fill(PASSWORD)
+  await form.locator('button[type=submit]').click()
+}
+const openSettings = async (page, section = 'Konto & Sync') => {
+  if (!(await page.locator('.settings-nav').count())) {
+    await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => undefined)
+    await page.keyboard.press('Control+,')
+    await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+  }
+  await page.locator(`.settings-nav nav button[aria-label^="${section}"]`).first().click()
+  await sleep(400)
+}
+const closeSettings = async (page) => { await page.locator('.settings-modal button[aria-label="Schließen"]').first().click({ timeout: 5000 }).catch(() => undefined); await page.locator('.settings-nav').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined); await sleep(300) }
+const syncNow = async (page) => {
+  await openSettings(page)
+  await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click()
+  await sleep(2500)
+  await closeSettings(page)
+}
+const openNoteInPenMode = async (page) => {
+  const row = page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Aufgaben' }).first()
+  for (const folder of ['Mathematik', 'Ähnlichkeit']) {
+    if (await row.isVisible().catch(() => false)) break
+    const folderRow = page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first()
+    if (folder === 'Ähnlichkeit' || !(await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Ähnlichkeit' }).first().isVisible().catch(() => false))) await folderRow.click()
+    await sleep(500)
+  }
+  await row.click({ timeout: 10_000 })
+  await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
+  await sleep(2500)
+  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+    await page.keyboard.press('Control+d')
+    await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+    await sleep(700)
+  }
+}
+const shownText = (page) => page.evaluate(() => document.querySelector('.paper-view')?.innerText ?? document.body.innerText)
+
+let app = null
+let browser = null
+try {
+  app = launch(profile)
+  const connected = await connect(app)
+  browser = connected.browser
+  const page = connected.page
+  await routeSyncTo(page, site)
+  await dismissNotices(page)
+  await openSettings(page)
+  await signIn(page)
+  ok('the laptop is signed in', await until(async () => (await page.locator('#settings-sync-account .sync-account-name').first().innerText({ timeout: 2000 }).catch(() => null)) === ACCOUNT, 'account', 90_000).then(() => true, () => false))
+  const toggle = page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').first()
+  if ((await toggle.getAttribute('aria-checked').catch(() => 'true')) !== 'true') { await toggle.click(); await sleep(800) }
+  await closeSettings(page)
+
+  // The tablet gets the note, changes text and ink, and uploads first.
+  await tablet.start()
+  await tablet.login(ACCOUNT, PASSWORD)
+  let received = false
+  for (let attempt = 0; attempt < 5 && !received; attempt += 1) {
+    await syncNow(page)
+    await tablet.syncNow('manual')
+    received = tabletFiles.has(NOTE)
+  }
+  ok('the tablet received the note', received, [...tabletFiles.keys()].join(','))
+  tabletFiles.set(NOTE, { bytes: await archive('# Aufgaben\n\nFassung vom Tablet\n', [line('basis', 0.12), line('t1', 0.4), line('t2', 0.65)], '2026-12-01T09:00:00.000Z'), mtimeMs: (clock += 1000) })
+  await tablet.syncNow('manual')
+
+  // The laptop changed the same line (another program, the note is not open), then it syncs: a conflict copy appears.
+  fs.writeFileSync(target, await archive('# Aufgaben\n\nFassung vom Laptop\n', [line('basis', 0.12), line('l1', 0.3)], '2026-12-01T09:01:00.000Z'))
+  for (let attempt = 0; attempt < 4 && !copies().length; attempt += 1) await syncNow(page)
+  ok('a conflict copy exists on the laptop', copies().length === 1, fs.readdirSync(path.dirname(target)).join(','))
+  const copyPath = path.join(path.dirname(target), copies()[0] ?? 'missing')
+  const chosen = await readArchive(copyPath).catch(() => null)
+  const mine = await readArchive(target)
+  ok('the two versions differ', Boolean(chosen) && JSON.stringify(chosen) !== JSON.stringify(mine), `${JSON.stringify(mine)} vs ${JSON.stringify(chosen)}`)
+
+  // The note is open in pen mode, everything saved. Resolve: keep the copy's version.
+  await openNoteInPenMode(page)
+  await sleep(2500)
+  ok('the drawing board is open on the note', await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'))))
+  await openSettings(page, 'Konflikte')
+  await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
+  await page.locator('.conflict-version.is-copy .conflict-keep').first().click({ timeout: 30_000 })
+  await page.locator('.conflict-confirm .primary-button').first().click()
+  const notice = await until(async () => {
+    const text = await page.locator('.conflict-notice').allInnerTexts().catch(() => [])
+    return text.find((entry) => /gilt jetzt|nicht gelöst|geändert/u.test(entry)) ?? null
+  }, 'resolution notice', 90_000).catch(() => null)
+  ok('no "not saved" refusal; the resolution reports success', Boolean(notice) && /gilt jetzt auf allen Geräten/u.test(notice) && !/noch nicht gespeichert/u.test(notice), notice ?? 'no notice')
+  ok('the conflict copy is gone', copies().length === 0, copies().join(','))
+  const after = await readArchive(target)
+  ok('the archive holds exactly the chosen version', JSON.stringify(after) === JSON.stringify(chosen), `${JSON.stringify(after)} vs ${JSON.stringify(chosen)}`)
+  await closeSettings(page)
+
+  // The open note shows the chosen version, and the board never writes the replaced ink back.
+  ok('the open note shows the chosen text', await until(async () => (chosen && (await shownText(page)).includes(chosen.text.split('\n').at(-1))) || null, 'reloaded text', 20_000).then(() => true, () => false))
+  await sleep(4000)
+  const idle = await readArchive(target)
+  ok('after the idle pack the archive still holds the chosen version', JSON.stringify(idle) === JSON.stringify(chosen), JSON.stringify(idle))
+} catch (error) {
+  ok('check ran', false, error?.stack || error)
+} finally {
+  tablet.dispose()
+  if (app) await stop(app, browser).catch(() => {})
+  await vite.close().catch(() => {})
+  await site.stop().catch(() => {})
+  profile.dispose()
+  fs.rmSync(base, { recursive: true, force: true })
+}
+if (failed()) { console.error(`${failed()} check(s) failed`); process.exit(1) }
+console.log('check-conflict-busy-flush-app: ok')
