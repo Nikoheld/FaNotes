@@ -501,7 +501,14 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
             }
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (down) {
-                    if (event.isShiftPressed) cell.text.replace(cell.selectionStart, cell.selectionEnd, "<br>") else down()
+                    if (event.isShiftPressed) {
+                        // A Shift+Arrow selection made backwards has its start after its end (#1923).
+                        val start = min(cell.selectionStart, cell.selectionEnd).coerceAtLeast(0)
+                        val end = max(cell.selectionStart, cell.selectionEnd).coerceAtLeast(0)
+                        cell.text.replace(start, end, "<br>")
+                    } else {
+                        down()
+                    }
                 }
                 return true
             }

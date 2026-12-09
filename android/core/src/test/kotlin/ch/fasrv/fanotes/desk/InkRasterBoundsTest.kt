@@ -76,6 +76,21 @@ class InkRasterBoundsTest {
         val empty = InkStroke(emptyList(), 3.0, true, "#000000")
         assertNull(cache.table(listOf(empty))[0])
     }
+
+    @Test
+    fun wideBrushesAndNeonPadPastTheFlatFortyPixels() {
+        // Painted half widths (see PencilGrainPaint / InkEffectPaint): the widest pass at full pressure, plus a neon blur.
+        val watercolor = InkStroke(listOf(point(0.2, 0.2), point(0.4, 0.2)), 42.0, true, "#000000", brush = "watercolor")
+        val watercolorHalf = pressureWidthAtFull(42.0) * 1.48 / 2.0
+        assertTrue(watercolorHalf > 40.0)
+        assertTrue(tileStrokePad(watercolor) >= watercolorHalf, "pad ${tileStrokePad(watercolor)} < $watercolorHalf")
+        val paintbrush = watercolor.copy(brush = "paintbrush")
+        assertTrue(tileStrokePad(paintbrush) >= pressureWidthAtFull(42.0) * 1.4 / 2.0)
+        val neon = InkStroke(listOf(point(0.2, 0.2), point(0.4, 0.2)), 30.0, false, "#000000", colorEffect = "neon")
+        assertTrue(tileStrokePad(neon) >= 30.0 / 2.0 + 0.85 * 30.0, "pad ${tileStrokePad(neon)}")
+    }
+
+    private fun pressureWidthAtFull(base: Double) = ch.fasrv.fanotes.ink.pressureWidth(base, 1.0, true)
 }
 
 class CacheScaleSettleTest {
