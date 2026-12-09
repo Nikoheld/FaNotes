@@ -128,7 +128,11 @@ export const drawnPaths = (drawing: PointDrawing) => drawing.paths.filter((path)
 
 export const pointDrawingIsEmpty = (drawing: PointDrawing) => drawnPaths(drawing).length === 0
 
-/** Changing the density keeps lines whose dots still fit; changing the grid kind starts a new drawing (dot positions mean different places on a square and an iso grid). */
+/**
+ * Changing the density keeps lines whose dots still fit. Called with another grid kind it returns an empty
+ * drawing of that kind, because dot positions mean different places on a square and an iso grid; use
+ * `switchPointGrid` to change the kind without losing the drawing.
+ */
 export const reshapePointDrawing = (drawing: PointDrawing, grid: PointGridKind, cells: number): PointDrawing => {
   const nextCells = clampPointGridCells(cells)
   if (grid !== drawing.grid) return emptyPointDrawing(grid, nextCells)
@@ -192,3 +196,25 @@ export const pointDrawingPolylines = (
 export const pointDrawingSegmentCount = (drawing: PointDrawing) => (
   drawnPaths(drawing).reduce((sum, path) => sum + path.length - 1, 0)
 )
+
+/** Unplaced drawings of the grid kinds that are not showing right now. */
+export type PointDrawingStash = Partial<Record<PointGridKind, PointDrawing>>
+
+/**
+ * Applies a grid choice from the panel. Within one kind it behaves like `reshapePointDrawing`. Switching
+ * the kind stashes the current drawing and shows the one stashed earlier for the new kind (exactly as it
+ * was, including its density), or an empty drawing with `cells` when there is none. Nothing is discarded.
+ */
+export const switchPointGrid = (
+  drawing: PointDrawing,
+  stash: PointDrawingStash,
+  grid: PointGridKind,
+  cells: number,
+): { drawing: PointDrawing; stash: PointDrawingStash } => {
+  if (grid === drawing.grid) return { drawing: reshapePointDrawing(drawing, grid, cells), stash }
+  const { [grid]: stored, ...rest } = stash
+  return {
+    drawing: stored ?? emptyPointDrawing(grid, clampPointGridCells(cells)),
+    stash: { ...rest, [drawing.grid]: drawing },
+  }
+}

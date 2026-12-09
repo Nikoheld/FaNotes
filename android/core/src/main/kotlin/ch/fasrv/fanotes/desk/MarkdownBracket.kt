@@ -9,8 +9,8 @@ fun matchingBracketJump(text: String, anchor: Int, head: Int): MarkdownEdit? {
     val cursor = head.coerceIn(0, text.length)
     val match = bracketMatchAt(text, cursor, -1)
         ?: bracketMatchAt(text, cursor, 1)
-        ?: if (cursor > 0) bracketMatchAt(text, cursor - 1, 1) else null
-        ?: if (cursor < text.length) bracketMatchAt(text, cursor + 1, -1) else null
+        ?: (if (cursor > 0) bracketMatchAt(text, cursor - 1, 1) else null)
+        ?: (if (cursor < text.length) bracketMatchAt(text, cursor + 1, -1) else null)
     if (match == null) return null
     val landing = if (match.startFrom == cursor) match.endTo else match.endFrom
     return MarkdownEdit(text, landing.coerceIn(0, text.length), landing.coerceIn(0, text.length))
