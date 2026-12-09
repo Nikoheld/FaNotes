@@ -3021,10 +3021,18 @@ export const webGradeView = (grades, hiddenIds, guessGrades) => {
   const hidden = guessGrades ? new Set(hiddenIds || []) : new Set()
   const list = (grades || []).map((grade) => ({ ...grade, targetId: gradeTargetId(grade) }))
   const coveredCourses = new Set(list.filter((grade) => hidden.has(grade.targetId)).map(courseKeyOf))
+  // The server's own website read builds a grade id from the course, date, topic and mark. A withheld row gets an id
+  // without the mark (its target id, counted when two rows share it) so the id does not give the mark away.
+  const seen = new Map()
+  const markFreeId = (grade) => {
+    const count = (seen.get(grade.targetId) || 0) + 1
+    seen.set(grade.targetId, count)
+    return count === 1 ? `hidden:${grade.targetId}` : `hidden:${grade.targetId}:${count}`
+  }
   return list.map((grade) => {
-    if (hidden.has(grade.targetId)) return { ...grade, mark: null, comment: '', courseGrade: null, hidden: true }
+    if (hidden.has(grade.targetId)) return { ...grade, id: markFreeId(grade), mark: null, comment: '', courseGrade: null, hidden: true }
     // A summary row (an average printed as a grade) of that course is withheld as well.
-    if (coveredCourses.has(courseKeyOf(grade))) return isSummaryGrade(grade) ? { ...grade, mark: null, courseGrade: null, withheld: true } : { ...grade, courseGrade: null }
+    if (coveredCourses.has(courseKeyOf(grade))) return isSummaryGrade(grade) ? { ...grade, id: markFreeId(grade), mark: null, courseGrade: null, withheld: true } : { ...grade, courseGrade: null }
     return grade
   })
 }
@@ -3040,7 +3048,8 @@ export const webGradeHistoryView = (tracks, hiddenIds, guessGrades) => {
     const ids = [gradeTargetId({ courseId: track.courseId, course: track.course, date: track.date, title: track.title }),
       ...(track.versions || []).map((version) => gradeTargetId({ courseId: track.courseId, course: track.course, date: version.date, title: version.title }))]
     if (!ids.some((id) => hidden.has(id))) return track
-    return { ...track, hidden: true, versions: (track.versions || []).map((version) => ({ ...version, mark: null })) }
+    // `gradeId` is the id of the grade as the server read it: for a website read it holds the mark.
+    return { ...track, ...(track.gradeId ? { gradeId: `hidden:${ids[0]}` } : {}), hidden: true, versions: (track.versions || []).map((version) => ({ ...version, mark: null })) }
   })
 }
 
