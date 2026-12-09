@@ -58,8 +58,9 @@ try {
   const { page } = connected
   await dismissNotices(page)
   const cdp = await page.context().newCDPSession(page)
-  const drag = async (points, pointerType = 'pen', { hold } = {}) => {
-    const base = { button: 'left', pointerType, force: 0.5 }
+  // `shift` holds Shift during the drag (CDP modifier 8): the free stretch of the selection grips.
+  const drag = async (points, pointerType = 'pen', { hold, shift = false } = {}) => {
+    const base = { button: 'left', pointerType, force: 0.5, modifiers: shift ? 8 : 0 }
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points[0].x, y: points[0].y, pointerType })
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: points[0].x, y: points[0].y, buttons: 1, clickCount: 1, ...base })
     for (const point of points.slice(1)) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, buttons: 1, ...base }); await sleep(16) }
@@ -143,10 +144,11 @@ try {
   const overlaps = gripRects.filter((grip) => actions && grip.left < actions.right && actions.left < grip.right && grip.top < actions.bottom && actions.top < grip.bottom)
   check('the action bar does not cover a grip', Boolean(actions) && overlaps.length === 0, JSON.stringify({ actions, overlaps }))
 
-  // Mirror: the right side grip, dragged far past the left side.
+  // Mirror with Shift (free stretch): the right side grip, dragged far past the left side, flips the x axis only.
   const east = await center('.lw-selection-scale.is-e')
   let flippedCursor = ''
   await drag(steps(east, { x: east.x - selected.w * 2, y: east.y + 30 }, 24), 'pen', {
+    shift: true,
     hold: async () => { flippedCursor = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable')?.style.cursor ?? '') },
   })
   const mirrored = await ink()
@@ -154,7 +156,7 @@ try {
   check('the side grip resizes during the drag with its own cursor', flippedCursor === 'ew-resize', flippedCursor)
   check('past the opposite side the ink is mirrored', mirrored.magenta.right > mirrored.magenta.left * 2, JSON.stringify(mirrored.magenta))
   check('mirrored ink grows to the left of the old box', mirrored.magenta.x1 <= start.magenta.x0 + 6 && mirrored.magenta.x0 < start.magenta.x0 - 20, JSON.stringify({ start: start.magenta, mirrored: mirrored.magenta }))
-  check('a side grip keeps the height', Math.abs((mirrored.magenta.y1 - mirrored.magenta.y0) - (start.magenta.y1 - start.magenta.y0)) <= 2, JSON.stringify(mirrored.magenta))
+  check('a side grip with Shift keeps the height', Math.abs((mirrored.magenta.y1 - mirrored.magenta.y0) - (start.magenta.y1 - start.magenta.y0)) <= 2, JSON.stringify(mirrored.magenta))
   check('other ink stays put', JSON.stringify(mirrored.cyan) === JSON.stringify(start.cyan))
   const afterMirror = await box()
   check('the box follows the mirrored ink', Boolean(afterMirror) && afterMirror.x < selected.x - 20, JSON.stringify(afterMirror))
@@ -206,13 +208,14 @@ try {
   const undoMirror = await ink()
   check('undo reverts the mirror', JSON.stringify(undoMirror.magenta) === JSON.stringify(start.magenta), JSON.stringify({ undoMirror: undoMirror.magenta, start: start.magenta }))
 
-  // A corner past the opposite corner mirrors both axes; Escape-free: lasso again first.
+  // With Shift a corner moves freely: past the opposite side it mirrors that axis only. Lasso again first.
   await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
   await sleep(300)
   const before = await box()
   const se = await center('.lw-selection-scale.is-se')
   let cornerCursor = ''
   await drag(steps(se, { x: se.x - before.w * 1.6, y: se.y + 40 }, 24), 'pen', {
+    shift: true,
     hold: async () => { cornerCursor = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable')?.style.cursor ?? '') },
   })
   check('a corner mirrored on one axis swaps its resize cursor', cornerCursor === 'nesw-resize', cornerCursor)
@@ -220,6 +223,27 @@ try {
   check('the corner grip mirrors left-right', cornerFlip.magenta.right > cornerFlip.magenta.left * 2, JSON.stringify(cornerFlip.magenta))
   await press('Control+z')
   check('undo reverts the corner mirror', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // Without Shift every grip scales evenly: the east grip grows both axes by one factor and the box stays
+  // centred vertically; the left side stays put.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const evenBefore = await box()
+  const evenEast = await center('.lw-selection-scale.is-e')
+  await drag(steps(evenEast, { x: evenEast.x + evenBefore.w * 0.4, y: evenEast.y + 50 }, 20), 'pen')
+  const even = await ink()
+  const spanX = (ink) => ink.magenta.x1 - ink.magenta.x0
+  const spanY = (ink) => ink.magenta.y1 - ink.magenta.y0
+  const growX = spanX(even) / spanX(start)
+  const growY = spanY(even) / spanY(start)
+  const midY = (ink) => (ink.magenta.y0 + ink.magenta.y1) / 2
+  check('an east grip drag scales both axes evenly', growX > 1.2 && Math.abs(growX - growY) < 0.08, JSON.stringify({ growX, growY }))
+  check('the even side drag keeps the box centred on the other axis', Math.abs(midY(even) - midY(start)) <= 3, JSON.stringify({ even: even.magenta, start: start.magenta }))
+  // The anchor is the padded box edge, so the ink's own left edge moves by the padding times (factor - 1) at most.
+  check('the even side drag keeps the opposite side', Math.abs(even.magenta.x0 - start.magenta.x0) <= 0.1 * spanX(start) && even.magenta.x1 - start.magenta.x1 > 0.2 * spanX(start), JSON.stringify({ even: even.magenta, start: start.magenta }))
+  check('the even drag leaves other ink alone', JSON.stringify(even.cyan) === JSON.stringify(start.cyan))
+  await press('Control+z')
+  check('undo reverts the even scale', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
 
   // A second pointer must not hijack a live drag: a foreign pointerdown/move/up on the box mid-drag is ignored,
   // so the drag stays one move and one undo step.

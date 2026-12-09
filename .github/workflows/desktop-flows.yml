@@ -28,6 +28,9 @@ on:
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-ai-actions-flow.mjs'
       - 'fanotes/scripts/check-ai-menu-overlap-electron.mjs'
+      - 'fanotes/scripts/check-ai-construct*.mjs'
+      - 'fanotes/src/lib/aiConstruct/**'
+      - 'fanotes/src/components/AiConstruction*.tsx'
       - 'fanotes/src/lib/aiMenuBridge.ts'
       - 'fanotes/src/lib/spellingCorrections.ts'
       - 'fanotes/src/components/PdfPictureMenu.tsx'
@@ -324,6 +327,8 @@ jobs:
         run: npm run check:ocr-throttle || { echo "::warning::ocr throttle check failed once; retrying"; npm run check:ocr-throttle; }
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)
         run: npm run check:ai-actions-flow || { echo "::warning::ai actions flow failed once; retrying"; npm run check:ai-actions-flow; }
+      - name: AI constructions (plan DSL and geometry, ghost placement at true cm, construction layer, one undo step)
+        run: npm run check:ai-construct && (npm run check:ai-construct-flow || { echo "::warning::ai construct flow failed once; retrying"; npm run check:ai-construct-flow; })
       - name: AI menu never stacks on another menu (spelling suggestions, page menu, table toolbar; merged AI entry)
         run: npm run check:ai-menu-overlap || { echo "::warning::ai menu overlap failed once; retrying"; npm run check:ai-menu-overlap; }
       - name: AI providers (keys survive restart, update and reset; AI card inside the window and draggable; default, order, fallback; subscription CLIs)

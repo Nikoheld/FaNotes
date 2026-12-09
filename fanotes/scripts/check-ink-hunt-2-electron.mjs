@@ -2,8 +2,8 @@
 //   Profile 1 (a note with an ordinary, a construction and a locked-layer stroke):
 //     - drawing onto a locked active layer adds nothing and shows "Ebene ist gesperrt"; the active layer is saved with the next save
 //     - "Färben" repaints ordinary strokes only; construction strokes keep their layer colour
-//     - lasso stretch (east grip) and nudge on a mixed selection at several zooms: exact linear map, nothing but the
-//       points changes, the locked-layer stroke stays untouched, undo restores everything
+//     - lasso Shift-stretch and even scale (east grip) and nudge on a mixed selection at several zooms: exact linear map,
+//       nothing but the points changes, the locked-layer stroke stays untouched, undo restores everything
 //   Profile 2 (pen width 0.4):
 //     - the saved width stays 0.4 at 45 %, 100 % and the largest zoom, pressure is kept, the painted weight follows the zoom
 //     - pen hover draws and erases nothing and the tip writes afterwards (the eraser end: check-pen-eraser-end.mjs)
@@ -169,7 +169,6 @@ try {
     // ---- Stretch and nudge on a mixed selection at several zooms ----
     const sameExceptPoints = (a, b) => JSON.stringify({ ...a, points: undefined }) === JSON.stringify({ ...b, points: undefined }) && a.points.length === b.points.length
       && a.points.every((p, k) => p.pressure === b.points[k].pressure && p.t === b.points[k].t && p.y === b.points[k].y)
-    const scaled = (stroke, k) => ({ ...stroke, points: stroke.points.map((p) => ({ ...p, x: Math.round(p.x * k * 1e7) / 1e7 })) })
     const sameAll = (a, b) => JSON.stringify(a) === JSON.stringify(b)
     for (const target of [0.45, 1, 3, 8]) {
       const reached = await t.zoomTo(target)
@@ -181,18 +180,27 @@ try {
       await t.focusBoard()
       await page.keyboard.press('Control+a')
       await sleep(600)
-      const before = inkOf(await settled(notePath))
-      const selection = await page.evaluate(() => { const e = document.querySelector('.lw-selection-rect.is-editable'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
-      check(`${label}: select all takes the ordinary and the construction stroke`, Boolean(selection))
-      if (!selection) continue
-      const grip = await page.evaluate(() => { const r = document.querySelector('.lw-selection-scale.is-e')?.getBoundingClientRect(); return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null })
-      const inView = grip && grip.x + selection.w * 0.4 < 1400 && grip.x > 0 && grip.y > 0 && grip.y < 980
-      if (inView) {
+      // Shift + east grip stretches x only (the free stretch); the plain east grip scales both axes evenly.
+      for (const mode of ['shift', 'even']) {
+        if (mode === 'even') {
+          await t.focusBoard()
+          await page.keyboard.press('Control+a')
+          await sleep(600)
+        }
+        const beforeDoc = await settled(notePath)
+        const before = inkOf(beforeDoc)
+        const selection = await page.evaluate(() => { const e = document.querySelector('.lw-selection-rect.is-editable'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+        check(`${label} ${mode}: select all takes the ordinary and the construction stroke`, Boolean(selection))
+        if (!selection) continue
+        const grip = await page.evaluate(() => { const r = document.querySelector('.lw-selection-scale.is-e')?.getBoundingClientRect(); return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null })
+        const inView = grip && grip.x + selection.w * 0.4 < 1400 && grip.x > 0 && grip.y > 0 && grip.y < 980
+        if (!inView) continue
         const target = { x: grip.x + selection.w * 0.4, y: grip.y }
-        await t.pointer('mouseMoved', grip, { buttons: 0 })
-        await t.pointer('mousePressed', grip, { buttons: 1, clickCount: 1 })
-        for (const next of t.steps(grip, target, 12).slice(1)) { await t.pointer('mouseMoved', next, { buttons: 1 }); await sleep(20) }
-        await t.pointer('mouseReleased', target, { buttons: 0, clickCount: 1 })
+        const modifiers = mode === 'shift' ? 8 : 0
+        await t.pointer('mouseMoved', grip, { buttons: 0, modifiers })
+        await t.pointer('mousePressed', grip, { buttons: 1, clickCount: 1, modifiers })
+        for (const next of t.steps(grip, target, 12).slice(1)) { await t.pointer('mouseMoved', next, { buttons: 1, modifiers }); await sleep(20) }
+        await t.pointer('mouseReleased', target, { buttons: 0, clickCount: 1, modifiers })
         const after = await wait(() => { const doc = inkOf(saved(notePath)); return doc.plain && !sameAll(doc.plain.points, before.plain.points) ? doc : null }) ?? inkOf(saved(notePath))
         // x' = shift + factor * x, solved from the first and last point of the ordinary stroke.
         const p0 = before.plain.points[0].x
@@ -202,14 +210,31 @@ try {
         const factor = (after.plain.points.at(-1).x - after.plain.points[0].x) / (p1 - p0) / layout
         const shift = after.plain.points[0].x / layout - factor * p0
         const linear = (kind) => after[kind].points.every((p, k) => Math.abs(p.x / layout - (shift + factor * before[kind].points[k].x)) < 1e-9)
-        check(`${label}: the stretch grows the box (factor ${factor.toFixed(2)})`, factor > 1.05 && factor < 1.6, String(factor))
-        check(`${label}: both strokes are the same exact linear map, only x moved`, linear('plain') && linear('open') && sameExceptPoints(after.plain, before.plain) && sameExceptPoints(after.open, before.open), `factor ${factor} shift ${shift}`)
-        check(`${label}: layer, colour and width of the construction stroke are kept`, after.open.layerId === 'open' && after.open.construction === true && after.open.color === '#9aa3b0' && after.open.baseWidth === 2)
-        check(`${label}: the stroke on the locked layer is untouched (layout scale ${layout.toFixed(3)} at most)`, sameAll(scaled(after.locked, 1 / layout), scaled(before.locked, 1)), JSON.stringify([after.locked.points[0], before.locked.points[0]]))
+        // The same page re-layout can rescale y too (seen at 45 %); the locked stroke measures it.
+        const layoutY = after.locked.points[0].y / before.locked.points[0].y
+        const scaledXY = (stroke, kx, ky) => ({ ...stroke, points: stroke.points.map((p) => ({ ...p, x: Math.round(p.x * kx * 1e7) / 1e7, y: Math.round(p.y * ky * 1e7) / 1e7 })) })
+        if (mode === 'shift') {
+          check(`${label}: the Shift stretch grows the box (factor ${factor.toFixed(2)})`, factor > 1.05 && factor < 1.6, String(factor))
+          check(`${label}: with Shift both strokes are the same exact linear map, only x moved`, linear('plain') && linear('open') && sameExceptPoints(after.plain, before.plain) && sameExceptPoints(after.open, before.open), `factor ${factor} shift ${shift}`)
+        } else {
+          // y' = centre + factor * (y - centre) with the same factor: the box stays centred vertically.
+          // Select all takes every stroke but the one on the locked layer (index 2); the box is centred on all of them.
+          const ys = (beforeDoc.strokes ?? []).filter((_, index) => index !== 2).flatMap((stroke) => stroke.points.map((p) => p.y))
+          const centre = (after.plain.points[0].y / layoutY - factor * before.plain.points[0].y) / (1 - factor)
+          const evenY = (kind) => after[kind].points.every((p, k) => Math.abs(p.y / layoutY - (centre + factor * (before[kind].points[k].y - centre))) < 1e-7)
+          const kept = (a, b) => JSON.stringify({ ...a, points: undefined }) === JSON.stringify({ ...b, points: undefined }) && a.points.length === b.points.length
+            && a.points.every((p, k) => p.pressure === b.points[k].pressure && p.t === b.points[k].t)
+          check(`${label}: the even scale grows the box (factor ${factor.toFixed(2)})`, factor > 1.05 && factor < 1.6, String(factor))
+          check(`${label}: the even scale maps x and y by the same factor`, linear('plain') && linear('open') && evenY('plain') && evenY('open') && kept(after.plain, before.plain) && kept(after.open, before.open), `factor ${factor} centre ${centre}`)
+          check(`${label}: the even scale keeps the box centred vertically`, Math.abs(centre - (Math.min(...ys) + Math.max(...ys)) / 2) < 0.005, `centre ${centre} ink ${Math.min(...ys)}..${Math.max(...ys)} layoutY ${layoutY}`)
+        }
+        check(`${label} ${mode}: layer, colour and width of the construction stroke are kept`, after.open.layerId === 'open' && after.open.construction === true && after.open.color === '#9aa3b0' && after.open.baseWidth === 2)
+        check(`${label} ${mode}: the stroke on the locked layer is untouched (layout scale ${layout.toFixed(3)} x ${layoutY.toFixed(3)} at most)`, sameAll(scaledXY(after.locked, 1 / layout, 1 / layoutY), scaledXY(before.locked, 1, 1)), JSON.stringify([after.locked.points[0], before.locked.points[0]]))
         await t.focusBoard()
         await page.keyboard.press('Control+z')
-        const undone = await wait(() => { const doc = inkOf(saved(notePath)); return sameAll(scaled(doc.plain, 1 / layout), scaled(before.plain, 1)) ? doc : null }) ?? inkOf(saved(notePath))
-        check(`${label}: undo gives the original ink back`, sameAll(scaled(undone.plain, 1 / layout), scaled(before.plain, 1)) && sameAll(scaled(undone.open, 1 / layout), scaled(before.open, 1)) && sameAll(scaled(undone.locked, 1 / layout), scaled(before.locked, 1)))
+        const restored = (doc, kind) => sameAll(scaledXY(doc[kind], 1 / layout, 1 / layoutY), scaledXY(before[kind], 1, 1))
+        const undone = await wait(() => { const doc = inkOf(saved(notePath)); return restored(doc, 'plain') ? doc : null }) ?? inkOf(saved(notePath))
+        check(`${label} ${mode}: undo gives the original ink back`, restored(undone, 'plain') && restored(undone, 'open') && restored(undone, 'locked'))
       }
       // Move with the arrow keys (works at every zoom, also where the grip is off screen).
       await t.focusBoard()

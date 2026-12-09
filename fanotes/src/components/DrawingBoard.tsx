@@ -105,6 +105,10 @@ import {
   type ConstructionLayer,
 } from '../lib/constructionLayers'
 import { registerConstructionCommands } from '../lib/constructionCommands'
+import { registerConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
+import type { ConstructionDrawing } from '../lib/aiConstruct/drawing'
+import { AI_CONSTRUCTION_LAYER_NAME, constructionInk, drawingExtent } from '../lib/aiConstruct/ink'
+import { AiConstructionGhost } from './AiConstructionGhost'
 import { ConstructionLayersPanel, layerLabel } from './ConstructionLayersPanel'
 import { midpointMarkSegments, midpointMarkWidth, midpointOf, snapMidpointTap } from '../lib/inkMidpoint'
 import { ART_COLOR_CHOICES, PEN_COLOR_CHOICES, QUICK_ART_COLOR_CHOICES, migratePenColor, migrateRecentColors } from '../lib/inkPalette'
@@ -489,6 +493,7 @@ import {
   mmToNorm,
   nearestInkPoint,
   normToMm,
+  pxPerMmOnDisplay,
   nudgePose,
   parallelArrowDirection,
   placeEdgeThroughPoints,
@@ -10174,6 +10179,88 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     toggleAllConstructionVisibility: () => updateDraftingSettings({ showConstruction: !draftingSettingsRef.current.showConstruction }),
   }), [commitLayers, setLayerVisible, updateDraftingSettings])
 
+  // ── AI construction ("Konstruieren", lib/aiConstruct) ─────────────────────────────────────────────
+  // The AI card hands over a finished drawing; the ghost follows the pointer and one click places all of it as ONE
+  // undo step (with the "KI-Konstruktion" layer when it had to be created).
+  const [aiPlacement, setAiPlacement] = useState<{ drawing: ConstructionDrawing; scale: number; finish: (result: PlacementResult) => void } | null>(null)
+  const aiPlacementRef = useRef(aiPlacement)
+  aiPlacementRef.current = aiPlacement
+  const aiPenRef = useRef({ color: penColor, width: penWidth })
+  aiPenRef.current = { color: penColor, width: penWidth }
+  const placeAiConstruction = useCallback((drawing: ConstructionDrawing, scale: number, at: { x: number; y: number }): PlacementResult => {
+    const extentNow = drawingExtent(drawing, { sourceWidth: sourceWidthRef.current, sourceHeight: sourceHeightRef.current, display: readDraftingDisplay(), scale })
+    // A figure that reaches below the page makes room first (like the compass); positions are kept in source px across the grow.
+    const centerPx = { x: at.x * sourceWidthRef.current, y: Math.max(at.y, extentNow.height / 2) * sourceHeightRef.current }
+    if (at.y + extentNow.height / 2 > 1) ensureWriteRoom(at.y + extentNow.height / 2 + 0.01)
+    const sw = sourceWidthRef.current
+    const sh = sourceHeightRef.current
+    const display = readDraftingDisplay()
+    const extent = drawingExtent(drawing, { sourceWidth: sw, sourceHeight: sh, display, scale })
+    const fit = (value: number, size: number) => (size >= 1 ? 0.5 : Math.min(1 - size / 2, Math.max(size / 2, value)))
+    const center = { x: fit(centerPx.x / sw, extent.width), y: extent.height >= 1 ? extent.height / 2 : Math.min(1 - extent.height / 2, Math.max(extent.height / 2, centerPx.y / sh)) }
+    // The construction layer: reuse "KI-Konstruktion", else create it (the active layer stays the user's).
+    const layersBefore = layersRef.current
+    const names = new Set([AI_CONSTRUCTION_LAYER_NAME, translateUiText(AI_CONSTRUCTION_LAYER_NAME)])
+    let layers = layersBefore
+    let layer = layers.find((candidate) => names.has(candidate.name))
+    if (!layer) {
+      const created = addLayer(layers, translateUiText(AI_CONSTRUCTION_LAYER_NAME))
+      if (created) { layers = created.layers; layer = created.layers.find((candidate) => candidate.id === created.id) }
+    }
+    if (layer && !layer.visible) layers = patchLayer(layers, layer.id, { visible: true })
+    const target = layer ?? layers.find((candidate) => candidate.id === activeLayerRef.current) ?? layers[0]
+    const pieces = constructionInk(drawing, {
+      center, sourceWidth: sw, sourceHeight: sh, display, scale,
+      pen: aiPenRef.current,
+      construction: { layerId: target?.id ?? DEFAULT_CONSTRUCTION_LAYER_ID, color: target?.color ?? draftingSettingsRef.current.constructionColor },
+      time: Math.round(performance.now()),
+    })
+    if (!pieces.length) return { placed: false }
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    for (const { stroke } of pieces) strokesRef.current.push(stroke as InkStroke)
+    pushInkUndoStep(undoRef.current, snapshot)
+    if (layers !== layersBefore) {
+      // Undo of this step brings the layer list back as it was (the new layer goes with the strokes).
+      layerStepsRef.current.set(snapshot, { layers: layersBefore, active: activeLayerRef.current })
+      commitLayers(layers, { scope: 'note' })
+      setConstructionView({ layers: layers.map((entry) => ({ id: entry.id, visible: entry.visible, color: entry.color })) })
+    }
+    redoRef.current = []
+    committedCanvasDirtyRef.current = true
+    bumpInkRevision({ updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+    scheduleRedraw()
+    return {
+      placed: true,
+      strokes: pieces.length,
+      // Only while this placement is still the latest step: never undo something the user did afterwards.
+      undo: () => {
+        if (undoRef.current.at(-1) !== snapshot) return false
+        undo()
+        return true
+      },
+    }
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitLayers, ensureWriteRoom, readDraftingDisplay, scheduleRedraw, setDirty, undo, updateHistoryState])
+
+  useEffect(() => registerConstructionBoard({
+    room: () => {
+      const display = readDraftingDisplay()
+      const widthMm = normToMm(1, sourceWidthRef.current)
+      const heightMm = display.height / Math.max(1e-6, pxPerMmOnDisplay(sourceWidthRef.current, display))
+      return { width: Math.max(10, widthMm - 16), height: Math.max(10, heightMm - 16) }
+    },
+    place: (drawing, options) => new Promise<PlacementResult>((resolve) => {
+      aiPlacementRef.current?.finish({ placed: false })
+      setAiPlacement({ drawing, scale: options.scale, finish: resolve })
+    }),
+  }), [readDraftingDisplay])
+  // A board that goes away (another note) ends an open placement.
+  useEffect(() => () => aiPlacementRef.current?.finish({ placed: false }), [])
+
   /** Arrow keys move the selected ink by a small step (Shift: bigger); one undo step per burst of key presses. */
   const nudgeSelectedInk = useCallback((dx: number, dy: number) => {
     const indexes = actionableSelection()
@@ -12820,6 +12907,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 onResetParallel={resetParallelShift}
               />
             )}
+            {aiPlacement && (
+              <AiConstructionGhost
+                drawing={aiPlacement.drawing}
+                scale={aiPlacement.scale}
+                sourceWidth={sourceWidth}
+                // The element the ink's 0–1 coordinates refer to: the same one readDraftingDisplay measures.
+                sheet={() => {
+                  const surface = surfaceRef.current
+                  const canvas = canvasRef.current
+                  const paper = inline ? (surface?.closest('.unified-paper') ?? canvas?.closest('.unified-paper') ?? null) as HTMLElement | null : null
+                  return paper ?? surface ?? canvas
+                }}
+                onPlace={(center) => {
+                  const current = aiPlacementRef.current
+                  if (!current) return
+                  setAiPlacement(null)
+                  current.finish(placeAiConstruction(current.drawing, current.scale, center))
+                }}
+                onCancel={() => {
+                  const current = aiPlacementRef.current
+                  setAiPlacement(null)
+                  current?.finish({ placed: false })
+                }}
+              />
+            )}
             {sectionBands}
             {sectionTitleBands}
             <div className="lw-page-overlay" ref={pageOverlayRef}>
@@ -12892,7 +13004,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                     drag.shift = { dx, dy }
                   } else {
                     drag.applied = resizeInkRect(drag.origin, drag.handle, dx, dy, {
-                      keepProportions: event.shiftKey,
+                      freeStretch: event.shiftKey,
                       pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
                     })
                     event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.applied.scaleX, drag.applied.scaleY)
@@ -12916,7 +13028,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 if (!drag.committed) return
                 // Past the opposite side the box mirrors; the cursor follows the flipped grip.
                 drag.target = resizeInkRect(drag.origin, drag.handle, dx, dy, {
-                  keepProportions: event.shiftKey,
+                  freeStretch: event.shiftKey,
                   pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
                 })
                 event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.target.scaleX, drag.target.scaleY)
@@ -12931,7 +13043,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
                 : selectionPurpose === 'edit' ? 'Ziehen zum Verschieben' : 'Wird konvertiert'}</span>
               {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_HANDLES.map((handle) => (
-                <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title={handle.length === 2 ? 'Ecke ziehen zum Skalieren, über die andere Seite hinaus spiegelt · Umschalt behält das Seitenverhältnis' : 'Seite ziehen zum Strecken, über die andere Seite hinaus spiegelt'} />
+                <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title='Ziehen skaliert gleichmässig · Umschalt streckt frei · über die andere Seite hinaus spiegelt' />
               ))}
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>

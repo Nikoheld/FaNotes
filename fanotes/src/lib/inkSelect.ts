@@ -319,19 +319,22 @@ const PROPORTION_SNAP = 0.06
 const signOf = (value: number) => (value < 0 ? -1 : 1)
 
 /**
- * The box after `handle` was dragged by (dx, dy), Word style.
- * Corner grips change both sides, side grips one. Dragging a grip past the opposite side mirrors
- * the selection on that axis and it grows again from there (a negative scale).
- * A corner drag close to the diagonal snaps to the original proportions; `keepProportions` (Shift)
- * always keeps them, and then the box mirrors on both axes once the pointer passes the anchor.
- * The box stays on the page (x 0..1, y 0..8).
+ * The box after `handle` was dragged by (dx, dy).
+ * By default every grip scales evenly (the proportions are kept), like a picture with a locked aspect ratio:
+ * - a corner follows the pointer projected onto the box diagonal; the opposite corner stays put;
+ * - a side grip takes its factor from the dragged axis and applies it to both axes: the opposite side stays put
+ *   and the box stays centred on the other axis.
+ * Dragging past the opposite side mirrors both axes (one negative factor) and the box grows again from there.
+ * `freeStretch` (Shift) gives the free resize: a side grip stretches its own axis only, a corner follows the
+ * pointer on both axes (snapping to the proportions near the diagonal) and mirrors only the axis it crossed.
+ * The box stays on the page (x 0..1, y 0..8) on both axes and never shrinks below MIN_RESIZE_SIDE.
  */
 export const resizeInkRect = (
   origin: InkSelectRect,
   handle: InkSelectHandle,
   dx: number,
   dy: number,
-  options: { keepProportions?: boolean; pageAspect?: number } = {},
+  options: { freeStretch?: boolean; pageAspect?: number } = {},
 ): InkSelectResize => {
   const width = Math.max(origin.width, MIN_RESIZE_SIDE)
   const height = Math.max(origin.height, MIN_RESIZE_SIDE)
@@ -339,31 +342,49 @@ export const resizeInkRect = (
   const east = handle === 'ne' || handle === 'e' || handle === 'se'
   const north = handle === 'nw' || handle === 'n' || handle === 'ne'
   const south = handle === 'sw' || handle === 's' || handle === 'se'
-  const anchorX = west ? origin.x + width : origin.x
-  const anchorY = north ? origin.y + height : origin.y
+  const horizontal = west || east
+  const vertical = north || south
+  const corner = horizontal && vertical
+  const even = !options.freeStretch
+  // An even side drag scales the cross axis around the box centre.
+  const centredX = even && !horizontal
+  const centredY = even && !vertical
+  const anchorX = centredX ? origin.x + origin.width / 2 : west ? origin.x + width : origin.x
+  const anchorY = centredY ? origin.y + origin.height / 2 : north ? origin.y + height : origin.y
   const rawX = west ? (width - dx) / width : east ? (width + dx) / width : 1
   const rawY = north ? (height - dy) / height : south ? (height + dy) / height : 1
   // How far the moving side may go before it leaves the page, for a factor with this sign.
-  const limitX = (sign: number) => axisLimit(anchorX, width, (west ? -1 : 1) * sign, 0, 1, sign > 0)
-  const limitY = (sign: number) => axisLimit(anchorY, height, (north ? -1 : 1) * sign, 0, 8, sign > 0)
+  // A centred axis grows both ways, so the nearer page edge limits it, whatever the sign.
+  const centredLimit = (anchor: number, size: number, low: number, high: number) => (
+    Math.max(1, Math.max(MIN_RESIZE_SIDE, 2 * Math.min(anchor - low, high - anchor)) / size)
+  )
+  const limitX = (sign: number) => centredX
+    ? centredLimit(anchorX, width, 0, 1)
+    : axisLimit(anchorX, width, (west ? -1 : 1) * sign, 0, 1, sign > 0)
+  const limitY = (sign: number) => centredY
+    ? centredLimit(anchorY, height, 0, 8)
+    : axisLimit(anchorY, height, (north ? -1 : 1) * sign, 0, 8, sign > 0)
   const minX = MIN_RESIZE_SIDE / width
   const minY = MIN_RESIZE_SIDE / height
   let scaleX = 1
   let scaleY = 1
-  const corner = (west || east) && (north || south)
-  if (corner && options.keepProportions) {
-    // The pointer projected onto the box diagonal (in page pixels): one signed factor for both axes.
-    const aspect = options.pageAspect ?? DEFAULT_PAGE_ASPECT
-    const wx = width * width
-    const wy = height * height * aspect * aspect
-    const shared = (rawX * wx + rawY * wy) / (wx + wy)
+  if (even) {
+    // One signed factor for both axes: a corner projects the pointer onto the box diagonal (in page pixels),
+    // a side grip takes the factor of the axis it moves.
+    let shared = horizontal ? rawX : rawY
+    if (corner) {
+      const aspect = options.pageAspect ?? DEFAULT_PAGE_ASPECT
+      const wx = width * width
+      const wy = height * height * aspect * aspect
+      shared = (rawX * wx + rawY * wy) / (wx + wy)
+    }
     const sign = signOf(shared)
     const size = Math.max(minX, minY, Math.min(Math.abs(shared), limitX(sign), limitY(sign)))
     scaleX = sign * size
     scaleY = sign * size
   } else {
-    if (west || east) scaleX = signOf(rawX) * Math.max(minX, Math.min(Math.abs(rawX), limitX(signOf(rawX))))
-    if (north || south) scaleY = signOf(rawY) * Math.max(minY, Math.min(Math.abs(rawY), limitY(signOf(rawY))))
+    if (horizontal) scaleX = signOf(rawX) * Math.max(minX, Math.min(Math.abs(rawX), limitX(signOf(rawX))))
+    if (vertical) scaleY = signOf(rawY) * Math.max(minY, Math.min(Math.abs(rawY), limitY(signOf(rawY))))
     if (corner && Math.abs(Math.abs(scaleX) - Math.abs(scaleY)) <= PROPORTION_SNAP * Math.max(Math.abs(scaleX), Math.abs(scaleY))) {
       const size = Math.max(minX, minY, Math.min(
         (Math.abs(scaleX) + Math.abs(scaleY)) / 2,
@@ -374,14 +395,16 @@ export const resizeInkRect = (
       scaleY = signOf(scaleY) * size
     }
   }
+  const spanX = (centredX ? origin.width : width) * Math.abs(scaleX)
+  const spanY = (centredY ? origin.height : height) * Math.abs(scaleY)
   const farX = anchorX + (west ? -width : width) * scaleX
   const farY = anchorY + (north ? -height : height) * scaleY
   return {
     rect: {
-      x: west || east ? Math.min(anchorX, farX) : origin.x,
-      y: north || south ? Math.min(anchorY, farY) : origin.y,
-      width: west || east ? Math.abs(farX - anchorX) : origin.width,
-      height: north || south ? Math.abs(farY - anchorY) : origin.height,
+      x: horizontal ? Math.min(anchorX, farX) : centredX ? anchorX - spanX / 2 : origin.x,
+      y: vertical ? Math.min(anchorY, farY) : centredY ? anchorY - spanY / 2 : origin.y,
+      width: horizontal ? Math.abs(farX - anchorX) : centredX ? spanX : origin.width,
+      height: vertical ? Math.abs(farY - anchorY) : centredY ? spanY : origin.height,
     },
     anchorX,
     anchorY,

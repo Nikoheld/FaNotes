@@ -168,6 +168,8 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Accessibility / advanced settings | `src/components/SettingsModal.tsx` | `id: 'accessibility'` |
 | AI panel | `src/components/AiPanel.tsx` | `AiPanel` |
 | AI provider browser | `src/lib/aiProviderBrowser.ts` | `transformWithBrowserAi` |
+| AI action "Konstruieren" (plan DSL, geometry, ink at true cm) | `src/lib/aiConstruct/plan.ts` | `export const evaluatePlan` |
+| AI construction placement ghost | `src/components/AiConstructionGhost.tsx` | `data-ai-construction-ghost` |
 | Formatting toolbar | `src/components/FormattingToolbar.tsx` | `FormattingToolbar` |
 | Markdown editor | `src/components/MarkdownEditor.tsx` | `MarkdownEditorHandle` |
 | Markdown preview | `src/components/MarkdownPreview.tsx` | `MarkdownPreview` |

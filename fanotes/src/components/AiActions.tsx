@@ -1,6 +1,6 @@
 import {
   BookOpenCheck, Check, CircleAlert, CircleHelp, Copy, Expand, Highlighter, Languages, Layers, Link2, ListChecks, ListTree, LoaderCircle,
-  MoreHorizontal, Pencil, Plus, RefreshCw, ScanText, Send, Settings2, Shrink, Smile, Sparkles, SpellCheck2, Trash2, WandSparkles, X, Lightbulb, Baby, TextQuote,
+  MoreHorizontal, Pencil, Plus, RefreshCw, ScanText, Send, Settings2, Shrink, Smile, Sparkles, SpellCheck2, Trash2, WandSparkles, X, Lightbulb, Baby, TextQuote, DraftingCompass,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSettings } from '../types'
@@ -21,6 +21,10 @@ import { appendQuestionCard } from '../lib/flashcards'
 import type { MarkdownEditorHandle } from './MarkdownEditor'
 import { MarkdownPreview } from './MarkdownPreview'
 import { keyOf } from '../lib/shortcutGuards'
+import { constructionBoard } from '../lib/aiConstruct/bridge'
+import { fitScale } from '../lib/aiConstruct/ink'
+import { constructRetryPrompt } from '../lib/aiConstruct/prompt'
+import { AiConstructionPreview } from './AiConstructionPreview'
 
 type Anchor = { left: number; top: number; bottom: number }
 type Target = {
@@ -56,6 +60,12 @@ type Session = {
   truncated?: boolean
   /** Set when a fallback provider answered (the provider shown quietly in the card). */
   answeredBy?: { provider: string; fallbackFrom: string }
+  /** Construct: the change asked for after a result; the model's second try at an invalid plan; the ghost is on the page. */
+  refine?: string
+  fixing?: boolean
+  placing?: boolean
+  /** Construct: placed smaller than true size because it does not fit (1 = true size). */
+  scale?: number
 }
 
 type Menu = { anchor: Anchor; target: Target; mode: 'pill' | 'list' }
@@ -66,7 +76,7 @@ const ICONS: Record<AiActionIcon, ReactNode> = {
   spell: <SpellCheck2 size={15} />, sparkles: <WandSparkles size={15} />, shorter: <Shrink size={15} />, longer: <Expand size={15} />, tone: <Smile size={15} />,
   simple: <Baby size={15} />, translate: <Languages size={15} />, explain: <Lightbulb size={15} />, summary: <TextQuote size={15} />, question: <CircleHelp size={15} />,
   cards: <Layers size={15} />, quiz: <ListChecks size={15} />, structure: <ListTree size={15} />, links: <Link2 size={15} />, highlight: <Highlighter size={15} />,
-  transcribe: <ScanText size={15} />, custom: <Sparkles size={15} />,
+  transcribe: <ScanText size={15} />, construct: <DraftingCompass size={15} />, custom: <Sparkles size={15} />,
 }
 
 const PILL_NOTE = ['fix', 'clarity', 'shorter', 'explain', 'ask']
@@ -76,6 +86,10 @@ const AUTO_INSERT_KEY = 'fanotes.ai.autoInsert.v1'
 const MIN_TEXT = 2
 
 const english = () => getUiLanguage() === 'en'
+/** The user has to type something first: a question, or a construction task when there is no selected task to use. */
+const needsTyping = (def: AiActionDef, target: Target, instruction: string | undefined) => !instruction?.trim()
+  && (Boolean(def.needsInput) || (def.kind === 'construct' && target.scope !== 'selection' && target.source !== 'ink'))
+const hasDrawingBoard = () => constructionBoard() !== null
 const label = (pair: readonly [string, string]) => pair[english() ? 1 : 0]
 
 const sourceOf = (node: Node | null): 'note' | 'pdf' | null => {
@@ -140,6 +154,7 @@ const errorText = (reason: string): string => ({
   'content-lost': uiText('Das Ergebnis hat Inhalt weggelassen und wurde verworfen. Nichts wurde geändert.', 'The result left out content and was discarded. Nothing was changed.'),
   'too-long': uiText('Der Text ist für eine Aktion zu lang. Markiere einen kürzeren Abschnitt und versuche es erneut.', 'The text is too long for one action. Select a shorter section and try again.'),
   'empty-input': uiText('Wähle Text aus oder öffne eine Notiz mit Inhalt.', 'Select some text or open a note with content.'),
+  plan: uiText('Die AI hat keinen gültigen Konstruktionsplan geliefert. Versuch es noch einmal oder formuliere die Aufgabe genauer.', 'The AI did not deliver a valid construction plan. Try again or state the task more precisely.'),
 }[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
 
 export function AiActions({
@@ -350,7 +365,7 @@ export function AiActions({
       const doc = target.doc
       const input: RunInput = {
         def, source: target.source, editable: target.editable, scope: target.scope, text, title: props.title,
-        option: base.option, instruction: base.instruction.trim() || undefined, previous: extra.previous,
+        option: base.option, instruction: base.instruction.trim() || undefined, previous: extra.previous, refine: base.refine,
         hasImage: Boolean(target.imageDataUrl),
         labels: { answer: uiText('Antwort', 'Answer'), quiz: uiText('Quiz', 'Quiz') },
         ...(target.scope === 'selection' && doc ? { before: doc.slice(Math.max(0, target.from - 500), target.from), after: doc.slice(target.to, target.to + 500) } : {}),
@@ -380,6 +395,28 @@ export function AiActions({
         return
       }
       interpreted = interpretResult(input, prepared, result.text)
+      let finalText = result.text
+      if (interpreted.kind === 'error' && interpreted.reason === 'plan') {
+        // One more try: the model sees its plan and what was wrong with it.
+        patch(id, { fixing: true, raw: '', phase: undefined })
+        rawRef.current = ''
+        const again = startAiRun({ connection, fallbacks: fallbackAiConnections(settingsRef.current, connection), system: prepared.system, prompt: constructRetryPrompt(prepared.prompt, result.text, interpreted.detail ?? ''), imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
+          rawRef.current = streamed
+          if (!frameRef.current) frameRef.current = window.setTimeout(() => { frameRef.current = 0; if (id === idRef.current) patch(id, { raw: rawRef.current, phase: 'generating' }) }, 90)
+        }, (phase) => { if (id === idRef.current) patch(id, { phase }) })
+        handleRef.current = again
+        const second = await again.done
+        if (id !== idRef.current) return
+        window.clearTimeout(frameRef.current); frameRef.current = 0
+        finalText = second.text
+        interpreted = interpretResult(input, prepared, second.text)
+      }
+      if (interpreted.kind === 'error' && interpreted.reason === 'plan') { patch(id, { status: 'error', raw: finalText, fixing: false, error: `${errorText('plan')} (${interpreted.detail ?? ''})` }); return }
+      if (interpreted.kind === 'construct') {
+        const room = constructionBoard()?.room()
+        patch(id, { status: 'done', raw: finalText, result: interpreted, fixing: false, picked: new Set(), scale: room ? fitScale(interpreted.drawing, room) : 1, truncated: result.truncated, answeredBy: result.fallbackFrom ? { provider: result.provider, fallbackFrom: result.fallbackFrom } : undefined })
+        return
+      }
       if (result.truncated && interpreted.kind === 'edit') interpreted = { kind: 'error', reason: 'format' }
       const picked = new Set<number>(
         interpreted.kind === 'edit' ? hunksOf(interpreted.segments).map((hunk) => hunk.id)
@@ -403,7 +440,7 @@ export function AiActions({
     setMenu(null); setPill(null)
     const id = ++idRef.current
     const needsOption = Boolean(def.option) && options.option === undefined
-    const needsText = Boolean(def.needsInput) && !options.instruction?.trim()
+    const needsText = needsTyping(def, target, options.instruction)
     const base: Session = { id, def, target, option: options.option ?? def.option?.fallback, instruction: options.instruction ?? '', status: 'input', raw: '', picked: new Set() }
     setSession(base)
     if (needsOption || needsText) return
@@ -414,7 +451,8 @@ export function AiActions({
     if (!session) return
     cancelRun()
     const id = ++idRef.current
-    const base: Session = { ...session, id, instruction: refine || session.instruction, status: 'running', error: undefined }
+    const construct = session.def.kind === 'construct'
+    const base: Session = { ...session, id, instruction: construct ? session.instruction : refine || session.instruction, refine: construct ? refine || undefined : session.refine, status: 'running', error: undefined, placing: false }
     setSession(base)
     void execute(id, base, refine ? { previous: session.raw } : {})
   }
@@ -449,6 +487,21 @@ export function AiActions({
     if (!current || current.id !== id || current.status !== 'done' || !current.result) return
     const { result, target, def, picked } = current
     let ok = false
+    if (result.kind === 'construct') {
+      const board = constructionBoard()
+      if (!board) { propsRef.current.toast(uiText('Öffne eine Seite mit Stiftebene, um die Konstruktion einzufügen.', 'Open a page with an ink layer to insert the construction.'), 'error'); return }
+      // The card steps aside while the ghost follows the pointer; Esc brings it back.
+      patch(id, { placing: true })
+      void board.place(result.drawing, { scale: current.scale ?? 1 }).then((placed) => {
+        if (sessionRef.current?.id !== id) return
+        if (!placed.placed) { patch(id, { placing: false }); return }
+        cancelRun(); setSession(null)
+        propsRef.current.toast(uiText('Konstruktion eingefügt.', 'Construction inserted.'), 'success', { label: uiText('Rückgängig', 'Undo'), run: () => {
+          if (!placed.undo()) propsRef.current.toast(uiText('Die Seite wurde seitdem geändert. Mit Strg+Z gehst du Schritt für Schritt zurück.', 'The page changed since. Use Ctrl+Z to step back.'), 'info')
+        } })
+      })
+      return
+    }
     if (result.kind === 'edit') {
       if (!picked.size) return
       const changes = changesFor(result.segments, picked, target.from)
@@ -493,7 +546,7 @@ export function AiActions({
     const target = captureTarget()
     if (!target) { propsRef.current.toast(errorText('empty-input'), 'info'); return }
     const def = request.actionId ? allDefs.find((entry) => entry.id === request.actionId) : undefined
-    const context = { source: target.source, editable: target.editable, hasText: true }
+    const context = { source: target.source, editable: target.editable, hasText: true, drawing: hasDrawingBoard() }
     if (def) {
       if (!isAvailable(def, context)) { propsRef.current.toast(uiText('Diese Aktion passt nicht zu dieser Auswahl.', 'This action does not fit this selection.'), 'info'); return }
       begin(def, target)
@@ -522,7 +575,7 @@ export function AiActions({
   useEffect(() => { if (menu) closeFloatingMenus() }, [menu])
   useEffect(() => {
     if (!open) return undefined
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); closeAll() } }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !sessionRef.current?.placing) { event.stopPropagation(); closeAll() } }
     const onPointerDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-card, .ai-actions-menu, .ai-actions-pill'))) { if (session?.status === 'running' || session?.status === 'done') return; closeAll() } }
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('pointerdown', onPointerDown, true)
@@ -592,7 +645,7 @@ export function AiActions({
       />
     )}
 
-    {session && cardPosition && (
+    {session && cardPosition && !session.placing && (
       <ResultCard
         key={session.def.id}
         session={session} position={cardPosition} width={cardWidth} cardRef={cardRef} autoInsert={autoInsert}
@@ -601,7 +654,7 @@ export function AiActions({
         onStart={(changes) => {
           const next = { ...session, ...changes }
           setSession(next)
-          if (next.def.needsInput && !next.instruction.trim()) return
+          if (needsTyping(next.def, next.target, next.instruction)) return
           cancelRun()
           const id = ++idRef.current
           const run = { ...next, id, status: 'running' as const }
@@ -621,6 +674,7 @@ export function AiActions({
         })}
         onApply={() => apply(session.id)}
         onRetry={retry}
+        onScale={(scale) => setSession((current) => current ? { ...current, scale } : current)}
       />
     )}
   </>
@@ -659,7 +713,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(360)
   const { target } = menu
-  const context = { source: target.source, editable: target.editable, hasText: true }
+  const context = { source: target.source, editable: target.editable, hasText: true, drawing: hasDrawingBoard() }
   const available = useMemo(() => defs.filter((def) => isAvailable(def, context)), [defs, target.source, target.editable]) // eslint-disable-line react-hooks/exhaustive-deps
   const needle = query.trim().toLowerCase()
   const shown = needle ? available.filter((def) => `${def.title[0]} ${def.title[1]} ${def.hint[0]} ${def.hint[1]}`.toLowerCase().includes(needle)) : available
@@ -738,7 +792,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
 
 // ---------------------------------------------------------------------------
 
-function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInsert, onClose, onStart, onTogglePick, onPickAll, onApply, onRetry }: {
+function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInsert, onClose, onStart, onTogglePick, onPickAll, onApply, onRetry, onScale }: {
   session: Session
   position: { left: number; top: number }
   width: number
@@ -751,6 +805,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
   onPickAll: (all: boolean) => void
   onApply: () => void
   onRetry: (refine?: string) => void
+  onScale: (scale: number) => void
 }) {
   const { def, target, status, result } = session
   const floating = useFloatingWindow(cardRef, position, 'fanotes.aiCardPosition')
@@ -769,7 +824,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
 
   const refine = (event: React.FormEvent) => { event.preventDefault(); const text = draft.trim(); if (text) { setDraft(''); onRetry(text) } }
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setCopied(true) } catch { setCopied(false) } }
-  const where = target.source === 'ink' ? uiText('Handschrift', 'Handwriting') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
+  const where = def.kind === 'construct' && session.instruction.trim() ? session.instruction.trim() : target.source === 'ink' ? uiText('Handschrift', 'Handwriting') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
   const optionText = def.option ? optionLabel(def, session.option, english()) : ''
 
   const hunks = result?.kind === 'edit' ? hunksOf(result.segments) : []
@@ -801,12 +856,20 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
                 <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Frage senden', 'Send question')}><Send size={14} /></button>
               </form>
             )}
+            {def.kind === 'construct' && (
+              <form onSubmit={(event) => { event.preventDefault(); const task = draft.trim(); if (task) { setDraft(''); onStart({ instruction: task }) } }}>
+                <input ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={uiText('z. B. Dreieck mit a = 5 cm, b = 6 cm, γ = 60° und Umkreis', 'e.g. triangle with a = 5 cm, b = 6 cm, γ = 60° and its circumcircle')} aria-label={uiText('Konstruktionsaufgabe', 'Construction task')} />
+                <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Konstruieren', 'Construct')}><Send size={14} /></button>
+              </form>
+            )}
           </div>
         )}
 
         {status === 'running' && (
           <div className="ai-actions-stream">
-            <p className="ai-actions-status"><LoaderCircle size={14} className="spin" />{session.phase === 'loading' ? uiText('Das Modell wird geladen …', 'The model is loading …') : session.phase === 'retrying' ? uiText('Der Anbieter ist ausgelastet, neuer Versuch …', 'The provider is busy, retrying …') : uiText('Die AI arbeitet …', 'The AI is working …')}</p>
+            <p className="ai-actions-status"><LoaderCircle size={14} className="spin" />{session.phase === 'loading' ? uiText('Das Modell wird geladen …', 'The model is loading …') : session.phase === 'retrying' ? uiText('Der Anbieter ist ausgelastet, neuer Versuch …', 'The provider is busy, retrying …')
+              : kind === 'construct' ? (session.fixing ? uiText('Der Plan wird korrigiert …', 'Correcting the plan …') : uiFormat('Die AI plant die Konstruktion … {p1} Elemente', 'The AI is planning the construction … {p1} elements', { p1: (session.raw.match(/"type"\s*:/gu) ?? []).length }))
+                : uiText('Die AI arbeitet …', 'The AI is working …')}</p>
             {streamed && (kind === 'answer' || kind === 'insert'
               ? <MarkdownPreview content={streamed} className="ai-actions-answer" />
               : kind === 'edit' ? <pre className="ai-actions-raw">{streamed}</pre> : null)}
@@ -824,6 +887,8 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
         )}
 
         {status === 'done' && result?.kind === 'answer' && <MarkdownPreview content={result.markdown} className="ai-actions-answer" />}
+
+        {status === 'done' && result?.kind === 'construct' && <ConstructSummary result={result} scale={session.scale ?? 1} onScale={onScale} />}
 
         {status === 'done' && result?.kind === 'insert' && <>
           <MarkdownPreview content={insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })} className="ai-actions-answer ai-actions-insertion" />
@@ -852,6 +917,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
         <footer>
           {(result.kind === 'edit' && !noChange) && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Check size={14} />{pickedCount === total ? uiText('Alle übernehmen', 'Accept all') : uiFormat('{p1} von {p2} übernehmen', 'Accept {p1} of {p2}', { p1: pickedCount, p2: total })}</button>}
           {result.kind === 'insert' && <button type="button" className="ai-actions-primary" disabled={!target.editable} onClick={onApply}><Check size={14} />{uiText('Einfügen', 'Insert')}</button>}
+          {result.kind === 'construct' && <button type="button" className="ai-actions-primary" onClick={onApply} title={uiText('Die Konstruktion folgt dem Zeiger; ein Klick setzt sie, Esc bricht ab', 'The construction follows the pointer; a click places it, Esc cancels')}><DraftingCompass size={14} />{uiText('Platzieren', 'Place')}</button>}
           {result.kind === 'cards' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><BookOpenCheck size={14} />{uiFormat('{p1} Karten anlegen', 'Add {p1} cards', { p1: pickedCount })}</button>}
           {result.kind === 'marks' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Highlighter size={14} />{uiFormat('{p1} markieren', 'Highlight {p1}', { p1: pickedCount })}</button>}
           {result.kind === 'answer' && <button type="button" onClick={() => void copy(result.markdown)}><Copy size={14} />{copied ? uiText('Kopiert', 'Copied') : uiText('Kopieren', 'Copy')}</button>}
@@ -865,13 +931,31 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
       )}
       {status === 'done' && result && result.kind !== 'error' && result.kind !== 'marks' && (
         <form className="ai-actions-refine" onSubmit={refine}>
-          <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={result.kind === 'answer' ? uiText('Nachfragen …', 'Ask a follow-up …') : uiText('Anpassen, z. B. „kürzer“ …', 'Refine, e.g. “shorter” …')} aria-label={uiText('Ergebnis anpassen', 'Refine the result')} />
+          <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={result.kind === 'answer' ? uiText('Nachfragen …', 'Ask a follow-up …') : result.kind === 'construct' ? uiText('Anpassen, z. B. „ohne Umkreis“ …', 'Refine, e.g. “without the circumcircle” …') : uiText('Anpassen, z. B. „kürzer“ …', 'Refine, e.g. “shorter” …')} aria-label={uiText('Ergebnis anpassen', 'Refine the result')} />
           <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Senden', 'Send')}><Send size={14} /></button>
         </form>
       )}
       {(status === 'error') && <footer><button type="button" className="ai-actions-primary" onClick={() => onRetry()}><RefreshCw size={14} />{uiText('Nochmal', 'Try again')}</button><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Schließen', 'Close')}</button></footer>}
       {status === 'running' && <footer><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Abbrechen', 'Cancel')}</button></footer>}
     </section>
+  )
+}
+
+/** Construct result: title, true size, the steps, and a smaller scale when it does not fit the page. */
+function ConstructSummary({ result, scale, onScale }: { result: Extract<Interpreted, { kind: 'construct' }>; scale: number; onScale: (scale: number) => void }) {
+  const { drawing } = result
+  const room = constructionBoard()?.room()
+  const fit = room ? fitScale(drawing, room) : 1
+  const cm = (mm: number) => (mm / 10).toFixed(1)
+  return (
+    <div className="ai-actions-construct">
+      <p className="ai-actions-note"><strong>{result.title || uiText('Konstruktion', 'Construction')}</strong> · {cm(drawing.width)} × {cm(drawing.height)} cm</p>
+      <AiConstructionPreview drawing={drawing} />
+      {fit < 1 && <>
+        <p className="ai-actions-warn"><CircleAlert size={13} />{uiText('Die Konstruktion ist grösser als der freie Platz auf der Seite.', 'The construction is larger than the free space on the page.')}</p>
+        <label className="ai-actions-auto"><input type="checkbox" checked={scale < 1} onChange={(event) => onScale(event.target.checked ? fit : 1)} />{uiFormat('Verkleinert platzieren (Massstab {p1} %)', 'Place it smaller (scale {p1} %)', { p1: Math.round(fit * 100) })}</label>
+      </>}
+    </div>
   )
 }
 
