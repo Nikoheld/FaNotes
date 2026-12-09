@@ -1881,9 +1881,13 @@ export function PdfNoteView({
     enabled: Boolean(formFields && onFormField),
     pdf,
     path,
-    cacheKey: () => {
+    // The byte stamp samples about 4 KB, so a PDF edited in place (same size) could keep its old fields: the
+    // file's modification time is part of the key. Without a way to read it the results stay in memory only.
+    cacheKey: async () => {
       const identity = pdfIdentityRef.current
-      return identity && identity.path === path ? `${identity.stamp}:${identity.size}` : ''
+      if (!identity || identity.path !== path) return ''
+      const stat = await window.fanotes.sync?.stat?.(path).catch(() => null)
+      return stat ? `${identity.stamp}:${identity.size}:${Math.round(stat.mtimeMs)}` : ''
     },
     rotation,
     legacyFrame,

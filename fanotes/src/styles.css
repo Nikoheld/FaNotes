@@ -2181,9 +2181,12 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
    and a faint sample show where typed text will stand. Sizes follow the page (cqw of the layer). The page is
    paper in every theme, so the colours are paper colours. */
 .pdf-form-layer { position: absolute; inset: 0; z-index: 3; container-type: size; pointer-events: none; }
+/* The fields never take the pointer (links and text selection under them keep working); PdfFormFields.tsx
+   switches them on for one synchronous hit test (`is-probing`) to find the field under a point. */
 .pdf-form-field { position: absolute; border-radius: 2px; pointer-events: none; }
-.pdf-form-layer.is-clickable .pdf-form-field { pointer-events: auto; cursor: text; }
-.pdf-form-layer.is-clickable .pdf-form-field[data-kind="checkbox"] { cursor: pointer; }
+.pdf-form-layer.is-probing .pdf-form-field { pointer-events: auto; }
+.pdf-note-page.is-form-hover { cursor: text; }
+.pdf-note-page.is-form-hover-check { cursor: pointer; }
 .pdf-form-ghost { position: absolute; inset: 0; pointer-events: none; }
 .pdf-form-ghost-outline {
   position: absolute;

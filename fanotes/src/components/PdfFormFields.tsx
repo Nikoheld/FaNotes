@@ -6,7 +6,7 @@
  *
  * `usePdfFormFields` owns the detector of the open PDF; `PdfFormPageLayer` is the overlay of one mounted page.
  */
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { enqueuePdfRender } from '../lib/pdfDocument'
 import { rasterizePdfPage } from '../lib/pdfiumRaster'
@@ -21,6 +21,8 @@ export type PdfFormHost = {
   page: (number: number) => PdfFormPageEntry | undefined
   /** The page is on screen: read it soon. */
   ensure: (number: number) => void
+  /** The page's layer unmounted: it no longer counts as visible, so no urgent read is kept for it. */
+  release: (number: number) => void
   subscribe: (number: number, listener: (entry: PdfFormPageEntry) => void) => () => void
   stats: () => PdfFormDetectorStats
 }
@@ -41,15 +43,18 @@ export const PdfFormContext = createContext<PdfFormContextValue | null>(null)
 
 const BACKGROUND_DELAY_MS = 1400
 
-type DebugWindow = Window & { __fanotesPdfForm?: { stats: () => PdfFormDetectorStats; page: (number: number) => PdfFormPageEntry | undefined } }
+type DebugWindow = Window & { __fanotesPdfForm?: { stats: () => PdfFormDetectorStats; page: (number: number) => PdfFormPageEntry | undefined; urgent: () => number[] } }
 
 /** The detector of the open PDF while the feature is on; null otherwise. */
 export const usePdfFormFields = (options: {
   enabled: boolean
   pdf: PDFDocumentProxy | null
   path: string
-  /** Fingerprint of the PDF's bytes, read when the detector starts. */
-  cacheKey: () => string
+  /**
+   * Fingerprint of the PDF's bytes, read when the detector starts. The sampled byte stamp alone can miss an edit
+   * in place, so the file's modification time belongs in it; may be async (the mtime comes from the host).
+   */
+  cacheKey: () => string | Promise<string>
   rotation: number
   legacyFrame: boolean
   password?: string
@@ -58,10 +63,22 @@ export const usePdfFormFields = (options: {
   const { enabled, pdf, path, rotation, legacyFrame, password } = options
   const optionsRef = useRef(options)
   optionsRef.current = options
-  const [host, setHost] = useState<PdfFormHost | null>(null)
+  // The host is stored with the PDF (and turn) it belongs to: after a PDF switch the old (disposed) host is never returned,
+  // not even for the one render before the effect below has replaced it.
+  const hostKey = `${path}|${rotation}|${legacyFrame ? 1 : 0}|${password ?? ''}`
+  const [hosted, setHosted] = useState<{ pdf: PDFDocumentProxy; key: string; host: PdfFormHost } | null>(null)
 
   useEffect(() => {
-    if (!enabled || !pdf) { setHost(null); return undefined }
+    if (!enabled || !pdf) { setHosted(null); return undefined }
+    const openDocument = pdf
+    let cancelled = false
+    let cleanup: (() => void) | null = null
+    void Promise.resolve().then(() => optionsRef.current.cacheKey()).catch(() => '').then((cacheKey) => {
+      if (!cancelled) cleanup = start(cacheKey)
+    })
+    return () => { cancelled = true; cleanup?.() }
+
+    function start(cacheKey: string): () => void {
     const listeners = new Map<number, Set<(entry: PdfFormPageEntry) => void>>()
     let backgroundTimer = 0
     clearPdfFormSession(path)
@@ -93,8 +110,8 @@ export const usePdfFormFields = (options: {
     }
 
     const detector = createPdfFormDetector({
-      pdf,
-      cacheKey: optionsRef.current.cacheKey(),
+      pdf: openDocument,
+      cacheKey,
       quarterOf: (page) => pdfViewRotation(page, rotation, legacyFrame),
       raster,
       inUse: (number) => Boolean(document.querySelector(`[data-pdf-page="${number}"].is-visible`)),
@@ -115,11 +132,12 @@ export const usePdfFormFields = (options: {
         set.add(listener)
         return () => { set.delete(listener) }
       },
+      release: (number) => detector.release(number),
       stats: detector.stats,
     }
     // Read by the UI check (timings of the detection); holds no note content.
-    ;(window as DebugWindow).__fanotesPdfForm = { stats: detector.stats, page: detector.page }
-    setHost(next)
+    ;(window as DebugWindow).__fanotesPdfForm = { stats: detector.stats, page: detector.page, urgent: detector.urgentPages }
+    setHosted({ pdf: openDocument, key: hostKey, host: next })
     return () => {
       if (backgroundTimer) window.clearTimeout(backgroundTimer)
       detector.dispose()
@@ -127,9 +145,10 @@ export const usePdfFormFields = (options: {
       clearPdfFormSession(path)
       delete (window as DebugWindow).__fanotesPdfForm
     }
+    }
   }, [enabled, legacyFrame, password, path, pdf, rotation])
 
-  return host
+  return enabled && pdf && hosted?.pdf === pdf && hosted.key === hostKey ? hosted.host : null
 }
 
 const UNIT = NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH
@@ -173,49 +192,85 @@ function PdfFormGhost({ entry, index, filled }: { entry: PdfFormPageEntry; index
   )
 }
 
-/** The fields of one mounted PDF page: hit areas, and the ghost of the hovered one. */
+/** What a click or hover must leave alone: links, buttons, boxes that lie over the page. */
+const INTERACTIVE = 'a, button, input, textarea, select, [contenteditable], .pdf-page-link, .note-text-field, .note-link-layer'
+
+/**
+ * The field under a screen point, or -1. The field elements never take the pointer (they would lie over PDF
+ * links and the text layer and block selecting text), so they are switched on for one synchronous hit test:
+ * the browser then answers with its own geometry, which stays right under zoom and a turned sheet. The
+ * smallest field wins (a check box inside a table cell).
+ */
+const probeField = (root: HTMLElement, fields: readonly PdfFormPageEntry['fields'][number][], x: number, y: number): number => {
+  root.classList.add('is-probing')
+  let stack: Element[] = []
+  try { stack = document.elementsFromPoint(x, y) } finally { root.classList.remove('is-probing') }
+  let best = -1
+  let bestArea = Infinity
+  for (const node of stack) {
+    if (!(node instanceof HTMLElement) || node.parentElement !== root || node.dataset.pdfFormField === undefined) continue
+    const index = Number(node.dataset.pdfFormField)
+    const view = Number.isSafeInteger(index) ? fields[index]?.view : undefined
+    if (view && view.w * view.h < bestArea) { best = index; bestArea = view.w * view.h }
+  }
+  return best
+}
+
+/**
+ * The fields of one mounted PDF page: the ghost of the hovered one and the click that places a box.
+ *
+ * Pointer rule (least surprise): the fields never take the pointer themselves. Links, text selection and the
+ * text layer keep working exactly as without the toggle. Hover and click are worked out from the pointer
+ * position instead, and a click places a box only when it is a plain click: left button, a single click, not
+ * on a link, button or box, not the end of a drag (panning, selecting text) and no text newly selected by it.
+ */
 export const PdfFormPageLayer = memo(function PdfFormPageLayer({ number }: { number: number }) {
   const context = useContext(PdfFormContext)
+  const contextRef = useRef(context)
+  contextRef.current = context
   const host = context?.host ?? null
   const rootRef = useRef<HTMLDivElement>(null)
-  const [entry, setEntry] = useState<PdfFormPageEntry | undefined>(() => host?.page(number))
+  // The entry is kept with the host and page it was read from: a switch to another PDF never shows the old fields.
+  const [state, setState] = useState<{ host: PdfFormHost | null; number: number; entry: PdfFormPageEntry | undefined }>(() => ({ host, number, entry: host?.page(number) }))
+  const entry = host ? (state.host === host && state.number === number ? state.entry : host.page(number)) : undefined
   const [hover, setHover] = useState<number | null>(null)
-  const pressRef = useRef<{ x: number; y: number } | null>(null)
+  const pressRef = useRef<{ x: number; y: number; selection: string } | null>(null)
 
   useEffect(() => {
     setHover(null)
-    if (!host) { setEntry(undefined); return undefined }
-    setEntry(host.page(number))
+    if (!host) { setState({ host: null, number, entry: undefined }); return undefined }
+    setState({ host, number, entry: host.page(number) })
     host.ensure(number)
-    return host.subscribe(number, (next) => { setHover(null); setEntry(next) })
+    const off = host.subscribe(number, (next) => { setHover(null); setState({ host, number, entry: next }) })
+    // Scrolled away: nothing stays queued for a page that is not shown.
+    return () => { off(); host.release(number) }
   }, [host, number])
 
-  const trackPointer = Boolean(context?.trackPointer)
   const entryRef = useRef(entry)
   entryRef.current = entry
 
-  // Under the ink board or the text tool the page gets no pointer events: the hovered field is worked out
-  // from the pointer position. Only a pointer that is not pressed counts, so a stroke never shows a ghost.
   useEffect(() => {
-    if (!trackPointer || !host) return undefined
+    if (!host) return undefined
     let frame = 0
     let last: { x: number; y: number } | null = null
     const clear = () => {
       last = null
       setHover((current) => current === null ? current : null)
     }
+    const inside = (root: HTMLElement, x: number, y: number) => {
+      const rect = root.getBoundingClientRect()
+      return rect.width >= 1 && rect.height >= 1 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    }
     const resolve = () => {
       frame = 0
       const root = rootRef.current
       const fields = entryRef.current
-      if (!root || !fields || !last || root.closest('.is-view-rotated')) { clear(); return }
-      const rect = root.getBoundingClientRect()
-      if (rect.width < 1 || rect.height < 1 || last.x < rect.left || last.x > rect.right || last.y < rect.top || last.y > rect.bottom) { clear(); return }
-      // Not through a toolbar, a dialog or a text box that lies over the page.
+      if (!root || !fields || !last || !inside(root, last.x, last.y)) { clear(); return }
+      // Not through a toolbar, a dialog, a link or a text box that lies over the page.
       const top = document.elementFromPoint(last.x, last.y)
       const paper = root.closest('.unified-paper')
-      if (!top || (paper && !paper.contains(top)) || top.closest('.note-text-field, .note-link-layer button')) { clear(); return }
-      const index = hitFormField(fields, (last.x - rect.left) / rect.width, (last.y - rect.top) / rect.height)
+      if (!top || (paper && !paper.contains(top)) || top.closest(INTERACTIVE)) { clear(); return }
+      const index = probeField(root, fields.fields, last.x, last.y)
       setHover((current) => (index < 0 ? null : index) === current ? current : index < 0 ? null : index)
     }
     const onMove = (event: PointerEvent) => {
@@ -223,18 +278,56 @@ export const PdfFormPageLayer = memo(function PdfFormPageLayer({ number }: { num
       last = { x: event.clientX, y: event.clientY }
       if (!frame) frame = requestAnimationFrame(resolve)
     }
-    const onDown = () => clear()
+    const onDown = (event: PointerEvent) => {
+      pressRef.current = { x: event.clientX, y: event.clientY, selection: window.getSelection()?.toString() ?? '' }
+      clear()
+    }
+    const onClick = (event: MouseEvent) => {
+      const current = contextRef.current
+      const root = rootRef.current
+      const fields = entryRef.current
+      if (!current?.clickable || current.trackPointer || event.button !== 0 || event.detail > 1 || !root || !fields?.fields.length) return
+      const target = event.target instanceof Element ? event.target : null
+      const press = pressRef.current
+      pressRef.current = null
+      // Only a click on this page, and never one that belongs to a link, a button or a box.
+      if (!target || !root.parentElement?.contains(target) || target.closest(INTERACTIVE)) return
+      // A drag (panning, selecting text) that ends here is not a click on a field.
+      if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6) return
+      // Text selected by this very gesture (a double click, a drag) is not a click on a field; an older selection is.
+      const selected = window.getSelection()?.toString() ?? ''
+      if (selected && selected !== (press?.selection ?? '')) return
+      if (!inside(root, event.clientX, event.clientY)) return
+      const index = probeField(root, fields.fields, event.clientX, event.clientY)
+      if (index < 0) return
+      event.stopPropagation()
+      setHover(null)
+      current.onField({ field: fields.fields[index], page: { widthPt: fields.widthPt, heightPt: fields.heightPt } })
+    }
     document.addEventListener('pointermove', onMove, { capture: true, passive: true })
     document.addEventListener('pointerdown', onDown, { capture: true, passive: true })
-    window.addEventListener('blur', onDown)
+    document.addEventListener('click', onClick, { capture: true })
+    window.addEventListener('blur', clear)
     return () => {
       if (frame) cancelAnimationFrame(frame)
       document.removeEventListener('pointermove', onMove, { capture: true })
       document.removeEventListener('pointerdown', onDown, { capture: true })
-      window.removeEventListener('blur', onDown)
+      document.removeEventListener('click', onClick, { capture: true })
+      window.removeEventListener('blur', clear)
       setHover(null)
     }
-  }, [host, trackPointer])
+  }, [host])
+
+  // The text cursor over a field (the field elements cannot show it, they take no pointer).
+  const hoverKind = hover !== null && entry ? entry.fields[hover]?.kind : undefined
+  const clickable = Boolean(context?.clickable)
+  useEffect(() => {
+    const page = rootRef.current?.parentElement
+    if (!page || !hoverKind || !clickable) return undefined
+    const name = hoverKind === 'checkbox' ? 'is-form-hover-check' : 'is-form-hover'
+    page.classList.add(name)
+    return () => page.classList.remove(name)
+  }, [hoverKind, clickable])
 
   const boxes = context?.boxes
   const filled = useMemo(() => {
@@ -249,40 +342,12 @@ export const PdfFormPageLayer = memo(function PdfFormPageLayer({ number }: { num
 
   if (!context || !entry || !entry.fields.length) return null
 
-  const indexOf = (target: EventTarget | null) => {
-    const node = target instanceof Element ? target.closest<HTMLElement>('[data-pdf-form-field]') : null
-    const index = node ? Number(node.dataset.pdfFormField) : -1
-    return Number.isSafeInteger(index) && index >= 0 && index < entry.fields.length ? index : -1
-  }
-  const onOver = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (trackPointer || event.pointerType === 'touch' || event.buttons !== 0) return
-    const index = indexOf(event.target)
-    setHover(index < 0 ? null : index)
-  }
-  const onClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!context.clickable || event.button !== 0) return
-    const index = indexOf(event.target)
-    const press = pressRef.current
-    pressRef.current = null
-    if (index < 0) return
-    // A drag (panning, selecting text) that ends on a field is not a click on it.
-    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6) return
-    if (window.getSelection()?.toString()) return
-    event.stopPropagation()
-    setHover(null)
-    context.onField({ field: entry.fields[index], page: { widthPt: entry.widthPt, heightPt: entry.heightPt } })
-  }
-
   return (
     <div
       ref={rootRef}
       className={`pdf-form-layer ${context.clickable ? 'is-clickable' : ''}`}
       data-pdf-form-layer={number}
       data-pdf-form-count={entry.fields.length}
-      onPointerOver={onOver}
-      onPointerOut={(event) => { if (!trackPointer && indexOf(event.relatedTarget) < 0) setHover(null) }}
-      onPointerDown={(event) => { pressRef.current = { x: event.clientX, y: event.clientY } }}
-      onClick={onClick}
     >
       {entry.fields.map((field, index) => (
         <div

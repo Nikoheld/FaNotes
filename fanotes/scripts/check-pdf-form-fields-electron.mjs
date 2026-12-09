@@ -25,6 +25,7 @@ const fixtures = path.join(root, 'scripts', 'fixtures', 'pdf-form')
 const expected = JSON.parse(fs.readFileSync(path.join(fixtures, 'expected.json'), 'utf8'))
 const builders = await import(pathToFileURL(path.join(root, 'scripts', 'lib', 'pdf-form-fixtures.mjs')).href)
 const LONG_PAGES = 30
+const SCROLL_PAGES = 40
 
 const { ok, failed } = createReporter()
 const profile = createProfile('pdf-form-', { experimentalFanoteFormat: false })
@@ -32,6 +33,27 @@ fs.copyFileSync(path.join(fixtures, 'worksheet.pdf'), path.join(profile.vault, '
 fs.copyFileSync(path.join(fixtures, 'scan.pdf'), path.join(profile.vault, 'Scan.pdf'))
 fs.copyFileSync(path.join(fixtures, 'negative.pdf'), path.join(profile.vault, 'Skript.pdf'))
 fs.writeFileSync(path.join(profile.vault, 'Lang.pdf'), (await builders.buildLongWorksheetPdf(LONG_PAGES)).bytes)
+// The worksheet with a link (to page 3) lying over its first answer line: the link must stay clickable.
+fs.writeFileSync(path.join(profile.vault, 'Scroll.pdf'), (await builders.buildLongWorksheetPdf(SCROLL_PAGES)).bytes)
+let linkedPages = 0
+const linkedLine = expected.worksheet.find((field) => field.page === 1 && field.kind === 'line')
+{
+  const { PDFDocument, PDFName, PDFNumber } = await import('pdf-lib')
+  const doc = await PDFDocument.load(fs.readFileSync(path.join(fixtures, 'worksheet.pdf')))
+  linkedPages = doc.getPageCount()
+  const first = doc.getPage(0)
+  const { width, height } = first.getSize()
+  const left = linkedLine.rect.x * width
+  const right = (linkedLine.rect.x + linkedLine.rect.w) * width
+  const top = height - linkedLine.rect.y * height
+  const bottom = height - (linkedLine.rect.y + linkedLine.rect.h) * height
+  const link = doc.context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [left, bottom, right, top], Border: [0, 0, 0],
+    Dest: [doc.getPage(2).ref, PDFName.of('XYZ'), PDFNumber.of(0), PDFNumber.of(height), null],
+  })
+  first.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(link)]))
+  fs.writeFileSync(path.join(profile.vault, 'Verlinkt.pdf'), await doc.save({ useObjectStreams: false }))
+}
 
 const toggle = (page) => page.locator('.pdf-note-toolbar button[aria-label="Formularfelder"]')
 const fieldsOf = (page, number) => page.evaluate((pageNumber) => {
@@ -375,6 +397,71 @@ try {
   ok('scan: fields are found from the page picture', scanned.length >= expected.scan.length - 1 && scanned.every((field) => field.source === 'raster'), `${scanned.length} of ${expected.scan.length}`)
   const scanLine = expected.scan.find((field) => field.kind === 'line')
   ok('scan: a writing line lies where it is printed', scanned.some((field) => field.kind === 'line' && Math.abs(field.fx - scanLine.rect.x) < 0.02 && Math.abs(field.fy + field.fh - scanLine.baseline) < 0.008))
+
+  // ---- links and text stay usable under the fields ------------------------------------------------------------------------------
+  await openPdf(page, 'Verlinkt', linkedPages)
+  const linkedFields = await waitFields(page, 1)
+  ok('the fields take no pointer (links and the text layer under them stay reachable)', await page.evaluate(() => [...document.querySelectorAll('.pdf-form-field')].every((node) => {
+    const rect = node.getBoundingClientRect()
+    const at = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    return !at || !at.closest('.pdf-form-field')
+  })))
+  const linkSheet = await pageRect(page, 1)
+  const linkPoint = { x: linkSheet.left + (linkedLine.rect.x + linkedLine.rect.w / 2) * linkSheet.width, y: linkSheet.top + (linkedLine.rect.y + linkedLine.rect.h / 2) * linkSheet.height }
+  await until(() => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.classList.contains('pdf-page-link'), [linkPoint.x, linkPoint.y]), 'the link lies on the field', 10_000)
+  await page.mouse.move(linkPoint.x, linkPoint.y)
+  await sleep(400)
+  ok('a link on a field: no ghost while it is pointed at', await ghost(page) === null)
+  const pageThreeTop = await page.evaluate(() => document.querySelector('[data-pdf-page="3"]').getBoundingClientRect().top)
+  await page.mouse.click(linkPoint.x, linkPoint.y)
+  const pageThreeNow = await until(() => page.evaluate((was) => { const top = document.querySelector('[data-pdf-page="3"]').getBoundingClientRect().top; return Math.abs(top - was) > 200 ? top : null }, pageThreeTop), 'the link goes to page 3', 8000).catch(() => null)
+  ok('a link on a field: a click still follows the link', pageThreeNow !== null)
+  ok('a link on a field: no box was placed', (await formBoxes(page)).length === 0 && await plainBoxes(page) === 0)
+  // A drag that starts on a field is a selection or a pan, never a click on it.
+  await scrollToPage(page, 1)
+  const dragSheet = await pageRect(page, 1)
+  const dragField = (await fieldsOf(page, 1)).filter((field) => field.kind === 'line' && field.width > 120)[1]
+  if (dragField) {
+    const from = { x: dragField.left + 8, y: dragField.top + dragField.height / 2 }
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x + 60, from.y + 2, { steps: 6 })
+    await page.mouse.up()
+    await sleep(400)
+    ok('a drag over a field places no box', (await formBoxes(page)).length === 0 && await plainBoxes(page) === 0, `${dragSheet.width.toFixed(0)} px page`)
+    // A plain click on the same field still places one.
+    await sleep(900) // not a double click of the press before
+    await page.mouse.click(from.x + 30, from.y)
+    ok('a plain click on a field still places a box', Boolean(await until(async () => { const list = await formBoxes(page); return list.length === 1 ? list : null }, 'box pageThreeNow a plain click', 5000).catch(() => null)))
+    await page.keyboard.press('Escape')
+  }
+  ok('the page still lists its fields', linkedFields.length > 0)
+
+  // ---- no urgent work for pages that are no longer shown ---------------------------------------------------------------------
+  await openPdf(page, 'Scroll', SCROLL_PAGES)
+  const stale = await page.evaluate(async (count) => {
+    const streak = new Map()
+    const worst = new Map()
+    const sample = () => {
+      const queued = new Set(window.__fanotesPdfForm?.urgent() ?? [])
+      for (const number of [...streak.keys()]) if (!queued.has(number)) streak.delete(number)
+      for (const number of queued) {
+        const shown = document.querySelector(`[data-pdf-page="${number}"]`)?.classList.contains('is-visible')
+        if (shown) { streak.delete(number); continue }
+        streak.set(number, (streak.get(number) ?? 0) + 1)
+        worst.set(number, Math.max(worst.get(number) ?? 0, streak.get(number)))
+      }
+    }
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    for (let number = 1; number <= count; number += 1) {
+      document.querySelector(`[data-pdf-page="${number}"]`)?.scrollIntoView({ block: 'start' })
+      for (let step = 0; step < 4; step += 1) { await wait(30); sample() }
+    }
+    for (let step = 0; step < 60; step += 1) { await wait(40); sample() }
+    // Queued for 8 samples (a third of a second) while not shown: left behind by its layer.
+    return [...worst.entries()].filter(([, length]) => length >= 8).map(([number]) => number)
+  }, SCROLL_PAGES)
+  ok('scrolling through a long PDF: no urgent read stays queued for a page that is not shown', stale.length === 0, `pages ${stale.join(', ')}`)
 
   // ---- 30 pages: read in the worker, the window stays free -----------------------------------------------------------------------
   await page.evaluate(() => {

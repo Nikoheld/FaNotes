@@ -44,7 +44,11 @@ export type PdfFormDetectorStats = {
 export type PdfFormDetector = {
   /** Reads this page soon (it is on screen). */
   ensure: (pageNumber: number) => void
+  /** The page is no longer on screen: a read that was only queued for it is dropped (a page being read finishes). */
+  release: (pageNumber: number) => void
   page: (pageNumber: number) => PdfFormPageEntry | undefined
+  /** Pages queued as "on screen" and not read yet (for the UI check). */
+  urgentPages: () => number[]
   /** Reads every page not asked for yet, nearest to `around` first, while the window is idle. */
   startBackground: (around?: number) => void
   stats: () => PdfFormDetectorStats
@@ -262,7 +266,13 @@ export const createPdfFormDetector = (options: PdfFormDetectorOptions): PdfFormD
       urgent.push(pageNumber)
       void run()
     },
+    // The page's layer unmounted (scrolled away): it is no longer urgent. The background pass still reaches it.
+    release: (pageNumber) => {
+      const at = urgent.indexOf(pageNumber)
+      if (at >= 0) urgent.splice(at, 1)
+    },
     page: (pageNumber) => pages.get(pageNumber),
+    urgentPages: () => [...urgent],
     startBackground: (around = 1) => {
       if (disposed) return
       const order: number[] = []
