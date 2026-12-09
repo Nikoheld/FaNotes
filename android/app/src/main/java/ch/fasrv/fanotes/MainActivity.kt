@@ -3248,12 +3248,13 @@ private fun SplitPane(
             AndroidView(
                 modifier = Modifier.fillMaxSize().background(Color(0xFFF7F6F3)).padding(16.dp),
                 factory = { context ->
-                    SplitEditorView(context).also {
-                        it.history = splitHistory
-                        splitEditor = it
+                    SplitEditorHost(context).also {
+                        it.editor.history = splitHistory
+                        splitEditor = it.editor
                     }
                 },
-                update = { editor ->
+                update = { editorHost ->
+                    val editor = editorHost.editor
                     splitEditor = editor
                     editor.onVisibleEdit = { previous, next -> model.updateSplitVisible(previous, next) }
                     editor.onFollowLink = { target, web, anchor -> openFollowedLink(editor.context, model, target, web, anchor) }
