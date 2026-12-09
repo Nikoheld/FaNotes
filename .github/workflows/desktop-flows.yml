@@ -27,6 +27,10 @@ on:
       - 'fanotes/scripts/check-pdf-insert*.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-ai-actions-flow.mjs'
+      - 'fanotes/scripts/check-ai-menu-overlap-electron.mjs'
+      - 'fanotes/src/lib/aiMenuBridge.ts'
+      - 'fanotes/src/lib/spellingCorrections.ts'
+      - 'fanotes/src/components/PdfPictureMenu.tsx'
       - 'fanotes/src/lib/aiActions/**'
       - 'fanotes/src/components/AiActions.tsx'
       - 'fanotes/scripts/check-select-lasso.mjs'
@@ -320,6 +324,8 @@ jobs:
         run: npm run check:ocr-throttle || { echo "::warning::ocr throttle check failed once; retrying"; npm run check:ocr-throttle; }
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)
         run: npm run check:ai-actions-flow || { echo "::warning::ai actions flow failed once; retrying"; npm run check:ai-actions-flow; }
+      - name: AI menu never stacks on another menu (spelling suggestions, page menu, table toolbar; merged AI entry)
+        run: npm run check:ai-menu-overlap || { echo "::warning::ai menu overlap failed once; retrying"; npm run check:ai-menu-overlap; }
       - name: AI providers (keys survive restart, update and reset; AI card inside the window and draggable; default, order, fallback; subscription CLIs)
         run: npm run check:ai-providers-e2e || { echo "::warning::ai providers e2e failed once; retrying"; npm run check:ai-providers-e2e; }
       - name: Organisation QoL checks

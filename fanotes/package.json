@@ -154,6 +154,7 @@
     "check:large-pdf-perf": "node scripts/check-large-pdf-perf.mjs",
     "check:tth-flow": "node scripts/check-tth-flow.mjs",
     "check:ai-actions-flow": "node scripts/check-ai-actions-flow.mjs",
+    "check:ai-menu-overlap": "node scripts/check-ai-menu-overlap-electron.mjs",
     "check:ink-vector-export": "node scripts/check-ink-vector-export.mjs",
     "check:note-export-unit": "node scripts/check-note-export-unit.mjs",
     "check:recognition": "node scripts/check-context-recognition.mjs",
