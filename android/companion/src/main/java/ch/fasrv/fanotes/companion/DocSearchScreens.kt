@@ -35,7 +35,7 @@ fun docProblemLabel(problem: DocProblem): String = when (problem) {
     DocProblem.PageLimit -> t(R.string.problem_page_limit)
     DocProblem.NoOcrEngine -> t(R.string.problem_no_ocr)
     DocProblem.ImageUnreadable -> t(R.string.problem_image)
-    DocProblem.None -> t(R.string.problem_pending)
+    DocProblem.None, DocProblem.OcrDeferred -> t(R.string.problem_pending)
 }
 
 /** One search hit: title, where in the document, and the matching words highlighted in the snippet. */
@@ -80,6 +80,7 @@ fun DocIndexStatusLine(status: DocSearchStatus, modifier: Modifier = Modifier) {
             StatusLine(t(R.string.doc_index_progress, status.progress.done, status.progress.total), StateTone.Accent)
             LinearProgressIndicator(progress = { status.progress.done.toFloat() / status.progress.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), trackColor = LocalCompanionSemantics.current.sunken)
         }
+        status.enabled && status.remaining > 0 -> StatusLine(t(R.string.doc_index_background, status.remaining), StateTone.Neutral, modifier)
         !status.ready && status.enabled -> StatusLine(t(R.string.docs_not_ready), StateTone.Neutral, modifier)
     }
 }
@@ -91,7 +92,11 @@ fun DocSearchSettings(model: CompanionModel) {
     var problems by remember { mutableStateOf<List<Pair<DocRecord, List<PageEntry>>>>(emptyList()) }
     var confirmRebuild by remember { mutableStateOf(false) }
     LaunchedEffect(status.running, status.stats) { problems = runCatching { model.graph.docSearch.problems() }.getOrDefault(emptyList()) }
-    PageLoadEffect { model.graph.docSearch.request() }
+    // While this page is open the app may also run text recognition (battery permitting); elsewhere it waits for the charger.
+    DisposableEffect(Unit) {
+        model.graph.docSearch.setPageOpen(true)
+        onDispose { model.graph.docSearch.setPageOpen(false) }
+    }
     ScreenList {
         item(key = "intro") {
             Text(t(R.string.doc_search_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
@@ -100,6 +105,7 @@ fun DocSearchSettings(model: CompanionModel) {
                     Text(tp(R.plurals.doc_searchable, status.stats.documents, status.stats.documents), style = MaterialTheme.typography.titleMedium)
                     Text(t(R.string.doc_stats, status.stats.documents, status.stats.pages, status.stats.ocrPages), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                     DocIndexStatusLine(status, Modifier.padding(top = 10.dp))
+                    if (status.stats.ocrWaiting > 0 && !status.paused) StatusLine(t(R.string.doc_ocr_waiting, status.stats.ocrWaiting), StateTone.Neutral, Modifier.padding(top = 10.dp))
                 }
                 FineDivider()
                 ToggleRow(t(R.string.doc_pause), t(R.string.doc_pause_body), status.paused) { model.graph.docSearch.setPaused(it) }

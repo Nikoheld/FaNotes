@@ -112,6 +112,7 @@ dependencies {
     implementation(project(":core"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
+    testImplementation("androidx.work:work-testing:2.10.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     // JVM UI performance harness (UiPerformanceTest): the real Compose UI under Robolectric.
     testImplementation("org.robolectric:robolectric:4.14.1")

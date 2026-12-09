@@ -296,6 +296,8 @@ class SyncEngineOptions(
     val includeRecognitionModel: () -> Boolean = { false },
     val includeHistory: () -> Boolean = { false },
     val onApplied: (written: List<String>, removed: List<String>) -> Unit = { _, _ -> },
+    /** A local edit was reported ([SyncEngine.notifyLocalChange]), whether or not a sync follows. Called on the caller's thread. */
+    val onLocalChange: () -> Unit = {},
     val onConflict: (SyncConflict) -> Unit = {},
     val onSignedOut: (String) -> Unit = {},
     /** Fixed numeric/enum diagnostics only: never paths, metadata, or document contents. */
@@ -503,6 +505,7 @@ class SyncEngine(
     }
 
     fun notifyLocalChange() {
+        runCatching { options.onLocalChange() }
         if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
         debounce?.cancel()
         debounce = scope.launch {

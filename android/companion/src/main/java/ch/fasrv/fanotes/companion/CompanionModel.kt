@@ -483,7 +483,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 }
                 loadError = listOfNotNull(data.tasks.exceptionOrNull()?.message?.let(::shownText), data.calendar.exceptionOrNull()?.message?.let(::shownText)).joinToString("\n").ifBlank { null }
                 warmAgenda()
-                if (notesAccount) graph.docSearch.request()
+                // A library reload: a pass only when the vault changed (the change hooks track that).
+                if (notesAccount) graph.docSearch.request(force = false)
                 val paths = flattenNotes(tree).map { it.path }.toSet()
                 searchCache.snapshot().keys.filterNot { it in paths }.forEach { searchCache.remove(it) }
                 previewCache.snapshot().keys.filterNot { it in paths }.forEach { previewCache.remove(it) }

@@ -32,7 +32,9 @@ enum class DocStatus(val id: String) {
 /** Why a page or a document has no searchable text. Shown to the user as is, never hidden. */
 enum class DocProblem(val id: String) {
     None(""), Encrypted("encrypted"), Unreadable("unreadable"), TooLarge("too-large"), OcrFailed("ocr-failed"),
-    OcrEmpty("ocr-empty"), OcrLimit("ocr-limit"), PageLimit("page-limit"), NoOcrEngine("no-ocr-engine"), ImageUnreadable("image-unreadable");
+    OcrEmpty("ocr-empty"), OcrLimit("ocr-limit"), PageLimit("page-limit"), NoOcrEngine("no-ocr-engine"), ImageUnreadable("image-unreadable"),
+    /** Not a failure: the page needs text recognition, which runs later under good conditions (charging). */
+    OcrDeferred("ocr-deferred");
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: None }
 }
 
@@ -77,17 +79,34 @@ data class DocHit(
     val duplicates: Int = 0,
 )
 
-data class DocIndexStats(val documents: Int, val pages: Int, val ocrPages: Int, val failed: Int, val unsupported: Int, val pending: Int)
+data class DocIndexStats(
+    val documents: Int, val pages: Int, val ocrPages: Int, val failed: Int, val unsupported: Int, val pending: Int,
+    /** Pages whose text recognition is deferred to a run under good conditions. */
+    val ocrWaiting: Int = 0,
+)
+
+/** Worksheet ids a note embeds, as last read, keyed by the note file's stamp (so unchanged notes are not read again). */
+data class SourceCacheEntry(val stamp: String, val worksheets: List<String>)
+
+/** SQL for "this page has a real problem"; a deferred OCR page is waiting, not failed. */
+private const val REAL_PROBLEM = "problem!='' AND problem!='ocr-deferred'"
 
 /** Longest text kept per page. Longer pages are cut, never split into invisible pages. */
 const val DOC_MAX_PAGE_CHARS = 20_000
 
 class DocIndex(private val db: IndexDb) {
-    init { migrate() }
+    init { migrate(); addAuxiliary() }
+
+    /** Additive tables and indexes (no schema bump, so an existing index keeps its OCR text). */
+    private fun addAuxiliary() {
+        db.exec("CREATE INDEX IF NOT EXISTS pages_problem ON pages(problem)")
+        db.exec("CREATE TABLE IF NOT EXISTS source_cache(path TEXT PRIMARY KEY, stamp TEXT, worksheets TEXT)")
+    }
 
     private fun migrate() {
         val version = db.query("PRAGMA user_version") { it.long(0) }.firstOrNull() ?: 0L
         if (version == DOC_INDEX_SCHEMA.toLong()) return
+        db.exec("DROP TABLE IF EXISTS source_cache")
         // An older or unknown layout is stale: rebuild rather than guess.
         db.exec("DROP TABLE IF EXISTS pages_fts")
         db.exec("DROP TABLE IF EXISTS pages")
@@ -100,12 +119,17 @@ class DocIndex(private val db: IndexDb) {
         db.exec("PRAGMA user_version = $DOC_INDEX_SCHEMA")
     }
 
-    fun documents(): List<DocRecord> = db.query("SELECT path,title,kind,fingerprint,stamp,status,pages,ocr_pages,failed_pages,problem,attempts,next_retry,indexed_at,resume_page,extractor FROM docs") { r ->
-        DocRecord(r.string(0)!!, r.string(1).orEmpty(), r.string(2).orEmpty(), r.string(3).orEmpty(), r.string(4).orEmpty(), DocStatus.of(r.string(5)),
-            r.long(6).toInt(), r.long(7).toInt(), r.long(8).toInt(), DocProblem.of(r.string(9)), r.long(10).toInt(), r.long(11), r.long(12), r.long(13).toInt(), r.long(14).toInt())
-    }
+    private val recordColumns = "path,title,kind,fingerprint,stamp,status,pages,ocr_pages,failed_pages,problem,attempts,next_retry,indexed_at,resume_page,extractor"
+    private fun record(r: IndexRow) = DocRecord(r.string(0)!!, r.string(1).orEmpty(), r.string(2).orEmpty(), r.string(3).orEmpty(), r.string(4).orEmpty(), DocStatus.of(r.string(5)),
+        r.long(6).toInt(), r.long(7).toInt(), r.long(8).toInt(), DocProblem.of(r.string(9)), r.long(10).toInt(), r.long(11), r.long(12), r.long(13).toInt(), r.long(14).toInt())
 
-    fun document(path: String): DocRecord? = documents().firstOrNull { it.path == path }
+    fun documents(): List<DocRecord> = db.query("SELECT $recordColumns FROM docs") { record(it) }
+
+    /** One record by its primary key (a full table read per document made a build quadratic). */
+    fun document(path: String): DocRecord? = db.query("SELECT $recordColumns FROM docs WHERE path=?", path) { record(it) }.firstOrNull()
+
+    /** Runs [block] as one transaction, so many small documents share one commit. */
+    fun <T> batch(block: () -> T): T = db.transaction(block)
 
     fun putRecord(record: DocRecord) {
         db.exec("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", record.path, record.title, record.kind, record.fingerprint, record.stamp,
@@ -120,6 +144,15 @@ class DocIndex(private val db: IndexDb) {
 
     /** Adds pages and moves the resume point, in one transaction, so a killed process resumes there. */
     fun addPages(path: String, title: String, pages: List<PageEntry>, resumePage: Int) = db.transaction {
+        writePages(path, title, pages)
+        db.exec("UPDATE docs SET resume_page=? WHERE path=?", resumePage, path)
+    }
+
+    /** Replaces one page (a deferred page after text recognition) in its own transaction. */
+    fun replacePage(path: String, title: String, entry: PageEntry) = db.transaction { writePages(path, title, listOf(entry)) }
+
+    private fun writePages(path: String, title: String, pages: List<PageEntry>) {
+        if (pages.isEmpty()) return
         val foldedTitle = foldPlain(title)
         for (entry in pages) {
             val text = entry.text.take(DOC_MAX_PAGE_CHARS)
@@ -129,11 +162,10 @@ class DocIndex(private val db: IndexDb) {
             val id = db.query("SELECT last_insert_rowid()") { it.long(0) }.first()
             db.exec("INSERT INTO pages_fts(rowid,title,body) VALUES(?,?,?)", id, foldedTitle, foldPlain(text))
         }
-        db.exec("UPDATE docs SET resume_page=? WHERE path=?", resumePage, path)
     }
 
     fun finish(path: String, status: DocStatus, problem: DocProblem, now: Long) = db.transaction {
-        val counts = db.query("SELECT COUNT(*), SUM(CASE WHEN source IN ('ocr','desktop-ocr') THEN 1 ELSE 0 END), SUM(CASE WHEN problem!='' THEN 1 ELSE 0 END) FROM pages WHERE path=?", path) {
+        val counts = db.query("SELECT COUNT(*), SUM(CASE WHEN source IN ('ocr','desktop-ocr') THEN 1 ELSE 0 END), SUM(CASE WHEN $REAL_PROBLEM THEN 1 ELSE 0 END) FROM pages WHERE path=?", path) {
             Triple(it.long(0).toInt(), it.long(1).toInt(), it.long(2).toInt())
         }.first()
         db.exec("UPDATE docs SET status=?, problem=?, pages=?, ocr_pages=?, failed_pages=?, indexed_at=?, attempts=0, next_retry=0, resume_page=0 WHERE path=?",
@@ -141,7 +173,7 @@ class DocIndex(private val db: IndexDb) {
     }
 
     /** Records a failed attempt with exponential backoff (1 min, 2, 4 … capped at 6 h). */
-    fun fail(path: String, problem: DocProblem, now: Long, retryable: Boolean) = db.transaction {
+    fun fail(path: String, problem: DocProblem, now: Long, retryable: Boolean): Unit = db.transaction {
         val attempts = (document(path)?.attempts ?: 0) + 1
         val wait = if (!retryable) Long.MAX_VALUE / 4 else minOf(6 * 60 * 60_000L, 60_000L shl minOf(attempts - 1, 12))
         db.exec("UPDATE docs SET status=?, problem=?, attempts=?, next_retry=?, indexed_at=? WHERE path=?",
@@ -151,6 +183,7 @@ class DocIndex(private val db: IndexDb) {
     fun remove(path: String) = db.transaction {
         deletePages(path)
         db.exec("DELETE FROM docs WHERE path=?", path)
+        db.exec("DELETE FROM source_cache WHERE path=?", path)
     }
 
     private fun deletePages(path: String) {
@@ -158,15 +191,43 @@ class DocIndex(private val db: IndexDb) {
         db.exec("DELETE FROM pages WHERE path=?", path)
     }
 
-    fun problemPages(path: String): Int = db.query("SELECT COUNT(*) FROM pages WHERE path=? AND problem!=''", path) { it.long(0).toInt() }.first()
+    /** Pages with a real problem; pages waiting for deferred text recognition do not count. */
+    fun problemPages(path: String): Int = db.query("SELECT COUNT(*) FROM pages WHERE path=? AND $REAL_PROBLEM", path) { it.long(0).toInt() }.first()
 
     /** Pages with a problem, for the status screen: why a document is only partly searchable. */
     fun problems(limit: Int = 200): List<Pair<DocRecord, List<PageEntry>>> {
-        val docs = documents().filter { it.status != DocStatus.Indexed }
-        return docs.take(limit).map { doc ->
-            doc to db.query("SELECT page,label,source,confidence,problem FROM pages WHERE path=? AND problem!='' ORDER BY page LIMIT 20", doc.path) { r ->
+        val docs = db.query("SELECT $recordColumns FROM docs WHERE status!=? LIMIT ?", DocStatus.Indexed.id, limit) { record(it) }
+        return docs.map { doc ->
+            doc to db.query("SELECT page,label,source,confidence,problem FROM pages WHERE path=? AND $REAL_PROBLEM ORDER BY page LIMIT 20", doc.path) { r ->
                 PageEntry(r.long(0).toInt(), "", PageSource.of(r.string(2)), r.double(3), DocProblem.of(r.string(4)), r.string(1).orEmpty())
             }
+        }
+    }
+
+    /** Pages waiting for deferred text recognition, grouped by document: (page, label) in page order. */
+    fun deferredPages(): Map<String, List<Pair<Int, String>>> {
+        val out = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
+        db.query("SELECT path,page,label FROM pages WHERE problem=? ORDER BY path,page", DocProblem.OcrDeferred.id) { r ->
+            out.getOrPut(r.string(0)!!) { mutableListOf() } += r.long(1).toInt() to r.string(2).orEmpty()
+        }
+        return out
+    }
+
+    /** Worksheet ids of notes as last read (see [SourceCacheEntry]). */
+    fun sourceCache(): Map<String, SourceCacheEntry> {
+        val out = HashMap<String, SourceCacheEntry>()
+        db.query("SELECT path,stamp,worksheets FROM source_cache") { r ->
+            out[r.string(0)!!] = SourceCacheEntry(r.string(1).orEmpty(), r.string(2).orEmpty().split(',').filter { it.isNotEmpty() })
+        }
+        return out
+    }
+
+    /** Stores changed cache entries and drops those of notes that are gone, in one transaction. */
+    fun updateSourceCache(changed: Map<String, SourceCacheEntry>, gone: Collection<String>) {
+        if (changed.isEmpty() && gone.isEmpty()) return
+        db.transaction {
+            for ((path, entry) in changed) db.exec("INSERT OR REPLACE INTO source_cache VALUES(?,?,?)", path, entry.stamp, entry.worksheets.joinToString(","))
+            for (path in gone) db.exec("DELETE FROM source_cache WHERE path=?", path)
         }
     }
 
@@ -174,9 +235,13 @@ class DocIndex(private val db: IndexDb) {
         db.query("SELECT text FROM pages WHERE path=? AND page=? AND label=?", path, page, label) { it.string(0) }.firstOrNull()
 
     fun stats(): DocIndexStats {
-        val docs = documents()
-        val pages = db.query("SELECT COUNT(*), SUM(CASE WHEN source IN ('ocr','desktop-ocr') THEN 1 ELSE 0 END) FROM pages") { it.long(0).toInt() to it.long(1).toInt() }.first()
-        return DocIndexStats(docs.size, pages.first, pages.second, docs.count { it.status == DocStatus.Failed }, docs.count { it.status == DocStatus.Unsupported }, docs.count { it.status == DocStatus.Pending })
+        val byStatus = HashMap<String, Int>()
+        db.query("SELECT status, COUNT(*) FROM docs GROUP BY status") { byStatus[it.string(0).orEmpty()] = it.long(1).toInt() }
+        val pages = db.query("SELECT COUNT(*), SUM(CASE WHEN source IN ('ocr','desktop-ocr') THEN 1 ELSE 0 END), SUM(CASE WHEN problem='ocr-deferred' THEN 1 ELSE 0 END) FROM pages") {
+            Triple(it.long(0).toInt(), it.long(1).toInt(), it.long(2).toInt())
+        }.first()
+        return DocIndexStats(byStatus.values.sum(), pages.first, pages.second, byStatus[DocStatus.Failed.id] ?: 0, byStatus[DocStatus.Unsupported.id] ?: 0,
+            byStatus[DocStatus.Pending.id] ?: 0, pages.third)
     }
 
     /**
