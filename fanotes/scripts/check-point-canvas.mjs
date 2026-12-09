@@ -76,10 +76,31 @@ try {
     assert.ok(p.x <= 4 && p.y <= 4)
   }
 
-  // Changing density keeps lines that still fit; changing grid kind starts fresh.
+  // Changing density keeps lines that still fit; reshape to another kind alone gives an empty drawing.
   assert.equal(pc.reshapePointDrawing(square, 'square', 8).paths.length, 1)
   assert.equal(pc.reshapePointDrawing(drawing, 'square', 4).paths.length, drawing.paths.length)
   assert.equal(pc.reshapePointDrawing(square, 'iso', 4).paths.length, 0)
+
+  // Switching the grid kind never discards the drawing: it is stashed per kind and restored exactly.
+  const toIso = pc.switchPointGrid(square, {}, 'iso', 8)
+  assert.equal(toIso.drawing.grid, 'iso')
+  assert.equal(pc.pointDrawingIsEmpty(toIso.drawing), true)
+  assert.equal(toIso.stash.square, square)
+  const back = pc.switchPointGrid(toIso.drawing, toIso.stash, 'square', 8)
+  assert.deepEqual(back.drawing, square)
+  assert.equal(back.drawing.cells, square.cells)
+  const isoTapped = pc.tapDot(pc.tapDot(toIso.drawing, { lifted: true }, { col: 0, row: 0 }).drawing, { lifted: false }, { col: 1, row: 0 }).drawing
+  const isoStashed = pc.switchPointGrid(isoTapped, toIso.stash, 'square', 5)
+  assert.deepEqual(isoStashed.drawing, square)
+  const isoAgain = pc.switchPointGrid(isoStashed.drawing, isoStashed.stash, 'iso', 5)
+  assert.deepEqual(isoAgain.drawing, isoTapped)
+  // Undo works on the restored drawing only.
+  assert.deepEqual(pc.undoDot(isoAgain.drawing).drawing.paths, [])
+  assert.deepEqual(pc.switchPointGrid(square, {}, 'iso', 99).drawing.cells, pc.POINT_GRID_CELLS_MAX)
+  // Same kind: density change behaves as before and leaves the stash alone.
+  const dense = pc.switchPointGrid(square, { iso: toIso.drawing }, 'square', 4)
+  assert.equal(dense.drawing.paths.length, drawing.paths.length)
+  assert.equal(dense.stash.iso, toIso.drawing)
   assert.equal(pc.clampPointGridCells(99), pc.POINT_GRID_CELLS_MAX)
   assert.equal(pc.clampPointGridCells('x'), pc.POINT_GRID_CELLS_DEFAULT)
 

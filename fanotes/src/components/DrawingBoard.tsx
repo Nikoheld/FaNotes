@@ -275,7 +275,7 @@ import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, deci
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { liveTranslucentCanGrow, paintGrowingTranslucentStroke, type LiveTranslucentSession } from '../lib/liveTranslucentInk'
 import { PointCanvasPanel } from './PointCanvasPanel'
-import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, reshapePointDrawing, tapDot, undoDot, type GridDot, type PointDrawing, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
+import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, switchPointGrid, tapDot, undoDot, type GridDot, type PointDrawing, type PointDrawingStash, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
 import { MATH_FIGURES, FIGURE_LINE_MAX, FIGURE_LINE_MIN, FIGURE_LINE_STEP, clampFigureLineWidth, clampFigureParams, defaultFigureParams, figureLineWidthForSize, isMathFigureId, mathFigurePaths, type MathFigureGroup, type MathFigureId, type MathFigureParam } from '../lib/mathFigures'
 import {
   DEFAULT_GRAPH_EXPRESSION,
@@ -2148,6 +2148,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [pointPen, setPointPen] = useState<PointPenState>({ lifted: true })
   const pointDrawingRef = useRef(pointDrawing)
   pointDrawingRef.current = pointDrawing
+  // Drawings of the other grid kind, kept for the session so switching the grid never loses lines.
+  const pointStashRef = useRef<PointDrawingStash>({})
   const [graphPanelOpen, setGraphPanelOpen] = useState(false)
   const [graphExpression, setGraphExpression] = useState(DEFAULT_GRAPH_EXPRESSION)
   const [graphXMin, setGraphXMin] = useState(DEFAULT_GRAPH_X_MIN)
@@ -11181,9 +11183,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const changePointGrid = (grid: PointGridKind, cells: number) => {
-    const next = reshapePointDrawing(pointDrawing, grid, cells)
+    const { drawing: next, stash } = switchPointGrid(pointDrawing, pointStashRef.current, grid, cells)
+    pointStashRef.current = stash
     setPointDrawing(next)
-    if (next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
+    if (next !== pointDrawing && next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
   }
 
   /** "Einfügen": the middle of the part of the page that is on screen and not under the panel. */
