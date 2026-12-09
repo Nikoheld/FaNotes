@@ -12892,7 +12892,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                     drag.shift = { dx, dy }
                   } else {
                     drag.applied = resizeInkRect(drag.origin, drag.handle, dx, dy, {
-                      keepProportions: event.shiftKey,
+                      freeStretch: event.shiftKey,
                       pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
                     })
                     event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.applied.scaleX, drag.applied.scaleY)
@@ -12916,7 +12916,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 if (!drag.committed) return
                 // Past the opposite side the box mirrors; the cursor follows the flipped grip.
                 drag.target = resizeInkRect(drag.origin, drag.handle, dx, dy, {
-                  keepProportions: event.shiftKey,
+                  freeStretch: event.shiftKey,
                   pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
                 })
                 event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.target.scaleX, drag.target.scaleY)
@@ -12931,7 +12931,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
                 : selectionPurpose === 'edit' ? 'Ziehen zum Verschieben' : 'Wird konvertiert'}</span>
               {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_HANDLES.map((handle) => (
-                <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title={handle.length === 2 ? 'Ecke ziehen zum Skalieren, über die andere Seite hinaus spiegelt · Umschalt behält das Seitenverhältnis' : 'Seite ziehen zum Strecken, über die andere Seite hinaus spiegelt'} />
+                <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title='Ziehen skaliert gleichmässig · Umschalt streckt frei · über die andere Seite hinaus spiegelt' />
               ))}
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>

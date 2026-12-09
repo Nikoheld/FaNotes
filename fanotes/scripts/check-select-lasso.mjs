@@ -84,55 +84,109 @@ try {
     for (const key of ['x', 'y', 'width', 'height']) assert.ok(near(actual[key], expected[key]), `${message}: ${key} ${actual[key]} != ${expected[key]}`)
   }
   const resize = (handle, dx, dy, options) => select.resizeInkRect(box, handle, dx, dy, options)
-  // Every corner follows the pointer on both axes; the opposite corner stays where it was.
+  // Shift (freeStretch) is the old free resize.
+  const free = (handle, dx, dy) => resize(handle, dx, dy, { freeStretch: true })
+  // By default every grip scales evenly: one factor for both axes.
+  // A side grip takes the factor from its own axis; the opposite side stays and the box stays centred on the other axis.
+  for (const [side, dx, dy, factor, expected] of [
+    ['e', 0.1, 0.3, 1.25, { x: 0.2, y: 0.275, width: 0.5, height: 0.25 }],
+    ['w', -0.2, -0.3, 1.5, { x: 0, y: 0.25, width: 0.6, height: 0.3 }],
+    ['n', 0.3, -0.1, 1.5, { x: 0.1, y: 0.2, width: 0.6, height: 0.3 }],
+    ['s', -0.3, -0.1, 0.5, { x: 0.3, y: 0.3, width: 0.2, height: 0.1 }],
+  ]) {
+    const step = resize(side, dx, dy)
+    assert.ok(near(step.scaleX, factor) && near(step.scaleY, factor), `${side} scales both axes evenly: ${JSON.stringify(step)}`)
+    nearRect(step.rect, expected, `${side} even`)
+    const centre = side === 'e' || side === 'w' ? [step.rect.y + step.rect.height / 2, box.y + box.height / 2] : [step.rect.x + step.rect.width / 2, box.x + box.width / 2]
+    assert.ok(near(centre[0], centre[1]), `${side} keeps the other axis centred`)
+    assert.ok(side === 'e' || side === 'w' ? near(step.anchorY, 0.4) : near(step.anchorX, 0.4), `${side} scales the other axis around the centre`)
+  }
+  // Corners are even by default too: the pointer is projected onto the diagonal.
+  for (const corner of ['se', 'sw', 'ne', 'nw']) {
+    const step = resize(corner, 0.2, 0.05, { pageAspect: 1 })
+    assert.ok(near(step.scaleX, step.scaleY), `${corner} keeps the proportions by default: ${JSON.stringify(step)}`)
+    assert.ok(near(step.rect.width / step.rect.height, 2), `${corner} keeps the 2:1 box`)
+  }
+  const locked = resize('se', 0.2, 0, { pageAspect: 1 })
+  assert.ok(near(locked.scaleX, locked.scaleY) && locked.scaleX > 1, `a corner keeps the proportions ${JSON.stringify(locked)}`)
+
+  // Shift: every corner follows the pointer on both axes; the opposite corner stays where it was.
   for (const [corner, dx, dy, expected] of [
     ['se', 0.2, 0.02, { x: 0.2, y: 0.3, width: 0.6, height: 0.22 }],
     ['sw', -0.1, 0.1, { x: 0.1, y: 0.3, width: 0.5, height: 0.3 }],
     ['ne', 0.1, -0.2, { x: 0.2, y: 0.1, width: 0.5, height: 0.4 }],
     ['nw', 0.1, 0.02, { x: 0.3, y: 0.32, width: 0.3, height: 0.18 }],
-  ]) nearRect(resize(corner, dx, dy).rect, expected, corner)
-  // Side grips change one axis only, whatever the pointer does on the other.
+  ]) nearRect(free(corner, dx, dy).rect, expected, `Shift ${corner}`)
+  // Shift: side grips change one axis only, whatever the pointer does on the other.
   for (const [side, dx, dy, expected] of [
     ['e', 0.1, 0.3, { x: 0.2, y: 0.3, width: 0.5, height: 0.2 }],
     ['w', -0.1, -0.3, { x: 0.1, y: 0.3, width: 0.5, height: 0.2 }],
     ['n', 0.3, -0.1, { x: 0.2, y: 0.2, width: 0.4, height: 0.3 }],
     ['s', -0.3, 0.05, { x: 0.2, y: 0.3, width: 0.4, height: 0.25 }],
   ]) {
-    const step = resize(side, dx, dy)
-    nearRect(step.rect, expected, side)
-    assert.ok(side === 'e' || side === 'w' ? near(step.scaleY, 1) : near(step.scaleX, 1), `${side} keeps the other axis`)
+    const step = free(side, dx, dy)
+    nearRect(step.rect, expected, `Shift ${side}`)
+    assert.ok(side === 'e' || side === 'w' ? near(step.scaleY, 1) : near(step.scaleX, 1), `Shift ${side} keeps the other axis`)
   }
   assert.deepEqual([...select.INK_SELECT_HANDLES].sort(), ['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w'])
-  // Shift keeps the proportions on a corner.
-  const locked = resize('se', 0.2, 0, { keepProportions: true, pageAspect: 1 })
-  assert.ok(near(locked.scaleX, locked.scaleY) && locked.scaleX > 1, `Shift keeps the proportions ${JSON.stringify(locked)}`)
-  nearRect(resize('nw', -0.1, -0.052).rect, { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a diagonal drag snaps to the proportions')
+  nearRect(free('nw', -0.1, -0.052).rect, { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a free diagonal drag snaps to the proportions')
 
-  // Past the opposite side the box flips (negative scale) and grows again, mirrored around the fixed side.
-  const flipE = resize('e', -0.6, 0)
-  assert.ok(near(flipE.scaleX, -0.5) && near(flipE.scaleY, 1), `e past the left side mirrors: ${JSON.stringify(flipE)}`)
+  // Even: past the opposite side both axes mirror with one negative factor, the cross axis around the centre.
+  const evenFlipE = resize('e', -0.6, 0)
+  assert.ok(near(evenFlipE.scaleX, -0.5) && near(evenFlipE.scaleY, -0.5), `e past the left side mirrors both axes: ${JSON.stringify(evenFlipE)}`)
+  nearRect(evenFlipE.rect, { x: 0, y: 0.35, width: 0.2, height: 0.1 }, 'the evenly mirrored box grows left and stays centred')
+  const evenFlipN = resize('n', 0, 0.5)
+  assert.ok(near(evenFlipN.scaleX, -1.5) && near(evenFlipN.scaleY, -1.5) && near(evenFlipN.anchorY, 0.5), `n past the bottom mirrors both axes: ${JSON.stringify(evenFlipN)}`)
+  nearRect(evenFlipN.rect, { x: 0.1, y: 0.5, width: 0.6, height: 0.3 }, 'n past the bottom, even')
+  const evenFlipCorner = resize('se', -0.9, -0.5, { pageAspect: 1 })
+  assert.ok(evenFlipCorner.scaleX < 0 && near(evenFlipCorner.scaleX, evenFlipCorner.scaleY), 'a corner past the anchor mirrors both axes with one factor')
+
+  // Shift: past the opposite side the box flips (negative scale) on that axis only, mirrored around the fixed side.
+  const flipE = free('e', -0.6, 0)
+  assert.ok(near(flipE.scaleX, -0.5) && near(flipE.scaleY, 1), `Shift e past the left side mirrors: ${JSON.stringify(flipE)}`)
   nearRect(flipE.rect, { x: 0, y: 0.3, width: 0.2, height: 0.2 }, 'the mirrored box grows to the left of the old left side')
-  const flipN = resize('n', 0, 0.5)
-  assert.ok(near(flipN.scaleY, -1.5) && near(flipN.anchorY, 0.5), `n past the bottom mirrors: ${JSON.stringify(flipN)}`)
-  nearRect(flipN.rect, { x: 0.2, y: 0.5, width: 0.4, height: 0.3 }, 'n past the bottom')
-  const flipCorner = resize('se', -0.6, 0.1)
-  assert.ok(flipCorner.scaleX < 0 && flipCorner.scaleY > 0, 'a corner mirrors only the axis it crossed')
-  const flipBoth = resize('se', -0.8, -0.4)
-  assert.ok(flipBoth.scaleX < 0 && flipBoth.scaleY < 0, 'a corner past the opposite corner mirrors both axes')
-  // Smooth through zero: the factor shrinks to a sliver, changes sign, then grows; it never jumps.
-  let previous = resize('e', 0, 0).scaleX
-  for (let dx = -0.01; dx >= -0.8; dx -= 0.01) {
-    const factor = resize('e', dx, 0).scaleX
-    assert.ok(Math.abs(factor - previous) < 0.04, `no jump at dx=${dx.toFixed(2)}: ${previous} -> ${factor}`)
-    assert.ok(Math.abs(factor) * box.width >= 0.004 - 1e-12, 'the box never collapses to a line')
-    previous = factor
+  const flipN = free('n', 0, 0.5)
+  assert.ok(near(flipN.scaleY, -1.5) && near(flipN.anchorY, 0.5), `Shift n past the bottom mirrors: ${JSON.stringify(flipN)}`)
+  nearRect(flipN.rect, { x: 0.2, y: 0.5, width: 0.4, height: 0.3 }, 'Shift n past the bottom')
+  const flipCorner = free('se', -0.6, 0.1)
+  assert.ok(flipCorner.scaleX < 0 && flipCorner.scaleY > 0, 'a free corner mirrors only the axis it crossed')
+  const flipBoth = free('se', -0.8, -0.4)
+  assert.ok(flipBoth.scaleX < 0 && flipBoth.scaleY < 0, 'a free corner past the opposite corner mirrors both axes')
+  // Smooth through zero, even and free: the factor shrinks to a sliver, changes sign, then grows; it never jumps.
+  for (const options of [undefined, { freeStretch: true }]) {
+    let previous = resize('e', 0, 0, options).scaleX
+    for (let dx = -0.01; dx >= -0.8; dx -= 0.01) {
+      const step = resize('e', dx, 0, options)
+      const factor = step.scaleX
+      assert.ok(Math.abs(factor - previous) < 0.05, `no jump at dx=${dx.toFixed(2)}: ${previous} -> ${factor}`)
+      assert.ok(step.rect.width >= 0.004 - 1e-12 && step.rect.height >= 0.004 - 1e-12, 'the box never collapses to a line')
+      previous = factor
+    }
   }
-  const lockedFlip = resize('se', -0.9, -0.5, { keepProportions: true, pageAspect: 1 })
-  assert.ok(lockedFlip.scaleX < 0 && near(lockedFlip.scaleX, lockedFlip.scaleY), 'Shift past the anchor mirrors both axes with one factor')
   // The page edges limit growth in either direction.
-  nearRect(resize('se', 5, 0).rect, { x: 0.2, y: 0.3, width: 0.8, height: 0.2 }, 'the right page edge limits the width')
-  nearRect(resize('nw', 0, -5).rect, { x: 0.2, y: 0, width: 0.4, height: 0.5 }, 'the top page edge limits the height')
-  nearRect(resize('e', -5, 0).rect, { x: 0, y: 0.3, width: 0.2, height: 0.2 }, 'a mirrored box stops at the left page edge')
+  nearRect(free('se', 5, 0).rect, { x: 0.2, y: 0.3, width: 0.8, height: 0.2 }, 'the right page edge limits the width')
+  nearRect(free('nw', 0, -5).rect, { x: 0.2, y: 0, width: 0.4, height: 0.5 }, 'the top page edge limits the height')
+  nearRect(free('e', -5, 0).rect, { x: 0, y: 0.3, width: 0.2, height: 0.2 }, 'a mirrored box stops at the left page edge')
+  nearRect(resize('e', 5, 0).rect, { x: 0.2, y: 0.2, width: 0.8, height: 0.4 }, 'even: the right page edge limits the shared factor')
+  nearRect(resize('e', -5, 0).rect, { x: 0, y: 0.35, width: 0.2, height: 0.1 }, 'even: a mirrored box stops at the left page edge')
+  // The cross axis clamps the shared factor too: a wide box near the top cannot grow taller than the page allows.
+  const topBox = { x: 0.1, y: 0.05, width: 0.1, height: 0.2 }
+  const crossTop = select.resizeInkRect(topBox, 'e', 0.3, 0)
+  assert.ok(near(crossTop.scaleX, 1.5) && near(crossTop.scaleY, 1.5), `the top edge caps a side drag on the cross axis: ${JSON.stringify(crossTop)}`)
+  nearRect(crossTop.rect, { x: 0.1, y: 0, width: 0.15, height: 0.3 }, 'the cross axis stops at the top page edge')
+  const nearRight = { x: 0.7, y: 1, width: 0.2, height: 0.1 }
+  const crossRight = select.resizeInkRect(nearRight, 's', 0, 0.5)
+  assert.ok(near(crossRight.scaleX, 2) && near(crossRight.scaleY, 2), `the right edge caps a side drag on the cross axis: ${JSON.stringify(crossRight)}`)
+  nearRect(crossRight.rect, { x: 0.6, y: 1, width: 0.4, height: 0.2 }, 'the cross axis stops at the right page edge')
+  const crossBottom = select.resizeInkRect({ x: 0.4, y: 7.9, width: 0.05, height: 0.05 }, 'w', -0.2, 0)
+  assert.ok(crossBottom.rect.y + crossBottom.rect.height <= 8 + 1e-9 && near(crossBottom.scaleX, crossBottom.scaleY), `the bottom page edge caps the cross axis: ${JSON.stringify(crossBottom)}`)
+  // Every even result stays on the page on both axes.
+  for (const handle of select.INK_SELECT_HANDLES) {
+    for (const [dx, dy] of [[3, 3], [-3, -3], [3, -3], [-3, 3]]) {
+      const { rect } = resize(handle, dx, dy)
+      assert.ok(rect.x >= -1e-9 && rect.x + rect.width <= 1 + 1e-9 && rect.y >= -1e-9 && rect.y + rect.height <= 8 + 1e-9, `${handle} ${dx},${dy} stays on the page: ${JSON.stringify(rect)}`)
+    }
+  }
   // The cursor follows the flipped grip.
   assert.equal(select.inkSelectHandleCursor('se'), 'nwse-resize')
   assert.equal(select.inkSelectHandleCursor('se', -1, 1), 'nesw-resize')
@@ -157,7 +211,7 @@ try {
   assert.ok(mirrored[0].points[0].x > mirrored[0].points[1].x, 'left and right swap: the ink is mirrored')
   assert.ok(near(mirrored[0].points[0].y, 0.35) && near(mirrored[0].points[1].y, 0.45), 'a side grip keeps the other axis')
   // The next frame of the same drag starts from the untouched ink, so dragging back restores it exactly.
-  const back = select.resizeInkSelection(mirrored, undoScale, [0], resize('e', 0, 0))
+  const back = select.resizeInkSelection(mirrored, undoScale, [0], free('e', 0, 0))
   assert.deepEqual(remember(back), beforeScale)
   assert.deepEqual(remember(undoScale), beforeScale, 'the undo snapshot is not touched')
   // Mirroring twice (flip, then flip back the same way) is the identity.
@@ -192,7 +246,10 @@ try {
   assert.match(drag, /inkMovePendingRef\.current/)
   const flushMove = board.slice(board.indexOf('const flushInkMove = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
   assert.match(flushMove, /commitTransformedInk\(moveInkSelection\(strokesRef\.current, selectedStrokeIndexesRef\.current, dx, dy\)\)/)
-  assert.match(drag, /drag\.target = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*keepProportions: event\.shiftKey/)
+  assert.match(drag, /drag\.target = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
+  assert.match(drag, /drag\.applied = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
+  assert.doesNotMatch(board, /keepProportions/)
+  assert.match(board, /title='Ziehen skaliert gleichmässig · Umschalt streckt frei · über die andere Seite hinaus spiegelt'/)
   assert.match(flushMove, /resizeInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, next\)/)
   // A resize ends with the box shrunk back around the ink; one undo step per drag (pushed once above).
   const endDrag = board.slice(board.indexOf('const endInkDrag = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
