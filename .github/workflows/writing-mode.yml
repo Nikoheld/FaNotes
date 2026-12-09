@@ -110,6 +110,7 @@ jobs:
       # Every note reaches the server or is listed with its reason (also the per-file and per-request limits).
       - run: node scripts/check-sync-all-notes.mjs
       - run: node scripts/check-sync-conflicts.mjs
+      - run: node scripts/check-sync-fewer-conflicts.mjs
       - run: node scripts/check-sync-item-merge.mjs
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.

@@ -18,7 +18,7 @@ import {
   type FanoteGenerator,
 } from '../fanote'
 import { logicalFamdBytes } from '../famd'
-import { mergeNoteStrict } from './autoMerge'
+import { mergeNoteStrict, sameNoteContent } from './autoMerge'
 
 /** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
 const MERGEABLE = new Set([ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES])
@@ -115,6 +115,32 @@ export const parseFanoteBase = (bytes: Uint8Array, archiveSha256: string): Fanot
     return parsed as FanoteBase
   } catch {
     return null
+  }
+}
+
+/**
+ * Two archives that hold the same note in other bytes: every entry that counts is there on both sides, byte for byte
+ * (CRC-32 and size), or, for the text entries, the same note written by another writer (`sameNoteContent`: key
+ * order, line endings, statistics and save times aside). The preview, the title and the manifest's times are no
+ * content, as for the identity (docs/FANOTE_FORMAT.md 8.3).
+ */
+export const sameFanoteContent = (local: Uint8Array, remote: Uint8Array): boolean => {
+  try {
+    const left = openFanote(local)
+    const right = openFanote(remote)
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind) return false
+    const leftPrints = fingerprintsOf(left)
+    const rightPrints = fingerprintsOf(right)
+    if (leftPrints.size !== rightPrints.size) return false
+    for (const [name, print] of leftPrints) {
+      const other = rightPrints.get(name)
+      if (other === undefined) return false
+      if (other === print) continue
+      if (!MERGEABLE.has(name) || !sameNoteContent(extract(local, left, name), extract(remote, right, name))) return false
+    }
+    return true
+  } catch {
+    return false
   }
 }
 

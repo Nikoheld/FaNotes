@@ -608,6 +608,9 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 3. **Identity.**
    - Two `.fanote` files with equal `contentHash` are the same note: the server version is taken and no copy is
      made. This replaces the canonical/identity hashes. Page statistics are not in the archive; they stay local.
+   - The same holds when a text entry is the same note as another writer stores it (the desktop and Android order
+     the keys of an ink page differently): `sameFanoteContent` compares such entries value by value, also without
+     a merge base (2026-12-09).
 4. **Merge.**
    - The desktop keeps a merge base per `.fanote` with the manifest and the small entries only (no PDF or preview;
      8 MiB cap as today).

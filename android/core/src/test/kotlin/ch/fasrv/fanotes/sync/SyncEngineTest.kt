@@ -307,6 +307,133 @@ class SyncEngineTest {
         }
     }
 
+    /** [bytes] with its ink page changed by [change] (the note as another save of the editor leaves it). */
+    private fun withInk(bytes: ByteArray, change: (JsonValue.Obj) -> Unit): ByteArray {
+        val parsed = ch.fasrv.fanotes.famd.parseFamd(bytes.decodeToString())
+        val payload = parsed.payload!!
+        change(payload.obj("ink")!!)
+        return serializeFamd(parsed.markdown, payload).encodeToByteArray()
+    }
+
+    /** The same note with every object's keys in reverse order: the layout of another writer. */
+    private fun otherKeyOrder(bytes: ByteArray): ByteArray {
+        fun reversed(value: JsonValue): JsonValue = when (value) {
+            is JsonValue.Obj -> JsonValue.Obj(LinkedHashMap<String, JsonValue>().apply { value.fields.entries.reversed().forEach { put(it.key, reversed(it.value)) } })
+            is JsonValue.Arr -> JsonValue.Arr(value.items.map { reversed(it) }.toMutableList())
+            else -> value
+        }
+        return withInk(bytes) { ink ->
+            val copy = reversed(ink) as JsonValue.Obj
+            ink.fields.clear()
+            ink.fields.putAll(copy.fields)
+        }
+    }
+
+    private fun noConflictCopies(vararg hosts: MemoryHost) {
+        for (host in hosts) assertTrue(host.files.keys.none { it.contains("Konflikt") || it.contains("conflict", ignoreCase = true) }, host.files.keys.toString())
+    }
+
+    // Owner 2026-12-09 "reduce the amount of conflicts": the editor saves the page again a few seconds after an ink
+    // edit with nothing but a new search transcript. That revision against one new stroke used to leave a conflict copy.
+    @Test
+    fun aTranscriptOnlySaveOnOneDeviceAndAStrokeOnTheOtherAreMerged() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Desktop")
+        val engineB = engine(SyncApi(server), hostB, "Tablet")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Heft.famd", withInk(inkNote("# Heft\n", 10)) { it.put("searchTranscript", jsonString("erste Zeile")); it.put("recognitionPreference", jsonString("auto")) }, 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Heft.famd", withInk(hostA.read("Heft.famd")) { it.put("searchTranscript", jsonString("erste Zeile\nspäter gelesen")); it.put("transcriptUpdatedAt", jsonString("2026-12-02T10:00:00.000Z")) }, 2_000)
+            engineA.syncNow()
+            // The tablet has not synced since: one more stroke, its own recognition setting and its own transcript line.
+            val drawn = ch.fasrv.fanotes.famd.parseFamd(inkNote("# Heft\n", 10, 30).decodeToString()).payload!!.obj("ink")!!.array("strokes")!!
+            hostB.put("Heft.famd", withInk(hostB.read("Heft.famd")) { it.put("strokes", drawn); it.put("searchTranscript", jsonString("erste Zeile\nTablet")); it.put("recognitionPreference", jsonString("math")) }, 3_000)
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            noConflictCopies(hostA, hostB)
+            assertTrue(engineA.state.value.conflicts.isEmpty() && engineB.state.value.conflicts.isEmpty())
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(2, strokeCount(host.read("Heft.famd")), "both strokes on both devices")
+                val ink = ch.fasrv.fanotes.famd.parseFamd(host.read("Heft.famd").decodeToString()).payload!!.obj("ink")!!
+                assertEquals(listOf("erste Zeile", "Tablet", "später gelesen"), ink.string("searchTranscript")!!.split("\n"), "every transcript line of both")
+            }
+            assertContentEquals(hostA.read("Heft.famd"), hostB.read("Heft.famd"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun theSameNoteInAnotherKeyOrderIsOneNoteEvenWithoutACommonVersion() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Desktop")
+        val engineB = engine(SyncApi(server), hostB, "Tablet")
+        try {
+            val note = inkNote("# Heft\n", 10, 20)
+            assertFalse(note.contentEquals(otherKeyOrder(note)), "the fixture really has other bytes")
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Heft.famd", note, 1_000)
+            engineA.syncNow()
+            // The tablet already had the note, written in its own layout, before it first synced.
+            hostB.put("Heft.famd", otherKeyOrder(note), 2_000)
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            noConflictCopies(hostA, hostB)
+            assertTrue(engineA.state.value.conflicts.isEmpty() && engineB.state.value.conflicts.isEmpty())
+            assertEquals(2, strokeCount(hostB.read("Heft.famd")))
+            // A different stroke is not "the same note": both files are kept.
+            hostA.put("Blatt.famd", inkNote("# Blatt\n", 10), 3_000)
+            engineA.syncNow()
+            hostB.put("Blatt.famd", otherKeyOrder(inkNote("# Blatt\n", 30)), 4_000)
+            engineB.syncNow()
+            assertEquals(1, hostB.files.keys.count { it.startsWith("Blatt") && it.contains("Konflikt") }, hostB.files.keys.toString())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun lineEndingsRewrittenOnOneDeviceAndAnEditOnTheOtherAreMerged() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Linux")
+        val engineB = engine(SyncApi(server), hostB, "Windows")
+        val text = "# T\n\none\ntwo\nthree\n"
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", text.encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostB.put("Notiz.md", ("\uFEFF" + text.replace("\n", "\r\n")).encodeToByteArray(), 2_000)
+            hostA.put("Notiz.md", text.replace("two", "TWO").encodeToByteArray(), 3_000)
+            engineB.syncNow()
+            engineA.syncNow()
+            engineB.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(listOf("Notiz.md"), host.files.keys.toList())
+                assertTrue(host.read("Notiz.md").decodeToString().contains("TWO"))
+            }
+            assertContentEquals(hostA.read("Notiz.md"), hostB.read("Notiz.md"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
     @Test
     fun textEditedOnDifferentLinesOnTwoDevicesIsMergedLineByLine() = runBlocking {
         val server = MemorySyncServer()

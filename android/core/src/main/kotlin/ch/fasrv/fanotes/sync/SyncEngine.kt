@@ -1563,12 +1563,18 @@ class SyncEngine(
                         when (outcome) {
                             is FanoteMergeOutcome.Merged -> merged = outcome.bytes
                             FanoteMergeOutcome.Remote -> remoteHoldsLocal = true
-                            null -> Unit
+                            // The same note packed by another writer (other key order or line endings in its text
+                            // entries), also without a common version: the server's archive is taken, no copy.
+                            null -> if (sameFanoteContent(local.bytes, plain)) remoteHoldsLocal = true
                         }
                     } else {
                         val localCanonical = canonicalSyncBytes(path, local.bytes)
                         if (sameTextIgnoringLineEndings(strictText(localCanonical) ?: "\u0000local", strictText(plain) ?: "\u0000remote")) {
                             // The same note with other line endings (a Windows editor) or a byte-order mark: not a conflict.
+                            remoteHoldsLocal = true
+                        } else if (sameNoteContent(localCanonical, plain)) {
+                            // The same note as another writer stores it (the desktop orders the payload's keys
+                            // differently), also without a common version: the server's version is taken, no copy.
                             remoteHoldsLocal = true
                         } else {
                             val result = loadNoteBase(path, base, syncKeys, currentHost)?.let { mergeNoteStrict(it, localCanonical, plain) }
