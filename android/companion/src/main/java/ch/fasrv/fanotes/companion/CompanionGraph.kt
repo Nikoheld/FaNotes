@@ -2313,6 +2313,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val title = if (tam) "Bei TAM neu anmelden" else "Bei Schulnetz neu anmelden"
             link.value = link.value.copy(needsReauth = true, lastError = title)
             signedOut = true
+            // The widget asks too, calmly, until a newer read comes in.
+            context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).edit().putLong(widgetReauthKey(slot), System.currentTimeMillis()).apply()
+            NextLessonWidget.update(context)
             schulnetzLog.info("login required shown provider=${connection.provider.wire} lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()}")
             if (!already) {
                 CompanionAlerts.show(

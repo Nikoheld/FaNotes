@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.text.Spanned
 import android.text.style.StrikethroughSpan
 import android.view.View
@@ -24,12 +26,13 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Home-screen widget "Pendeln": the next trips of the route that matters now, as the rows that fit.
- * It reads the files CommuteStore keeps, so drawing never waits for the network. Fresh data arrives
- * with the app's own board refresh, with the commute push, and with the widget's own update at most
- * every 30 minutes (updatePeriodMillis). Trips that already left are dropped when drawing, and one inexact alarm
- * ([scheduleRefresh]) redraws just after the first shown departure, so a departed trip never stays and no countdown freezes.
- * All work runs off the main thread.
+ * Home-screen widget "Pendeln": the next trip of the route that matters now (or of the route the widget was switched
+ * to) as a hero card with a minute countdown, then the following trips as the rows that fit. It reads the files
+ * CommuteStore keeps, so drawing never waits for the network. Fresh data arrives with the app's own board refresh,
+ * with the commute push, and with the widget's own update at most every 30 minutes (updatePeriodMillis). Trips that
+ * already left are dropped when drawing. One inexact, non-waking alarm ([scheduleRefresh]) redraws at the next minute
+ * flip while a countdown shows (so it fires only while the screen is on), else when the first trip enters the
+ * countdown horizon or leaves. All work runs off the main thread.
  */
 class CommuteWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -41,7 +44,16 @@ class CommuteWidget : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_TICK) {
+        if (intent.action == ACTION_SWITCH) {
+            val app = context.applicationContext
+            val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (id != AppWidgetManager.INVALID_APPWIDGET_ID) async {
+                val ui = loadCache(app)
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                prefs.edit().putString(routeKey(id), nextRouteChoice(ui.routes.map { it.id }, prefs.getString(routeKey(id), "").orEmpty())).commit()
+                render(app, AppWidgetManager.getInstance(app), intArrayOf(id))
+            }
+        } else if (intent.action == ACTION_TICK) {
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, CommuteWidget::class.java))
@@ -53,6 +65,12 @@ class CommuteWidget : AppWidgetProvider() {
         context.getSystemService(AlarmManager::class.java)?.cancel(tickIntent(context))
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        appWidgetIds.forEach { edit.remove(routeKey(it)) }
+        edit.apply()
+    }
+
     private fun async(block: () -> Unit) {
         val pending = goAsync()
         worker.execute { try { block() } finally { pending.finish() } }
@@ -60,6 +78,15 @@ class CommuteWidget : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_TICK = "ch.fasrv.fanotes.companion.COMMUTE_WIDGET_TICK"
+        private const val ACTION_SWITCH = "ch.fasrv.fanotes.companion.COMMUTE_WIDGET_SWITCH"
+        /** Per placed widget: the route it shows; empty or missing follows the route that matters now. */
+        private const val PREFS = "commute-widget"
+        private fun routeKey(id: Int) = "route-$id"
+
+        /** The broadcast the switch button sends: the widget [id] steps to its next route. */
+        internal fun switchIntent(context: Context, id: Int): PendingIntent =
+            PendingIntent.getBroadcast(context, 1_000 + id, Intent(context, CommuteWidget::class.java).setAction(ACTION_SWITCH).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
         private fun tickIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(context, 8, Intent(context, CommuteWidget::class.java).setAction(ACTION_TICK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -104,14 +131,25 @@ class CommuteWidget : AppWidgetProvider() {
         internal fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val ui = loadCache(context)
             val now = System.currentTimeMillis()
-            val board = ui.relevant(now)
-            val route = ui.routes.firstOrNull { it.id == board?.routeId }
-            val content = commuteContent(ui, route, board, now)
-            scheduleRefresh(context, (content as? CommuteWidgetContent.Trips)?.refreshAt(now))
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val switchable = ui.routes.size > 1
             ids.forEach { id ->
+                val content = widgetContent(ui, prefs.getString(routeKey(id), "").orEmpty(), now)
                 val (width, height) = sizeDp(context, manager, id)
-                manager.updateAppWidget(id, responsiveViews(commuteWidgetVariants(context, id, content), width, height))
+                manager.updateAppWidget(id, responsiveViews(commuteWidgetVariants(context, id, content, switchable), width, height))
             }
+            // One alarm for all placed widgets: the soonest moment any of them changes.
+            val placed = manager.getAppWidgetIds(ComponentName(context, CommuteWidget::class.java))
+            val all = if (placed.isEmpty()) ids else placed
+            scheduleRefresh(context, all.toList().mapNotNull { (widgetContent(ui, prefs.getString(routeKey(it), "").orEmpty(), now) as? CommuteWidgetContent.Trips)?.tickAt(now) }.minOrNull())
+        }
+
+        /** The content of one widget: its chosen route, or (auto, or a route that no longer exists) the route that matters now. */
+        internal fun widgetContent(ui: CommuteUi, choice: String, now: Long): CommuteWidgetContent {
+            val chosen = ui.routes.firstOrNull { it.id == choice }
+            val board = if (chosen != null) ui.board(chosen.id) else ui.relevant(now)
+            val route = chosen ?: ui.routes.firstOrNull { it.id == board?.routeId }
+            return commuteContent(ui, route, board, now)
         }
 
         /** Width and height in dp the launcher last reported (portrait uses the narrow width and the tall height); a roomy default before that. */
@@ -130,6 +168,13 @@ class CommuteWidget : AppWidgetProvider() {
             return CompanionAlerts.notifyIntent(context, change)
         }
     }
+}
+
+/** The route choice after [current] when the switch is tapped: auto (empty), then each route in order, then auto again. */
+internal fun nextRouteChoice(routeIds: List<String>, current: String): String {
+    val order = listOf("") + routeIds
+    val at = order.indexOf(current).coerceAtLeast(0)
+    return order[(at + 1) % order.size]
 }
 
 internal fun struck(text: String): CharSequence =
@@ -181,7 +226,13 @@ internal fun bindLineChip(context: Context, views: RemoteViews, id: Int, line: S
 }
 
 /** One list row. Public to the module so tests can inspect it. */
-internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, routeId: String, arrival: Boolean = wide, occupancy: Boolean = wide, requestCode: Int = -1): RemoteViews {
+internal fun commuteRowViews(
+    context: Context, row: CommuteRow, wide: Boolean, routeId: String, arrival: Boolean = wide, occupancy: Boolean = wide, requestCode: Int = -1, now: Long = 0L,
+    /** Where the row goes: null names [CommuteRow.toward] in full, empty says nothing (the list groups by direction), else this short name. */
+    toward: String? = null,
+    /** "instead of 07:05" when this trip replaces one that does not run; it takes the place of the "Alt." label. */
+    instead: String = "",
+): RemoteViews {
     val views = RemoteViews(context.packageName, if (wide) R.layout.widget_commute_row else R.layout.widget_commute_row_compact)
     val unusable = row.unusable()
     views.setTextViewText(R.id.row_dep, if (unusable) struck(row.departClock) else row.departClock)
@@ -189,18 +240,30 @@ internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, r
     views.setTextOrGone(R.id.row_delay, commuteDelayText(row))
     views.setTextColor(R.id.row_delay, context.getColor(delayTone(row).ink))
     bindLineChip(context, views, R.id.row_line, row.line, row.lineBg, row.lineFg)
-    val status = commuteStatusText(row)
+    val status = if (instead.isNotBlank()) "" else commuteStatusText(row)
     views.setPill(context, R.id.row_status, status, if (unusable) WidgetTone.DANGER else WidgetTone.ACCENT)
-    // Both ways from now: the row says where it goes ("→ Testdorf · Gl. 4").
-    val platform = if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform)
-    val toward = if (row.toward.isBlank()) "" else t(R.string.commute_row_toward, row.toward)
-    views.setTextOrGone(R.id.row_platform, listOf(toward, platform).filter { it.isNotBlank() }.joinToString(" · "))
-    views.setTextColor(R.id.row_platform, context.getColor(if (row.platformChanged) R.color.widget_warning else R.color.widget_muted))
-    views.setTextOrGone(R.id.row_transfers, if (unusable) "" else commuteTransfersText(row.transfers))
-    views.setTextOrGone(R.id.row_arrive, if (row.arriveClock.isBlank() || !arrival) "" else t(R.string.commute_arrive_short, row.arriveClock))
+    // "instead of 07:05" first (red), then where it goes ("→ Testdorf"), then the platform (amber when it changed).
+    val line = SpannableStringBuilder()
+    fun add(text: String, color: Int?, bold: Boolean = false) {
+        if (text.isBlank()) return
+        if (line.isNotEmpty()) line.append(" · ")
+        val start = line.length
+        line.append(text)
+        if (color != null) line.setSpan(ForegroundColorSpan(context.getColor(color)), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (bold) line.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    add(instead, R.color.widget_alert, bold = true)
+    val goes = toward ?: row.toward
+    add(if (goes.isBlank()) "" else t(R.string.commute_row_toward, goes), null)
+    add(if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform), if (row.platformChanged) R.color.widget_warning else null)
+    views.setTextOrGone(R.id.row_platform, line)
+    views.setTextColor(R.id.row_platform, context.getColor(R.color.widget_muted))
+    views.setTextOrGone(R.id.row_in, if (now > 0L) commuteRowWhenText(row, now) else "")
+    if (wide) views.setTextOrGone(R.id.row_transfers, if (unusable) "" else commuteTransfersText(row.transfers))
+    if (wide) views.setTextOrGone(R.id.row_arrive, if (row.arriveClock.isBlank() || !arrival) "" else t(R.string.commute_arrive_short, row.arriveClock))
     val occ = when (row.occupancy) { 1 -> R.drawable.ic_occ_1; 2 -> R.drawable.ic_occ_2; 3 -> R.drawable.ic_occ_3; else -> 0 }
-    views.setViewVisibility(R.id.row_occ, if (occ == 0 || unusable || !occupancy) View.GONE else View.VISIBLE)
-    if (occ != 0) {
+    if (wide) views.setViewVisibility(R.id.row_occ, if (occ == 0 || unusable || !occupancy) View.GONE else View.VISIBLE)
+    if (wide && occ != 0) {
         views.setImageViewResource(R.id.row_occ, occ)
         views.setContentDescription(R.id.row_occ, commuteOccupancyText(row.occupancy))
     }
@@ -209,7 +272,7 @@ internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, r
         // One request code per row: intents that differ only in their extras would otherwise share a PendingIntent.
         views.setOnClickPendingIntent(R.id.row_root, PendingIntent.getActivity(context, requestCode, target, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
     } else {
-        for (id in intArrayOf(R.id.row_root, R.id.row_dep, R.id.row_delay, R.id.row_line, R.id.row_status, R.id.row_platform, R.id.row_transfers, R.id.row_arrive)) {
+        for (id in if (wide) intArrayOf(R.id.row_root, R.id.row_dep, R.id.row_delay, R.id.row_line, R.id.row_status, R.id.row_platform, R.id.row_transfers, R.id.row_arrive) else intArrayOf(R.id.row_root, R.id.row_dep, R.id.row_delay, R.id.row_line, R.id.row_status, R.id.row_platform)) {
             views.setOnClickFillInIntent(id, target)
         }
     }

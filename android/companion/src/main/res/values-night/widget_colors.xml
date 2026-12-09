@@ -6,4 +6,8 @@
     <color name="widget_danger_container">#4A2321</color>
     <color name="widget_warning_container">#4A3410</color>
     <color name="widget_success_container">#1D3D2A</color>
+    <color name="widget_hero_muted">#A9C7D8</color>
+    <color name="widget_strong">#8EC4E0</color>
+    <color name="widget_on_strong">#0B3043</color>
+    <color name="widget_track">#2F4D60</color>
 </resources>

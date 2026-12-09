@@ -1560,6 +1560,27 @@
     <string name="widget_no_lessons_today">No lessons today</string>
     <string name="widget_nothing_ahead">Nothing planned ahead.</string>
     <string name="widget_holidays_until">Until %1$s</string>
+    <string name="widget_ends_in">%1$d min left</string>
+    <string name="widget_starts_now">Starts now</string>
+    <string name="widget_now">Now</string>
+    <string name="widget_from_clock">From %1$s</string>
+    <string name="widget_free_until">Free until %1$s</string>
+    <string name="widget_updated_at">Updated %1$s</string>
+    <string name="widget_exam_tomorrow">Exam tomorrow: %1$s</string>
+    <string name="commute_leave_in">Leave in %1$d min</string>
+    <string name="commute_widget_instead">instead of %1$s</string>
+    <string name="commute_widget_to">To %1$s</string>
+    <string name="commute_widget_back_to">Back to %1$s</string>
+    <string name="commute_leave_now">Leave now</string>
+    <string name="commute_in_minutes_short">%1$d min</string>
+    <string name="commute_widget_switch_route">Switch route</string>
+    <string name="widget_preview_when">in 12 min</string>
+    <string name="widget_preview_commute_when">in 8 min</string>
+    <string name="widget_preview_c7">Pl. 5 · 1 change</string>
+    <plurals name="widget_exam_in_days">
+        <item quantity="one">Exam in %1$d day: %2$s</item>
+        <item quantity="other">Exam in %1$d days: %2$s</item>
+    </plurals>
     <string name="commute_widget_loading_title">Loading connections</string>
     <string name="commute_widget_loading_body">Open Kanti+ to refresh.</string>
     <string name="commute_widget_offline">Offline</string>

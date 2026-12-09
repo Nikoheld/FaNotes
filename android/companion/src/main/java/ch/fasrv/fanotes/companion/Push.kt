@@ -808,32 +808,66 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             update(context, manager, ids)
         }
 
-        /** What the widget and its list factory both read: the shown connection's snapshot, hidden lessons and the compact setting. */
-        internal class WidgetData(val snapshot: SchulnetzSnapshot?, val hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, val compact: Boolean)
+        /** What the widget reads: the shown connection's snapshot, hidden lessons, the compact setting, and when a sign-in was last asked for. */
+        internal class WidgetData(
+            val snapshot: SchulnetzSnapshot?,
+            val hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>,
+            val compact: Boolean,
+            val reauthAt: Long = 0L,
+            val demo: Boolean = false,
+        )
 
-        internal fun loadData(context: Context): WidgetData {
-            val demo = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).getBoolean(CompanionGraph.DEMO_PREF, false)
-            // Demo mode never writes the cache; the widget builds the same invented week itself.
-            // The widget shows the connection the app shows, from that connection's own cache.
-            val slot = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).getString(CompanionGraph.ACTIVE_SLOT_PREF, PRIMARY_SLOT).orEmpty()
-            val snapshot = if (demo) ch.fasrv.fanotes.schulnetz.demoSnapshot(java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE))
-                else CompanionGraph.snapshotFile(context, slot).takeIf { it.isFile }?.readText()?.let { parseNormalizedSnapshot(it) }
-            val hidden = java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
-            val desk = java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }
-            return WidgetData(snapshot, hidden, desk?.widgetCompact == true)
+        /** The parsed snapshot of the last draw, kept while its file is unchanged: the countdown redraws each minute without parsing again. */
+        private class Parsed(val path: String, val modified: Long, val length: Long, val snapshot: SchulnetzSnapshot?)
+        @Volatile private var parsed: Parsed? = null
+
+        private fun cachedSnapshot(file: java.io.File): SchulnetzSnapshot? {
+            if (!file.isFile) return null
+            val modified = file.lastModified()
+            val length = file.length()
+            parsed?.takeIf { it.path == file.path && it.modified == modified && it.length == length }?.let { return it.snapshot }
+            val snapshot = file.readText().let { parseNormalizedSnapshot(it) }
+            parsed = Parsed(file.path, modified, length, snapshot)
+            return snapshot
         }
 
-        internal fun rowsFor(data: WidgetData, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE): List<ch.fasrv.fanotes.schulnetz.WidgetRow> =
-            data.snapshot?.let { ch.fasrv.fanotes.schulnetz.widgetRows(it.events, it.exams, data.hidden, java.time.Instant.now(), zone) }.orEmpty()
+        internal fun loadData(context: Context): WidgetData {
+            val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
+            val demo = prefs.getBoolean(CompanionGraph.DEMO_PREF, false)
+            // Demo mode never writes the cache; the widget builds the same invented week itself.
+            // The widget shows the connection the app shows, from that connection's own cache.
+            val slot = prefs.getString(CompanionGraph.ACTIVE_SLOT_PREF, PRIMARY_SLOT).orEmpty()
+            val snapshot = if (demo) ch.fasrv.fanotes.schulnetz.demoSnapshot(java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE))
+                else cachedSnapshot(CompanionGraph.snapshotFile(context, slot))
+            val hidden = java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
+            val desk = java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }
+            return WidgetData(snapshot, hidden, desk?.widgetCompact == true, if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
+        }
+
+        internal fun rowsFor(data: WidgetData, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE, now: java.time.Instant = java.time.Instant.now()): List<ch.fasrv.fanotes.schulnetz.WidgetRow> =
+            data.snapshot?.let { ch.fasrv.fanotes.schulnetz.widgetRows(it.events, it.exams, data.hidden, now, zone) }.orEmpty()
+
+        /** Freshness and the next exam, for the footer. Pure apart from the clock, so tests can drive it. */
+        internal fun extrasFor(data: WidgetData, today: java.time.LocalDate, now: java.time.Instant, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE): LessonExtras {
+            val snapshot = data.snapshot ?: return LessonExtras()
+            val fetched = snapshotInstant(snapshot.fetchedAt)
+            // Asked to sign in after the last good read: the cached timetable is getting old.
+            val reauth = data.reauthAt > 0L && (fetched == null || data.reauthAt > fetched.toEpochMilli())
+            val updated = if (!data.demo && fetched != null && now.toEpochMilli() - fetched.toEpochMilli() > WIDGET_STALE_MS)
+                fetched.atZone(zone).format(DateTimeFormatter.ofPattern("EEE HH:mm", java.util.Locale.getDefault())) else ""
+            val exam = ch.fasrv.fanotes.schulnetz.nextWidgetExam(snapshot.events, snapshot.exams, data.hidden, today, zone)
+            return LessonExtras(reauth, updated, exam)
+        }
 
         fun update(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val data = loadData(context)
             val snapshot = data.snapshot
-            val hidden = data.hidden
             val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
-            val rows = rowsFor(data, zone)
+            val now = java.time.Instant.now()
+            val rows = rowsFor(data, zone, now)
             val today = java.time.LocalDate.now(zone)
             val content = lessonWidgetContent(snapshot, rows, today)
+            val extras = extrasFor(data, today, now, zone)
             val portrait = context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
             ids.forEach { id ->
                 val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
@@ -844,15 +878,20 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
                     options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0),
                     portrait,
                 )
-                // The compact setting keeps the one-line header at every size.
-                val variants = lessonWidgetVariants(context, id, content, rows, today)
+                // The compact setting keeps the one-line layout at every size.
+                val variants = lessonWidgetVariants(context, id, content, rows, today, now, extras)
                 val views = responsiveViews(variants, width, height, forced = variants.first().takeIf { data.compact })
                 manager.updateAppWidget(id, views)
             }
-            scheduleWidgetTick(context, snapshot, hidden, zone)
+            scheduleWidgetTick(context, snapshot, data.hidden, zone, (content as? LessonWidgetContent.Next)?.row, now)
         }
 
-        private fun scheduleWidgetTick(context: Context, snapshot: SchulnetzSnapshot?, hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, zone: ZoneId) {
+        /**
+         * One non-waking alarm: at the next minute flip while the shown lesson counts down or runs (so "in 12 min" and the
+         * progress stay true while the screen is on; nothing fires while it is off), else at the next lesson boundary or
+         * when the countdown begins, with the usual ten-minute window.
+         */
+        private fun scheduleWidgetTick(context: Context, snapshot: SchulnetzSnapshot?, hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, zone: ZoneId, hero: ch.fasrv.fanotes.schulnetz.WidgetRow?, now: java.time.Instant) {
             val alarm = context.getSystemService(AlarmManager::class.java) ?: return
             val pending = widgetTickIntent(context)
             val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, NextLessonWidget::class.java))
@@ -860,13 +899,17 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
                 alarm.cancel(pending)
                 return
             }
-            val boundary = snapshot?.let { nextLessonBoundary(ch.fasrv.fanotes.schulnetz.mergedScheduleEvents(it.events, it.exams, hidden, zone), java.time.Instant.now(), zone) }
-            if (boundary == null) {
+            val boundary = snapshot?.let { nextLessonBoundary(ch.fasrv.fanotes.schulnetz.mergedScheduleEvents(it.events, it.exams, hidden, zone), now, zone) }
+            val counting = hero?.takeIf { !it.nextDay }
+            val at = ch.fasrv.fanotes.schulnetz.lessonWidgetTickAt(counting?.startsAt, counting?.endsAt, boundary, now)
+            if (at == null) {
                 alarm.cancel(pending)
                 return
             }
             try {
-                alarm.setWindow(AlarmManager.RTC, boundary.toEpochMilli(), WIDGET_WINDOW_MS, pending)
+                // A minute flip: an inexact alarm this close lands within seconds; a second of slack shows the new minute.
+                if (ch.fasrv.fanotes.schulnetz.isMinuteTick(at, now)) alarm.set(AlarmManager.RTC, at.toEpochMilli() + 1_000L, pending)
+                else alarm.setWindow(AlarmManager.RTC, at.toEpochMilli(), WIDGET_WINDOW_MS, pending)
             } catch (_: Exception) {
                 alarm.cancel(pending)
             }
@@ -875,6 +918,15 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
 }
+
+/** Per connection: when a sign-in was last asked for. The widget's footer asks too while no newer read has come in. */
+internal fun widgetReauthKey(slot: String) = "widget-reauth-at-$slot"
+
+/** The timetable is called old in the widget after a day without a read. */
+internal const val WIDGET_STALE_MS = 24 * 3_600_000L
+
+private fun snapshotInstant(raw: String): java.time.Instant? =
+    if (raw.isBlank()) null else runCatching { java.time.Instant.parse(raw) }.getOrNull() ?: runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }.getOrNull()
 
 private fun widgetTickIntent(context: Context): PendingIntent =
     PendingIntent.getBroadcast(

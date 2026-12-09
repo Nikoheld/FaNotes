@@ -76,7 +76,22 @@ class WidgetShotTest {
         vacations = if (vacation) listOf(SchoolVacation("v1", "Autumn holidays", "2026-11-09", "2026-11-20")) else emptyList(),
     )
 
-    private data class LessonCase(val name: String, val content: LessonWidgetContent, val rows: List<WidgetRow>)
+    private data class LessonCase(val name: String, val content: LessonWidgetContent, val rows: List<WidgetRow>, val now: java.time.Instant = java.time.Instant.EPOCH, val extras: LessonExtras = LessonExtras())
+
+    private val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
+    private fun timed(clock: String, title: String, room: String, cancelled: Boolean = false, substitution: Boolean = false, exam: Boolean = false): WidgetRow {
+        val (a, b) = clock.split('–')
+        return row(clock, title, room, cancelled, substitution, exam).copy(
+            startsAt = today.atTime(java.time.LocalTime.parse(a)).atZone(zone).toInstant(), endsAt = today.atTime(java.time.LocalTime.parse(b)).atZone(zone).toInstant(), teacher = "MÜL")
+    }
+    private val timedRows = listOf(
+        timed("08:00–08:45", "Mathematics", "201"),
+        timed("08:55–09:40", "Physics and applications of mechanics", "B 2.14", substitution = true),
+        timed("10:30–11:15", "History", "105", cancelled = true),
+        timed("13:30–14:15", "English written exam", "312", exam = true),
+    )
+    private fun at(clock: String) = today.atTime(java.time.LocalTime.parse(clock)).atZone(zone).toInstant()
+    private val exam = ch.fasrv.fanotes.schulnetz.WidgetExam("Chemistry", today.plusDays(3), ch.fasrv.fanotes.schulnetz.AgendaEvent("x", "", "", "", "", "", emptyList(), "", "", "", "", "", ""))
 
     private fun lessonCases() = listOf(
         LessonCase("next", LessonWidgetContent.Next(lessonRows[0]), lessonRows),
@@ -87,6 +102,9 @@ class WidgetShotTest {
         LessonCase("not-loaded", LessonWidgetContent.NotLoaded, emptyList()),
         LessonCase("holidays", LessonWidgetContent.Holidays("Autumn holidays", LocalDate.of(2026, 11, 20)), lessonRows.drop(4)),
         LessonCase("nothing-ahead", LessonWidgetContent.NothingAhead, emptyList()),
+        LessonCase("countdown", LessonWidgetContent.Next(timedRows[1]), timedRows, at("08:43"), LessonExtras(exam = exam)),
+        LessonCase("running", LessonWidgetContent.Next(timedRows[1]), timedRows, at("09:10"), LessonExtras(reauth = true)),
+        LessonCase("stale", LessonWidgetContent.Next(timedRows[0]), timedRows, at("07:30"), LessonExtras(updated = "Mon 07:12")),
     )
 
     private val now = CommuteSamples.NOW
@@ -104,6 +122,12 @@ class WidgetShotTest {
         commuteCase("no-connection", CommuteSamples.ui(CommuteSamples.board())),
         commuteCase("loading", CommuteUi(loaded = false)),
         commuteCase("no-route", CommuteUi(loaded = true)),
+        commuteCase("both-ways", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35", arr = "08:17"), CommuteSamples.trip("08:05", arr = "08:47"), target = TripTarget())
+            .copy(back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1", arr = "07:54"), CommuteSamples.trip("07:42", id = "b2", arr = "08:24"), CommuteSamples.trip("08:12", id = "b3", arr = "08:54"))),
+            listOf(CommuteSamples.route(mode = ScheduleMode.NEXT)))),
+        commuteCase("long", CommuteSamples.ui(CommuteSamples.board(*(0 until 7).map { CommuteSamples.trip(CommuteSamples.plus("07:05", it * 15), arr = CommuteSamples.plus("07:47", it * 15)) }.toTypedArray()))),
+        commuteCase("leave", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip("07:05", delay = 2), CommuteSamples.trip("07:35"), target = CommuteSamples.target("lastLesson")),
+            listOf(CommuteSamples.route(mode = ScheduleMode.LAST_LESSON)))),
     )
 
     // ── Rendering ────────────────────────────────────────────────────────────
@@ -188,7 +212,9 @@ class WidgetShotTest {
         assertTrue("at most 16 sized layouts", variants.size <= 16)
         for (v in variants) for ((sizeName, extraW, extraH) in listOf(Triple("min", 0f, 0f), Triple("roomy", 60f, 14f))) {
             val frame = render(context, v.make(), v.min.width + extraW, v.min.height + extraH, setup.night)
-            val shown = (frame.getChildAt(0).findViewById<ViewGroup>(R.id.widget_rows))?.takeIf { it.visibility == View.VISIBLE }?.childCount ?: 0
+            // Lesson variants count day headings as rows; commute variants count trips only (not the direction headings).
+            val list = (frame.getChildAt(0).findViewById<ViewGroup>(R.id.widget_rows))?.takeIf { it.visibility == View.VISIBLE }
+            val shown = list?.let { l -> if (widget == "commute") (0 until l.childCount).count { l.getChildAt(it).id == R.id.row_root } else l.childCount } ?: 0
             val label = "$widget/${stepName(v)}/$case/r${v.rows}/$sizeName/${setup.tag}"
             if (stepName(v) != "small") assertEquals("$label rows drawn", v.rows, shown)
             save(frame, "$widget-${stepName(v)}-$case-r${v.rows}-$sizeName-${setup.tag}")
@@ -206,7 +232,7 @@ class WidgetShotTest {
         for (setup in setups) {
             val context = prepare(setup)
             for (case in lessonCases()) {
-                drawn += drawVariants(context, setup, "lesson", case.name, lessonWidgetVariants(context, 1, case.content, case.rows, today), problems)
+                drawn += drawVariants(context, setup, "lesson", case.name, lessonWidgetVariants(context, 1, case.content, case.rows, today, case.now, case.extras), problems)
             }
         }
         println("lesson widget renders: $drawn")
@@ -219,7 +245,7 @@ class WidgetShotTest {
         for (setup in setups) {
             val context = prepare(setup)
             for ((name, content, _) in commuteCases()) {
-                drawn += drawVariants(context, setup, "commute", name, commuteWidgetVariants(context, 1, content), problems)
+                drawn += drawVariants(context, setup, "commute", name, commuteWidgetVariants(context, 1, content, switchable = true), problems)
             }
         }
         println("commute widget renders: $drawn")

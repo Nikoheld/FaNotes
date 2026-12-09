@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A trip (the rows share the list's height, so a tall widget is filled rather than half empty) in a wide widget: time over delay, line, platform over arrival and changes, countdown over status or occupancy. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/row_root"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="0dp"
+    android:layout_weight="1"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="5dp"
-    android:paddingBottom="5dp">
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:minWidth="48dp"
+        android:minWidth="46dp"
         android:orientation="vertical">
         <TextView
             android:id="@+id/row_dep"
@@ -19,7 +21,7 @@
             android:fontFamily="sans-serif-medium"
             android:maxLines="1"
             android:textColor="@color/widget_text"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
         <TextView
             android:id="@+id/row_delay"
             android:layout_width="wrap_content"
@@ -35,8 +37,10 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
         android:background="@drawable/widget_chip"
+        android:ellipsize="end"
         android:fontFamily="sans-serif-medium"
         android:maxLines="1"
+        android:maxWidth="56dp"
         android:paddingStart="6dp"
         android:paddingTop="1dp"
         android:paddingEnd="6dp"
@@ -46,7 +50,7 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         android:layout_weight="1"
         android:orientation="vertical">
         <TextView
@@ -57,21 +61,56 @@
             android:maxLines="1"
             android:textColor="@color/widget_muted"
             android:textSize="12sp" />
-        <TextView
-            android:id="@+id/row_arrive"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_muted"
-            android:textSize="11sp" />
+            android:orientation="horizontal">
+            <TextView
+                android:id="@+id/row_arrive"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:maxLines="1"
+                android:textColor="@color/widget_muted"
+                android:textSize="11sp" />
+            <TextView
+                android:id="@+id/row_transfers"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/widget_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:gravity="end"
         android:orientation="vertical">
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView
+                android:id="@+id/row_occ"
+                android:layout_width="26dp"
+                android:layout_height="12dp"
+                android:layout_marginEnd="4dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+            <TextView
+                android:id="@+id/row_in"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:textColor="@color/widget_accent"
+                android:textSize="13sp" />
+        </LinearLayout>
         <TextView
             android:id="@+id/row_status"
             android:layout_width="wrap_content"
@@ -81,34 +120,10 @@
             android:fontFamily="sans-serif-medium"
             android:maxLines="1"
             android:maxWidth="84dp"
-            android:paddingStart="7dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
             android:textColor="@color/widget_alert"
             android:textSize="11sp"
             android:visibility="gone" />
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-            <TextView
-                android:id="@+id/row_transfers"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:maxWidth="72dp"
-                android:textColor="@color/widget_muted"
-                android:textSize="11sp" />
-            <ImageView
-                android:id="@+id/row_occ"
-                android:layout_width="30dp"
-                android:layout_height="12dp"
-                android:layout_marginStart="6dp"
-                android:importantForAccessibility="no"
-                android:scaleType="fitCenter" />
-        </LinearLayout>
     </LinearLayout>
 </LinearLayout>
