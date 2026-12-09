@@ -1407,12 +1407,16 @@ async function atomicWriteFile(targetPath, data, options = {}) {
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
     else await renameWithRetry(temporaryPath, targetPath)
 
-    try {
-      const directoryHandle = await fsp.open(directory, fs.constants.O_RDONLY)
-      await directoryHandle.sync()
-      await directoryHandle.close()
-    } catch {
-      // Some filesystems do not support syncing directory handles.
+    // Windows cannot open a directory with fs.open (EISDIR/EPERM), so the attempt
+    // is only an extra Defender-scanned syscall per save there.
+    if (process.platform !== 'win32') {
+      try {
+        const directoryHandle = await fsp.open(directory, fs.constants.O_RDONLY)
+        await directoryHandle.sync()
+        await directoryHandle.close()
+      } catch {
+        // Some filesystems do not support syncing directory handles.
+      }
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
