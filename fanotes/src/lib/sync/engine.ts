@@ -1509,7 +1509,8 @@ export class SyncEngine {
         if (this.session?.accountId !== accountId) return
         if (await this.rekeyPassword(password, password, names, true)) this.log('info', 'Die Passwort-Verschlüsselung des Kontos wurde auf den aktuellen Stand gebracht.')
       } catch (error) {
-        this.log('warn', `Die Schlüsselableitung konnte nicht aktualisiert werden (${error instanceof SyncApiError ? `Server ${error.status}` : 'Fehler'}); nächster Versuch bei der nächsten Anmeldung.`)
+        if (error instanceof SyncApiError) this.log('warn', `Die Schlüsselableitung konnte nicht aktualisiert werden (Server ${error.status}); nächster Versuch bei der nächsten Anmeldung.`)
+        else this.log('warn', 'Die Schlüsselableitung konnte nicht aktualisiert werden; nächster Versuch bei der nächsten Anmeldung.')
       }
     })()
     const tracked = run.finally(() => { if (this.kdfUpgrade === tracked) this.kdfUpgrade = null })
