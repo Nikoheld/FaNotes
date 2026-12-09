@@ -54,7 +54,15 @@ add('text/one side went on from the other', para, `${para}typed\n`, `${para}type
 add('text/both add around a shared last line', para, para.replace('two\n', 'two\nlocal\nshared\n'), para.replace('two\n', 'two\nremote\nshared\n'))
 add('text/add next to an edited line refuses', para, para.replace('two\n', 'two\nlocal\n'), para.replace('two\n', 'TWO\n'))
 add('text/add where the other deleted refuses', para, para.replace('two\n', 'two\nlocal\n'), para.replace('three\n', ''))
-add('text/both append without final newline refuses', 'a\nb', 'a\nb\nlocal', 'a\nb\nremote')
+add('text/both append without final newline', 'a\nb', 'a\nb\nlocal', 'a\nb\nremote')
+add('text/both append without final newline, crlf', 'a\r\nb', 'a\r\nb\r\nlocal', 'a\r\nb\r\nremote 1\r\nremote 2')
+add('text/final newline added on one side, line appended on the other', 'a\nb', 'a\nb\n', 'a\nb\nremote')
+add('text/final newline removed on one side, line appended on the other', 'a\nb\n', 'a\nb', 'a\nb\nremote\n')
+add('text/final newline added on one side, edit elsewhere on the other', 'a\nb\nc\nd', 'a\nb\nc\nd\n', 'A\nb\nc\nd')
+add('text/last line without newline edited on both sides refuses', 'a\nb', 'a\nB1', 'a\nB2\n')
+add('text/last line without newline edited on one side, line appended on the other refuses', 'a\nb', 'a\nB1', 'a\nb\nremote')
+add('text/both fill an empty note without newlines', '', 'x', 'y')
+add('text/only blank lines at the end differ', 'a\n', 'a\n\n', 'a\n\n\n')
 add('text/fanotes marker without payload', `a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n`, `b\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n`, `a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n`)
 
 // Ink

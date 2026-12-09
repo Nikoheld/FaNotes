@@ -98,6 +98,23 @@ fun mergeTextStrict(base: String, local: String, remote: String): String? {
     if (sameTextIgnoringLineEndings(local, base)) return remote
     if (sameTextIgnoringLineEndings(remote, base)) return local
     if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
+    // Most notes end without a line break, and a line added after such a last line would count as an edit of that
+    // line (it gains its terminator). So the lines are merged with every last line terminated, and whether the result
+    // ends with a line break is settled on its own, three-way: a side that changed it decides, else it stays.
+    val terminator = if (base.ifEmpty { local }.contains("\r\n")) "\r\n" else "\n"
+    fun open(text: String) = text.isNotEmpty() && !text.endsWith("\n")
+    fun closed(text: String) = if (open(text)) text + terminator else text
+    val merged = mergeLinesStrict(closed(base), closed(local), closed(remote)) ?: return null
+    val endsOpen = if (open(local) == open(remote) || open(remote) == open(base)) open(local) else open(remote)
+    if (!endsOpen || !merged.endsWith("\n")) return merged
+    return merged.dropLast(if (merged.endsWith(terminator)) terminator.length else 1)
+}
+
+/** [mergeTextStrict] for three texts whose last lines are all terminated (or empty). */
+private fun mergeLinesStrict(base: String, local: String, remote: String): String? {
+    if (local == remote) return local
+    if (local == base) return remote
+    if (remote == base) return local
     val baseLines = splitLines(base)
     val localHunks = hunksOf(baseLines, splitLines(local)) ?: return null
     val remoteHunks = hunksOf(baseLines, splitLines(remote)) ?: return null

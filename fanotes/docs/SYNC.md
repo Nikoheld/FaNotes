@@ -167,6 +167,9 @@ upload. Both take the same path (`applyRemote`), in this order:
      - Lines both sides added at the very same place, replacing nothing (two devices that each add to the
        end of a list), keep both blocks: this device's first, lines both blocks start or end with once
        (2026-12-09). An added line next to a line the other side edited or removed is still not merged.
+     - A last line without a line break (most notes end like that) is merged as if it had one, so a line
+       added after it is an added line and not an edit of the last line. Whether the result ends with a
+       line break is settled three-way on its own: a side that changed it decides, else it stays.
    - Ink: strokes have no id in the file, so a stroke's identity is its exact content. The result is the
      local strokes minus those the other side erased, plus those it added. Every other payload part must be
      changed on one side only (or identically on both); duplicate strokes or anything else changed on both

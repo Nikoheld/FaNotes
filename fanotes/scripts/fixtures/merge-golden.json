@@ -147,11 +147,67 @@
   "expected": null
  },
  {
-  "name": "text/both append without final newline refuses",
+  "name": "text/both append without final newline",
   "base": "a\nb",
   "local": "a\nb\nlocal",
   "remote": "a\nb\nremote",
+  "expected": "a\nb\nlocal\nremote"
+ },
+ {
+  "name": "text/both append without final newline, crlf",
+  "base": "a\r\nb",
+  "local": "a\r\nb\r\nlocal",
+  "remote": "a\r\nb\r\nremote 1\r\nremote 2",
+  "expected": "a\r\nb\r\nlocal\r\nremote 1\r\nremote 2"
+ },
+ {
+  "name": "text/final newline added on one side, line appended on the other",
+  "base": "a\nb",
+  "local": "a\nb\n",
+  "remote": "a\nb\nremote",
+  "expected": "a\nb\nremote\n"
+ },
+ {
+  "name": "text/final newline removed on one side, line appended on the other",
+  "base": "a\nb\n",
+  "local": "a\nb",
+  "remote": "a\nb\nremote\n",
+  "expected": "a\nb\nremote"
+ },
+ {
+  "name": "text/final newline added on one side, edit elsewhere on the other",
+  "base": "a\nb\nc\nd",
+  "local": "a\nb\nc\nd\n",
+  "remote": "A\nb\nc\nd",
+  "expected": "A\nb\nc\nd\n"
+ },
+ {
+  "name": "text/last line without newline edited on both sides refuses",
+  "base": "a\nb",
+  "local": "a\nB1",
+  "remote": "a\nB2\n",
   "expected": null
+ },
+ {
+  "name": "text/last line without newline edited on one side, line appended on the other refuses",
+  "base": "a\nb",
+  "local": "a\nB1",
+  "remote": "a\nb\nremote",
+  "expected": null
+ },
+ {
+  "name": "text/both fill an empty note without newlines",
+  "base": "",
+  "local": "x",
+  "remote": "y",
+  "expected": "x\ny"
+ },
+ {
+  "name": "text/only blank lines at the end differ",
+  "base": "a\n",
+  "local": "a\n\n",
+  "remote": "a\n\n\n",
+  "expected": "a\n\n\n"
  },
  {
   "name": "text/fanotes marker without payload",

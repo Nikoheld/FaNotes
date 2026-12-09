@@ -12,7 +12,8 @@
 //
 // Text, same place: lines both sides added at the very same place (the end of a list) replace no line
 // of the other side, so both blocks are kept, this device's first (lines both blocks start or end
-// with count once). Only their order is a choice.
+// with count once). Only their order is a choice. A last line without a line break is merged as if it
+// had one, and whether the result ends with a line break is settled three-way on its own.
 //
 // Ink (.famd): strokes carry no id in the file, so a stroke's identity is its full content (the
 // exact JSON). Both sides' changes are "strokes added" and "strokes removed" against the base. The
@@ -104,6 +105,24 @@ export const mergeTextStrict = (base: string, local: string, remote: string): st
   if (sameTextIgnoringLineEndings(local, base)) return remote
   if (sameTextIgnoringLineEndings(remote, base)) return local
   if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
+  // Most notes end without a line break, and a line added after such a last line would count as an edit of that
+  // line (it gains its terminator). So the lines are merged with every last line terminated, and whether the result
+  // ends with a line break is settled on its own, three-way: a side that changed it decides, else it stays.
+  const terminator = (base || local).includes('\r\n') ? '\r\n' : '\n'
+  const open = (text: string) => text !== '' && !text.endsWith('\n')
+  const closed = (text: string) => (open(text) ? text + terminator : text)
+  const merged = mergeLinesStrict(closed(base), closed(local), closed(remote))
+  if (merged === null) return null
+  const endsOpen = open(local) === open(remote) || open(remote) === open(base) ? open(local) : open(remote)
+  if (!endsOpen || !merged.endsWith('\n')) return merged
+  return merged.slice(0, merged.endsWith(terminator) ? -terminator.length : -1)
+}
+
+/** `mergeTextStrict` for three texts whose last lines are all terminated (or empty). */
+const mergeLinesStrict = (base: string, local: string, remote: string): string | null => {
+  if (local === remote) return local
+  if (local === base) return remote
+  if (remote === base) return local
   const baseLines = splitLines(base)
   const localHunks = hunksOf(baseLines, splitLines(local))
   const remoteHunks = hunksOf(baseLines, splitLines(remote))

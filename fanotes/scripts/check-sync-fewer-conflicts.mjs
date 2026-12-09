@@ -271,6 +271,49 @@ await check('text: lines added at the same place on both devices keep both block
   assert.equal(merge.mergeTextStrict('a\nb\nc\n', 'a\nb\nL\nc\n', 'a\nB2\nc\n'), null)
   assert.equal(merge.mergeTextStrict('a\nb\nc\n', 'a\nL\nb\nc\n', 'a\nR\nb\nc\n').split('\n').filter((line) => line === 'L' || line === 'R').length, 2)
 })
+await check('text: a note that ends without a line break merges like any other; the final line break is settled on its own', () => {
+  // Most notes end without one: the line a device adds after the last line must not count as an edit of that line.
+  assert.equal(merge.mergeTextStrict('- a\n- b', '- a\n- b\n- vom Laptop', '- a\n- b\n- vom Tablet'), '- a\n- b\n- vom Laptop\n- vom Tablet')
+  assert.equal(merge.mergeTextStrict('a\r\nb', 'a\r\nb\r\nL', 'a\r\nb\r\nR'), 'a\r\nb\r\nL\r\nR')
+  // One side only added (or removed) the final line break: it keeps its say, the other side's line is there.
+  assert.equal(merge.mergeTextStrict('a\nb', 'a\nb\n', 'a\nb\nR'), 'a\nb\nR\n')
+  assert.equal(merge.mergeTextStrict('a\nb\n', 'a\nb', 'a\nb\nR\n'), 'a\nb\nR')
+  assert.equal(merge.mergeTextStrict('a\nb\nc\nd', 'A\nb\nc\nd', 'a\nb\nc\nD'), 'A\nb\nc\nD', 'no line break appears that no side had')
+  // The last line itself edited on both sides, or edited on one and added to on the other, keeps both files.
+  assert.equal(merge.mergeTextStrict('a\nb', 'a\nB1', 'a\nB2'), null)
+  assert.equal(merge.mergeTextStrict('a\nb', 'a\nB1', 'a\nb\nR'), null)
+  // Every accepted merge of random edits still holds each side's added lines, with or without final line breaks.
+  let seed = 11
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed / 2 ** 31 }
+  let accepted = 0
+  for (let round = 0; round < 4000; round += 1) {
+    const end = () => (random() < 0.5 ? '' : '\n')
+    const lines = Array.from({ length: 1 + Math.floor(random() * 6) }, (_, index) => `l${index}`)
+    const edit = (marker) => {
+      const next = [...lines]
+      const at = Math.floor(random() * (next.length + 1))
+      const kind = random()
+      if (kind < 0.6) next.splice(at, 0, `${marker}1`, ...(random() < 0.3 ? [`${marker}2`] : []))
+      else if (kind < 0.8 && next[at]) next[at] = `${marker}1`
+      else if (next[at]) next.splice(at, 1)
+      return next.join('\n') + end()
+    }
+    const base = lines.join('\n') + end()
+    const local = edit('L')
+    const remote = edit('R')
+    const merged = merge.mergeTextStrict(base, local, remote)
+    if (merged === null) continue
+    accepted += 1
+    const has = (text, line) => text.split('\n').includes(line)
+    for (const line of ['L1', 'L2']) if (has(local, line)) assert.ok(has(merged, line), JSON.stringify({ base, local, remote, merged }))
+    for (const line of ['R1', 'R2']) if (has(remote, line)) assert.ok(has(merged, line), JSON.stringify({ base, local, remote, merged }))
+    // No base line that both sides kept is gone, and none appears that nobody wrote.
+    for (const line of lines) if (has(local, line) && has(remote, line)) assert.ok(has(merged, line), JSON.stringify({ base, local, remote, merged }))
+    for (const line of merged.split('\n')) assert.ok(line === '' || has(local, line) || has(remote, line), JSON.stringify({ base, local, remote, merged }))
+    if (local.endsWith('\n') === remote.endsWith('\n')) assert.equal(merged.endsWith('\n'), local.endsWith('\n'), JSON.stringify({ base, local, remote, merged }))
+  }
+  assert.ok(accepted > 1500, `enough random merges were accepted (${accepted})`)
+})
 await check('.fanote: the entry-wise merge unites real ink pages too', async () => {
   const GENERATOR = { app: 'FaNotes', version: '0.0.0-test', platform: 'linux' }
   const archive = async (text) => (await core.writeFanote({ kind: 'famd', title: 'Heft', created: STAMP, modified: STAMP, generator: GENERATOR, entries: { 'note.famd': encoder.encode(text) } })).bytes
@@ -332,16 +375,21 @@ await check('engine: ink on both devices with their own transcripts merges; anot
 await check('engine: both devices add a line at the end of a list: merged, no conflict copy', async () => {
   const [laptop, tablet] = await world(['Laptop', 'Tablet'])
   laptop.put('Liste.md', '# Liste\n\n- a\n- b\n')
+  // The same in a note that ends without a line break, as most do.
+  laptop.put('Offen.md', '# Offen\n\n- a\n- b')
   await laptop.sync()
   await tablet.sync()
   laptop.put('Liste.md', '# Liste\n\n- a\n- b\n- vom Laptop\n')
   tablet.put('Liste.md', '# Liste\n\n- a\n- b\n- vom Tablet\n')
+  laptop.put('Offen.md', '# Offen\n\n- a\n- b\n- vom Laptop')
+  tablet.put('Offen.md', '# Offen\n\n- a\n- b\n- vom Tablet')
   await laptop.sync()
   await tablet.sync()
   await laptop.sync()
   for (const device of [laptop, tablet]) {
     assert.equal(device.copies().length, 0, `${device.name}: no conflict copy`)
     assert.equal(device.text('Liste.md'), '# Liste\n\n- a\n- b\n- vom Tablet\n- vom Laptop\n')
+    assert.equal(device.text('Offen.md'), '# Offen\n\n- a\n- b\n- vom Tablet\n- vom Laptop')
   }
 })
 
