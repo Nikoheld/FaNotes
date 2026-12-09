@@ -56,8 +56,16 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
   const now = options.now ?? Date.now
   let running: Promise<void> | null = null
   let lastRun = 0
+  // The grades of the last snapshot of this window. Never written to the storage: a restart shows none until the server answered.
+  let memory: SchoolSnapshot | null = null
 
-  const asSnapshot = (stored: Stored): SchoolSnapshot => ({ revision: stored.revision, grades: [], events: stored.events, exams: stored.exams })
+  const asSnapshot = (stored: Stored): SchoolSnapshot => ({
+    revision: stored.revision,
+    fetchedAt: new Date(stored.fetchedAt).toISOString(),
+    grades: memory && memory.revision === stored.revision ? memory.grades : [],
+    events: stored.events,
+    exams: stored.exams,
+  })
 
   const run = async (force: boolean) => {
     const { source, storage } = options
@@ -72,14 +80,17 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
     if (!link.linked) {
       // Not linked (or signed out): nothing is shown and nothing stays behind.
       storage?.removeItem(SCHOOL_STORAGE_KEY)
+      memory = null
       options.onChange(null, false)
       return
     }
     let stored = read(storage)
-    if (stored && stored.account !== link.account) { storage?.removeItem(SCHOOL_STORAGE_KEY); stored = null }
-    if (stored && link.revision !== undefined && link.revision === stored.revision) {
-      write(storage, { ...stored, fetchedAt: now() })
-      options.onChange(asSnapshot(stored), true)
+    if (stored && stored.account !== link.account) { storage?.removeItem(SCHOOL_STORAGE_KEY); stored = null; memory = null }
+    // Same revision: nothing to compare. After a restart the grades are not in the cache, so the first run fetches once.
+    if (stored && link.revision !== undefined && link.revision === stored.revision && memory?.revision === stored.revision) {
+      const touched = { ...stored, fetchedAt: now() }
+      write(storage, touched)
+      options.onChange(asSnapshot(touched), true)
       return
     }
     const snapshot = await source.snapshot()
@@ -91,6 +102,7 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
     const revision = link.revision ?? snapshot.revision
     const saved: Stored = { account: link.account, revision, fetchedAt: now(), state: next, events: snapshot.events.filter(keep), exams: snapshot.exams.filter(keep) }
     write(storage, saved)
+    memory = { revision, grades: snapshot.grades, events: [], exams: [] }
     options.onChange(asSnapshot(saved), true)
     for (const notification of notificationsFor(alerts, options.prefs())) options.notify(notification)
   }
@@ -108,6 +120,7 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
     clear: () => {
       options.storage?.removeItem(SCHOOL_STORAGE_KEY)
       lastRun = 0
+      memory = null
       options.onChange(null, false)
     },
   }

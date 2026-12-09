@@ -189,6 +189,9 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Calendar | `src/components/CalendarView.tsx` | `export function CalendarView` |
 | Calendar model | `src/lib/calendarModel.ts` | `export const CALENDAR_NOTE_PATH` |
 | Calendar command | `src/App.tsx` | `id: 'calendar'` |
+| Kanti+ tab | `src/components/KantiView.tsx` | `export function KantiView` |
+| Kanti+ grade averages | `src/lib/schulnetz/grades.ts` | `export const courseSummaries` |
+| Kanti+ command | `src/App.tsx` | `id: 'kanti-plus'` |
 | Study time | `src/components/StudyOverview.tsx` | `export function StudyOverview` |
 | Flashcards | `src/components/FlashcardReview.tsx` | `export function FlashcardReview` |
 
