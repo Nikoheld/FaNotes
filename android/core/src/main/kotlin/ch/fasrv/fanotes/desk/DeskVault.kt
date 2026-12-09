@@ -387,7 +387,19 @@ fun embedCards(markdown: String, cards: List<FlashCard>): String {
     return without.trimEnd() + "\n$CARDS_START\n{\n  \"cards\": [\n$body\n  ]\n}\n$MARKER_END\n"
 }
 
+/** True when the note holds a stored-cards block that cannot be read: rewriting it would reset every schedule. */
+fun storedCardsUnreadable(markdown: String): Boolean {
+    if (!markdown.contains(CARDS_START)) return false
+    val block = locateEmbeddedJsonComment(markdown, CARDS_START) ?: return true
+    return try {
+        parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) !is JsonValue.Obj
+    } catch (_: Exception) {
+        true
+    }
+}
+
 fun applyReview(markdown: String, cardId: String, grade: String, today: String): String {
+    if (storedCardsUnreadable(markdown)) return markdown
     val next = cardsFromMarkdown(markdown, today).map { if (it.id == cardId) reviewCard(it, grade, today) else it }
     return embedCards(markdown, next)
 }

@@ -56,6 +56,7 @@ import {
   homeworkApiSecretReady,
 } from '../lib/homeworkApi'
 import { bestContrastText } from '../lib/colorContrast'
+import { isCustomCssBlocked } from '../lib/customCss'
 import { applyThemeChoice } from '../lib/snowTheme'
 import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
@@ -83,6 +84,7 @@ import {
   createFetchSharePort,
   loadShareEntries,
   parseShareDirectory,
+  rebaseShareDirectory,
   publishShare,
   refreshSharesOpenedInSettings,
   resolveShareOrigin,
@@ -706,6 +708,7 @@ export function SettingsModal({
     if (!sharePath || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
     setSharePublishing(true)
     setShareNotice(null)
+    const shareBase = parseShareDirectory(settings.shareRecent)
     try {
       const entries = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
@@ -721,9 +724,9 @@ export function SettingsModal({
         mode: settings.shareMode === 'live' ? 'live' : settings.shareMode === 'edit' ? 'edit' : 'copy',
         port: sharePort,
         origin: shareOrigin,
-        directory: parseShareDirectory(settings.shareRecent),
+        directory: shareBase,
       })
-      onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
+      onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)
       setShareNotice('Die Freigabe wurde erstellt.')
     } catch (error) {
@@ -1537,7 +1540,10 @@ export function SettingsModal({
                 lastLink={shareLink}
                 notice={shareNotice}
                 onPublish={() => { void publishFromSettings() }}
-                onDirectory={(next) => update('shareRecent', serializeShareDirectory(next))}
+                onDirectory={(next, base) => onChange({
+                  ...settingsRef.current,
+                  shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), base, next)),
+                })}
                 port={sharePort}
                 origin={shareOrigin}
               />
@@ -1963,6 +1969,7 @@ export function SettingsModal({
                   <div className="setting-card-title"><Code2 size={16} /><span>Eigenes CSS</span></div>
                   <p>Wird nur innerhalb der Oberfläche angewandt. Damit kannst du Abstände, Farben und Markdown-Elemente weiter personalisieren.</p>
                   <textarea spellCheck={false} value={settings.customCss} placeholder={":root {\n  --radius: 14px;\n}"} onChange={(event) => update('customCss', event.target.value)} />
+                  {isCustomCssBlocked(settings.customCss) && <p className="custom-css-warning" role="alert"><TriangleAlert size={14} /><span>Dieses CSS wird nicht angewandt und beim Speichern entfernt: Es enthält url(), image(), @import oder eine andere Anweisung, die externe Dateien laden könnte. Entferne diese Teile, sonst geht der Text verloren.</span></p>}
                 </div>
                 <div id="settings-reset" className="setting-card danger-zone">
                   <div className="setting-card-title"><TriangleAlert size={16} /><span>App-Daten zurücksetzen</span></div>

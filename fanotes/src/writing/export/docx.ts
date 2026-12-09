@@ -334,7 +334,9 @@ export const writeDocx = async (input: DocxInput): Promise<Uint8Array> => {
     if (block.chapterStart && sectionHasContent) {
       // The section ends with the paragraph before this one: its sectPr goes into that paragraph.
       const last = paragraphs.pop()!
-      paragraphs.push(last.replace(/<\/w:pPr>/u, `${sectPr(section, sectionOdd)}</w:pPr>`))
+      // A drop-cap block is a frame paragraph plus the rest of the text: the break belongs to the LAST paragraph.
+      const close = last.lastIndexOf('</w:pPr>')
+      paragraphs.push(`${last.slice(0, close)}${sectPr(section, sectionOdd)}${last.slice(close)}`)
       section += 1
       sectionOdd = setup.chapterStartsRight
       sectionHasContent = false

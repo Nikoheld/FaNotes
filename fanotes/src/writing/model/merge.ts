@@ -56,7 +56,11 @@ const shortHash = (value: string) => {
 
 export type SceneMerge = { scene: Scene; conflicts: number; changedFromLeft: boolean; changedFromRight: boolean }
 
-export const mergeScenes = (left: Scene, right: Scene): SceneMerge => {
+/**
+ * `pickComment` decides between two live copies of one comment id (default: the left one). Crash recovery
+ * passes a picker that keeps the disk copy unless the journal really changed the comment.
+ */
+export const mergeScenes = (left: Scene, right: Scene, pickComment: (left: Comment, right: Comment) => Comment = (a) => a): SceneMerge => {
   const leftById = new Map(left.paragraphs.map((paragraph) => [paragraph.id, paragraph]))
   const rightById = new Map(right.paragraphs.map((paragraph) => [paragraph.id, paragraph]))
   const merged: Paragraph[] = []
@@ -101,7 +105,7 @@ export const mergeScenes = (left: Scene, right: Scene): SceneMerge => {
   const comments: Record<string, Comment> = { ...(right.comments ?? {}), ...(left.comments ?? {}) }
   for (const [id, mine] of Object.entries(left.comments ?? {})) {
     const theirs = right.comments?.[id]
-    if (theirs) comments[id] = mergeCommentRecord(mine, theirs, (a) => a)
+    if (theirs) comments[id] = mergeCommentRecord(mine, theirs, pickComment)
   }
   const scene: Scene = {
     format: SCENE_FORMAT,

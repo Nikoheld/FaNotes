@@ -6,6 +6,13 @@ import type { PageContext } from './pages'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+/** Paragraph keys are fractional keys over 0-9A-Za-z: the editor orders them by code point, never by locale. */
+export const compareParagraphs = (a: Json, b: Json): number => {
+  const ka = String(a.key ?? '')
+  const kb = String(b.key ?? '')
+  if (ka !== kb) return ka < kb ? -1 : 1
+  return String(a.id ?? '') < String(b.id ?? '') ? -1 : String(a.id ?? '') > String(b.id ?? '') ? 1 : 0
+}
 const COLOR = /^#[0-9a-fA-F]{6}$/u
 
 type BinderNode = { id: string; kind: string; title: string; exclude: boolean; children: BinderNode[] }
@@ -103,7 +110,7 @@ export const buildStory = async (ctx: PageContext): Promise<PageItem[]> => {
         try {
           const scene = JSON.parse(new TextDecoder().decode(await note.read(path, ENTRY_CAPS.famd))) as unknown
           const paragraphs = isRecord(scene) && Array.isArray(scene.paragraphs) ? scene.paragraphs.filter(isRecord).filter((p) => p.deleted !== true) : []
-          paragraphs.sort((a, b) => String(a.key ?? '').localeCompare(String(b.key ?? ''), 'en'))
+          paragraphs.sort(compareParagraphs)
           const footnoteIds: string[] = []
           const footnotes = new Map<string, unknown>()
           if (isRecord(scene) && Array.isArray((scene as Json).footnotes)) for (const f of (scene as Json).footnotes as unknown[]) if (isRecord(f) && typeof f.id === 'string') footnotes.set(f.id, f.runs)

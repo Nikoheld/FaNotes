@@ -11,7 +11,7 @@ const server = await createServer({
   server: { middlewareMode: true },
 })
 
-const { INK_HISTORY_LIMIT, decodeInkHistory, encodeInkHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
+const { INK_HISTORY_LIMIT, decodeInkHistory, encodeInkHistory, trimUnreplayableHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
@@ -71,7 +71,19 @@ try {
   assert.match(board, /decodeInkHistory\(strokes, raw\.inkHistory/)
   assert.match(board, /undoRef\.current = history\.undo/)
   assert.match(board, /redoRef\.current = history\.redo/)
-  assert.match(board, /const inkHistory = encodeInkHistory\(strokesRef\.current, undoRef\.current, redoRef\.current\)/)
+  assert.match(board, /const inkHistory = encodeInkHistory\(strokesRef\.current, replayable\.undo, replayable\.redo\)/)
+  assert.match(board, /trimUnreplayableHistory\(undoRef\.current, redoRef\.current, \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
+
+  // A section move or resize is replayed from memory only: a reloaded history starts after the newest one.
+  const mark = new Set()
+  const step = (name, resize = false) => { const entry = [name]; if (resize) mark.add(entry); return entry }
+  const [u0, u1, u2, u3] = [step('u0'), step('u1', true), step('u2'), step('u3')]
+  const [r0, r1, r2] = [step('r0'), step('r1', true), step('r2')]
+  const trimmed = trimUnreplayableHistory([u0, u1, u2, u3], [r0, r1, r2], (entry) => mark.has(entry))
+  assert.deepEqual(trimmed.undo, [u2, u3], 'undo keeps only the steps newer than the last resize step')
+  assert.deepEqual(trimmed.redo, [r2], 'redo keeps the steps that are redone before the resize step')
+  const plain = trimUnreplayableHistory([u0, u2], [r0], (entry) => mark.has(entry))
+  assert.deepEqual(plain, { undo: [u0, u2], redo: [r0] }, 'a history without such steps is kept whole')
   assert.match(board, /\.\.\.\(inkHistory \? \{ inkHistory \} : \{\}\)/)
   assert.doesNotMatch(board, /SCRIBBLE_ERASE_NOTICE_TEXT/)
   assert.doesNotMatch(board, /Konvertierung eingefügt\./)

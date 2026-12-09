@@ -99,6 +99,9 @@ data class ProfileState(
     val overview: PublicProfile? = null,
 )
 
+/** The result of a slow request, with the username as it was typed while the request ran (not the snapshot taken before). */
+internal fun keepTypedUsername(result: ProfileState, current: ProfileState): ProfileState = result.copy(username = current.username)
+
 /**
  * Note links and the public profile, on top of the pure code in `ch.fasrv.fanotes.share`. Links are listed in a
  * private preferences file of this device: the server cannot list them (the link id is the capability).
@@ -313,7 +316,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
             } catch (error: Exception) {
                 draft.copy(busy = false, message = failure(error, "Die Übersicht konnte nicht gespeichert werden."))
             }
-            saveProfile(next)
+            saveProfile(keepTypedUsername(next, profile.value))
         }
     }
 

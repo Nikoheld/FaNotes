@@ -1684,8 +1684,10 @@ async function persistConfig({
 } = {}) {
   // A caller without a vault (a migration before the path was read, a rollback) must not erase the known one: an
   // unclean exit would then start the next session in a new empty vault (QA D-1).
-  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
+  // Record the lists under the vault the settings belong to, not under the fallback written to disk: a caller without
+  // a vault holds blanked lists, and recording them for the last known vault would erase that vault's entry.
   vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
+  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
   const snapshot = JSON.stringify(
     {
       version: 3,
@@ -2023,7 +2025,8 @@ const selectInitialVault = singleFlight(async () => {
     // Another bootstrap/config transaction may have selected a vault while
     // the default directory was being prepared.
     if (currentVaultPath) return
-    const settingsSnapshot = { ...currentSettings }
+    // Without a vault the lists were blanked on read; the chosen vault gets back the ones stored for it.
+    const settingsSnapshot = vaultExclusionLists.applyFor(vaultExclusions, preparedVault.vaultPath, currentSettings)
     await persistConfig({
       vaultPath: preparedVault.vaultPath,
       settings: settingsSnapshot,
@@ -6209,7 +6212,9 @@ function registerIpcHandlers() {
         const text = (await readRegularFileNoFollow(path.join(directory, name), ACCOUNT_STATS_MAX_BYTES)).toString('utf8')
         out.push({ device: name.slice(0, -'.json'.length), text })
       } catch {
-        // Too big, a link or unreadable: statistics only, the other devices still count.
+        // Too big, a link or unreadable: statistics only, the other devices still count. It is reported so that a
+        // device never replaces its own unreadable file with an empty one.
+        out.push({ device: name.slice(0, -'.json'.length), text: '', unreadable: true })
       }
     }
     return out

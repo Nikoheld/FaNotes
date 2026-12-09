@@ -45,6 +45,19 @@ for (let round = 0; round < 60; round += 1) {
   compared += 1
 }
 
+// A section deleted on one side stays deleted (it came back after every edit commit); an edited one beats the delete.
+{
+  const sec = { id: 's1', title: 'Sec', top: 0.1, bodyTop: 0.15 }
+  const note = (sections) => [{ path: 'a.md', title: 'A', content: 'x', ink: { width: 900, height: 1273, strokes: [], sections } }]
+  const renamed = note([{ ...sec, title: 'Neu' }])
+  for (const merge of [desktopMerge, serverMerge]) {
+    assert.deepEqual(merge(note([sec]), note([sec]), note([]))[0].ink?.sections ?? [], [], 'local deletion is kept')
+    assert.deepEqual(merge(note([sec]), note([]), note([sec]))[0].ink?.sections ?? [], [], 'remote deletion is kept')
+    assert.deepEqual(merge(note([sec]), renamed, note([]))[0].ink.sections, [{ ...sec, title: 'Neu' }], 'an edit beats a delete')
+    assert.deepEqual(merge(note([]), note([]), note([sec]))[0].ink.sections, [sec], 'a new section is kept')
+  }
+}
+
 const many = (count, offset) => Array.from({ length: count }, (_, index) => stroke(offset + index * 3, 100))
 const heavy = (strokes) => [{ path: 'a.md', title: 't', content: 'x', ink: { width: 900, height: 1273, strokes } }]
 const baseStrokes = many(1000, 0)

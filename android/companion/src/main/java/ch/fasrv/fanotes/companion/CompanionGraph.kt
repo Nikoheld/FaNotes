@@ -332,6 +332,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits that could not be saved into the vault, kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
+    val textRecovery = TextRecovery(File(context.filesDir, "text-recovery"))
     val snapshot = MutableStateFlow(SchulnetzSnapshot())
     val link = MutableStateFlow(SchulnetzLinkState())
     val mensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }
@@ -2324,12 +2325,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         fun tamCalendarUrl(): String = secrets.get("tam-ics").orEmpty()
 
         /** Stores or clears the TAM calendar export link; it must be this school's export. */
-        fun setTamCalendarUrl(url: String): Boolean {
-            val clean = url.trim()
-            if (clean.isEmpty()) return secrets.put("tam-ics", null)
-            if (!ch.fasrv.fanotes.schulnetz.tamReadAllowed("GET", clean, baseUrl()) || !clean.contains("/rest/ics/")) return false
-            return secrets.put("tam-ics", clean)
-        }
+        fun setTamCalendarUrl(url: String): TamLinkResult = storeTamCalendarLink(url, baseUrl()) { secrets.put("tam-ics", it) }
 
         /** One TAM read with this connection's own cookies; nothing leaves the device. */
         private suspend fun refreshTam() {

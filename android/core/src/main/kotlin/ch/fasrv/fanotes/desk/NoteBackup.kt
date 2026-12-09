@@ -45,6 +45,16 @@ fun restoreNoteBackup(existing: List<NoteBackup>, id: String, notePath: String):
     return existing.filter { it.notePath == sanitizeBackupPath(notePath) }.find { it.id == id }?.content
 }
 
+/**
+ * Restoring replaces the note, so the text being replaced is snapshotted first (the desktop does the same).
+ * Returns the new snapshot list and the text to restore, or null when the snapshot is unknown.
+ */
+fun restoreNoteBackupKeepingCurrent(existing: List<NoteBackup>, id: String, notePath: String, current: String): Pair<List<NoteBackup>, String>? {
+    val content = restoreNoteBackup(existing, id, notePath) ?: return null
+    if (current == content) return existing to content
+    return createNoteBackup(existing, notePath, current) to content
+}
+
 fun noteBackupsJson(list: List<NoteBackup>): JsonValue.Arr = jsonArray(
     *list.takeLast(NOTE_BACKUP_LIMIT).map { backup ->
         ch.fasrv.fanotes.json.jsonObject(
@@ -91,3 +101,10 @@ private fun sanitizeBackupPath(value: String): String {
     if (path.isEmpty() || path.length > 500 || path.contains("..") || path.contains('\u0000')) return ""
     return path
 }
+
+/**
+ * A snapshot that sits exactly at the size cap may have been cut off (snapshots keep at most [NOTE_BACKUP_MAX_CHARS]).
+ * Restoring it over a longer note would silently drop the end of the note; desktop `checkNoteBackupRestore` refuses it too.
+ */
+fun noteBackupRestoreTruncates(snapshot: String, current: String): Boolean =
+    snapshot.length >= NOTE_BACKUP_MAX_CHARS && current.length > snapshot.length

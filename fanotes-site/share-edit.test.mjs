@@ -55,8 +55,8 @@ const referenceSections = (base, current, incoming) => {
     const currentSection = find(current, key)
     const incomingSection = find(incoming, key)
     if (!currentSection && !incomingSection) continue
-    if (currentSection && !incomingSection) { result.push(currentSection); continue }
-    if (incomingSection && !currentSection) { result.push(incomingSection); continue }
+    if (currentSection && !incomingSection) { if (!baseSection || JSON.stringify(currentSection) !== JSON.stringify(baseSection)) result.push(currentSection); continue }
+    if (incomingSection && !currentSection) { if (!baseSection || JSON.stringify(incomingSection) !== JSON.stringify(baseSection)) result.push(incomingSection); continue }
     const currentJson = JSON.stringify(currentSection)
     const incomingJson = JSON.stringify(incomingSection)
     const baseJson = JSON.stringify(baseSection ?? null)
@@ -168,4 +168,20 @@ test('the line diffs of one merge share a budget: past it, both copies stay', ()
   assert.ok(last.includes('current') && last.includes('incoming'))
   // The budget is per merge: the next request starts with a full one.
   assert.equal(mergeShareNotes(notes.slice(0, 1), current.slice(0, 1), incoming.slice(0, 1))[0].content, `incoming\n${block('base')}\ncurrent`)
+})
+
+test('a section deleted on one side stays deleted; one edited on the other side stays', () => {
+  const section = { id: 's1', title: 'Sec', top: 0.1, bodyTop: 0.15 }
+  const note = (sections) => [{ path: 'a.md', title: 'A', content: 'x', ink: { width: 900, height: 1273, strokes: [], sections } }]
+  const sectionsOf = (merged) => merged[0].ink?.sections ?? []
+  const base = note([section])
+  // Local deletion (current = remote unchanged, incoming = local) and remote deletion (the other way round).
+  assert.deepEqual(sectionsOf(mergeShareNotes(base, base, note([]))), [])
+  assert.deepEqual(sectionsOf(mergeShareNotes(base, note([]), base)), [])
+  // Deleted on one side, renamed on the other: the edit wins.
+  const renamed = note([{ ...section, title: 'Neu' }])
+  assert.deepEqual(sectionsOf(mergeShareNotes(base, renamed, note([]))), [{ ...section, title: 'Neu' }])
+  assert.deepEqual(sectionsOf(mergeShareNotes(base, note([]), renamed)), [{ ...section, title: 'Neu' }])
+  // A section new on one side is kept.
+  assert.deepEqual(sectionsOf(mergeShareNotes(note([]), note([]), base)), [section])
 })

@@ -1417,7 +1417,9 @@ class SyncEngine(
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                     log("info", "“$path” was merged task by task.")
-                    currentHost.write(path, mergedHomework, options.now())
+                    // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
+                    if (pathBusy(path) || changedSince(path, local!!.bytes, currentHost)) return ApplyResult("deferred", path)
+                    currentHost.writeIfUnchanged(path, mergedHomework, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
                     // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
                     table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                     idIndex[entry.id] = path
@@ -1431,9 +1433,15 @@ class SyncEngine(
                     // The base becomes the remote revision with the remote size and no mtime, so the push uploads what stays here.
                     val remoteBase = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                     when {
-                        outcome is StoryMergeOutcome.Merged && outcome.sameAsRemote -> storyAdopt = true
+                        outcome is StoryMergeOutcome.Merged && outcome.sameAsRemote -> {
+                            if (changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                            storyAdopt = true
+                        }
                         outcome is StoryMergeOutcome.Merged -> {
-                            if (!outcome.sameAsLocal) currentHost.write(path, outcome.bytes, options.now())
+                            if (!outcome.sameAsLocal) {
+                                if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                                currentHost.writeIfUnchanged(path, outcome.bytes, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
+                            }
                             table.files[path] = remoteBase
                             idIndex[entry.id] = path
                             log("info", if (outcome.conflicts > 0) "“$path” was merged paragraph by paragraph; ${outcome.conflicts} paragraph(s) changed on both devices are kept twice." else "“$path” was merged paragraph by paragraph.")
@@ -2514,6 +2522,8 @@ class SyncEngine(
             return "skipped"
         }
         if (pathBusy(entry.path)) return "skipped"
+        // A save made during the download is newer than the bytes this restore decided on: the next scan looks again.
+        if (changedSince(entry.path, localBytes, currentHost)) return "skipped"
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
         currentHost.write(copyPath, localBytes, at.toEpochMilli())

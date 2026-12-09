@@ -316,6 +316,24 @@ try {
   await anna.shares.remove(trustedId)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Schule/Extra.md') === null, 'second revoke is instant too')
 
+  // ── A create that timed out after the server made the account: the retry starts with cloud sync off, like a new account ──
+  {
+    const dora = createDevice('dora-laptop')
+    await dora.engine.start()
+    const realRegister = dora.engine.api.register.bind(dora.engine.api)
+    let cutOff = true
+    dora.engine.api.register = async (body) => {
+      const result = await realRegister(body)
+      if (cutOff) { cutOff = false; throw new SyncApiError(0, 'Zeitüberschreitung') }
+      return result
+    }
+    await assert.rejects(() => dora.engine.createAccount({ username: 'Dora_T' }), (error) => error instanceof SyncApiError && error.status === 0)
+    assert.equal(dora.settings.vaultSync, true, 'nothing changed yet')
+    await dora.engine.createAccount({ username: 'Dora_T' })
+    assert.equal(dora.engine.getState().account?.username, 'Dora_T', 'the retry signs in with the stored device key')
+    assert.equal(dora.settings.vaultSync, false, 'cloud sync is off until the user turns it on')
+  }
+
   // ── Spam control: first-time senders need approval; decline plus block ──
   const cleo = createDevice('cleo-laptop')
   await cleo.engine.start()

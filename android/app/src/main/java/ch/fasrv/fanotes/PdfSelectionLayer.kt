@@ -185,6 +185,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         val key = pageKey(page)
         pending += page
         val snapshot = marks
+        val requestedFor = documentKey
         var painted: List<PdfMarkRange> = emptyList()
         var wordRanges: Set<IntRange> = emptySet()
         pages.boxes(
@@ -195,8 +196,10 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
                 wordRanges = words.toSet()
                 (painted.map { it.start until it.end } + words).distinct()
             },
-            failed = { pending -= page },
+            failed = { if (ch.fasrv.fanotes.desk.stillCurrent(requestedFor, documentKey)) pending -= page },
         ) { text, width, height, boxes ->
+            // Geometry of a PDF that was closed meanwhile must not land in the one open now.
+            if (!ch.fasrv.fanotes.desk.stillCurrent(requestedFor, documentKey)) return@boxes
             pending -= page
             pageSizes[page] = width to height
             val byRange = boxes.associateBy { it.start until it.end }

@@ -82,4 +82,14 @@ class NoteLinksTest {
         assertTrue(reread?.array("noteLinks")?.stringify()?.contains("\"aspect\":4.991334") == true)
         assertEquals(1, parseNoteLinkMarks(reread).size)
     }
+
+    @Test
+    fun aSecondLinkedNoteFromTheSameSourceGetsANumberedNameInsteadOfThrowing() {
+        val root = java.nio.file.Files.createTempDirectory("fanotes-linked")
+        val store = ch.fasrv.fanotes.vault.NoteStore(ch.fasrv.fanotes.vault.DirectoryVault(root))
+        val first = createLinkedNote(store, "Faecher/Skript.pdf")
+        val second = createLinkedNote(store, "Faecher/Skript.pdf")
+        assertEquals("Faecher/Skript · Notiz.md", first)
+        assertEquals("Faecher/Skript · Notiz 2.md", second)
+    }
 }

@@ -2,7 +2,7 @@ import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { copyText } from '../lib/copyText'
 import { removeStoppedShare, shareAgeLabel, shareItemLabel, shareModeHint } from '../lib/sync/shareUx'
-import { editorNames } from '../lib/sync/shareEdit'
+import { fetchedEditorNames } from '../lib/sync/shareEdit'
 import {
   listRecentShares,
   readShare,
@@ -42,7 +42,8 @@ export function ShareSettingsPage({
   lastLink: string | null
   notice: string | null
   onPublish: () => void
-  onDirectory: (directory: ShareDirectory) => void
+  /** `base` is the directory `next` was built from: a later change to the list (a new share) must survive it. */
+  onDirectory: (directory: ShareDirectory, base: ShareDirectory) => void
   port: SharePort
   origin?: string
 }) {
@@ -69,7 +70,7 @@ export function ShareSettingsPage({
     }
     setConfirmStopId('')
     setProblem('')
-    void shareStopControl({ id, port, directory, origin }).then(onDirectory, (error) => {
+    void shareStopControl({ id, port, directory, origin }).then((next) => onDirectory(next, directory), (error) => {
       setProblem(error instanceof Error ? error.message : 'Die Freigabe konnte nicht beendet werden.')
     })
   }
@@ -86,21 +87,22 @@ export function ShareSettingsPage({
     let cancelled = false
     void Promise.all(pending.map(async (id) => {
       const payload = await readShare({ id, port, origin }).catch(() => null)
-      return { id, names: editorNames(payload?.editors) }
+      return { id, names: fetchedEditorNames(payload) }
     })).then((rows) => {
       if (cancelled) return
       let changed = false
+      const base = directoryRef.current
       const next = {
-        shares: directoryRef.current.shares.map((item) => {
+        shares: base.shares.map((item) => {
           const row = rows.find((entry) => entry.id === item.id)
-          if (!row) return item
+          if (!row?.names) return item // a failed read keeps the saved names
           const current = item.editors ?? []
           if (current.join('\n') === row.names.join('\n')) return item
           changed = true
           return { ...item, editors: row.names }
         }),
       }
-      if (changed) onDirectoryRef.current(next)
+      if (changed) onDirectoryRef.current(next, base)
     })
     return () => { cancelled = true }
   }, [pendingKey, origin, port])
@@ -201,7 +203,7 @@ export function ShareSettingsPage({
                     data-share-remove={item.id}
                     aria-label="Aus der Liste entfernen"
                     title="Aus der Liste entfernen"
-                    onClick={() => onDirectory(removeStoppedShare(directory, item.id))}
+                    onClick={() => onDirectory(removeStoppedShare(directory, item.id), directory)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
                   </button>

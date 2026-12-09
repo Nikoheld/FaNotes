@@ -124,6 +124,14 @@ export const chooseShareFolder = (state: ShareOpenFolder, folder: string): Share
   }
 }
 
+/**
+ * The editor names a fresh read of a share reports, or null when the read failed (offline, 404/410, an error page)
+ * or the answer has no list: the saved names then stay as they are.
+ */
+export const fetchedEditorNames = (payload: { editors?: unknown } | null | undefined): string[] | null => (
+  payload && Array.isArray(payload.editors) ? editorNames(payload.editors) : null
+)
+
 export const editorNames = (value: unknown): string[] => {
   if (!Array.isArray(value)) return []
   const names: string[] = []

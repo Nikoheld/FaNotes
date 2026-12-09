@@ -24,7 +24,7 @@ const mapLines = (text: string, start: number, end: number, fn: (line: string, i
 const template = (text: string, start: number, end: number, tpl: string, placeholder: string): TextFieldEdit => {
   const selected = text.slice(start, end) || placeholder
   const at = tpl.indexOf('{{selection}}')
-  const insert = tpl.replace('{{selection}}', selected)
+  const insert = tpl.replace('{{selection}}', () => selected)
   return { text: `${text.slice(0, start)}${insert}${text.slice(end)}`, start: start + at, end: start + at + selected.length }
 }
 
