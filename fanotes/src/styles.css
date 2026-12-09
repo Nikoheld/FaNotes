@@ -5930,3 +5930,59 @@ body[class*="app-theme-"] {
   .pen-side { border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (prefers-reduced-motion: reduce) { .pen-dialog { animation: none; } }
+
+/* Kanti+ tab (KantiView.tsx): one slim header row, a scrolling body, one footer row. */
+.kanti-view { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--text); }
+.kanti-head, .kanti-foot, .kanti-weekbar, .kanti-gradebar { display: flex; align-items: center; gap: 8px; }
+.kanti-head { min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.kanti-head > strong { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+.kanti-spacer { flex: 1; }
+.kanti-body { flex: 1; min-height: 0; overflow: auto; }
+.kanti-pane { display: grid; gap: 18px; align-content: start; max-width: 860px; margin: 0 auto; padding: 16px 14px 24px; }
+.kanti-pane--week { max-width: none; gap: 10px; }
+.kanti-pane h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; color: var(--text-muted); }
+.kanti-weekbar h3 { margin: 0 0 0 4px; color: var(--text); font-size: 14px; }
+.kanti-empty { margin: 0; color: var(--text-muted); font-size: 13px; }
+.kanti-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.kanti-lesson { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+button.kanti-lesson:hover { background: var(--panel-hover); }
+div.kanti-lesson { cursor: default; }
+.kanti-lesson time { display: grid; min-width: 52px; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.kanti-lesson time small { color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.kanti-lesson__main { display: grid; flex: 1; min-width: 0; }
+.kanti-lesson__main strong { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanti-lesson__main small, .kanti-slot small { color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanti-lesson.is-exam { border-left: 3px solid var(--danger); }
+.kanti-lesson.is-cancelled .kanti-lesson__main strong, .kanti-slot.is-cancelled strong { text-decoration: line-through; color: var(--text-muted); }
+.kanti-lesson.is-substituted, .kanti-lesson.is-moved, .kanti-lesson.is-changed, .kanti-lesson.is-added { border-color: var(--border-strong); }
+.kanti-weekbar { flex-wrap: wrap; }
+.kanti-week { display: grid; gap: 4px; align-items: start; }
+.kanti-week__row { display: contents; }
+.kanti-week > b { padding: 4px 6px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 650; text-align: center; }
+.kanti-week > b small { color: var(--text-muted); font-weight: 500; }
+.kanti-week > b.is-today { color: var(--accent-readable, var(--accent)); border-bottom-color: var(--accent); }
+.kanti-week__time { padding-top: 6px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.kanti-week__cell { display: grid; gap: 4px; min-width: 0; }
+.kanti-week__cell.is-today { background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 8px; }
+.kanti-slot { display: grid; gap: 1px; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.kanti-slot:hover { background: var(--panel-hover); }
+.kanti-slot strong { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanti-slot .cal-badge { justify-self: start; }
+.kanti-gradebar { justify-content: space-between; font-size: 13px; }
+.kanti-gradebar strong { margin-left: 6px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.kanti-gradebar .cal-today { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }
+.kanti-course { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.kanti-course > header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.kanti-course > header h3 { margin: 0; color: var(--text); font-size: 14px; }
+.kanti-course > header strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.kanti-course > header small { color: var(--text-muted); }
+.kanti-grades { margin: 0; padding: 0; list-style: none; }
+.kanti-grades li { display: grid; grid-template-columns: minmax(0, 1fr) auto 56px; align-items: baseline; gap: 10px; padding: 6px 12px; font-size: 13px; }
+.kanti-grades li + li { border-top: 1px solid var(--border); }
+.kanti-grades small, .kanti-grades time { color: var(--text-muted); font-size: 12px; }
+.kanti-grades b { text-align: right; font-variant-numeric: tabular-nums; }
+.kanti-grades li.is-hidden b, .kanti-grades li.is-pending b { color: var(--text-muted); font-weight: 500; }
+.kanti-foot { min-height: 38px; padding: 4px 12px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
+.kanti-foot .cal-today { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }
+.kanti-foot .cal-icon { width: 26px; height: 26px; }
+@media (max-width: 760px) { .kanti-foot small { display: none; } }

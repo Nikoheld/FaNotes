@@ -334,6 +334,8 @@ jobs:
         run: npm run check:qol-night-calendar-desktop || { echo "::warning::calendar qol check failed once; retrying"; npm run check:qol-night-calendar-desktop; }
       - name: Kanti+ schedule in the calendar and notifications (fake Kanti+ source)
         run: npm run check:school-kanti && (npm run check:school-kanti-desktop || { echo "::warning::kanti+ calendar check failed once; retrying"; npm run check:school-kanti-desktop; })
+      - name: Kanti+ tab (ribbon button only while linked, Heute/Stundenplan/Noten/Prüfungen from a fake snapshot, averages, lesson note, grade notification)
+        run: npm run check:kanti-grades && npm run check:kanti-tab && (npm run check:kanti-tab-desktop || { echo "::warning::kanti+ tab check failed once; retrying"; npm run check:kanti-tab-desktop; })
       - name: Main-process unit tests (folder locations, ink OCR host, add-on store, PDFium sidecar)
         run: npm run check:main-units
       - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)
