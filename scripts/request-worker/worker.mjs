@@ -16,6 +16,7 @@ import { ciState, findOpenPr } from './ci.mjs'
 const sleepDefault = (ms) => new Promise((r) => setTimeout(r, ms))
 const MAX_CI_FIXES = 2
 const MAX_CONFLICT_FIXES = 3
+const MERGE_STATE_RETRIES = 5 // transient `gh pr view` failures tolerated at merge time
 // Phases in which Claude may run: only one such job at a time.
 const ACTIVE = new Set(['claimed', 'preparing', 'running'])
 const SERVER_CI = { green: 'success', red: 'failure', pending: 'pending' }
@@ -307,9 +308,24 @@ class Job {
     }
   }
 
+  // True (and the job moves on to verifying) when GitHub reports this request's own PR as merged into main.
+  async alreadyMerged(ci) {
+    if (ci.prState !== 'MERGED' || ci.headRef !== branchFor(this.id) || ci.baseRef !== 'main') return false
+    await this.postEvent('Pull Request ist bereits gemergt', { percent: 96 })
+    this.go('verifying')
+    return true
+  }
+
   async mergePhase() {
     const { config, state: st } = this
-    const ci = await ciState(config, this.dir, st.pr.number)
+    // A transient gh/GitHub error is not a verdict on CI: look again a few times before giving up.
+    let ci = await ciState(config, this.dir, st.pr.number)
+    for (let tries = 0; ci.error && tries < MERGE_STATE_RETRIES && !this.stopping; tries++) {
+      await this.sleep(config.pollWaitMs)
+      ci = await ciState(config, this.dir, st.pr.number)
+    }
+    // A crash between `gh pr merge` and saving the next phase resumes here with the PR already merged.
+    if (await this.alreadyMerged(ci)) return true
     if (ci.state === 'conflict') return this.fixConflict()
     if (ci.state !== 'green') { await this.fail(`Nicht gemergt: CI ist nicht grün (${ci.state})`); return false }
     // Fail closed: merge only the PR on this request's branch into main, and only the commit CI judged.
@@ -321,7 +337,9 @@ class Job {
     const r = await run(config.ghBin, ['pr', 'merge', String(st.pr.number), '--merge', '--match-head-commit', ci.headSha], { cwd: this.dir, timeoutMs: 120_000 })
     if (r.code !== 0) {
       // main may have moved between the check and the merge.
-      if ((await ciState(config, this.dir, st.pr.number)).state === 'conflict') return this.fixConflict()
+      const after = await ciState(config, this.dir, st.pr.number)
+      if (await this.alreadyMerged(after)) return true
+      if (after.state === 'conflict') return this.fixConflict()
       await this.fail('Merge fehlgeschlagen: ' + this.log.redact(r.stderr.trim().slice(-200)))
       return false
     }

@@ -79,6 +79,15 @@ export const mergeableManifest = (value: unknown): StoryManifest | null => {
 
 const larger = <T>(a: T, b: T) => (JSON.stringify(b) > JSON.stringify(a) ? b : a)
 
+/**
+ * Two live copies of one comment. Comments carry no version stamp, so the larger JSON would let an untouched copy
+ * (no `resolved` key) beat a resolved one. When the copies differ only in `resolved`, the resolved one wins.
+ */
+const pickComment = <T extends { resolved?: boolean }>(a: T, b: T): T => {
+  if (Boolean(a.resolved) !== Boolean(b.resolved) && JSON.stringify({ ...a, resolved: undefined }) === JSON.stringify({ ...b, resolved: undefined })) return a.resolved ? a : b
+  return larger(a, b)
+}
+
 /** Footnotes by id; when both sides have one id, the larger JSON wins on every device alike. */
 const mergeById = <T>(left: Record<string, T> | undefined, right: Record<string, T> | undefined, combine: (a: T, b: T) => T = larger) => {
   const out: Record<string, T> = {}
@@ -97,7 +106,7 @@ export const mergeSceneVersions = (left: Scene, right: Scene) => {
   const result = mergeScenes(left, right)
   const footnotes = mergeById(left.footnotes, right.footnotes)
   // A tombstone removes a comment only if it is unchanged since the deletion (`mergeCommentRecord`).
-  const comments = mergeById(left.comments, right.comments, (a, b) => mergeCommentRecord(a, b, larger))
+  const comments = mergeById(left.comments, right.comments, (a, b) => mergeCommentRecord(a, b, pickComment))
   const scene: Scene = {
     format: SCENE_FORMAT,
     id: result.scene.id,

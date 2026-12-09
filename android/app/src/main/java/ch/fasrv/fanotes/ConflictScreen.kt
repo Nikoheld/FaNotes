@@ -172,7 +172,7 @@ private fun ConflictRow(conflict: SyncConflict, selected: Boolean, onClick: () -
     ) {
         Text(conflict.path.substringAfterLast('/'), fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         Text(
-            conflict.path.substringBeforeLast('/', "").ifEmpty { "Hauptordner" } + " · " + conflict.at.take(16).replace('T', ' '),
+            conflict.path.substringBeforeLast('/', "").ifEmpty { ui("Hauptordner") } + " · " + conflict.at.take(16).replace('T', ' '),
             fontSize = 12.sp,
             color = LocalStatusInk.current.muted,
             maxLines = 1,
@@ -195,7 +195,7 @@ private fun ConflictDetail(
         Column {
             Text(conflict.path, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Die Serverfassung hat den Pfad behalten. Die Fassung dieses Tablets liegt als „${conflict.copyPath.substringAfterLast('/')}“ daneben.",
+                ch.fasrv.fanotes.desk.chromeFormat("Die Serverfassung hat den Pfad behalten. Die Fassung dieses Tablets liegt als „{1}“ daneben.", conflict.copyPath.substringAfterLast('/')) { ui(it) },
                 fontSize = 13.sp,
                 color = LocalStatusInk.current.muted,
                 modifier = Modifier.padding(top = 4.dp),
@@ -276,7 +276,7 @@ private fun VersionPanel(
             Text(ui(title), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text(ui(subtitle), fontSize = 12.sp, color = LocalStatusInk.current.muted)
         }
-        Text(conflictSummary(preview), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+        Text(conflictSummary(preview) { ui(it) }, fontSize = 12.sp, color = LocalStatusInk.current.muted)
         when (preview) {
             ConflictPreview.Missing -> Text(ui("Diese Fassung gibt es nicht mehr."), fontSize = 13.sp)
             is ConflictPreview.Damaged -> Text(ui("Die Datei ist beschädigt und lässt sich nicht lesen."), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)

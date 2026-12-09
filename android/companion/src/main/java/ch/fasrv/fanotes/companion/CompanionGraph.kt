@@ -332,6 +332,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits that could not be saved into the vault, kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
+    val textRecovery = TextRecovery(File(context.filesDir, "text-recovery"))
     val snapshot = MutableStateFlow(SchulnetzSnapshot())
     val link = MutableStateFlow(SchulnetzLinkState())
     val mensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }

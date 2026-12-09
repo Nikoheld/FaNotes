@@ -423,6 +423,9 @@ class FanoteWorkspace(
         val extra = File(dir, "extra")
         tree.mkdirs()
         extra.mkdirs()
+        // Stamp first, then hash: an archive written meanwhile leaves stamps that no longer match, so archiveChanged() looks again.
+        val stampSize = io.size(path)
+        val stampMtime = io.mtime(path)
         val archiveSha = io.openInput(path)?.use { streamSha256(it).first } ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         try {
             openArchive(path).use { archive ->
@@ -454,8 +457,8 @@ class FanoteWorkspace(
                     kind = if (readOnly) FanoteKind.PDF.id else manifest.kind,
                     readOnly = readOnly,
                     archiveSha256 = archiveSha,
-                    archiveSize = io.size(path),
-                    archiveMtime = io.mtime(path),
+                    archiveSize = stampSize,
+                    archiveMtime = stampMtime,
                     baseContentHash = fanoteContentHash(records),
                     baseHashes = hashes,
                     created = manifest.created,

@@ -22,7 +22,14 @@ test('custom CSS that loads remote resources is dropped, also when escaped or co
     'a{background-image:image-set("https://x.test/a.png" 1x)}',
     'a{background-image:-webkit-image-set("https://x.test/a.png" 1x)}',
     'a{background-image:src("https://x.test/a.png")}',
+    'a{background-image:image("https://x.test/a.png")}',
     '</style><script>1</script>',
+    // A "/*" inside a string is not a comment: it must not hide the url() that follows.
+    'a{content:"/*"}b{background:url(https://evil.example/x.png)}/*"*/',
+    "a{content:'/*'}b{background:url(x)}/*'*/",
+    'a{content:"\\"/*"}b{background:url(x)}/*"*/',
+    'a{content:"/*"}b{background:\\75 rl(x)}/*"*/',
+    'a{content:"/*"} @import "x.css"; /*"*/',
   ]
   for (const sheet of blocked) assert.equal(css(sheet), '', sheet)
 })
@@ -31,6 +38,8 @@ test('ordinary custom CSS is kept byte for byte', () => {
   const sheet = ':root {\n  --radius: 14px;\n  --accent: #336699;\n}\n.note::after { content: "\\201C"; }\n/* comment */\n'
   assert.equal(css(sheet), sheet)
   assert.equal(css('   '), '')
+  assert.equal(css('a{content:"/*"}b{color:red}'), 'a{content:"/*"}b{color:red}')
+  assert.equal(css('a{}/* url(x) */b{}'), 'a{}/* url(x) */b{}')
 })
 
 test('values outside the schema ranges keep the stored value', () => {
@@ -45,7 +54,7 @@ test('folder settings accept only clean relative paths', () => {
   const folder = (value) => sanitizeSettings({ defaultFolder: value }, { defaultFolder: 'Eingang' }).defaultFolder
   assert.equal(folder('Schule\\Mathe'), 'Schule/Mathe')
   assert.equal(folder('  '), '')
-  for (const bad of ['/etc', '../x', 'a/../b', 'a//b', './a', 'a\0b', 'x'.repeat(481), 7, null]) assert.equal(folder(bad), 'Eingang', String(bad))
+  for (const bad of ['/etc', '../x', 'a/../b', 'a//b', './a', 'a\0b', 'D:/Notizen', 'C:\\Notes', 'c:x', 'Z:', 'x'.repeat(481), 7, null]) assert.equal(folder(bad), 'Eingang', String(bad))
 })
 
 test('every enum rule lists distinct values and every range is ordered', () => {

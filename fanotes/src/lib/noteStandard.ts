@@ -151,3 +151,15 @@ export const convertNoteSourceToCurrentStandard = (
 export const noteEditedSinceRead = (readMarkdown: string, current: string | null | undefined): boolean => (
   typeof current === 'string' && stripFamdPayload(current) !== stripFamdPayload(readMarkdown)
 )
+
+/**
+ * After a bulk rewrite wrote a note, its autosave timer and pending entry may only be dropped when nothing newer
+ * than the text the rewrite read has arrived. Text typed during the write has its own timer, which must survive.
+ */
+export const shouldKeepAutosaveAfterRewrite = (
+  readMarkdown: string,
+  pending: string | null | undefined,
+  tabContent: string | null | undefined,
+): boolean => (
+  (typeof pending === 'string' && pending !== readMarkdown) || noteEditedSinceRead(readMarkdown, tabContent)
+)

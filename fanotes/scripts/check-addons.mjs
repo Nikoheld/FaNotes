@@ -479,6 +479,35 @@ try {
   port.readData = baseRead
   port.writeData = baseWrite
 
+  // Un-awaited notes.append / ink.write calls on one target must all land (read-modify-write is serialized per path).
+  {
+    const store = new Map([['closed.md', '']])
+    const origRead = bridge.notes.read
+    const origWrite = bridge.notes.write
+    bridge.notes.read = async (path) => { const value = store.get(path) ?? ''; await sleep(rnd() * 6); return value }
+    bridge.notes.write = async (path, content) => { await sleep(rnd() * 6); store.set(path, content) }
+    const lines = ['a', 'b', 'c', 'd', 'e', 'f']
+    const replies = await Promise.all(lines.map((line) => call(calWorker, 'notes.append', 'closed.md', line)))
+    assert.ok(replies.every((r) => r.ok), 'concurrent appends succeed')
+    assert.deepEqual(store.get('closed.md').split('\n').sort(), lines, 'no appended line is lost')
+    bridge.notes.read = origRead
+    bridge.notes.write = origWrite
+
+    await install('inker', ['ink:write'])
+    const inkWorker = workers.find((w) => w.name === 'fanotes-addon:inker')
+    let strokes = []
+    bridge.ink.write = async (path, add) => {
+      const base = strokes.slice()
+      await sleep(rnd() * 6)
+      strokes = [...base, ...add]
+      return true
+    }
+    const inkReplies = await Promise.all([1, 2, 3, 4].map((n) => call(inkWorker, 'ink.write', 'closed.md', [n], 'append')))
+    assert.ok(inkReplies.every((r) => r.ok), 'concurrent ink writes succeed')
+    assert.deepEqual(strokes.slice().sort(), [1, 2, 3, 4], 'no ink stroke batch is lost')
+  }
+
+
   // N1-AD2: a failed read (EACCES) rejects the call and writes nothing; unparsable JSON resets to {}.
   await install('flaky', ['storage'])
   const flakyWorker = workers.find((x) => x.name === 'fanotes-addon:flaky')

@@ -872,7 +872,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             baseUrl = root
             busy = true
             viewModelScope.launch {
-                try { graph.runVisibleLogin(caller) } finally { busy = false }
+                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller) } } finally { busy = false }
             }
             return
         }
@@ -963,10 +963,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         busy = true
         viewModelScope.launch {
             try {
-                graph.removeConnection(id)
+                val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id) }
                 connections = graph.connections.value
                 reloadShownConnection()
-                message = t(R.string.connection_removed)
+                if (removed) message = t(R.string.connection_removed)
             } finally { busy = false }
         }
     }
@@ -1895,3 +1895,8 @@ fun heapSummary(): String {
     return "heapMaxMb=${r.maxMemory() shr 20} heapUsedMb=${(r.totalMemory() - r.freeMemory()) shr 20}"
 }
 data class NoteResult(val node: VaultNode, val excerpt: String)
+
+/** Runs [block]; an exception (not a cancellation) goes to [onFailure] instead of escaping into the app's crash handler. */
+internal suspend fun reportFailure(onFailure: (Exception) -> Unit, block: suspend () -> Unit): Boolean = try {
+    block(); true
+} catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (failure: Exception) { onFailure(failure); false }

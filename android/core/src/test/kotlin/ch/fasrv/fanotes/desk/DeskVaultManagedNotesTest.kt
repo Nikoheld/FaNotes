@@ -97,6 +97,18 @@ class DeskVaultManagedNotesTest {
         assertEquals("A --> B?", cardsFromMarkdown(reviewedAgain, "2026-10-14").single().front)
         assertTrue(!reviewedAgain.contains("\"cards\": [\n{\"id\":\"") || reviewedAgain.trimEnd().endsWith("-->"))
     }
+
+    @Test
+    fun aReviewNeverRewritesACardsBlockThatDoesNotParse() {
+        val broken = "## Lernfragen\n<details><summary>A?</summary>ja</details>\n<!-- fanotes-cards-v1\n{\"cards\": [{\"id\":\"x\",\"front\":\"A?\",\"reps\":4,\n-->\n"
+        assertTrue(storedCardsUnreadable(broken))
+        val card = cardsFromMarkdown(broken, "2026-10-14").first()
+        assertEquals(broken, applyReview(broken, card.id, "good", "2026-10-14"))
+        val badJson = "<!-- fanotes-cards-v1\n{\"cards\": [,]}\n-->\n"
+        assertTrue(storedCardsUnreadable(badJson))
+        val fine = "## Lernfragen\n<details><summary>A?</summary>ja</details>\n"
+        assertTrue(!storedCardsUnreadable(fine))
+    }
 }
 
 class SubjectBookRoundTripTest {

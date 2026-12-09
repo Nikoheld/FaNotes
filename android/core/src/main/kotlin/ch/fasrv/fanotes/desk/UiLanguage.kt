@@ -85,6 +85,16 @@ private fun translateFallback(source: String, catalog: Map<String, String>): Str
     return out.joinToString(" ")
 }
 
+/**
+ * A catalog sentence with variable parts: [template] is translated whole (German source with `{1}`, `{2}`
+ * for the variable parts), then the values are put in unchanged. Works for every UI language, and a
+ * value that itself contains `{1}` is never substituted twice.
+ */
+fun chromeFormat(template: String, vararg values: String, translate: (String) -> String): String =
+    CHROME_SLOT.replace(translate(template)) { match -> values.getOrNull(match.groupValues[1].toInt() - 1) ?: match.value }
+
+private val CHROME_SLOT = Regex("\\{(\\d)\\}")
+
 /** Note bodies, file names, and other user text stay as written. */
 fun presentNoteText(text: String): String = text
 

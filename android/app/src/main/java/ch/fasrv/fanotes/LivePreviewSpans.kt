@@ -873,7 +873,7 @@ internal class DetailsSummarySpan(
 
     private fun drawEditButton(canvas: Canvas, paint: Paint, rect: RectF, contentTop: Float, border: Float) {
         paint.textSize = textSizePx * 0.75f
-        val label = "Bearbeiten"
+        val label = ch.fasrv.fanotes.desk.ChromeText.ui("Bearbeiten")
         val width = paint.measureText(label) + textSizePx * 0.7f
         val height = textSizePx * 1.35f
         val right = rect.right - textSizePx * 2.6f
@@ -1219,7 +1219,7 @@ internal class ImageBlockSpan(
             canvas.drawRoundRect(dest, radius, radius, paint)
             paint.color = PAPER_QUOTE_INK
             paint.textSize = textSizePx * 0.9f
-            val label = caption.ifBlank { "Bild" }
+            val label = caption.ifBlank { ch.fasrv.fanotes.desk.ChromeText.ui("Bild") }
             canvas.drawText(label, dest.left + textSizePx, dest.centerY() + paint.textSize / 3f, paint)
         }
         paint.style = Paint.Style.STROKE

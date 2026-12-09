@@ -90,8 +90,8 @@ fun pdfViewerKey(key: String, ctrl: Boolean, meta: Boolean, alt: Boolean, shift:
     }
 }
 
-fun pdfPageCountLabel(count: Int): String = when {
+fun pdfPageCountLabel(count: Int, translate: (String) -> String = { it }): String = when {
     count <= 0 -> "…"
-    count == 1 -> "1 Seite"
-    else -> "$count Seiten"
+    count == 1 -> translate("1 Seite")
+    else -> chromeFormat("{1} Seiten", count.toString(), translate = translate)
 }

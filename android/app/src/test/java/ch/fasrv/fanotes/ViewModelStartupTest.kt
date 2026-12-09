@@ -495,13 +495,16 @@ class ViewModelStartupTest {
         idle()
         advance(3_000)
         idle()
-        val files = graph.defaultRoot.walkTopDown().filter { it.isFile && (it.extension == "famd" || it.extension == "md") }.toList()
+        val files = graph.defaultRoot.walkTopDown().filter { it.isFile && (it.extension == "famd" || it.extension == "md") }
+            // The directory order is the file system's: it changes with the names (they hold the minute), so it is fixed here.
+            .sortedBy { it.relativeTo(graph.defaultRoot).path }.toList()
         val text = files.joinToString("\n") { it.readText() }
         assertTrue("the local words are lost: ${files.map { it.name }}", text.contains("my local words"))
         assertTrue("the local stroke is neither open nor on disk: ${files.map { it.name }}",
             model.session.document.strokes.any { it.color == "#a1b2c3" } || text.contains("#a1b2c3"))
         // The copy is the complete local version: its own text and its own ink.
-        val copy = files.firstOrNull { it.extension == "md" && it.readText().contains("my local words") }
+        // Not the history snapshot of it (.fanotes/history/...md): that holds the same words and never has a sidecar.
+        val copy = files.firstOrNull { it.extension == "md" && !it.relativeTo(graph.defaultRoot).path.startsWith(".fanotes") && it.readText().contains("my local words") }
         assertTrue("no conflict copy with the local text", copy != null)
         assertTrue("the copy has no ink of its own", java.io.File(copy!!.parentFile, copy.nameWithoutExtension + ".famd").takeIf { it.exists() }?.readText()?.contains("#a1b2c3") == true)
     }

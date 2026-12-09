@@ -335,7 +335,12 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
     const base = itemsRef.current
     const next = base.map((item) => (item.id === id ? { ...item, ...patch } as NoteAnnotation : item))
     if (history) commit(next, before ?? base)
-    else replace(next)
+    else {
+      replace(next)
+      // A typed label or a slider move is saved on blur, but a window close or a note switch before the blur must still
+      // write it: flush() skips a clean layer, so the live edit marks it dirty without arming the timer.
+      dirtyRef.current = true
+    }
   }, [commit, replace])
 
   const add = useCallback((item: NoteAnnotation) => {
