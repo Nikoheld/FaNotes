@@ -36,7 +36,46 @@ export type NoteTextField = {
    * same spot of the PDF page.
    */
   side?: boolean
+  /**
+   * PDF notes: the box is fitted to a form field of the page ("Formularfelder"): exact font size, baseline, line
+   * distance or character boxes. Additive: x, y, width and fontSize still hold a valid box at about the same
+   * place, so a build that does not know `form` (older desktop builds, Android) shows the text there and keeps
+   * it; such a build drops the key when it saves, and the box is then an ordinary text box.
+   */
+  form?: NoteTextFieldForm
 }
+
+/**
+ * How a box sits in a form field. All positions are fractions of the page as it was shown when the box was
+ * placed (the same space as x, y and width).
+ */
+export type NoteTextFieldForm = {
+  /** line: on one printed rule. lines: on a stack of rules. box: inside a rectangle. comb: one character per box. check: a tick. */
+  kind: 'line' | 'lines' | 'box' | 'comb' | 'check'
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Font size in the unit of `fontSize` (px on a page 820 px wide), not limited to whole numbers or to the size ladder. */
+  size: number
+  /** First text baseline, fraction of the page height (line, lines). */
+  baseline?: number
+  /** Distance between the printed rules, fraction of the page height (lines). */
+  gap?: number
+  /** Number of printed rules (lines). */
+  count?: number
+  /** Number of character boxes (comb). */
+  cells?: number
+  /** Where the text stands in the field; left when absent. */
+  align?: 'center' | 'right'
+  /** Name of the AcroForm field the box fills, when the field is a real one. */
+  name?: string
+}
+
+export const NOTE_TEXT_FIELD_FORM_KINDS = ['line', 'lines', 'box', 'comb', 'check'] as const
+/** Smallest and largest exact font size of a fitted box (stored px). */
+export const NOTE_TEXT_FIELD_FORM_SIZE_MIN = 4
+export const NOTE_TEXT_FIELD_FORM_SIZE_MAX = 96
 
 /** A deleted box. Kept in the payload next to `textFields`, never inside it. */
 export type NoteTextFieldTombstone = { id: string; deletedAt: number }
@@ -107,6 +146,47 @@ const sanitizeStamp = (value: unknown): number | null => (
     : null
 )
 
+const roundTo = (value: number, digits: number) => { const factor = 10 ** digits; return Math.round(value * factor) / factor }
+
+/**
+ * The fit of a box to a form field, or undefined when it is missing or not usable (the box is then an ordinary
+ * text box at x, y, width). Mirrors `sanitizeNoteTextFieldForm` in `electron/famd.cjs`.
+ */
+export const sanitizeNoteTextFieldForm = (value: unknown): NoteTextFieldForm | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const kind = NOTE_TEXT_FIELD_FORM_KINDS.find((entry) => entry === raw.kind)
+  const numbers = [raw.x, raw.y, raw.w, raw.h, raw.size]
+  if (!kind || !numbers.every(isFiniteNumber)) return undefined
+  const [x, y, w, h, size] = numbers as number[]
+  if (x < 0 || x > 1 || y < 0 || y > 1 || !(w > 0) || w > 1 || !(h > 0) || h > 1) return undefined
+  if (size < NOTE_TEXT_FIELD_FORM_SIZE_MIN || size > NOTE_TEXT_FIELD_FORM_SIZE_MAX) return undefined
+  const baseline = isFiniteNumber(raw.baseline) && raw.baseline >= 0 && raw.baseline <= 1 ? roundTo(raw.baseline, 6) : undefined
+  const gap = isFiniteNumber(raw.gap) && raw.gap >= 0.002 && raw.gap <= 0.5 ? roundTo(raw.gap, 6) : undefined
+  const count = Number.isSafeInteger(raw.count) && (raw.count as number) >= 1 && (raw.count as number) <= 200 ? raw.count as number : undefined
+  const cells = Number.isSafeInteger(raw.cells) && (raw.cells as number) >= 1 && (raw.cells as number) <= 60 ? raw.cells as number : undefined
+  if (kind === 'comb' && cells === undefined) return undefined
+  if (kind === 'lines' && (gap === undefined || baseline === undefined)) return undefined
+  if (kind === 'line' && baseline === undefined) return undefined
+  const align = raw.align === 'center' || raw.align === 'right' ? raw.align : undefined
+  // eslint-disable-next-line no-control-regex
+  const name = typeof raw.name === 'string' && raw.name ? raw.name.replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 200) : ''
+  return {
+    kind,
+    x: roundTo(x, 6),
+    y: roundTo(y, 6),
+    w: roundTo(w, 6),
+    h: roundTo(h, 6),
+    size: roundTo(size, 2),
+    ...(baseline !== undefined ? { baseline } : {}),
+    ...(gap !== undefined ? { gap } : {}),
+    ...(count !== undefined ? { count } : {}),
+    ...(cells !== undefined ? { cells } : {}),
+    ...(align ? { align } : {}),
+    ...(name ? { name } : {}),
+  }
+}
+
 export const newNoteTextFieldId = () => (
   `tf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 )
@@ -119,6 +199,7 @@ export const sanitizeNoteTextField = (value: unknown): NoteTextField | null => {
   const color = typeof raw.color === 'string' && COLOR_PATTERN.test(raw.color) ? raw.color.toLowerCase() : undefined
   const updatedAt = sanitizeStamp(raw.updatedAt)
   const aspect = clampAspect(raw.aspect)
+  const form = sanitizeNoteTextFieldForm(raw.form)
   return {
     id,
     page: clampPage(raw.page),
@@ -132,6 +213,7 @@ export const sanitizeNoteTextField = (value: unknown): NoteTextField | null => {
     ...(updatedAt ? { updatedAt } : {}),
     ...(aspect !== undefined ? { aspect } : {}),
     ...(raw.side === true ? { side: true } : {}),
+    ...(form ? { form } : {}),
   }
 }
 
@@ -209,17 +291,46 @@ export const placeNoteTextField = (point: { page: number; x: number; y: number; 
 export const patchNoteTextField = (
   fields: readonly NoteTextField[],
   id: string,
-  patch: Partial<Pick<NoteTextField, 'page' | 'x' | 'y' | 'width' | 'text' | 'fontSize' | 'aspect' | 'side'>> & { color?: string | undefined; bold?: boolean | undefined },
+  patch: Partial<Pick<NoteTextField, 'page' | 'x' | 'y' | 'width' | 'text' | 'fontSize' | 'aspect' | 'side'>> & { color?: string | undefined; bold?: boolean | undefined; form?: NoteTextFieldForm | undefined },
   now: number = Date.now(),
 ): NoteTextField[] => {
   if (patch.fontSize !== undefined) rememberNoteTextFieldFontSize(patch.fontSize)
   // The list is cleaned once; only the patched box is cleaned again. This runs on every keystroke.
   return parseNoteTextFields(fields).map((field) => {
     if (field.id !== id) return field
-    const next = sanitizeNoteTextField({ ...field, ...patch })
+    const next = sanitizeNoteTextField({ ...field, ...patch, ...(field.form ? { form: movedNoteTextFieldForm(field, patch) } : {}) })
     if (!next || sameNoteTextFieldContent(field, next)) return field
     return { ...next, updatedAt: Math.max(now, (field.updatedAt ?? 0) + 1) }
   })
+}
+
+/**
+ * The fit of a box after a patch of the box: it moves with the box (same offset), takes a font size chosen in the
+ * toolbar as its exact size, and is given up when the box is resized by hand (the width is then the user's).
+ */
+const movedNoteTextFieldForm = (
+  field: NoteTextField,
+  patch: { x?: number; y?: number; width?: number; fontSize?: number; side?: boolean; form?: NoteTextFieldForm },
+): NoteTextFieldForm | undefined => {
+  if ('form' in patch) return patch.form
+  const form = field.form
+  if (!form) return undefined
+  if (patch.width !== undefined && Math.abs(patch.width - field.width) > 1e-6) return undefined
+  // Moved onto a blank side page: there is no field there to fit.
+  if (patch.side === true) return undefined
+  const dx = patch.x !== undefined ? patch.x - field.x : 0
+  const dy = patch.y !== undefined ? patch.y - field.y : 0
+  const size = patch.fontSize !== undefined && patch.fontSize !== field.fontSize ? patch.fontSize : form.size
+  if (!dx && !dy && size === form.size) return form
+  const x = Math.max(0, Math.min(1 - form.w, form.x + dx))
+  const y = Math.max(0, Math.min(1 - form.h, form.y + dy))
+  return {
+    ...form,
+    x,
+    y,
+    size,
+    ...(form.baseline !== undefined ? { baseline: Math.max(0, Math.min(1, form.baseline + (y - form.y))) } : {}),
+  }
 }
 
 /**

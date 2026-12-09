@@ -154,6 +154,48 @@ function sanitizeTextFieldStamp(value) {
     : null
 }
 
+const TEXT_FIELD_FORM_KINDS = ['line', 'lines', 'box', 'comb', 'check']
+const roundFormNumber = (value, digits) => { const factor = 10 ** digits; return Math.round(value * factor) / factor }
+
+/**
+ * The exact fit of a box to a form field of a PDF page ("Formularfelder"), or null when it is missing or not
+ * usable. Mirrors `sanitizeNoteTextFieldForm` in `src/lib/noteTextField.ts`: the two must keep the same keys, or
+ * a save through the main process would strip what the window wrote.
+ */
+function sanitizeNoteTextFieldForm(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const finite = (entry) => typeof entry === 'number' && Number.isFinite(entry)
+  if (!TEXT_FIELD_FORM_KINDS.includes(value.kind)) return null
+  if (![value.x, value.y, value.w, value.h, value.size].every(finite)) return null
+  const { kind, x, y, w, h, size } = value
+  if (x < 0 || x > 1 || y < 0 || y > 1 || !(w > 0) || w > 1 || !(h > 0) || h > 1) return null
+  if (size < 4 || size > 96) return null
+  const baseline = finite(value.baseline) && value.baseline >= 0 && value.baseline <= 1 ? roundFormNumber(value.baseline, 6) : null
+  const gap = finite(value.gap) && value.gap >= 0.002 && value.gap <= 0.5 ? roundFormNumber(value.gap, 6) : null
+  const count = Number.isSafeInteger(value.count) && value.count >= 1 && value.count <= 200 ? value.count : null
+  const cells = Number.isSafeInteger(value.cells) && value.cells >= 1 && value.cells <= 60 ? value.cells : null
+  if (kind === 'comb' && cells === null) return null
+  if (kind === 'lines' && (gap === null || baseline === null)) return null
+  if (kind === 'line' && baseline === null) return null
+  const align = value.align === 'center' || value.align === 'right' ? value.align : null
+  // eslint-disable-next-line no-control-regex
+  const name = typeof value.name === 'string' && value.name ? value.name.replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 200) : ''
+  return {
+    kind,
+    x: roundFormNumber(x, 6),
+    y: roundFormNumber(y, 6),
+    w: roundFormNumber(w, 6),
+    h: roundFormNumber(h, 6),
+    size: roundFormNumber(size, 2),
+    ...(baseline !== null ? { baseline } : {}),
+    ...(gap !== null ? { gap } : {}),
+    ...(count !== null ? { count } : {}),
+    ...(cells !== null ? { cells } : {}),
+    ...(align ? { align } : {}),
+    ...(name ? { name } : {}),
+  }
+}
+
 function sanitizeNoteTextField(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const page = Number(value.page)
@@ -165,6 +207,7 @@ function sanitizeNoteTextField(value) {
   const updatedAt = sanitizeTextFieldStamp(value.updatedAt)
   const aspectValue = Number(value.aspect)
   const aspect = value.aspect !== null && value.aspect !== undefined && Number.isFinite(aspectValue) && aspectValue >= 0.05 && aspectValue <= 200 ? Math.round(aspectValue * 1e6) / 1e6 : null
+  const form = sanitizeNoteTextFieldForm(value.form)
   return {
     id: typeof value.id === 'string' && TEXT_FIELD_ID.test(value.id) ? value.id : `tf-${Date.now().toString(36)}`,
     page: Number.isSafeInteger(page) && page >= 1 && page <= 10000 ? page : 1,
@@ -179,6 +222,8 @@ function sanitizeNoteTextField(value) {
     ...(aspect !== null ? { aspect } : {}),
     // On the blank side page of a PDF note ("Leere Seiten daneben").
     ...(value.side === true ? { side: true } : {}),
+    // Fitted to a form field of the PDF page; older builds drop it and keep the box.
+    ...(form ? { form } : {}),
   }
 }
 
