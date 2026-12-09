@@ -8,7 +8,13 @@ const readApp = (file) => fs.readFileSync(path.join(appRoot, file), 'utf8')
 const readWorkspace = (file) => fs.readFileSync(path.join(workspaceRoot, file), 'utf8')
 
 const standard = readWorkspace('src/lib/standardRecognition.ts')
-const recognition = readWorkspace('src/lib/recognition.ts')
+// recognition.ts is split into src/lib/recognition/*.ts; the assertions apply to the combined source.
+const recognitionModules = fs
+  .readdirSync(path.join(workspaceRoot, 'src/lib/recognition'))
+  .filter((file) => file.endsWith('.ts'))
+  .sort()
+  .map((file) => readWorkspace(`src/lib/recognition/${file}`))
+const recognition = [readWorkspace('src/lib/recognition.ts'), ...recognitionModules].join('\n')
 const database = readApp('src/lib/handwritingDb.ts')
 const board = readApp('src/components/DrawingBoard.tsx')
 const glyphenWerk = readWorkspace('src/App.tsx')
