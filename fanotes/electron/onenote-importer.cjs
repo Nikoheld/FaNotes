@@ -452,7 +452,7 @@ async function writeImportIndex(vaultRoot, index) {
  * Importing the page into another folder is a deliberate copy and is not skipped.
  */
 function importedNoteIn(entry, destination, vaultRoot) {
-  const paths = [...new Set([...(Array.isArray(entry?.paths) ? entry.paths : []), entry?.path])].filter((value) => typeof value === 'string' && value && !value.includes('..'))
+  const paths = [...new Set([...(Array.isArray(entry?.paths) ? entry.paths : []), entry?.path])].filter((value) => typeof value === 'string' && value && !value.split(/[\\/]/u).includes('..'))
   const prefix = destination.logical ? `${destination.logical}/` : ''
   for (const logical of paths) {
     if (prefix && !logical.startsWith(prefix)) continue
@@ -785,6 +785,7 @@ module.exports = {
   describeSession,
   disposeSession,
   importOneNotePages,
+  importedNoteIn,
   materializeOneNoteTools,
   prepareInput,
   readImportIndex,
