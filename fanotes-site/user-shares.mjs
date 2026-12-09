@@ -713,6 +713,9 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
     result = await withLock(`share:${id}`, async () => {
       // Permission is checked again inside the lock: a revoke or a downgrade during the upload wins.
       const { share } = await authorize(deps, auth, id, true)
+      // The owner's byte budget spans every share of the owner, and each share has its own lock. Check and commit
+      // under one owner lock, or uploads into two shares at once both pass the check (share lock, then owner lock: always this order).
+      return withLock(`owner:${share.ownerId}`, async () => {
       const table = await tableFor(share)
       const current = table.entries[fileId]
       const currentRevision = current?.revision ?? 0
@@ -729,6 +732,7 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
       table.entries[fileId] = { revision: currentRevision + 1, size, sha256: sha, meta, deleted: false, updatedAt: nowIso(), seq: table.rev, by: auth.account.id }
       await saveTable(share, table)
       return { share, revision: currentRevision + 1, rev: table.rev }
+      })
     })
   } finally {
     release()
