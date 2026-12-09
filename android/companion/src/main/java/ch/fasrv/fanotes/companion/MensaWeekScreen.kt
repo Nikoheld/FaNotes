@@ -66,8 +66,11 @@ fun MensaDishRow(menu: MensaMenu) {
 @Composable
 fun MensaWeekScreen(model: CompanionModel) {
     val zone = remember { ZoneId.of("Europe/Zurich") }
-    val now = remember { LocalDateTime.now(zone) }
+    val instant = rememberNow()
+    val now = remember(instant) { instant.atZone(zone).toLocalDateTime() }
     PageLoadEffect { model.refreshMensa() }
+    // Ticking page: the shown day switches at 14:00 and midnight, and a due refresh is asked every 10 minutes.
+    LaunchedEffect(ch.fasrv.fanotes.schulnetz.mensaTargetDate(now), instant.toEpochMilli() / MENSA_TICK_MS) { model.refreshMensa() }
     MensaWeekContent(model.mensa, now, LocalOnline.current, model.mensaRefreshing) { model.refreshMensa(force = true) }
 }
 

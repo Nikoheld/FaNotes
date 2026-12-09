@@ -807,8 +807,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /** Shows the cached Mensa menu and refreshes it when it is a few hours old. Does nothing while the card is off. */
     fun refreshMensa(force: Boolean = false) {
         if (demo || !desk.showMensa) return
+        // One request at a time: a second call while one runs (a timer tick, a pull) joins it.
+        if (mensaRefreshing) return
+        mensaRefreshing = true
         viewModelScope.launch {
-            mensaRefreshing = true
             val feed = try { withContext(Dispatchers.IO) { runCatching { graph.mensaStore.refresh(force) }.getOrNull() } } finally { mensaRefreshing = false }
             if (feed != null) mensa = feed
         }
@@ -819,6 +821,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (demo) { graph.showDemo(); return }
         viewModelScope.launch {
             refreshCommute(force = true, withRoutes = true)
+            refreshMensa(force = true)
             val ok = runCatching { graph.syncOnForeground("pull", force = true) }.getOrDefault(false)
             if (!ok) message = t(R.string.could_not_refresh_school)
         }

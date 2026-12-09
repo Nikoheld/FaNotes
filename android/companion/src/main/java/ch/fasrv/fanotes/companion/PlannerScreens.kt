@@ -74,6 +74,9 @@ private inline fun <T> traceAgenda(name: String, block: () -> T): T {
     }
 }
 
+/** How often a visible Heute or Mensa page asks the Mensa store whether a new request is due (cheap when it is not). */
+const val MENSA_TICK_MS = 600_000L
+
 @Composable
 fun rememberNow(): Instant {
     val now by produceState(Instant.now()) { while (true) { delay(30_000); value = Instant.now() } }
@@ -159,7 +162,9 @@ fun TodayScreen(model: CompanionModel) {
         if (granted) model.onNotificationsAllowed()
         model.dismissNotifyTip()
     }
-    androidx.compose.runtime.LaunchedEffect(model.desk.showMensa) { model.refreshMensa() }
+    // While Heute is visible: ask again when the card is switched on, when the shown day changes (14:00, midnight) and every 10 minutes.
+    val mensaDay = ch.fasrv.fanotes.schulnetz.mensaTargetDate(now.atZone(zone).toLocalDateTime())
+    androidx.compose.runtime.LaunchedEffect(model.desk.showMensa, mensaDay, nowMs / MENSA_TICK_MS) { model.refreshMensa() }
     val syncCopy = rememberFaNotesSyncCopy(sync.status, model.notesAccount, model.syncOffline, online)
     val banner = todayBanner(TodayBannerState(
         needsReauth = model.link.needsReauth,

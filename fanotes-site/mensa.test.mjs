@@ -4,7 +4,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { MAX_HTML_BYTES, createMensa, mensaQuery, parseMensaApi, parseMensaHtml, pickMensaDay } from './mensa.mjs'
+import { MAX_HTML_BYTES, createMensa, mensaQuery, mensaTargetDate, parseMensaApi, parseMensaHtml, pickMensaDay } from './mensa.mjs'
 import { createServiceLog } from './service-log.mjs'
 
 const apiFixture = JSON.parse(await fs.readFile(new URL('./test-fixtures/mensa-api-week.json', import.meta.url), 'utf8'))
@@ -170,14 +170,14 @@ test('outside school hours the window is 12 hours', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mensa-'))
   let clock = new Date('2026-11-10T17:00:00Z') // 18:00 Zurich
   const calls = []
-  const mensa = createMensa({ fetch: makeFetch(calls, [fixture, fixture]), now: () => clock, root, log: () => {} })
+  const mensa = createMensa({ fetch: makeFetch(calls, [], { api: true }), now: () => clock, root, log: () => {} })
   await mensa.get()
   clock = new Date(clock.getTime() + 5 * 3_600_000)
   await mensa.get(); await mensa.idle()
-  assert.equal(pageCalls(calls), 1)
+  assert.equal(menuCalls(calls), 1)
   clock = new Date(clock.getTime() + 8 * 3_600_000)
   await mensa.get(); await mensa.idle()
-  assert.equal(pageCalls(calls), 2)
+  assert.equal(menuCalls(calls), 2)
 })
 
 test('cache (API source): the outlet is looked up once, menus refresh by window, failure keeps the week', async () => {
@@ -600,4 +600,59 @@ test('a broken mensa cache can be replaced by a fresh menu', async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test('mensaTargetDate follows 14:00 and the weekend in Zurich', () => {
+  assert.equal(mensaTargetDate(new Date('2026-11-10T08:00:00Z')), '2026-11-10')
+  assert.equal(mensaTargetDate(new Date('2026-11-10T12:59:00Z')), '2026-11-10')
+  assert.equal(mensaTargetDate(new Date('2026-11-10T13:00:00Z')), '2026-11-11') // 14:00 Zurich is 13:00Z in winter
+  assert.equal(mensaTargetDate(new Date('2026-11-13T13:30:00Z')), '2026-11-16')
+  assert.equal(mensaTargetDate(new Date('2026-11-15T10:00:00Z')), '2026-11-16')
+})
+
+test('a cache without the target day is asked again after 30 minutes, not before; a failure waits 10 minutes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mensa-'))
+  // Friday 14:00 Zurich: the card aims at Monday 2026-11-23, which the fixture week does not have.
+  let clock = new Date('2026-11-20T13:00:00Z')
+  const calls = []
+  let apiUp = true
+  const inner = makeFetch(calls, [], { api: true })
+  const fetchImpl = async (url, init) => {
+    if (!apiUp) { calls.push({ url: String(url), init }); throw new Error('down') }
+    return inner(url, init)
+  }
+  const mensa = createMensa({ fetch: fetchImpl, now: () => clock, root, log: () => {} })
+  const first = await mensa.get()
+  assert.equal(first.day, null)
+  assert.equal(menuCalls(calls), 1)
+  clock = new Date(clock.getTime() + 20 * 60_000)
+  await mensa.get(); await mensa.idle()
+  assert.equal(menuCalls(calls), 1, 'inside 30 minutes nothing is asked')
+  clock = new Date(clock.getTime() + 11 * 60_000)
+  await mensa.get(); await mensa.idle()
+  assert.equal(menuCalls(calls), 2, 'after 30 minutes the missing day is asked for')
+  // The source is down now: one failed try, then 10 minutes of quiet, and the good cache stays.
+  apiUp = false
+  clock = new Date(clock.getTime() + 31 * 60_000)
+  await mensa.get(); await mensa.idle()
+  const failedCalls = calls.length
+  clock = new Date(clock.getTime() + 5 * 60_000)
+  const during = await mensa.get(); await mensa.idle()
+  assert.equal(calls.length, failedCalls)
+  assert.equal(during.days.length, 10)
+  assert.equal(during.stale, true)
+  clock = new Date(clock.getTime() + 6 * 60_000)
+  await mensa.get(); await mensa.idle()
+  assert.ok(calls.length > failedCalls, 'retried after 10 minutes')
+})
+
+test('a cache that has the target day is not asked again early', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mensa-'))
+  let clock = new Date('2026-11-10T07:00:00Z')
+  const calls = []
+  const mensa = createMensa({ fetch: makeFetch(calls, [], { api: true }), now: () => clock, root, log: () => {} })
+  assert.equal((await mensa.get()).day?.date, '2026-11-10')
+  clock = new Date(clock.getTime() + 2 * 3_600_000)
+  await mensa.get(); await mensa.idle()
+  assert.equal(menuCalls(calls), 1)
 })
