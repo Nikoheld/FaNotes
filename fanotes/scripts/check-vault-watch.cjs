@@ -129,7 +129,8 @@ async function reconcileChecks() {
     assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: pulled } }), { action: 'skip' }, 'pulled text must survive')
     assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: old } }), { action: 'write' })
     assert.deepEqual(decideUntypedSave({ ...facts, ownWrites: rememberOwnWrite([], 'earlier own save'), disk: { exists: true, content: 'earlier own save' } }), { action: 'write' })
-    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: false } }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: false } }), { action: 'skip' }, 'a remote delete must not be undone by a stats save')
+    assert.deepEqual(decideUntypedSave({ ...facts, content: `${old}typed`, disk: { exists: false } }), { action: 'write' }, 'typed text is never dropped')
     assert.deepEqual(decideUntypedSave({ ...facts, disk: null }), { action: 'write' })
     assert.deepEqual(decideUntypedSave({ ...facts, content: `${old}typed`, disk: { exists: true, content: pulled } }), { action: 'write' }, 'typed text is settled by the first-keystroke check')
     // The same facts through the reconcile decision: a typed tab over a pulled file is a conflict, a clean one reloads.

@@ -138,7 +138,7 @@ import { useLiveTextFields } from './components/useLiveTextFields'
 import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
 import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
-import { useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
+import { isMissingFileError, useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
 import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
@@ -3036,7 +3036,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // newer file: the sync may have replaced it while the watcher has not reported it yet. The tab is checked and reloads.
     const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
     if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
-      const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), () => null)
+      const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
       if (decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
         if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
         void checkTabPathRef.current?.(path)
