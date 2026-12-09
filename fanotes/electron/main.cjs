@@ -153,6 +153,7 @@ const {
   numberedName,
   stemGroupTaken,
 } = require('./note-companions.cjs')
+const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
 const lazyModule = (load) => {
@@ -6937,19 +6938,17 @@ function registerIpcHandlers() {
   }
 
   /** Removes a PDF note this conversion just wrote when its link could not be stored (no unlinked leftover). */
-  async function discardOfficePdf(pdfRelativePath) {
-    // A note created as an archive (`X.pdf` is its logical path): the archive goes, after its working copy.
-    const archiveRelative = `${pdfRelativePath.slice(0, -'.pdf'.length)}${fanoteLayout.FANOTE_EXTENSION}`
-    try {
-      const { target } = await resolveVaultPath(archiveRelative, { allowMissing: true, expected: 'file' })
-      if (await fsp.lstat(target).then(() => true, () => false)) {
-        await releaseFanoteSessions(currentVaultPath, target).catch(() => {})
-        await queueFileWrite(target, () => fsp.rm(target, { force: true }))
-      }
-    } catch { /* best effort */ }
-    for (const rel of [pdfRelativePath, companionNotePath(pdfRelativePath, '.famd')]) {
+  async function discardOfficePdf(pdfRelativePath, { archive = false } = {}) {
+    // Only a note this conversion created as an archive (`X.pdf` is its logical path) takes its archive along,
+    // after its working copy. A legacy PDF never deletes a same-stem `.fanote`: that is another note.
+    const targets = officePdfNames.officePdfDiscardTargets(pdfRelativePath, { archive, companionPath: companionNotePath, fanoteExtension: fanoteLayout.FANOTE_EXTENSION })
+    for (const rel of targets) {
       try {
         const { target } = await resolveVaultPath(rel, { allowMissing: true, expected: 'file' })
+        if (rel.endsWith(fanoteLayout.FANOTE_EXTENSION)) {
+          if (!await fsp.lstat(target).then(() => true, () => false)) continue
+          await releaseFanoteSessions(currentVaultPath, target).catch(() => {})
+        }
         await queueFileWrite(target, () => fsp.rm(target, { force: true }))
       } catch { /* best effort */ }
     }
@@ -6967,14 +6966,12 @@ function registerIpcHandlers() {
       const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, folder)
       const stems = Array.from({ length: OFFICE_NAME_SLOTS }, (_unused, index) => officePdfName(stem, format, index).slice(0, -'.pdf'.length))
       const created = await createFanotePdfNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, folder, stems, pdf)
-      return created.entry
+      return { entry: created.entry, archive: true }
     }
     const occupied = await siblingNames(parentTarget)
-    const keyOf = (name) => name.normalize('NFC').toLocaleLowerCase('de-DE')
     for (let index = 0; index < OFFICE_NAME_SLOTS; index += 1) {
       const candidate = officePdfName(stem, format, index)
-      const famdName = `${splitName(candidate).stem}.famd`
-      if (occupied.has(keyOf(candidate)) || occupied.has(keyOf(famdName)) || stemGroupTaken(candidate, occupied)) continue
+      if (officePdfNames.legacyOfficePdfNameTaken(candidate, occupied, stemGroupTaken, fanoteLayout.FANOTE_EXTENSION)) continue
       const absolutePath = path.join(parentTarget, candidate)
       try {
         await queueFileWrite(absolutePath, async () => {
@@ -6990,7 +6987,7 @@ function registerIpcHandlers() {
           await discardOfficePdf(entry.relativePath)
           throw companionError
         }
-        return entry
+        return { entry, archive: false }
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error
       }
@@ -7036,7 +7033,7 @@ function registerIpcHandlers() {
       })
     }
     validateWorksheetBytes(converted.pdf, '.pdf')
-    const entry = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
+    const { entry, archive: createdAsArchive } = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
     const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
     try {
@@ -7047,7 +7044,7 @@ function registerIpcHandlers() {
         await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
       }
     } catch (error) {
-      await discardOfficePdf(entry.relativePath)
+      await discardOfficePdf(entry.relativePath, { archive: createdAsArchive })
       throw error
     }
     if (linked) {
