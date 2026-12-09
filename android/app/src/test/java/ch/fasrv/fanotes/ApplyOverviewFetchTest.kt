@@ -39,4 +39,11 @@ class ApplyOverviewFetchTest {
         assertTrue(next.public)
         assertEquals(overview, next.overview)
     }
+
+    @Test
+    fun aCaptivePortalPageKeepsThePublicProfile() {
+        val transport = ch.fasrv.fanotes.share.ShareTransport { ch.fasrv.fanotes.share.ShareHttpResponse(200, "<html>Login</html>") }
+        val result = runCatching { ch.fasrv.fanotes.share.fetchPublicProfile(transport, "anna") }
+        assertTrue(applyOverviewFetch(publicState, result).public)
+    }
 }

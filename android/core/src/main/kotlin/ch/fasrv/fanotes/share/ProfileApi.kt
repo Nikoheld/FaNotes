@@ -257,6 +257,8 @@ fun fetchPublicProfile(transport: ShareTransport, username: String, origin: Stri
     )
     if (response.status == 404) return null
     if (response.status !in 200..299) throw ProfileException("Die Übersicht konnte nicht geladen werden.", response.status)
+    // A 200 that is not a JSON object (captive portal HTML, proxy page) says nothing about the profile.
+    if (obj(response.body) == null) throw ProfileException("Die Übersicht konnte nicht geladen werden.", response.status)
     return parsePublicProfile(response.body, name)
 }
 
