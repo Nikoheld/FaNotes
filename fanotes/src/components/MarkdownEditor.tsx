@@ -1883,7 +1883,11 @@ const paperCaretLock = ViewPlugin.fromClass(class {
     if (update.docChanged || update.geometryChanged) {
       invalidatePaperEditorScrollSeal(paper)
       this.stayPut(paper)
-    } else if (!paperEditorScrollSealed(paper)) {
+    } else if (
+      // Decoration-only or other no-op updates cannot move the caret or the layout.
+      (update.selectionSet || update.viewportChanged || update.focusChanged)
+      && !paperEditorScrollSealed(paper)
+    ) {
       this.stayPut(paper)
     }
     if (update.docChanged && !this.measureQueued && update.transactions.some((tr) => !tr.annotation(Transaction.userEvent))) {
