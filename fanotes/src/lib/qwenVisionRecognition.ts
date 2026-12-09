@@ -391,6 +391,22 @@ export const shouldPreferQwenVisionText = (
   return true
 }
 
+/**
+ * A chat preamble ("Here is the text:") counts only when it ends in a colon or a line break, so a note that
+ * itself starts with such words ("The content is ready for review") keeps them.
+ */
+const QWEN_PREAMBLE = new RegExp(
+  `^(?:${[
+    'the (?:handwritten )?(?:text|content) (?:is|reads|says)',
+    'transcri(?:ption|bed text|be)',
+    'erkannte[rs]? text',
+    'hier ist der text',
+    'der text lautet',
+    'here is the (?:transcribed )?text',
+  ].join('|')})(?:[ \\t]*:[ \\t]*\\n?\\s*|[ \\t]*\\n\\s*)`,
+  'iu',
+)
+
 /** Strip common VLM chat wrappers without inventing content. */
 export const cleanQwenVisionText = (value: string): string => {
   let text = value.normalize('NFC').replace(/\r\n/gu, '\n').trim()
@@ -399,12 +415,7 @@ export const cleanQwenVisionText = (value: string): string => {
     .replace(/^```(?:text|plain|markdown)?\s*/iu, '')
     .replace(/\s*```$/u, '')
     .replace(/^["'„“”«»]+|["'„“”«»]+$/gu, '')
-    .replace(/^(?:the (?:handwritten )?(?:text|content) (?:is|reads|says)\s*[:\-]?\s*)/iu, '')
-    .replace(/^(?:transcri(?:ption|bed text|be)\s*[:\-]?\s*)/iu, '')
-    .replace(/^(?:erkannte[rs]? text\s*[:\-]?\s*)/iu, '')
-    .replace(/^(?:hier ist der text\s*[:\-]?\s*)/iu, '')
-    .replace(/^(?:der text lautet\s*[:\-]?\s*)/iu, '')
-    .replace(/^(?:here is the (?:transcribed )?text\s*[:\-]?\s*)/iu, '')
+    .replace(QWEN_PREAMBLE, '')
     .trim()
   if (
     (text.startsWith('"') && text.endsWith('"'))

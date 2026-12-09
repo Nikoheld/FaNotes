@@ -1213,7 +1213,9 @@ export class AddonRuntime {
     try {
       await this.port.remove(id)
     } catch (error) {
+      // The stored record stays, so the add-on stays listed (stopped) instead of coming back on the next start.
       console.error('[addons] Deinstallation fehlgeschlagen', error)
+      throw new Error(`Das Add-on konnte nicht entfernt werden: ${error instanceof Error ? error.message : String(error)}`)
     }
     this.setState((current) => {
       const statuses = { ...current.statuses }

@@ -1049,14 +1049,24 @@ export class UserShareManager {
     await this.refresh()
   }
 
-  /** Owner: revokes at once. Recipient: leaves the share. */
-  async remove(id: string) {
+  /**
+   * Owner: revokes at once. Recipient: leaves the share.
+   * Resolves false when the room-key rotation before the revoke failed (twice); the share is revoked anyway,
+   * and the caller tells the owner that the removed person may still hold the old live key.
+   */
+  async remove(id: string): Promise<boolean> {
     this.selfInitiated.add(id)
     // The people who stay get a new room key first, so the one who goes receives nothing they can read afterwards.
-    if (this.session) await this.rotateRoomsBefore(this.session, id).catch(() => undefined)
+    let rotated = true
+    if (this.session) {
+      const session = this.session
+      rotated = await this.rotateRoomsBefore(session, id).then(() => true, () => false)
+      if (!rotated) rotated = await this.rotateRoomsBefore(session, id).then(() => true, () => false)
+    }
     this.closeLive(id)
     await this.api.removeShare(this.requireSession(), id)
     await this.refresh()
+    return rotated
   }
 
   async block(username: string) {

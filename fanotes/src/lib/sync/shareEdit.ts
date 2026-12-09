@@ -638,6 +638,8 @@ export async function openShareEditor(input: {
     version: () => version,
     pull,
     leave: async () => {
+      // Edits queued behind an in-flight POST still reach the share before the session closes.
+      await editChain
       left = true
       present = present.filter((person) => person.name !== name)
       await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: false }, input.origin, token))

@@ -81,11 +81,14 @@ fun readPdfMarks(markdown: String): List<PdfTextMark> {
                 kind = if (obj.string("kind") == "underline") "underline" else "highlight",
                 nth = nth,
             )
-        }.take(200)
+        }.take(PDF_MARKS_STORED_MAX)
     } catch (_: Exception) {
         emptyList()
     }
 }
+
+/** Marks kept in a file. Above the 200 a user can add, so erasing part of a highlight (one mark becomes two) never pushes the last one out on read. */
+const val PDF_MARKS_STORED_MAX = 400
 
 fun writePdfMarks(markdown: String, marks: List<PdfTextMark>): String {
     val block = locateEmbeddedJsonComment(markdown, PDF_MARKS_START)
@@ -97,7 +100,7 @@ fun writePdfMarks(markdown: String, marks: List<PdfTextMark>): String {
     } else {
         markdown
     }
-    val payload = marks.mapNotNull { mark ->
+    val payload = marks.take(PDF_MARKS_STORED_MAX).mapNotNull { mark ->
         val quote = cleanQuote(mark.quote)
         if (quote.isEmpty()) null else mark.copy(quote = quote, kind = if (mark.kind == "underline") "underline" else "highlight")
     }

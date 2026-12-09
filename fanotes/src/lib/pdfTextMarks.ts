@@ -23,6 +23,8 @@ export type PdfTextMark = {
 export type PdfQuoteRef = { quote: string; nth?: number }
 
 const QUOTE_MAX = 400
+/** Marks kept in a file. Above the 200 a user can add, so erasing part of a highlight (one mark becomes two) never pushes the last one out on read. */
+export const PDF_MARKS_STORED_MAX = 400
 
 /** A new id; the serial keeps marks added in the same millisecond apart (the AI highlighter adds many at once). */
 let pieceSerial = 0
@@ -53,7 +55,7 @@ export const readPdfMarks = (markdown: string): PdfTextMark[] => {
         kind: mark.kind === 'underline' ? 'underline' as const : 'highlight' as const,
         ...(mark.nth !== undefined && Number.isInteger(nth) && nth >= 0 && nth < 100_000 ? { nth } : {}),
       }]
-    }).slice(0, 200)
+    }).slice(0, PDF_MARKS_STORED_MAX)
   } catch {
     return []
   }
@@ -77,7 +79,7 @@ export const writePdfMarks = (markdown: string, marks: readonly PdfTextMark[]) =
   // used to rewrite the user's text (code blocks included) whenever the last mark was removed.
   const seam = existing ? existing.start : -1
   const payload = {
-    marks: marks.map((mark) => ({
+    marks: marks.slice(0, PDF_MARKS_STORED_MAX).map((mark) => ({
       id: mark.id,
       page: mark.page,
       quote: cleanQuote(mark.quote),

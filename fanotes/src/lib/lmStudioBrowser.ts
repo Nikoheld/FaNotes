@@ -52,10 +52,12 @@ const lmStudioJson = async (
   endpoint: string,
   options: { apiToken?: string; method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {},
 ) => {
+  // Validate the address first so a refused (non-local) URL is not reported as an unreachable server.
+  const requestUrl = new URL(endpoint, `${normalizeLocalBaseUrl(baseUrl)}/`)
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000)
   try {
-    const response = await fetch(new URL(endpoint, `${normalizeLocalBaseUrl(baseUrl)}/`), {
+    const response = await fetch(requestUrl, {
       method: options.method ?? 'GET',
       headers: {
         Accept: 'application/json',
@@ -67,9 +69,9 @@ const lmStudioJson = async (
       signal: controller.signal,
     })
     const advertised = Number(response.headers.get('content-length'))
-    if (Number.isFinite(advertised) && advertised > 8 * 1024 * 1024) throw new Error('Die Antwort von LM Studio ist unerwartet groß.')
+    if (Number.isFinite(advertised) && advertised > 8 * 1024 * 1024) throw new LmStudioHttpError('Die Antwort von LM Studio ist unerwartet groß.')
     const text = await response.text()
-    if (byteLength(text) > 8 * 1024 * 1024) throw new Error('Die Antwort von LM Studio ist unerwartet groß.')
+    if (byteLength(text) > 8 * 1024 * 1024) throw new LmStudioHttpError('Die Antwort von LM Studio ist unerwartet groß.')
     let data: unknown
     try {
       data = text ? JSON.parse(text) : null
