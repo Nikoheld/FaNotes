@@ -63,7 +63,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, newKdf, parseKdfMemory, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, KDF_ITERATIONS, newKdf, shouldUpgradeKdf, parseKdfMemory, rememberedKdf, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -1488,6 +1488,54 @@ export class SyncEngine {
     await this.signInWith({ v: 1, accountId: result.accountId, deviceId: result.deviceId, token: result.token, expiresAt: result.expiresAt, email: result.email ?? '', username: result.username ?? null, credential: result.credential, vaultSecret: toBase64(secret) })
     secret.fill(0)
     this.log('info', `Angemeldet als ${label}. Die Notizen des Kontos werden geholt.`)
+    if (result.credential === 'password' && shouldUpgradeKdf(kdf.iterations)) this.startKdfUpgrade(password, result.accountId, [normalized.toLowerCase(), result.username, result.email])
+  }
+
+  private kdfUpgrade: Promise<void> | null = null
+
+  /** Resolves when a running key-derivation upgrade (started by a password sign-in) has finished. */
+  async kdfUpgradeSettled() { await this.kdfUpgrade?.catch(() => undefined) }
+
+  /**
+   * An account still on an older iteration count gets today's one right after a sign-in with its password, by the
+   * change-password flow with the SAME password: a fresh salt and KDF_ITERATIONS, the same vault key re-wrapped
+   * (no note is re-encrypted). The password is only held by this call. Any failure is silent and changes nothing;
+   * the next sign-in tries again. Never runs twice at once.
+   */
+  private startKdfUpgrade(password: string, accountId: string, names: Array<string | null | undefined>) {
+    if (this.kdfUpgrade) return
+    const run = (async () => {
+      try {
+        if (this.session?.accountId !== accountId) return
+        if (await this.rekeyPassword(password, password, names, true)) this.log('info', 'Die Passwort-Verschlüsselung des Kontos wurde auf den aktuellen Stand gebracht.')
+      } catch (error) {
+        if (error instanceof SyncApiError) this.log('warn', `Die Schlüsselableitung konnte nicht aktualisiert werden (Server ${error.status}); nächster Versuch bei der nächsten Anmeldung.`)
+        else this.log('warn', 'Die Schlüsselableitung konnte nicht aktualisiert werden; nächster Versuch bei der nächsten Anmeldung.')
+      }
+    })()
+    const tracked = run.finally(() => { if (this.kdfUpgrade === tracked) this.kdfUpgrade = null })
+    this.kdfUpgrade = tracked
+  }
+
+  /**
+   * Derives the keys for the current and the new secret, re-wraps the vault key for the new one and sends both to
+   * the server. With `onlyIfOlder` it returns false, without sending anything, when the server already names a
+   * count at today's default.
+   */
+  private async rekeyPassword(currentSecret: string, nextSecret: string, names: Array<string | null | undefined> = [], onlyIfOlder = false) {
+    if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
+    const session = this.session
+    const currentKdf = await this.preloginKdf(this.loginIdentifier())
+    if (onlyIfOlder && !shouldUpgradeKdf(currentKdf.iterations)) return false
+    const current = await deriveFromPassword(currentSecret, currentKdf)
+    const kdf = newKdf()
+    const next = await deriveFromPassword(nextSecret, kdf)
+    const vaultKeyWrap = await wrapVaultSecret(fromBase64(this.vaultSecretBase64), next.wrappingKey)
+    await this.api.changePassword(session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap })
+    // Accepted: this device now expects at least the new count for the account.
+    this.pendingKdf = { name: (session.username ?? session.email ?? '').trim().toLowerCase(), iterations: KDF_ITERATIONS }
+    await this.rememberKdfOf([session.username, session.email, ...names])
+    return true
   }
 
   /** Signs in again on a device that holds the account's device key. */
@@ -1542,7 +1590,7 @@ export class SyncEngine {
   private async preloginKdf(identifier: { email?: string; username?: string }) {
     const { kdf } = await this.api.prelogin(identifier)
     const name = (identifier.username ?? identifier.email ?? '').trim().toLowerCase()
-    if (isKdfDowngrade(kdf, (await this.readKdfMemory()).accounts[name] ?? 0)) {
+    if (isKdfDowngrade(kdf, rememberedKdf(await this.readKdfMemory(), name))) {
       this.log('warn', KDF_DOWNGRADE_MESSAGE)
       throw new Error(KDF_DOWNGRADE_MESSAGE)
     }
@@ -1751,12 +1799,7 @@ export class SyncEngine {
     if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
     const problem = passwordProblems(nextPassword)
     if (problem) throw new Error(problem)
-    const currentKdf = await this.preloginKdf(this.loginIdentifier())
-    const current = await deriveFromPassword(await this.accountSecret(currentPassword || undefined), currentKdf)
-    const kdf = newKdf()
-    const next = await deriveFromPassword(nextPassword, kdf)
-    const vaultKeyWrap = await wrapVaultSecret(fromBase64(this.vaultSecretBase64), next.wrappingKey)
-    await this.api.changePassword(this.session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap })
+    await this.rekeyPassword(await this.accountSecret(currentPassword || undefined), nextPassword)
     if (this.session.credential === 'device-key') {
       // The password replaces the device key: the account now opens anywhere with it.
       const stored = await this.readDeviceKeys()
@@ -3164,10 +3207,10 @@ export class SyncEngine {
           throw error
         }
         const current = error.entry && error.entry.id === id ? error.entry : null
-        // The base was current, so the server refused the body itself as empty or
-        // collapsed (older servers send no reason). Sending it again cannot help:
-        // keep this file beside the note and put the server copy back.
-        if (error.guarded || (current && !current.deleted && current.revision === baseRevision)) {
+        // The server refused the body itself as empty or collapsed (it says so with reason 'guard'; older servers send
+        // no reason and the base was current). Sending it again cannot help: keep this file beside the note and put
+        // the server copy back. A 'stale' refusal with an unadvanced entry is not this: it takes the conflict path below.
+        if (error.guarded || (error.reason === null && current && !current.deleted && current.revision === baseRevision)) {
           if (storyShrinkable && base && !storyClear && attempt === 0) {
             // The server's guard counts encrypted bytes; check the story file the same way as above.
             const verdict = await this.judgeStoryShrink(entry, { ...base, revision: current?.revision ?? base.revision }, raw)
@@ -3298,6 +3341,14 @@ export class SyncEngine {
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
+      // The server copy is blank too. A blank local file has nothing to lose and is tracked as it is, so it is not sent
+      // again. A local file that still holds text must not be recorded as synced (the next cycle would call it
+      // unchanged and a later remote change would overwrite it): the base becomes the server's blank revision, so
+      // the next cycle sends this file over it (no content to protect there) instead of restoring again.
+      if (noteSyncKind(entry.path, localBytes) === 'present') {
+        this.state.files[entry.path] = { id: base.id, revision: download.revision, sha256: await sha256Hex(plain), size: plain.byteLength, mtimeMs: 0, blank: true }
+        return 'skipped'
+      }
       const identityBytes = identitySyncBytes(entry.path, localBytes)
       this.state.files[entry.path] = {
         ...base,
@@ -3409,6 +3460,11 @@ export class SyncEngine {
       if (!this.acceptsPath(path) || waiting.has(base.id)) continue
       const remote = server.get(base.id)
       if (remote && !remote.deleted && remote.revision >= base.revision) continue
+      // A tombstone the pull has not listed yet (another device deleted or renamed the note after this cycle's pull)
+      // is not "missing on the server": the next pull applies it (an unchanged note goes, an edited one is kept and
+      // uploaded again). Forgetting the base here made the push put the unchanged copy back on top of the tombstone,
+      // and the deleted note came back on every device.
+      if (remote?.deleted && remote.revision > base.revision && remote.revision > this.state.cursor) continue
       if (this.isPendingDelete(path)) continue
       delete this.state.files[path]
       reset += 1

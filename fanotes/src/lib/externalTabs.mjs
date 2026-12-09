@@ -110,6 +110,25 @@ export const decideTabReconcile = (facts) => {
   return { action: 'conflict', external: onDisk }
 }
 
+/**
+ * May a save that nobody typed (statistics only, `content` is what the tab was loaded with) write `content`
+ * over the file? Not when the file already holds another text: the sync or another program replaced it and the
+ * tab has not reloaded yet, so writing would put the old text back over the newer one. Not when the file is
+ * gone either: sync applied a remote delete and the tab is not on hold yet, so writing would recreate the deleted
+ * note (untracked, it would be uploaded as a new one). An untyped save carries no user text, so skipping loses
+ * nothing; the tab check puts the tab on hold. `write` for an unreadable file (`disk` null, no opinion), for one that still holds what the tab read or wrote itself, or when
+ * the text was typed (`content` differs from `savedContent`): that case is settled by the check on the first keystroke.
+ */
+export const decideUntypedSave = (facts) => {
+  const { content, savedContent, disk } = facts
+  const ownWrites = Array.isArray(facts.ownWrites) ? facts.ownWrites : []
+  if (!sameNoteText(content, savedContent)) return { action: 'write' }
+  if (!disk) return { action: 'write' }
+  if (!disk.exists) return { action: 'skip' }
+  if (sameNoteText(disk.content, savedContent) || isOwnWrite(ownWrites, disk.content)) return { action: 'write' }
+  return { action: 'skip' }
+}
+
 const sameSignature = (left, right) => Boolean(
   left && right && left.modifiedAt && left.modifiedAt === right.modifiedAt
   && typeof left.size === 'number' && left.size === right.size,

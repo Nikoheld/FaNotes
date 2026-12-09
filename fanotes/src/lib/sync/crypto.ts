@@ -60,6 +60,10 @@ export const sha256Hex = async (bytes: Uint8Array) => toHex(await subtle().diges
 
 export const newKdf = (): SyncKdf => ({ algorithm: KDF_ALGORITHM, iterations: KDF_ITERATIONS, salt: toBase64(randomBytes(16)) })
 
+/** True when an account's key derivation is older than today's default and worth upgrading after a sign-in. */
+export const shouldUpgradeKdf = (iterations: unknown): boolean =>
+  typeof iterations === 'number' && Number.isInteger(iterations) && iterations >= KDF_MIN_ITERATIONS && iterations < KDF_ITERATIONS
+
 export const isValidKdf = (value: unknown): value is SyncKdf => {
   if (!value || typeof value !== 'object') return false
   const kdf = value as Record<string, unknown>
@@ -84,8 +88,15 @@ export const KDF_DOWNGRADE_MESSAGE = 'Der Server hat schwächere Schlüsselparam
 export type KdfMemory = { v: 1; kind: 'kdf-floor'; accounts: Record<string, number> }
 const KDF_MEMORY_LIMIT = 200
 
+/** The count remembered for an account (0 when none); only own numeric entries count, whatever the name. */
+export const rememberedKdf = (memory: KdfMemory, name: string): number => {
+  const value = Object.hasOwn(memory.accounts, name) ? memory.accounts[name] : 0
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
 export const parseKdfMemory = (raw: string | null | undefined): KdfMemory => {
-  const memory: KdfMemory = { v: 1, kind: 'kdf-floor', accounts: {} }
+  // No prototype: a name like `constructor` or `__proto__` is an ordinary key, never an inherited member.
+  const memory: KdfMemory = { v: 1, kind: 'kdf-floor', accounts: Object.create(null) as Record<string, number> }
   if (!raw) return memory
   try {
     const parsed = JSON.parse(raw) as Partial<KdfMemory>
@@ -102,7 +113,7 @@ export const rememberKdf = (memory: KdfMemory, names: Array<string | null | unde
   let changed = false
   for (const name of names) {
     const key = name?.trim().toLowerCase()
-    if (!key || (memory.accounts[key] ?? 0) >= iterations) continue
+    if (!key || rememberedKdf(memory, key) >= iterations) continue
     delete memory.accounts[key]
     memory.accounts[key] = iterations
     changed = true

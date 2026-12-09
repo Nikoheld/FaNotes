@@ -21,8 +21,6 @@ internal sealed interface CommuteWidgetContent {
         val route: Route,
         val board: RouteBoard,
         val rows: List<CommuteRow>,
-        /** Minutes until the first usable trip leaves; null when unknown or none. */
-        val minutes: Int?,
         /** Pinned-route remark, empty for an ordinary route. */
         val pinNote: String,
         /** "As of 07:02" or "Offline" when the data is old; empty when fresh. */
@@ -35,6 +33,9 @@ internal sealed interface CommuteWidgetContent {
     ) : CommuteWidgetContent {
         /** The rows to draw when [space] of them fit. */
         fun rowsFor(space: Int): List<CommuteRow> = sides?.let { bothWaysRows(it.first, it.second, space) } ?: rows.take(space)
+
+        /** When the shown rows change because one has left; null when nothing is ahead. */
+        fun refreshAt(now: Long): Long? = commuteRefreshAt(rows + sides?.first.orEmpty() + sides?.second.orEmpty(), now)
     }
 }
 
@@ -45,11 +46,11 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
     val stale = board.stale || ui.boardAt == 0L || now - ui.boardAt > 15 * 60_000L
     val staleNote = if (!stale) "" else if (ui.boardAt > 0) t(R.string.commute_stale_since, clockOf(ui.boardAt)) else t(R.string.commute_widget_offline)
     if (route.schedule.mode == ScheduleMode.NEXT) bothWaysContent(route, board, now, staleNote)?.let { return it }
-    val rows = commuteRows(board)
-    val first = board.headTrip()
-    if (first == null || rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
+    // Trips that already left are dropped here, at render time; the widget shows clock times, never a countdown that would freeze.
+    val rows = upcomingCommuteRows(commuteRows(board, limit = 64), now).take(COMMUTE_LIST_ROWS)
     val focus = boardFocus(board)
-    val minutes = first.takeIf { !it.unusable }?.let { minutesUntil(it.departure.ifBlank { it.plannedDeparture }, now) }
+    val first = (listOfNotNull(focus.main) + board.trips + board.alternatives).firstOrNull { it.id == rows.firstOrNull()?.tripId }
+    if (rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
     // A pinned route says what is wrong with its connection; the rows show the pinned trip only.
     val pinNote = when (focus.kind) {
         FocusKind.MISSING -> t(R.string.commute_widget_pin_missing)
@@ -57,7 +58,7 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
         FocusKind.MOVED -> t(R.string.commute_pin_moved, focus.movedClock)
         else -> ""
     }
-    return CommuteWidgetContent.Trips(route, board, rows, minutes, pinNote, staleNote, commuteTargetText(board.target), focus.main ?: first)
+    return CommuteWidgetContent.Trips(route, board, rows, pinNote, staleNote, commuteTargetText(board.target), first ?: focus.main)
 }
 
 /**
@@ -69,11 +70,8 @@ private fun bothWaysContent(route: Route, board: RouteBoard, now: Long, staleNot
     val rows = bothWaysRows(sides.first, sides.second, COMMUTE_MAX_ROWS)
     if (rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
     val stale = staleNote.ifBlank { if (board.back?.stale == true) t(R.string.commute_widget_offline) else "" }
-    // The countdown is the one of the first row: the next outbound trip that runs, else the next one back.
-    val next = (nextTrips(board.trips, now) + nextTrips(board.back?.trips.orEmpty(), now)).firstOrNull { !it.unusable }
-    val minutes = next?.let { minutesUntil(it.departure.ifBlank { it.plannedDeparture }, now) }
     // A tap on the header opens the route with both lists; a row opens its own trip.
-    return CommuteWidgetContent.Trips(route, board, rows, minutes, "", stale, t(R.string.commute_schedule_next_summary), null, sides)
+    return CommuteWidgetContent.Trips(route, board, rows, "", stale, t(R.string.commute_schedule_next_summary), null, sides)
 }
 
 /** The three layouts with a list: compact rows from [COMMUTE_MEDIUM_WIDTH], wide rows from [COMMUTE_LARGE_WIDTH], wide rows with occupancy from [COMMUTE_XL_WIDTH]. */
@@ -81,6 +79,7 @@ private const val COMMUTE_MEDIUM_WIDTH = 180f
 private const val COMMUTE_LARGE_WIDTH = 240f
 private const val COMMUTE_XL_WIDTH = 300f
 private const val COMMUTE_MAX_ROWS = 4
+private const val COMMUTE_LIST_ROWS = 8
 
 /** How a list layout draws its rows. */
 internal enum class CommuteRowStyle(val width: Float, val span: WidgetSpan, val wide: Boolean, val arrival: Boolean, val occupancy: Boolean) {
@@ -155,7 +154,7 @@ internal fun commuteWidgetViews(context: Context, widgetId: Int, span: WidgetSpa
             views.setTextViewText(R.id.widget_hero_delay, delay.ifBlank { stale })
             views.setTextColor(R.id.widget_hero_delay, context.getColor(if (delay.isBlank()) R.color.widget_warning else delayTone(hero).ink))
             bindLineChip(context, views, R.id.widget_hero_line, hero.line, hero.lineBg, hero.lineFg)
-            views.setTextViewText(R.id.widget_detail, if (unusable) commuteStatusText(hero) else commuteInText(trips.minutes))
+            views.setTextViewText(R.id.widget_detail, if (unusable) commuteStatusText(hero) else if (hero.platform.isBlank()) commuteTransfersText(hero.transfers) else t(R.string.commute_platform_short, hero.platform))
             views.setTextColor(R.id.widget_detail, context.getColor(if (unusable) R.color.widget_alert else R.color.widget_accent))
         } else {
             // An empty state in a small box: the message in place of the time, the hint under it.
@@ -170,7 +169,7 @@ internal fun commuteWidgetViews(context: Context, widgetId: Int, span: WidgetSpa
     } else {
         val detail = if (trips != null) {
             // With a single row the header keeps its two lines so that row fits whole.
-            if (rows < 2) "" else listOf(trips.pinNote, commuteInText(trips.minutes), if (style == CommuteRowStyle.COMPACT) trips.rows.firstOrNull()?.let { commuteTransfersText(it.transfers) }.orEmpty() else "", if (span == WidgetSpan.LARGE) trips.target else "").filter { it.isNotBlank() }.joinToString(" · ")
+            if (rows < 2) "" else listOf(trips.pinNote, if (style == CommuteRowStyle.COMPACT) trips.rows.firstOrNull()?.let { commuteTransfersText(it.transfers) }.orEmpty() else "", if (span == WidgetSpan.LARGE) trips.target else "").filter { it.isNotBlank() }.joinToString(" · ")
         } else body
         views.setTextViewText(R.id.widget_kicker, t(R.string.commute_widget_kicker))
         views.setTextViewText(R.id.widget_title, title)
@@ -185,7 +184,7 @@ internal fun commuteWidgetViews(context: Context, widgetId: Int, span: WidgetSpa
     if (trips != null && hero != null) {
         description = listOf(
             t(R.string.commute_widget_kicker), title, hero.departClock, hero.line, commuteDelayText(hero), commuteStatusText(hero),
-            if (hero.platform.isBlank()) "" else t(R.string.commute_platform_short, hero.platform), commuteTransfersText(hero.transfers), commuteInText(trips.minutes), stale,
+            if (hero.platform.isBlank()) "" else t(R.string.commute_platform_short, hero.platform), commuteTransfersText(hero.transfers), stale,
         ).filter { it.isNotBlank() }.joinToString(", ")
     }
     views.setContentDescription(R.id.widget_header, description)

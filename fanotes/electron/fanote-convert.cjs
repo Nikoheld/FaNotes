@@ -898,6 +898,17 @@ const createConverter = (config = {}) => {
    * written (resume, re-run); any other existing name is skipped: numbered `X (2)` in the conversion, `X (Konflikt ...)`
    * for stragglers and re-planned notes.
    */
+  /** A readable archive without warnings: what the user may have edited, as opposed to a broken write of ours. */
+  const isValidArchive = async (archivePath) => {
+    try {
+      const { archive } = await store.readFanoteFile(archivePath)
+      if (archive.readOnly) return false
+      await archive.readAll()
+      return archive.warnings.length === 0
+    } catch {
+      return false
+    }
+  }
   const resolveTarget = async (root, journal, item) => {
     const taken = new Set(journal.items.filter((other) => other !== item && other.state !== 'reverted').map((other) => fold(other.target)))
     const base = item.desired.slice(0, -layout.FANOTE_EXTENSION.length)
@@ -956,11 +967,14 @@ const createConverter = (config = {}) => {
         if (await exists(await at(root, relative, item.mainPath))) renamedBackup = String(await backupFile(root, item, relative, item.legacy[relative])).startsWith('renamed') || renamedBackup
       }
       if (renamedBackup) await journal.flush()
-      // 3. write the archive. One this note wrote in an earlier try that does not hold its legacy bytes (a failed
-      // verify) goes into the backup, so the name is used again instead of a numbered duplicate.
+      // 3. write the archive. One this note wrote in an earlier try that does not hold its legacy bytes: when it is a
+      // valid archive, it is the live note and was edited since (never replaced by the older legacy bytes): it stays
+      // and the legacy version is written under a Konflikt name. One that is broken (a failed write) goes into the
+      // backup, so the name is used again instead of a numbered duplicate.
       const written = await at(root, item.target, item.mainPath)
       if (item.wroteTarget && await exists(written) && !await entriesMatch(written, item)) {
-        await moveAside(root, backupId, item.target)
+        if (await isValidArchive(written)) item.naming = 'konflikt'
+        else await moveAside(root, backupId, item.target)
       }
       const resolved = await resolveTarget(root, journal, item)
       if (resolved.target !== item.target) {
