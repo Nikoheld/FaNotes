@@ -66,6 +66,7 @@ import {
   isValidFcmToken,
   readServiceAccount,
 } from './fcm.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 import { buildWebPushPayload } from './web-push-notice.mjs'
 import { GENERIC_SERVER_ERROR } from './public-error.mjs'
 
@@ -838,11 +839,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     return typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : ''
   }
 
-  const clientAddress = (request) => {
-    const forwarded = request.headers?.['x-forwarded-for']
-    const raw = typeof forwarded === 'string' && forwarded.trim() ? forwarded : request.socket?.remoteAddress || ''
-    return String(raw).split(',')[0].trim()
-  }
+  // The same key every other API limits by: an IPv6 client is its /64, a forwarded address counts only from the local proxy.
+  const clientAddress = (request) => rateClientKey(request)
 
   const tails = new Map()
   const accountScope = new AsyncLocalStorage()
