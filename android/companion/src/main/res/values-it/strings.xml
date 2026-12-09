@@ -1595,6 +1595,9 @@
     <string name="widget_updated_at">Aggiornato %1$s</string>
     <string name="widget_exam_tomorrow">Verifica domani: %1$s</string>
     <string name="commute_leave_in">Parti tra %1$d min</string>
+    <string name="commute_widget_instead">invece delle %1$s</string>
+    <string name="commute_widget_to">Verso %1$s</string>
+    <string name="commute_widget_back_to">Ritorno a %1$s</string>
     <string name="commute_leave_now">Parti ora</string>
     <string name="commute_in_minutes_short">%1$d min</string>
     <string name="commute_widget_switch_route">Cambia tratta</string>

@@ -103,14 +103,17 @@ class WidgetGalleryTest {
                 return commuteContent(ui, route, board, now)
             }
             val next = CommuteSamples.route(mode = ScheduleMode.NEXT)
-            val back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1"), CommuteSamples.trip("07:42", id = "b2"))
+            // Invented trips with arrivals that fit their departures (42 minutes door to door).
+            fun trip(dep: String, delay: Int = 0, status: TripStatus = if (delay > 0) TripStatus.DELAYED else TripStatus.OK, id: String = "t-$dep") =
+                CommuteSamples.trip(dep, delay, status, id = id, arr = CommuteSamples.plus(dep, 42))
+            val back = CommuteSamples.board(trip("07:12", id = "b1"), trip("07:42", id = "b2"), trip("08:12", id = "b3"))
             val home = CommuteSamples.route(mode = ScheduleMode.LAST_LESSON, name = "Heimweg")
             val commuteCases = listOf(
-                "delayed" to content(CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(delay = 4), CommuteSamples.trip("07:35"), CommuteSamples.trip("08:05", delay = 12)))),
-                "cancelled" to content(CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(status = TripStatus.CANCELLED), CommuteSamples.trip("07:35"), alternatives = listOf(CommuteSamples.trip("07:20", id = "alt"))))),
-                "both-ways" to content(CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35"), target = TripTarget()).copy(back = back), listOf(next))),
+                "delayed" to content(CommuteSamples.ui(CommuteSamples.board(trip("07:05", delay = 4), trip("07:20"), trip("07:35"), trip("07:50"), trip("08:05", delay = 12)))),
+                "cancelled" to content(CommuteSamples.ui(CommuteSamples.board(trip("07:05", status = TripStatus.CANCELLED), trip("07:35"), trip("08:05"), trip("08:35"), alternatives = listOf(trip("07:20", id = "alt"))))),
+                "both-ways" to content(CommuteSamples.ui(CommuteSamples.board(trip("07:05"), trip("07:35"), trip("08:05"), target = TripTarget()).copy(back = back), listOf(next))),
                 "no-route" to content(CommuteUi(loaded = true)),
-                "leave" to content(CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip("07:05"), CommuteSamples.trip("07:35", changed = true), target = CommuteSamples.target("lastLesson")).copy(), listOf(home))),
+                "leave" to content(CommuteSamples.ui(CommuteSamples.board(trip("07:05"), trip("07:35"), trip("08:05"), trip("08:35"), target = CommuteSamples.target("lastLesson")), listOf(home))),
             )
             for ((case, c) in commuteCases) for ((size, w, h) in sizes) {
                 draw(context, pickVariant(commuteWidgetVariants(context, 1, c, switchable = true), w, h).make(), w, h, night, "commute-$case-$size-$mode")

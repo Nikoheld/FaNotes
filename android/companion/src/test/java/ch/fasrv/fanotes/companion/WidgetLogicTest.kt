@@ -148,4 +148,51 @@ class WidgetLogicTest {
         assertEquals(View.VISIBLE, views.findViewById<View>(R.id.widget_switch).visibility)
         assertEquals(t(R.string.commute_widget_switch_route), views.findViewById<View>(R.id.widget_switch).contentDescription)
     }
+
+    @Test fun aCancelledTripFoldsIntoItsAlternativeWhichComesFirst() {
+        val now = CommuteSamples.NOW
+        val ui = CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(status = TripStatus.CANCELLED), CommuteSamples.trip("07:35"),
+            alternatives = listOf(CommuteSamples.trip("07:20", id = "alt"))))
+        val trips = commuteContent(ui, ui.routes.first(), ui.relevant(now), now) as CommuteWidgetContent.Trips
+        // By departure: the cancelled 07:05, its alternative 07:20, then 07:35.
+        assertEquals(listOf("07:05", "07:20", "07:35"), trips.rows.map { it.departClock })
+        assertEquals("07:20", trips.lead?.departClock)
+        assertEquals("07:05", trips.replaced?.departClock)
+        assertEquals("alt", trips.shown?.id)
+        assertEquals(t(R.string.commute_widget_instead, "07:05"), commuteInsteadText(trips, trips.lead!!))
+        // Medium: the alternative is the first row, saying what it replaces; the cancelled trip is not a row of its own.
+        val medium = commuteWidgetViews(context, 1, WidgetSpan.MEDIUM, trips, CommuteRowStyle.COMPACT, 2).apply(context, FrameLayout(context))
+        val list = medium.findViewById<android.view.ViewGroup>(R.id.widget_rows)
+        assertEquals(listOf("07:20", "07:35"), (0 until list.childCount).map { list.getChildAt(it).findViewById<TextView>(R.id.row_dep).text.toString() })
+        assertTrue(list.getChildAt(0).findViewById<TextView>(R.id.row_platform).text.startsWith(t(R.string.commute_widget_instead, "07:05")))
+        assertEquals(View.GONE, list.getChildAt(0).findViewById<View>(R.id.row_status).visibility)
+        // Large: the alternative is the hero; "cancelled" is said once (in the detail line, no pill).
+        val large = commuteWidgetViews(context, 1, WidgetSpan.LARGE, trips, CommuteRowStyle.FULL, 1).apply(context, FrameLayout(context))
+        assertEquals("07:20", large.findViewById<TextView>(R.id.widget_dep).text.toString())
+        assertEquals(commuteInText(30), large.findViewById<TextView>(R.id.widget_when).text.toString())
+        val detail = large.findViewById<TextView>(R.id.widget_detail).text.toString()
+        assertTrue(detail, detail.startsWith(t(R.string.commute_widget_instead, "07:05")) && !detail.contains(t(R.string.commute_cancelled)))
+        // Small: "07:20", then the countdown and what it replaces.
+        val small = commuteWidgetViews(context, 1, WidgetSpan.SMALL, trips, CommuteRowStyle.COMPACT, 0).apply(context, FrameLayout(context))
+        assertEquals("07:20", small.findViewById<TextView>(R.id.widget_dep).text.toString())
+        assertTrue(small.findViewById<TextView>(R.id.widget_detail).text.toString().startsWith(commuteInText(30) + " · " + t(R.string.commute_widget_instead, "07:05")))
+    }
+
+    @Test fun bothWaysMediumShowsOneTripPerDirectionAndSmallNoDirection() {
+        val route = CommuteSamples.route(mode = ScheduleMode.NEXT)
+        val back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1", arr = "07:54"), CommuteSamples.trip("07:42", id = "b2", arr = "08:24"))
+        val ui = CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35", arr = "08:17"), target = TripTarget()).copy(back = back), listOf(route))
+        val now = CommuteSamples.NOW
+        val trips = commuteContent(ui, route, ui.relevant(now), now) as CommuteWidgetContent.Trips
+        val medium = commuteWidgetViews(context, 1, WidgetSpan.MEDIUM, trips, CommuteRowStyle.COMPACT, 2).apply(context, FrameLayout(context))
+        val list = medium.findViewById<android.view.ViewGroup>(R.id.widget_rows)
+        assertEquals(listOf("07:05", "07:12"), (0 until list.childCount).map { list.getChildAt(it).findViewById<TextView>(R.id.row_dep).text.toString() })
+        // Short direction labels: the place, not the whole stop name.
+        assertEquals(t(R.string.commute_row_toward, "Testdorf"), list.getChildAt(1).findViewById<TextView>(R.id.row_platform).text.toString())
+        // The two-row medium layout fits a 260 x 150 dp box.
+        val variants = commuteWidgetVariants(context, 1, trips)
+        assertEquals(2, pickVariant(variants, 260f, 150f).rows)
+        val small = commuteWidgetViews(context, 1, WidgetSpan.SMALL, trips, CommuteRowStyle.COMPACT, 0).apply(context, FrameLayout(context))
+        assertEquals(commuteInText(15), small.findViewById<TextView>(R.id.widget_detail).text.toString())
+    }
 }

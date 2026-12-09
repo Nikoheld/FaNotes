@@ -218,7 +218,11 @@ class CommuteNextUiTest {
         assertEquals(t(R.string.commute_row_toward, "Schulstadt"), out.text(R.id.row_platform))
         // Drawn: four rows in the large layout, one in a one-row layout.
         val large = commuteWidgetViews(context, 1, ch.fasrv.fanotes.schulnetz.WidgetSpan.LARGE, content, CommuteRowStyle.FULL, 4).apply(context, FrameLayout(context))
-        assertEquals(4, large.findViewById<android.view.ViewGroup>(R.id.widget_rows).childCount)
+        // Large: the four trips grouped under a heading per direction ("To Schulstadt", "Back to Testdorf").
+        val list = large.findViewById<android.view.ViewGroup>(R.id.widget_rows)
+        assertEquals(6, list.childCount)
+        assertEquals(t(R.string.commute_widget_to, "Schulstadt"), (list.getChildAt(0) as TextView).text.toString())
+        assertEquals(t(R.string.commute_widget_back_to, "Testdorf"), (list.getChildAt(3) as TextView).text.toString())
         val small = commuteWidgetViews(context, 1, ch.fasrv.fanotes.schulnetz.WidgetSpan.SMALL, content, CommuteRowStyle.COMPACT, 0).apply(context, FrameLayout(context))
         assertEquals("07:05", small.text(R.id.widget_dep))
     }

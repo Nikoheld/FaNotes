@@ -1595,6 +1595,9 @@
     <string name="widget_updated_at">Mis à jour %1$s</string>
     <string name="widget_exam_tomorrow">Test demain : %1$s</string>
     <string name="commute_leave_in">Pars dans %1$d min</string>
+    <string name="commute_widget_instead">au lieu de %1$s</string>
+    <string name="commute_widget_to">Vers %1$s</string>
+    <string name="commute_widget_back_to">Retour vers %1$s</string>
     <string name="commute_leave_now">Pars maintenant</string>
     <string name="commute_in_minutes_short">%1$d min</string>
     <string name="commute_widget_switch_route">Changer de trajet</string>

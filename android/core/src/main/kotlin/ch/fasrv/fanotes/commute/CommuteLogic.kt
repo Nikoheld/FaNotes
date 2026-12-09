@@ -329,11 +329,11 @@ fun bothWaysCommuteRows(route: Route, board: RouteBoard?, nowMs: Long, space: In
     return bothWaysRows(out, back, space)
 }
 
-/** The outbound rows and the rows of the way back of a both-ways board; null without a way back. */
-fun bothWaysRowSides(route: Route, board: RouteBoard?, nowMs: Long, zone: ZoneId = COMMUTE_ZONE): Pair<List<CommuteRow>, List<CommuteRow>>? {
+/** The outbound rows and the rows of the way back of a both-ways board ([count] usable trips each, see [nextTrips]); null without a way back. */
+fun bothWaysRowSides(route: Route, board: RouteBoard?, nowMs: Long, zone: ZoneId = COMMUTE_ZONE, count: Int = NEXT_PER_DIRECTION): Pair<List<CommuteRow>, List<CommuteRow>>? {
     val back = board?.back ?: return null
-    val out = nextTrips(board.trips, nowMs).map { commuteRow(it, zone = zone).copy(toward = route.to.name) }
-    val ret = nextTrips(back.trips, nowMs).map { commuteRow(it, zone = zone).copy(toward = route.from.name, back = true) }
+    val out = nextTrips(board.trips, nowMs, count).map { commuteRow(it, zone = zone).copy(toward = route.to.name) }
+    val ret = nextTrips(back.trips, nowMs, count).map { commuteRow(it, zone = zone).copy(toward = route.from.name, back = true) }
     return out to ret
 }
 

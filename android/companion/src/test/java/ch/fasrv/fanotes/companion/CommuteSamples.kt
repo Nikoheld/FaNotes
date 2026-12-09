@@ -34,6 +34,9 @@ object CommuteSamples {
         from = point("Knoten", dep, dep, 0, platform, changed), to = point("Schulstadt", "07:47", "07:47", 0, "7"), occupancy = occupancy, minutes = 17,
     )
 
+    /** [base] plus [minutes], as `HH:mm`: an arrival that fits the departure. */
+    fun plus(base: String, minutes: Int): String = clock(base, minutes)
+
     private fun clock(base: String, delay: Int): String {
         val (h, m) = base.split(':').map { it.toInt() }
         val total = h * 60 + m + delay
@@ -43,10 +46,12 @@ object CommuteSamples {
     fun trip(
         dep: String = "07:05", delay: Int = 0, status: TripStatus = if (delay > 0) TripStatus.DELAYED else TripStatus.OK,
         quietest: Boolean = false, changed: Boolean = false, tight: Boolean = false, broken: Boolean = false, id: String = "t-$dep",
+        /** Planned arrival; the default keeps the classic sample (every trip arrives at 07:47). */
+        arr: String = "07:47",
     ): Trip {
         val real = clock(dep, delay)
         return Trip(
-            id = id, departure = at(real), arrival = at("07:47"), plannedDeparture = at(dep), plannedArrival = at("07:47"),
+            id = id, departure = at(real), arrival = at(arr), plannedDeparture = at(dep), plannedArrival = at(arr),
             depDelay = delay, arrDelay = 0, minutes = 42, transfers = 1, status = status,
             legs = listOf(bus(dep, delay), walk(), train(platform = "5", changed = changed)),
             changes = listOf(Transfer("Knoten", if (broken) 0 else if (tight) 2 else 5, 5, broken, tight)),

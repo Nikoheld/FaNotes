@@ -1568,6 +1568,9 @@
     <string name="widget_updated_at">Stand %1$s</string>
     <string name="widget_exam_tomorrow">Morgen Prüfung: %1$s</string>
     <string name="commute_leave_in">Los in %1$d min</string>
+    <string name="commute_widget_instead">statt %1$s</string>
+    <string name="commute_widget_to">Nach %1$s</string>
+    <string name="commute_widget_back_to">Zurück nach %1$s</string>
     <string name="commute_leave_now">Jetzt los</string>
     <string name="commute_in_minutes_short">%1$d min</string>
     <string name="commute_widget_switch_route">Strecke wechseln</string>

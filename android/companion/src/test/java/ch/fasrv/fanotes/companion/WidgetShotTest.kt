@@ -122,8 +122,10 @@ class WidgetShotTest {
         commuteCase("no-connection", CommuteSamples.ui(CommuteSamples.board())),
         commuteCase("loading", CommuteUi(loaded = false)),
         commuteCase("no-route", CommuteUi(loaded = true)),
-        commuteCase("both-ways", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35"), target = TripTarget())
-            .copy(back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1"), CommuteSamples.trip("07:42", id = "b2"))), listOf(CommuteSamples.route(mode = ScheduleMode.NEXT)))),
+        commuteCase("both-ways", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35", arr = "08:17"), CommuteSamples.trip("08:05", arr = "08:47"), target = TripTarget())
+            .copy(back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1", arr = "07:54"), CommuteSamples.trip("07:42", id = "b2", arr = "08:24"), CommuteSamples.trip("08:12", id = "b3", arr = "08:54"))),
+            listOf(CommuteSamples.route(mode = ScheduleMode.NEXT)))),
+        commuteCase("long", CommuteSamples.ui(CommuteSamples.board(*(0 until 7).map { CommuteSamples.trip(CommuteSamples.plus("07:05", it * 15), arr = CommuteSamples.plus("07:47", it * 15)) }.toTypedArray()))),
         commuteCase("leave", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip("07:05", delay = 2), CommuteSamples.trip("07:35"), target = CommuteSamples.target("lastLesson")),
             listOf(CommuteSamples.route(mode = ScheduleMode.LAST_LESSON)))),
     )
@@ -210,7 +212,9 @@ class WidgetShotTest {
         assertTrue("at most 16 sized layouts", variants.size <= 16)
         for (v in variants) for ((sizeName, extraW, extraH) in listOf(Triple("min", 0f, 0f), Triple("roomy", 60f, 14f))) {
             val frame = render(context, v.make(), v.min.width + extraW, v.min.height + extraH, setup.night)
-            val shown = (frame.getChildAt(0).findViewById<ViewGroup>(R.id.widget_rows))?.takeIf { it.visibility == View.VISIBLE }?.childCount ?: 0
+            // Lesson variants count day headings as rows; commute variants count trips only (not the direction headings).
+            val list = (frame.getChildAt(0).findViewById<ViewGroup>(R.id.widget_rows))?.takeIf { it.visibility == View.VISIBLE }
+            val shown = list?.let { l -> if (widget == "commute") (0 until l.childCount).count { l.getChildAt(it).id == R.id.row_root } else l.childCount } ?: 0
             val label = "$widget/${stepName(v)}/$case/r${v.rows}/$sizeName/${setup.tag}"
             if (stepName(v) != "small") assertEquals("$label rows drawn", v.rows, shown)
             save(frame, "$widget-${stepName(v)}-$case-r${v.rows}-$sizeName-${setup.tag}")

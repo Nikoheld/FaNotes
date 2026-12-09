@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.text.Spanned
 import android.text.style.StrikethroughSpan
 import android.view.View
@@ -224,7 +226,13 @@ internal fun bindLineChip(context: Context, views: RemoteViews, id: Int, line: S
 }
 
 /** One list row. Public to the module so tests can inspect it. */
-internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, routeId: String, arrival: Boolean = wide, occupancy: Boolean = wide, requestCode: Int = -1, now: Long = 0L): RemoteViews {
+internal fun commuteRowViews(
+    context: Context, row: CommuteRow, wide: Boolean, routeId: String, arrival: Boolean = wide, occupancy: Boolean = wide, requestCode: Int = -1, now: Long = 0L,
+    /** Where the row goes: null names [CommuteRow.toward] in full, empty says nothing (the list groups by direction), else this short name. */
+    toward: String? = null,
+    /** "instead of 07:05" when this trip replaces one that does not run; it takes the place of the "Alt." label. */
+    instead: String = "",
+): RemoteViews {
     val views = RemoteViews(context.packageName, if (wide) R.layout.widget_commute_row else R.layout.widget_commute_row_compact)
     val unusable = row.unusable()
     views.setTextViewText(R.id.row_dep, if (unusable) struck(row.departClock) else row.departClock)
@@ -232,13 +240,24 @@ internal fun commuteRowViews(context: Context, row: CommuteRow, wide: Boolean, r
     views.setTextOrGone(R.id.row_delay, commuteDelayText(row))
     views.setTextColor(R.id.row_delay, context.getColor(delayTone(row).ink))
     bindLineChip(context, views, R.id.row_line, row.line, row.lineBg, row.lineFg)
-    val status = commuteStatusText(row)
+    val status = if (instead.isNotBlank()) "" else commuteStatusText(row)
     views.setPill(context, R.id.row_status, status, if (unusable) WidgetTone.DANGER else WidgetTone.ACCENT)
-    // Both ways from now: the row says where it goes ("→ Testdorf · Gl. 4").
-    val platform = if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform)
-    val toward = if (row.toward.isBlank()) "" else t(R.string.commute_row_toward, row.toward)
-    views.setTextOrGone(R.id.row_platform, listOf(toward, platform).filter { it.isNotBlank() }.joinToString(" · "))
-    views.setTextColor(R.id.row_platform, context.getColor(if (row.platformChanged) R.color.widget_warning else R.color.widget_muted))
+    // "instead of 07:05" first (red), then where it goes ("→ Testdorf"), then the platform (amber when it changed).
+    val line = SpannableStringBuilder()
+    fun add(text: String, color: Int?, bold: Boolean = false) {
+        if (text.isBlank()) return
+        if (line.isNotEmpty()) line.append(" · ")
+        val start = line.length
+        line.append(text)
+        if (color != null) line.setSpan(ForegroundColorSpan(context.getColor(color)), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (bold) line.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    add(instead, R.color.widget_alert, bold = true)
+    val goes = toward ?: row.toward
+    add(if (goes.isBlank()) "" else t(R.string.commute_row_toward, goes), null)
+    add(if (row.platform.isBlank()) "" else t(R.string.commute_platform_short, row.platform), if (row.platformChanged) R.color.widget_warning else null)
+    views.setTextOrGone(R.id.row_platform, line)
+    views.setTextColor(R.id.row_platform, context.getColor(R.color.widget_muted))
     views.setTextOrGone(R.id.row_in, if (now > 0L) commuteRowWhenText(row, now) else "")
     if (wide) views.setTextOrGone(R.id.row_transfers, if (unusable) "" else commuteTransfersText(row.transfers))
     if (wide) views.setTextOrGone(R.id.row_arrive, if (row.arriveClock.isBlank() || !arrival) "" else t(R.string.commute_arrive_short, row.arriveClock))

@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A following trip in a narrow widget: time over delay, line over platform, countdown over status. -->
+<!-- A trip (the rows share the list's height, so a tall widget is filled rather than half empty) in a narrow widget: time over delay, line over platform, countdown over status. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/row_root"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="0dp"
+    android:layout_weight="1"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingTop="4dp"
