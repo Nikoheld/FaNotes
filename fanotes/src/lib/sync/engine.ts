@@ -2321,6 +2321,8 @@ export class SyncEngine {
       }
       return { result: 'skipped', path: null }
     }
+    // A local file that shares its server id with another local file (Unicode-form twin) is never written to.
+    if (this.twinLosers.has(path)) return { result: 'deferred', path: null }
     // Another note whose path differs only in case (or Unicode form) would share one file on this disk: writing it
     // would replace the other note, and the next push would upload that text to the other note's server copy. It
     // stays on the server and on the other devices until the name is free here (a rename elsewhere resolves it).
@@ -2759,6 +2761,27 @@ export class SyncEngine {
 
   // ── Scan + push ─────────────────────────────────────────────────────────
 
+  /** Local files that share a server id with another present file (same NFC path) and are not tracked: loser -> winner. */
+  private twinLosers = new Map<string, string>()
+
+  private findUnicodeTwins(entries: readonly SyncScanEntry[]) {
+    const groups = new Map<string, string[]>()
+    for (const entry of entries) {
+      const key = entry.path.normalize('NFC')
+      const group = groups.get(key)
+      if (group) group.push(entry.path)
+      else groups.set(key, [entry.path])
+    }
+    const losers = new Map<string, string>()
+    for (const group of groups.values()) {
+      if (group.length < 2) continue
+      group.sort()
+      const winner = group.find((path) => this.state?.files[path]) ?? group[0]
+      for (const path of group) if (path !== winner && !this.state?.files[path]) losers.set(path, winner)
+    }
+    return losers
+  }
+
   private async push(): Promise<{ uploads: number; deletes: number; conflicts: number; refused: number }> {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
@@ -2787,7 +2810,13 @@ export class SyncEngine {
     const limits = entries.some((entry) => entry.size > DEFAULT_UPLOAD_LIMITS.minChunkedBytes) ? await this.uploadLimits() : null
     const maxFileBytes = this.maxFileBytes(limits)
     const refusedSize = this.refusedUploadSize()
+    // The server id hashes the NFC form of the path, so two local files whose names differ only in Unicode form
+    // (NFC/NFD, e.g. from a macOS zip) share one id: the second would be refused on every cycle. The tracked one (else
+    // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
+    this.twinLosers = this.findUnicodeTwins(entries)
+    for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
     for (const entry of entries) {
+      if (this.twinLosers.has(entry.path)) continue
       if (entry.size > maxFileBytes) {
         this.failures.set(entry.path, `Größer als ${Math.round(maxFileBytes / 1024 / 1024)} MB, das Limit des Syncs.`)
         continue
