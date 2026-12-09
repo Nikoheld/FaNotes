@@ -167,9 +167,13 @@ export type SyncEngineOptions = {
   /**
    * Before a conflict is resolved (and before its versions are read for the comparison): save whatever the app still
    * holds for these paths (pending typing, autosave timers, ink of an open drawing board) and pack open `.fanote`
-   * working copies. Never throws; what it could not save shows in `conflictBusy` afterwards.
+   * working copies. `failed`: paths whose working copy could not be packed (refused as unsaved). With `lock` (the
+   * resolution itself, not the comparison) the involved tabs are then locked until `releaseConflict`: read-only, the
+   * drawing board closed, so nothing can be written between the checks and the reload.
    */
-  prepareConflict?: (paths: string[]) => Promise<void>
+  prepareConflict?: (paths: string[], options: { lock: boolean }) => Promise<void | { failed?: string[] }>
+  /** After a resolution (whatever its outcome) that ran with `lock`: the app unlocks the notes again. */
+  releaseConflict?: (paths: string[]) => Promise<void> | void
   /**
    * Why a conflict path cannot be resolved right now, after `prepareConflict` ran: `unsaved` (edits that could not be
    * saved), `hold` (the user still has to decide about an outside change), `story` (open in the writing mode), or
@@ -939,13 +943,17 @@ export class SyncEngine {
    * Lets the app save what it still holds for the files of a conflict (see `prepareConflict` in the options). The
    * conflicts page calls it before it reads the two versions, so the comparison shows what is really on disk.
    */
-  async prepareConflictFiles(group: ConflictGroup): Promise<void> {
+  async prepareConflictFiles(group: ConflictGroup, lock = false): Promise<ReadonlySet<string>> {
     const prepare = this.options?.prepareConflict
-    if (!prepare) return
+    const paths = group.pairs.flatMap((pair) => [pair.path, pair.copyPath])
+    if (!prepare) return new Set()
     try {
-      await prepare(group.pairs.flatMap((pair) => [pair.path, pair.copyPath]))
+      const result = await prepare(paths, { lock })
+      // A file whose working copy could not be packed is not on disk as the app holds it: never decided on.
+      return new Set((result?.failed ?? []).filter((path) => paths.includes(path)))
     } catch (error) {
       this.log('warn', `Konflikt „${group.title}“: offene Änderungen konnten nicht gespeichert werden (${error instanceof Error ? error.message : String(error)}).`)
+      return new Set(paths)
     }
   }
 
@@ -3767,12 +3775,24 @@ export class SyncEngine {
         if (!this.acceptsPath(path)) throw new Error(`„${path}“ wird nicht synchronisiert.`)
       }
     }
-    // An open note is no reason to refuse: what the app still holds for it is saved first. Only what could not be
+    // An open note is no reason to refuse: what the app still holds for it is saved first, and its tabs stay locked
+    // (read-only, drawing board closed) until the resolution is over and they show the result. Only what could not be
     // saved, or an outside change the user has not decided about yet, stops the resolution.
-    await this.prepareConflictFiles(group)
+    const paths = group.pairs.flatMap((pair) => [pair.path, pair.copyPath])
+    const failed = await this.prepareConflictFiles(group, true)
+    try {
+      return await this.resolvePrepared(group, keep, expected, failed)
+    } finally {
+      await Promise.resolve(this.options?.releaseConflict?.(paths)).catch((error) => {
+        this.log('warn', `Konflikt „${group.title}“: die gesperrten Notizen konnten nicht freigegeben werden (${error instanceof Error ? error.message : String(error)}).`)
+      })
+    }
+  }
+
+  private async resolvePrepared(group: ConflictGroup, keep: ConflictKeep, expected: Record<string, string | null>, failed: ReadonlySet<string>): Promise<{ status: 'resolved' | 'changed'; message: string }> {
     for (const pair of group.pairs) {
       for (const path of [pair.path, pair.copyPath]) {
-        const reason = this.conflictBusy(path)
+        const reason = failed.has(path) ? 'unsaved' : this.conflictBusy(path)
         if (reason) throw new Error(conflictBusyMessage(path, reason))
       }
     }
@@ -3803,6 +3823,13 @@ export class SyncEngine {
           await this.push()
         }
         const fingerprint = async (path: string) => conflictFingerprint(path, await this.readConflictFile(path))
+        /** Every copy is still the version shown, and the app holds nothing unsaved for it. */
+        const copiesAsShown = async () => {
+          for (const pair of group.pairs) {
+            if (this.conflictBusy(pair.copyPath) || await fingerprint(pair.copyPath) !== expected[pair.copyPath]) return false
+          }
+          return true
+        }
         for (const pair of group.pairs) {
           if (await fingerprint(pair.copyPath) !== expected[pair.copyPath]) return changed
           if (await fingerprint(pair.path) !== expected[pair.path]) return changed
@@ -3874,10 +3901,13 @@ export class SyncEngine {
           for (const pair of group.pairs) {
             if (!this.state.files[pair.path]) throw new Error(`„${pair.path}“ ist noch nicht im Sync. Versuche es nach dem nächsten Abgleich erneut.`)
           }
+          // The pull and push took a while: an edit of the copy made meanwhile (an open tab of it) is never removed.
+          if (!await copiesAsShown()) return changed
           for (const pair of group.pairs) {
             if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else {
+          if (!await copiesAsShown()) return changed
           for (const pair of group.pairs) {
             const target = await this.freeName(keptVersionPath(pair.copyPath))
             const bytes = await host.read(pair.copyPath)
@@ -3886,6 +3916,8 @@ export class SyncEngine {
               if (online) this.state!.files[target] = { ...this.state!.files[target], size: stat.size, mtimeMs: stat.mtimeMs }
             })
             written.push(target)
+            // Saved into the copy while its bytes were uploaded: the copy stays (still a conflict), nothing is lost.
+            if (this.conflictBusy(pair.copyPath) || await fingerprint(pair.copyPath) !== expected[pair.copyPath]) continue
             if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         }

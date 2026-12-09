@@ -49,6 +49,8 @@ const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'e
 
 let passed = 0
 const check = async (name, run) => {
+  // CHECK_ONLY=<text>: run only the cases whose name contains it (to show one case failing on an older build).
+  if (process.env.CHECK_ONLY && !name.includes(process.env.CHECK_ONLY)) return
   try {
     await run()
     passed += 1
@@ -88,13 +90,15 @@ try {
     const state = new Map()
     const secrets = { value: null }
     let clock = 1_700_000_000_000
+    const hooks = { duringScan: null, onRead: null }
     return {
       files,
+      hooks,
       put(file, bytes) { clock += 1000; files.set(file, { bytes, mtimeMs: clock }) },
       bytes(file) { return files.get(file)?.bytes ?? null },
       async vaultId() { return `vault-${id}` },
-      async scan() { return [...files].map(([file, entry]) => ({ path: file, size: entry.bytes.byteLength, mtimeMs: entry.mtimeMs })) },
-      async read(file) { if (!files.has(file)) throw new Error(`missing ${file}`); return files.get(file).bytes },
+      async scan() { if (hooks.duringScan) { const run = hooks.duringScan; hooks.duringScan = null; run() } return [...files].map(([file, entry]) => ({ path: file, size: entry.bytes.byteLength, mtimeMs: entry.mtimeMs })) },
+      async read(file) { if (!files.has(file)) throw new Error(`missing ${file}`); const bytes = files.get(file).bytes; hooks.onRead?.(file); return bytes },
       async write(file, bytes, mtimeMs) { clock += 1000; files.set(file, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path: file, size: bytes.byteLength, mtimeMs: files.get(file).mtimeMs } },
       async remove(file) { files.delete(file) },
       async readState(vaultId) { return state.get(vaultId) ?? null },
@@ -109,7 +113,7 @@ try {
    * pen mode, unsaved bytes (typing, ink or a running autosave: they are what a save would write), a failing save,
    * and a hold for an outside change.
    */
-  const renderer = { open: null, penMode: false, unsaved: null, saveFails: false, hold: false, saves: 0, prepared: [], reloaded: [] }
+  const renderer = { open: null, penMode: false, unsaved: null, saveFails: false, hold: false, saves: 0, prepared: [], reloaded: [], locks: [], released: [], packFails: [], duringScan: null }
   const NOTE = 'Mathematik/Ähnlichkeit/Aufgaben.fanote'
   const laptopHost = createHost('Laptop')
   const laptop = new SyncEngine(new SyncApi(ORIGIN))
@@ -121,15 +125,19 @@ try {
     appVersion: () => '2026.12.1',
     // The sync's own rule, unchanged: an open drawing board defers pulls of its note.
     isPathBusy: (file) => file === renderer.open && (renderer.penMode || renderer.unsaved !== null || renderer.hold),
-    prepareConflict: async (paths) => {
+    prepareConflict: async (paths, options) => {
       renderer.prepared.push(paths)
-      if (!paths.includes(renderer.open) || renderer.hold || renderer.unsaved === null || renderer.saveFails) return
+      if (options?.lock) renderer.locks.push(paths)
+      const failed = renderer.packFails.filter((file) => paths.includes(file))
+      if (!paths.includes(renderer.open) || renderer.hold || renderer.unsaved === null || renderer.saveFails) return { failed }
       // The save writes the working copy, the pack puts it into the archive.
       laptopHost.put(renderer.open, renderer.unsaved)
       renderer.unsaved = null
       renderer.saves += 1
+      return { failed }
     },
     conflictBusy: (file) => (file !== renderer.open ? null : renderer.hold ? 'hold' : renderer.unsaved !== null ? 'unsaved' : null),
+    releaseConflict: (paths) => { renderer.released.push(paths) },
     afterConflict: async (change) => { renderer.reloaded.push(`${change.keep}:${change.pairs.map((pair) => `${pair.path}|${pair.copyPath}`).join(',')}`) },
   })
   const tabletHost = createHost('Tablet')
@@ -288,6 +296,57 @@ try {
     assert.equal(retried.state, 'changed', retried.message ?? '')
     assert.deepEqual((await contentOf(laptopHost.bytes(NOTE))).strokes, ['b', 'l', 'ungespeichert'], 'the ink that could not be saved first is there now')
     assert.equal(queue.retry(retried.id), false, 'only a failed entry can be retried')
+    await settle(group)
+  })
+
+  await check('audit 1: the resolution locks the notes (tabs read-only, board closed) and always releases them', async () => {
+    for (const [keep, outcome] of [['copy', 'resolved'], ['original', 'refused']]) {
+      const group = await makeConflict()
+      renderer.penMode = true
+      renderer.locks.length = 0
+      renderer.released.length = 0
+      const expected = await preview(group)
+      assert.equal(renderer.locks.length, 0, 'the comparison does not lock')
+      if (outcome === 'refused') renderer.hold = true
+      const run = laptop.resolveConflict(group, keep, expected)
+      if (outcome === 'refused') await assert.rejects(run)
+      else assert.equal((await run).status, 'resolved')
+      const pair = [NOTE, group.pairs[0].copyPath]
+      assert.deepEqual(renderer.locks, [pair], `${keep}: locked before the checks`)
+      assert.deepEqual(renderer.released, [pair], `${keep}: released after the ${outcome} run`)
+      await settle(group)
+    }
+  })
+
+  for (const keep of ['original', 'both']) {
+    await check(`audit 2: keep ${keep}: the copy edited while the resolution runs (its open tab saved) is not removed`, async () => {
+      const group = await makeConflict()
+      const expected = await preview(group)
+      const copyPath = group.pairs[0].copyPath
+      const typed = await note('In der Kopie getippt', ['b', 'k'])
+      // The copy's open tab saves typing after the resolution read the copy for its checks (keep mine: the upload
+      // check; keep both: the read of the bytes to keep), before the copy is removed.
+      let reads = 0
+      laptopHost.hooks.onRead = (file) => { if (file === copyPath && ++reads === (keep === 'original' ? 2 : 3)) laptopHost.put(copyPath, typed) }
+      const result = await laptop.resolveConflict(group, keep, expected)
+      laptopHost.hooks.onRead = null
+      if (keep === 'original') assert.equal(result.status, 'changed', 'nothing is removed on a copy that changed after the comparison')
+      assert.deepEqual(laptopHost.bytes(copyPath), typed, 'the typed copy is still there')
+      await settle(group)
+    })
+  }
+
+  await check('audit 3: a .fanote working copy that cannot be packed refuses as unsaved (keep mine would remove it)', async () => {
+    const group = await makeConflict()
+    const expected = await preview(group)
+    const copyPath = group.pairs[0].copyPath
+    renderer.packFails = [copyPath]
+    await assert.rejects(laptop.resolveConflict(group, 'original', expected), (error) => {
+      assert.equal(error.message, `„${copyPath}“ ist gerade geöffnet und konnte nicht gespeichert werden. Beide Fassungen sind noch da; versuche es erneut, sobald die Notiz gespeichert ist.`)
+      return true
+    })
+    renderer.packFails = []
+    assert.ok(laptopHost.bytes(copyPath), 'the copy stays')
     await settle(group)
   })
 

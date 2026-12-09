@@ -11,7 +11,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createServer } from 'vite'
-import { connect, createProfile, createReporter, describeApp, dismissNotices, electronBinary, launch, quit, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { SYNC_HOST, connect, createProfile, createReporter, describeApp, dismissNotices, electronBinary, launch, quit, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -148,6 +148,12 @@ try {
   browser = connected.browser
   const page = connected.page
   await routeSyncTo(page, site)
+  // A slow network for the copy's delete: the resolution has written the chosen version and waits there.
+  let slowDeleteMs = 0
+  await page.context().route((url) => url.hostname === SYNC_HOST, async (route) => {
+    if (slowDeleteMs && route.request().method() === 'DELETE') await sleep(slowDeleteMs)
+    await route.fallback()
+  })
   await dismissNotices(page)
   await openSettings(page)
   await signIn(page)
@@ -218,6 +224,78 @@ try {
   }
 
   await round('copy-open', true)
+
+  /** Starts a resolution with a slow copy delete and runs `during` while it waits; returns the chosen version. */
+  const slowRound = async (label, { openCopy, pen, keep, during }) => {
+    for (let index = 0; index < 4; index += 1) { await page.keyboard.press('Control+w'); await sleep(300) }
+    await sleep(2500)
+    await syncNow(page)
+    await tablet.syncNow('manual')
+    tabletFiles.set(NOTE, { bytes: await archive(`# Aufgaben\n\nTablet ${label}\n`, [line('basis', 0.12), line('t1', 0.4), line('t2', 0.65)], '2026-12-01T09:00:00.000Z'), mtimeMs: (clock += 1000) })
+    await tablet.syncNow('manual')
+    fs.writeFileSync(target, await archive(`# Aufgaben\n\nLaptop ${label}\n`, [line('basis', 0.12), line('l1', 0.3)], '2026-12-01T09:01:00.000Z'))
+    for (let attempt = 0; attempt < 4 && !copies().length; attempt += 1) await syncNow(page)
+    ok(`${label}: a conflict copy exists`, copies().length === 1, fs.readdirSync(path.dirname(target)).join(','))
+    const copyPath = path.join(path.dirname(target), copies()[0] ?? 'missing')
+    const chosen = keep === 'copy' ? await readArchive(copyPath) : await readArchive(target)
+    if (pen) await openNoteInPenMode(page, openCopy ? /Konflikt/u : undefined)
+    else {
+      await openNoteInPenMode(page, openCopy ? /Konflikt/u : undefined)
+      await page.keyboard.press('Control+d')
+      await sleep(1000)
+    }
+    await sleep(2000)
+    await openSettings(page, 'Konflikte')
+    await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
+    await page.locator(`.conflict-version.is-${keep} .conflict-keep`).first().click({ timeout: 30_000 })
+    slowDeleteMs = 12_000
+    await page.locator('.conflict-confirm .primary-button').first().click()
+    await closeSettings(page)
+    await during(chosen)
+    const done = await until(() => copies().length === 0 || null, 'copy removed', 90_000).then(() => true, () => false)
+    slowDeleteMs = 0
+    ok(`${label}: the resolution finished`, done, copies().join(','))
+    await sleep(6000)
+    return chosen
+  }
+
+  // 1. Keep the copy while the board is open on the note: a stroke drawn after the chosen version was written, while
+  //    the copy's delete waits on the network, must not bring the replaced ink back.
+  {
+    let drawnWhileWaiting = false
+    const chosen = await slowRound('board-race', {
+      openCopy: false, pen: true, keep: 'copy',
+      during: async (version) => {
+        await until(async () => (JSON.stringify(await readArchive(target)) === JSON.stringify(version)) || null, 'chosen written', 60_000).catch(() => null)
+        await sleep(500)
+        const active = await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))
+        if (active) { await drawOn(page, 0.75); drawnWhileWaiting = true }
+      },
+    })
+    const final = await readArchive(target)
+    ok('board-race: the archive holds the chosen text and the chosen ink (plus at most the new stroke), never the replaced ink', final.text === chosen.text && (final.strokes === chosen.strokes || final.strokes === chosen.strokes + 1), `${JSON.stringify(final)} vs ${JSON.stringify(chosen)} (drawn while waiting: ${drawnWhileWaiting})`)
+    ok('board-race: nothing beside the note', strays().length === 0, strays().join(','))
+    ok('board-race: the board is open again on the note', await until(() => page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'))) || null, 'board back', 15_000).then(() => true, () => false))
+  }
+
+  // 2. Keep mine while the copy is open in text mode: typing into it during the run is not lost and does not bring the
+  //    removed copy back.
+  {
+    let typedShown = false
+    await slowRound('copy-typing', {
+      openCopy: true, pen: false, keep: 'original',
+      during: async () => {
+        await sleep(1500)
+        await page.locator('.cm-content').first().click({ timeout: 5000 }).catch(() => undefined)
+        await page.keyboard.press('Control+End')
+        await page.keyboard.type(' TIPPTEXT', { delay: 30 })
+        typedShown = await page.evaluate(() => [...document.querySelectorAll('.cm-content')].some((node) => node.textContent?.includes('TIPPTEXT')))
+      },
+    })
+    const onDisk = await Promise.all(fs.readdirSync(path.dirname(target)).filter((name) => name.endsWith('.fanote')).map((name) => readArchive(path.join(path.dirname(target), name)).then((note) => note.text.includes('TIPPTEXT'), () => false)))
+    ok('copy-typing: typed text is either refused by a read-only tab or kept on disk', !typedShown || onDisk.some(Boolean), `typed shown: ${typedShown}, on disk: ${onDisk}`)
+    ok('copy-typing: the removed copy is not written again', strays().length === 0, strays().join(','))
+  }
   const chosen = await round('note-open', false)
 
   // Undo takes the stroke back and redo returns it; both are saved.

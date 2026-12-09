@@ -269,5 +269,6 @@
   "„{p1}“ wartet auf deine Entscheidung: die Notiz wurde ausserhalb von FaNotes geändert. Entscheide im Hinweis über der Notiz und versuche es dann erneut.": "«{p1}» attende la tua decisione: la nota è stata modificata al di fuori di FaNotes. Decidi nell’avviso sopra la nota, poi riprova.",
   "„{p1}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.": "«{p1}» è aperto in modalità scrittura. Chiudi la modalità scrittura, poi riprova.",
   "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflitto «{p1}»: le modifiche aperte non sono state salvate ({p2}).",
-  "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflitto «{p1}»: non è stato possibile ricaricare la nota aperta ({p2})."
+  "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflitto «{p1}»: non è stato possibile ricaricare la nota aperta ({p2}).",
+  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2})."
 }

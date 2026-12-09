@@ -170,6 +170,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.', '“{p1}” is open in writing mode. Close writing mode, then try again.'],
   ['Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).', 'Conflict “{p1}”: open changes could not be saved ({p2}).'],
   ['Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).', 'Conflict “{p1}”: the open note could not be reloaded ({p2}).'],
+  ['Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).', 'Conflict “{p1}”: the locked notes could not be released ({p2}).'],
   ['„{p1}“ ist beschädigt und kann nicht übernommen werden.', '“{p1}” is damaged and cannot be applied.'],
   ['„{p1}“ ist noch nicht im Sync. Versuche es nach dem nächsten Abgleich erneut.', '“{p1}” is not in sync yet. Try again after the next sync.'],
   ['„{p1}“ ist beschädigt.', '“{p1}” is damaged.'],

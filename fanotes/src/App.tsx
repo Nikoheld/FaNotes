@@ -1714,7 +1714,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The sync chip only shouts on errors, offline with unsent changes, conflicts and files that did not upload; otherwise it is a calm icon. */
   const syncNeedsAttention = syncState.status === 'error' || (syncState.status === 'offline' && syncState.pendingLocal > 0) || syncState.openConflicts > 0 || syncState.failed.length > 0
   // A paused tab (file deleted or changed outside) is not saved, whatever the last write said.
-  const shownSaveState: SaveState = activeHeld && tabHolds[activePath ?? '']?.kind !== 'archive' ? 'error' : saveState
+  const shownSaveState: SaveState = activeHeld && tabHolds[activePath ?? '']?.kind !== 'archive' && tabHolds[activePath ?? '']?.kind !== 'resolving' ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
   // A sidebar search of exactly `#tag` filters the tree to the notes with that tag (no chip strip in the sidebar).
   // It only acts as a filter when it names a tag the vault knows; a half-typed tag stays a normal search.
@@ -3571,7 +3571,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (writing && /\.fanote$/iu.test(path) && writing === `${path.slice(0, -'.fanote'.length)}.story`) return 'story'
     let reason: ConflictBusyReason | null = null
     for (const { candidate, notePath } of syncPathNotes(path)) {
-      if (tabHoldsRef.current[notePath]) return 'hold'
+      const hold = tabHoldsRef.current[notePath]
+      if (hold && hold.kind !== 'resolving') return 'hold'
       const tab = tabsRef.current.find((entry) => entry.path === notePath)
       if (pendingWrites.current.has(notePath) || saveTimers.current.has(notePath) || (tab && tab.content !== tab.savedContent)) reason = 'unsaved'
       if (candidate.endsWith('.famd') && activePathRef.current === notePath && drawingDirtyRef.current) reason = 'unsaved'
@@ -3579,12 +3580,24 @@ export default function App({ startupBootstrap }: AppProps) {
     return reason
   }, [syncPathNotes, tabHoldsRef])
 
+  /** Notes whose drawing board was closed for a running conflict resolution, to open again when it is over. */
+  const conflictBoardsRef = useRef(new Set<string>())
+  // The board's open and close (defined further down) for the conflict lock.
+  const conflictOpenDrawingRef = useRef<() => void>(() => undefined)
+  const conflictCloseDrawingRef = useRef<() => void>(() => undefined)
+
   /**
    * Before a conflict is compared or resolved: the open notes it concerns save what they hold (typing, autosave
    * timers, ink, worksheet answers, text fields) through the usual save paths, and open `.fanote` working copies are
-   * packed. A tab paused for an outside change saves nothing (conflictBusyReason then says so).
+   * packed (one that cannot be is returned in `failed`). A tab paused for an outside change saves nothing
+   * (conflictBusyReason then says so).
+   *
+   * With `lock` (the resolution itself): the tabs are then made read-only and a drawing board on one of them is closed,
+   * and that has reached the screen before this returns. From then on nothing can be typed or drawn into a file the
+   * resolution may replace or remove; what slipped in before shows as unsaved in conflictBusyReason and refuses.
+   * releaseConflictFiles undoes it.
    */
-  const prepareConflictFiles = useCallback(async (paths: string[]) => {
+  const prepareConflictFiles = useCallback(async (paths: string[], options?: { lock: boolean }) => {
     const notes = new Set(paths.flatMap((path) => syncPathNotes(path).map((entry) => entry.notePath)).filter((notePath) => tabsRef.current.some((tab) => tab.path === notePath)))
     const active = activePathRef.current
     if (active && notes.has(active)) editorRef.current?.flushChanges()
@@ -3597,10 +3610,47 @@ export default function App({ startupBootstrap }: AppProps) {
       const latest = pendingWrites.current.get(notePath) ?? (tab && tab.content !== tab.savedContent ? tab.content : undefined)
       if (latest !== undefined) await saveContent(notePath, latest)
     }
+    const failed: string[] = []
     for (const path of paths) {
-      if (/\.fanote$/iu.test(path)) await window.fanotes.flushFanoteArchive?.(path).catch(() => undefined)
+      if (!/\.fanote$/iu.test(path) || !window.fanotes.flushFanoteArchive) continue
+      try {
+        await window.fanotes.flushFanoteArchive(path)
+      } catch {
+        failed.push(path)
+      }
     }
-  }, [flushDocumentLayers, saveContent, syncPathNotes, tabHoldsRef])
+    if (options?.lock) {
+      for (const notePath of notes) {
+        if (!tabHoldsRef.current[notePath]) setTabHold(notePath, { kind: 'resolving', at: Date.now() })
+      }
+      const board = activePathRef.current
+      if (board && notes.has(board) && drawingOpenRef.current) {
+        conflictBoardsRef.current.add(board)
+        conflictCloseDrawingRef.current()
+      }
+      // Let React put the read-only editors and the closed board on screen before the checks run.
+      await new Promise<void>((resolve) => { window.requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
+    }
+    return { failed }
+  }, [flushDocumentLayers, saveContent, setTabHold, syncPathNotes, tabHoldsRef])
+
+  /** The resolution is over (resolved, changed or failed): the tabs are writable again and a closed board reopens. */
+  const releaseConflictFiles = useCallback((paths: string[]) => {
+    const notes = new Set(paths.flatMap((path) => syncPathNotes(path).map((entry) => entry.notePath)))
+    for (const notePath of notes) {
+      if (tabHoldsRef.current[notePath]?.kind === 'resolving') setTabHold(notePath, null)
+      if (!tabsRef.current.some((tab) => tab.path === notePath)) continue
+      // A keystroke that came in while the tab was locked is saved now; the tab is checked against its file.
+      const latest = pendingWrites.current.get(notePath)
+      if (latest !== undefined) void saveContentRef.current?.(notePath, latest)
+      void checkTabPathRef.current?.(notePath)
+    }
+    for (const notePath of [...conflictBoardsRef.current]) {
+      if (!notes.has(notePath)) continue
+      conflictBoardsRef.current.delete(notePath)
+      if (activePathRef.current === notePath && !drawingOpenRef.current) window.setTimeout(() => { if (activePathRef.current === notePath && !tabHoldsRef.current[notePath]) conflictOpenDrawingRef.current() }, 0)
+    }
+  }, [setTabHold, syncPathNotes, tabHoldsRef])
 
   /**
    * A file changed under an open tab (another device through the sync, another
@@ -3619,7 +3669,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setTabs((current) => current.map((candidate) => candidate.path === path && candidate.content === candidate.savedContent ? { ...candidate, content: fresh.content, savedContent: fresh.content } : candidate))
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
-      setTabHold(path, null)
+      if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
       if (!famdTouched || (activePathRef.current === path && drawingDirtyRef.current)) return true
       // The open session was loaded from the previous companion. Keeping it
       // would write those statistics and that ink back over the other device.
@@ -3719,8 +3769,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (reopen) await openNote(reopen)
   }, [openNote, reloadCleanTab, syncPathNotes])
 
-  const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict })
-  syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict }
+  const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
+  syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
 
   // Desktop: link shares carry PDF notes, handwriting pages and pictures (their files are uploaded once by hash).
   useEffect(() => {
@@ -3779,7 +3829,8 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
-      prepareConflict: (paths) => syncDepsRef.current.prepareConflictFiles(paths),
+      prepareConflict: (paths, options) => syncDepsRef.current.prepareConflictFiles(paths, options),
+      releaseConflict: (paths) => syncDepsRef.current.releaseConflictFiles(paths),
       conflictBusy: (path) => syncDepsRef.current.conflictBusyReason(path),
       afterConflict: (change) => syncDepsRef.current.reloadAfterConflict(change),
       appVersion: () => APP_VERSION,
@@ -6967,6 +7018,9 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [activeTab, noteDrawingKey, toast])
 
+  conflictOpenDrawingRef.current = openDrawing
+  conflictCloseDrawingRef.current = closeDrawing
+
   const toggleDrawing = useCallback(() => {
     if (drawingOpenRef.current) closeDrawing()
     else {
@@ -9438,7 +9492,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   inSplit={tab.path === splitPath}
                   dirty={tab.content !== tab.savedContent}
                   pinned={Boolean(tab.pinned)}
-                  hold={(() => { const kind = tabHolds[tab.path]?.kind; return kind === 'archive' ? undefined : kind })()}
+                  hold={(() => { const kind = tabHolds[tab.path]?.kind; return kind === 'archive' || kind === 'resolving' ? undefined : kind })()}
                   path={tab.path}
                   title={tab.title}
                   index={index}
