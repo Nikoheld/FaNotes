@@ -89,6 +89,9 @@ export function RightInspector({
                   const previous = typeof loaded.content === 'string' ? loaded.content : ''
                   setDiffId(snapshot.id)
                   setDiffText(diffNoteLines(previous, content).map((row) => `${row.kind === 'added' ? '+' : '-'} ${row.text}`).join('\n') || 'Kein Textunterschied.')
+                }).catch(() => {
+                  setDiffId(snapshot.id)
+                  setDiffText('Diese Version konnte nicht gelesen werden.')
                 })
               }}>{new Date(snapshot.createdAt).toLocaleString(getUiLocale())}</button>
               <button type="button" onClick={() => onRestoreHistory?.(snapshot.id)}>Wiederherstellen</button>

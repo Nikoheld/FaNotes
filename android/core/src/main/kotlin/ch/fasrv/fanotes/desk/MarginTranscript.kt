@@ -15,6 +15,17 @@ fun formatTranscriptLine(y: Double, text: String): String {
     return "${"%.4f".format(Locale.US, clamped)}\t$body"
 }
 
+/**
+ * The transcript with [recognized] added, or null when the text is already stored. Stored lines have their whitespace
+ * collapsed (see [formatTranscriptLine]), so a multi-line recognition is compared the same way, not line by line.
+ */
+fun mergeRecognizedTranscript(previous: String, anchorY: Double, recognized: String): String? {
+    val folded = recognized.replace(Regex("""\s+"""), " ").trim().lowercase(Locale.GERMAN)
+    val bodies = previous.split('\n').map { line -> line.substringAfter('\t', line).trim().lowercase(Locale.GERMAN) }
+    if (bodies.any { it == folded }) return null
+    return listOf(previous.trim(), formatTranscriptLine(anchorY, recognized)).filter { it.isNotEmpty() }.joinToString("\n")
+}
+
 fun marginLinesFromTranscript(transcript: String): List<MarginLine> =
     transcript.split('\n')
         .map { it.trim() }

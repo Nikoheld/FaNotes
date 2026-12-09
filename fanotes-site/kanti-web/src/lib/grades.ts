@@ -116,17 +116,17 @@ export const courseSummaries = (grades: SchoolGrade[], own: OwnGrades = {}): Cou
   for (const extra of own.hypothetical || []) {
     if (!Number.isFinite(extra.mark) || !(extra.weight > 0) || !extra.courseId) continue
     if (!labels.has(extra.courseId)) labels.set(extra.courseId, extra.courseId)
-    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || 'Eigene Note', ''), mark: extra.mark, weight: extra.weight }, mark: extra.mark, weight: extra.weight, counted: true, hidden: false, own: true, hypothetical: true, sourceId: extra.id })
+    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || '', ''), mark: extra.mark, weight: extra.weight }, mark: extra.mark, weight: extra.weight, counted: true, hidden: false, own: true, hypothetical: true, sourceId: extra.id })
   }
   for (const extra of book.own) {
     if (!labels.has(extra.courseId)) labels.set(extra.courseId, extra.courseId)
-    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || 'Own mark', extra.date), mark: extra.mark, weight: extra.weight }, mark: extra.mark, weight: extra.weight, counted: true, hidden: false, own: true, sourceId: extra.id })
+    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || '', extra.date), mark: extra.mark, weight: extra.weight }, mark: extra.mark, weight: extra.weight, counted: true, hidden: false, own: true, sourceId: extra.id })
   }
   for (const extra of book.collective) {
     const value = collectiveValue(extra.parts)
     if (value == null) continue
     if (!labels.has(extra.courseId)) labels.set(extra.courseId, extra.courseId)
-    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || 'Collective grade', extra.date), mark: value, weight: extra.weight }, mark: value, weight: extra.weight, counted: true, hidden: false, own: true, collective: true, sourceId: extra.id })
+    push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || '', extra.date), mark: value, weight: extra.weight }, mark: value, weight: extra.weight, counted: true, hidden: false, own: true, collective: true, sourceId: extra.id })
   }
   return [...groups.entries()].map(([key, marks]) => {
     const label = labels.get(key) || key

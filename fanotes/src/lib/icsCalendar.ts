@@ -1,6 +1,7 @@
 import {
   addDays,
   addMonths,
+  cleanNthWeekdays,
   createEvent,
   dateKey,
   lastInstanceStartOnOrBefore,
@@ -11,6 +12,7 @@ import {
   startOfDay,
   type CalendarDocument,
   type CalendarEvent,
+  type NthWeekday,
   type RecurrenceFreq,
 } from './calendarModel'
 
@@ -211,8 +213,29 @@ type Rule = {
   interval: number
   days: number[]
   monthDays: number[]
+  nthWeekdays: NthWeekday[]
   count: number
   untilRaw: string
+}
+
+/**
+ * Ordinal weekdays of a monthly rule: BYDAY=2MO, BYDAY=-1FR, or BYDAY=MO with BYSETPOS=2 (Outlook). A plain
+ * BYDAY without an ordinal or a BYSETPOS list that is not a single value is not an nth-weekday rule.
+ */
+const nthWeekdaysFrom = (byDay: string, bySetPos: string | undefined): NthWeekday[] => {
+  const setPos = bySetPos !== undefined && /^[+-]?\d+$/u.test(bySetPos.trim()) ? Number(bySetPos) : null
+  const entries: NthWeekday[] = []
+  const tokens = byDay.split(',')
+  // "Last weekday of the month" (BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1) picks one date out of many: not an nth weekday.
+  if (setPos !== null && tokens.length !== 1) return []
+  for (const token of tokens) {
+    const match = /^([+-]?\d{1,2})?(SU|MO|TU|WE|TH|FR|SA)$/iu.exec(token.trim())
+    if (!match) continue
+    const n = match[1] !== undefined ? Number(match[1]) : setPos
+    if (n === null) continue
+    entries.push({ n, weekday: WEEKDAY_CODES.indexOf(match[2].toUpperCase()) })
+  }
+  return cleanNthWeekdays(entries)
 }
 
 const parseRule = (rule: string, start: Date): Rule => {
@@ -233,7 +256,11 @@ const parseRule = (rule: string, start: Date): Rule => {
     if (days.length === 1 && days[0] === start.getDay()) days = []
   }
   let monthDays: number[] = []
+  let nthWeekdays: NthWeekday[] = []
   if (recurrence === 'monthly') {
+    nthWeekdays = nthWeekdaysFrom(parts.get('BYDAY') ?? '', parts.get('BYSETPOS'))
+  }
+  if (recurrence === 'monthly' && !nthWeekdays.length) {
     monthDays = [...new Set((parts.get('BYMONTHDAY') ?? '').split(',')
       .map((token) => Number(token.trim()))
       .filter((day) => Number.isInteger(day) && day >= 1 && day <= 31))].sort((left, right) => left - right)
@@ -244,6 +271,7 @@ const parseRule = (rule: string, start: Date): Rule => {
     interval: Number.isInteger(interval) && interval >= 1 && interval <= 999 ? interval : 1,
     days,
     monthDays,
+    nthWeekdays,
     count: Number.isInteger(count) && count >= 1 && count <= 20_000 ? count : 0,
     untilRaw: parts.get('UNTIL') ?? '',
   }
@@ -433,6 +461,7 @@ const parseIcs = (ics: string, calendarId: string): ParsedIcs => {
       ...(rule.recurrence !== 'none' && rule.interval > 1 ? { recurrenceInterval: rule.interval } : {}),
       ...(rule.days.length ? { recurrenceDays: rule.days } : {}),
       ...(rule.monthDays.length ? { recurrenceMonthDays: rule.monthDays } : {}),
+      ...(rule.nthWeekdays.length ? { recurrenceNthWeekdays: rule.nthWeekdays } : {}),
     }
     events.push({ ...series, recurrenceUntil: recurrenceUntilFor(rule, series, start.date, zone) })
   }
@@ -524,7 +553,10 @@ const ruleFor = (event: CalendarEvent) => {
   const byMonthDay = event.recurrence === 'monthly' && event.recurrenceMonthDays?.length
     ? `;BYMONTHDAY=${event.recurrenceMonthDays.join(',')}`
     : ''
-  return `RRULE:FREQ=${freq}${interval}${byDay}${byMonthDay}${until}\n`
+  const nth = event.recurrence === 'monthly' && event.recurrenceNthWeekdays?.length
+    ? `;BYDAY=${event.recurrenceNthWeekdays.map((entry) => `${entry.n}${WEEKDAY_CODES[entry.weekday]}`).join(',')}`
+    : ''
+  return `RRULE:FREQ=${freq}${interval}${byDay}${nth || byMonthDay}${until}\n`
 }
 
 /** Export one calendar's events. Recurrence is daily, weekly, monthly or yearly. */

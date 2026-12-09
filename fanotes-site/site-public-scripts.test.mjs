@@ -101,6 +101,29 @@ test('profile: a public profile shows its numbers and escapes the user name as t
   assert.equal(page.profileRoot.byClass('profile-cal-cell').filter((cell) => cell.attributes['data-day'] === '2026-01-06')[0].className.includes('is-on'), true)
 })
 
+async function profilePageIn(languages, payload) {
+  const page = createPage({ pathname: '/user/alice', languages, fetch: async () => jsonResponse(payload) })
+  page.run('user/profile.js')
+  await page.settle()
+  return page
+}
+
+test('profile: English, French and Italian visitors get their own language, German stays German', async () => {
+  assert.match((await profilePageIn(['en-US'], { public: false })).profileRoot.textContent, /This overview is not public\./u)
+  assert.match((await profilePageIn(['fr-CH', 'en'], { public: false })).profileRoot.textContent, /Cet aperçu n’est pas public\./u)
+  assert.match((await profilePageIn(['it'], { public: false })).profileRoot.textContent, /Questa panoramica non è pubblica\./u)
+  assert.match((await profilePageIn(['en-US', 'de-CH'], { public: false })).profileRoot.textContent, /Diese Übersicht ist nicht öffentlich\./u, 'German in the list wins, like the site loader')
+  const english = await profilePageIn(['en-US'], publicProfile())
+  const text = english.profileRoot.textContent
+  for (const word of ['Public overview', 'Joined', 'Notes', 'Time in FaNotes', 'Active days', 'January 5, 2026']) assert.ok(text.includes(word), word)
+  assert.ok(!/Beigetreten|Öffentliche|Aktive Tage|Januar(?!y)/u.test(text), 'no German left on the English page: ' + text.slice(0, 400))
+  const french = (await profilePageIn(['fr'], publicProfile())).profileRoot.textContent
+  assert.ok(french.includes('5 janvier 2026') && french.includes('Jours actifs') && !/Beigetreten/u.test(french))
+  const broken = createPage({ pathname: '/user/alice', languages: ['en'], fetch: async () => { throw new Error('offline') } })
+  broken.run('user/profile.js'); await broken.settle()
+  assert.match(broken.profileRoot.textContent, /could not be loaded/u)
+})
+
 test('profile: a theme name from the server must be one of the known themes, not an Object.prototype key', async () => {
   for (const theme of ['constructor', 'toString', '__proto__']) {
     const page = await profilePage(publicProfile({ theme }))

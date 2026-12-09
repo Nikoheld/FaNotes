@@ -33,6 +33,8 @@ export function useMenuKeyboard(ref: RefObject<HTMLElement | null>, active: bool
     let tries = 0
     const focusFirst = () => {
       const menu = ref.current
+      // The user (or a test) already moved the focus into the menu before this frame: do not pull it back to the first item.
+      if (menu && document.activeElement instanceof Element && menu.contains(document.activeElement)) return
       const first = menu ? ((initial ? menu.querySelector<HTMLElement>(initial) : null) ?? items(menu, selector)[0]) : undefined
       if (first) { first.focus({ preventScroll: true }); return }
       // The menu is measured and placed on the first frames (hidden until then): try again shortly.

@@ -1,8 +1,98 @@
 (function () {
   var root = document.getElementById('profile-view')
-  var MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
-  var MONTH_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez']
-  var WEEKDAYS = ['Mo', '', 'Mi', '', 'Fr', '', '']
+  // The page has no catalogue to load: it picks one of the site languages itself (de wins when the browser lists German).
+  var LANG = (function () {
+    var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language]
+    for (var i = 0; i < list.length; i += 1) if (/^de(?:-|_|$)/i.test(list[i] || '')) return 'de'
+    for (var j = 0; j < list.length; j += 1) {
+      var match = /^(en|fr|it)(?:-|_|$)/i.exec(list[j] || '')
+      if (match) return match[1].toLowerCase()
+    }
+    return 'en'
+  })()
+  var TEXT = {
+    de: {
+      months: ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'],
+      short: ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'],
+      weekdays: ['Mo', '', 'Mi', '', 'Fr', '', ''],
+      private: 'Diese Übersicht ist nicht öffentlich.',
+      kicker: 'Öffentliche Übersicht',
+      lead: 'Aktivität in FaNotes. Der Text der Notizen bleibt privat.',
+      joined: 'Beigetreten', notes: 'Notizen', time: 'Zeit in FaNotes', activeDays: 'Aktive Tage',
+      less: 'Weniger', more: 'Mehr', noDays: 'Noch keine aktiven Tage.',
+      none: 'Keine Aktivität am ', active: 'Aktiv am ', one: '1 Notiz am ', many: ' Notizen am ',
+      totalOne: '1 aktiver Tag', totalMany: ' aktive Tage',
+      missing: 'Öffne eine Adresse wie /user/ und dem Benutzernamen.', failed: 'Die Übersicht konnte nicht geladen werden.',
+      skip: 'Zum Inhalt springen', about: 'Was ist FaNotes?', loading: 'Übersicht wird geladen …', home: 'FaNotes Startseite',
+    },
+    en: {
+      months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+      short: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+      weekdays: ['Mon', '', 'Wed', '', 'Fri', '', ''],
+      private: 'This overview is not public.',
+      kicker: 'Public overview',
+      lead: 'Activity in FaNotes. The text of the notes stays private.',
+      joined: 'Joined', notes: 'Notes', time: 'Time in FaNotes', activeDays: 'Active days',
+      less: 'Less', more: 'More', noDays: 'No active days yet.',
+      none: 'No activity on ', active: 'Active on ', one: '1 note on ', many: ' notes on ',
+      totalOne: '1 active day', totalMany: ' active days',
+      missing: 'Open an address like /user/ followed by the user name.', failed: 'The overview could not be loaded.',
+      skip: 'Skip to content', about: 'What is FaNotes?', loading: 'Loading overview …', home: 'FaNotes home',
+    },
+    fr: {
+      months: ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'],
+      short: ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'],
+      weekdays: ['Lu', '', 'Me', '', 'Ve', '', ''],
+      private: 'Cet aperçu n’est pas public.',
+      kicker: 'Aperçu public',
+      lead: 'Activité dans FaNotes. Le texte des notes reste privé.',
+      joined: 'Inscrit le', notes: 'Notes', time: 'Temps dans FaNotes', activeDays: 'Jours actifs',
+      less: 'Moins', more: 'Plus', noDays: 'Pas encore de jours actifs.',
+      none: 'Aucune activité le ', active: 'Actif le ', one: '1 note le ', many: ' notes le ',
+      totalOne: '1 jour actif', totalMany: ' jours actifs',
+      missing: 'Ouvre une adresse comme /user/ suivie du nom d’utilisateur.', failed: 'L’aperçu n’a pas pu être chargé.',
+      skip: 'Aller au contenu', about: 'Qu’est-ce que FaNotes ?', loading: 'Chargement de l’aperçu …', home: 'Accueil FaNotes',
+    },
+    it: {
+      months: ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'],
+      short: ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'],
+      weekdays: ['Lu', '', 'Me', '', 'Ve', '', ''],
+      private: 'Questa panoramica non è pubblica.',
+      kicker: 'Panoramica pubblica',
+      lead: 'Attività in FaNotes. Il testo delle note resta privato.',
+      joined: 'Iscritto il', notes: 'Note', time: 'Tempo in FaNotes', activeDays: 'Giorni attivi',
+      less: 'Meno', more: 'Più', noDays: 'Ancora nessun giorno attivo.',
+      none: 'Nessuna attività il ', active: 'Attivo il ', one: '1 nota il ', many: ' note il ',
+      totalOne: '1 giorno attivo', totalMany: ' giorni attivi',
+      missing: 'Apri un indirizzo come /user/ seguito dal nome utente.', failed: 'Non è stato possibile caricare la panoramica.',
+      skip: 'Vai al contenuto', about: 'Che cos’è FaNotes?', loading: 'Caricamento della panoramica …', home: 'Home di FaNotes',
+    },
+  }
+  var T = TEXT[LANG]
+  var MONTHS = T.months
+  var MONTH_SHORT = T.short
+  var WEEKDAYS = T.weekdays
+
+  // "5. Januar 2026" in German, "January 5, 2026" in English, "5 janvier 2026" in French and Italian.
+  function dateText(day, monthIndex, year) {
+    if (LANG === 'de') return day + '. ' + MONTHS[monthIndex] + ' ' + year
+    if (LANG === 'en') return MONTHS[monthIndex] + ' ' + day + ', ' + year
+    return day + ' ' + MONTHS[monthIndex] + ' ' + year
+  }
+
+  // The static page text is German; switch it when the browser asks for another language.
+  function translateShell() {
+    if (LANG === 'de' || !document.querySelector) return
+    document.documentElement.lang = LANG === 'en' ? 'en' : LANG + '-CH'
+    var pairs = [['.skip-link', T.skip], ['.profile-about', T.about], ['.profile-loading', T.loading]]
+    pairs.forEach(function (pair) {
+      var node = document.querySelector(pair[0])
+      if (node) node.textContent = pair[1]
+    })
+    var brand = document.querySelector('.brand')
+    if (brand) brand.setAttribute('aria-label', T.home)
+  }
+  translateShell()
   var NAME = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/
   var HEX = /^#[0-9a-f]{6}$/i
   var THEMES = {
@@ -43,7 +133,7 @@
   function formatJoined(iso) {
     var date = new Date(iso)
     if (!isFinite(date.getTime())) return iso
-    return date.getUTCDate() + '. ' + MONTHS[date.getUTCMonth()] + ' ' + date.getUTCFullYear()
+    return dateText(date.getUTCDate(), date.getUTCMonth(), date.getUTCFullYear())
   }
 
   function hexRgb(hex) {
@@ -86,7 +176,7 @@
     var sheet = element('article', 'profile-sheet is-private')
     sheet.appendChild(element('p', 'profile-kicker', 'FaNotes'))
     if (name) sheet.appendChild(element('h1', 'profile-name', name))
-    sheet.appendChild(element('p', 'profile-private', 'Diese Übersicht ist nicht öffentlich.'))
+    sheet.appendChild(element('p', 'profile-private', T.private))
     root.appendChild(sheet)
   }
 
@@ -116,21 +206,21 @@
 
   function dayLabel(key) {
     var parts = key.split('-')
-    return Number(parts[2]) + '. ' + MONTHS[Number(parts[1]) - 1] + ' ' + parts[0]
+    return dateText(Number(parts[2]), Number(parts[1]) - 1, parts[0])
   }
 
   function tipFor(key, count, hasCounts, future) {
     var label = dayLabel(key)
     if (future) return label
-    if (count <= 0) return 'Keine Aktivität am ' + label
-    if (!hasCounts) return 'Aktiv am ' + label
-    if (count === 1) return '1 Notiz am ' + label
-    return count + ' Notizen am ' + label
+    if (count <= 0) return T.none + label
+    if (!hasCounts) return T.active + label
+    if (count === 1) return T.one + label
+    return count + T.many + label
   }
 
   function totalLabel(count) {
-    if (count === 1) return '1 aktiver Tag'
-    return count + ' aktive Tage'
+    if (count === 1) return T.totalOne
+    return count + T.totalMany
   }
 
   function utcDay(iso) {
@@ -193,11 +283,11 @@
     if (!rangeStart || rangeStart > todayKey) rangeStart = today.getFullYear() + '-01-01'
     var startDate = parseDay(rangeStart) || new Date(today.getFullYear(), 0, 1)
     var block = element('section', 'profile-days-block')
-    block.appendChild(element('h2', '', 'Aktive Tage'))
+    block.appendChild(element('h2', '', T.activeDays))
     var panel = element('div', 'profile-cal')
     panel.setAttribute('data-active-days', active.join(' '))
     panel.setAttribute('role', 'group')
-    panel.setAttribute('aria-label', 'Aktive Tage')
+    panel.setAttribute('aria-label', T.activeDays)
     var total = 0
     var activeSet = new Set(active)
     activeSet.forEach(function (day) {
@@ -255,13 +345,13 @@
     }
     panel.appendChild(years)
     var legend = element('div', 'profile-cal-legend')
-    legend.appendChild(element('span', '', 'Weniger'))
+    legend.appendChild(element('span', '', T.less))
     for (var level = 0; level <= 4; level += 1) {
       legend.appendChild(element('span', 'profile-cal-cell' + (level ? ' is-on is-l' + level : '')))
     }
-    legend.appendChild(element('span', '', 'Mehr'))
+    legend.appendChild(element('span', '', T.more))
     panel.appendChild(legend)
-    if (!active.length) panel.appendChild(element('p', 'profile-empty-days', 'Noch keine aktiven Tage.'))
+    if (!active.length) panel.appendChild(element('p', 'profile-empty-days', T.noDays))
     block.appendChild(panel)
     return block
   }
@@ -275,25 +365,25 @@
     clear(root)
     document.title = name + ' · FaNotes'
     var sheet = element('article', 'profile-sheet')
-    sheet.appendChild(element('p', 'profile-kicker', 'Öffentliche Übersicht'))
+    sheet.appendChild(element('p', 'profile-kicker', T.kicker))
     sheet.appendChild(element('h1', 'profile-name', name))
-    sheet.appendChild(element('p', 'profile-lead', 'Aktivität in FaNotes. Der Text der Notizen bleibt privat.'))
+    sheet.appendChild(element('p', 'profile-lead', T.lead))
 
     var stats = element('section', 'profile-stats')
 
     var joined = element('article', 'profile-stat')
-    joined.appendChild(element('span', '', 'Beigetreten'))
+    joined.appendChild(element('span', '', T.joined))
     joined.appendChild(element('strong', 'profile-joined-label', formatJoined(payload.joinedAt)))
     var time = element('time', 'profile-joined', payload.joinedAt)
     time.dateTime = payload.joinedAt
     joined.appendChild(time)
 
     var notes = element('article', 'profile-stat is-notes')
-    notes.appendChild(element('span', '', 'Notizen'))
+    notes.appendChild(element('span', '', T.notes))
     notes.appendChild(element('strong', 'profile-notes', String(Number.isFinite(payload.noteCount) ? payload.noteCount : 0)))
 
     var duration = element('article', 'profile-stat is-time')
-    duration.appendChild(element('span', '', 'Zeit in FaNotes'))
+    duration.appendChild(element('span', '', T.time))
     duration.appendChild(element('strong', 'profile-duration', payload.durationLabel))
 
     stats.appendChild(joined)
@@ -311,7 +401,7 @@
   var name = usernameFromPath()
   if (!root) return
   if (!name) {
-    showMessage('profile-missing', 'Öffne eine Adresse wie /user/ und dem Benutzernamen.')
+    showMessage('profile-missing', T.missing)
     return
   }
   fetch('/api/v1/profile/' + encodeURIComponent(name), { headers: { Accept: 'application/json' }, cache: 'no-store' })
@@ -325,6 +415,6 @@
       else showPublic(payload, name)
     })
     .catch(function () {
-      showMessage('profile-missing', 'Die Übersicht konnte nicht geladen werden.')
+      showMessage('profile-missing', T.failed)
     })
 })()

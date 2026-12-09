@@ -88,6 +88,11 @@ private fun seriesMonthDay(anchor: LocalDateTime, monthDay: Int, months: Long): 
     return first.withDayOfMonth(min(monthDay, first.lengthOfMonth())).atTime(anchor.toLocalTime())
 }
 
+private fun seriesNthWeekday(anchor: LocalDateTime, entry: NthWeekday, months: Long): LocalDateTime {
+    val first = anchor.toLocalDate().withDayOfMonth(1).plusMonths(months)
+    return first.withDayOfMonth(nthWeekdayDay(first.year, first.monthValue, entry)).atTime(anchor.toLocalTime())
+}
+
 /**
  * The start sequences of one event (desktop `seriesFor`): a plain series is one sequence; weekly weekdays and monthly
  * month days are one sequence each, so every interval stays correct. Weeks start on Monday.
@@ -102,6 +107,18 @@ fun calendarSeriesFor(event: CalendarEvent, start: LocalDateTime): List<Calendar
             if (origin.isBefore(start)) origin = origin.plusDays(7 * step)
             val fixed = origin
             CalendarSeries(fixed, "weekly", interval) { n -> fixed.plusDays(n * 7 * step) }
+        }
+    }
+    if (event.recurrence == "monthly" && event.recurrenceNthWeekdays.isNotEmpty()) {
+        return event.recurrenceNthWeekdays.map { entry ->
+            var base = 0L
+            var origin = seriesNthWeekday(start, entry, 0)
+            if (origin.isBefore(start)) {
+                base = step
+                origin = seriesNthWeekday(start, entry, base)
+            }
+            val baseMonths = base
+            CalendarSeries(origin, "monthly", interval) { n -> seriesNthWeekday(start, entry, baseMonths + n * step) }
         }
     }
     if (event.recurrence == "monthly" && event.recurrenceMonthDays.isNotEmpty()) {
@@ -318,6 +335,7 @@ fun saveCalendarOccurrence(
             recurrenceInterval = 0,
             recurrenceDays = emptyList(),
             recurrenceMonthDays = emptyList(),
+            recurrenceNthWeekdays = emptyList(),
         ),
         skipped.calendars.map { it.id }.toSet(),
     ) ?: return document
@@ -499,6 +517,7 @@ private fun sanitizeCalendarEvent(event: CalendarEvent, calendarIds: Set<String>
         recurrenceInterval = event.recurrenceInterval.takeIf { recurrence != "none" && it in 2..999 } ?: 0,
         recurrenceDays = if (recurrence == "weekly") event.recurrenceDays.filter { it in 0..6 }.distinct().sorted() else emptyList(),
         recurrenceMonthDays = if (recurrence == "monthly") event.recurrenceMonthDays.filter { it in 1..31 }.distinct().sorted() else emptyList(),
+        recurrenceNthWeekdays = if (recurrence == "monthly") cleanNthWeekdays(event.recurrenceNthWeekdays) else emptyList(),
     )
 }
 
@@ -600,7 +619,10 @@ private fun placeSpan(
 ): CalendarDocument {
     val instanceDay = key.substringAfter('@')
     val masterDay = occurrence.event.start.take(10)
-    val recurringLater = occurrence.event.recurrence in setOf("daily", "weekly", "monthly", "yearly") && masterDay != instanceDay
+    // A weekday or month-day list cannot follow a moved start: the first day detaches like every later one
+    // (desktop `skipOccurrence`), or the list would keep its old days and drop the first instance.
+    val recurringLater = occurrence.event.recurrence in setOf("daily", "weekly", "monthly", "yearly") &&
+        (masterDay != instanceDay || hasCalendarDayList(occurrence.event))
     val startText = if (occurrence.event.allDay) start.toLocalDate().toString() else start.format(WALL)
     val endText = if (occurrence.event.allDay) {
         end.toLocalDate().atStartOfDay().minusDays(1).toLocalDate().toString()
@@ -627,12 +649,13 @@ private fun placeSpan(
         recurrenceInterval = 0,
         recurrenceDays = emptyList(),
         recurrenceMonthDays = emptyList(),
+        recurrenceNthWeekdays = emptyList(),
     )
     return skipped.copy(events = skipped.events + detached)
 }
 
 /** A series whose first instance is not simply the start (weekday or month-day lists). */
-private fun hasCalendarDayList(event: CalendarEvent) = event.recurrenceDays.isNotEmpty() || event.recurrenceMonthDays.isNotEmpty()
+private fun hasCalendarDayList(event: CalendarEvent) = event.recurrenceDays.isNotEmpty() || event.recurrenceMonthDays.isNotEmpty() || event.recurrenceNthWeekdays.isNotEmpty()
 
 private fun advanceCalendarWhen(value: String, allDay: Boolean, recurrence: String, interval: Int = 1): String {
     val n = interval.coerceAtLeast(1).toLong()

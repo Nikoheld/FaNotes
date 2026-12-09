@@ -1137,6 +1137,7 @@
     <string name="tam_calendar_link">Lien du calendrier TAM (facultatif)</string>
     <string name="tam_calendar_link_body">Pour les rendez-vous : dans l’intranet TAM, sous Termine, copie le lien du calendrier (iCal) et colle-le ici. Il est enregistré chiffré sur cet appareil.</string>
     <string name="tam_calendar_link_invalid">Ce n’est pas le lien du calendrier TAM de cette école.</string>
+    <string name="tam_calendar_link_storage_failed">Le lien n’a pas pu être enregistré sur cet appareil. Réessaie.</string>
     <string name="tam_calendar_link_saved">Lien du calendrier enregistré.</string>
     <string name="connection_switched">%1$s est affichée.</string>
     <string name="could_not_remove_connection">Impossible de supprimer la connexion. Réessaie.</string>
@@ -1218,6 +1219,10 @@
         <item quantity="other">%d signalements ouverts</item>
     </plurals>
     <string name="frag_absence_report_open">Annonce d’absence en attente</string>
+    <string name="deadline_today">Délai : aujourd’hui</string>
+    <string name="deadline_tomorrow">Délai : demain</string>
+    <string name="deadline_in_days">Délai : dans %1$d jours</string>
+    <string name="phrase_excuse_expires">Justificatif bientôt expiré</string>
     <string name="frag_estimated_points">env. %1$s points (estimation)</string>
     <string name="frag_booked_points">%1$s points comptabilisés</string>
     <string name="sync_updating">Actualisation…</string>

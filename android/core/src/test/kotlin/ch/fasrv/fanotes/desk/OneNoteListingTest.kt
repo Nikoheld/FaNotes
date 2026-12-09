@@ -36,4 +36,23 @@ class OneNoteListingTest {
         assertTrue(!isStaleImportTemp("fanotes-onenote-123", hour / 2), "a running import is not touched")
         assertTrue(!isStaleImportTemp("incoming", 100 * hour))
     }
+
+    @Test
+    fun aListingOverTheTailSizeIsValidatedInFull() {
+        // The unsafe entry comes first and the listing is far over 256 KiB: a tail-only read would never see it.
+        val filler = Array(3000) { entry("Notebook/section-with-a-long-name-padding-padding-padding-$it.one") }
+        val text = listing(entry("../evil.one"), *filler)
+        val file = java.nio.file.Files.createTempFile("fanotes-listing-test-", ".log")
+        try {
+            java.nio.file.Files.write(file, text.toByteArray())
+            assertTrue(java.nio.file.Files.size(file) > 256 * 1024)
+            val read = readListing(file)
+            assertTrue(read == text, "the whole listing is returned")
+            assertFailsWith<Exception> { assertListingSafe(read) }
+            val tooBig = assertFailsWith<Exception> { readListing(file, cap = 1024) }
+            assertTrue(tooBig.message.orEmpty().contains("zu gross"), tooBig.message)
+        } finally {
+            java.nio.file.Files.deleteIfExists(file)
+        }
+    }
 }

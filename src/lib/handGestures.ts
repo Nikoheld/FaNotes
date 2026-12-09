@@ -143,7 +143,9 @@ const evaluateHandGesture = (
   // zoom stutters in steps.
   let keepSpan = false
   let keepCenter = false
-  if (live && points.size >= 2 && state.span > 0 && geom.span > 0) {
+  // A finger added or lifted changes the centroid and the measured pair at once: that frame only
+  // re-baselines (no frame), or the sheet would jump by the centroid shift.
+  if (live && points.size >= 2 && points.size === state.points.size && state.span > 0 && geom.span > 0) {
     let panX = geom.cx - state.cx
     let panY = geom.cy - state.cy
     let pinch = Math.min(1.18, Math.max(0.85, geom.span / state.span))

@@ -123,6 +123,9 @@ fun sampleSchoolAlert(kind: String): SchulnetzChange = when (kind) {
     else -> SchulnetzChange("other", "home", "Hinweis", "")
 }
 
+/** The date in Zurich, not in the device's zone: the school day decides what is over and what is due today. */
+fun schoolToday(clock: java.time.Clock = java.time.Clock.systemUTC()): LocalDate = LocalDate.now(clock.withZone(SCHOOL_ZONE))
+
 /**
  * Difference between two normalised snapshots.
  * The first snapshot after linking produces no notifications, so a fresh login
@@ -133,7 +136,7 @@ fun diffSnapshots(
     previous: SchulnetzSnapshot?,
     next: SchulnetzSnapshot,
     settings: NotifySettings = NotifySettings(),
-    today: LocalDate = LocalDate.now(),
+    today: LocalDate = schoolToday(),
     now: java.time.ZonedDateTime = if (today == LocalDate.now(SCHOOL_ZONE)) java.time.ZonedDateTime.now(SCHOOL_ZONE) else today.atStartOfDay(SCHOOL_ZONE),
 ): List<SchulnetzChange> {
     if (previous == null) return emptyList()

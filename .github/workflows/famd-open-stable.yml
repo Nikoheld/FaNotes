@@ -47,6 +47,7 @@ on:
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - 'fanotes/scripts/check-ink-open-flicker.mjs'
+      - 'fanotes/scripts/check-ink-open-draw.mjs'
       - 'fanotes/scripts/check-ink-grow-electron.mjs'
       - 'fanotes/scripts/check-text-field-position.mjs'
       - 'fanotes/scripts/check-text-field-toolbar.mjs'

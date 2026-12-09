@@ -239,6 +239,12 @@ fun conflictSizeLabel(bytes: Int): String = when {
 }
 
 /** One line under a version: "132 Wörter · 18 Striche · 12 KB". */
+fun conflictSummary(preview: ConflictPreview, ui: (String) -> String): String = when (preview) {
+    // A note summary is joined from parts, so each part is translated before the join.
+    is ConflictPreview.Note -> conflictSummary(preview).split(" · ").joinToString(" · ") { ui(it) }
+    else -> ui(conflictSummary(preview))
+}
+
 fun conflictSummary(preview: ConflictPreview): String = when (preview) {
     ConflictPreview.Missing -> "Nicht vorhanden"
     is ConflictPreview.Damaged -> "Beschädigt · ${conflictSizeLabel(preview.size)}"

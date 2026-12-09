@@ -3059,7 +3059,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { mutateHighlights(worksheetId) { it + mark } }
-            } catch (error: java.io.IOException) {
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht gespeichert werden.")
                 return@launch
             }
@@ -3071,12 +3072,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun removeWorksheetHighlight(id: String) {
         val sheets = open.value?.worksheets.orEmpty()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for (worksheet in sheets) {
-                    val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
-                    if (marks.none { it.id == id }) continue
-                    mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+            try {
+                withContext(Dispatchers.IO) {
+                    for (worksheet in sheets) {
+                        val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
+                        if (marks.none { it.id == id }) continue
+                        mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+                    }
                 }
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht entfernt werden.")
+                return@launch
             }
             refreshOverlays()
             graph.engine.notifyLocalChange()
@@ -3605,7 +3612,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun askDelete(path: String, folder: Boolean, name: String) {
         askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name), "Verschieben"),
+            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }, "Verschieben"),
         ) { delete(path) }
     }
 
@@ -4262,6 +4269,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val aiPreview = MutableStateFlow<String?>(null)
     /** The note [aiPreview] was generated from; the preview is applied to that note only. */
     private var aiPreviewPath: String? = null
+    private var aiPreviewSource: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
     /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
@@ -5237,7 +5245,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun restoreNoteBackup(id: String) {
         val note = open.value ?: return
-        val content = restoreNoteBackup(parseNoteBackups(note.payload.array("noteBackups")), id, note.path) ?: return
+        val (list, content) = ch.fasrv.fanotes.desk.restoreNoteBackupKeepingCurrent(
+            parseNoteBackups(note.payload.array("noteBackups")), id, note.path, stripFamdPayload(markdown.value),
+        ) ?: return
+        if (ch.fasrv.fanotes.desk.noteBackupRestoreTruncates(content, stripFamdPayload(markdown.value))) {
+            message.value = "Die Sicherung ist gekürzt und würde das Ende der Notiz abschneiden. Sie wurde nicht wiederhergestellt."
+            return
+        }
+        val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
+        payload.put("noteBackups", noteBackupsJson(list))
+        open.value = note.copy(payload = payload)
         updateMarkdown(content)
         message.value = "Sicherung wiederhergestellt."
         destination.value = "notes"
@@ -6061,6 +6078,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reviewFlashcard(cardId: String, grade: String) {
         val today = java.time.LocalDate.now().toString()
+        if (ch.fasrv.fanotes.desk.storedCardsUnreadable(markdown.value)) {
+            message.value = "Die Karte konnte nicht gespeichert werden."
+            return
+        }
         val next = applyReview(markdown.value, cardId, grade, today)
         updateMarkdown(next)
     }
@@ -6171,6 +6192,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val next = withContext(Dispatchers.IO) {
                 runCatching {
                     val note = graph.store.readNote(card.path)
+                    check(!ch.fasrv.fanotes.desk.storedCardsUnreadable(note.markdown)) { "unreadable cards block" }
                     val updated = ch.fasrv.fanotes.desk.applyReview(note.markdown, card.card.id, grade, today)
                     graph.store.save(note, note.document, updated)
                     updated
@@ -6231,20 +6253,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val template = NOTE_TEMPLATES.find { it.id == id } ?: return
         val folder = open.value?.path?.substringBeforeLast('/', "").orEmpty()
         viewModelScope.launch {
-            val path = withContext(Dispatchers.IO) {
-                runCatching {
-                    val created = graph.store.createMarkdown(folder, template.fileName)
-                    val note = graph.store.readNote(created)
-                    graph.store.save(note, note.document, template.markdown)
-                    created
-                }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                ch.fasrv.fanotes.desk.createNoteFromTemplate(graph.store, folder, template.fileName, template.markdown)
             }
-            if (path == null) {
-                message.value = "Die Vorlage existiert in diesem Ordner schon."
-            } else {
-                refreshTree()
-                openPath(path, force = true)
-                destination.value = "notes"
+            when (result) {
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Created -> {
+                    refreshTree()
+                    openPath(result.path, force = true)
+                    destination.value = "notes"
+                }
+                ch.fasrv.fanotes.desk.TemplateCreateResult.Exists -> message.value = "Die Vorlage existiert in diesem Ordner schon."
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Failed -> message.value = "Die Vorlage konnte nicht erstellt werden."
             }
         }
     }
@@ -6593,6 +6612,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 outcome.onSuccess { text ->
                     aiPreviewPath = note.path
+                    aiPreviewSource = source
                     aiPreview.value = text
                     aiStatus.value = "Vorschau bereit."
                 }.onFailure { error ->
@@ -6658,6 +6678,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (aiPreviewPath != null && open.value?.path != aiPreviewPath) {
             aiPreview.value = null
             aiStatus.value = "Die Vorschau gehörte zu einer anderen Notiz und wurde verworfen."
+            return
+        }
+        if (ch.fasrv.fanotes.desk.aiPreviewOutdated(aiPreviewSource, markdown.value)) {
+            aiPreview.value = null
+            aiStatus.value = "Die Notiz wurde geändert. Die Vorschau wurde verworfen."
             return
         }
         updateMarkdown(text)

@@ -1116,6 +1116,7 @@
     <string name="tam_calendar_link">TAM-Kalenderlink (optional)</string>
     <string name="tam_calendar_link_body">Für Termine: im TAM-Intranet unter Termine den Kalenderlink (iCal) kopieren und hier einfügen. Er wird verschlüsselt auf diesem Gerät gespeichert.</string>
     <string name="tam_calendar_link_invalid">Das ist nicht der TAM-Kalenderlink dieser Schule.</string>
+    <string name="tam_calendar_link_storage_failed">Der Link konnte auf diesem Gerät nicht gespeichert werden. Bitte versuche es noch einmal.</string>
     <string name="tam_calendar_link_saved">Kalenderlink gespeichert.</string>
     <string name="connection_switched">%1$s wird angezeigt.</string>
     <string name="could_not_remove_connection">Die Verbindung konnte nicht entfernt werden. Versuch es noch einmal.</string>
@@ -1195,6 +1196,10 @@
         <item quantity="other">%d offene Meldungen</item>
     </plurals>
     <string name="frag_absence_report_open">Absenzmeldung offen</string>
+    <string name="deadline_today">Frist heute</string>
+    <string name="deadline_tomorrow">Frist morgen</string>
+    <string name="deadline_in_days">Frist in %1$d Tagen</string>
+    <string name="phrase_excuse_expires">Entschuldigung läuft ab</string>
     <string name="frag_estimated_points">geschätzt %1$s Punkte</string>
     <string name="frag_booked_points">%1$s Punkte gebucht</string>
     <string name="sync_updating">Aktualisiere…</string>

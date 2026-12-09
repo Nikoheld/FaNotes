@@ -32,7 +32,8 @@ const FONTS = new Set<FontFamilyId>(['literata', 'garamond', 'courier', 'atkinso
 const KINDS = new Set<BinderKind>(['part', 'chapter', 'scene', 'folder'])
 const STATUSES = new Set<SceneStatus>(['idea', 'draft', 'revised', 'final'])
 const COLOR = /^#[0-9a-f]{6}$/iu
-const MAX_TEXT = 200_000
+/** Runs kept as they are; the text of any further run is folded into the last one so nothing is ever cut. */
+const MAX_RUNS = 20_000
 
 const record = (value: unknown): Record<string, unknown> | null => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null)
 /** Cuts at `max` UTF-16 units without splitting a surrogate pair; lone surrogates become U+FFFD (strict JSON readers reject them). */
@@ -68,16 +69,18 @@ export const sanitizeMarks = (value: unknown): Marks | undefined => {
 export const sanitizeRuns = (value: unknown): Run[] => {
   if (!Array.isArray(value)) return []
   const runs: Run[] = []
-  let total = 0
-  for (const entry of value.slice(0, 20_000)) {
+  // Text is never truncated here: a clipped paragraph would be saved back and the tail lost for good.
+  value.forEach((entry, index) => {
     const source = record(entry)
-    if (!source) continue
-    const content = text(source.text, MAX_TEXT).replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/gu, '')
-    total += content.length
-    if (total > MAX_TEXT) break
+    if (!source) return
+    const content = text(source.text, Infinity).replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/gu, '')
+    if (index >= MAX_RUNS && runs.length) {
+      runs[runs.length - 1] = { ...runs[runs.length - 1], text: runs[runs.length - 1].text + content }
+      return
+    }
     const marks = sanitizeMarks(source.m)
     runs.push(marks ? { text: content, m: marks } : { text: content })
-  }
+  })
   return normalizeRuns(runs)
 }
 
