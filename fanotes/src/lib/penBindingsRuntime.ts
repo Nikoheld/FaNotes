@@ -227,12 +227,15 @@ export const installPenBindingsRuntime = (getState: () => PenRuntimeState): (() 
   for (const type of pointerTypes) window.addEventListener(type, onPointer, true)
   window.addEventListener('contextmenu', onContextMenu, true)
   window.addEventListener('keydown', onKeyDown, true)
+  // A passive listener never delays scrolling; it attaches the blocking one after a ring was learned.
+  window.addEventListener('wheel', syncWheel, { capture: true, passive: true })
   syncWheel()
   return () => {
     for (const type of pointerTypes) window.removeEventListener(type, onPointer, true)
     window.removeEventListener('contextmenu', onContextMenu, true)
     window.removeEventListener('keydown', onKeyDown, true)
     window.removeEventListener('wheel', onWheel, true)
+    window.removeEventListener('wheel', syncWheel, true)
     clearHold()
   }
 }
