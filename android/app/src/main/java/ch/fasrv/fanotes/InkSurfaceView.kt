@@ -153,6 +153,13 @@ class InkSurfaceView @JvmOverloads constructor(
             invalidate()
         }
     var onChanged: () -> Unit = {}
+
+    /**
+     * A pen stroke was committed or an eraser frame changed ink, and this view already repainted its own tiles. Unlike
+     * [onChanged] the host need not refresh the whole canvas for it. Falls back to [onChanged] when nobody sets it.
+     */
+    var onEdited: (() -> Unit)? = null
+    private fun edited() = (onEdited ?: onChanged)()
     /** Tablet-button undo/redo through the note model (sheet-image and PDF-mark history); null falls back to the ink session. */
     var onHistoryRequest: ((redo: Boolean) -> Unit)? = null
     var onStroke: (ch.fasrv.fanotes.ink.InkStroke) -> Unit = {}
@@ -1663,7 +1670,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 current.beginErase()
                 if (current.eraseSamples(listOf(point(event, index, x, y)), eraserRadius(), nowIso())) current.erasedBounds?.let { dropTilesIn(it) }
                 erasePdfMarks(event.getX(index), event.getY(index))
-                onChanged()
+                edited()
             }
             placingHighlight -> {
                 highlighting = true
@@ -1730,7 +1737,7 @@ class InkSurfaceView @JvmOverloads constructor(
             samples += point(event, index)
             if (current.eraseSamples(samples, eraserRadius(), nowIso())) {
                 current.erasedBounds?.let { dropTilesIn(it) }
-                onChanged()
+                edited()
             }
             erasePdfMarks(event.getX(index), event.getY(index))
         } else if (selecting) {
@@ -1876,7 +1883,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (stroke != null) {
                         if (!paintIntoTiles(current, stroke)) invalidateTiles(stroke)
                         onStroke(stroke)
-                        onChanged()
+                        edited()
                         if (tookShape) onInkNotice(InkNotice("success", FORM_TAKEN_NOTICE_TEXT))
                     }
                 }
@@ -2525,19 +2532,68 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     /**
-     * Drops the cached tiles under [bounds] (page px: left, top, right, bottom), the box the last erase call changed.
-     * It spans the whole swept path of the frame, not only the event point, so ink erased between two
-     * frames does not stay painted from a stale tile.
+     * Repaints the cached tiles under [bounds] (page px: left, top, right, bottom), the box the last erase call changed.
+     * It spans the whole swept path of the frame, not only the event point, so ink erased between two frames does not
+     * stay painted from a stale tile. Only that box is cleared and redrawn, with just the strokes that can paint into
+     * it, so an erase frame no longer re-rasterizes every stroke of the neighbouring tiles on the UI thread. A pixel
+     * inside the box is redrawn from every stroke that reaches it, in document order: the same pixels as a fresh tile.
      */
     private fun dropTilesIn(bounds: DoubleArray) {
         tileEpoch += 1
-        val margin = TILE_PAGE.toDouble()
-        val stale = tiles.keys.filter { key ->
-            val x = (key shr 32).toInt()
-            val y = (key and 0xffffffffL).toInt()
-            bounds[2] + margin >= x && bounds[0] - margin <= x + TILE_PAGE && bounds[3] + margin >= y && bounds[1] - margin <= y + TILE_PAGE
+        val current = session
+        if (current == null) {
+            invalidateTiles()
+            return
         }
-        for (key in stale) tiles.remove(key)?.recycle()
+        val margin = 4.0
+        val left = bounds[0] - margin
+        val top = bounds[1] - margin
+        val right = bounds[2] + margin
+        val bottom = bounds[3] + margin
+        val strokes = current.document.strokes
+        val boxes = tileBounds.table(strokes)
+        val raster = ch.fasrv.fanotes.desk.committedRasterScale(cacheScale)
+        val side = ch.fasrv.fanotes.desk.tileBitmapSide(TILE_PAGE, raster)
+        val pageWidth = current.document.sourceWidth
+        val pageHeight = current.document.sourceHeight
+        val boxX = kotlin.math.floor(left).toInt()
+        val boxY = kotlin.math.floor(top).toInt()
+        val boxSide = kotlin.math.ceil(max(right - boxX, bottom - boxY)).toInt().coerceAtLeast(1)
+        var reaching: IntArray? = null
+        var reachCount = 0
+        val iterator = tiles.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val x = (entry.key shr 32).toInt()
+            val y = (entry.key and 0xffffffffL).toInt()
+            if (right < x || left > x + TILE_PAGE || bottom < y || top > y + TILE_PAGE) continue
+            // A tile no stroke reached stays empty: erasing only removes ink.
+            val bitmap = entry.value ?: continue
+            if (bitmap.isRecycled || bitmap.width != side || bitmap.height != side) {
+                bitmap.recycle()
+                iterator.remove()
+                continue
+            }
+            if (reaching == null) {
+                reaching = IntArray(strokes.size)
+                for (index in strokes.indices) {
+                    val box = boxes[index] ?: continue
+                    if (ch.fasrv.fanotes.desk.boundsNearTile(box, pageWidth, pageHeight, ch.fasrv.fanotes.desk.tileStrokePad(strokes[index]), boxX, boxY, boxSide)) reaching[reachCount++] = index
+                }
+            }
+            val tileCanvas = Canvas(bitmap)
+            tileCanvas.translate(-x * raster, -y * raster)
+            tileCanvas.scale(raster, raster)
+            tileCanvas.save()
+            tileCanvas.clipRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            tileCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            for (at in 0 until reachCount) {
+                val stroke = strokes[reaching[at]]
+                if (!intersectsTile(stroke, boxes[reaching[at]], current, x, y, TILE_PAGE)) continue
+                drawStroke(tileCanvas, stroke, 1f)
+            }
+            tileCanvas.restore()
+        }
     }
 
     private fun settleZoom() {
