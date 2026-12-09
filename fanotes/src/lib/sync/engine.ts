@@ -63,7 +63,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, newKdf, parseKdfMemory, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, KDF_ITERATIONS, newKdf, shouldUpgradeKdf, parseKdfMemory, rememberedKdf, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -1488,6 +1488,53 @@ export class SyncEngine {
     await this.signInWith({ v: 1, accountId: result.accountId, deviceId: result.deviceId, token: result.token, expiresAt: result.expiresAt, email: result.email ?? '', username: result.username ?? null, credential: result.credential, vaultSecret: toBase64(secret) })
     secret.fill(0)
     this.log('info', `Angemeldet als ${label}. Die Notizen des Kontos werden geholt.`)
+    if (result.credential === 'password' && shouldUpgradeKdf(kdf.iterations)) this.startKdfUpgrade(password, result.accountId, [normalized.toLowerCase(), result.username, result.email])
+  }
+
+  private kdfUpgrade: Promise<void> | null = null
+
+  /** Resolves when a running key-derivation upgrade (started by a password sign-in) has finished. */
+  async kdfUpgradeSettled() { await this.kdfUpgrade?.catch(() => undefined) }
+
+  /**
+   * An account still on an older iteration count gets today's one right after a sign-in with its password, by the
+   * change-password flow with the SAME password: a fresh salt and KDF_ITERATIONS, the same vault key re-wrapped
+   * (no note is re-encrypted). The password is only held by this call. Any failure is silent and changes nothing;
+   * the next sign-in tries again. Never runs twice at once.
+   */
+  private startKdfUpgrade(password: string, accountId: string, names: Array<string | null | undefined>) {
+    if (this.kdfUpgrade) return
+    const run = (async () => {
+      try {
+        if (this.session?.accountId !== accountId) return
+        if (await this.rekeyPassword(password, password, names, true)) this.log('info', 'Die Passwort-Verschlüsselung des Kontos wurde auf den aktuellen Stand gebracht.')
+      } catch (error) {
+        this.log('warn', `Die Schlüsselableitung konnte nicht aktualisiert werden (${error instanceof SyncApiError ? `Server ${error.status}` : 'Fehler'}); nächster Versuch bei der nächsten Anmeldung.`)
+      }
+    })()
+    const tracked = run.finally(() => { if (this.kdfUpgrade === tracked) this.kdfUpgrade = null })
+    this.kdfUpgrade = tracked
+  }
+
+  /**
+   * Derives the keys for the current and the new secret, re-wraps the vault key for the new one and sends both to
+   * the server. With `onlyIfOlder` it returns false, without sending anything, when the server already names a
+   * count at today's default.
+   */
+  private async rekeyPassword(currentSecret: string, nextSecret: string, names: Array<string | null | undefined> = [], onlyIfOlder = false) {
+    if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
+    const session = this.session
+    const currentKdf = await this.preloginKdf(this.loginIdentifier())
+    if (onlyIfOlder && !shouldUpgradeKdf(currentKdf.iterations)) return false
+    const current = await deriveFromPassword(currentSecret, currentKdf)
+    const kdf = newKdf()
+    const next = await deriveFromPassword(nextSecret, kdf)
+    const vaultKeyWrap = await wrapVaultSecret(fromBase64(this.vaultSecretBase64), next.wrappingKey)
+    await this.api.changePassword(session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap })
+    // Accepted: this device now expects at least the new count for the account.
+    this.pendingKdf = { name: (session.username ?? session.email ?? '').trim().toLowerCase(), iterations: KDF_ITERATIONS }
+    await this.rememberKdfOf([session.username, session.email, ...names])
+    return true
   }
 
   /** Signs in again on a device that holds the account's device key. */
@@ -1542,7 +1589,7 @@ export class SyncEngine {
   private async preloginKdf(identifier: { email?: string; username?: string }) {
     const { kdf } = await this.api.prelogin(identifier)
     const name = (identifier.username ?? identifier.email ?? '').trim().toLowerCase()
-    if (isKdfDowngrade(kdf, (await this.readKdfMemory()).accounts[name] ?? 0)) {
+    if (isKdfDowngrade(kdf, rememberedKdf(await this.readKdfMemory(), name))) {
       this.log('warn', KDF_DOWNGRADE_MESSAGE)
       throw new Error(KDF_DOWNGRADE_MESSAGE)
     }
@@ -1751,12 +1798,7 @@ export class SyncEngine {
     if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
     const problem = passwordProblems(nextPassword)
     if (problem) throw new Error(problem)
-    const currentKdf = await this.preloginKdf(this.loginIdentifier())
-    const current = await deriveFromPassword(await this.accountSecret(currentPassword || undefined), currentKdf)
-    const kdf = newKdf()
-    const next = await deriveFromPassword(nextPassword, kdf)
-    const vaultKeyWrap = await wrapVaultSecret(fromBase64(this.vaultSecretBase64), next.wrappingKey)
-    await this.api.changePassword(this.session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap })
+    await this.rekeyPassword(await this.accountSecret(currentPassword || undefined), nextPassword)
     if (this.session.credential === 'device-key') {
       // The password replaces the device key: the account now opens anywhere with it.
       const stored = await this.readDeviceKeys()

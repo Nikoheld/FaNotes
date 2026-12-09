@@ -672,6 +672,53 @@ class SyncEngine(
             secret.fill(0)
         }
         log("info", "Signed in as $label.")
+        if (shouldUpgradeKdf(kdf.iterations)) upgradeKdf(password, listOf(normalized, result.username, result.email))
+    }
+
+    private var upgradingKdf = false
+
+    /**
+     * An account still on an older iteration count gets today's one right after a sign-in with its password, through
+     * the change-password flow with the SAME password: fresh salt, [KDF_ITERATIONS], the same vault key re-wrapped (no
+     * note is re-encrypted). Any failure is silent apart from a short log line and changes nothing; the next
+     * sign-in tries again. The password is only held for this call.
+     */
+    private suspend fun upgradeKdf(password: String, names: List<String?>) {
+        if (upgradingKdf) return
+        upgradingKdf = true
+        try {
+            if (rekeyPassword(password, password, names, onlyIfOlder = true)) log("info", "The account's password hashing was upgraded.")
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            log("warn", "Could not upgrade the key derivation (${if (error is SyncApiError) "server ${error.status}" else "error"}); it is retried at the next sign-in.")
+        } finally {
+            upgradingKdf = false
+        }
+    }
+
+    /**
+     * Derives the keys for the current and the new password, re-wraps the vault key for the new one and sends both.
+     * With [onlyIfOlder] it returns false, sending nothing, when the server already names today's count.
+     */
+    private suspend fun rekeyPassword(currentPassword: String, nextPassword: String, names: List<String?> = emptyList(), onlyIfOlder: Boolean = false): Boolean {
+        val active = session ?: throw IllegalStateException("Nicht angemeldet.")
+        val secretText = vaultSecretBase64 ?: throw IllegalStateException("Nicht angemeldet.")
+        val currentKdf = preloginKdf(active.email)
+        if (onlyIfOlder && !shouldUpgradeKdf(currentKdf.iterations)) return false
+        val current = deriveFromPassword(currentPassword, currentKdf)
+        val kdf = newKdf()
+        val next = deriveFromPassword(nextPassword, kdf)
+        val secret = fromBase64(secretText)
+        try {
+            val wrap = wrapVaultSecret(secret, next.wrappingKey)
+            api.changePassword(active, current.authKey, next.authKey, kdf, wrap)
+        } finally {
+            secret.fill(0)
+        }
+        // Accepted: this device now expects at least the new count for the account.
+        rememberKdf(listOf(active.email) + names, kdf.iterations)
+        return true
     }
 
     /**
@@ -722,20 +769,9 @@ class SyncEngine(
     }
 
     suspend fun changePassword(currentPassword: String, nextPassword: String) = onEngine {
-        val active = session ?: throw IllegalStateException("Nicht angemeldet.")
-        val secretText = vaultSecretBase64 ?: throw IllegalStateException("Nicht angemeldet.")
+        if (session == null || vaultSecretBase64 == null) throw IllegalStateException("Nicht angemeldet.")
         passwordProblems(nextPassword)?.let { throw IllegalArgumentException(it) }
-        val currentKdf = preloginKdf(active.email)
-        val current = deriveFromPassword(currentPassword, currentKdf)
-        val kdf = newKdf()
-        val next = deriveFromPassword(nextPassword, kdf)
-        val secret = fromBase64(secretText)
-        try {
-            val wrap = wrapVaultSecret(secret, next.wrappingKey)
-            api.changePassword(active, current.authKey, next.authKey, kdf, wrap)
-        } finally {
-            secret.fill(0)
-        }
+        rekeyPassword(currentPassword, nextPassword)
         log("info", "Passwort geändert; alle anderen Geräte müssen sich neu anmelden.")
     }
 

@@ -1927,6 +1927,87 @@ class SyncEngineTest {
         }
     }
 
+    private fun registerLegacy300k(server: MemorySyncServer, email: String): SyncKdf {
+        val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+        val derived = deriveFromPassword("correct horse", kdf)
+        val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
+        runBlocking { SyncApi(server).register(email, derived.authKey, kdf, wrap, "Alt", "linux") }
+        return kdf
+    }
+
+    @Test
+    fun theUpgradeDecisionOnlyTriggersBelowTheDefault() {
+        assertTrue(shouldUpgradeKdf(300_000))
+        assertTrue(shouldUpgradeKdf(599_999))
+        assertFalse(shouldUpgradeKdf(600_000))
+        assertFalse(shouldUpgradeKdf(900_000))
+        assertFalse(shouldUpgradeKdf(299_999))
+    }
+
+    /** Names that are members of every plain JS object are ordinary account names (the desktop had a prototype bug). */
+    @Test
+    fun prototypeLikeAccountNamesAreRememberedLikeAnyOther() {
+        for (name in listOf("constructor", "__proto__", "valueof", "tostring")) {
+            val memory = KdfMemory()
+            assertTrue(memory.remember(listOf(name), 600_000))
+            val reloaded = KdfMemory.parse(memory.encode())
+            assertEquals(600_000, reloaded.accounts[name], name)
+            assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw=="), reloaded.accounts[name] ?: 0))
+        }
+    }
+
+    /** Signing in to the 300_000 account upgrades it with the same password; it signs in again at 600_000. */
+    @Test
+    fun aSignInAt300kUpgradesTheAccountAndSignsInAgainAt600k() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            registerLegacy300k(server, "old@example.com")
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(1, server.passwordRequests)
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            engine.logout()
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(1, server.passwordRequests, "no second upgrade at 600_000")
+            // A failed sign-in never upgrades.
+            engine.logout()
+            assertFailsWith<Exception> { engine.login("old@example.com", "wrong password") }
+            assertEquals(1, server.passwordRequests)
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** A failing upgrade leaves the server and the remembered count as they were; the next sign-in retries. */
+    @Test
+    fun aFailedUpgradeChangesNothingAndIsRetriedAtTheNextSignIn() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            registerLegacy300k(server, "old@example.com")
+            server.failPassword = true
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(300_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            assertTrue(engine.state.value.log.any { it.level == "warn" && it.text.contains("Could not upgrade") && !it.text.contains("correct horse") })
+            engine.logout()
+            server.failPassword = false
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+        } finally {
+            engine.close()
+        }
+    }
+
     /** The one real account made with 300_000 iterations keeps signing in; 299_999 never does. */
     @Test
     fun anAccountAtThe300kFloorSignsInAndIsRememberedAtThatCount() = runBlocking {
@@ -1935,10 +2016,9 @@ class SyncEngineTest {
         val engine = engine(SyncApi(server), host, "Tablet")
         val slot = "fanotes-sync-kdf-floor-v1"
         try {
-            val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
-            val derived = deriveFromPassword("correct horse", kdf)
-            val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
-            SyncApi(server).register("old@example.com", derived.authKey, kdf, wrap, "Alt", "linux")
+            registerLegacy300k(server, "old@example.com")
+            // The upgrade fails here, so the account stays at 300_000 and so does the memory.
+            server.failPassword = true
             engine.loginAndSettle("old@example.com", "correct horse")
             assertEquals(SyncStatus.IDLE, engine.state.value.status)
             assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
@@ -3120,6 +3200,10 @@ private class MemorySyncServer : SyncTransport {
     /** Makes prelogin report this iteration count (a server that lowers the key derivation). */
     @Volatile var preloginIterations: Int? = null
 
+    /** Makes the password-change endpoint answer 503 (the key-derivation upgrade must then change nothing). */
+    @Volatile var failPassword = false
+    @Volatile var passwordRequests = 0
+
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
     private val calls = mutableListOf<Call>()
@@ -3393,6 +3477,8 @@ private class MemorySyncServer : SyncTransport {
     }
 
     private fun changePassword(account: Account, request: SyncHttpRequest): SyncHttpResponse {
+        passwordRequests += 1
+        if (failPassword) return json(503, """{"error":"down"}""")
         val body = parseJson(request.body!!.decodeToString()) as JsonValue.Obj
         if (body.string("authKey") != account.authKey) return json(401, """{"error":"unauthorized"}""")
         val kdf = body.obj("kdf") ?: return json(400, """{"error":"kdf"}""")

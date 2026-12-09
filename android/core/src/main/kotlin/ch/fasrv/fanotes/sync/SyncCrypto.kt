@@ -70,6 +70,9 @@ fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").d
 
 fun newKdf(): SyncKdf = SyncKdf(KDF_ALGORITHM, KDF_ITERATIONS, toBase64(randomBytes(16)))
 
+/** True when an account's key derivation is older than today's default and worth upgrading after a sign-in (same rule as `shouldUpgradeKdf` in crypto.ts). */
+fun shouldUpgradeKdf(iterations: Int): Boolean = iterations in KDF_MIN_ITERATIONS until KDF_ITERATIONS
+
 fun isValidKdf(kdf: SyncKdf): Boolean =
     kdf.algorithm == KDF_ALGORITHM && kdf.iterations in KDF_MIN_ITERATIONS..KDF_MAX_ITERATIONS && kdf.salt.length >= 20
 
