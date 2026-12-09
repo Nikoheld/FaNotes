@@ -14,7 +14,7 @@ export type HyperlinkAt = { href: string; from: number; to: number }
 
 type LinkEntry = { relativePath: string; kind: 'file' | 'folder'; children?: LinkEntry[] }
 
-const LINKABLE_FILE = /\.(md|markdown|pdf|docx|pptx|story)$/iu
+const LINKABLE_FILE = /\.(md|markdown|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu
 const NOTE_EXTENSION = /\.(md|markdown|famd|pdf)$/iu
 const MAX_HREF = 2048
 const MAX_PAGE = 100_000

@@ -5459,6 +5459,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 /* Word / PowerPoint files in the tree and the notice above a PDF note converted from one. */
 .file-tree__office.is-word { color: #2b6cb8; }
 .file-tree__office.is-powerpoint { color: #c4562a; }
+.file-tree__office.is-excel { color: #1f7a45; } /* theme-ok: Excel brand colour, like Word/PowerPoint above */
 .office-busy {
   position: fixed; z-index: 410; left: 50%; bottom: 40px; transform: translateX(-50%);
   display: flex; align-items: center; gap: 8px; max-width: min(520px, calc(100vw - 32px));

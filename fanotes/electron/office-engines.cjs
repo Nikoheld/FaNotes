@@ -13,9 +13,19 @@ const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { pathToFileURL } = require('node:url')
 
+// `builtin` marks the formats the built-in renderer reads (OOXML only); `com` the ones Word/PowerPoint open through COM.
+// Spreadsheets have no COM script: LibreOffice is their only engine.
 const OFFICE_KINDS = Object.freeze({
-  '.docx': { kind: 'word', label: 'Word', nameSuffix: 'Word' },
-  '.pptx': { kind: 'powerpoint', label: 'PowerPoint', nameSuffix: 'PowerPoint' },
+  '.docx': { kind: 'word', label: 'Word', nameSuffix: 'Word', builtin: true },
+  '.doc': { kind: 'word', label: 'Word', nameSuffix: 'Word', builtin: false },
+  '.rtf': { kind: 'word', label: 'Word', nameSuffix: 'Word', builtin: false },
+  '.odt': { kind: 'word', label: 'Word', nameSuffix: 'Word', builtin: false },
+  '.pptx': { kind: 'powerpoint', label: 'PowerPoint', nameSuffix: 'PowerPoint', builtin: true },
+  '.ppt': { kind: 'powerpoint', label: 'PowerPoint', nameSuffix: 'PowerPoint', builtin: false },
+  '.odp': { kind: 'powerpoint', label: 'PowerPoint', nameSuffix: 'PowerPoint', builtin: false },
+  '.xlsx': { kind: 'excel', label: 'Excel', nameSuffix: 'Excel', builtin: false },
+  '.xls': { kind: 'excel', label: 'Excel', nameSuffix: 'Excel', builtin: false },
+  '.ods': { kind: 'excel', label: 'Excel', nameSuffix: 'Excel', builtin: false },
 })
 const ENGINE_TIMEOUT_MS = 120_000
 const SRC_VAR = 'FANOTES_OFFICE_SRC'
@@ -158,12 +168,14 @@ function findSoffice({ platform = process.platform, env = process.env, exists = 
  * Ordered engine list for one document kind. `FANOTES_OFFICE_ENGINE` (builtin,
  * libreoffice, com) narrows it, which is how tests pin an engine.
  */
-function planEngines({ kind, platform = process.platform, soffice = null, env = process.env, disabled = new Set() } = {}) {
+function planEngines({ kind, extension = null, platform = process.platform, soffice = null, env = process.env, disabled = new Set() } = {}) {
   const forced = String(env.FANOTES_OFFICE_ENGINE ?? '').toLowerCase()
   const plan = []
   if (platform === 'win32' && (kind === 'word' || kind === 'powerpoint') && (!forced || forced === 'com') && !disabled.has('com')) plan.push('com')
   if (soffice && (!forced || forced === 'libreoffice') && !disabled.has('libreoffice')) plan.push('libreoffice')
-  if (!forced || forced === 'builtin' || plan.length === 0) plan.push('builtin')
+  // Only .docx/.pptx can be drawn by the built-in renderer; every other format needs a real office suite.
+  const builtinCan = extension === null || OFFICE_KINDS[String(extension).toLocaleLowerCase('en-US')]?.builtin === true
+  if (builtinCan && (!forced || forced === 'builtin' || plan.length === 0)) plan.push('builtin')
   return plan
 }
 

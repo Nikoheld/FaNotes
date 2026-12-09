@@ -10,7 +10,7 @@ export const isImageSourcePath = (value) => typeof value === 'string' && IMAGE_S
 export function parseOfficeSource(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const source = typeof value.path === 'string' ? value.path.trim() : ''
-  if (!source || source.length > 1024 || /[\0]/u.test(source) || !(/\.(docx|pptx)$/iu.test(source) || isImageSourcePath(source))) return null
+  if (!source || source.length > 1024 || /[\0]/u.test(source) || !(/\.(docx?|rtf|odt|pptx?|odp|xlsx?|ods)$/iu.test(source) || isImageSourcePath(source))) return null
   const size = Number(value.size)
   const mtimeMs = Number(value.mtimeMs)
   if (!Number.isFinite(size) || size < 0 || !Number.isFinite(mtimeMs) || mtimeMs < 0) return null
