@@ -217,7 +217,22 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
     if (device.expired?.(url, init)) return new Response(JSON.stringify({ error: 'Die Anmeldung ist abgelaufen.' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
     if (device.slowPut && (init.method ?? 'GET') === 'PUT') await new Promise((resolve) => setTimeout(resolve, device.slowPut))
     if (device.onPut && (init.method ?? 'GET') === 'PUT') { const run = device.onPut; device.onPut = null; run() }
-    const response = await nodeFetch(input, init)
+    // A refusal the real server sends in a state this test cannot reach otherwise: `{ reason, base }` answers the next
+    // upload with a 409 whose current entry has not advanced past the upload's base revision.
+    if (device.fakeRefusal && (init.method ?? 'GET') === 'PUT' && /\/sync\/files\/[a-f0-9]{64}$/u.test(url)) {
+      const { reason } = device.fakeRefusal
+      device.fakeRefusal = null
+      const id = url.split('/').pop()
+      const revision = Number(new Headers(init.headers).get('If-Match'))
+      const entry = { id, revision, deleted: false, size: 1, sha256: null, meta: null, updatedAt: null, deviceId: null }
+      log.push({ device: name, method: 'PUT', file: true, status: 409 })
+      return new Response(JSON.stringify({ error: 'refused', entry, ...(reason ? { reason } : {}) }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+    }
+    let response = await nodeFetch(input, init)
+    if (device.dropChanges && /\/sync\/changes\?/u.test(url)) {
+      const page = await response.json()
+      response = new Response(JSON.stringify({ ...page, entries: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
     // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
     if ((init.method ?? 'GET') === 'PUT' && device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
@@ -754,6 +769,52 @@ await check('beta8-11: "keep the copy" does not replace an original that was edi
   assert.equal(result.status, 'changed', result.message)
   assert.equal(a.text('Mitten.md'), '# K\n\nLinux\nnoch ein Satz\n', 'the newer edit is still there')
   assert.equal(a.copies().length, 1, 'the conflict copy stays')
+})
+
+await check('guard: a 409 that is stale (not the shrink guard) never puts the server copy over a newer local note', async () => {
+  const [a] = await world(['Linux'])
+  a.put('Notiz.md', '# Notiz\n\neins\nzwei\ndrei\n')
+  await a.sync()
+  a.put('Notiz.md', '# Notiz\n\neins\nzwei\ndrei\nvier, neu und nur hier\n')
+  a.fakeRefusal = { reason: 'stale' }
+  await a.sync()
+  assert.equal(a.text('Notiz.md'), '# Notiz\n\neins\nzwei\ndrei\nvier, neu und nur hier\n', 'the newer local text stays the note')
+  assert.deepEqual(a.copies(), [], 'no conflict copy was needed')
+  await a.sync()
+  assert.equal(a.text('Notiz.md'), '# Notiz\n\neins\nzwei\ndrei\nvier, neu und nur hier\n')
+})
+
+await check('guard: a refusal without a reason from an older server at the base revision is still the shrink guard', async () => {
+  const [a] = await world(['Linux'])
+  const long = `# Notiz\n\n${'zeile\n'.repeat(900)}`
+  a.put('Notiz.md', long)
+  await a.sync()
+  a.put('Notiz.md', '# Notiz\n\nkurz\n')
+  a.fakeRefusal = { reason: null }
+  await a.sync()
+  assert.equal(a.text('Notiz.md'), long, 'the server copy is back')
+  assert.equal(a.copies().length, 1, 'the short file is kept beside it')
+})
+
+await check('guard: a refused restore over a blank server copy keeps the shortened local note pending', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  const long = `# Notiz\n\n${'zeile\n'.repeat(900)}`
+  a.put('Notiz.md', long)
+  await a.sync()
+  await b.sync()
+  b.engine.markCleared('Notiz.md')
+  b.put('Notiz.md', '')
+  await b.sync()
+  // The Linux device has not heard of the clear yet and shortens the note (a severe shrink: restored, not uploaded).
+  a.dropChanges = true
+  a.put('Notiz.md', '# Notiz\n\nkurz\n')
+  await a.sync()
+  a.dropChanges = false
+  await a.sync()
+  await a.sync()
+  await b.sync()
+  assert.equal(a.text('Notiz.md'), '# Notiz\n\nkurz\n', 'the shortened note is still the local one')
+  assert.equal(b.text('Notiz.md'), '# Notiz\n\nkurz\n', 'and it reached the other device')
 })
 
 console.log(`check-sync-conflicts: ok (${passed} checks)`)

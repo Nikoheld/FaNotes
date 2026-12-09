@@ -3164,10 +3164,10 @@ export class SyncEngine {
           throw error
         }
         const current = error.entry && error.entry.id === id ? error.entry : null
-        // The base was current, so the server refused the body itself as empty or
-        // collapsed (older servers send no reason). Sending it again cannot help:
-        // keep this file beside the note and put the server copy back.
-        if (error.guarded || (current && !current.deleted && current.revision === baseRevision)) {
+        // The server refused the body itself as empty or collapsed (it says so with reason 'guard'; older servers send
+        // no reason and the base was current). Sending it again cannot help: keep this file beside the note and put
+        // the server copy back. A 'stale' refusal with an unadvanced entry is not this: it takes the conflict path below.
+        if (error.guarded || (error.reason === null && current && !current.deleted && current.revision === baseRevision)) {
           if (storyShrinkable && base && !storyClear && attempt === 0) {
             // The server's guard counts encrypted bytes; check the story file the same way as above.
             const verdict = await this.judgeStoryShrink(entry, { ...base, revision: current?.revision ?? base.revision }, raw)
@@ -3298,6 +3298,14 @@ export class SyncEngine {
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
+      // The server copy is blank too. A blank local file has nothing to lose and is tracked as it is, so it is not sent
+      // again. A local file that still holds text must not be recorded as synced (the next cycle would call it
+      // unchanged and a later remote change would overwrite it): the base becomes the server's blank revision, so
+      // the next cycle sends this file over it (no content to protect there) instead of restoring again.
+      if (noteSyncKind(entry.path, localBytes) === 'present') {
+        this.state.files[entry.path] = { id: base.id, revision: download.revision, sha256: await sha256Hex(plain), size: plain.byteLength, mtimeMs: 0, blank: true }
+        return 'skipped'
+      }
       const identityBytes = identitySyncBytes(entry.path, localBytes)
       this.state.files[entry.path] = {
         ...base,
