@@ -33,4 +33,11 @@ class MarkdownBracketTest {
         assertTrue(bracketHighlight("fn()", 2)?.matched == true)
         assertFalse(bracketHighlight("(]", 1)?.matched == true)
     }
+
+    @Test
+    fun jumpsFromACaretBesideAnInnerBracketThatTheFirstLookupsMiss() {
+        // Caret between "x" and ")": only the fourth lookup (the bracket after the caret) finds the partner.
+        assertEquals(1, matchingBracketJump("(x)", 2, 2)?.selectionStart)
+        assertEquals(3, matchingBracketJump("fn(a)", 4, 4)?.selectionStart)
+    }
 }
