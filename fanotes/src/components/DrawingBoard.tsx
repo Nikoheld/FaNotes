@@ -130,7 +130,7 @@ import type {
   RecognitionResources,
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
-import { decodeInkHistory, encodeInkHistory, pushInkUndoStep, trimUnreplayableHistory, type EncodedInkHistory } from '../lib/inkHistory'
+import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile, snapStrokeToShape } from '../lib/shapeSnap'
 import {
@@ -8875,8 +8875,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const now = new Date().toISOString()
     // Section moves and resizes are replayed from an in-memory step that a reopened note does not have: keep
     // only the history after the newest one, so Ctrl+Z never spends a step that moves nothing.
-    const replayable = trimUnreplayableHistory(undoRef.current, redoRef.current, (entry) => resizeStepsRef.current.has(entry))
-    const inkHistory = encodeInkHistory(strokesRef.current, replayable.undo, replayable.redo)
+    // An emptied page always stores a step, or Main takes it for a page that never loaded and keeps the old file.
+    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current, redoRef.current, (entry) => resizeStepsRef.current.has(entry))
     // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
     // where the loaded page had it, so is its layout.
     const pdfSaved = pdfSavedInkRef.current
