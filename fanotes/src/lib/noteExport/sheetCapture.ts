@@ -5,6 +5,7 @@
  */
 import type { NoteTextField } from '../noteTextField'
 import type { SheetField, SheetImage, SheetText } from './inkPdf'
+import { formBoxPx, type FormBoxPx } from '../pdfForm/fit'
 import type { WorksheetExportItem } from './worksheetExport'
 
 /** Camera zoom of the sheet: painted height over layout height. */
@@ -26,7 +27,14 @@ const relative = (rect: DOMRect, paperRect: DOMRect, zoom: number) => ({
 })
 
 /** A text box with a place on this sheet. */
-export type CapturedField = SheetField & { page: number; side?: boolean; boxLeft: number; boxTop: number }
+export type CapturedField = SheetField & {
+  page: number
+  side?: boolean
+  boxLeft: number
+  boxTop: number
+  /** The box is fitted to a form field of its PDF page: the field's place and font size in sheet px. */
+  form?: FormBoxPx
+}
 
 export const captureTextFields = (
   paper: HTMLElement,
@@ -43,6 +51,11 @@ export const captureTextFields = (
     const rect = relative(element.getBoundingClientRect(), paperRect, zoom)
     if (!(rect.width > 0)) continue
     const fontSize = Number.parseFloat(getComputedStyle(area).fontSize) || field.fontSize
+    // A fitted box is laid out from its page, like on screen (the element only covers the typed text).
+    const pageElement = field.form && element.classList.contains('is-form')
+      ? paper.querySelector<HTMLElement>(`[data-pdf-page="${field.page}"]`)
+      : null
+    const pageRect = pageElement ? relative(pageElement.getBoundingClientRect(), paperRect, zoom) : null
     out.push({
       id: field.id,
       left: rect.left,
@@ -57,6 +70,9 @@ export const captureTextFields = (
       ...(element.dataset.side ? { side: true } : {}),
       boxLeft: rect.left,
       boxTop: rect.top,
+      ...(field.form && pageRect && pageRect.width > 0 && pageRect.height > 0
+        ? { form: formBoxPx(field.form, pageRect.width, pageRect.height, pageRect.left, pageRect.top) }
+        : {}),
     })
   }
   return out

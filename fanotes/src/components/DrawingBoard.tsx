@@ -9274,7 +9274,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokes: exportStrokes(),
       smoothing: settings.smoothing,
       pages: capturePdfPageBoxes(paper),
-      fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text })),
+      fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text, ...(field.form ? { form: field.form } : {}) })),
     }
   }), [exportStrokes, runOpenSheet, settings.smoothing, title])
 
