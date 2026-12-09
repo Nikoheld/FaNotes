@@ -128,6 +128,7 @@ import { addonIndexCache } from './lib/addons/indexCache'
 import { parseAddonSource } from './lib/addons/registry'
 import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine, type ConflictBusyReason } from './lib/sync/engine'
+import type { ConflictKeep } from './lib/sync/conflicts'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
 import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
@@ -3651,7 +3652,11 @@ export default function App({ startupBootstrap }: AppProps) {
     await refreshTree()
     const stories = new Set([...written, ...removed].flatMap((path) => /^(.+?\.story)\//iu.exec(path)?.[1] ?? []))
     if (stories.size) void import('./lib/docSearch/service').then(({ docSearch }) => { for (const story of stories) docSearch.notifyStoryChanged(story) })
-    for (const path of removed) {
+    // A `.fanote` is open under its logical path (`A/X.md`, `A/X.famd`): its tab follows the archive.
+    const openNotesOf = (path: string) => (/\.fanote$/iu.test(path)
+      ? syncPathNotes(path).map((entry) => entry.notePath).filter((notePath) => tabsRef.current.some((tab) => tab.path === notePath))
+      : [path])
+    for (const path of new Set(removed.flatMap(openNotesOf))) {
       if (!tabsRef.current.some((tab) => tab.path === path)) continue
       setTabs((current) => current.filter((tab) => tab.path !== path))
       setSplitPath((current) => current === path ? null : current)
@@ -3671,24 +3676,48 @@ export default function App({ startupBootstrap }: AppProps) {
         await putHandwritingLabels(bundle.labels as Awaited<ReturnType<typeof getImportedLabels>>).catch(() => undefined)
       }
     }
+    // An archive holds the note's ink as well: its open board reloads with the text.
+    const archiveTouched = new Set<string>()
     for (const path of written) {
       for (const tab of tabsRef.current) {
         if (tab.path === path || companionNotePath(tab.path, '.famd') === path) touched.add(tab.path)
       }
+      if (/\.fanote$/iu.test(path)) for (const notePath of openNotesOf(path)) { touched.add(notePath); archiveTouched.add(notePath) }
     }
     for (const path of touched) {
       const famdPath = companionNotePath(path, '.famd')
-      await reloadCleanTab(path, written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))
+      await reloadCleanTab(path, archiveTouched.has(path) || written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))
     }
-  }, [reloadCleanTab, refreshTree])
+  }, [reloadCleanTab, refreshTree, syncPathNotes])
 
   /** A conflict resolution replaced an open note's files: its tab, statistics and drawing board take them from disk. */
-  const reloadAfterConflict = useCallback(async (paths: string[]) => {
-    const notes = new Set(paths.flatMap((path) => syncPathNotes(path).map((entry) => entry.notePath)))
-    for (const notePath of notes) {
-      if (tabsRef.current.some((tab) => tab.path === notePath)) await reloadCleanTab(notePath, true)
+  const reloadAfterConflict = useCallback(async ({ keep, pairs, written }: { keep: ConflictKeep; pairs: Array<{ path: string; copyPath: string }>; written: string[] }) => {
+    const isOpen = (notePath: string) => tabsRef.current.some((tab) => tab.path === notePath)
+    const stemOf = (path: string) => path.replace(/\.[^./]+$/u, '')
+    let reopen: string | null = null
+    for (const [index, pair] of pairs.entries()) {
+      // The copy's file is gone (kept as the note, removed, or renamed): its tab must not stay on it, or its board would
+      // save new ink into a file of that name again, beside the note. It was saved before the resolution.
+      const holder = keep === 'both' ? (written[index] ?? pair.path) : pair.path
+      for (const copyTab of syncPathNotes(pair.copyPath).map((entry) => entry.notePath).filter(isOpen)) {
+        const destination = `${stemOf(holder)}${copyTab.slice(stemOf(copyTab).length)}`
+        if (activePathRef.current === copyTab) reopen = destination
+        tabsRef.current = tabsRef.current.filter((tab) => tab.path !== copyTab)
+        setTabs((current) => current.filter((tab) => tab.path !== copyTab))
+        if (splitPathRef.current === copyTab) splitPathRef.current = null
+        setSplitPath((current) => (current === copyTab ? null : current))
+        if (activePathRef.current === copyTab) {
+          activePathRef.current = tabsRef.current[0]?.path ?? null
+          setActivePath(activePathRef.current)
+        }
+      }
+      // The chosen version replaced the note: its tab, statistics and board take it from disk.
+      if (keep === 'copy') {
+        for (const notePath of syncPathNotes(pair.path).map((entry) => entry.notePath).filter(isOpen)) await reloadCleanTab(notePath, true)
+      }
     }
-  }, [reloadCleanTab, syncPathNotes])
+    if (reopen) await openNote(reopen)
+  }, [openNote, reloadCleanTab, syncPathNotes])
 
   const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict })
   syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, reloadAfterConflict }
@@ -3752,7 +3781,7 @@ export default function App({ startupBootstrap }: AppProps) {
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
       prepareConflict: (paths) => syncDepsRef.current.prepareConflictFiles(paths),
       conflictBusy: (path) => syncDepsRef.current.conflictBusyReason(path),
-      afterConflict: (paths) => syncDepsRef.current.reloadAfterConflict(paths),
+      afterConflict: (change) => syncDepsRef.current.reloadAfterConflict(change),
       appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',

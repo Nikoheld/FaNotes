@@ -130,7 +130,7 @@ try {
       renderer.saves += 1
     },
     conflictBusy: (file) => (file !== renderer.open ? null : renderer.hold ? 'hold' : renderer.unsaved !== null ? 'unsaved' : null),
-    afterConflict: async (paths) => { renderer.reloaded.push(...paths) },
+    afterConflict: async (change) => { renderer.reloaded.push(`${change.keep}:${change.pairs.map((pair) => `${pair.path}|${pair.copyPath}`).join(',')}`) },
   })
   const tabletHost = createHost('Tablet')
   const tablet = new SyncEngine(new SyncApi(ORIGIN))
@@ -193,7 +193,7 @@ try {
     assert.equal(result.status, 'resolved', result.message)
     assert.deepEqual(laptopHost.bytes(NOTE), copyBytes, 'the kept version is byte for byte the one chosen')
     assert.equal(laptopHost.bytes(group.pairs[0].copyPath), null, 'the copy is gone')
-    assert.deepEqual(renderer.reloaded, [NOTE], 'the open tab and board are told to reload from the new file')
+    assert.deepEqual(renderer.reloaded, [`copy:${NOTE}|${group.pairs[0].copyPath}`], 'the app is told: the note was replaced (tab and board reload), the copy is gone (its tab moves to the note)')
     await syncBoth()
     assert.deepEqual(await contentOf(tabletHost.bytes(NOTE)), await contentOf(copyBytes), 'and the other device agrees')
     await settle(group)
@@ -208,7 +208,7 @@ try {
     assert.equal(result.status, 'resolved', result.message)
     assert.deepEqual(laptopHost.bytes(NOTE), mine, 'nothing local was replaced')
     assert.equal(laptopHost.bytes(group.pairs[0].copyPath), null)
-    assert.deepEqual(renderer.reloaded, [], 'no reload when nothing was replaced')
+    assert.deepEqual(renderer.reloaded, [`original:${NOTE}|${group.pairs[0].copyPath}`], 'the app is told the copy is gone (a tab on it closes)')
     await settle(group)
   })
 

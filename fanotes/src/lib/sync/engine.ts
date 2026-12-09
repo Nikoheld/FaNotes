@@ -177,8 +177,11 @@ export type SyncEngineOptions = {
    * Missing: `isPathBusy` decides, as `unsaved`.
    */
   conflictBusy?: (path: string) => ConflictBusyReason | null
-  /** After a resolution replaced local files of an open note: reload its tab and drawing board from disk. */
-  afterConflict?: (paths: string[]) => Promise<void>
+  /**
+   * After a resolution: the app reloads open notes whose files were replaced and moves tabs of removed conflict copies
+   * to the note that holds their content now (`written`: files written, e.g. the renamed copy of `both`).
+   */
+  afterConflict?: (change: { keep: ConflictKeep; pairs: Array<{ path: string; copyPath: string }>; written: string[] }) => Promise<void>
   /** Folders that stay on this device. The rest of the vault still syncs. */
   excludedPrefixes?: () => readonly string[]
   /** The personal handwriting model is a separate encrypted blob. Off by default. */
@@ -3777,6 +3780,7 @@ export class SyncEngine {
       throw new Error('Die Originaldatei fehlt. Behalte die Kopie oder beide Fassungen.')
     }
     const changed = { status: 'changed' as const, message: 'Eine der beiden Fassungen hat sich inzwischen geändert. Vergleiche sie bitte noch einmal.' }
+    let appliedWritten: string[] = []
     const outcome = await this.exclusive(async () => {
       const session = this.session
       const host = this.host
@@ -3816,6 +3820,7 @@ export class SyncEngine {
         const now = this.options?.now?.() ?? Date.now()
         const written: string[] = []
         const removed: string[] = []
+        appliedWritten = written
 
         if (keep === 'copy') {
           const chosen = new Map<string, Uint8Array>()
@@ -3846,7 +3851,7 @@ export class SyncEngine {
           // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
           for (const pair of group.pairs) {
             const seen = await host.read(pair.path).catch(() => null)
-            if (this.conflictBusy(pair.path) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
+            if (this.conflictBusy(pair.path) || this.conflictBusy(pair.copyPath) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
               await this.revertChosen(uploaded, now)
               return changed
             }
@@ -3913,10 +3918,11 @@ export class SyncEngine {
         void this.listConflicts().catch(() => undefined)
       }
     })
-    // The chosen version replaced the note here: an open tab and drawing board take it from disk now, so the
-    // board's session (the replaced ink) can never be saved back over it.
-    if (outcome.status === 'resolved' && keep === 'copy' && this.options?.afterConflict) {
-      await this.options.afterConflict(group.pairs.map((pair) => pair.path)).catch((error) => {
+    // The chosen version replaced the note here: an open tab and drawing board take it from disk now, so the board's
+    // session (the replaced ink) can never be saved back over it. A tab of the removed copy moves to the note that
+    // holds its content now; its board would otherwise save new ink into a file the resolution removed.
+    if (outcome.status === 'resolved' && this.options?.afterConflict) {
+      await this.options.afterConflict({ keep, pairs: group.pairs.map(({ path, copyPath }) => ({ path, copyPath })), written: [...appliedWritten] }).catch((error) => {
         this.log('warn', `Konflikt „${group.title}“: die geöffnete Notiz konnte nicht neu geladen werden (${error instanceof Error ? error.message : String(error)}).`)
       })
     }
