@@ -19,6 +19,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, MAX_PDF_BYTES, ROOM_NAME } from './class-timetables.mjs'
 import { accountAcceptsAuthKey, loadSyncAccountByEmail, syncAuthStamp, syncPreloginKdf } from './sync-api.mjs'
 import { prepareGradeNotifications, unrevealedGradeIds, webGradeView, webGradeHistoryView } from './schulnetz-logic.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 import { createServiceLog } from './service-log.mjs'
 import { parsePushSubscription, pushEndpointHost } from './web-push.mjs'
 
@@ -847,10 +848,8 @@ export const createKantiWebApi = (options = {}) => {
 
   const requestHost = (request) => String(request.headers['x-forwarded-host'] || request.headers.host || '')
     .split(',')[0].trim().toLowerCase().replace(/:\d+$/u, '')
-  const clientAddress = (request) => {
-    const forwarded = request.headers['x-real-ip']
-    return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket?.remoteAddress || 'unknown'
-  }
+  // The same key every other API limits by: an IPv6 client is its /64, X-Real-IP counts only from the local proxy.
+  const clientAddress = (request) => rateClientKey(request)
 
   const cookie = (name, value, maxAgeSeconds) => `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Strict`
   const clearCookie = (name) => `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`

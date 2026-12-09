@@ -685,6 +685,38 @@ await test('account-level undo (allArchives): every archive goes back, also rena
   await fsp.rm(other, { recursive: true, force: true })
 })
 
+await test('a retried conversion (verify failed once, state back to planned) keeps an archive the user edited meanwhile; the legacy bytes go to a Konflikt archive', async () => {
+  const { root } = await fresh()
+  const file = path.join(root, 'Zelle.fanote')
+  const original = store.readFanoteFile
+  let hits = 0
+  store.readFanoteFile = async (target, ...rest) => {
+    if (path.basename(String(target)) === 'Zelle.fanote' && hits === 0) {
+      hits += 1
+      // The verify read of the first try: the user edits the live note in this window, then the verify fails transiently.
+      const { archive } = await original(target, ...rest)
+      const entries = await archive.readAll()
+      entries.set('note.md', utf8('# Zelle\n\nNEU bearbeitet im Fenster\n'))
+      const edited = await core.writeFanote({ kind: 'markdown', title: 'Zelle', created: archive.manifest.created, modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+      await fsp.writeFile(target, edited.bytes)
+      throw Object.assign(new Error('transient read failure'), { code: 'EIO' })
+    }
+    return original(target, ...rest)
+  }
+  let result
+  const converter = converterFor()
+  try { result = await converter.convertVault(root) } finally { store.readFanoteFile = original }
+  assert.equal(hits, 1)
+  assert.equal(result.finished, true)
+  assert.equal(await (await store.readFanoteFile(file)).archive.readText('note.md'), '# Zelle\n\nNEU bearbeitet im Fenster\n', 'the edited archive stays the live note')
+  const files = await walkFiles(root, '', BOOKKEEPING)
+  const konflikt = files.filter((name) => /^Zelle \(Konflikt Testgerät .*\)\.fanote$/u.test(name))
+  assert.equal(konflikt.length, 1, `legacy version kept as a Konflikt archive: ${files.join(', ')}`)
+  assert.equal(await (await store.readFanoteFile(path.join(root, konflikt[0]))).archive.readText('note.md'), '# Zelle\n\nMembran und Kern.\n')
+  const [backup] = await converter.listBackups(root)
+  assert.equal(await exists(root, `.fanotes/legacy-backup/${backup.id}/edited-archives/Zelle.fanote`), false, 'the newer archive is never moved into the backup')
+})
+
 // Resume after SIGKILL ------------------------------------------------------------------------------------------------
 const reference = await fresh()
 await converterFor().convertVault(reference.root)

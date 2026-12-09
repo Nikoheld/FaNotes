@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
@@ -108,6 +109,47 @@ class SyncEngineTest {
             engine.waitFor("automatic cycle after the failed delete") { server.callCount() > mark }
         } finally {
             engine.close()
+        }
+    }
+
+    @Test
+    fun aSecondFileWhoseNameDiffersOnlyInUnicodeFormIsReportedNotSkipped() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineB = engine(SyncApi(server), hostB, "Tablet B")
+        try {
+            val nfc = java.text.Normalizer.normalize("Übung/Größe.md", java.text.Normalizer.Form.NFC)
+            val nfd = java.text.Normalizer.normalize(nfc, java.text.Normalizer.Form.NFD)
+            assertNotEquals(nfc, nfd)
+            val (first, second) = listOf(nfc, nfd).sorted()
+            engineA.registerAndSettle("twin@example.com", "correct horse")
+            hostA.put(first, "# Erste\n".encodeToByteArray(), 1_000)
+            hostA.put(second, "# Zweite\n".encodeToByteArray(), 1_000)
+            repeat(3) { engineA.syncNow() }
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status)
+            val reason = "Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „$first“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um."
+            assertTrue(engineA.state.value.error.orEmpty().contains("Benenne eine der Dateien um"), engineA.state.value.error.orEmpty())
+            assertTrue(engineA.state.value.log.any { it.text.contains(reason) }, "the reason names the file that is synced")
+            assertEquals("# Erste\n", hostA.read(first).decodeToString())
+            assertEquals("# Zweite\n", hostA.read(second).decodeToString(), "the twin is never changed")
+
+            engineB.loginAndSettle("twin@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("# Erste\n", hostB.read(first).decodeToString())
+            assertEquals(1, hostB.files.size, "the twin is not uploaded")
+
+            // After a rename the twin syncs and the message is gone.
+            hostA.files.remove(second)
+            hostA.put("Übung/Größe 2.md", "# Zweite\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            assertNull(engineA.state.value.error)
+            engineB.syncNow()
+            assertEquals("# Zweite\n", hostB.read("Übung/Größe 2.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
         }
     }
 
@@ -1095,6 +1137,118 @@ class SyncEngineTest {
         }
     }
 
+    /** A transport that lets [tamper] rewrite what the real in-memory server answers (a malicious or buggy server). */
+    private fun tampering(server: MemorySyncServer, tamper: suspend (SyncHttpRequest, SyncHttpResponse) -> SyncHttpResponse) =
+        SyncApi(SyncTransport { request -> tamper(request, server.execute(request)) })
+
+    private fun blobAnswer(like: SyncHttpResponse, blob: ByteArray) = SyncHttpResponse(
+        200,
+        like.headers + ("x-fanotes-sha256" to sha256Hex(blob)),
+        blob,
+    )
+
+    @Test
+    fun aContentBlobServedInPlaceOfItsMetadataBlobIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("swap-a")
+        val hostC = MemoryHost("swap-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineC = engine(tampering(server) { request, response ->
+            if (request.method == "GET" && Regex("/files/[0-9a-f]{64}$").containsMatchIn(request.url) && response.status == 200) {
+                // Same key and same AAD: the metadata blob decrypts fine, but its SHA-256 is not the one the metadata names.
+                blobAnswer(response, java.util.Base64.getDecoder().decode(response.headers["x-fanotes-meta"].orEmpty()))
+            } else response
+        }, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "secret one\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "nothing written from a swapped blob")
+        } finally {
+            engineA.close()
+            engineC.close()
+        }
+    }
+
+    @Test
+    fun aContentBlobServedAsTheMetadataIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("swapmeta-a")
+        val hostC = MemoryHost("swapmeta-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        var tampered = 0
+        val engineC = engine(tampering(server) { request, response ->
+            if (request.method == "GET" && request.url.contains("/changes") && response.status == 200) {
+                val body = response.body.decodeToString()
+                val id = Regex("\"id\":\"([0-9a-f]{64})\"").find(body)?.groupValues?.get(1)
+                if (id != null) {
+                    val file = server.execute(SyncHttpRequest("GET", request.url.substringBefore("/changes") + "/files/" + id, request.headers, null))
+                    tampered += 1
+                    val swapped = body.replace(Regex("\"meta\":\"[^\"]*\""), "\"meta\":\"" + java.util.Base64.getEncoder().encodeToString(file.body) + "\"")
+                    SyncHttpResponse(response.status, response.headers, swapped.encodeToByteArray())
+                } else response
+            } else response
+        }, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "secret two\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(tampered > 0, "the change list was tampered")
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "nothing written from a swapped meta")
+        } finally {
+            engineA.close()
+            engineC.close()
+        }
+    }
+
+    @Test
+    fun anOlderVersionsContentNextToTheCurrentMetadataIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("old-a")
+        val hostB = MemoryHost("old-b")
+        val hostC = MemoryHost("old-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        var oldBlob: ByteArray? = null
+        var replay = false
+        val replaying = tampering(server) { request, response ->
+            val isDownload = request.method == "GET" && Regex("/files/[0-9a-f]{64}$").containsMatchIn(request.url) && response.status == 200
+            if (isDownload && oldBlob == null) oldBlob = response.body
+            if (isDownload && replay) blobAnswer(response, oldBlob!!) else response
+        }
+        val engineB = engine(replaying, hostB, "Tablet B")
+        val engineC = engine(replaying, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "version one\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("version one\n", hostB.read("Notes/N.md").decodeToString())
+            assertTrue(oldBlob != null)
+            hostA.put("Notes/N.md", "version two, newer\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            replay = true
+            engineB.syncNow()
+            assertEquals("version one\n", hostB.read("Notes/N.md").decodeToString(), "no rollback or corruption")
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "old content under new metadata is not written")
+            replay = false
+            engineB.syncNow()
+            engineC.syncNow()
+            assertEquals("version two, newer\n", hostB.read("Notes/N.md").decodeToString())
+            assertEquals("version two, newer\n", hostC.read("Notes/N.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
+            engineC.close()
+        }
+    }
+
     @Test
     fun aDamagedRemoteBlobIsSkippedWhileTheRestOfThePullAndThePushRun() = runBlocking {
         val server = MemorySyncServer()
@@ -1927,6 +2081,87 @@ class SyncEngineTest {
         }
     }
 
+    private fun registerLegacy300k(server: MemorySyncServer, email: String): SyncKdf {
+        val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+        val derived = deriveFromPassword("correct horse", kdf)
+        val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
+        runBlocking { SyncApi(server).register(email, derived.authKey, kdf, wrap, "Alt", "linux") }
+        return kdf
+    }
+
+    @Test
+    fun theUpgradeDecisionOnlyTriggersBelowTheDefault() {
+        assertTrue(shouldUpgradeKdf(300_000))
+        assertTrue(shouldUpgradeKdf(599_999))
+        assertFalse(shouldUpgradeKdf(600_000))
+        assertFalse(shouldUpgradeKdf(900_000))
+        assertFalse(shouldUpgradeKdf(299_999))
+    }
+
+    /** Names that are members of every plain JS object are ordinary account names (the desktop had a prototype bug). */
+    @Test
+    fun prototypeLikeAccountNamesAreRememberedLikeAnyOther() {
+        for (name in listOf("constructor", "__proto__", "valueof", "tostring")) {
+            val memory = KdfMemory()
+            assertTrue(memory.remember(listOf(name), 600_000))
+            val reloaded = KdfMemory.parse(memory.encode())
+            assertEquals(600_000, reloaded.accounts[name], name)
+            assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw=="), reloaded.accounts[name] ?: 0))
+        }
+    }
+
+    /** Signing in to the 300_000 account upgrades it with the same password; it signs in again at 600_000. */
+    @Test
+    fun aSignInAt300kUpgradesTheAccountAndSignsInAgainAt600k() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            registerLegacy300k(server, "old@example.com")
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(1, server.passwordRequests)
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            engine.logout()
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(1, server.passwordRequests, "no second upgrade at 600_000")
+            // A failed sign-in never upgrades.
+            engine.logout()
+            assertFailsWith<Exception> { engine.login("old@example.com", "wrong password") }
+            assertEquals(1, server.passwordRequests)
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** A failing upgrade leaves the server and the remembered count as they were; the next sign-in retries. */
+    @Test
+    fun aFailedUpgradeChangesNothingAndIsRetriedAtTheNextSignIn() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            registerLegacy300k(server, "old@example.com")
+            server.failPassword = true
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(300_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            assertTrue(engine.state.value.log.any { it.level == "warn" && it.text.contains("Could not upgrade") && !it.text.contains("correct horse") })
+            engine.logout()
+            server.failPassword = false
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+        } finally {
+            engine.close()
+        }
+    }
+
     /** The one real account made with 300_000 iterations keeps signing in; 299_999 never does. */
     @Test
     fun anAccountAtThe300kFloorSignsInAndIsRememberedAtThatCount() = runBlocking {
@@ -1935,10 +2170,9 @@ class SyncEngineTest {
         val engine = engine(SyncApi(server), host, "Tablet")
         val slot = "fanotes-sync-kdf-floor-v1"
         try {
-            val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
-            val derived = deriveFromPassword("correct horse", kdf)
-            val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
-            SyncApi(server).register("old@example.com", derived.authKey, kdf, wrap, "Alt", "linux")
+            registerLegacy300k(server, "old@example.com")
+            // The upgrade fails here, so the account stays at 300_000 and so does the memory.
+            server.failPassword = true
             engine.loginAndSettle("old@example.com", "correct horse")
             assertEquals(SyncStatus.IDLE, engine.state.value.status)
             assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
@@ -3120,6 +3354,10 @@ private class MemorySyncServer : SyncTransport {
     /** Makes prelogin report this iteration count (a server that lowers the key derivation). */
     @Volatile var preloginIterations: Int? = null
 
+    /** Makes the password-change endpoint answer 503 (the key-derivation upgrade must then change nothing). */
+    @Volatile var failPassword = false
+    @Volatile var passwordRequests = 0
+
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
     private val calls = mutableListOf<Call>()
@@ -3393,6 +3631,8 @@ private class MemorySyncServer : SyncTransport {
     }
 
     private fun changePassword(account: Account, request: SyncHttpRequest): SyncHttpResponse {
+        passwordRequests += 1
+        if (failPassword) return json(503, """{"error":"down"}""")
         val body = parseJson(request.body!!.decodeToString()) as JsonValue.Obj
         if (body.string("authKey") != account.authKey) return json(401, """{"error":"unauthorized"}""")
         val kdf = body.obj("kdf") ?: return json(400, """{"error":"kdf"}""")

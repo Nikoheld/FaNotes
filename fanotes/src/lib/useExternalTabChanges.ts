@@ -110,7 +110,7 @@ type Job = {
 }
 type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature> }
 
-const isMissingFileError = (error: unknown) => /ENOENT|no such file|nicht gefunden/iu.test(error instanceof Error ? error.message : String(error ?? ''))
+export const isMissingFileError = (error: unknown) => /ENOENT|no such file|nicht gefunden/iu.test(error instanceof Error ? error.message : String(error ?? ''))
 const fileNameOf = (path: string) => path.split('/').pop() ?? path
 const folderOf = (path: string) => path.split('/').slice(0, -1).join('/')
 

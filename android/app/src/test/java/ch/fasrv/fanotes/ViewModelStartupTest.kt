@@ -439,6 +439,20 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun saveInBackgroundReturnsAJobThatEndsWithTheNoteOnDiskAndNoWriteLeft() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.updateMarkdown("# A\n\nsaved before onStop returns\n")
+        val job = model.saveInBackground()
+        // onStop's wait: bounded, and it does not need the main thread the save continues on.
+        assertTrue(model.awaitDiskWrites(2_000))
+        assertTrue(file("A.md").readText().contains("saved before onStop returns"))
+        settle("job done") { job.isCompleted }
+        assertTrue(model.awaitDiskWrites(0))
+    }
+
+    @Test
     fun aStrokeCommittedAfterOnPauseIsSavedWithoutWaitingForTheAutosave() {
         // The system cancels a pen stroke as the window goes away: it is committed after onPause already saved.
         write("A.md", "# A\n")
