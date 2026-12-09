@@ -445,14 +445,16 @@ function readStartupResourceLimits(userDataPath) {
   }
 }
 
-function configureDesktopGpu(electronApp) {
+function configureDesktopGpu(electronApp, environment = process.env, platform = process.platform) {
   const commandLine = electronApp.commandLine
   commandLine.appendSwitch('enable-gpu-rasterization')
   mergeSwitchValues(commandLine, 'enable-features', DESKTOP_GPU_FEATURES)
   // Older school laptops often sit on Chromium's GPU blocklist even though
   // their Intel/AMD chips still composite a notes app correctly.
-  if (process.platform === 'win32') commandLine.appendSwitch('ignore-gpu-blocklist')
-  return { gpuRasterization: true, ignoreGpuBlocklist: process.platform === 'win32' }
+  // FANOTES_RESPECT_GPU_BLOCKLIST=1 keeps Chromium's own blocklist: a driver on it can stutter when forced on.
+  const ignoreGpuBlocklist = platform === 'win32' && environment?.FANOTES_RESPECT_GPU_BLOCKLIST !== '1'
+  if (ignoreGpuBlocklist) commandLine.appendSwitch('ignore-gpu-blocklist')
+  return { gpuRasterization: true, ignoreGpuBlocklist }
 }
 
 function configureLeanChromiumStartup(electronApp, resourceLimits = {}) {
