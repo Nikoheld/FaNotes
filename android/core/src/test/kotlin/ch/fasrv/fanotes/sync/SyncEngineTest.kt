@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
@@ -108,6 +109,47 @@ class SyncEngineTest {
             engine.waitFor("automatic cycle after the failed delete") { server.callCount() > mark }
         } finally {
             engine.close()
+        }
+    }
+
+    @Test
+    fun aSecondFileWhoseNameDiffersOnlyInUnicodeFormIsReportedNotSkipped() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineB = engine(SyncApi(server), hostB, "Tablet B")
+        try {
+            val nfc = java.text.Normalizer.normalize("Übung/Größe.md", java.text.Normalizer.Form.NFC)
+            val nfd = java.text.Normalizer.normalize(nfc, java.text.Normalizer.Form.NFD)
+            assertNotEquals(nfc, nfd)
+            val (first, second) = listOf(nfc, nfd).sorted()
+            engineA.registerAndSettle("twin@example.com", "correct horse")
+            hostA.put(first, "# Erste\n".encodeToByteArray(), 1_000)
+            hostA.put(second, "# Zweite\n".encodeToByteArray(), 1_000)
+            repeat(3) { engineA.syncNow() }
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status)
+            val reason = "Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „$first“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um."
+            assertTrue(engineA.state.value.error.orEmpty().contains("Benenne eine der Dateien um"), engineA.state.value.error.orEmpty())
+            assertTrue(engineA.state.value.log.any { it.text.contains(reason) }, "the reason names the file that is synced")
+            assertEquals("# Erste\n", hostA.read(first).decodeToString())
+            assertEquals("# Zweite\n", hostA.read(second).decodeToString(), "the twin is never changed")
+
+            engineB.loginAndSettle("twin@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("# Erste\n", hostB.read(first).decodeToString())
+            assertEquals(1, hostB.files.size, "the twin is not uploaded")
+
+            // After a rename the twin syncs and the message is gone.
+            hostA.files.remove(second)
+            hostA.put("Übung/Größe 2.md", "# Zweite\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            assertNull(engineA.state.value.error)
+            engineB.syncNow()
+            assertEquals("# Zweite\n", hostB.read("Übung/Größe 2.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
         }
     }
 

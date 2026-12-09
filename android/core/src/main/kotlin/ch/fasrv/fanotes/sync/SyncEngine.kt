@@ -923,6 +923,38 @@ class SyncEngine(
 
     private fun refusedAsTooLarge(entry: SyncScanEntry): Boolean = refusedTooLarge[entry.path] == (entry.size to entry.mtimeMs)
 
+    /**
+     * Local files that share their server id with another local file (names that differ only in Unicode form, NFC/NFD,
+     * as a macOS zip makes them) and are not tracked: twin -> the file that syncs. The twin is never uploaded, changed
+     * or deleted, and nothing pulled is written onto it. Recomputed by every push.
+     */
+    @Volatile private var unicodeTwins: Map<String, String> = emptyMap()
+
+    private fun findUnicodeTwins(paths: Collection<String>, table: EngineState): Map<String, String> {
+        val groups = linkedMapOf<String, MutableList<String>>()
+        for (path in paths) groups.getOrPut(java.text.Normalizer.normalize(path, java.text.Normalizer.Form.NFC)) { mutableListOf() }.add(path)
+        val losers = linkedMapOf<String, String>()
+        for (group in groups.values) {
+            if (group.size < 2) continue
+            group.sort()
+            val winner = group.firstOrNull { table.files[it] != null } ?: group[0]
+            for (path in group) if (path != winner && table.files[path] == null) losers[path] = winner
+        }
+        return losers
+    }
+
+    private fun unicodeTwinReason(winner: String) =
+        "Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „$winner“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um."
+
+    /** The notice shown under the sync status: files held back as too large and Unicode-form twins. Null when there are none. */
+    private fun heldBackMessage(): String? {
+        val parts = mutableListOf<String>()
+        refusedTooLarge.keys.toList().takeIf { it.isNotEmpty() }?.let { parts += syncFilesTooLargeMessage(it) }
+        for ((twin, winner) in unicodeTwins.entries.sortedBy { it.key }.take(3)) parts += "„${twin.substringAfterLast('/')}“: ${unicodeTwinReason(winner)}"
+        if (unicodeTwins.size > 3) parts += "… und ${unicodeTwins.size - 3} weitere Dateien mit doppeltem Namen."
+        return parts.joinToString(" ").ifEmpty { null }
+    }
+
     /** The refusals kept in the sync state survive a restart (FANOTE-REVIEW-1): the file is not sent again. */
     private fun adoptTooLarge(table: EngineState) {
         refusedTooLarge.clear()
@@ -979,11 +1011,10 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
-            val heldBack = refusedTooLarge.keys.toList()
             publish(
                 state.value.copy(
                     status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
-                    error = if (heldBack.isEmpty()) null else syncFilesTooLargeMessage(heldBack),
+                    error = heldBackMessage(),
                     lastSyncAt = engineState?.lastSyncAt,
                 ),
             )
@@ -1328,6 +1359,8 @@ class SyncEngine(
         val base = table.files[path]
         if (!rejected && base != null && base.id == entry.id && entry.revision <= base.revision) return ApplyResult("noop", path)
         if (pathBusy(path)) return ApplyResult("deferred", path)
+        // A local file that shares its server id with another local file (Unicode-form twin) is never written to.
+        if (path in unicodeTwins) return ApplyResult("deferred", path)
         table.uploads[path]?.takeIf { it.fileId == entry.id && it.plainSha256 == meta.sha256 }?.let { pending ->
             // This device's own chunked upload, whose `complete` answer was lost: the server's revision is this file.
             // It is adopted without reading the (large) file; the next push compares the file with it.
@@ -1589,6 +1622,14 @@ class SyncEngine(
             entries = currentHost.scan().filter { acceptsPath(it.path) }
             options.onApplied(leftovers.first, leftovers.second)
         }
+        // The server id hashes the NFC form of the path: two local names that differ only in Unicode form share one id.
+        // The tracked file (else the first in sort order) syncs; the other stays here, is listed and is never touched.
+        val twins = findUnicodeTwins(entries.map { it.path }, table)
+        for ((twin, winner) in twins) {
+            if (unicodeTwins[twin] != winner) log("warn", "“$twin”: ${unicodeTwinReason(winner)}")
+        }
+        unicodeTwins = twins
+        entries = entries.filter { it.path !in twins }
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
@@ -2777,6 +2818,7 @@ class SyncEngine(
     /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
     private suspend fun forgetSession(keepState: Boolean = false) {
         refusedTooLarge.clear()
+        unicodeTwins = emptyMap()
         needsChunks.clear()
         failureStreak = 0
         failingSince = 0L
