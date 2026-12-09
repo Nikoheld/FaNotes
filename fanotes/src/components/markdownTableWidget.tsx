@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { translateUiText } from '../i18n'
 import { createRoot, type Root as ReactRoot } from 'react-dom/client'
 import { isolateHistory, redo, undo } from '@codemirror/commands'
-import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorSelection, EditorState, StateField } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import {
   AlignCenter,
@@ -24,6 +24,7 @@ import {
   getCell,
   insertColumn,
   insertRow,
+  keepCellEdit,
   parseTableLines,
   serializeTable,
   setCell,
@@ -57,6 +58,16 @@ export function tableBlocksOf(state: EditorState): TableBlock[] {
 }
 
 type ControllerHost = HTMLElement & { __tableController?: TableController }
+
+/**
+ * Whether the latest document change was an undo / redo (the editor's history, from any path:
+ * keyboard, toolbar, menu). Tables read it while they adopt the new text: only a history step
+ * moves the caret to the changed cell. Register it with the editor.
+ */
+export const tableWidgetState = StateField.define<boolean>({
+  create: () => false,
+  update: (_, transaction) => transaction.docChanged && (transaction.isUserEvent('undo') || transaction.isUserEvent('redo')),
+})
 
 const COMMIT_DELAY_MS = 350
 
@@ -155,6 +166,12 @@ class TableController {
   private timer: number | null = null
   private active = { row: 0, column: 0 }
   private editing: HTMLTableCellElement | null = null
+  /** The cell whose typed text is not in the document yet (written after COMMIT_DELAY_MS). */
+  private pending: { row: number; column: number } | null = null
+  /** Set while the table's own Ctrl+Z / Ctrl+Y runs the editor history. */
+  private ownHistoryStep = false
+  /** Inside `sync` (a CodeMirror update): a dispatch now would throw, so commits wait for the timer. */
+  private syncing = false
   private destroyed = false
   private range: CellRange | null = null
   private dragFrom: { row: number; column: number } | null = null
@@ -227,23 +244,65 @@ class TableController {
     window.setTimeout(() => root.unmount(), 0)
   }
 
-  /** The document text changed from outside (undo, sync, source edit): adopt it. */
+  /** The document text changed from outside (undo, sync, source edit, another view): adopt it. */
   sync(source: string) {
     if (source === this.docText) return
     const parsed = parseTableLines(source.split('\n'))
     if (!parsed) return
     if (this.timer !== null) { window.clearTimeout(this.timer); this.timer = null }
+    const history = this.ownHistoryStep || this.view.state.field(tableWidgetState, false) === true
     const hadFocus = this.dom.contains(this.dom.ownerDocument.activeElement)
     const before = this.model
+    const editingAt = this.editing ? this.cellOf(this.editing) : null
+    const offset = editingAt ? caretOffset(editingAt.cell) : null
+    // The cell as typed: saving trims it (a trailing space while typing), the cell must not.
+    const live = editingAt ? { row: editingAt.row, column: editingAt.column, text: cellEditText(editingAt.cell) } : null
+    let next = parsed
+    let keep = { row: this.active.row, column: this.active.column }
+    const pending = this.pending
+    if (pending) {
+      // Typed text not saved yet: never drop it. Put it into the incoming table (its own cell wins,
+      // being the newest user action) and save the result after the usual delay.
+      const base = parseTableLines(this.docText.split('\n')) ?? parsed
+      const merged = keepCellEdit(base, parsed, pending.row, pending.column, getCell(this.model, pending.row, pending.column))
+      next = merged.model
+      if (pending.row === keep.row && pending.column === keep.column) keep = { row: merged.row, column: merged.column }
+      if (live && live.row === pending.row && live.column === pending.column) Object.assign(live, { row: merged.row, column: merged.column })
+      this.pending = { row: merged.row, column: merged.column }
+    }
     this.docText = source
-    this.model = parsed
+    this.model = next
     this.editing = null
-    this.render()
-    if (!hadFocus) return
-    // Undo / redo: put the caret where the text changed, not at the end of whatever cell was active.
-    const changed = this.firstChange(before, parsed)
-    if (changed) this.focusCell(changed.row, changed.column, changed.offset)
-    else this.focusCell(Math.min(this.active.row, tableRowCount(parsed) - 1), Math.min(this.active.column, tableColumnCount(parsed) - 1), 'end')
+    // Replacing the focused cell fires focusout, whose commit would dispatch inside this update.
+    this.syncing = true
+    try {
+      this.render()
+      if (hadFocus) this.refocusAfterSync(before, next, history, keep, offset, live)
+    } finally {
+      this.syncing = false
+    }
+    if (this.pending) this.schedule()
+  }
+
+  private refocusAfterSync(before: TableModel, next: TableModel, history: boolean, keep: { row: number; column: number }, offset: number | null, live: { row: number; column: number; text: string } | null) {
+    if (history) {
+      // Undo / redo: put the caret where the text changed, not at the end of whatever cell was active.
+      const changed = this.firstChange(before, next)
+      if (changed) { this.focusCell(changed.row, changed.column, changed.offset); return }
+    }
+    // Any other change (sync, another view): the caret stays in its cell, at its offset.
+    const row = Math.max(0, Math.min(keep.row, tableRowCount(next) - 1))
+    const column = Math.max(0, Math.min(keep.column, tableColumnCount(next) - 1))
+    const cell = this.cells[row]?.[column]
+    if (cell && !history && live?.row === row && live.column === column && live.text !== cellRawToEdit(getCell(next, row, column)) && escapeTableCell(live.text) === getCell(next, row, column)) {
+      // Same text as stored, only untrimmed: keep it as typed, caret included.
+      this.focusCell(row, column, 'end')
+      cell.textContent = live.text
+      placeCaret(cell, offset === null ? 'end' : Math.min(offset, live.text.length))
+      return
+    }
+    const length = cellRawToEdit(getCell(next, row, column)).length
+    this.focusCell(row, column, history || offset === null ? 'end' : Math.min(offset, length))
   }
 
   /** First cell whose text differs, with the caret offset at the end of the changed stretch. */
@@ -346,12 +405,14 @@ class TableController {
 
   /** Writes the model into the note as one transaction. */
   private commit(isolate: boolean) {
+    if (this.syncing) return
     if (this.timer !== null) { window.clearTimeout(this.timer); this.timer = null }
     if (!this.editable || this.destroyed) return
     const text = serializeTable(this.model)
-    if (text === this.docText) return
+    if (text === this.docText) { this.pending = null; return }
     const block = this.locate()
     if (!block || block.source !== this.docText) return
+    this.pending = null
     this.docText = text
     this.view.dispatch({
       changes: { from: block.from, to: block.to, insert: text },
@@ -472,6 +533,7 @@ class TableController {
     const hit = this.cellOf(event.target)
     if (!hit || !this.editable) return
     this.model = setCell(this.model, hit.row, hit.column, escapeTableCell(cellEditText(hit.cell)))
+    this.pending = { row: hit.row, column: hit.column }
     this.schedule()
   }
 
@@ -499,8 +561,13 @@ class TableController {
       if (lower === 'z' || lower === 'y') {
         stop()
         this.commit(true)
-        if (lower === 'y' || event.shiftKey) redo(this.view)
-        else undo(this.view)
+        this.ownHistoryStep = true
+        try {
+          if (lower === 'y' || event.shiftKey) redo(this.view)
+          else undo(this.view)
+        } finally {
+          this.ownHistoryStep = false
+        }
         return
       }
       if (lower === 's') {

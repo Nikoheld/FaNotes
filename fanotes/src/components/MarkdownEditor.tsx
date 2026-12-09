@@ -70,7 +70,7 @@ import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
 import { bareUrlsIn } from '../lib/hyperlinks'
 import { docFlags, primeDocFlags } from '../lib/cmDocFlags'
-import { TableWidget, flushTableEdits, focusTableCell, tableBlocksOf } from './markdownTableWidget'
+import { TableWidget, flushTableEdits, focusTableCell, tableBlocksOf, tableWidgetState } from './markdownTableWidget'
 import { newTableText } from '../lib/markdownTable'
 import { htmlTableToMarkdown } from '../lib/markdownTableDom'
 import { htmlToMarkdown } from '../lib/htmlToMarkdown'
@@ -2222,6 +2222,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         highlightSpecialChars(),
         selectionBeforeKey,
         compartments.history.of(history()),
+        tableWidgetState,
         compartments.live.of([]),
         notePathFacet.of(notePath),
         // The paper scroller (not .cm-scroller) pans the sheet. "Fixed" gutters

@@ -68,6 +68,25 @@ try {
   assert.equal(t.tableColumnCount(grown), 3)
   assert.equal(grown.rows[1][2], 'd')
 
+  // Unsaved cell text merged into a table that changed elsewhere (sync pull, a split view).
+  const parse = (...rows) => t.parseTableLines(['| A | B | C |', '| --- | --- | --- |', ...rows])
+  const kept = (merge) => t.serializeTable(merge.model).split('\n').slice(2)
+  const base = parse('| 1 | 2 | 3 |', '| 4 | 5 | 6 |')
+  let merge = t.keepCellEdit(base, parse('| 1 | 2 | 3 |', '| 4 | 5 | 6z |'), 1, 0, '1xy')
+  assert.deepEqual([merge.row, merge.column], [1, 0])
+  assert.deepEqual(kept(merge), ['| 1xy | 2 | 3 |', '| 4 | 5 | 6z |'], 'other cells come from outside, the typed cell stays')
+  merge = t.keepCellEdit(base, parse('| 1Q | 2 | 3 |', '| 4 | 5 | 6 |'), 1, 0, '1xy')
+  assert.deepEqual(kept(merge), ['| 1xy | 2 | 3 |', '| 4 | 5 | 6 |'], 'the same cell changed outside: the typing wins')
+  merge = t.keepCellEdit(base, parse('| n | n | n |', '| 1 | 2 | 3 |', '| 4 | 5 | 6 |'), 2, 1, '5ab')
+  assert.deepEqual([merge.row, merge.column], [3, 1], 'a row inserted above: the cell is found by its row')
+  assert.deepEqual(kept(merge), ['| n | n | n |', '| 1 | 2 | 3 |', '| 4 | 5ab | 6 |'])
+  merge = t.keepCellEdit(base, parse('| 1 | 2 | 3 |'), 2, 1, '5ab')
+  assert.deepEqual(kept(merge), ['| 1 | 2 | 3 |', '| 4 | 5ab | 6 |'], 'a row removed elsewhere comes back with the typed text')
+  merge = t.keepCellEdit(base, t.parseTableLines(['| X | A | B | C |', '| --- | --- | --- | --- |', '| x | 1 | 2 | 3 |', '| y | 4 | 5 | 6 |']), 2, 1, '5ab')
+  assert.deepEqual([merge.row, merge.column], [2, 2], 'a column inserted left: the cell is found by its header')
+  merge = t.keepCellEdit(base, t.parseTableLines(['| A | C |', '| --- | --- |', '| 1 | 3 |', '| 4 | 6 |']), 2, 1, '5ab')
+  assert.deepEqual(t.serializeTable(merge.model).split('\n'), ['| A | B | C |', '| --- | --- | --- |', '| 1 |  | 3 |', '| 4 | 5ab | 6 |'], 'a column removed elsewhere comes back with the typed text')
+
   // ---- Part 2: browser -----------------------------------------------------
   const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
   const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
