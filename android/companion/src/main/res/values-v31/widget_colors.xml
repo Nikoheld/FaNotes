@@ -9,4 +9,8 @@
     <color name="widget_container">@android:color/system_neutral2_100</color>
     <color name="widget_accent_container">@android:color/system_accent1_100</color>
     <color name="widget_on_accent_container">@android:color/system_accent1_900</color>
+    <color name="widget_hero_muted">@android:color/system_accent2_700</color>
+    <color name="widget_strong">@android:color/system_accent1_600</color>
+    <color name="widget_on_strong">@android:color/system_accent1_0</color>
+    <color name="widget_track">@android:color/system_accent1_200</color>
 </resources>

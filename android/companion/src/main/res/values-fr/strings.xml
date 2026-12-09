@@ -1587,6 +1587,25 @@
     <string name="widget_no_lessons_today">Pas de cours aujourd’hui</string>
     <string name="widget_nothing_ahead">Plus rien de prévu.</string>
     <string name="widget_holidays_until">Jusqu’au %1$s</string>
+    <string name="widget_ends_in">encore %1$d min</string>
+    <string name="widget_starts_now">Commence maintenant</string>
+    <string name="widget_now">Maintenant</string>
+    <string name="widget_from_clock">Dès %1$s</string>
+    <string name="widget_free_until">Libre jusqu’à %1$s</string>
+    <string name="widget_updated_at">Mis à jour %1$s</string>
+    <string name="widget_exam_tomorrow">Test demain : %1$s</string>
+    <string name="commute_leave_in">Pars dans %1$d min</string>
+    <string name="commute_leave_now">Pars maintenant</string>
+    <string name="commute_in_minutes_short">%1$d min</string>
+    <string name="commute_widget_switch_route">Changer de trajet</string>
+    <string name="widget_preview_when">dans 12 min</string>
+    <string name="widget_preview_commute_when">dans 8 min</string>
+    <string name="widget_preview_c7">Voie 5 · 1 changement</string>
+    <plurals name="widget_exam_in_days">
+        <item quantity="one">Test dans %1$d jour : %2$s</item>
+        <item quantity="many">Test dans %1$d jours : %2$s</item>
+        <item quantity="other">Test dans %1$d jours : %2$s</item>
+    </plurals>
     <string name="commute_widget_loading_title">Chargement des correspondances</string>
     <string name="commute_widget_loading_body">Ouvre Kanti+ pour actualiser.</string>
     <string name="commute_widget_offline">Hors ligne</string>

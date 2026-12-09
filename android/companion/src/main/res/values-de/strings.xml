@@ -1560,6 +1560,24 @@
     <string name="widget_no_lessons_today">Heute kein Unterricht</string>
     <string name="widget_nothing_ahead">Nichts mehr geplant.</string>
     <string name="widget_holidays_until">Bis %1$s</string>
+    <string name="widget_ends_in">noch %1$d min</string>
+    <string name="widget_starts_now">Beginnt jetzt</string>
+    <string name="widget_now">Jetzt</string>
+    <string name="widget_from_clock">Ab %1$s</string>
+    <string name="widget_free_until">Frei bis %1$s</string>
+    <string name="widget_updated_at">Stand %1$s</string>
+    <string name="widget_exam_tomorrow">Morgen Prüfung: %1$s</string>
+    <string name="commute_leave_in">Los in %1$d min</string>
+    <string name="commute_leave_now">Jetzt los</string>
+    <string name="commute_in_minutes_short">%1$d min</string>
+    <string name="commute_widget_switch_route">Strecke wechseln</string>
+    <string name="widget_preview_when">in 12 min</string>
+    <string name="widget_preview_commute_when">in 8 min</string>
+    <string name="widget_preview_c7">Gl. 5 · 1 Umstieg</string>
+    <plurals name="widget_exam_in_days">
+        <item quantity="one">Prüfung in %1$d Tag: %2$s</item>
+        <item quantity="other">Prüfung in %1$d Tagen: %2$s</item>
+    </plurals>
     <string name="commute_widget_loading_title">Verbindungen laden</string>
     <string name="commute_widget_loading_body">Öffne Kanti+ zum Aktualisieren.</string>
     <string name="commute_widget_offline">Offline</string>

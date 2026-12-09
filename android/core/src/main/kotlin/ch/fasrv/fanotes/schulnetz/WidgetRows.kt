@@ -19,6 +19,13 @@ data class WidgetRow(
     val substitution: Boolean = false,
     val exam: Boolean = false,
     val event: AgendaEvent? = null,
+    /** Start and end of the lesson (or of the free time of a [free] row); null when unknown. */
+    val startsAt: Instant? = null,
+    val endsAt: Instant? = null,
+    /** The substitute when there is one, else the first teacher; empty when unknown. */
+    val teacher: String = "",
+    /** A gap of free time between two lessons (see [withFreePeriods]), not a lesson. */
+    val free: Boolean = false,
 )
 
 /** `HH:mm–HH:mm` of an event, empty without a real time. */
@@ -63,6 +70,8 @@ fun widgetRows(
         heading = false, day = day, nextDay = day.isAfter(today), clock = lessonClockText(event, zone),
         title = preferredEventTitle(event), room = cleanSchulnetzText(event.room),
         cancelled = event.isCancelled(), substitution = event.isSubstitution(), exam = event.isExamLike(), event = event,
+        startsAt = event.startsAt(zone), endsAt = event.endsAt(zone),
+        teacher = cleanSchulnetzText(event.substitute.ifBlank { event.teachers.firstOrNull().orEmpty() }),
     )
     val todayRows = dated.filter { it.first == today }.map { row(it.first, it.third) }
     val nextDay = dated.map { it.first }.filter { it.isAfter(today) }.minOrNull()

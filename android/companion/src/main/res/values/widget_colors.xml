@@ -7,4 +7,9 @@
     <color name="widget_danger_container">#FBE3E1</color>
     <color name="widget_warning_container">#FBE8C8</color>
     <color name="widget_success_container">#D3EEDD</color>
+    <!-- Hero card text that is not the title, the strong countdown pill and the progress track. -->
+    <color name="widget_hero_muted">#3D5A6C</color>
+    <color name="widget_strong">#245F82</color>
+    <color name="widget_on_strong">#FFFFFF</color>
+    <color name="widget_track">#B9D3E3</color>
 </resources>

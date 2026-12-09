@@ -76,7 +76,22 @@ class WidgetShotTest {
         vacations = if (vacation) listOf(SchoolVacation("v1", "Autumn holidays", "2026-11-09", "2026-11-20")) else emptyList(),
     )
 
-    private data class LessonCase(val name: String, val content: LessonWidgetContent, val rows: List<WidgetRow>)
+    private data class LessonCase(val name: String, val content: LessonWidgetContent, val rows: List<WidgetRow>, val now: java.time.Instant = java.time.Instant.EPOCH, val extras: LessonExtras = LessonExtras())
+
+    private val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
+    private fun timed(clock: String, title: String, room: String, cancelled: Boolean = false, substitution: Boolean = false, exam: Boolean = false): WidgetRow {
+        val (a, b) = clock.split('–')
+        return row(clock, title, room, cancelled, substitution, exam).copy(
+            startsAt = today.atTime(java.time.LocalTime.parse(a)).atZone(zone).toInstant(), endsAt = today.atTime(java.time.LocalTime.parse(b)).atZone(zone).toInstant(), teacher = "MÜL")
+    }
+    private val timedRows = listOf(
+        timed("08:00–08:45", "Mathematics", "201"),
+        timed("08:55–09:40", "Physics and applications of mechanics", "B 2.14", substitution = true),
+        timed("10:30–11:15", "History", "105", cancelled = true),
+        timed("13:30–14:15", "English written exam", "312", exam = true),
+    )
+    private fun at(clock: String) = today.atTime(java.time.LocalTime.parse(clock)).atZone(zone).toInstant()
+    private val exam = ch.fasrv.fanotes.schulnetz.WidgetExam("Chemistry", today.plusDays(3), ch.fasrv.fanotes.schulnetz.AgendaEvent("x", "", "", "", "", "", emptyList(), "", "", "", "", "", ""))
 
     private fun lessonCases() = listOf(
         LessonCase("next", LessonWidgetContent.Next(lessonRows[0]), lessonRows),
@@ -87,6 +102,9 @@ class WidgetShotTest {
         LessonCase("not-loaded", LessonWidgetContent.NotLoaded, emptyList()),
         LessonCase("holidays", LessonWidgetContent.Holidays("Autumn holidays", LocalDate.of(2026, 11, 20)), lessonRows.drop(4)),
         LessonCase("nothing-ahead", LessonWidgetContent.NothingAhead, emptyList()),
+        LessonCase("countdown", LessonWidgetContent.Next(timedRows[1]), timedRows, at("08:43"), LessonExtras(exam = exam)),
+        LessonCase("running", LessonWidgetContent.Next(timedRows[1]), timedRows, at("09:10"), LessonExtras(reauth = true)),
+        LessonCase("stale", LessonWidgetContent.Next(timedRows[0]), timedRows, at("07:30"), LessonExtras(updated = "Mon 07:12")),
     )
 
     private val now = CommuteSamples.NOW
@@ -104,6 +122,10 @@ class WidgetShotTest {
         commuteCase("no-connection", CommuteSamples.ui(CommuteSamples.board())),
         commuteCase("loading", CommuteUi(loaded = false)),
         commuteCase("no-route", CommuteUi(loaded = true)),
+        commuteCase("both-ways", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip(), CommuteSamples.trip("07:35"), target = TripTarget())
+            .copy(back = CommuteSamples.board(CommuteSamples.trip("07:12", id = "b1"), CommuteSamples.trip("07:42", id = "b2"))), listOf(CommuteSamples.route(mode = ScheduleMode.NEXT)))),
+        commuteCase("leave", CommuteSamples.ui(CommuteSamples.board(CommuteSamples.trip("07:05", delay = 2), CommuteSamples.trip("07:35"), target = CommuteSamples.target("lastLesson")),
+            listOf(CommuteSamples.route(mode = ScheduleMode.LAST_LESSON)))),
     )
 
     // ── Rendering ────────────────────────────────────────────────────────────
@@ -206,7 +228,7 @@ class WidgetShotTest {
         for (setup in setups) {
             val context = prepare(setup)
             for (case in lessonCases()) {
-                drawn += drawVariants(context, setup, "lesson", case.name, lessonWidgetVariants(context, 1, case.content, case.rows, today), problems)
+                drawn += drawVariants(context, setup, "lesson", case.name, lessonWidgetVariants(context, 1, case.content, case.rows, today, case.now, case.extras), problems)
             }
         }
         println("lesson widget renders: $drawn")
@@ -219,7 +241,7 @@ class WidgetShotTest {
         for (setup in setups) {
             val context = prepare(setup)
             for ((name, content, _) in commuteCases()) {
-                drawn += drawVariants(context, setup, "commute", name, commuteWidgetVariants(context, 1, content), problems)
+                drawn += drawVariants(context, setup, "commute", name, commuteWidgetVariants(context, 1, content, switchable = true), problems)
             }
         }
         println("commute widget renders: $drawn")

@@ -17,7 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
-/** The commute widget draws only trips that have not left, and has no countdown that could freeze. Synthetic data. */
+/** The commute widget draws only trips that have not left, and its countdown is redrawn at each minute flip. Synthetic data. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp-xxhdpi")
 class CommuteWidgetFreshnessTest {
@@ -44,16 +44,20 @@ class CommuteWidgetFreshnessTest {
         assertTrue(content("08:00") is CommuteWidgetContent.NoConnection)
     }
 
-    @Test fun theSmallWidgetShowsTheFirstTripThatHasNotLeftAndNoCountdown() {
+    @Test fun theSmallWidgetShowsTheFirstTripThatHasNotLeftWithItsCountdown() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val trips = content("07:10") as CommuteWidgetContent.Trips
         assertEquals("t-07:15", trips.shown?.id)
         val small = commuteWidgetViews(context, 1, WidgetSpan.SMALL, trips, CommuteRowStyle.COMPACT, 0).apply(context, FrameLayout(context))
         assertEquals("07:25", small.findViewById<TextView>(R.id.widget_dep).text.toString())
         val detail = small.findViewById<TextView>(R.id.widget_detail).text.toString()
-        assertTrue(detail, !detail.contains(commuteInText(15)) && detail.isNotBlank())
+        // 07:10 and the trip leaves at 07:25: "in 15 min", true because the widget is drawn again at each minute flip.
+        assertTrue(detail, detail.contains(commuteInText(15)))
         val large = commuteWidgetViews(context, 1, WidgetSpan.LARGE, trips, CommuteRowStyle.FULL, 4).apply(context, FrameLayout(context))
-        assertEquals(2, large.findViewById<android.view.ViewGroup>(R.id.widget_rows).childCount)
+        // The first trip is the hero card; the one after it is the only row.
+        assertEquals("07:25", large.findViewById<TextView>(R.id.widget_dep).text.toString())
+        assertEquals(commuteInText(15), large.findViewById<TextView>(R.id.widget_when).text.toString())
+        assertEquals(1, large.findViewById<android.view.ViewGroup>(R.id.widget_rows).childCount)
     }
 
     @Test fun theNextRedrawIsDueWhenTheFirstShownTripLeaves() {
@@ -61,6 +65,15 @@ class CommuteWidgetFreshnessTest {
         assertEquals(ms("07:25") + NEXT_GRACE_MS + 1, trips.refreshAt(ms("07:10")))
         assertNotNull(trips.refreshAt(ms("07:26")))
         assertNull((content("07:30") as CommuteWidgetContent.Trips).refreshAt(ms("07:42")))
+    }
+
+    @Test fun theCountdownIsRedrawnAtEachMinuteFlipAndAfterADeparture() {
+        val trips = content("07:10") as CommuteWidgetContent.Trips
+        // 07:10:20: the 07:25 trip flips from 14 to 13 minutes at 07:11:00.
+        assertEquals(ms("07:11"), trips.tickAt(ms("07:10") + 20_000))
+        // Far from any departure: once, when the countdown horizon begins.
+        val early = content("05:30") as CommuteWidgetContent.Trips
+        assertEquals(ms("06:05"), early.tickAt(ms("05:30")))
     }
 
     /** School times are Zurich wall-clock times whatever zone the tablet is in; the sources must not fall back to the device zone. */
