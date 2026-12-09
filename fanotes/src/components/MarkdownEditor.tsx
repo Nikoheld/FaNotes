@@ -137,6 +137,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
+import { focusIsAtTabOrBody, guardEditorFocus, textEditorArrived, traceHandoff } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -1132,6 +1133,29 @@ const copyWordSelection = (event: ClipboardEvent, view: EditorView, cut: boolean
 
 /** Typing mode with an input method: the composed text gets the armed formats once it is finished. */
 const compositionFormats = new WeakMap<EditorView, { pos: number; pending: PendingFormat }>()
+
+/**
+ * A freshly mounted editor can hold the focus for a moment without a DOM selection (the old note's selection went away with
+ * its DOM, CodeMirror sets the new one after its first measure). A key typed in that moment finds nowhere to insert and the
+ * browser drops it without even a beforeinput. Set the selection before the browser acts on the key.
+ */
+const selectionBeforeKey = EditorView.domEventHandlers({
+  keydown: (event, view) => {
+    const selection = (view.root as Document | ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? null
+    // No selection, or one that lies outside the editor (a click on the page around it moved it there): the browser finds no
+    // insertion point either way.
+    const inside = selection !== null && selection.rangeCount > 0 && selection.anchorNode !== null && view.contentDOM.contains(selection.anchorNode)
+    if (!selection || inside || !view.hasFocus) return false
+    view.focus()
+    traceHandoff(`key ${event.key} without a selection in the editor (${selection.rangeCount} ranges), after focus: ${selection.rangeCount}`)
+    // The browser picks the insertion target before the keydown handlers run, so a selection set only now does not rescue
+    // this key (it is dropped without a beforeinput): type a plain character ourselves rather than lose it.
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || view.state.readOnly) return false
+    event.preventDefault()
+    view.dispatch(view.state.replaceSelection(event.key), { userEvent: 'input.type', scrollIntoView: true })
+    return true
+  },
+})
 
 const wordDomHandlers = EditorView.domEventHandlers({
   keydown(event, view) {
@@ -2192,6 +2216,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     let tabEscape = false
     const stateExtensions = [
         highlightSpecialChars(),
+        selectionBeforeKey,
         compartments.history.of(history()),
         compartments.live.of([]),
         notePathFacet.of(notePath),
@@ -2326,6 +2351,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
+    // The editor is rebuilt for every note it shows. A user who typed on while the next note's editor was being mounted (a tab
+    // switch, a slow machine) had focus dropped to the page body with the old editor; the keys held meanwhile (lib/editorHandoff)
+    // are typed here, and the new editor takes the focus.
+    const heldKeys = textEditorArrived()
+    traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
+    if (heldKeys !== null) {
+      const typeHere = (text: string) => { if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
+      if (focusIsAtTabOrBody()) {
+        view.focus()
+        if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) typeHere(heldKeys.join(''))
+      }
+      guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
+    }
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
     const repairedOnOpen = repairInkMarkers(state.doc.toString())
@@ -2351,6 +2389,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeSchedulerRef.current = null
       viewRef.current = null
       rememberHistoryState(notePath, view.state)
+      // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
       view.destroy()
     }
     // Editor state is configured through compartments after initial creation.

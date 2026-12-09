@@ -29,7 +29,8 @@ fun indentMarkdownLines(text: String, anchor: Int, head: Int, outdent: Boolean):
             edits += SpanEdit(lineFrom, lineFrom, INDENT)
             continue
         }
-        val line = text.substring(lineFrom, lineTo)
+        // A CRLF note keeps its '\r' out of the indent: it is a line break, not whitespace to strip.
+        val line = text.substring(lineFrom, lineTo).removeSuffix("\r")
         val spaceLen = line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) line.length else it }
         if (spaceLen == 0) continue
         val inserted = " ".repeat((countColumn(line.substring(0, spaceLen)) - INDENT_COLUMNS).coerceAtLeast(0))
