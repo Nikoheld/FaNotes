@@ -211,3 +211,4 @@ check-fix10-lib-a.mjs
 check-editor-data-fixes.mjs
 check-lib-b-fixes.mjs
 check-sync-meta-match.mjs
+check-math-superscripts.mjs

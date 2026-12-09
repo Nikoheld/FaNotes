@@ -37,4 +37,12 @@ class GotoLineTest {
         assertEquals("12, +3, 50%, 8:4", GOTO_PLACEHOLDER)
         assertEquals("Vault-Wurzel", PROMPT_ROOT)
     }
+
+    @Test
+    fun crlfNotesReturnOffsetsIntoTheTextAsWritten() {
+        val note = "a\r\nbb\r\nc"
+        assertEquals(7, gotoLineCursor(note, "3", 1)?.offset)
+        assertEquals(4, gotoLineCursor(note, "2:1", 1)?.offset)
+        assertEquals(2, gotoLineCursor(note, "2:9", 1)?.column)
+    }
 }
