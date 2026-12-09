@@ -197,6 +197,47 @@ try {
     assert.deepEqual(analyze.analyzePdfFormPage({ ...emptyPage, operators: { fnArray, argsArray } }).fields, [], 'squared paper')
   }
 
+  // Rotation: a box placed at one turn of the viewer is found again from the same field at another turn (no
+  // duplicate). Boxes keep the fractions of the page they were placed on; they do not turn with the view.
+  {
+    const fit = await server.ssrLoadModule('/src/lib/pdfForm/fit.ts')
+    const sizeAt = (degrees) => (degrees % 180 === 90 ? { widthPt: 842, heightPt: 595 } : { widthPt: 595, heightPt: 842 })
+    const near = (a, b) => a.kind === b.kind && Math.abs(a.rect.x - b.rect.x) < 0.01 && Math.abs(a.rect.w - b.rect.w) < 0.012 && Math.abs(a.rect.y + a.rect.h / 2 - b.rect.y - b.rect.h / 2) < 0.01
+    // Answer lines are not offered on a page shown sideways (asserted above), so the fields that can be paired
+    // are the ones the detector finds at every turn: the real AcroForm widgets, boxes, cells.
+    const upright = (await detect('acroform', 0)).fields.filter((field) => field.page === 1)
+    let total = 0
+    for (const turn of [90, 180, 270]) {
+      const turned = (await detect('acroform', turn)).fields.filter((field) => field.page === 1)
+      let paired = 0
+      for (const field of upright) {
+        const twin = turned.find((candidate) => near(candidate, field))
+        if (!twin) continue
+        paired += 1
+        const box = fit.formFieldTextBox(field, sizeAt(field.quarter), `rot-${turn}-${paired}`, 1_700_000_000_000)
+        assert.equal(fit.textBoxOfFormField([box], twin, sizeAt(twin.quarter))?.id, box.id, `${field.kind}: the box placed upright is found again at ${turn} degrees`)
+        assert.equal(fit.textBoxOfFormField([box], field, sizeAt(field.quarter))?.id, box.id, `${field.kind}: and still at the turn it was placed at`)
+      }
+      if (verbose) console.log(`rotation ${turn}: ${paired} of ${upright.length} fields paired`)
+      total += paired
+    }
+    assert.ok(total >= 6, `${total} field pairs across the turns`)
+    // Boxes placed at a turn are found again from the upright field as well.
+    for (const turn of [90, 180, 270]) {
+      const turned = (await detect('acroform', turn)).fields.filter((field) => field.page === 1)
+      for (const field of turned) {
+        const twin = upright.find((candidate) => near(candidate, field))
+        if (!twin) continue
+        const box = fit.formFieldTextBox(field, sizeAt(field.quarter), `back-${turn}`, 1_700_000_000_000)
+        assert.equal(fit.textBoxOfFormField([box], twin, sizeAt(twin.quarter))?.id, box.id, `${field.kind}: a box placed at ${turn} degrees is found again upright`)
+      }
+    }
+    // A box in one field is not taken for another field of the same page.
+    const [one, two] = worksheet.fields.filter((field) => field.page === 1 && field.kind === 'line').slice(0, 2)
+    const box = fit.formFieldTextBox(one, { widthPt: 595, heightPt: 842 }, 'rot-other', 1_700_000_000_000)
+    assert.equal(fit.textBoxOfFormField([box], two, { widthPt: 595, heightPt: 842 }), null, 'a box only fills its own field')
+  }
+
   await import(pathToFileURL(join(root, 'scripts/lib/check-pdf-form-fit.mjs')).href).then((module) => module.checkPdfFormFit({ server, root, worksheet: worksheet.fields, acroform: acroform.fields }))
 
   await server.close()

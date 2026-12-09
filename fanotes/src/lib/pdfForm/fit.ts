@@ -110,10 +110,41 @@ export const sameFormFit = (left: NoteTextFieldForm, right: NoteTextFieldForm): 
   && Math.abs((left.baseline ?? left.y + left.h) - (right.baseline ?? right.y + right.h)) < 0.006
 )
 
-/** The box that already sits in `field`, if any. */
+/** The field's box as the page shows it at another turn (degrees, clockwise): `rect` is in unrotated page space. */
+const viewAtTurn = (field: PdfFormField, turn: number): { x: number; y: number; w: number; h: number } => {
+  const { x, y, w, h } = field.rect
+  switch ((((Math.round(turn / 90) % 4) + 4) % 4)) {
+    case 1: return { x: 1 - (y + h), y: x, w: h, h: w }
+    case 2: return { x: 1 - (x + w), y: 1 - (y + h), w, h }
+    case 3: return { x: y, y: 1 - (x + w), w: h, h: w }
+    default: return { x, y, w, h }
+  }
+}
+
+/**
+ * A box fitted at another turn of the viewer. A box keeps the fractions of the page it was placed on and does
+ * not turn with the view (like every text box of a PDF note), and it does not record the turn it was placed
+ * at. So a field also counts as filled when a box of the same kind sits where the field lies at one of the
+ * other three turns: same left edge and width, and the box's middle inside the field's height.
+ */
+const sitsInFieldAtOtherTurn = (form: NoteTextFieldForm, field: PdfFormField): boolean => {
+  if (form.kind !== layoutKind(field)) return false
+  for (const turn of [0, 90, 180, 270]) {
+    if (turn === field.quarter) continue
+    const view = viewAtTurn(field, turn)
+    const middle = form.y + form.h / 2
+    if (Math.abs(form.x - view.x) < 0.012 && Math.abs(form.w - view.w) < 0.02 && middle >= view.y - 0.006 && middle <= view.y + view.h + 0.006) return true
+  }
+  return false
+}
+
+/** The box that already sits in `field`, if any: at the field's current turn exactly, else at another turn (see above). */
 export const textBoxOfFormField = (boxes: readonly NoteTextField[], field: PdfFormField, page: FormPageSize): NoteTextField | null => {
   const fit = fitFormField(field, page)
-  return boxes.find((box) => Boolean(box.form) && !box.side && box.page === field.page && sameFormFit(box.form as NoteTextFieldForm, fit)) ?? null
+  const candidates = boxes.filter((box) => Boolean(box.form) && !box.side && box.page === field.page)
+  return candidates.find((box) => sameFormFit(box.form as NoteTextFieldForm, fit))
+    ?? candidates.find((box) => sitsInFieldAtOtherTurn(box.form as NoteTextFieldForm, field))
+    ?? null
 }
 
 /** True when typing stays on one line and Enter may mean "next field". */
