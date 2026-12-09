@@ -263,6 +263,8 @@ data class CommuteRow(
     val toward: String = "",
     /** A trip of the way back ([RouteBoard.back]). */
     val back: Boolean = false,
+    /** Real departure (delay included, else planned) in epoch milliseconds; null when the stamps are unreadable. */
+    val departMs: Long? = null,
 )
 
 fun commuteRow(trip: Trip, alternative: Boolean = false, zone: ZoneId = COMMUTE_ZONE): CommuteRow {
@@ -284,8 +286,24 @@ fun commuteRow(trip: Trip, alternative: Boolean = false, zone: ZoneId = COMMUTE_
         transfers = trip.transfers,
         alternative = alternative,
         plannedDeparture = trip.plannedDeparture,
+        departMs = trip.leavesMs(),
     )
 }
+
+/**
+ * The rows that have not left at [nowMs] (a minute of grace, as [nextTrips]); the delay counts, because [CommuteRow.departMs]
+ * is the real departure. A row without a readable time stays. The widget draws this at render time, so a departed trip is never
+ * shown as upcoming.
+ */
+fun upcomingCommuteRows(rows: List<CommuteRow>, nowMs: Long): List<CommuteRow> =
+    rows.filter { (it.departMs ?: Long.MAX_VALUE) >= nowMs - NEXT_GRACE_MS }
+
+/**
+ * When the widget must be drawn again because the first of [rows] has left: just after its departure plus the grace.
+ * Null when no row has a time still ahead (nothing to wait for). One wake-up per departure instead of a ticking countdown.
+ */
+fun commuteRefreshAt(rows: List<CommuteRow>, nowMs: Long): Long? =
+    rows.mapNotNull { it.departMs }.map { it + NEXT_GRACE_MS + 1 }.filter { it > nowMs }.minOrNull()
 
 /** The trips of a board for a list: its own, then (when the first is unusable) the offered alternatives. */
 fun commuteRows(board: RouteBoard?, limit: Int = 8, zone: ZoneId = COMMUTE_ZONE): List<CommuteRow> {

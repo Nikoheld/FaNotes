@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
-import { authenticateSyncRequest, syncAccountExists } from './sync-api.mjs'
+import { authenticateSyncRequest, syncAccountExists, syncAuthStamp } from './sync-api.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
 import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
@@ -1937,6 +1937,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         const joined = await web.joinPairing(accountId, body, clientAddress(request), {
           provider: link?.provider || (body?.provider === 'tam' ? 'tam' : 'schulnetz'),
           baseUrl: link?.baseUrl || '',
+          // A FaNotes account has a password: the browser it is paired with ends when that changes (a guest has none).
+          stamp: guestAuth ? '' : await (options.syncAuthStamp || syncAuthStamp)(accountId),
         })
         // Grades the app still hides stay hidden in the browser too.
         if (Array.isArray(body?.unrevealed) && body.unrevealed.length) await mergeReveals(accountId, { hidden: body.unrevealed.slice(0, 2000) })
