@@ -214,4 +214,5 @@ check-lib-b-fixes.mjs
 check-sync-meta-match.mjs
 check-conflict-diff-large.mjs
 check-math-superscripts.mjs
+check-conflict-queue.mjs
 check-pdf-form-fields.mjs

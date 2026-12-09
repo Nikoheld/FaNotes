@@ -1,9 +1,10 @@
 import { ArrowLeft, Check, CheckCircle2, CloudOff, Copy, FileText, Image as ImageIcon, LoaderCircle, PenLine, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiLanguage, getUiLocale } from '../i18n'
 import { createMarkerCoverage, drawInkStroke } from '../lib/inkStrokePaint'
 import { conflictFingerprint, type ConflictGroup, type ConflictKeep } from '../lib/sync/conflicts'
 import { changedLines, previewOfVersion, type ConflictPreview } from '../lib/sync/conflictPreview'
+import { conflictQueueFor, type ConflictEntry } from '../lib/sync/conflictQueue'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { parseInkPreviewPage } from './InkPreviewLayer'
 import './syncConflicts.css'
@@ -17,7 +18,26 @@ type Loaded = {
   previews: Record<Side, ConflictPreview>
   expected: Record<string, string | null>
 }
-type Notice = { kind: 'success' | 'error' | 'info'; text: string } | null
+type Notice = { kind: 'success' | 'error' | 'info'; text: string }
+
+/** The notice for a resolution that has finished in the background. */
+const entryNotice = (entry: ConflictEntry): Notice => {
+  const { group, keep } = entry
+  if (entry.state === 'changed') {
+    return { kind: 'info', text: L(`„${entry.title}“: eine der beiden Fassungen hat sich inzwischen geändert. Nichts wurde ersetzt; vergleiche bitte noch einmal.`, `“${entry.title}”: one of the versions changed in the meantime. Nothing was replaced; please compare again.`) }
+  }
+  if (entry.state === 'failed') {
+    return { kind: 'error', text: L(`„${entry.title}“ wurde nicht gelöst: ${entry.message ?? 'unbekannter Fehler'} Vergleiche bitte noch einmal.`, `“${entry.title}” was not resolved: ${entry.message ?? 'unknown error'} Please compare again.`) }
+  }
+  return {
+    kind: 'success',
+    text: keep === 'copy'
+      ? L(`„${entry.title}“: die Fassung von ${group.device ?? 'dem anderen Gerät'} gilt jetzt auf allen Geräten.`, `“${entry.title}”: the version from ${group.device ?? 'the other device'} now applies on all devices.`)
+      : keep === 'original'
+        ? L(`„${entry.title}“: die bisherige Fassung bleibt. Die Kopie wurde auf allen Geräten entfernt.`, `“${entry.title}”: the current version stays. The copy was removed on all devices.`)
+        : L(`„${entry.title}“: beide Fassungen bleiben als eigene Dateien.`, `“${entry.title}”: both versions stay as separate files.`),
+  }
+}
 
 const formatWhen = (value: string | number | null | undefined) => {
   if (value === null || value === undefined || value === '') return null
@@ -213,8 +233,11 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
     box?.querySelector<HTMLElement>('.secondary-button')?.focus({ preventScroll: true })
     return () => { if (asker?.isConnected) asker.focus({ preventScroll: true }) }
   }, [confirm])
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<Notice>(null)
+  const queue = useMemo(() => conflictQueueFor(engine), [engine])
+  const entries = useSyncExternalStore(queue.subscribe, queue.getSnapshot)
+  const pending = useMemo(() => new Set(entries.filter((entry) => entry.state === 'queued' || entry.state === 'running').map((entry) => entry.group.id)), [entries])
+  const finished = entries.filter((entry) => entry.state === 'done' || entry.state === 'changed' || entry.state === 'failed')
+  const finishedKey = finished.map((entry) => `${entry.id}:${entry.state}`).join(',')
   const signedIn = Boolean(syncState.account)
   const online = syncState.status !== 'offline'
 
@@ -231,7 +254,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
     }
   }, [engine])
 
-  useEffect(() => { void refresh() }, [refresh, syncState.lastSyncAt, syncState.openConflicts])
+  useEffect(() => { void refresh() }, [refresh, syncState.lastSyncAt, syncState.openConflicts, finishedKey])
 
   const selected = useMemo(() => groups?.find((group) => group.id === selectedId) ?? null, [groups, selectedId])
 
@@ -272,45 +295,29 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
     return changedLines(linesOf(left), linesOf(right))
   }, [loaded])
 
-  const resolve = async (keep: ConflictKeep) => {
+  const resolve = (keep: ConflictKeep) => {
     if (!loaded) return
-    setBusy(true)
-    setNotice(null)
-    const { group } = loaded
-    try {
-      const result = await engine.resolveConflict(group, keep, loaded.expected)
-      if (result.status === 'changed') {
-        setNotice({ kind: 'info', text: L('Eine der beiden Fassungen hat sich inzwischen geändert. Die Vorschau ist neu geladen – vergleiche bitte noch einmal.', 'One of the versions changed in the meantime. The preview has been reloaded; please compare again.') })
-        const next = await refresh()
-        const again = next.find((candidate) => candidate.id === group.id)
-        if (again) await loadVersions(again)
-        else setSelectedId(null)
-        return
-      }
-      setNotice({
-        kind: 'success',
-        text: keep === 'copy'
-          ? L(`„${group.title}“: die Fassung von ${group.device ?? 'dem anderen Gerät'} gilt jetzt auf allen Geräten.`, `“${group.title}”: the version from ${group.device ?? 'the other device'} now applies on all devices.`)
-          : keep === 'original'
-            ? L(`„${group.title}“: die bisherige Fassung bleibt. Die Kopie wurde auf allen Geräten entfernt.`, `“${group.title}”: the current version stays. The copy was removed on all devices.`)
-            : L(`„${group.title}“: beide Fassungen bleiben als eigene Dateien.`, `“${group.title}”: both versions stay as separate files.`),
-      })
-      setSelectedId(null)
-      setLoaded(null)
-      await refresh()
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : L('Der Konflikt konnte nicht gelöst werden. Beide Fassungen sind noch da.', 'The conflict could not be resolved. Both versions are still there.') })
-    } finally {
-      setBusy(false)
-      setConfirm(null)
-    }
+    const { group, expected } = loaded
+    // Runs in the background, one resolution after another; the list is free for the next conflict at once.
+    queue.enqueue(group, keep, expected, group.internal ? L('Handschrift-Daten', 'Handwriting data') : groupTitle(group))
+    setConfirm(null)
+    setSelectedId(null)
+    setLoaded(null)
   }
 
-  const noticeBanner = notice && (
-    <div className={`conflict-notice is-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
-      {notice.kind === 'success' ? <CheckCircle2 size={15} /> : notice.kind === 'error' ? <TriangleAlert size={15} /> : <RefreshCw size={15} />}
-      <span data-i18n-ignore>{notice.text}</span>
-    </div>
+  const noticeBanner = finished.length > 0 && (
+    <>
+      {finished.map((entry) => {
+        const notice = entryNotice(entry)
+        return (
+          <div key={entry.id} className={`conflict-notice is-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
+            {notice.kind === 'success' ? <CheckCircle2 size={15} /> : notice.kind === 'error' ? <TriangleAlert size={15} /> : <RefreshCw size={15} />}
+            <span data-i18n-ignore>{notice.text}</span>
+            <button type="button" className="sync-card-action" onClick={() => queue.dismiss(entry.id)}>{L('Ausblenden', 'Dismiss')}</button>
+          </div>
+        )
+      })}
+    </>
   )
 
   const blocked = !signedIn
@@ -347,7 +354,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
             <ul className="conflict-list">
               {groups.map((group) => (
                 <li key={group.id}>
-                  <button type="button" onClick={() => { setNotice(null); setSelectedId(group.id) }}>
+                  <button type="button" disabled={pending.has(group.id)} onClick={() => setSelectedId(group.id)}>
                     <span className="conflict-list-icon">{group.internal ? <PenLine size={16} /> : /\.pdf$/iu.test(group.path) ? <FileText size={16} /> : /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/iu.test(group.path) ? <ImageIcon size={16} /> : <FileText size={16} />}</span>
                     <span className="conflict-list-copy">
                       <strong>{group.internal ? L('Handschrift-Daten', 'Handwriting data') : groupTitle(group)}</strong>
@@ -355,7 +362,9 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
                         {[folderOf(group.path) || L('Vault', 'Vault'), group.device ? L(`Kopie von ${group.device}`, `copy from ${group.device}`) : null, formatWhen(group.at)].filter(Boolean).join(' · ')}
                       </small>
                     </span>
-                    <span className="conflict-list-action">{L('Vergleichen', 'Compare')}</span>
+                    <span className="conflict-list-action">{pending.has(group.id)
+                      ? <><LoaderCircle className="spin" size={13} /> {L('Wird im Hintergrund gelöst …', 'Resolving in the background …')}</>
+                      : L('Vergleichen', 'Compare')}</span>
                   </button>
                 </li>
               ))}
@@ -397,7 +406,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
   return (
     <div className="conflicts-page is-detail" data-i18n-ignore>
       <div className="conflict-detail-head">
-        <button type="button" className="secondary-button" onClick={() => { setSelectedId(null); setConfirm(null) }} disabled={busy}><ArrowLeft size={14} /> {L('Alle Konflikte', 'All conflicts')}</button>
+        <button type="button" className="secondary-button" onClick={() => { setSelectedId(null); setConfirm(null) }} ><ArrowLeft size={14} /> {L('Alle Konflikte', 'All conflicts')}</button>
         <div>
           <h3>{group.internal ? L('Handschrift-Daten', 'Handwriting data') : groupTitle(group)}</h3>
           <small>{group.pairs.map((pair) => pair.path).join(' · ')}</small>
@@ -429,7 +438,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
             <button
               type="button"
               className={`primary-button conflict-keep ${confirm === keep ? 'is-armed' : ''}`}
-              disabled={busy || Boolean(blocked) || preview.kind === 'missing' || preview.kind === 'damaged'}
+              disabled={Boolean(blocked) || preview.kind === 'missing' || preview.kind === 'damaged'}
               onClick={() => setConfirm(keep)}
             >
               <Check size={15} /> {L('Diese Fassung behalten', 'Keep this version')}
@@ -438,16 +447,16 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
         ))}
       </div>
       <div className="conflict-both">
-        <button type="button" className="secondary-button" disabled={busy || Boolean(blocked) || previews.copy.kind === 'missing'} onClick={() => setConfirm('both')}><Copy size={14} /> {L('Beide behalten', 'Keep both')}</button>
+        <button type="button" className="secondary-button" disabled={Boolean(blocked) || previews.copy.kind === 'missing'} onClick={() => setConfirm('both')}><Copy size={14} /> {L('Beide behalten', 'Keep both')}</button>
         <small>{L('Wenn beide Fassungen etwas Wichtiges enthalten.', 'When both versions contain something important.')}</small>
       </div>
       {confirm && (
-        <div ref={confirmRef} className="conflict-confirm" role="alertdialog" aria-label={L('Entscheidung bestätigen', 'Confirm your choice')} onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); setConfirm(null) } }}>
+        <div ref={confirmRef} className="conflict-confirm" role="alertdialog" aria-label={L('Entscheidung bestätigen', 'Confirm your choice')} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setConfirm(null) } }}>
           <p>{confirmText}{offlineNote ? ` ${L('Offline: Die Änderung wird hochgeladen, sobald wieder eine Verbindung besteht.', 'Offline: the change is uploaded as soon as a connection is available.')}` : ''}</p>
           <div>
-            <button type="button" className="secondary-button" onClick={() => setConfirm(null)} disabled={busy}>{L('Abbrechen', 'Cancel')}</button>
-            <button type="button" className="primary-button" onClick={() => void resolve(confirm)} disabled={busy}>
-              {busy ? <><LoaderCircle className="spin" size={15} /> {L('Wird abgeglichen und hochgeladen …', 'Syncing and uploading …')}</> : <><Check size={15} /> {confirm === 'both' ? L('Beide behalten', 'Keep both') : L('So übernehmen', 'Apply')}</>}
+            <button type="button" className="secondary-button" onClick={() => setConfirm(null)}>{L('Abbrechen', 'Cancel')}</button>
+            <button type="button" className="primary-button" onClick={() => resolve(confirm)} disabled={pending.has(group.id)}>
+              <Check size={15} /> {confirm === 'both' ? L('Beide behalten', 'Keep both') : L('So übernehmen', 'Apply')}
             </button>
           </div>
         </div>

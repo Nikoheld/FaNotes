@@ -1227,6 +1227,8 @@ export class SyncEngine {
     if (this.session) this.schedule(0)
   }
 
+  isDisposed = () => this.disposed
+
   dispose() {
     this.disposed = true
     this.requestStop()
@@ -1234,6 +1236,10 @@ export class SyncEngine {
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     for (const remove of this.windowListeners) remove()
     this.windowListeners = []
+    // Listeners (the conflict queue) learn that this engine is gone.
+    for (const listener of [...this.listeners]) {
+      try { listener() } catch (error) { console.error('[sync] listener failed', error) }
+    }
   }
 
   private async adoptSecrets(secrets: Secrets) {
