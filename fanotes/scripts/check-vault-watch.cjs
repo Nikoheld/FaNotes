@@ -104,7 +104,7 @@ async function reconcileChecks() {
   const tabs = await import(pathToFileURL(path.join(__dirname, '..', 'src', 'lib', 'externalTabs.mjs')).href)
   const {
     OWN_WRITE_MEMORY, sameNoteText, rememberOwnWrite, isOwnWrite, normalizeVaultChange, tabVaultPaths, implicatedTabPaths,
-    decideTabReconcile, renameCandidates, companionToFollow, conflictCopyBase, conflictDeviceName,
+    decideTabReconcile, decideUntypedSave, renameCandidates, companionToFollow, conflictCopyBase, conflictDeviceName,
   } = tabs
 
   // Texts are compared without line endings and trailing whitespace, nothing else.
@@ -120,6 +120,22 @@ async function reconcileChecks() {
   assert.equal(isOwnWrite(own, '2'), true)
   assert.equal(isOwnWrite(own, '1'), false, 'aged out')
   assert.equal(isOwnWrite(own, '33'), false)
+
+  // A save nobody typed must never put the loaded (old) text back over a file the sync already replaced.
+  {
+    const old = '# Plan\n\nold text\n'
+    const pulled = '# Plan\n\nnewer text from the other device\n'
+    const facts = { content: old, savedContent: old, ownWrites: rememberOwnWrite([], old) }
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: pulled } }), { action: 'skip' }, 'pulled text must survive')
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: old } }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, ownWrites: rememberOwnWrite([], 'earlier own save'), disk: { exists: true, content: 'earlier own save' } }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: false } }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: null }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, content: `${old}typed`, disk: { exists: true, content: pulled } }), { action: 'write' }, 'typed text is settled by the first-keystroke check')
+    // The same facts through the reconcile decision: a typed tab over a pulled file is a conflict, a clean one reloads.
+    assert.equal(decideTabReconcile({ content: `${old}typed`, savedContent: old, disk: { exists: true, content: pulled } }).action, 'conflict')
+    assert.equal(decideTabReconcile({ content: old, savedContent: old, disk: { exists: true, content: pulled } }).action, 'reload')
+  }
 
   // The IPC payload is not trusted; a full list may be incomplete.
   assert.deepEqual(normalizeVaultChange({ added: ['a.md', 5, ''], removed: 'x', changed: ['b.md'] }), { added: ['a.md'], removed: [], changed: ['b.md'], unreliable: false })
