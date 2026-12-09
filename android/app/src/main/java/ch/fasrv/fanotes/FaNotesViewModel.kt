@@ -829,11 +829,31 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** MainActivity.onResume: the autosave delay applies again. */
     fun appResumed() { inBackground = false }
 
-    fun noteChanged() {
+    private var inkEditUndo = false
+    private var inkEditRedo = false
+    private var inkEditToken = -1
+
+    /**
+     * A pen stroke or an eraser frame: [noteChanged] without the canvas refresh. The ink view has already repainted what
+     * it changed; refreshing dropped every cached tile and recomposed the screen once per stroke and per eraser frame.
+     * The token still moves when the undo or redo availability changes, so the toolbar buttons follow.
+     */
+    fun inkEdited() {
+        val undo = canUndo
+        val redo = canRedo
+        // Any other bump (undo, a save, a text edit) may have shown the buttons in a state this cache never saw.
+        val refresh = undo != inkEditUndo || redo != inkEditRedo || canvasToken.value != inkEditToken
+        inkEditUndo = undo
+        inkEditRedo = redo
+        noteChanged(refresh)
+        inkEditToken = canvasToken.value
+    }
+
+    fun noteChanged(refreshCanvas: Boolean = true) {
         dirty = true
         unsaved.value = true
         editRevision += 1
-        canvasToken.value += 1
+        if (refreshCanvas) canvasToken.value += 1
         publishBusy()
         saveJob?.cancel()
         saveJob = viewModelScope.launch {

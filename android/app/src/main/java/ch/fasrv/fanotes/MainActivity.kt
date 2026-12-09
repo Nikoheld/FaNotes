@@ -3740,6 +3740,7 @@ private fun PageSurface(
                 studyState.provider = { studyStateSnapshot() }
                 attachSession(model.session)
                 ink.onChanged = { model.noteChanged() }
+                ink.onEdited = { model.inkEdited() }
                 ink.onStroke = { model.recordFinishedStroke(it) }
                 ink.onErased = { model.recordErasedStrokes(it) }
                 ink.onInkNotice = { inkNotice = it }
@@ -3756,6 +3757,7 @@ private fun PageSurface(
         update = { page ->
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
+            page.ink.onEdited = { model.inkEdited() }
             page.ink.onStroke = { model.recordFinishedStroke(it) }
             page.ink.onErased = { model.recordErasedStrokes(it) }
             page.ink.onInkNotice = { inkNotice = it }
