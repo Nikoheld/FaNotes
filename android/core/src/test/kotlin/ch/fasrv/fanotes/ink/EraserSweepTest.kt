@@ -238,4 +238,39 @@ class EraserSweepTest {
         assertTrue(box[2] >= 540.0 + 21.75, "right ${box[2]}")
         assertTrue(box[1] <= 0.5 * h - 21.75 && box[3] >= 0.5 * h + 21.75)
     }
+
+    @Test
+    fun theRepaintBoxCoversTheFarSideOfASymbolErasedWhole() {
+        // A 72 px star is deleted whole once the nib is within radius + 36 px of its centre: here 55 px to its right.
+        // Its ink reaches 9.4 icon units (×3) plus half its 1.75 line left of the centre, far outside the nib's reach.
+        val cx = 0.5 * w
+        val cy = 0.5 * h
+        val session = sessionOf()
+        session.placeSymbol(0.5, 0.5, StrokeStyle(color = "#202333"), "star", isoNow(0))
+        assertEquals(1, session.document.strokes.size)
+        session.beginErase()
+        assertTrue(session.eraseSamples(listOf(sp((cx + 55.0) / w, 0.5)), 20.0, isoNow(1)))
+        session.endErase()
+        assertTrue(session.document.strokes.isEmpty())
+        val box = assertNotNull(session.erasedBounds)
+        val inkLeft = cx - (12.0 - 2.6 + 1.75 / 2.0) * 3.0
+        assertTrue(box[0] <= inkLeft, "repaint box left=${box[0]} but star ink starts at $inkLeft")
+        assertTrue(box[1] <= cy - (12.0 - 2.6 + 0.875) * 3.0, "top ${box[1]}")
+        assertTrue(box[3] >= cy + (20.5 - 12.0 + 0.875) * 3.0, "bottom ${box[3]}")
+    }
+
+    @Test
+    fun theRepaintBoxCoversTheWholeOfACutStroke() {
+        // A cut piece is drawn anew from its own first samples (a pressure marker takes its width from them), so
+        // all of it is repainted, not only the stretch under the nib.
+        val stroke = horizontal(0.5, 0.1, 0.9, width = 30.0, brush = "marker")
+        val session = sessionOf(stroke)
+        session.beginErase()
+        assertTrue(session.eraseSamples(listOf(sp(0.5, 0.5)), 10.0, isoNow(1)))
+        session.endErase()
+        assertEquals(2, session.document.strokes.size)
+        val box = assertNotNull(session.erasedBounds)
+        assertTrue(box[0] <= 0.1 * w - 15.0 && box[2] >= 0.9 * w + 15.0, "box ${box.toList()}")
+        assertTrue(box[1] <= 0.5 * h - 30.0 * 1.52 / 2.0 && box[3] >= 0.5 * h + 30.0 * 1.52 / 2.0, "box ${box.toList()}")
+    }
 }

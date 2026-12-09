@@ -83,6 +83,60 @@ fun maxRibbonHalfWidth(stroke: InkStroke): Double {
 }
 
 /**
+ * How far past its samples [stroke] can paint, in page px, as the painters draw it: the widest pass at full
+ * pressure, a neon glow, a symbol's or figure's rotated 24×24 box with its line. It errs large: the repaint
+ * after an erase and the tile selection rely on it covering every pixel the stroke can leave on a tile.
+ */
+fun strokePaintReach(stroke: InkStroke): Double {
+    if (stroke.symbolId != null || stroke.figurePaths.isNotEmpty()) {
+        // Drawn around the first sample in a 24×24 box scaled to baseWidth and rotated: a corner is 12·√2 units out.
+        val unit = max(0.0, stroke.baseWidth) / 24.0
+        val line = if (stroke.symbolId != null) 1.75 else figureStampStrokeWidth(stroke.baseWidth, stroke.figureLineWidth)
+        return unit * (12.0 * Math.sqrt(2.0) + line / 2.0) + PAINT_SLACK_PX
+    }
+    if (stroke.isFill()) return PAINT_SLACK_PX
+    val pressure = if (stroke.pressureEnabled) 0.4 + 1.5 * 1.12 else 1.0
+    val factor = max(max(1.0, brushWidthScale(stroke.brush)), brushPasses(stroke.brush).maxOf { it.widthFactor })
+    val width = max(0.0, stroke.baseWidth) * pressure * factor
+    // Neon strokes once more through a blur of 0.85 × the pass width (at least 4 px), see applyInkEffect.
+    val glow = if (stroke.colorEffect == "neon") max(4.0, 0.85 * max(0.0, stroke.baseWidth) * factor) else 0.0
+    return width / 2.0 + glow + PAINT_SLACK_PX
+}
+
+/** Antialiasing, pencil jitter and spray dot radii: all stay below this past the nib, in page px. */
+private const val PAINT_SLACK_PX = 2.0
+
+/**
+ * Box [left, top, right, bottom] in page px that [stroke] can paint into ([strokePaintReach] around its samples);
+ * null for a stroke without a finite sample.
+ */
+fun strokePaintBounds(stroke: InkStroke, sourceWidth: Double, sourceHeight: Double): DoubleArray? {
+    val count = stroke.pointCount
+    if (count == 0) return null
+    val box = stroke.bounds()
+    var left = box[0]
+    var top = box[1]
+    var right = box[2]
+    var bottom = box[3]
+    if (left.isNaN() || top.isNaN() || right.isNaN() || bottom.isNaN()) {
+        left = Double.POSITIVE_INFINITY; top = Double.POSITIVE_INFINITY
+        right = Double.NEGATIVE_INFINITY; bottom = Double.NEGATIVE_INFINITY
+        for (index in 0 until count) {
+            val x = stroke.x(index)
+            val y = stroke.y(index)
+            if (!x.isFinite() || !y.isFinite()) continue
+            if (x < left) left = x
+            if (x > right) right = x
+            if (y < top) top = y
+            if (y > bottom) bottom = y
+        }
+        if (left > right) return null
+    }
+    val reach = strokePaintReach(stroke)
+    return doubleArrayOf(left * sourceWidth - reach, top * sourceHeight - reach, right * sourceWidth + reach, bottom * sourceHeight + reach)
+}
+
+/**
  * False when [stroke] cannot come within the eraser's reach of the swept box [sweep] (from [sweepBounds]), so
  * [splitStroke] would leave it alone. True means "look closer", never "it is hit".
  */
