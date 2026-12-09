@@ -175,6 +175,33 @@ export const parseAnnotations = (value) => {
   return out
 }
 
+/**
+ * Three-way merge by id for a save that raced with a change from outside (sync pull, another window).
+ * `base` is the list this editor last loaded or saved, `local` the editor's list, `remote` what is on disk now.
+ * Local edits win; a remote addition, a remote edit of an item untouched here and a remote deletion of an item
+ * untouched here are adopted; an item removed here stays removed.
+ */
+export const mergeAnnotations = (base, local, remote) => {
+  const key = (item) => JSON.stringify(item)
+  const baseById = new Map((base ?? []).map((item) => [item.id, key(item)]))
+  const remoteById = new Map((remote ?? []).map((item) => [item.id, item]))
+  const out = []
+  const kept = new Set()
+  for (const item of local ?? []) {
+    const original = baseById.get(item.id)
+    const touchedHere = original === undefined || original !== key(item)
+    const theirs = remoteById.get(item.id)
+    if (!touchedHere && !theirs) continue // deleted remotely, untouched here
+    out.push(!touchedHere && theirs ? theirs : item)
+    kept.add(item.id)
+  }
+  for (const item of remote ?? []) {
+    if (kept.has(item.id) || baseById.has(item.id)) continue // known and deliberately removed here, or already merged
+    out.push(item)
+  }
+  return out.length > ANNOTATION_LIMIT ? out.slice(0, ANNOTATION_LIMIT) : out
+}
+
 /** True when the list holds anything worth saving (an empty word bank is not). */
 export const annotationsHaveContent = (list) => (
   Array.isArray(list) && list.some((item) => item.kind !== 'terms' || (item.list?.length ?? 0) > 0)

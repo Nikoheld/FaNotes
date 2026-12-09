@@ -301,7 +301,7 @@ function pptxToHtml(zip, { title = 'Präsentation' } = {}) {
   const renderTextBody = (shape, context, rels) => {
     const body = child(shape, 'p:txBody')
     if (!body) return ''
-    const bodyPr = child(body, 'a:bodyPr') ?? {}
+    const bodyPr = child(body, 'a:bodyPr') ?? { name: 'a:bodyPr', attrs: {}, children: [], text: '' }
     const ph = placeholderOf(shape)
     const inherited = [child(findPlaceholder(context.master, ph), 'p:txBody'), child(findPlaceholder(context.layout, ph), 'p:txBody')].map((node) => child(node, 'a:bodyPr')).filter(Boolean)
     const attrOf = (name) => [bodyPr, ...inherited].map((node) => node.attrs?.[name]).find((value) => value !== undefined)

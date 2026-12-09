@@ -89,6 +89,16 @@ test('transform uses the chat endpoint, falls back on 404 and unwraps think bloc
   await assert.rejects(lm.transformWithLmStudio(payload(), { fetchImpl: empty.fetchImpl, loadAiProvider: provider }), /keine Textantwort/u)
 })
 
+test('a reply cut off at the output cap is rejected instead of being offered as the whole note', async () => {
+  const provider = () => ({ isPdfImportantAction: () => false, PDF_IMPORTANT_SYSTEM: 'x' })
+  const nativeCut = recorder(() => json({ output: [{ type: 'message', content: '# Halb' }], stats: { stop_reason: 'maxPredictedTokensReached' } }))
+  await assert.rejects(lm.transformWithLmStudio(payload(), { fetchImpl: nativeCut.fetchImpl, loadAiProvider: provider }), /abgeschnitten/u)
+  const compatCut = recorder((url) => (url.endsWith('/api/v1/chat') ? json({}, 404) : json({ choices: [{ message: { content: '# Halb' }, finish_reason: 'length' }] })))
+  await assert.rejects(lm.transformWithLmStudio(payload(), { fetchImpl: compatCut.fetchImpl, loadAiProvider: provider }), /abgeschnitten/u)
+  const compatDone = recorder((url) => (url.endsWith('/api/v1/chat') ? json({}, 404) : json({ choices: [{ message: { content: '# Ganz' }, finish_reason: 'stop' }] })))
+  assert.equal((await lm.transformWithLmStudio(payload(), { fetchImpl: compatDone.fetchImpl, loadAiProvider: provider })).markdown, '# Ganz')
+})
+
 test('marking important text sends the note as is, with the PDF system prompt and no temperature drift', async () => {
   const provider = () => ({ isPdfImportantAction: (actions) => actions.includes('markImportant'), PDF_IMPORTANT_SYSTEM: 'PDF-SYSTEM' })
   const { calls, fetchImpl } = recorder(() => json({ output: [{ type: 'message', content: 'ok' }] }))

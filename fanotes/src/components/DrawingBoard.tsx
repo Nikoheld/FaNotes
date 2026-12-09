@@ -1854,27 +1854,27 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * through the normal handlers once the page is ready, so the stroke lands on top of the restored ink
    * instead of vanishing. Touch is not kept: a finger there only pans.
    */
-  const pendingInkPointerRef = useRef<{ pointerId: number; target: HTMLElement; events: { event: PointerEvent; coalesced: PointerEvent[] }[]; stop: () => void } | null>(null)
+  const pendingInkPointerRef = useRef<{ pointerId: number; target: HTMLElement; events: { event: PointerEvent; coalesced: PointerEvent[] }[]; stop: () => void; ended: boolean }[]>([])
   const markInkReadyRef = useRef<() => void>(() => {})
   const flushPendingInkRef = useRef<() => void>(() => {})
   const replayPointerRef = useRef<{ down: (event: ReactPointerEvent<HTMLElement>) => void; move: (event: ReactPointerEvent<HTMLElement>) => void; up: (event: ReactPointerEvent<HTMLElement> | PointerEvent) => void }>({ down: () => {}, move: () => {}, up: () => {} })
-  useEffect(() => () => { pendingInkPointerRef.current?.stop(); pendingInkPointerRef.current = null }, [])
+  useEffect(() => () => { for (const gesture of pendingInkPointerRef.current) gesture.stop(); pendingInkPointerRef.current = [] }, [])
   markInkReadyRef.current = () => {
     inkReadyRef.current = true
     boardRef.current?.removeAttribute('data-ink-restoring')
-    if (pendingInkPointerRef.current) window.setTimeout(() => flushPendingInkRef.current(), 0)
+    if (pendingInkPointerRef.current.length) window.setTimeout(() => flushPendingInkRef.current(), 0)
   }
   flushPendingInkRef.current = () => {
-    const pending = pendingInkPointerRef.current
-    if (!pending || !inkReadyRef.current) return
-    pendingInkPointerRef.current = null
-    pending.stop()
+    const gestures = pendingInkPointerRef.current
+    if (!gestures.length || !inkReadyRef.current) return
+    pendingInkPointerRef.current = []
+    for (const gesture of gestures) gesture.stop()
     if (inkLoadFailedRef.current) {
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
       return
     }
     // A browser empties an event's coalesced samples once it was dispatched: the ones kept at press time are served.
-    const replay = ({ event: native, coalesced }: { event: PointerEvent; coalesced: PointerEvent[] }) => {
+    const replay = ({ event: native, coalesced }: { event: PointerEvent; coalesced: PointerEvent[] }, pending: { target: HTMLElement }) => {
       const nativeProxy: PointerEvent = new Proxy(native, {
         get: (event, key) => {
           if (key === 'getCoalescedEvents') return () => (coalesced.length ? coalesced : [nativeProxy])
@@ -1891,10 +1891,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         },
       }) as unknown as ReactPointerEvent<HTMLElement>
     }
-    for (const entry of pending.events) {
-      if (entry.event.type === 'pointerdown') replayPointerRef.current.down(replay(entry))
-      else if (entry.event.type === 'pointermove') replayPointerRef.current.move(replay(entry))
-      else replayPointerRef.current.up(replay(entry))
+    // Every stroke of the restore window, in order: a word written while a heavy page opens keeps all its strokes.
+    for (const gesture of gestures) {
+      for (const entry of gesture.events) {
+        if (entry.event.type === 'pointerdown') replayPointerRef.current.down(replay(entry, gesture))
+        else if (entry.event.type === 'pointermove') replayPointerRef.current.move(replay(entry, gesture))
+        else replayPointerRef.current.up(replay(entry, gesture))
+      }
     }
   }
   /** Rust viewport raster: set once the flag is on and the module loaded; null keeps the slice bitmap. */
@@ -7023,20 +7026,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       traceInkDrop('ink-not-ready')
       // Still restoring: keep a pen or mouse stroke and replay it when the page is ready.
       const pointerType = event.pointerType
-      if ((pointerType === 'pen' || pointerType === 'mouse') && !pendingInkPointerRef.current && (pointerType === 'pen' || event.button === 0)) {
+      const kept = pendingInkPointerRef.current
+      if ((pointerType === 'pen' || pointerType === 'mouse') && !kept.some((gesture) => !gesture.ended) && kept.length < 500 && (pointerType === 'pen' || event.button === 0)) {
         const pointerId = event.pointerId
         const snapshot = (native: PointerEvent) => ({ event: native, coalesced: [...(native.getCoalescedEvents?.() ?? [])] })
         const events = [snapshot(event.nativeEvent)]
-        let ended = false
         const keep = (native: PointerEvent) => {
-          if (ended || native.pointerId !== pointerId) return
+          if (gesture.ended || native.pointerId !== pointerId) return
           events.push(snapshot(native))
-          if (native.type !== 'pointermove') ended = true
+          if (native.type !== 'pointermove') gesture.ended = true
         }
         const types = ['pointermove', 'pointerup', 'pointercancel'] as const
         for (const type of types) window.addEventListener(type, keep, true)
         const stop = () => { for (const type of types) window.removeEventListener(type, keep, true) }
-        pendingInkPointerRef.current = { pointerId, target: event.currentTarget, events, stop }
+        const gesture = { pointerId, target: event.currentTarget, events, stop, ended: false }
+        kept.push(gesture)
       }
       return
     }
@@ -7369,7 +7373,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    if (pendingInkPointerRef.current) return
+    // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
+    if (pendingInkPointerRef.current.some((gesture) => gesture.pointerId === event.pointerId)) return
     if (dragSheetWithPointer(event.pointerId, event.clientX, event.clientY, event.buttons)) {
       if (event.cancelable) event.preventDefault()
       return
@@ -7581,7 +7586,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const finishPointer = useCallback((event: ReactPointerEvent<HTMLElement> | PointerEvent) => {
     const pointerId = event.pointerId
-    if (pendingInkPointerRef.current) return
+    // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
+    if (pendingInkPointerRef.current.some((gesture) => gesture.pointerId === event.pointerId)) return
     if (tabletPanRef.current?.pointerId === pointerId) {
       const coast = event.type === 'pointerup' || event.type === 'pointercancel'
       releaseTabletPan(pointerId, coast)

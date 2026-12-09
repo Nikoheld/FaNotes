@@ -128,6 +128,16 @@ class SpellingTest {
     }
 
     @Test
+    fun aDictionaryFlattenedToSpacesByTheDeskSettingsStillReadsAsWords() {
+        val stored = addPersonalSpellWord(addPersonalSpellWord(null, "Foo"), "Bar")
+        assertEquals(setOf("foo", "bar"), personalSpellWords(stored))
+        // writeDesk used to turn the newlines into spaces: that stored text is repaired on read.
+        val flattened = stored!!.replace("\n", " ")
+        assertEquals(setOf("foo", "bar"), personalSpellWords(flattened))
+        assertEquals("foo\nbar\nbaz", addPersonalSpellWord(flattened, "Baz"))
+    }
+
+    @Test
     fun personalWordsAndSessionIgnoresFoldCaseAndEszett() {
         assertEquals("nikoheld", addPersonalSpellWord(null, "Nikoheld"))
         val stored = addPersonalSpellWord(null, "Nikoheld")

@@ -336,6 +336,28 @@ await test('api: the sync client sends the web header on every request and the d
   assert.match(source, /this\.clientHeader\?\.\(\) \?\? webClientHeader\(\)/u)
 })
 
+await test('a re-index during an in-flight read is not overwritten by the older bytes', async () => {
+  const a = await write('markdown', { 'note.md': utf8('v1') })
+  const b = await write('markdown', { 'note.md': utf8('v2') })
+  let serve = a
+  let hold = null
+  const store = new web.WebArchiveStore({
+    readBytes: async () => { const bytes = serve; if (hold) await hold; return bytes },
+    isTaken: () => false,
+  })
+  await store.index('M.fanote')
+  store.cache.clear() // a cold cache, as after an eviction
+  let open
+  hold = new Promise((resolve) => { open = resolve })
+  const reading = store.readText('M.md') // reads the old bytes and stalls
+  serve = b
+  hold = null
+  await store.index('M.fanote') // a sync update re-indexes the archive meanwhile
+  open()
+  await reading
+  assert.equal(await store.readText('M.md'), 'v2')
+})
+
 await vite.close()
 let failed = 0
 for (const [state, name, error] of results) {

@@ -175,6 +175,7 @@ private fun parseIcs(ics: String, calendarId: String, zone: ZoneId): ParsedIcs {
             recurrenceInterval = if (rule.recurrence != "none" && rule.interval > 1) rule.interval else 0,
             recurrenceDays = rule.days,
             recurrenceMonthDays = rule.monthDays,
+            recurrenceNthWeekdays = rule.nthWeekdays,
         )
         events += series.copy(recurrenceUntil = recurrenceUntilFor(rule, series, start.moment, zone, startZone))
     }
@@ -196,9 +197,28 @@ private data class IcsRule(
     val interval: Int,
     val days: List<Int>,
     val monthDays: List<Int>,
+    val nthWeekdays: List<NthWeekday>,
     val count: Int,
     val untilRaw: String,
 )
+
+private val NTH_BYDAY = Regex("^([+-]?\\d{1,2})?(SU|MO|TU|WE|TH|FR|SA)$", RegexOption.IGNORE_CASE)
+
+/**
+ * Ordinal weekdays of a monthly rule: BYDAY=2MO, BYDAY=-1FR, or BYDAY=MO with BYSETPOS=2 (Outlook). A plain BYDAY
+ * without an ordinal, or a BYSETPOS over several weekdays, is not an nth-weekday rule (desktop `nthWeekdaysFrom`).
+ */
+private fun nthWeekdaysFrom(byDay: String, bySetPos: String?): List<NthWeekday> {
+    val setPos = bySetPos?.trim()?.takeIf { Regex("^[+-]?\\d+$").matches(it) }?.toIntOrNull()
+    val tokens = byDay.split(',')
+    if (setPos != null && tokens.size != 1) return emptyList()
+    val entries = tokens.mapNotNull { token ->
+        val match = NTH_BYDAY.matchEntire(token.trim()) ?: return@mapNotNull null
+        val n = match.groupValues[1].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: setPos ?: return@mapNotNull null
+        NthWeekday(n, WEEKDAY_CODES.indexOf(match.groupValues[2].uppercase()))
+    }
+    return cleanNthWeekdays(entries)
+}
 
 /** RRULE parts the calendar keeps: FREQ, INTERVAL, BYDAY (weekly), BYMONTHDAY (monthly), COUNT, UNTIL. */
 private fun parseRule(rule: String, start: LocalDateTime): IcsRule {
@@ -219,7 +239,8 @@ private fun parseRule(rule: String, start: LocalDateTime): IcsRule {
         if (days.size == 1 && days[0] == start.dayOfWeek.value % 7) days = emptyList()
     }
     var monthDays = emptyList<Int>()
-    if (recurrence == "monthly") {
+    val nthWeekdays = if (recurrence == "monthly") nthWeekdaysFrom(parts["BYDAY"].orEmpty(), parts["BYSETPOS"]) else emptyList()
+    if (recurrence == "monthly" && nthWeekdays.isEmpty()) {
         monthDays = (parts["BYMONTHDAY"] ?: "").split(',')
             .mapNotNull { it.trim().toIntOrNull() }
             .filter { it in 1..31 }.distinct().sorted()
@@ -230,6 +251,7 @@ private fun parseRule(rule: String, start: LocalDateTime): IcsRule {
         interval = if (interval in 1..999) interval else 1,
         days = days,
         monthDays = monthDays,
+        nthWeekdays = nthWeekdays,
         count = if (count in 1..20_000) count else 0,
         untilRaw = parts["UNTIL"].orEmpty(),
     )
@@ -427,7 +449,12 @@ private fun ruleFor(event: CalendarEvent): String {
     } else {
         ""
     }
-    return "RRULE:FREQ=${event.recurrence.uppercase()}$interval$byDay$byMonthDay$until"
+    val nth = if (event.recurrence == "monthly" && event.recurrenceNthWeekdays.isNotEmpty()) {
+        ";BYDAY=${event.recurrenceNthWeekdays.joinToString(",") { "${it.n}${WEEKDAY_CODES.getOrElse(it.weekday) { "MO" }}" }}"
+    } else {
+        ""
+    }
+    return "RRULE:FREQ=${event.recurrence.uppercase()}$interval$byDay${nth.ifEmpty { byMonthDay }}$until"
 }
 
 private fun exceptionDatesFrom(lines: List<String>, zone: ZoneId): List<String> {

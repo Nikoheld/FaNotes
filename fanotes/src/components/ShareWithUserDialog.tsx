@@ -120,7 +120,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                     <li key={share.id}>
                       <span data-i18n-ignore>{share.peer}</span>
                       <small>{share.status === 'pending' ? 'wartet auf Annahme' : share.status === 'declined' ? 'abgelehnt' : share.status === 'left' ? 'verlassen' : share.permission === 'edit' ? 'darf bearbeiten' : 'darf lesen'}</small>
-                      <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then(() => toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info')).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>
+                      <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then((rotated) => { if (rotated) toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info'); else setError('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>
                     </li>
                   ))}
                 </ul>

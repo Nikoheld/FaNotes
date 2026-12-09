@@ -173,6 +173,12 @@ try {
   const calendarFile = () => (fs.existsSync(join(vault, 'Kalender.md')) ? fs.readFileSync(join(vault, 'Kalender.md'), 'utf8') : '')
   const homeworkFile = () => (fs.existsSync(join(vault, 'Hausaufgaben.md')) ? fs.readFileSync(join(vault, 'Hausaufgaben.md'), 'utf8') : '')
 
+  // Pin the renderer clock (default: 10:00 local today; FANOTES_QOL_CAL_NOW overrides) so the checks below do not depend on
+  // the time of day: scroll target, snapMinutes(now) for new events and the "Tomorrow" chip all read the page clock.
+  const pinned = process.env.FANOTES_QOL_CAL_NOW ? new Date(process.env.FANOTES_QOL_CAL_NOW) : new Date(new Date().setHours(10, 0, 0, 0))
+  assert.ok(!Number.isNaN(pinned.getTime()), 'FANOTES_QOL_CAL_NOW must be a date')
+  await page.clock.install({ time: pinned })
+
   // ---- calendar ----
   await page.getByRole('button', { name: 'Kalender öffnen' }).click()
   await page.waitForSelector('.cal-grid', { timeout: 20_000 })
@@ -290,7 +296,7 @@ try {
   await pause(1500)
   ok('Ctrl+Enter in the notes adds the entry', /Vokabeln Unit 4/u.test(homeworkFile()))
   ok('the title field is focused again', await page.locator('.homework-composer input[required]').evaluate((input) => input === document.activeElement))
-  const tomorrow = new Date(Date.now() + 86_400_000)
+  const tomorrow = new Date(await page.evaluate(() => Date.now()) + 86_400_000)
   const tomorrowKey = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`
   ok('the Tomorrow chip set the due date', homeworkFile().includes(tomorrowKey), homeworkFile().slice(-300))
   await shot('tasks-composer')

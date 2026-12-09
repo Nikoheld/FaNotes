@@ -4,6 +4,7 @@
  */
 import type { PdfOcrLine } from '../pdfOcr'
 import { preparePageLocal, type PreparePage, type Rotation } from './ocrOrientation'
+import { pendingKeysForError } from './ocrPrepKeys'
 import PrepWorker from './ocrPrepWorker?worker&inline'
 
 let worker: Worker | null = null
@@ -18,11 +19,21 @@ const ensureWorker = () => {
     // used to leave this on the main thread (and, after a failed hand-over, with an empty first page).
     worker = new PrepWorker({ name: 'fanotes-ocr-prep' })
     worker.onmessage = (event: MessageEvent<{ id: number; rotation?: Rotation; error?: string }>) => {
-      const key = event.data.rotation === undefined ? `${event.data.id}` : `${event.data.id}:${event.data.rotation}`
-      const waiter = pending.get(key) ?? pending.get(`${event.data.id}`)
+      const { id, rotation, error } = event.data
+      if (error && rotation === undefined) {
+        // An error reply without a rotation settles every waiter of that request id (prepare and lines).
+        for (const key of pendingKeysForError([...pending.keys()], id)) {
+          const waiter = pending.get(key)
+          pending.delete(key)
+          waiter?.reject(new Error(error))
+        }
+        return
+      }
+      const key = rotation === undefined ? `${id}` : `${id}:${rotation}`
+      const waiter = pending.get(key) ?? pending.get(`${id}`)
       if (!waiter) return
       pending.delete(key)
-      if (event.data.error) waiter.reject(new Error(event.data.error))
+      if (error) waiter.reject(new Error(error))
       else waiter.resolve(event.data)
     }
     worker.onerror = () => {

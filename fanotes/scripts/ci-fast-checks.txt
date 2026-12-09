@@ -2,6 +2,7 @@ check-ai-provider-button.mjs
 check-all-direction-canvas.mjs
 check-android-recognition-host.mjs
 check-arrow-lock.mjs
+check-backup-browser.mjs
 check-beautify.mjs
 check-bug-grow-down.mjs
 check-bug-ink-shift.mjs
@@ -77,6 +78,7 @@ check-long-down-stay.mjs
 check-markdown-code.mjs
 check-marker-compact.mjs
 check-marker.mjs
+check-mcp-calendar-parity.mjs
 check-math-corrector.mjs
 check-math-figures.mjs
 check-math-solver.mjs
@@ -205,4 +207,6 @@ check-note-canvas.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-visible.mjs
 VITE_FANOTES_VIEWPORT_RASTER=1 check-paper-canvas.mjs
+check-fix10-lib-a.mjs
 check-editor-data-fixes.mjs
+check-lib-b-fixes.mjs

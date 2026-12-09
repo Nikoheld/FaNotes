@@ -1592,7 +1592,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize' } | { kind: 'folder'; folder: string } | null>(null)
   const toolbarFolderList = useMemo(() => collectFolderPaths(tree), [tree])
   const folderPathSet = useMemo(() => new Set(toolbarFolderList), [toolbarFolderList])
-  const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder))
+  const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder), (message) => toast(message, 'error'))
   const openToolbarCustomize = useCallback(() => setToolbarDialog({ kind: 'customize' }), [])
   const toolbarLayoutValue = useMemo<ToolbarLayoutValue>(() => ({
     resolve: toolbarProfiles.resolve,

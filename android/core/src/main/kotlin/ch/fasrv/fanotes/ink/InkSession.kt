@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.ink
 
 import ch.fasrv.fanotes.desk.formatTranscriptLine
+import ch.fasrv.fanotes.desk.mergeRecognizedTranscript
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.json.jsonString
@@ -725,14 +726,8 @@ class InkSession(document: InkDocument) {
         if (recognized.count { it.isLetterOrDigit() } < 2) return
         val extras = document.extras.deepCopy() as JsonValue.Obj
         val previous = extras.string("searchTranscript").orEmpty()
-        val folded = recognized.lowercase(Locale.GERMAN)
-        val bodies = previous.split('\n').map { line ->
-            line.substringAfter('\t', line).trim().lowercase(Locale.GERMAN)
-        }
-        if (bodies.any { it == folded }) return
         val anchorY = strokes.flatMap { it.points }.minOfOrNull { it.y } ?: 0.0
-        val line = formatTranscriptLine(anchorY, recognized)
-        val transcript = listOf(previous.trim(), line).filter { it.isNotEmpty() }.joinToString("\n")
+        val transcript = mergeRecognizedTranscript(previous, anchorY, recognized) ?: return
         extras.put("searchTranscript", jsonString(transcript))
         document = document.copy(extras = extras)
     }

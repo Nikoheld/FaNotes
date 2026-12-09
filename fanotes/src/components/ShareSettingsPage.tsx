@@ -2,7 +2,7 @@ import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { copyText } from '../lib/copyText'
 import { removeStoppedShare, shareAgeLabel, shareItemLabel, shareModeHint } from '../lib/sync/shareUx'
-import { editorNames } from '../lib/sync/shareEdit'
+import { fetchedEditorNames } from '../lib/sync/shareEdit'
 import {
   listRecentShares,
   readShare,
@@ -87,7 +87,7 @@ export function ShareSettingsPage({
     let cancelled = false
     void Promise.all(pending.map(async (id) => {
       const payload = await readShare({ id, port, origin }).catch(() => null)
-      return { id, names: editorNames(payload?.editors) }
+      return { id, names: fetchedEditorNames(payload) }
     })).then((rows) => {
       if (cancelled) return
       let changed = false
@@ -95,7 +95,7 @@ export function ShareSettingsPage({
       const next = {
         shares: base.shares.map((item) => {
           const row = rows.find((entry) => entry.id === item.id)
-          if (!row) return item
+          if (!row?.names) return item // a failed read keeps the saved names
           const current = item.editors ?? []
           if (current.join('\n') === row.names.join('\n')) return item
           changed = true

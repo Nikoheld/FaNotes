@@ -230,7 +230,8 @@ fun aiActPrepare(input: AiActInput): AiActPrepared {
     fun fail(error: String) = AiActPrepared("", "", 0.0, 0, emptyList(), kind, error)
     val limit = if (kind == AiActKind.EDIT) AI_ACT_MAX_EDIT_CHARS else AI_ACT_MAX_READ_CHARS
     if (input.text.isBlank()) return fail("empty")
-    if (input.text.length > limit && !input.selection && kind == AiActKind.EDIT) return fail("too-long")
+    // A selection is refused too: a cut-off prompt would make the unsent tail look like a deleted passage.
+    if (input.text.length > limit && kind == AiActKind.EDIT) return fail("too-long")
     val body = input.text.take(limit)
     val (masked, spans) = if (kind == AiActKind.ANSWER || kind == AiActKind.CARDS) COMMENT.replace(body, "") to emptyList() else aiActMask(body)
     val choice = def.option?.let { option -> option.choices.firstOrNull { it.value == (input.option ?: option.fallback) } ?: option.choices.first() }
