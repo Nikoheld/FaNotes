@@ -1035,6 +1035,8 @@
     <string name="doc_ocr_confidence">Text recognition, %1$d%% sure</string>
     <string name="doc_desktop_ocr">Read by FaNotes on a computer</string>
     <string name="doc_index_progress">Reading documents for search · %1$d of %2$d</string>
+    <string name="doc_index_background">Search index is being built in the background · %1$d documents left</string>
+    <string name="doc_ocr_waiting">Scanned pages waiting for text recognition, which runs while the phone is charging: %1$d</string>
     <string name="doc_index_paused">Reading documents is paused. Search uses what is already read.</string>
     <string name="docs_not_ready">Documents are still being read, so some matches may be missing.</string>
     <string name="doc_search_title">Document search</string>

@@ -11,11 +11,11 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.sql.Connection
-import java.sql.DriverManager
 
 /** SQLite through JDBC with the same FTS4 the phone uses. */
 class JdbcIndexDb(file: File) : IndexDb {
-    private val connection: Connection = DriverManager.getConnection("jdbc:sqlite:" + file.path)
+    // The driver directly, not DriverManager: Robolectric tests load it in their own class loader, which DriverManager then hides from plain JVM tests.
+    private val connection: Connection = org.sqlite.JDBC().connect("jdbc:sqlite:" + file.path, java.util.Properties())
     private var depth = 0
     private fun bind(sql: String, args: Array<out Any?>) = connection.prepareStatement(sql).also { s ->
         args.forEachIndexed { i, v -> s.setObject(i + 1, v) }

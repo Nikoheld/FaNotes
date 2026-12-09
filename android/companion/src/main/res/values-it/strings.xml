@@ -1054,6 +1054,8 @@
     <string name="doc_ocr_confidence">Riconoscimento testo, sicuro al %1$d %%</string>
     <string name="doc_desktop_ocr">Letto da FaNotes sul computer</string>
     <string name="doc_index_progress">Lettura dei documenti per la ricerca · %1$d di %2$d</string>
+    <string name="doc_index_background">L’indice di ricerca si sta creando in background · ancora %1$d documenti</string>
+    <string name="doc_ocr_waiting">Pagine scansionate in attesa del riconoscimento del testo, che avviene mentre il telefono è in carica: %1$d</string>
     <string name="doc_index_paused">Lettura dei documenti in pausa. La ricerca usa ciò che è già stato letto.</string>
     <string name="docs_not_ready">I documenti sono ancora in lettura, alcuni risultati potrebbero mancare.</string>
     <string name="doc_search_title">Ricerca nei documenti</string>

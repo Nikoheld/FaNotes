@@ -72,13 +72,34 @@ read by OCR, which is slower and less exact. The app says so on the same setting
 
 - SQLite FTS4 (built into Android) with per-document fingerprints (size and mtime of the file, its
   companions and embedded worksheets), extractor version, resume page, attempts and next retry.
-- Passes start on app start, after every library reload (edits, sync, imports, renames, deletes)
-  and run on one background-priority thread, one document and one page bitmap (≤ 2400 px) at a
-  time, committing every four pages. Cancellation, pause, a killed process or the WorkManager time
-  limit lose at most one batch; the next pass resumes at the committed page.
-- Sign-out stops a running pass first; the database is closed and the files are deleted under the index lock, so nothing writes to a closed database. A failing pass is recorded in diagnostics and never crashes the app.
-- When the app leaves the foreground the in-process pass stops and a unique WorkManager job
-  continues for up to 8 minutes per run, only when battery and storage are not low.
+- Two tiers. The cheap tier reads every document's text that needs no recognition (Markdown, transcripts, PDF text
+  layers, desktop OCR sidecars, typed worksheet boxes), most recently modified first, so new notes are searchable
+  within a second or so. Pages that need text recognition are stored as "waiting" (`ocr-deferred`, not a failure)
+  and the OCR tier recognises them afterwards, newest document first, committing after every page, only under good
+  conditions: in the background while charging (never on low battery or battery saver); in the app only while
+  Einstellungen → Dokumentsuche is open. The Tesseract model is closed after every OCR run.
+- Triggers (`DocSearchService`, `DocIndexWork`): sync downloads/deletions of relevant files and local edits
+  (`SyncEngineOptions.onApplied` / `onLocalChange`). In the app they start a pass on the index thread (at most one
+  vault walk every 30 s for reported changes); while Kanti+ is closed they enqueue one WorkManager run 90 s later
+  (`kanti-doc-index`, battery and storage not low); further changes until that run starts need no new request, a
+  change during a run appends one follow-up run. A periodic catch-up (`kanti-doc-index-periodic`, every 12 h, battery
+  not low) walks the vault even without a reported change. Sign-in schedules the catch-up and starts the first build
+  at once. The app's own passes start 10 s after process start, wait (≤ 20 s) for a running sync and run on one
+  background-priority thread.
+- Cost: a pass with no reported change does not walk the vault; a walk reads no unchanged note (the worksheet ids of a
+  note are cached in the index by size and mtime; the fingerprint format is unchanged, so an update reads nothing
+  again). Documents read back to back share one commit (≤ 120 ms of work per transaction), larger ones commit every
+  four pages. Record lookups use the primary key. SQLite runs in WAL mode with `synchronous=NORMAL`, so a search never
+  waits for a pass and uses a partial index. One page bitmap per PDF is reused while the page size stays the same.
+- Every WorkManager run is bounded to 8 minutes; with work left and progress made, the next run is appended right
+  after it (no fixed-interval retry loop). Cancellation, pause, a killed process or the time limit lose at most one
+  commit group; the next pass resumes at the committed page.
+- Pausing cancels the in-process pass and all three jobs. Sign-out stops a running pass (in the app or in a job)
+  first; the database is closed and the files are deleted under the index lock, so nothing writes to a closed
+  database, and a search started meanwhile answers nothing. A failing pass is recorded in diagnostics and never
+  crashes the app.
+- The status line shows progress while a pass runs, "being built in the background · N documents left" when a pass
+  stopped early, and the settings page the number of scanned pages waiting for the charger.
 - Failures: encrypted, unreadable or too large documents are "unsupported" until the file changes;
   transient failures retry with backoff (1 min doubling, max 6 h). OCR without text, OCR errors and
   limits are recorded per page and listed with reasons under Einstellungen → Dokumentsuche, which
@@ -107,6 +128,12 @@ persistence across restart, stale schema rebuild, worksheet/handwriting labels, 
 reuse (stamps match the desktop's own `pdfByteStamp` computed in Node), rotation choice, only
 given documents indexed, and a 2,000-page library: built in 2.5 s, query p50 8.6 ms,
 p95 15.8 ms, max 37.5 ms (JVM on the shared host, not a phone).
+
+Background build benchmark (`DocIndexBenchmarkTest`, JVM, synthetic vault of 2,000 notes, 200 text PDFs and 5
+scanned PDFs with a fake 20 ms OCR; JDBC SQLite in WAL/NORMAL like the phone; shared host, not a phone): full build
+40 s before (old runner, default journal; 8.7 s with WAL) → 1.7 s cheap tier + 0.7 s OCR tier; the 50 newest
+documents searchable after ~0.6 s; a pass with no reported change 5 ms (no walk); a forced walk without changes
+~0.1 s with no document or note read; one edited note ~0.07 s.
 
 OCR engine measurement (host Tesseract 5.5 with the bundled `tessdata_fast` German model, the
 same engine family and model the app ships; synthetic rendered pages, which are cleaner than

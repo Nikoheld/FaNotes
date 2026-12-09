@@ -357,7 +357,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val vaultChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Local document search over the Notes library (PDF text, OCR, transcripts). See docs/DOCUMENT_SEARCH.md. */
-    val docSearch by lazy { DocSearchService(context, this, scope) }
+    val docSearch by lazy { DocSearchService(context, GraphDocIndexHost(context, this), scope) }
     fun localAccess(): Boolean = prefs.getBoolean("local-access", false)
     fun setLocalAccess(enabled: Boolean) { prefs.edit().putBoolean("local-access", enabled).apply() }
     private val pushLock = Mutex()
@@ -427,7 +427,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             deviceName = ::deviceName,
             automatic = { true },
             isPathBusy = { path -> path in busy },
-            onApplied = { _, _ -> vaultChanges.tryEmit(Unit) },
+            onApplied = { written, removed ->
+                vaultChanges.tryEmit(Unit)
+                // Downloads and deletions reach the search index also while Kanti+ is closed (background sync).
+                runCatching { docSearch.onVaultChanged(written + removed) }
+            },
+            onLocalChange = { runCatching { docSearch.onVaultChanged() } },
             onDiagnostic = schulnetzLog::info,
         ),
     )
@@ -1120,6 +1125,21 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         configurePushDelivery(context)
         armTamRefresh(context, connections.value.connections.any { it.provider == SchoolProvider.TAM })
         watchNotesSyncJob()
+        watchDocIndexJobs()
+    }
+
+    private var docIndexWatch: kotlinx.coroutines.Job? = null
+
+    /** Document index jobs follow the FaNotes sign-in: periodic catch-up and the first build (see [DocIndexWork]). */
+    private fun watchDocIndexJobs() {
+        if (docIndexWatch != null) return
+        docIndexWatch = scope.launch {
+            var seenSignedIn = false
+            engine.state.map { it.account != null }.distinctUntilChanged().collect { signedIn ->
+                runCatching { docSearch.onAccount(signedIn, seenSignedIn) }
+                if (signedIn) seenSignedIn = true
+            }
+        }
     }
 
     private var notesSyncWatch: kotlinx.coroutines.Job? = null
