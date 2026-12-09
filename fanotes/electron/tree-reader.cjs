@@ -132,6 +132,8 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
           const entry = entryFromStat(root, absolutePath, info, [], folderColors.get(logicalChild))
           entry.name = directoryEntry.name
           entry.relativePath = logicalChild
+          const shallowLinked = folderLocations.exactPaths(locationMap, logicalChild)
+          if (shallowLinked) entry.locations = shallowLinked
           seen.add(directoryEntry.name)
           result.push(entry)
           continue

@@ -28,6 +28,10 @@ const blocked = [
   'a{content:"/*"}b{background:image("x")}/*"*/',
   'a{content:"x"}/* c */b{background:url(x)}',
   '/* c */a{content:"/*"}/* d */b{background:url(x)}/*"*/',
+  // An escaped slash is not the start of a comment: the browser reads the url() between `\\/*` and `*/` as code.
+  '#d{--u:\\/*;background-image:url(https://x.test/a.png);--v:*/}',
+  '#d{--u:\\/*;}@import "https://x.test/a.css";#d{--v:*/}',
+  '#d{--u:\\2f*;background-image:url(x);--v:*/}',
 ]
 for (const sheet of blocked) {
   assert.equal(sanitizeCustomCss(sheet), '', `renderer: ${sheet}`)
@@ -40,6 +44,7 @@ const kept = [
   'a{content:"/*"}b{color:red}',
   'a{content:"x"}/* url(x) is only a comment */b{color:red}',
   '.img-box{background-image:linear-gradient(red,blue)}',
+  'a{content:"x"}\\\\/* url(x) is a comment after an escaped backslash */b{color:red}',
 ]
 for (const sheet of kept) {
   assert.equal(sanitizeCustomCss(sheet), sheet, `renderer: ${sheet}`)
