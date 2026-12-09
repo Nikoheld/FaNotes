@@ -2275,6 +2275,7 @@
   "Die Größe des Delta-Updates ist ungültig.": "The delta update size is invalid.",
   "Die Gruppe heißt": "The group is called",
   "Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.": "The handwriting is still changing — please wait a moment and save again.",
+  "Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.": "The handwriting is still loading — please wait a moment and save again.",
   "Die Handschrift-Vorschau ist abgestürzt": "The handwriting preview crashed",
   "Die Handschrift-Vorschau konnte nicht erstellt werden.": "The handwriting preview could not be generated.",
   "Die Handschrifterkennung dieser Zeile ist für eine automatische Fehleraussage zu unsicher.": "The handwriting recognition of this line is too uncertain for an automatic error statement.",
