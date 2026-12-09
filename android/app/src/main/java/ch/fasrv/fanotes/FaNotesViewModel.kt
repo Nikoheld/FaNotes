@@ -1897,7 +1897,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val boxes = if (boxesNeedSave) worksheetBoxes.value else emptyList()
                 boxesNeedSave = false
                 try {
-                    val saved = withContext(Dispatchers.IO) {
+                    val ticket = diskWrites.begin()
+                    val saved = try { withContext(Dispatchers.IO) { try {
                         boxes.groupBy { it.worksheetId }.forEach { (id, group) ->
                             if (id.isNotEmpty() && group.isNotEmpty()) writeMovedBoxes(id, group.map { it.box })
                         }
@@ -1911,7 +1912,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
                         written to listNoteHistory(graph.vault, historyPathFor(written))
-                    }
+                    } finally { ticket.end() } } } finally { ticket.end() }
                     // A forced open may have replaced the note while this one was written: the file is saved, but the
                     // editor now shows another note and must keep its own state. This check comes before the revision
                     // check, otherwise the loop would continue with the other note's editor state.
@@ -1986,8 +1987,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * Saves on pause without blocking the main thread: the save runs in the application scope, so it finishes
      * even when this view model is cleared. The snapshot of the note is taken here, on the main thread.
      */
-    fun saveInBackground() {
+    fun saveInBackground(): Job {
         inBackground = true
+        val jobs = ArrayList<Job>(2)
         // The split's pending edit goes too: its own save waits for the autosave delay in this view model (A-12).
         if (splitUnsaved.value) {
             val note = splitNote
@@ -1996,7 +1998,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val generation = ++splitSaveGeneration
                 val text = splitMarkdown.value
                 val document = splitSession.document
-                graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                jobs += graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     try {
                         writeSplit(note, text, document)
                         if (generation == splitSaveGeneration) splitUnsaved.value = false
@@ -2008,10 +2010,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (!dirty) {
-            graph.scope.launch { graph.packFanotes() }
-            return
+            jobs += graph.scope.launch { graph.packFanotes() }
+            return joinAll(jobs)
         }
-        graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+        jobs += graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             try {
                 saveNow()
             } catch (_: Exception) {
@@ -2020,7 +2022,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             // A `.fanote` note's edit is in its working copy now: write the archive before the app may be killed.
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
         }
+        return joinAll(jobs)
     }
+
+    private fun joinAll(jobs: List<Job>): Job = jobs.singleOrNull() ?: graph.scope.launch { jobs.forEach { it.join() } }
+
+    /** Note writes running on an IO thread right now; [awaitDiskWrites] waits for them without needing the main thread. */
+    private val diskWrites = DiskWriteGate()
+
+    /**
+     * MainActivity.onStop: gives the note write that [saveInBackground] started a moment to reach the disk, at most
+     * [timeoutMs] (never longer: no ANR). The wait does not depend on the main thread: the write runs on an IO thread,
+     * and the coroutine's own continuation (which needs the main thread) is not awaited. True when no write is left.
+     */
+    fun awaitDiskWrites(timeoutMs: Long = DiskWriteGate.STOP_WAIT_MS): Boolean = diskWrites.awaitIdle(timeoutMs)
 
     fun currentFolder(): String = parentFolderOf(open.value?.path.orEmpty())
 

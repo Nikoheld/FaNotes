@@ -388,7 +388,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     init {
         viewModelScope.launch {
             graph.snapshot.collect { incoming ->
-                val zone = java.time.ZoneId.systemDefault()
+                val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
                 val today = java.time.LocalDate.now(zone)
                 val selected = day
                 val cal = calendar
@@ -1660,7 +1660,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val hiddenList = hidden
         val selected = day
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            val zone = java.time.ZoneId.systemDefault()
+            val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
             val today = java.time.LocalDate.now(zone)
             val days = ((0L..14L).map { today.plusDays(it) } + ch.fasrv.fanotes.schulnetz.schoolWeek(selected, true)).distinct()
             val built = agendaForDays(days, snap, cal, taskList, hiddenList, zone)

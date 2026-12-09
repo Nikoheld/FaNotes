@@ -19,6 +19,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, MAX_PDF_BYTES, ROOM_NAME } from './class-timetables.mjs'
 import { accountAcceptsAuthKey, loadSyncAccountByEmail, syncAuthStamp, syncPreloginKdf } from './sync-api.mjs'
 import { prepareGradeNotifications, unrevealedGradeIds, webGradeView, webGradeHistoryView } from './schulnetz-logic.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 import { createServiceLog } from './service-log.mjs'
 import { parsePushSubscription, pushEndpointHost } from './web-push.mjs'
 
@@ -160,6 +161,8 @@ const pairedConnection = (connection) => ({
   label: cleanLabel(connection.label, connection.provider === 'tam' ? 'TAM' : 'Schulnetz'),
   baseUrl: typeof connection.baseUrl === 'string' ? connection.baseUrl.slice(0, 200) : '',
   source: 'pair',
+  // The FaNotes account's authentication stamp when the app paired it (see authorize); a guest identity has none.
+  ...(typeof connection.stamp === 'string' && connection.stamp && connection.stamp.length <= 200 ? { stamp: connection.stamp } : {}),
 })
 
 export const parseCookies = (header) => {
@@ -177,6 +180,7 @@ export const parseCookies = (header) => {
 export const createKantiWebStore = (options = {}) => {
   const root = resolve(options.root || process.env.FANOTES_SCHULNETZ_DIR || '/var/lib/fanotes-schulnetz', 'web')
   const now = options.now || (() => new Date())
+  const stampOf = options.syncAuthStamp || syncAuthStamp
   const sessionsDir = resolve(root, 'sessions')
   const pairingsDir = resolve(root, 'pairings')
   const tails = new Map()
@@ -625,9 +629,17 @@ export const createKantiWebStore = (options = {}) => {
       let session
       try { session = await readSession(hash) } catch { continue }
       if (!session?.push) continue
+      // A FaNotes sign-in ends with a password change (see authorize). The browser may not have asked since, so
+      // its session still holds the entry: it must not keep receiving the account's grades.
+      let signInEnded = false
+      if (session.fanotes) {
+        const stamp = await stampOf(session.fanotes.accountId)
+        signInEnded = !stamp || !sameText(stamp, session.fanotes.stamp)
+      }
       const on = new Set(pushedConnections(session))
       for (const connection of session.connections || []) {
         if (connection.accountId !== accountId || !on.has(connection.id)) continue
+        if (signInEnded && connection.source === 'fanotes') continue
         const key = `${session.push.endpoint}\n${connection.id}`
         if (seen.has(key)) continue
         seen.add(key)
@@ -748,6 +760,7 @@ export const createKantiWebAppRoutes = (store, options = {}) => {
         provider,
         label: cleanLabel(body?.label, provider === 'tam' ? 'TAM' : 'Schulnetz'),
         baseUrl: String(link.baseUrl || '').slice(0, 200),
+        ...(typeof link.stamp === 'string' && link.stamp ? { stamp: link.stamp.slice(0, 200) } : {}),
       }
       const result = await store.joinPairing(body?.code, entry, body?.finish === true)
       if (result.missing) {
@@ -835,10 +848,8 @@ export const createKantiWebApi = (options = {}) => {
 
   const requestHost = (request) => String(request.headers['x-forwarded-host'] || request.headers.host || '')
     .split(',')[0].trim().toLowerCase().replace(/:\d+$/u, '')
-  const clientAddress = (request) => {
-    const forwarded = request.headers['x-real-ip']
-    return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket?.remoteAddress || 'unknown'
-  }
+  // The same key every other API limits by: an IPv6 client is its /64, X-Real-IP counts only from the local proxy.
+  const clientAddress = (request) => rateClientKey(request)
 
   const cookie = (name, value, maxAgeSeconds) => `${name}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=Strict`
   const clearCookie = (name) => `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`
@@ -1067,8 +1078,10 @@ export const createKantiWebApi = (options = {}) => {
     if (!found) fail(401, 'Bitte erneut anmelden.')
     const stamp = found.session.fanotes ? await authStamp(found.session.fanotes.accountId) : ''
     const owners = new Map()
+    const pairStamps = new Map()
     for (const connection of found.session.connections || []) {
       if (connection.source !== 'fanotes') owners.set(connection.accountId, await access.ownerExists(connection.accountId))
+      if (connection.stamp && !pairStamps.has(connection.accountId)) pairStamps.set(connection.accountId, await authStamp(connection.accountId))
     }
     const session = await store.updateSession(found.hash, (current) => {
       let changed = false
@@ -1079,7 +1092,9 @@ export const createKantiWebApi = (options = {}) => {
         fanotes = null
         changed = true
       }
-      const kept = connections.filter((connection) => connection.source === 'fanotes' || owners.get(connection.accountId) !== false)
+      // A connection the app paired from a FaNotes account ends with that account's password change, like a sign-in does.
+      const kept = connections.filter((connection) => (connection.source === 'fanotes' || owners.get(connection.accountId) !== false)
+        && !(connection.stamp && !sameText(pairStamps.get(connection.accountId), connection.stamp)))
       if (kept.length !== connections.length) changed = true
       if (!kept.length) return 'delete'
       const at = now().getTime()

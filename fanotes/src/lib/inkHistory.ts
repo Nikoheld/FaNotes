@@ -135,3 +135,24 @@ export const trimUnreplayableHistory = <T>(
   }
   return { undo: undo.slice(undoFrom), redo: redo.slice(redoFrom) }
 }
+
+/**
+ * The history a page stores: the part that can be replayed after a reload.
+ *
+ * An empty page is the exception. Main refuses an empty page without an undo or redo step over stored strokes
+ * (`ink-save-guard.cjs`): that is what a board sends whose stored page never loaded. A page the user emptied
+ * and then changed with a section move has steps in memory, but none that can be replayed, and its save was
+ * refused the same way: the erased handwriting came back at the next open. Such a page stores one empty undo
+ * step. It restores nothing, and it tells the guard that the page is empty on purpose.
+ */
+export const encodePersistedInkHistory = <T extends object>(
+  live: readonly T[],
+  undo: readonly T[][],
+  redo: readonly T[][],
+  isUnreplayable: (entry: T[]) => boolean,
+): EncodedInkHistory<T> | null => {
+  const replayable = trimUnreplayableHistory(undo, redo, isUnreplayable)
+  const encoded = encodeInkHistory(live, replayable.undo, replayable.redo)
+  if (encoded || live.length > 0 || (!undo.length && !redo.length)) return encoded
+  return { extras: [], undo: [[]], redo: [] }
+}

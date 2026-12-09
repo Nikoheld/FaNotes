@@ -494,6 +494,9 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStop() {
         model.saveInBackground()
+        // The write runs on an IO thread; once onStop returns the system may kill the process, so give it a moment.
+        // Bounded (2 s) and not tied to the main thread, which the save's own continuation needs.
+        model.awaitDiskWrites()
         super.onStop()
     }
 

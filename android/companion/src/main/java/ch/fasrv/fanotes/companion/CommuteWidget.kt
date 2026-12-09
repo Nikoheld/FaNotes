@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.companion
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -26,7 +27,9 @@ import java.util.concurrent.Executors
  * Home-screen widget "Pendeln": the next trips of the route that matters now, as the rows that fit.
  * It reads the files CommuteStore keeps, so drawing never waits for the network. Fresh data arrives
  * with the app's own board refresh, with the commute push, and with the widget's own update at most
- * every 30 minutes (updatePeriodMillis). All work runs off the main thread.
+ * every 30 minutes (updatePeriodMillis). Trips that already left are dropped when drawing, and one inexact alarm
+ * ([scheduleRefresh]) redraws just after the first shown departure, so a departed trip never stays and no countdown freezes.
+ * All work runs off the main thread.
  */
 class CommuteWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -37,12 +40,38 @@ class CommuteWidget : AppWidgetProvider() {
         async { render(context, manager, intArrayOf(id)) }
     }
 
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_TICK) {
+            val app = context.applicationContext
+            val manager = AppWidgetManager.getInstance(app)
+            val ids = manager.getAppWidgetIds(ComponentName(app, CommuteWidget::class.java))
+            if (ids.isNotEmpty()) async { render(app, manager, ids) }
+        } else super.onReceive(context, intent)
+    }
+
+    override fun onDisabled(context: Context) {
+        context.getSystemService(AlarmManager::class.java)?.cancel(tickIntent(context))
+    }
+
     private fun async(block: () -> Unit) {
         val pending = goAsync()
         worker.execute { try { block() } finally { pending.finish() } }
     }
 
     companion object {
+        private const val ACTION_TICK = "ch.fasrv.fanotes.companion.COMMUTE_WIDGET_TICK"
+
+        private fun tickIntent(context: Context): PendingIntent =
+            PendingIntent.getBroadcast(context, 8, Intent(context, CommuteWidget::class.java).setAction(ACTION_TICK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        /** One inexact, non-waking alarm at [atMs] (no exact-alarm permission); null cancels it. A missed or late alarm only delays the redraw. */
+        internal fun scheduleRefresh(context: Context, atMs: Long?) {
+            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+            val pending = tickIntent(context)
+            if (atMs == null) { alarm.cancel(pending); return }
+            try { alarm.set(AlarmManager.RTC, atMs, pending) } catch (_: Exception) { alarm.cancel(pending) }
+        }
+
         private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "commute-widget").apply { isDaemon = true } }
 
         /** Redraws every placed widget from the saved answers. Cheap when none is placed. Callable from any thread. */
@@ -78,6 +107,7 @@ class CommuteWidget : AppWidgetProvider() {
             val board = ui.relevant(now)
             val route = ui.routes.firstOrNull { it.id == board?.routeId }
             val content = commuteContent(ui, route, board, now)
+            scheduleRefresh(context, (content as? CommuteWidgetContent.Trips)?.refreshAt(now))
             ids.forEach { id ->
                 val (width, height) = sizeDp(context, manager, id)
                 manager.updateAppWidget(id, responsiveViews(commuteWidgetVariants(context, id, content), width, height))

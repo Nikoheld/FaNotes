@@ -123,6 +123,44 @@ try {
     await K.syncNow()
     assert.equal(hostK.text('Privat/Fremd.md'), null, `${platform}: nothing is written into the kept folder`)
   }
+  // Two local files whose names differ only in Unicode form (NFC/NFD, e.g. from a macOS zip) share one server id.
+  // The first syncs; the second stays local, is listed with a reason and is never uploaded, changed or deleted.
+  {
+    const nfc = 'Übung/Größe.md'.normalize('NFC')
+    const forms = [nfc, nfc.normalize('NFD')]
+    assert.notEqual(forms[0], forms[1])
+    // Neither is tracked yet: the first in sort order wins.
+    const [first, second] = [...forms].sort()
+    const hostU = createHost('u')
+    hostU.put(first, '# Erste\n')
+    hostU.put(second, '# Zweite\n')
+    const U = createEngine(hostU, 'Linux', 'linux')
+    await U.start()
+    await U.register('twin@example.com', 'korrektes pferd batterie')
+    for (let round = 0; round < 3; round += 1) await U.syncNow()
+    assert.equal(U.getState().status, 'idle', U.getState().error)
+    const listed = U.getState().failed.find((item) => item.path === second)
+    assert.ok(listed, 'the second file is listed as local only')
+    assert.match(listed.reason, /Benenne eine der Dateien um/)
+    assert.ok(listed.reason.includes(first), 'the reason names the file that is synced')
+    assert.equal(U.getState().failed.some((item) => item.path === first), false, 'the first file is not listed')
+    assert.equal(hostU.text(first), '# Erste\n')
+    assert.equal(hostU.text(second), '# Zweite\n', 'the twin is never changed')
+    const hostV = createHost('v')
+    const V = createEngine(hostV, 'Linux 2', 'linux')
+    await V.start()
+    await V.login('twin@example.com', 'korrektes pferd batterie')
+    await V.syncNow()
+    assert.equal(hostV.text(first), '# Erste\n', 'the first file syncs')
+    assert.equal(hostV.files.size, 1, 'the twin is not uploaded')
+    // Renaming the twin clears the entry and syncs it.
+    hostU.files.set('Übung/Größe 2.md', { ...hostU.files.get(second), name: 'Übung/Größe 2.md' })
+    hostU.files.delete(second)
+    await U.syncNow()
+    assert.equal(U.getState().failed.length, 0, 'the list clears after a rename')
+    await V.syncNow()
+    assert.equal(hostV.text('Übung/Größe 2.md'), '# Zweite\n', 'the renamed file syncs')
+  }
   console.log('check-sync-case-collision: ok')
 } finally {
   await vite.close()

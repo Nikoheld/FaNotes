@@ -58,6 +58,8 @@ data class ConversionUi(
     val mode: String = "text",
     val error: String? = null,
     val strokeIndexes: Set<Int> = emptySet(),
+    /** The strokes read, kept by identity: the page may change while the card is open, which shifts [strokeIndexes]. */
+    val strokes: List<InkStroke> = emptyList(),
     val rect: NormalizedRect? = null,
 )
 
@@ -174,7 +176,11 @@ class RecognitionController(
         checker.value = null
         cancelRuns()
         val path = model.open.value?.path
-        conversion.value = ConversionUi(if (selectionOnly) "selection" else "page", running = true, preference = requested, strokeIndexes = indexes, rect = strokesRect(strokes))
+        val onPage = model.session.document.strokes
+        conversion.value = ConversionUi(
+            if (selectionOnly) "selection" else "page", running = true, preference = requested,
+            strokeIndexes = indexes, strokes = indexes.sorted().mapNotNull { onPage.getOrNull(it) }, rect = strokesRect(strokes),
+        )
         job = scope.launch {
             try {
                 val result = graph.inkRecognizer.recognize(page(strokes), requested, lastMode)
@@ -192,7 +198,7 @@ class RecognitionController(
     fun rerunConversion(requested: RecognitionPreference) {
         val current = conversion.value ?: return
         model.updateDesk(SETTING_RECOGNITION_MODE, requested.id)
-        if (current.scope == "selection" && current.strokeIndexes.isNotEmpty()) model.session.selectIndices(current.strokeIndexes)
+        if (current.scope == "selection" && current.strokes.isNotEmpty()) model.session.selectStrokes(current.strokes)
         startConversion(current.scope == "selection", requested)
     }
 
@@ -221,8 +227,8 @@ class RecognitionController(
             replace = current.scope == "page",
         )
         model.session.setSearchTranscript(transcript)
-        if (removeInk && current.strokeIndexes.isNotEmpty()) {
-            model.session.selectIndices(current.strokeIndexes)
+        if (removeInk && current.strokes.isNotEmpty()) {
+            model.session.selectStrokes(current.strokes)
             model.session.deleteSelection(ch.fasrv.fanotes.famd.isoNow())
         }
         model.noteChanged()

@@ -116,3 +116,70 @@ test('the page tree ignores navigation files above the HTML size limit', async (
     cleanup(root)
   }
 })
+
+// writeNoteFiles must never delete a file it did not create itself, whatever error the create hits.
+const fsp = require('node:fs/promises')
+const failingOpen = (code, matcher) => {
+  const original = fsp.open
+  fsp.open = async (target, ...rest) => {
+    if (matcher(String(target))) throw Object.assign(new Error(`${code} injected`), { code })
+    return original.call(fsp, target, ...rest)
+  }
+  return () => { fsp.open = original }
+}
+
+for (const code of ['EACCES', 'ENOSPC', 'EIO']) {
+  test(`a ${code} while creating the .famd keeps the user's same-named .md`, async () => {
+    const dir = scratch()
+    const restore = failingOpen(code, (target) => target.endsWith('.famd'))
+    try {
+      fs.writeFileSync(path.join(dir, 'Page.md'), 'my own note')
+      await assert.rejects(importer.writeNoteFiles(dir, 'Page', '# imported', '{"ink":1}', null), { code })
+      assert.equal(fs.readFileSync(path.join(dir, 'Page.md'), 'utf8'), 'my own note')
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['Page.md'])
+    } finally {
+      restore()
+      cleanup(dir)
+    }
+  })
+}
+
+test('an error while creating the .md keeps the user files and removes only the .famd this call created', async () => {
+  const dir = scratch()
+  const restore = failingOpen('ENOSPC', (target) => target.endsWith('.md'))
+  try {
+    fs.writeFileSync(path.join(dir, 'Page.md'), 'my own note')
+    await assert.rejects(importer.writeNoteFiles(dir, 'Page', '# imported', '{"ink":1}', null), { code: 'ENOSPC' })
+    assert.equal(fs.readFileSync(path.join(dir, 'Page.md'), 'utf8'), 'my own note')
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['Page.md'])
+  } finally {
+    restore()
+    cleanup(dir)
+  }
+})
+
+test('a failed write after both files were created removes exactly those two files', async () => {
+  const dir = scratch()
+  try {
+    fs.writeFileSync(path.join(dir, 'Other.md'), 'keep')
+    fs.writeFileSync(path.join(dir, 'Page.md'), 'my own note')
+    const original = fsp.utimes
+    fsp.utimes = async () => { throw new Error('ignored') }
+    const handleProto = Object.getPrototypeOf(await fsp.open(path.join(dir, 'Other.md'), 'r'))
+    const writeFile = handleProto.writeFile
+    handleProto.writeFile = async function failing(data) {
+      if (String(data) === '# imported') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      return writeFile.call(this, data)
+    }
+    try {
+      await assert.rejects(importer.writeNoteFiles(dir, 'Page 2', '# imported', '{"ink":1}', null), { code: 'ENOSPC' })
+    } finally {
+      handleProto.writeFile = writeFile
+      fsp.utimes = original
+    }
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['Other.md', 'Page.md'])
+    assert.equal(fs.readFileSync(path.join(dir, 'Page.md'), 'utf8'), 'my own note')
+  } finally {
+    cleanup(dir)
+  }
+})

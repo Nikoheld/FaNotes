@@ -21,11 +21,11 @@ const lcsTable = (left: string[], right: string[]) => {
   return table
 }
 
-/** Unified line diff. Long files fall back to a single replacement block. */
-export const diffLines = (before: string, after: string): DiffRow[] => {
-  const left = linesOf(before)
-  const right = linesOf(after)
-  if (left.length * right.length > 250_000) {
+/** Largest changed middle (rows x columns) the quadratic LCS table may cover; Uint16 cells, so about 8 MB. */
+const MAX_LCS_CELLS = 4_000_000
+
+const diffMiddle = (left: string[], right: string[]): DiffRow[] => {
+  if (left.length * right.length > MAX_LCS_CELLS) {
     return [
       ...left.map((text) => ({ kind: 'removed' as const, text })),
       ...right.map((text) => ({ kind: 'added' as const, text })),
@@ -57,6 +57,24 @@ export const diffLines = (before: string, after: string): DiffRow[] => {
     column -= 1
   }
   return rows.reverse()
+}
+
+
+/** Unified line diff. Common leading and trailing lines are matched first; only a very large changed middle falls back to one replacement block. */
+export const diffLines = (before: string, after: string): DiffRow[] => {
+  const left = linesOf(before)
+  const right = linesOf(after)
+  let head = 0
+  while (head < left.length && head < right.length && left[head] === right[head]) head += 1
+  let tail = 0
+  while (
+    tail < left.length - head
+    && tail < right.length - head
+    && left[left.length - 1 - tail] === right[right.length - 1 - tail]
+  ) tail += 1
+  const prefix: DiffRow[] = left.slice(0, head).map((text) => ({ kind: 'same' as const, text }))
+  const suffix: DiffRow[] = left.slice(left.length - tail).map((text) => ({ kind: 'same' as const, text }))
+  return [...prefix, ...diffMiddle(left.slice(head, left.length - tail), right.slice(head, right.length - tail)), ...suffix]
 }
 
 export const isMarkdownConflictPath = (path: string) => /\.(md|markdown|famd)$/iu.test(path)

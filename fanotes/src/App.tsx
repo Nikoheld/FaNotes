@@ -116,6 +116,7 @@ import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
+import { decideUntypedSave, sameNoteText, type TabDiskState } from './lib/externalTabs.mjs'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -137,7 +138,7 @@ import { useLiveTextFields } from './components/useLiveTextFields'
 import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
 import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
-import { useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
+import { isMissingFileError, useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
 import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
@@ -3022,7 +3023,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
   }, [])
 
-  const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean }): Promise<boolean> => {
+  const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }): Promise<boolean> => {
     const timer = saveTimers.current.get(path)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(path)
@@ -3030,6 +3031,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (tabHoldsRef.current[path]) {
       if (!options?.quiet) toast('Speichern ist pausiert: Diese Notiz wurde ausserhalb von FaNotes verändert. Entscheide zuerst im Hinweis über dem Text.', 'info')
       return false
+    }
+    // A save nobody typed (statistics only: the text is the one the tab loaded) must not put that text back over a
+    // newer file: the sync may have replaced it while the watcher has not reported it yet. The tab is checked and reloads.
+    const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
+    if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
+      const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
+      if (decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
+        if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
+        void checkTabPathRef.current?.(path)
+        return true
+      }
     }
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3133,7 +3145,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     }
   }, [flushPageStats, noteOwnWrite, pushEditableShare, tabHoldsRef, toast])
-  const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
+  const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
   saveContentRef.current = (path, content) => saveContent(path, content)
 
   /** Writes statistics that moved on without any typing, without touching the save indicator. */
@@ -3144,7 +3156,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (pendingWrites.current.has(path) || saveTimers.current.has(path)) return
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab) return
-    void saveContent(path, tab.content, { quiet: true })
+    void saveContent(path, tab.content, { quiet: true, untyped: true })
   }, [saveContent])
 
   useEffect(() => {
@@ -3278,7 +3290,7 @@ export default function App({ startupBootstrap }: AppProps) {
     for (let pass = 0; pass < 8; pass += 1) {
       const pending = [...pendingWrites.current.entries()].filter(([path]) => !tabHoldsRef.current[path])
       if (!pending.length) return true
-      const results = await Promise.all(pending.map(([path, content]) => saveContent(path, content)))
+      const results = await Promise.all(pending.map(([path, content]) => saveContent(path, content, { untyped: true })))
       if (results.some((saved) => !saved)) return false
     }
     return [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])

@@ -579,6 +579,55 @@ await test('blocker 3: shared roots (and received shares) are never converted', 
   assert.equal((await journalOf(other.root)).items.find((item) => item.mainPath === 'Ordner/Tief/Notiz.md').state, 'excluded')
 })
 
+await test('a worksheet a note that stays legacy still shows is not removed with the converted note', async () => {
+  // Worksheets are stored by id: a duplicated folder's notes show the same files. One copy is moved into a shared
+  // root (never converted), the other is converted. The picture and its ink must stay for the legacy note, and no
+  // delete may be reported for them (the renderer marks `removedPaths` deleted for sync, on every device).
+  counter += 1
+  const root = path.join(scratch, `vault-${counter}`)
+  const shared = 'cccccccc-3333-4333-8333-cccccccccccc'
+  const own = 'dddddddd-4444-4444-8444-dddddddddddd'
+  await write(root, 'Bio/Zelle.md', utf8(`# Zelle\n\n<!-- fanotes-worksheet:${shared} -->\n\n<!-- fanotes-worksheet:${own} -->\n`), 5)
+  await write(root, 'Geteilt/Bio Kopie/Zelle.md', utf8(`# Zelle\n\n<!-- fanotes-worksheet:${shared} -->\n`), 4)
+  await write(root, 'Gross.md', utf8(`# Gross\n\n<!-- fanotes-worksheet:${shared} -->\n\n${'x'.repeat(40_000)}\n`), 4)
+  await write(root, `.fanotes/worksheets/${shared}.png`, noise(3000, 5), 9)
+  await write(root, `.fanotes/worksheets/${shared}.json`, utf8('{"strokes":[1,2,3]}'), 9)
+  await write(root, `.fanotes/worksheets/${own}.png`, noise(700, 6), 9)
+  const converter = converterFor()
+  const result = await converter.convertVault(root, { exclude: ['Geteilt'], maxArchiveBytes: 30_000 })
+  assert.equal(result.finished, true)
+  assert.equal(await exists(root, 'Bio/Zelle.fanote'), true)
+  assert.equal(await exists(root, 'Bio/Zelle.md'), false)
+  for (const file of ['Geteilt/Bio Kopie/Zelle.md', 'Gross.md']) assert.equal(await exists(root, file), true, `${file} stays legacy`)
+  for (const file of [`.fanotes/worksheets/${shared}.png`, `.fanotes/worksheets/${shared}.json`]) {
+    assert.equal(await exists(root, file), true, `${file} is still shown by a legacy note and stays`)
+    assert.equal(result.removedPaths.includes(file), false, `${file} is not reported as removed`)
+  }
+  // The converted note has its own copy; a worksheet only it shows moves into the archive as before.
+  const { archive } = await store.readFanoteFile(path.join(root, 'Bio/Zelle.fanote'))
+  const names = [...(await archive.readAll()).keys()]
+  assert.ok(names.includes(`pictures/${shared}.png`) && names.includes(`pictures/${shared}.json`) && names.includes(`pictures/${own}.png`), names.join(','))
+  assert.equal(await exists(root, `.fanotes/worksheets/${own}.png`), false)
+  assert.equal(result.removedPaths.includes(`.fanotes/worksheets/${own}.png`), true)
+  // Converted back: the vault is as it was (the kept files are not in the way).
+  const revert = await converter.revertVault(root)
+  assert.deepEqual(revert.failed, [])
+  for (const file of ['Bio/Zelle.md', `.fanotes/worksheets/${shared}.png`, `.fanotes/worksheets/${shared}.json`, `.fanotes/worksheets/${own}.png`]) assert.equal(await exists(root, file), true, file)
+
+  // A note whose linked folder turned read-only after the plan (excluded in the run) keeps its worksheet too.
+  counter += 1
+  const second = path.join(scratch, `vault-${counter}`)
+  await write(second, 'A.md', utf8(`# A\n\n<!-- fanotes-worksheet:${shared} -->\n`), 5)
+  await write(second, 'Ordner/B.md', utf8(`# B\n\n<!-- fanotes-worksheet:${shared} -->\n`), 5)
+  await write(second, `.fanotes/worksheets/${shared}.png`, noise(3000, 5), 9)
+  const late = converterFor()
+  await late.runBatch(second, { limit: 0 })
+  await late.convertVault(second, { exclude: ['Ordner'] })
+  assert.equal(await exists(second, 'A.fanote'), true)
+  assert.equal(await exists(second, 'Ordner/B.md'), true)
+  assert.equal(await exists(second, `.fanotes/worksheets/${shared}.png`), true, 'the excluded note still shows it')
+})
+
 await test('size check: a note bigger than the server limit stays legacy', async () => {
   const { root } = await fresh()
   const result = await converterFor().convertVault(root, { maxArchiveBytes: 15_000 })
@@ -683,6 +732,38 @@ await test('account-level undo (allArchives): every archive goes back, also rena
   assert.deepEqual(remote.remainingArchives, [])
   assert.equal(await fsp.readFile(path.join(other, 'Von A.md'), 'utf8'), '# Nativ\n')
   await fsp.rm(other, { recursive: true, force: true })
+})
+
+await test('a retried conversion (verify failed once, state back to planned) keeps an archive the user edited meanwhile; the legacy bytes go to a Konflikt archive', async () => {
+  const { root } = await fresh()
+  const file = path.join(root, 'Zelle.fanote')
+  const original = store.readFanoteFile
+  let hits = 0
+  store.readFanoteFile = async (target, ...rest) => {
+    if (path.basename(String(target)) === 'Zelle.fanote' && hits === 0) {
+      hits += 1
+      // The verify read of the first try: the user edits the live note in this window, then the verify fails transiently.
+      const { archive } = await original(target, ...rest)
+      const entries = await archive.readAll()
+      entries.set('note.md', utf8('# Zelle\n\nNEU bearbeitet im Fenster\n'))
+      const edited = await core.writeFanote({ kind: 'markdown', title: 'Zelle', created: archive.manifest.created, modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+      await fsp.writeFile(target, edited.bytes)
+      throw Object.assign(new Error('transient read failure'), { code: 'EIO' })
+    }
+    return original(target, ...rest)
+  }
+  let result
+  const converter = converterFor()
+  try { result = await converter.convertVault(root) } finally { store.readFanoteFile = original }
+  assert.equal(hits, 1)
+  assert.equal(result.finished, true)
+  assert.equal(await (await store.readFanoteFile(file)).archive.readText('note.md'), '# Zelle\n\nNEU bearbeitet im Fenster\n', 'the edited archive stays the live note')
+  const files = await walkFiles(root, '', BOOKKEEPING)
+  const konflikt = files.filter((name) => /^Zelle \(Konflikt Testgerät .*\)\.fanote$/u.test(name))
+  assert.equal(konflikt.length, 1, `legacy version kept as a Konflikt archive: ${files.join(', ')}`)
+  assert.equal(await (await store.readFanoteFile(path.join(root, konflikt[0]))).archive.readText('note.md'), '# Zelle\n\nMembran und Kern.\n')
+  const [backup] = await converter.listBackups(root)
+  assert.equal(await exists(root, `.fanotes/legacy-backup/${backup.id}/edited-archives/Zelle.fanote`), false, 'the newer archive is never moved into the backup')
 })
 
 // Resume after SIGKILL ------------------------------------------------------------------------------------------------
