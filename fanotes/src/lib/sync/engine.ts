@@ -15,7 +15,7 @@ import { trackActivity } from '../stallMonitor'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
 import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
-import { buildFanoteBase, mergeFanote, parseFanoteBase } from './fanoteMerge'
+import { buildFanoteBase, mergeFanote, parseFanoteBase, sameFanoteContent } from './fanoteMerge'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -55,7 +55,7 @@ class SyncStopped extends Error {
 }
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
-import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
+import { mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
@@ -2550,11 +2550,18 @@ export class SyncEngine {
       }
       // Everything this device had is in the server's archive already.
       if (outcome?.kind === 'remote') localChanged = false
+      // The same note packed by another writer (other key order or line endings in its text entries), also when
+      // this device keeps no common version of it: the server's archive is taken, no copy.
+      else if (!outcome && sameFanoteContent(local.bytes, plain)) localChanged = false
     }
     if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
       const localCanonical = canonicalSyncBytes(path, local.bytes)
       if (sameTextIgnoringLineEndings(strictText(localCanonical) ?? '\u0000local', strictText(plainCanonical) ?? '\u0000remote')) {
         // The same note, only with other line endings (a Windows editor) or a byte-order mark: not a conflict.
+        localChanged = false
+      } else if (sameNoteContent(localCanonical, plainCanonical)) {
+        // The same note as another writer stores it (the desktop and Android order the payload's keys differently),
+        // also when this device keeps no common version of it: the server's version is taken, no copy.
         localChanged = false
       } else {
         const baseBytes = await this.loadBase(path, base)

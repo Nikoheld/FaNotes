@@ -98,6 +98,27 @@
   "expected": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\nsame\nlocal\nremote\n"
  },
  {
+  "name": "text/line endings rewritten locally, edit on the other side",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "﻿# Title\r\n\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+  "remote": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "expected": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n"
+ },
+ {
+  "name": "text/edit locally, line endings rewritten on the other side",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n",
+  "remote": "# Title\r\n\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+  "expected": "# Title\n\none\nTWO\nthree\nfour\nfive\nsix\nseven\n"
+ },
+ {
+  "name": "text/line endings rewritten and an edit on one side, another edit on the other refuses",
+  "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+  "local": "# Title\r\n\r\none\r\nTWO\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\n",
+  "remote": "# Title\n\none\ntwo\nthree\nfour\nfive\nSIX\nseven\n",
+  "expected": null
+ },
+ {
   "name": "text/one side went on from the other",
   "base": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\n",
   "local": "# Title\n\none\ntwo\nthree\nfour\nfive\nsix\nseven\ntyped\n",
@@ -278,6 +299,13 @@
   "local": "n\n\n<!-- fanotes-famd:v2 chars=814 crc=995e985f -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"searchTranscript\":\"first line\",\"transcriptMode\":\"text-and-math\",\"transcriptUpdatedAt\":\"2026-12-01T10:00:00.000Z\",\"recognitionPreference\":\"auto\",\"detectedRecognitionMode\":\"text\",\"mathSolverEnabled\":false,\"mathSolverHistory\":[],\"overlayQuality\":3,\"overlayQualityZoom\":4,\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
   "remote": "n\n\n<!-- fanotes-famd:v2 chars=632 crc=c6a7c9ff -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"searchTranscript\":\"read later\",\"transcriptMode\":\"text-and-math\",\"transcriptUpdatedAt\":\"2026-12-01T10:00:00.000Z\",\"recognitionPreference\":\"auto\",\"detectedRecognitionMode\":\"text\",\"mathSolverEnabled\":false,\"mathSolverHistory\":[],\"overlayQuality\":3,\"overlayQualityZoom\":4,\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n",
   "expected": "n\n\n<!-- fanotes-famd:v2 chars=814 crc=3f89c62f -->\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"searchTranscript\":\"read later\",\"transcriptMode\":\"text-and-math\",\"transcriptUpdatedAt\":\"2026-12-01T10:00:00.000Z\",\"recognitionPreference\":\"auto\",\"detectedRecognitionMode\":\"text\",\"mathSolverEnabled\":false,\"mathSolverHistory\":[],\"overlayQuality\":3,\"overlayQualityZoom\":4,\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"SNe*l!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gE/4.U,!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"famdPts\":\"2H_#t!!!!!!!*gE!!!!!!!!!!!!!!!!!*gE!!!!!!!*gEaEUT4!!!!!!!*gE!!!!!!!#.-!!!!!!!*gE!!!!!!!*gE\",\"famdPtExtra\":[{\"p\":0.5},{\"p\":0.5}]}]},\"worksheets\":[]}\n"
+ },
+ {
+  "name": "ink/line endings of the prose rewritten on one side, stroke on the other",
+  "base": "x\ny\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "local": "x\r\ny\n\n<!-- fanotes-famd:v1 chars=301 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "remote": "x\ny\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n",
+  "expected": "x\r\ny\n\n<!-- fanotes-famd:v1 chars=436 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":{\"strokes\":[{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.1,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.11,\"y\":0.3,\"t\":8,\"p\":0.5}]},{\"tool\":\"pen\",\"color\":\"#1b1b1b\",\"width\":2,\"points\":[{\"x\":0.2,\"y\":0.25,\"t\":0,\"p\":0.5},{\"x\":0.21000000000000002,\"y\":0.3,\"t\":8,\"p\":0.5}]}],\"sourceWidth\":1000,\"sourceHeight\":1400,\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"worksheets\":[]}\n"
  },
  {
   "name": "ink/history kept when list matches",

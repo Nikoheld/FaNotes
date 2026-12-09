@@ -99,6 +99,10 @@ export const mergeTextStrict = (base: string, local: string, remote: string): st
   if (local === remote) return local
   if (local === base) return remote
   if (remote === base) return local
+  // A side that only rewrote the line endings or the byte-order mark (a Windows editor) made no edit of its own:
+  // the other side's text, as it is.
+  if (sameTextIgnoringLineEndings(local, base)) return remote
+  if (sameTextIgnoringLineEndings(remote, base)) return local
   if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
   const baseLines = splitLines(base)
   const localHunks = hunksOf(baseLines, splitLines(local))
@@ -175,6 +179,31 @@ const stable = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
   const record = value as Record<string, unknown>
   return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`
+}
+
+/**
+ * The same note written by another writer: the same prose (line endings and a byte-order mark aside) and the same
+ * payload whatever the order of its keys (the desktop and Android do not write them in one order). Page statistics
+ * and the save times are no content, as for the identity hash. Two notes that are equal here hold the same strokes,
+ * text boxes and annotations, value for value; anything else (another encoding, unreadable bytes) is not "the same".
+ */
+export const sameNoteContent = (left: Uint8Array, right: Uint8Array): boolean => {
+  try {
+    const [l, r] = [decoder.decode(left), decoder.decode(right)]
+    if (l === r) return true
+    const [pl, pr] = [parseFamd(l), parseFamd(r)]
+    if (!pl.payload && !pr.payload) return !l.includes('fanotes-famd:') && !r.includes('fanotes-famd:') && sameTextIgnoringLineEndings(l, r)
+    if (!pl.payload || !pr.payload || famdEncodingForSave(l) !== famdEncodingForSave(r)) return false
+    if (!sameTextIgnoringLineEndings(pl.markdown, pr.markdown)) return false
+    const content = (payload: FamdPayload) => {
+      const { pageStats: _pageStats, updatedAt: _updatedAt, ink, ...rest } = payload as FamdPayload & Record<string, unknown>
+      const page = ink && typeof ink === 'object' && !Array.isArray(ink) ? { ...(ink as Record<string, unknown>), updatedAt: undefined } : ink
+      return stable({ ...rest, ink: page })
+    }
+    return content(pl.payload) === content(pr.payload)
+  } catch {
+    return false
+  }
 }
 
 const NO_MERGE = Symbol('no-merge')

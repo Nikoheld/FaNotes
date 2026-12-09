@@ -153,11 +153,17 @@ upload. Both take the same path (`applyRemote`), in this order:
 
 1. **Same note.** Equal canonical bytes, equal identity (page statistics and timestamps left out), or the
    same text apart from line endings and a byte-order mark: the server version is taken, no copy.
+   - Also the same note as another writer stores it (2026-12-09): the desktop and Android write the keys of an
+     ink page in different orders, so equal pages are compared value by value (`sameNoteContent`; inside a
+     `.fanote` entry by entry, `sameFanoteContent`). This needs no merge base, so a device that signs in with
+     notes it already has does not copy them.
 2. **Automatic merge** (desktop, `src/lib/sync/autoMerge.ts`), only when it is provably lossless:
    - Markdown and the prose of a `.famd`: three-way line merge against the version both devices last had
      in common. Accepted only when the two sides' changes are separated by at least one unchanged line
      (identical changes count once). The result is checked by projection: undoing one side's hunks must
      give back the other side exactly, and the other way round.
+     - A side that only rewrote the line endings or the byte-order mark (a Windows editor) made no edit:
+       the other side's text is taken (2026-12-09).
      - Lines both sides added at the very same place, replacing nothing (two devices that each add to the
        end of a list), keep both blocks: this device's first, lines both blocks start or end with once
        (2026-12-09). An added line next to a line the other side edited or removed is still not merged.

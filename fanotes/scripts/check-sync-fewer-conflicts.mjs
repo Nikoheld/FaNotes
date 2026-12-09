@@ -5,6 +5,9 @@
 //     device's recognition setting, the overlay quality stamp. Any of them differing used to refuse the stroke merge.
 //   - The page frame (source size and origin) still decides: strokes of two different frames are never united.
 //   - Two devices that each add lines at the same place of a Markdown note (the end of a list) keep both blocks.
+//   - The same note in other bytes (another writer's key order, with or without a common version) is one note, and
+//     line endings rewritten on one device do not clash with an edit on the other.
+//   - Ruled out here as causes: an upload whose answer was lost, and the version both devices go on from after a merge.
 // Engine checks run against the real server module on localhost (temp data dir, throwaway accounts, synthetic notes).
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
@@ -125,6 +128,8 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
       response = new Response(JSON.stringify({ ...page, entries: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
+    // The upload landed, but its answer never reached this device (a dropped connection).
+    if (device.loseAnswer && (init.method ?? 'GET') === 'PUT' && /\/sync\/files\/[a-f0-9]{64}$/u.test(url) && response.status === 200) { device.loseAnswer = false; throw new TypeError('fetch failed') }
     // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
     if ((init.method ?? 'GET') === 'PUT' && device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
     return response
@@ -337,6 +342,107 @@ await check('engine: both devices add a line at the end of a list: merged, no co
   for (const device of [laptop, tablet]) {
     assert.equal(device.copies().length, 0, `${device.name}: no conflict copy`)
     assert.equal(device.text('Liste.md'), '# Liste\n\n- a\n- b\n- vom Tablet\n- vom Laptop\n')
+  }
+})
+
+// ── The same note in other bytes, and a device meeting its own upload ─────
+/** The same value with every object's keys in reverse order: another writer's layout (Android and the desktop do not order keys alike). */
+const reordered = (value) => Array.isArray(value) ? value.map(reordered) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reordered(item)])) : value
+const otherLayout = (text) => famd(reordered(inkOf(text)), famdLib.parseFamd(text).markdown)
+
+await check('engine: the same page written with another key order is one note, with or without a common version', async () => {
+  assert.notEqual(otherLayout(BASE), BASE, 'the fixture really has other bytes')
+  // Without a common version: both devices already had the note before they first synced.
+  const [desktop, tablet] = await world(['Desktop', 'Tablet'])
+  desktop.put('Heft.famd', BASE)
+  tablet.put('Heft.famd', otherLayout(BASE))
+  await desktop.sync()
+  await tablet.sync()
+  await desktop.sync()
+  assert.equal(desktop.copies().length + tablet.copies().length, 0, 'no conflict copy for the same page')
+  assert.deepEqual(labels(tablet.text('Heft.famd')), ['s1'])
+  // With one: both devices wrote the same new stroke, each in its own layout.
+  const next = famd(page([stroke('s1'), stroke('both', 40)]))
+  desktop.put('Heft.famd', next)
+  tablet.put('Heft.famd', otherLayout(next))
+  await desktop.sync()
+  await tablet.sync()
+  await desktop.sync()
+  assert.equal(desktop.copies().length + tablet.copies().length, 0, 'no conflict copy for the same edit')
+  for (const device of [desktop, tablet]) assert.deepEqual(labels(device.text('Heft.famd')), ['s1', 'both'])
+})
+await check('the same note in other bytes is told from a different one (notes and .fanote archives)', async () => {
+  const bytes = (text) => encoder.encode(text)
+  assert.ok(merge.sameNoteContent(bytes(BASE), bytes(otherLayout(BASE))), 'another key order')
+  assert.ok(merge.sameNoteContent(bytes(famd(page([stroke('s1')]), '# Heft\n\nText')), bytes(famd(reordered(page([stroke('s1')], { updatedAt: LATER })), '# Heft\r\n\r\nText'))), 'other line endings and save time')
+  assert.ok(!merge.sameNoteContent(bytes(BASE), bytes(famd(page([stroke('s1', 1)])))), 'a moved stroke is another note')
+  assert.ok(!merge.sameNoteContent(bytes(BASE), bytes(famd(page([stroke('s1'), stroke('s2', 9)])))), 'one more stroke is another note')
+  assert.ok(!merge.sameNoteContent(bytes(BASE), bytes(famd(page([stroke('s1')], { searchTranscript: 'anders' })))), 'another transcript is another version')
+  assert.ok(!merge.sameNoteContent(bytes(BASE), bytes(famd(page([stroke('s1')]), '# Heft\n\nmehr'))), 'other prose is another note')
+  assert.ok(!merge.sameNoteContent(bytes(BASE), bytes('# Heft')), 'a note without its page is another note')
+  assert.ok(!merge.sameNoteContent(new Uint8Array([0xff, 0xfe]), new Uint8Array([0xff, 0xfd])), 'bytes that are no text are never the same')
+  const GENERATOR = { app: 'FaNotes', version: '0.0.0-test', platform: 'linux' }
+  const archive = async (text, extra = {}, modified = STAMP) => (await core.writeFanote({ kind: 'famd', title: 'Heft', created: STAMP, modified, generator: GENERATOR, entries: { 'note.famd': encoder.encode(text), ...extra } })).bytes
+  const picture = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4])
+  assert.ok(fanoteMerge.sameFanoteContent(await archive(BASE, { 'pictures/p.png': picture }), await archive(otherLayout(BASE), { 'pictures/p.png': picture }, LATER)), 'another key order in the page of an archive')
+  assert.ok(!fanoteMerge.sameFanoteContent(await archive(BASE, { 'pictures/p.png': picture }), await archive(otherLayout(BASE), { 'pictures/p.png': new Uint8Array([137, 80, 78, 71, 9, 9, 9, 9]) })), 'another picture')
+  assert.ok(!fanoteMerge.sameFanoteContent(await archive(BASE, { 'pictures/p.png': picture }), await archive(otherLayout(BASE))), 'a missing picture')
+  assert.ok(!fanoteMerge.sameFanoteContent(await archive(BASE), await archive(famd(page([stroke('s1'), stroke('s2', 9)])))), 'one more stroke')
+})
+await check('engine: line endings rewritten on one device (a Windows editor) and a real edit on the other merge', async () => {
+  const [linux, windows] = await world(['Linux', 'Windows'])
+  linux.put('Text.md', '# T\n\neins\nzwei\ndrei\n')
+  await linux.sync()
+  await windows.sync()
+  windows.put('Text.md', '\uFEFF# T\r\n\r\neins\r\nzwei\r\ndrei\r\n')
+  linux.put('Text.md', '# T\n\neins\nzwei, geändert\ndrei\n')
+  await windows.sync()
+  await linux.sync()
+  await windows.sync()
+  assert.equal(linux.copies().length + windows.copies().length, 0, 'no conflict copy')
+  for (const device of [linux, windows]) assert.ok(device.text('Text.md').includes('zwei, geändert'), `${device.name} has the edit`)
+  assert.equal(linux.text('Text.md'), windows.text('Text.md'))
+})
+await check('engine: an upload whose answer was lost is not a conflict with itself', async () => {
+  const [desktop, tablet] = await world(['Desktop', 'Tablet'])
+  desktop.put('Heft.famd', BASE)
+  await desktop.sync()
+  await tablet.sync()
+  desktop.put('Heft.famd', famd(page([stroke('s1'), stroke('desktop', 40)])))
+  desktop.loseAnswer = true
+  await desktop.engine.syncNow('manual')
+  assert.equal(desktop.loseAnswer, false, 'the upload was sent and its answer dropped')
+  const mark = log.length
+  await desktop.sync()
+  await desktop.sync()
+  await tablet.sync()
+  assert.equal(desktop.copies().length + tablet.copies().length, 0, 'no conflict copy')
+  assert.deepEqual(labels(tablet.text('Heft.famd')), ['s1', 'desktop'])
+  assert.ok(puts(mark, desktop) <= 1, 'the note is not uploaded over and over')
+})
+await check('engine: after a merge both devices go on from the merged version (no second clash)', async () => {
+  const [desktop, tablet] = await world(['Desktop', 'Tablet'])
+  desktop.put('Heft.famd', BASE)
+  await desktop.sync()
+  await tablet.sync()
+  desktop.put('Heft.famd', TRANSCRIBED)
+  await desktop.sync()
+  tablet.put('Heft.famd', famd(page([stroke('s1'), stroke('t1', 40)])))
+  await tablet.sync()
+  await desktop.sync()
+  const mark = log.length
+  // One after the other from here on: nothing may be refused, nothing copied.
+  const withStroke = (text, label, x) => famd({ ...inkOf(text), strokes: [...inkOf(text).strokes, stroke(label, x)] })
+  tablet.put('Heft.famd', withStroke(tablet.text('Heft.famd'), 't2', 80))
+  await tablet.sync()
+  await desktop.sync()
+  desktop.put('Heft.famd', withStroke(desktop.text('Heft.famd'), 'd1', 120))
+  await desktop.sync()
+  await tablet.sync()
+  assert.equal(refused(mark), 0, 'no refused upload after the merge')
+  for (const device of [desktop, tablet]) {
+    assert.equal(device.copies().length, 0)
+    assert.deepEqual(labels(device.text('Heft.famd')), ['s1', 't1', 't2', 'd1'])
   }
 })
 

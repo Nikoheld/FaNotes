@@ -93,6 +93,10 @@ fun mergeTextStrict(base: String, local: String, remote: String): String? {
     if (local == remote) return local
     if (local == base) return remote
     if (remote == base) return local
+    // A side that only rewrote the line endings or the byte-order mark (a Windows editor) made no edit of its own:
+    // the other side's text, as it is.
+    if (sameTextIgnoringLineEndings(local, base)) return remote
+    if (sameTextIgnoringLineEndings(remote, base)) return local
     if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
     val baseLines = splitLines(base)
     val localHunks = hunksOf(baseLines, splitLines(local)) ?: return null
@@ -172,6 +176,41 @@ internal fun stable(value: JsonValue?): String = when (value) {
     is JsonValue.Bool -> value.value.toString()
     is JsonValue.Arr -> "[" + value.items.joinToString(",") { stable(it) } + "]"
     is JsonValue.Obj -> "{" + value.fields.keys.sorted().joinToString(",") { key -> "\"$key\":${stable(value.fields[key])}" } + "}"
+}
+
+/**
+ * The same note written by another writer: the same prose (line endings and a byte-order mark aside) and the same
+ * payload whatever the order of its keys (the desktop and Android do not write them in one order). Page statistics
+ * and the save times are no content, as for the identity hash. Anything else (another encoding, unreadable bytes) is
+ * not "the same". The desktop's `sameNoteContent`.
+ */
+fun sameNoteContent(left: ByteArray, right: ByteArray): Boolean = try {
+    sameNoteContentOrThrow(left, right)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    false
+}
+
+private fun sameNoteContentOrThrow(left: ByteArray, right: ByteArray): Boolean {
+    val l = strictText(left) ?: return false
+    val r = strictText(right) ?: return false
+    if (l == r) return true
+    val pl = parseFamd(l)
+    val pr = parseFamd(r)
+    val lp = pl.payload
+    val rp = pr.payload
+    if (lp == null && rp == null) return !l.contains("fanotes-famd:") && !r.contains("fanotes-famd:") && sameTextIgnoringLineEndings(l, r)
+    if (lp == null || rp == null || famdEncodingForSave(l) != famdEncodingForSave(r)) return false
+    if (!sameTextIgnoringLineEndings(pl.markdown, pr.markdown)) return false
+    fun content(payload: JsonValue.Obj): String {
+        val copy = JsonValue.Obj(LinkedHashMap(payload.fields))
+        copy.fields.remove("pageStats")
+        copy.fields.remove("updatedAt")
+        (copy.fields["ink"] as? JsonValue.Obj)?.let { ink -> copy.fields["ink"] = JsonValue.Obj(LinkedHashMap(ink.fields)).also { it.fields.remove("updatedAt") } }
+        return stable(copy)
+    }
+    return content(lp) == content(rp)
 }
 
 private val NO_MERGE: JsonValue = JsonValue.Str("\u0000no-merge")
