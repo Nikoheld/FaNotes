@@ -241,13 +241,6 @@ export function AiActions({
     const onPointerUp = (event: PointerEvent) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('.ai-actions-pill, .ai-actions-card, .ai-actions-menu'))) window.setTimeout(schedule, 0) }
     // A right-click opens a menu of its own: the pill steps aside for it.
     const onContextMenuHide = () => setPill(null)
-    // A menu that opens after the pill (the spelling list answers asynchronously) hides it; a toolbar that appears moves it.
-    let observed = 0
-    const observer = new MutationObserver(() => {
-      if (observed) return
-      observed = requestAnimationFrame(() => { observed = 0; if (exclusiveMenuOpen()) setPill(null); else setLayoutTick((value) => value + 1) })
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
     const onKeyUp = (event: KeyboardEvent) => { if (event.shiftKey || event.key === 'Shift' || (keyOf(event).toLowerCase() === 'a' && (event.ctrlKey || event.metaKey))) schedule() }
     const onSelectionChange = () => { const selection = window.getSelection(); if (!selection || selection.isCollapsed) setPill(null) }
     const hide = () => setPill(null)
@@ -259,8 +252,6 @@ export function AiActions({
     window.addEventListener('resize', hide)
     return () => {
       cancelAnimationFrame(frame)
-      cancelAnimationFrame(observed)
-      observer.disconnect()
       document.removeEventListener('contextmenu', onContextMenuHide, true)
       document.removeEventListener('pointerup', onPointerUp, true)
       document.removeEventListener('keyup', onKeyUp, true)
@@ -269,6 +260,26 @@ export function AiActions({
       window.removeEventListener('resize', hide)
     }
   }, [connected])
+
+  // While the pill is shown, a menu that opens after it (the spelling list answers asynchronously) hides it and a toolbar
+  // that appears moves it. Nothing is observed while no pill is shown, so typing costs nothing.
+  const pillAnchor = pill?.anchor ?? null
+  useEffect(() => {
+    if (!pillAnchor) return undefined
+    let last = JSON.stringify(placeClear(pillAnchor, 250, 34))
+    let frame = 0
+    const observer = new MutationObserver(() => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (exclusiveMenuOpen()) { setPill(null); return }
+        const next = JSON.stringify(placeClear(pillAnchor, 250, 34))
+        if (next !== last) { last = next; setLayoutTick((value) => value + 1) }
+      })
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => { cancelAnimationFrame(frame); observer.disconnect() }
+  }, [pillAnchor])
 
   // ---- context menu in the editor -----------------------------------------
 
