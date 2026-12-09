@@ -37,11 +37,11 @@ fun toolbarPosition(raw: String?): ToolbarPosition = ToolbarPosition.entries.fir
 fun penQuickHoldEnabled(raw: String?): Boolean = raw == "on"
 
 /**
- * Width presets offered beside the slider, per mode. Writing follows the desktop pen range (1–18),
- * drawing the art range (0.75–42).
+ * Width presets offered beside the slider, per mode. Same as the desktop size chip: writing 0.3–8 (range 0.1–18); drawing has the slider only (range 0.1–42).
+ *
  */
 fun penWidthPresets(drawing: Boolean): List<Double> =
-    if (drawing) listOf(2.0, 6.0, 12.0, 24.0) else listOf(1.5, 2.4, 4.0, 7.0)
+    if (drawing) emptyList() else listOf(0.3, 1.0, 2.0, 3.5, 5.0, 8.0)
 
 /** Slider position 0..1000 for [value] in [min]..[max], and back. Keeps a plain SeekBar exact enough. */
 fun widthToProgress(value: Double, min: Double, max: Double): Int =
