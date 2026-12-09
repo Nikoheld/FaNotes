@@ -502,6 +502,14 @@ class InkSession(document: InkDocument) {
         selection = indices
     }
 
+    /**
+     * Selects those of [captured] that are still on the page. Indexes taken earlier shift when a stroke before them goes
+     * (eraser, undo, deleting another selection), so a panel that stays open while the writer keeps working holds strokes.
+     */
+    fun selectStrokes(captured: Collection<InkStroke>) {
+        selection = strokeIndexesOf(document.strokes, captured)
+    }
+
     /** Delete, nudge, copy, or recolor the current selection as one undo step. */
     fun commitLasso(action: String, now: String, color: String): Boolean {
         if (selection.isEmpty() || action !in setOf("delete", "move", "copy", "recolor")) return false
@@ -1295,3 +1303,11 @@ fun outlineBounds(outline: FloatArray): FloatArray {
 
 private const val DUPLICATE_STEP = 0.03
 private const val DUPLICATE_LIMIT = 0.98
+
+/** The indexes in [strokes] of the very strokes in [captured] (by identity); a stroke that was replaced or removed is not among them. */
+fun strokeIndexesOf(strokes: List<InkStroke>, captured: Collection<InkStroke>): Set<Int> {
+    if (captured.isEmpty()) return emptySet()
+    val wanted = java.util.IdentityHashMap<InkStroke, Boolean>()
+    for (stroke in captured) wanted[stroke] = true
+    return strokes.indices.filterTo(LinkedHashSet()) { wanted.containsKey(strokes[it]) }
+}
