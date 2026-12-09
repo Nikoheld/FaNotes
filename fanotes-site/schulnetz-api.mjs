@@ -297,10 +297,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     await writeFileAtomic(file, JSON.stringify(value))
   }
 
-  const readSnapshotFile = async (accountId) => {
-    const stored = await readJson(resolve(accountDir(accountId), 'snapshot.json'))
-    // A missing or broken file can start again. A file that is there but whose saved lists or week maps are not the known shape must not look empty, or the next save replaces them.
-    if (stored == null) return null
+  /** True when a snapshot's lists, week maps and times are the known shape, the one the reader accepts. */
+  const snapshotShapeKnown = (stored) => {
     const lists = ['grades', 'events', 'exams', 'absences', 'homework', 'messages', 'vacations', 'konto', 'startMessages']
     // Start-page lines are text. The other lists are records; a string there is dropped on the next upload.
     const records = ['grades', 'events', 'exams', 'absences', 'homework', 'messages', 'vacations', 'konto']
@@ -323,7 +321,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     // A saved read time or week span that is not a time must not look unread, or the next read uses the near window again.
     // A saved balance that is not text must not look blank, or the next read stores an empty balance.
     // A saved parser version that is not a version must not look old, or the next upload replaces the statement or hides grade news.
-    const known = plain(stored) && readTimeKnown && timesKnown && spansKnown && saldoKnown && parsersKnown && lists.every((name) => stored[name] == null || Array.isArray(stored[name])) && records.every((name) => stored[name] == null || rowsKnown(stored[name])) && (stored.events == null || stored.events.every(lessonWeekKnown)) && maps.every((name) => stored[name] == null || (plain(stored[name]) && stampKnown(stored[name])))
+    return plain(stored) && readTimeKnown && timesKnown && spansKnown && saldoKnown && parsersKnown && lists.every((name) => stored[name] == null || Array.isArray(stored[name])) && records.every((name) => stored[name] == null || rowsKnown(stored[name])) && (stored.events == null || stored.events.every(lessonWeekKnown)) && maps.every((name) => stored[name] == null || (plain(stored[name]) && stampKnown(stored[name])))
+  }
+
+  const readSnapshotFile = async (accountId) => {
+    const stored = await readJson(resolve(accountDir(accountId), 'snapshot.json'))
+    // A missing or broken file can start again. A file that is there but whose saved lists or week maps are not the known shape must not look empty, or the next save replaces them.
+    if (stored == null) return null
+    const known = snapshotShapeKnown(stored)
     if (!known) throw Object.assign(new Error('snapshot'), { code: 'EBADMSG' })
     return stored
   }
@@ -543,10 +548,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     const link = await readLink(accountId)
     if (!link) fail(404, 'Schulnetz ist noch nicht verbunden.')
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Der Schnappschuss ist ungültig.')
+    // Refuse a body the reader would refuse once stored, before any merge works on it.
+    if (!snapshotShapeKnown(body)) fail(400, 'Der Schnappschuss ist ungültig.')
     const previous = await readSnapshotFile(accountId)
     const snapshot = { ...keepServerLessons(previous, body), revision: (link.revision || 0) + 1, fetchedAt: body.fetchedAt || now().toISOString() }
     // The phone's own history is never stored with the snapshot; the server keeps its own file.
     delete snapshot.gradeHistory
+    // The reader refuses a stored snapshot of another shape, so an upload like that would leave the account unreadable.
+    if (!snapshotShapeKnown(snapshot)) fail(400, 'Der Schnappschuss ist ungültig.')
     const uploadedGrades = snapshot.grades
     const keptGrades = keepLoadedGrades(previous?.grades, uploadedGrades, trustedGradeRead(snapshot))
     const gradesTaken = keptGrades === uploadedGrades
