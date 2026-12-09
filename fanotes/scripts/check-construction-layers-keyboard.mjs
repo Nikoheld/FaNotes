@@ -97,6 +97,9 @@ try {
   await page.locator('.lw-ink-more button').first().focus()
   await page.keyboard.press('Enter')
   await menuItem().waitFor({ state: 'visible', timeout: 8000 })
+  // The menu moves the focus to its first entry on a frame after it opens; focusing the entry before that lets the late
+  // focus land on another entry (slow runners), and Enter would then run that one. Wait for the menu to have the focus.
+  await page.waitForFunction(() => Boolean(document.activeElement?.closest?.('[role=menu]')), null, { timeout: 8000 })
   await menuItem().focus()
   await page.keyboard.press('Enter')
   await waitPanel('keyboard')

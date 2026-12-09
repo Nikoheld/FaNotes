@@ -28,13 +28,17 @@ class SyncCryptoTest {
     @Test
     fun keyDerivationFloorAndMemory() {
         val salt = "BwcHBwcHBwcHBwcHBwcHBw=="
-        assertEquals(600_000, KDF_MIN_ITERATIONS)
+        assertEquals(300_000, KDF_MIN_ITERATIONS)
+        assertEquals(600_000, newKdf().iterations)
         assertTrue(isValidKdf(SyncKdf(KDF_ALGORITHM, 600_000, salt)))
-        assertFalse(isValidKdf(SyncKdf(KDF_ALGORITHM, 599_999, salt)))
+        assertTrue(isValidKdf(SyncKdf(KDF_ALGORITHM, 300_000, salt)))
+        assertFalse(isValidKdf(SyncKdf(KDF_ALGORITHM, 299_999, salt)))
         assertFalse(isValidKdf(SyncKdf(KDF_ALGORITHM, 100_000, salt)))
         assertFailsWith<IllegalArgumentException> { deriveFromPassword("correct horse", SyncKdf(KDF_ALGORITHM, 100_000, salt)) }
-        assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 599_999, salt)))
-        assertFalse(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 600_000, salt)))
+        assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 299_999, salt)))
+        assertFalse(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 300_000, salt)))
+        assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 300_000, salt), remembered = 600_000))
+        assertEquals(mapOf("old" to 300_000), KdfMemory.parse("{\"v\":1,\"kind\":\"kdf-floor\",\"accounts\":{\"old\":300000}}").accounts)
         assertTrue(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 700_000, salt), remembered = 900_000))
         assertFalse(isKdfDowngrade(SyncKdf(KDF_ALGORITHM, 900_000, salt), remembered = 900_000))
 

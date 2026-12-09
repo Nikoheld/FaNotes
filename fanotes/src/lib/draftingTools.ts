@@ -1534,3 +1534,14 @@ export const nearestInkPoint = (
   }
   return key ?? plain
 }
+
+/**
+ * Parses a size field. A blank field is "no value" (null): Number('') is 0, which a blur would clamp to the minimum and
+ * save over the user's previous size.
+ */
+export function parseDraftNumber(raw: string | number): number | null {
+  const text = String(raw).trim()
+  if (text === '') return null
+  const parsed = Number(text.replace(',', '.'))
+  return Number.isFinite(parsed) ? parsed : null
+}

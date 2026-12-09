@@ -18,12 +18,25 @@ private const val MAX_TERMS = 30
 fun defaultPlateData() = PlateData("Bildtafel", 4, true, emptyList())
 fun defaultTermData() = TermData(listOf(TermEntry(newStudyId("t"), "", "", "", "")))
 
+/**
+ * An id for an entry that has none (or repeats one), derived from its text so every parse gives the same id:
+ * the review schedule is kept by card id, and a random id would reset it each time the block is read.
+ */
+internal fun derivedStudyId(prefix: String, seed: String, used: Set<String>): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+    val base = prefix + digest.take(5).joinToString("") { "%02x".format(it) }
+    var id = base
+    var n = 1
+    while (id in used) { id = "$base-$n"; n += 1 }
+    return id
+}
+
 fun normalisePlateData(source: JsonValue.Obj, random: java.util.Random = java.util.Random()): PlateData {
     val ids = HashSet<String>()
     val items = source["items"].asArray(MAX_ITEMS).map { entry ->
         val item = entry.asRecord()
         var id = item.text("id", 40)
-        if (id.isEmpty() || id in ids) id = newStudyId("p", random)
+        if (id.isEmpty() || id in ids) id = derivedStudyId("p", "${item.text("label", 120)}|${item.text("note", 300)}", ids)
         ids += id
         PlateItem(id, item.text("label", 120), item.text("note", 300), asStudyImage(item["img"]))
     }
@@ -58,7 +71,7 @@ fun normaliseTermData(source: JsonValue.Obj, random: java.util.Random = java.uti
     val terms = source["terms"].asArray(MAX_TERMS).map { entry ->
         val term = entry.asRecord()
         var id = term.text("id", 40)
-        if (id.isEmpty() || id in ids) id = newStudyId("t", random)
+        if (id.isEmpty() || id in ids) id = derivedStudyId("t", "${term.text("term", 160)}|${term.text("definition", 2000)}", ids)
         ids += id
         TermEntry(id, term.text("term", 160), term.text("definition", 2000), term.text("example", 1000), term.text("source", 300))
     }

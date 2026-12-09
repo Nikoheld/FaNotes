@@ -49,7 +49,7 @@ const server = await createServer({
     name: 'fail-english-catalog',
     enforce: 'pre',
     load(id) {
-      if (failCatalog && /resources\/i18n\/en\.json/u.test(id)) throw new Error('chunk failed to load')
+      if (failCatalog && /resources\/i18n\/(?:en|fr)\.json/u.test(id)) throw new Error('chunk failed to load')
       return null
     },
   }],
@@ -63,6 +63,9 @@ try {
     assert.notEqual(windowStub.confirm, originalConfirm, 'the dialog translation hooks are still installed')
     await assert.doesNotReject(i18n.setUiLanguage('en'), 'switching the language must not reject when the catalog is missing')
     assert.equal(i18n.translateUiText('Speichern'), 'Speichern', 'without a catalog the German source stays')
+    // fr/it without a catalog: the page stays German, so uiText must not mix in English.
+    await assert.doesNotReject(i18n.setUiLanguage('fr'))
+    assert.equal(i18n.uiText('Speichern', 'Save'), 'Speichern', 'uiText stays German when the fr catalog failed')
     failCatalog = false
     // A later switch loads the catalog: the failed import was not cached.
     await i18n.setUiLanguage('de')

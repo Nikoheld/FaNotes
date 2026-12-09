@@ -66,6 +66,16 @@ try {
   assert.equal(m.strokeTextureSeed(0), 1, 'never below 1')
   assert.equal(m.strokeTextureSeed(1000, 2, 31), Math.round((1000 * 1000 + 2 * 7919 + 31) % 2_147_483_647))
   assert.ok(m.strokeTextureSeed(5e9, 9) < 2_147_483_647)
+  // Tap stamps: the fields the figure, graph and pictogram placers shared, in the order the page saved them.
+  const here = { x: 0.25, y: 0.5, t: 7 }
+  const pen = m.stampStrokeBase(here, 120, { drawing: false, penColor: '#112233', brushColor: '#aabbcc', effect: 'neon', opacity: 0.4 }, 77)
+  assert.deepEqual(pen, { points: [here], baseWidth: 120, pressureEnabled: false, color: '#112233', purpose: 'art', brush: 'fineliner', colorEffect: 'solid', opacity: 1, textureSeed: 77 })
+  assert.deepEqual(Object.keys(pen), ['points', 'baseWidth', 'pressureEnabled', 'color', 'purpose', 'brush', 'colorEffect', 'opacity', 'textureSeed'])
+  const marker = m.stampStrokeBase(here, 72, { drawing: true, penColor: '#112233', brushColor: '#aabbcc', effect: 'neon', opacity: 0.4 }, 5)
+  assert.equal(marker.color, '#aabbcc')
+  assert.equal(marker.colorEffect, 'neon')
+  assert.equal(marker.opacity, 0.4)
+  assert.equal(marker.points[0], here, 'the stamp keeps the very point it was placed at')
   console.log('ink board math ok')
 } finally {
   await server.close()

@@ -19,20 +19,24 @@ const checks = readFileSync(join(here, 'ci-fast-checks.txt'), 'utf8')
 
 const failures = []
 const started = Date.now()
-for (const name of checks) {
+for (const entry of checks) {
+  // A line may start with `KEY=value` words (`VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs`): the same check under a flag.
+  const words = entry.split(/\s+/)
+  const name = words.pop()
+  const flags = Object.fromEntries(words.map((word) => word.split('=')))
   const begin = Date.now()
   const result = spawnSync(process.execPath, [
     '--experimental-strip-types', '--disable-warning=ExperimentalWarning', '--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',
     join(here, name),
-  ], { cwd: appRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, TZ: 'Europe/Zurich' } })
+  ], { cwd: appRoot, encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, TZ: 'Europe/Zurich', ...flags } })
   const seconds = ((Date.now() - begin) / 1000).toFixed(1)
   if (result.status === 0) {
-    console.log(`ok    ${name} (${seconds}s)`)
+    console.log(`ok    ${entry} (${seconds}s)`)
     continue
   }
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.split('\n').filter((line) => line.trim()).slice(-25).join('\n')
-  console.log(`FAIL  ${name} (${seconds}s)${result.error ? ` ${result.error.message}` : ''}\n${output}\n`)
-  failures.push(name)
+  console.log(`FAIL  ${entry} (${seconds}s)${result.error ? ` ${result.error.message}` : ''}\n${output}\n`)
+  failures.push(entry)
 }
 console.log(`\n${checks.length - failures.length}/${checks.length} checks passed in ${((Date.now() - started) / 1000).toFixed(0)}s`)
 if (failures.length) {

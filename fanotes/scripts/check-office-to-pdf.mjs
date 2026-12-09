@@ -206,6 +206,26 @@ const pptx = await makePptx()
   assert.ok(!/@page s\d/u.test(docxToHtml(readZip(docx), { title: 'T' }).html), 'a single-section document stays free of named pages')
 }
 
+// Beta8 fix10: a huge Word document says that it was cut off, and a master/layout text shape without a:bodyPr does not
+// abort the whole deck.
+{
+  const many = await makeDocx({ lines: [], extraBody: Array.from({ length: 60_001 }, () => `<w:p><w:r><w:t>${crypto.randomBytes(12).toString('hex')}</w:t></w:r></w:p>`).join('') })
+  const cut = docxToHtml(readZip(many), { title: 'T' })
+  assert.equal(cut.warnings.length, 1, 'a docx over the paragraph cap reports a warning')
+  assert.ok(cut.html.includes('der Rest nicht umgewandelt wurde'), 'the printed document carries the truncation notice')
+  assert.deepEqual(docxToHtml(readZip(docx), { title: 'T' }).warnings, [], 'a normal docx has no warnings')
+
+  const decorZip = await JSZip.loadAsync(await makePptx({ slides: 1 }))
+  const noBodyPr = '<p:sp><p:nvSpPr><p:cNvPr id="7" name="Deko"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:p><a:r><a:t>MasterDeko</a:t></a:r></a:p></p:txBody></p:sp>'
+  for (const part of ['ppt/slideMasters/slideMaster1.xml', 'ppt/slideLayouts/slideLayout1.xml']) {
+    const xml = await decorZip.file(part).async('string')
+    decorZip.file(part, xml.replace('<p:grpSpPr/>', `<p:grpSpPr/>${noBodyPr}`))
+  }
+  const decor = pptxToHtml(readZip(await decorZip.generateAsync({ type: 'nodebuffer' })), { title: 'T' })
+  assert.ok(decor.html.includes('MasterDeko'), 'master and layout text without a:bodyPr still renders')
+  assert.ok(decor.html.includes('Folie 1 Titel'), 'the slide itself is converted')
+}
+
 // Round 2 import fixes (pptx): flipped text, numbering across table cells, invisible connectors.
 {
   const shape = (flip, text) => `<p:sp><p:nvSpPr><p:cNvPr id="9" name="F"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm ${flip} rot="0"><a:off x="914400" y="914400"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`

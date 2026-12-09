@@ -312,6 +312,8 @@ data class DetailsReadingLine(
     val kind: String = "paragraph",
     val source: String = "",
     val inlines: List<DetailsInline> = emptyList(),
+    /** True for the first line of a footnote definition; later paragraphs of the same note are false. */
+    val noteHead: Boolean = false,
 )
 
 /** `.cm-live-details-content .markdown-preview { font-size: .96em }`. */
@@ -558,19 +560,20 @@ private fun footnoteSection(notes: List<String>): List<DetailsReadingLine> {
                 false,
                 "footnote",
                 inlines = shiftDetailsInlines(marks, prefix.length),
+                noteHead = paragraphIndex == 0,
             )
         }
     }
     return out
 }
 
-private val FOOTNOTE_HEAD = Regex("""^(\d+)\. """)
+private val FOOTNOTE_HEAD = Regex("""^(\d{1,6})\. """)
 
 /**
  * Which definition a footnote line belongs to. The first paragraph starts with
  * `N. `; later paragraphs of the same note keep that number until the next one.
  */
-fun footnoteOwners(texts: List<String>, kinds: List<String>): IntArray {
+fun footnoteOwners(texts: List<String>, kinds: List<String>, heads: List<Boolean>? = null): IntArray {
     val owners = IntArray(texts.size)
     var current = 0
     for (index in texts.indices) {
@@ -579,7 +582,12 @@ fun footnoteOwners(texts: List<String>, kinds: List<String>): IntArray {
             continue
         }
         val head = FOOTNOTE_HEAD.find(texts[index])
-        if (head != null) current = head.groupValues[1].toInt()
+        // A later paragraph that happens to start with "2. " (a list item, a year) is not the next note:
+        // a head is the first footnote line, or the number that follows the current one.
+        // [heads] says exactly which lines open a note; without it the numbering order is the only evidence.
+        val number = head?.groupValues?.get(1)?.toIntOrNull()
+        val isHead = if (heads != null) heads.getOrElse(index) { false } else current == 0 || number == current + 1
+        if (number != null && isHead) current = number
         owners[index] = current
     }
     return owners
@@ -588,7 +596,7 @@ fun footnoteOwners(texts: List<String>, kinds: List<String>): IntArray {
 /** Reading line of definition [number], or null when that note is not listed. */
 fun footnoteDefinitionIndex(lines: List<DetailsReadingLine>, number: Int): Int? {
     if (number < 1) return null
-    val owners = footnoteOwners(lines.map { it.text }, lines.map { it.kind })
+    val owners = footnoteOwners(lines.map { it.text }, lines.map { it.kind }, lines.map { it.noteHead })
     val index = owners.indexOf(number)
     return index.takeIf { it >= 0 }
 }
@@ -613,7 +621,7 @@ fun footnoteJumpIndex(lines: List<DetailsReadingLine>, lineIndex: Int, offset: I
     if (line.kind != "footnote") return null
     val arrow = line.text.lastIndexOf(FOOTNOTE_RETURN)
     if (arrow < 0 || offset < arrow || offset >= arrow + FOOTNOTE_RETURN.length) return null
-    val owner = footnoteOwners(lines.map { it.text }, lines.map { it.kind }).getOrElse(lineIndex) { 0 }
+    val owner = footnoteOwners(lines.map { it.text }, lines.map { it.kind }, lines.map { it.noteHead }).getOrElse(lineIndex) { 0 }
     if (owner < 1) return null
     return footnoteReferenceIndex(lines, owner)
 }

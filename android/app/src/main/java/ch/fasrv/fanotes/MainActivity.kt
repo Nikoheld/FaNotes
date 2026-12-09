@@ -475,6 +475,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.appResumed()
         // The task timer counts the time the app was away (up to its limit) and stops when it was gone for longer.
         model.flushStudyTimer()
         model.resumeAccountStats()
@@ -3578,7 +3579,7 @@ private fun EditorMoreMenu(
         // A placed picture: step it around the sheet (paper widths, same clamp as the desktop).
         val step = 0.05
         Text(
-            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }),
+            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { ch.fasrv.fanotes.desk.ChromeText.ui("Arbeitsblatt") }),
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 6.dp, start = 4.dp),
         )
@@ -3593,7 +3594,7 @@ private fun EditorMoreMenu(
     }
     sheets.forEach { slice ->
         TextButton(onClick = { model.removeWorksheet(slice.worksheetId) }) {
-            Text(ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }) + " entfernen")
+            Text(ch.fasrv.fanotes.desk.worksheetRemoveLabel(ch.fasrv.fanotes.desk.presentNoteText(slice.label)) { ch.fasrv.fanotes.desk.ChromeText.ui(it) })
         }
     }
     if (noteKind != NoteKind.PDF) MarginTranscript(model)
@@ -4081,7 +4082,7 @@ private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: ()
         modifier.padding(12.dp).background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(current.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
+        Text(ui(current.text), modifier = Modifier.weight(1f), fontSize = 13.sp)
         TextButton(onClick = onClose) { Text(ui("Schließen")) }
     }
 }
@@ -4229,17 +4230,17 @@ private fun WorksheetImportDialog(
                 ) {
                     if (stacked) {
                         SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent)
-                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew)
+                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SHEET_IMPORT_OPTION_GAP_DP.dp)) {
                             SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent, Modifier.weight(1f))
-                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew, Modifier.weight(1f))
+                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew, Modifier.weight(1f))
                         }
                     }
                     SheetImportChoice(
                         Icons.AutoMirrored.Filled.MenuBook,
                         ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE,
-                        ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL,
+                        ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL),
                         enabled = false,
                         onClick = {},
                         wide = true,

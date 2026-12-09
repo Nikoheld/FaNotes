@@ -407,7 +407,25 @@ private fun parseHistoryIndex(raw: String): HistoryIndex {
     }
 }
 
+/** Where a history index that could not be read is kept before a new one replaces it (beside it, in the history folder). */
+fun historyIndexUnreadablePath(directory: String): String = "$directory/index.unreadable.json"
+
+/**
+ * A damaged `index.json` reads as an empty history. Writing the next index over it would orphan every older snapshot
+ * (they stay on disk but are never listed or pruned), so the damaged text is kept beside the new index first.
+ */
+private fun keepUnreadableHistoryIndex(io: VaultIo, directory: String) {
+    val raw = io.read("$directory/index.json") ?: return
+    val readable = runCatching {
+        val parsed = parseJson(raw.decodeToString()) as? JsonValue.Obj
+        parsed?.string("format") == HISTORY_FORMAT && parsed.array("snapshots") != null
+    }.getOrDefault(false)
+    val keep = historyIndexUnreadablePath(directory)
+    if (!readable && raw.isNotEmpty() && io.read(keep) == null) io.write(keep, raw)
+}
+
 private fun writeHistoryIndex(io: VaultIo, directory: String, index: HistoryIndex) {
+    keepUnreadableHistoryIndex(io, directory)
     val snapshots = index.snapshots.joinToString(",\n") { snapshot ->
         val companion = if (snapshot.companion) ",\n      \"companion\": true" else ""
         """

@@ -6,7 +6,7 @@ import type { VaultBackend } from './backend'
 import { VaultError } from './client'
 import {
   CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HIDDEN_PATH, HOMEWORK_NOTE_PATH, HYPOTHETICAL_PATH, PLANNED_PATH,
-  bytesOf, cleanAdjustment, loadCalendar, loadHomework, newId, parseGradeBook, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
+  bytesOf, cleanAdjustment, isUnreadableJsonObject, loadCalendar, loadHomework, newId, parseGradeBook, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
   serializeCalendar, serializeGradeBook, serializeHiddenLessons, serializeHomework, serializeHypothetical, serializePlannedAbsences, slotVaultPath, textOf,
   type CalendarDocument, type CalendarEvent, type CollectiveGrade, type GradeAdjustment, type GradeBook, type HomeworkDocument, type OwnGrade,
 } from './files'
@@ -71,7 +71,12 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     const result = await need().update(path, (current) => bytesOf(write(op(read(textOf(current))))))
     if (result) setOwn(show(getOwn(), read(textOf(result.bytes))))
   }
-  const editBook = (op: (book: GradeBook) => GradeBook) => edit(schoolPath(GRADE_BOOK_PATH), parseGradeBook, serializeGradeBook, op, (own, book) => ({ ...own, book }))
+  /** A school file that exists but does not parse is never rewritten from an empty default (as for homework and calendar). */
+  const strict = <T>(read: (text: string | null) => T) => (text: string | null): T => {
+    if (isUnreadableJsonObject(text)) throw new VaultError('corrupt', UNREADABLE)
+    return read(text)
+  }
+  const editBook = (op: (book: GradeBook) => GradeBook) => edit(schoolPath(GRADE_BOOK_PATH), strict(parseGradeBook), serializeGradeBook, op, (own, book) => ({ ...own, book }))
   const editHomework = (op: (document: HomeworkDocument) => HomeworkDocument | null) => {
     let skipped = false
     return edit(
@@ -106,17 +111,17 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     restoreAdjustment: (targetId) => run(() => editBook((book) => ({ ...book, adjustments: book.adjustments.filter((item) => item.targetId !== targetId) }))),
     archiveCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: [...new Set([...book.archivedCourseIds, courseId])] }))),
     restoreCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: book.archivedCourseIds.filter((id) => id !== courseId) }))),
-    addHypothetical: (courseId, title, mark, weight) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), parseHypothetical, serializeHypothetical,
+    addHypothetical: (courseId, title, mark, weight) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
       (grades) => [...grades, { id: newId(), courseId, title: title.trim(), mark, weight }], (own, hypothetical) => ({ ...own, hypothetical }))),
-    removeHypothetical: (id) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), parseHypothetical, serializeHypothetical,
+    removeHypothetical: (id) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
       (grades) => grades.filter((grade) => grade.id !== id), (own, hypothetical) => ({ ...own, hypothetical }))),
-    hideLesson: (event, mode) => run(() => edit(schoolPath(HIDDEN_PATH), parseHiddenLessons, serializeHiddenLessons,
+    hideLesson: (event, mode) => run(() => edit(schoolPath(HIDDEN_PATH), strict(parseHiddenLessons), serializeHiddenLessons,
       (rules) => (mode === 'once' ? hideOnce(event, rules) : hideSeries(event, rules)), (own, hidden) => ({ ...own, hidden }))),
-    showLesson: (ruleId) => run(() => edit(schoolPath(HIDDEN_PATH), parseHiddenLessons, serializeHiddenLessons,
+    showLesson: (ruleId) => run(() => edit(schoolPath(HIDDEN_PATH), strict(parseHiddenLessons), serializeHiddenLessons,
       (rules) => rules.filter((rule) => rule.id !== ruleId), (own, hidden) => ({ ...own, hidden }))),
-    planAbsence: (event) => run(() => edit(schoolPath(PLANNED_PATH), parsePlannedAbsences, serializePlannedAbsences,
+    planAbsence: (event) => run(() => edit(schoolPath(PLANNED_PATH), strict(parsePlannedAbsences), serializePlannedAbsences,
       (items) => planAbsence(event, items), (own, planned) => ({ ...own, planned }))),
-    unplanAbsence: (id) => run(() => edit(schoolPath(PLANNED_PATH), parsePlannedAbsences, serializePlannedAbsences,
+    unplanAbsence: (id) => run(() => edit(schoolPath(PLANNED_PATH), strict(parsePlannedAbsences), serializePlannedAbsences,
       (items) => items.filter((item) => item.id !== id), (own, planned) => ({ ...own, planned }))),
     saveTask: (input, id = null) => {
       const prepared = prepareTask(input)

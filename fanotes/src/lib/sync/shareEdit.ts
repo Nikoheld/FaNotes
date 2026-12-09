@@ -124,6 +124,14 @@ export const chooseShareFolder = (state: ShareOpenFolder, folder: string): Share
   }
 }
 
+/**
+ * The editor names a fresh read of a share reports, or null when the read failed (offline, 404/410, an error page)
+ * or the answer has no list: the saved names then stay as they are.
+ */
+export const fetchedEditorNames = (payload: { editors?: unknown } | null | undefined): string[] | null => (
+  payload && Array.isArray(payload.editors) ? editorNames(payload.editors) : null
+)
+
 export const editorNames = (value: unknown): string[] => {
   if (!Array.isArray(value)) return []
   const names: string[] = []
@@ -630,6 +638,8 @@ export async function openShareEditor(input: {
     version: () => version,
     pull,
     leave: async () => {
+      // Edits queued behind an in-flight POST still reach the share before the session closes.
+      await editChain
       left = true
       present = present.filter((person) => person.name !== name)
       await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: false }, input.origin, token))

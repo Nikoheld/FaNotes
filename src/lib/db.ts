@@ -30,12 +30,19 @@ const runTransaction = async <T>(
     const transaction = database.transaction(STORE_NAME, mode)
     const request = action(transaction.objectStore(STORE_NAME))
 
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-    transaction.oncomplete = () => database.close()
+    // Settle on the transaction, not the request: a put is stored only once the transaction commits,
+    // and a commit-time abort fires `abort` (not `error`).
+    transaction.oncomplete = () => {
+      database.close()
+      resolve(request.result)
+    }
     transaction.onerror = () => {
       database.close()
-      reject(transaction.error)
+      reject(transaction.error ?? request.error)
+    }
+    transaction.onabort = () => {
+      database.close()
+      reject(transaction.error ?? request.error ?? new Error('Lokaler Speicher: Transaktion abgebrochen.'))
     }
   })
 }

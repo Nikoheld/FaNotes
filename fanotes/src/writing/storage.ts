@@ -7,7 +7,7 @@ import { mergeScenes, retireScene, stampEdits } from './model/merge'
 import { mergeableManifest, mergeableScene } from './syncMerge'
 import { binderSceneIds, sanitizeManifest, sanitizeScene } from './model/sanitize'
 import { newId } from './model/ids'
-import { STORY_EXTENSION, type BinderNode, type Scene, type StoryManifest, type StoryProject } from './model/types'
+import { STORY_EXTENSION, type BinderNode, type Comment, type Scene, type StoryManifest, type StoryProject } from './model/types'
 import { L } from './ui/i18n'
 import { bibleFileOf, biblePath, sanitizeBibleEntry, serializeBibleEntry, type BibleEntry } from './model/bible'
 import { isProgressFile, progressPath, sanitizeProgress, type ProgressFile } from './model/progress'
@@ -245,7 +245,13 @@ export const recoverJournal = (path: string, project: LoadedProject, writer = 'j
     const base = bases.get(scene.id)
     if (base) scene = stampEdits(scene, base, writer)
     const disk = scenes.get(scene.id)
-    const merged = disk ? mergeScenes(scene, disk) : null
+    // A live comment on both sides: the journal copy only wins when the writer changed it since the base;
+    // otherwise it is stale and the disk copy (maybe resolved or reopened elsewhere) stays.
+    const journalComment = (mine: Comment, theirs: Comment) => {
+      const was = base?.comments?.[mine.id]
+      return was && JSON.stringify(was) !== JSON.stringify(mine) ? mine : theirs
+    }
+    const merged = disk ? mergeScenes(scene, disk, journalComment) : null
     if (!merged || merged.changedFromRight || (disk && sidecarsDiffer(merged.scene, disk))) {
       scenes.set(scene.id, merged?.scene ?? scene)
       recovered += 1

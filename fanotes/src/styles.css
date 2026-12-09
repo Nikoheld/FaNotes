@@ -3168,6 +3168,8 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .backup-notice.is-success { color: var(--success); border-color: color-mix(in srgb, var(--success) 28%, var(--border)); background: color-mix(in srgb, var(--success) 7%, var(--panel)); }
 .backup-notice.is-error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 28%, var(--border)); background: color-mix(in srgb, var(--danger) 7%, var(--panel)); }
 .custom-css-card textarea { width: calc(100% - 30px); min-height: 210px; resize: vertical; margin: 5px 15px 15px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg); color: var(--text); padding: 11px; font-family: var(--editor-font); font-size: 12px; line-height: 1.6; }
+.custom-css-warning { display: flex; gap: 8px; align-items: flex-start; margin: 0 15px 15px; color: var(--danger); font-size: 12px; line-height: 1.5; }
+.custom-css-warning svg { flex: none; margin-top: 2px; }
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 34%, var(--border)); }
 .danger-zone .setting-card-title { color: color-mix(in srgb, var(--danger) 80%, var(--text)); border-color: color-mix(in srgb, var(--danger) 22%, var(--border)); background: color-mix(in srgb, var(--danger) 5%, transparent); }
 .danger-zone .setting-card-title svg { color: var(--danger); }

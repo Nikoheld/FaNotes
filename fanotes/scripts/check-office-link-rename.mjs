@@ -52,4 +52,9 @@ assert.match(find, /mutateFamdCompanion\(best\.pdfPath/u, 'a link found by conte
 const importBlock = main.slice(main.indexOf('async function importOfficeDocument('), main.indexOf('handle(IPC.importOfficeDocument'))
 assert.match(importBlock, /sha256 = crypto\.createHash\('sha256'\)/u)
 assert.match(importBlock, /\.\.\.\(sha256 \? \{ sha256 \} : \{\}\)/u)
+// The notice stays mounted across note switches: a late answer for the previous note must not be shown.
+const notice = readFileSync(join(root, 'src/components/OfficeSourceNotice.tsx'), 'utf8')
+assert.match(notice, /if \(pathRef\.current === asked\) setStatus\(next\)/u, 'refresh ignores an answer for another note')
+assert.match(notice, /pathRef\.current === asked\) setStatus\(null\)/u, 'refresh ignores an error for another note')
+
 console.log('office-link-rename ok')

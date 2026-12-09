@@ -140,7 +140,7 @@ private fun convertArchive(
     Files.write(input, bytes)
     val extracted = dir.resolve("extracted")
     Files.createDirectory(extracted)
-    val listing = runTool(sevenZip, listOf("l", "-slt", "--", input.absolutePathString()), "Archivprüfung")
+    val listing = runTool(sevenZip, listOf("l", "-slt", "--", input.absolutePathString()), "Archivprüfung", whole = true)
     assertListingSafe(listing)
     runTool(
         sevenZip,
@@ -298,7 +298,7 @@ private fun executableCopy(source: Path, dir: Path, label: String): Path {
     return copy
 }
 
-private fun runTool(tool: Path, args: List<String>, label: String): String {
+private fun runTool(tool: Path, args: List<String>, label: String, whole: Boolean = false): String {
     val out = Files.createTempFile("fanotes-tool-out-", ".log")
     val err = Files.createTempFile("fanotes-tool-err-", ".log")
     var process: Process? = null
@@ -330,12 +330,22 @@ private fun runTool(tool: Path, args: List<String>, label: String): String {
             val chosen = stderr.ifBlank { stdout }.ifBlank { "Code ${process.exitValue()}" }.take(1800)
             throw OneNoteFailure("$label ist fehlgeschlagen: $chosen")
         }
-        return readTail(out)
+        // The archive listing is validated entry by entry: a truncated tail would hide the first entries.
+        return if (whole) readListing(out) else readTail(out)
     } finally {
         if (process?.isAlive == true) process.destroyForcibly()
         out.deleteIfExists()
         err.deleteIfExists()
     }
+}
+
+internal const val ONE_NOTE_MAX_LISTING_BYTES = 64L * 1024 * 1024
+
+/** The complete tool output, for validation. Over the cap it fails instead of returning a tail. */
+internal fun readListing(path: Path, cap: Long = ONE_NOTE_MAX_LISTING_BYTES): String {
+    if (!Files.isRegularFile(path)) return ""
+    if (Files.size(path) > cap) throw OneNoteFailure("Das OneNote-Archiv ist zu gross zum Entpacken.")
+    return String(Files.readAllBytes(path), Charsets.UTF_8)
 }
 
 private fun readTail(path: Path): String {

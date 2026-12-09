@@ -24,6 +24,7 @@ export function stampById(id: string): StampDef | null
 export function newAnnotationId(): string
 export function sanitizeAnnotation(value: unknown, index?: number): NoteAnnotation | null
 export function parseAnnotations(value: unknown): NoteAnnotation[]
+export function mergeAnnotations(base: NoteAnnotation[] | null | undefined, local: NoteAnnotation[], remote: NoteAnnotation[]): NoteAnnotation[]
 export function annotationsHaveContent(list: readonly NoteAnnotation[] | null | undefined): boolean
 export function payloadHoldsPlacedText(payload: { textFields?: readonly { text?: unknown }[] | null; annotations?: readonly NoteAnnotation[] | null } | null | undefined): boolean
 export function angleAt(vertex: readonly number[], a: readonly number[], b: readonly number[]): number

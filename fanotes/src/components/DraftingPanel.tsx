@@ -40,6 +40,7 @@ import {
   type DraftingPose,
   type DraftingSettings,
   type DraftingUnit,
+  parseDraftNumber,
 } from '../lib/draftingTools'
 import { windowIsInactive } from '../lib/windowFocus'
 
@@ -106,10 +107,7 @@ function NumberField({ label, value, suffix, min, max, step, title, onCommit }: 
   useEffect(() => {
     setDraft(value)
   }, [value])
-  const parse = (raw: string) => {
-    const parsed = Number(raw.trim().replace(',', '.'))
-    return Number.isFinite(parsed) ? parsed : null
-  }
+  const parse = parseDraftNumber
   // While typing, only values already inside the range are applied ("1" on the
   // way to "16" must not shrink the ruler). Enter and blur clamp whatever is there.
   const settle = () => {

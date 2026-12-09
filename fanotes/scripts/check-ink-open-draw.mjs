@@ -131,7 +131,7 @@ try {
       if (restoring && !stamps.seen) stamps.seen = performance.now()
       if (!restoring && stamps.seen && !stamps.done) stamps.done = performance.now()
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-ink-restoring'] })
-    window.addEventListener('pointerdown', (event) => { if (event.pointerType === 'pen') stamps.down ||= performance.now() }, true)
+    window.addEventListener('pointerdown', (event) => { if (event.pointerType === 'pen') { stamps.down ||= performance.now(); stamps.lastDown = performance.now() } }, true)
   })
   const point = await page.evaluate(() => {
     const rect = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()
@@ -140,14 +140,17 @@ try {
   await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
   // Hands on the paper a moment after the click, as a user starts writing: sent without asking the page anything.
   await sleep(Number(process.env.FANOTES_INK_OPEN_DRAW_DELAY || 300))
-  await mouse('mousePressed', point.x, point.y, { buttons: 1, force: 0.5, clickCount: 1 })
-  for (let k = 1; k <= 24; k += 1) {
-    await mouse('mouseMoved', point.x + k * 4, point.y + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 })
-    await sleep(8)
+  // Both strokes are queued at once (the renderer is busy restoring, so a round trip per sample would outlast the
+  // restore window); the browser dispatches them in order. A word has many strokes: all must be kept, not the first.
+  const sends = []
+  for (const dy of [0, 40]) {
+    sends.push(mouse('mousePressed', point.x, point.y + dy, { buttons: 1, force: 0.5, clickCount: 1 }))
+    for (let k = 1; k <= 8; k += 1) sends.push(mouse('mouseMoved', point.x + k * 12, point.y + dy + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 }))
+    sends.push(mouse('mouseReleased', point.x + 96, point.y + dy, { buttons: 0, force: 0 }))
   }
-  await mouse('mouseReleased', point.x + 96, point.y, { buttons: 0, force: 0 })
+  await Promise.all(sends)
   const stamps = await page.waitForFunction(() => (window.__inkStamps.done ? window.__inkStamps : false), null, { polling: 100, timeout: 90_000 }).then((handle) => handle.jsonValue())
-  const during = stamps.down > 0 && stamps.down < stamps.done
+  const during = stamps.down > 0 && stamps.lastDown < stamps.done
   console.log(`ink open draw: the pen was off for ${Math.round(stamps.done - stamps.seen)} ms (restore seen to ink ready); it went down ${Math.round(stamps.down - stamps.seen)} ms after the restore began, ${during ? 'during' : 'after'} the restore`)
   if (!during) {
     console.log('ink open draw: the pen went down after the restore; trying another delay')
@@ -163,13 +166,13 @@ try {
   }
   // Autosave writes the page once the pen rests; a page this size takes a moment.
   let savedDocument = saved()
-  for (let waited = 0; waited < 60_000 && (savedDocument.strokes?.length ?? 0) <= ink.strokes.length; waited += 500) {
+  for (let waited = 0; waited < 60_000 && (savedDocument.strokes?.length ?? 0) < ink.strokes.length + 2; waited += 500) {
     await sleep(500)
     savedDocument = saved()
   }
   const strokes = savedDocument.strokes ?? []
     console.log(`ink open draw: saved note holds ${strokes.length} strokes (restored ${ink.strokes.length})`)
-  if (strokes.length !== ink.strokes.length + 1) failures.push(`the saved note holds ${strokes.length} strokes, expected ${ink.strokes.length + 1}`)
+  if (strokes.length !== ink.strokes.length + 2) failures.push(`the saved note holds ${strokes.length} strokes, expected ${ink.strokes.length + 2} (both strokes of the restore window)`)
   else {
     // Compared in sheet units: the sheet may be re-fitted when the note opens, the order and the shapes may not change.
     const sheetY = (stroke) => stroke.points[0].y * (savedDocument.sourceHeight ?? 1)
@@ -178,8 +181,8 @@ try {
       const bad = strokes.findIndex((stroke, index) => index < ink.strokes.length && (stroke.points.length !== POINTS || Math.abs(stroke.points[0].y - ink.strokes[index].points[0].y) >= 1e-3))
       failures.push('the restored strokes were reordered or changed')
     }
-    const last = strokes.at(-1)
-    if (!(last.points.length >= 10)) failures.push(`the new stroke kept ${last.points.length} points`)
+    for (const last of strokes.slice(-2)) if (!(last.points.length >= 6)) failures.push(`the new stroke kept ${last.points.length} points`)
+    if (strokes.at(-1).points[0].y <= strokes.at(-2).points[0].y) failures.push('the two new strokes are out of order')
   }
 } catch (error) {
   failure = error
