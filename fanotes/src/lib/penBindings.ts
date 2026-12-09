@@ -124,10 +124,32 @@ export const resolveControlAction = (
   profileId: string | null,
   control: string,
 ): string => {
-  const own = profileId ? bindings?.profiles[profileId]?.actions[control] : undefined
+  // The tip always writes on the ink path (see effectiveTabletButtons), so a profile entry for it never applies.
+  const own = profileId && control !== 'pen-tip' ? bindings?.profiles[profileId]?.actions[control] : undefined
   if (own) return own
   const shared = sanitizeTabletButtonMap(tabletButtons) as Record<string, string>
   return shared[control] ?? 'none'
+}
+
+/**
+ * Sets the action of one pen button where the action in force comes from: the active tablet's profile when it
+ * overrides that button, else the shared pen bindings. Settings and the 3D configurator then always agree.
+ */
+export const assignControlAction = (
+  tabletButtons: unknown,
+  bindings: PenBindings | undefined,
+  profileId: string | null,
+  control: string,
+  action: string,
+): { tabletButtons: TabletButtonMap; penBindings: PenBindings } => {
+  const shared = sanitizeTabletButtonMap(tabletButtons)
+  const clean = sanitizePenBindings(bindings)
+  const profile = profileId ? clean.profiles[profileId] : undefined
+  if (profile && control !== 'pen-tip' && profile.actions[control]) {
+    clean.profiles[profileId!] = { ...profile, actions: { ...profile.actions, [control]: action } }
+    return { tabletButtons: shared, penBindings: clean }
+  }
+  return { tabletButtons: sanitizeTabletButtonMap({ ...shared, [control]: action }), penBindings: clean }
 }
 
 /** The pen's own buttons for the ink path, with the active tablet's overrides applied. */
