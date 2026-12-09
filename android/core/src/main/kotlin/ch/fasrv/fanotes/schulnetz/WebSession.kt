@@ -275,7 +275,8 @@ fun redactSchulnetzSecrets(value: String): String {
         .replace(text) { "${it.groupValues[1]}=[redacted]" }
     text = Regex("""(?i)([?&#\s]|^)(transid|id)=([^&\s#"'<>]+)""")
         .replace(text) { "${it.groupValues[1]}${it.groupValues[2]}=[redacted]" }
-    text = Regex("""(?i)(Authorization\s*:\s*)\S+""").replace(text) { "${it.groupValues[1]}[redacted]" }
+    // Scheme and credential are two words ("Bearer <token>", "Basic <credentials>"): a one-word match left the secret behind.
+    text = Regex("""(?i)((?:Proxy-)?Authorization\s*:\s*)(?:(?:Bearer|Basic|Digest|Negotiate|NTLM|Token)\s+)?\S+""").replace(text) { "${it.groupValues[1]}[redacted]" }
     text = Regex("""(?i)\bBearer\s+\S+""").replace(text, "Bearer [redacted]")
     return text
 }
