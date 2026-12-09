@@ -33,4 +33,10 @@ class MarkdownIndentTest {
         assertNull(indentBracketShortcut(false, false, false, false, '['))
         assertNull(indentBracketShortcut(true, false, false, true, '['))
     }
+
+    @Test
+    fun outdentKeepsTheCarriageReturnOfBlankCrlfLines() {
+        val note = "a\r\n\r\n  b\r\n"
+        assertEquals("a\r\n\r\nb\r\n", indentMarkdownLines(note, 0, note.length, true).text)
+    }
 }

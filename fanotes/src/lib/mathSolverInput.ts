@@ -7,7 +7,16 @@ const SAFE_FUNCTIONS = new Set([
 ])
 const CONSTANTS = new Set(['e', 'i', 'pi'])
 
-const normalizeUnicode = (value: string) => value
+const SUPERSCRIPTS: Record<string, string> = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁺': '+', '⁻': '-',
+}
+
+/** NFKC would turn "x²" into "x2" (a new variable) and "2³" into 23; make the exponent explicit first. */
+const explicitSuperscripts = (value: string) => value.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/gu, (run) => (
+  `^(${[...run].map((char) => SUPERSCRIPTS[char]).join('')})`
+))
+
+const normalizeUnicode = (value: string) => explicitSuperscripts(value)
   .normalize('NFKC')
   .replace(/[−–—]/gu, '-')
   .replace(/[×·⋅]/gu, '*')
