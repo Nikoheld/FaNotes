@@ -208,6 +208,10 @@ export const bugReportSubmitTarget = (origin = BUG_REPORT_ORIGIN) => {
  */
 export const scrubBugReportEvents = (events: BugReportEvent[]): BugReportEvent[] => events.map((event) => scrubSendDataLog(event) as BugReportEvent)
 
+/** Logs attached to a work request leave the device exactly as scrubbed as a bug report's. */
+export const workRequestLogs = (events: BugReportEvent[], now = Date.now()): BugReportEvent[] =>
+  scrubBugReportEvents(pruneBugReportWindow(events, now))
+
 export const buildBugReportPayload = (input: {
   description: string
   events: BugReportEvent[]

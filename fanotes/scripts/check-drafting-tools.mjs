@@ -57,6 +57,7 @@ const {
   SNAP_INSIDE_MAX_MM,
   toolExtentMm,
   twoFingerTurn,
+  parseDraftNumber,
 } = await server.ssrLoadModule('/src/lib/draftingTools.ts')
 const construction = await server.ssrLoadModule('/src/lib/inkConstruction.ts')
 const { readSavedInkStrokes } = await server.ssrLoadModule('/src/lib/inkDocument.ts')
@@ -74,6 +75,14 @@ const snapNear = (kind, pose, localX, localY, options) => {
 }
 
 try {
+  // A cleared size field is not a value (it used to parse as 0 and reset the tool to its minimum on blur).
+  assert.equal(parseDraftNumber(''), null)
+  assert.equal(parseDraftNumber('  '), null)
+  assert.equal(parseDraftNumber('abc'), null)
+  assert.equal(parseDraftNumber('16,5'), 16.5)
+  assert.equal(parseDraftNumber(0), 0)
+  assert.equal(parseDraftNumber(20), 20)
+
   // ---- Ruler ---------------------------------------------------------------
   const ruler = defaultRulerPose()
   const rulerEdges = rulerDrawingEdges(ruler, W, H)

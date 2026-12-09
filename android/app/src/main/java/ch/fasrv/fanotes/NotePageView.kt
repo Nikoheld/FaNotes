@@ -1443,13 +1443,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
         noteField.setPadding(dp(8), dp(6), dp(8), dp(6))
         noteField.visibility = GONE
+        // Block extra characters at the source; otherwise the field shows text that is never stored.
+        noteField.filters = arrayOf(android.text.InputFilter.LengthFilter(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS))
         noteField.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 if (writingNoteField) return
                 val id = openNoteFieldId ?: return
-                val next = s?.toString().orEmpty().take(8000)
+                val next = s?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
                 if (next == acceptedNoteText) return
                 acceptedNoteText = next
                 onNoteTextFieldText(id, next)
@@ -1833,21 +1835,6 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return true
     }
 
-    fun revealRange(start: Int, end: Int) {
-        if (!textMode) setTextMode(true)
-        val length = editor.text?.length ?: 0
-        val from = start.coerceIn(0, length)
-        val to = end.coerceIn(from, length)
-        editor.requestFocus()
-        editor.setSelection(from, to)
-        editor.post {
-            val layout = editor.layout ?: return@post
-            val safe = from.coerceAtMost(layout.text.length)
-            val top = layout.getLineTop(layout.getLineForOffset(safe))
-            editor.scrollTo(0, ch.fasrv.fanotes.desk.revealScrollTop(top, editor.paddingTop))
-        }
-    }
-
     fun revealLine(line: Int) {
         val sourceOffset = ch.fasrv.fanotes.desk.revealLineStart(sourceMarkdown, line)
         revealSourceOffset(sourceOffset)
@@ -2011,7 +1998,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             ink.invalidate()
         }
         if (textMode != text) setTextMode(text)
-        syncPill.text = if (syncBusy && !syncLabel.contains('/')) "Startet…" else syncLabel
+        syncPill.text = if (syncBusy && !syncLabel.contains('/')) ch.fasrv.fanotes.desk.ChromeText.ui("Startet…") else syncLabel
         val metricsPx = resources.displayMetrics
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
         toolbar.setPadding(dp(4), 0, dp(6), 0)
@@ -2123,46 +2110,6 @@ class NotePageView(context: Context) : FrameLayout(context) {
             val top = layout.getLineTop(layout.getLineForOffset(safe))
             editor.scrollTo(0, (top - editor.paddingTop).coerceAtLeast(0))
         }
-    }
-
-    private fun indentLines(outdent: Boolean) {
-        if (!textMode) setTextMode(true)
-        editor.indentSelection(outdent)
-    }
-
-    private fun moveLines(forward: Boolean) {
-        if (!textMode) setTextMode(true)
-        editor.moveSelection(forward)
-    }
-
-    private fun commentLines() {
-        if (!textMode) setTextMode(true)
-        editor.toggleComment()
-    }
-
-    private fun jumpBracket() {
-        if (!textMode) setTextMode(true)
-        editor.jumpToMatchingBracket()
-    }
-
-    private fun selectLine() {
-        if (!textMode) setTextMode(true)
-        editor.selectCurrentLine()
-    }
-
-    private fun insertIndentedNewline() {
-        if (!textMode) setTextMode(true)
-        editor.insertIndentedBreak()
-    }
-
-    private fun insertBlank() {
-        if (!textMode) setTextMode(true)
-        editor.insertBlankLine()
-    }
-
-    private fun deleteCurrentLines() {
-        if (!textMode) setTextMode(true)
-        editor.deleteLines()
     }
 
     private fun format(action: String) {

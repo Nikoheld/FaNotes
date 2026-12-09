@@ -17,9 +17,9 @@ assert.match(handler, /const typing = keyTarget instanceof HTMLElement && \(keyT
 assert.match(handler, /keyTarget instanceof HTMLInputElement && !\/\^\(range\|color\|checkbox\|radio\|button/, 'sliders and colour pickers are not text fields')
 assert.match(handler, /!typing && !event\.ctrlKey && !event\.metaKey && !event\.altKey && !event\.shiftKey && !event\.repeat/)
 assert.match(handler, /toolKey === 'p'[^\n]*activateWriting\(\)/)
-assert.match(handler, /toolKey === 'e'[^\n]*activateEraser\(\)/)
+assert.match(handler, /toolKey === 'e'[\s\S]{0,400}activateEraser\(\)/)
 assert.match(handler, /toolKey === 'v'[^\n]*beginInkEdit\(\)/)
-assert.match(handler, /if \(tool === 'eraser'\) activateWriting\(\); else activateEraser\(\)/, 'E again returns to the pen')
+assert.match(handler, /if \(tool === 'eraser'\) \{[^\n]*activateWriting\(\) \}\s*else activateEraser\(\)/, 'E again returns to the pen')
 assert.match(board, /PEN_WIDTH_PRESETS: Record<string, number> = \{ 1: 2, 2: 4, 3: 8 \}/)
 assert.match(handler, /PEN_WIDTH_PRESETS\[toolKey\]/)
 // The drafting keys (Q/E/F/arrows of a placed ruler) still win over the tool keys.
@@ -30,7 +30,7 @@ assert.match(handler, /const hasInkSelection = selectionPurpose === 'edit' && Bo
 assert.match(handler, /event\.shiftKey \? 0\.02 : 0\.004/)
 assert.match(handler, /nudgeSelectedInk\(arrow\[0\], arrow\[1\]\)/)
 assert.match(handler, /event\.key === 'Delete' \|\| event\.key === 'Backspace'[\s\S]{0,80}deleteSelectedInk\(\)/)
-assert.match(handler, /key\.toLowerCase\(\) === 'd'[\s\S]{0,80}copySelectedInk\(\)/)
+assert.match(handler, /toLowerCase\(\) === 'd'[\s\S]{0,80}copySelectedInk\(\)/)
 assert.doesNotMatch(handler, /ctrlKey \|\| event\.metaKey\) && event\.key\.toLowerCase\(\) === 'd'/, 'Ctrl+D is the app-wide Stift toggle')
 const nudge = board.slice(board.indexOf('const nudgeSelectedInk = useCallback('), board.indexOf('const beginSelectionRecognition'))
 assert.match(nudge, /pushInkUndo(?:Step)?\(/, 'a nudge is undoable')
@@ -51,16 +51,16 @@ for (const key of [
   'Lasso (L): Handschrift einkreisen, dann ziehen zum Verschieben · an den Griffen größer, kleiner oder gespiegelt ziehen · Pfeiltasten schieben, D dupliziert, R färbt, Entf löscht',
   'Auswahl duplizieren (D)',
   'Auswahl löschen (Entf)',
-  'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick)',
+  'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick; , und . feiner und breiter; C und X wechseln die Farbe)',
 ]) assert.ok(en[key], `en.json has ${key}`)
 
-assert.match(handler, /event\.key\.toLowerCase\(\) === 'a' && tool === 'select'[\s\S]{0,80}selectAllInk\(\)/, 'Ctrl+A selects all ink in edit mode')
-assert.match(handler, /toolKey === 'h'[\s\S]{0,200}chooseArtBrush\(marker\)/, 'H picks the highlighter')
+assert.match(handler, /toLowerCase\(\) === 'a' && tool === 'select'[\s\S]{0,80}selectAllInk\(\)/, 'Ctrl+A selects all ink in edit mode')
+assert.match(handler, /toolKey === 'h'[\s\S]{0,200}activateDrawing\(MARKER_BRUSH\)/, 'H picks the highlighter')
 assert.match(handler, /if \(event\.key === 'Delete' \|\| event\.key === 'Backspace'\) \{\s*event\.preventDefault\(\)\s*deleteSelectedInk\(\)/, 'Delete removes the lasso selection')
 assert.match(board, /text: 'Nichts rückgängig zu machen\.'/)
 assert.match(board, /text: 'Nichts wiederherzustellen\.'/)
 assert.match(board, /className="lw-selection-actions" role="toolbar"/, 'quick actions sit on the selection')
 assert.match(board, /const recolorSelectedInk = useCallback\(/)
-for (const key of ['Nichts rückgängig zu machen.', 'Nichts wiederherzustellen.', 'Auswahl in der aktuellen Stiftfarbe färben', 'Auswahl bearbeiten']) assert.ok(en[key], key)
+for (const key of ['Nichts rückgängig zu machen.', 'Nichts wiederherzustellen.', 'Auswahl in der aktuellen Stiftfarbe färben (R)', 'Auswahl bearbeiten']) assert.ok(en[key], key)
 assert.match(board, /keep keyboard shortcuts alive\.\n\s*queueMicrotask\(\(\) => boardRef\.current\?\.focus/, 'focus returns to the board after deleting a selection')
 console.log(JSON.stringify({ toolKeys: true, selectionKeys: true, recentColors: true }))

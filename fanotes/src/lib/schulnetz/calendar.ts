@@ -91,7 +91,7 @@ export const subjectFolder = (subject: string, folders: string[]): string | null
   const exact = named.find((item) => item.key === wanted)
   if (exact) return exact.folder
   const words = wanted.split(' ')
-  const prefix = named.find((item) => wanted.startsWith(item.key) || item.key.startsWith(wanted))
+  const prefix = named.find((item) => (item.key.length >= 3 && wanted.startsWith(item.key)) || (wanted.length >= 3 && item.key.startsWith(wanted)))
   if (prefix) return prefix.folder
   // First word match ("Mathematik Schwerpunkt" ~ "Mathe"): a shared leading stem of at least four letters.
   const stem = named.find((item) => item.key.length >= 4 && words[0].length >= 4 && (words[0].startsWith(item.key.slice(0, 4)) && item.key.startsWith(words[0].slice(0, 4))))

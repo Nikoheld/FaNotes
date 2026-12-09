@@ -2,6 +2,7 @@ check-ai-provider-button.mjs
 check-all-direction-canvas.mjs
 check-android-recognition-host.mjs
 check-arrow-lock.mjs
+check-backup-browser.mjs
 check-beautify.mjs
 check-bug-grow-down.mjs
 check-bug-ink-shift.mjs
@@ -24,6 +25,7 @@ check-clipboard-image.mjs
 check-convert-standard.mjs
 check-corner-stay.mjs
 check-crypto-tools.mjs
+check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
 check-drafting-tools.mjs
@@ -31,9 +33,11 @@ check-drawing-mode.cjs
 check-editor-find.mjs
 check-embedded-json-comment.mjs
 check-eraser-modes.mjs
+check-fix9-lib.mjs
 check-fast-scroll-text.mjs
 check-final-main.mjs
 check-flashcards.mjs
+check-components-fixes.mjs
 check-function-graph.mjs
 check-ghost-ink.mjs
 check-ghost-report.mjs
@@ -41,10 +45,17 @@ check-graphics-contrast.mjs
 check-infinite-canvas-grow.mjs
 check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
+check-ink-beta8-fixes.mjs
+check-pdf-rotate-turn.mjs
 check-ink-undo-cap.mjs
 check-ink-board-math.mjs
 check-board-lifecycle.mjs
 check-ink-autosave.mjs
+check-merge-golden.mjs
+check-pdf-adopt-hold.mjs
+check-pdf-rotate-turn.mjs
+check-personalized-recognition-core.mjs
+check-qol-ink.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
 check-ink-pointer-session.mjs
@@ -67,6 +78,7 @@ check-long-down-stay.mjs
 check-markdown-code.mjs
 check-marker-compact.mjs
 check-marker.mjs
+check-mcp-calendar-parity.mjs
 check-math-corrector.mjs
 check-math-figures.mjs
 check-math-solver.mjs
@@ -113,6 +125,7 @@ check-scroll-text.mjs
 check-select-lasso.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
+check-serial-queue.mjs
 check-shape-snap-hold.mjs
 check-shape-snap-rough.mjs
 check-sheet-write.mjs
@@ -171,6 +184,7 @@ check-send-data-server.mjs
 check-paper-square.mjs
 check-empty-ink-save.mjs
 check-addons.mjs
+check-web-vault-fixes.mjs
 check-homework-day.mjs
 check-search-excerpt.mjs
 check-remote-support-session.mjs
@@ -188,3 +202,11 @@ check-whats-new.mjs
 check-ai-streaming.mjs
 check-ai-providers.cjs
 check-ai-ask.cjs
+# The viewport raster flag turns on a second code path in these; the plain run above covers flag off.
+check-note-canvas.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-stroke.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-ink-visible.mjs
+VITE_FANOTES_VIEWPORT_RASTER=1 check-paper-canvas.mjs
+check-fix10-lib-a.mjs
+check-editor-data-fixes.mjs
+check-lib-b-fixes.mjs

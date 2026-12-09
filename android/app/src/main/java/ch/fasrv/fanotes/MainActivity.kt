@@ -475,6 +475,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.appResumed()
         // The task timer counts the time the app was away (up to its limit) and stops when it was gone for longer.
         model.flushStudyTimer()
         model.resumeAccountStats()
@@ -556,19 +557,6 @@ private fun findVaultNode(nodes: List<VaultNode>, path: String): VaultNode? {
     }
     return null
 }
-
-private val PenColors = listOf("#000000", "#1A56F0", "#E81123", "#10A33A", "#FFB900", "#8A2BE2")
-private val Papers = ch.fasrv.fanotes.desk.PAPER_STYLES.map { it.id to it.label }
-private val Brushes = listOf(
-    "fineliner" to "Fineliner",
-    "pencil" to "Bleistift",
-    "marker" to "Marker",
-    "paintbrush" to "Pinsel",
-    "calligraphy" to "Kalligrafie",
-    "highlighter" to "Textmarker",
-    "watercolor" to "Aquarell",
-    "spray" to "Spray",
-)
 
 @Composable
 fun FaNotesTheme(
@@ -3003,95 +2991,6 @@ private fun NoteRow(
 }
 
 @Composable
-private fun EditorHeader(
-    title: String,
-    paper: String,
-    style: ch.fasrv.fanotes.ink.StrokeStyle,
-    fingerDraws: Boolean,
-    showMenu: Boolean,
-    onMenu: () -> Unit,
-    onPaper: (String) -> Unit,
-    onColor: (String) -> Unit,
-    onWidth: (Float) -> Unit,
-    onBrush: (String) -> Unit,
-    onFinger: (Boolean) -> Unit,
-    onDeleteSelection: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (showMenu) IconButton(onClick = onMenu) { Icon(Icons.Filled.Menu, contentDescription = ui("Notizen")) }
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1)
-            TextButton(onClick = onDeleteSelection) { Text(ui("Auswahl löschen")) }
-            TextButton(onClick = { onFinger(!fingerDraws) }) { Text(ui(if (fingerDraws) "Finger zeichnet" else "Finger blättert")) }
-        }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PenColors.forEach { color ->
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(android.graphics.Color.parseColor(color)))
-                        .clickable { onColor(color) },
-                )
-            }
-            Slider(
-                value = style.baseWidth.toFloat(),
-                onValueChange = onWidth,
-                valueRange = 1.2f..14f,
-                modifier = Modifier.width(160.dp),
-            )
-            Brushes.forEach { (id, label) ->
-                Text(
-                    ui(label),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
-                        .background(if (id == style.brush) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { onBrush(id) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-            Papers.forEach { (id, label) ->
-                Text(
-                    ui(label),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
-                        .background(if (id == paper) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { onPaper(id) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditorTools(
-    tool: InkTool,
-    onTool: (InkTool) -> Unit,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onText: () -> Unit,
-    textOn: Boolean,
-) {
-    NavigationBar {
-        NavigationBarItem(selected = tool == InkTool.PEN, onClick = { onTool(InkTool.PEN) }, icon = { Icon(Icons.Filled.Edit, contentDescription = ui("Stift")) }, label = { Text(ui("Stift")) })
-        NavigationBarItem(selected = tool == InkTool.ERASER, onClick = { onTool(InkTool.ERASER) }, icon = { Icon(Icons.Filled.CleaningServices, contentDescription = ui("Radierer")) }, label = { Text(ui("Radierer")) })
-        NavigationBarItem(selected = tool == InkTool.SELECT, onClick = { onTool(InkTool.SELECT) }, icon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = ui("Auswahl")) }, label = { Text(ui("Auswahl")) })
-        NavigationBarItem(selected = false, onClick = onUndo, enabled = canUndo, icon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = ui("Rückgängig")) }, label = { Text(ui("Zurück")) })
-        NavigationBarItem(selected = false, onClick = onRedo, enabled = canRedo, icon = { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = ui("Wiederholen")) }, label = { Text("Vor") })
-        NavigationBarItem(selected = textOn, onClick = onText, icon = { Icon(Icons.Filled.Description, contentDescription = ui("Text")) }, label = { Text(ui("Text")) })
-    }
-}
-
-@Composable
 private fun NoteWithSplit(
     rows: Boolean,
     ratio: Double,
@@ -3680,7 +3579,7 @@ private fun EditorMoreMenu(
         // A placed picture: step it around the sheet (paper widths, same clamp as the desktop).
         val step = 0.05
         Text(
-            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }),
+            ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { ch.fasrv.fanotes.desk.ChromeText.ui("Arbeitsblatt") }),
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 6.dp, start = 4.dp),
         )
@@ -3695,7 +3594,7 @@ private fun EditorMoreMenu(
     }
     sheets.forEach { slice ->
         TextButton(onClick = { model.removeWorksheet(slice.worksheetId) }) {
-            Text(ch.fasrv.fanotes.desk.presentNoteText(slice.label.ifBlank { "Arbeitsblatt" }) + " entfernen")
+            Text(ch.fasrv.fanotes.desk.worksheetRemoveLabel(ch.fasrv.fanotes.desk.presentNoteText(slice.label)) { ch.fasrv.fanotes.desk.ChromeText.ui(it) })
         }
     }
     if (noteKind != NoteKind.PDF) MarginTranscript(model)
@@ -4172,60 +4071,6 @@ private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String =
     ch.fasrv.fanotes.sync.syncChipText(state) { ui(it) }
 
 @Composable
-private fun InkCanvas(
-    model: FaNotesViewModel,
-    tool: InkTool,
-    style: ch.fasrv.fanotes.ink.StrokeStyle,
-    finger: Boolean,
-    backdrop: List<BackdropSlice>,
-    token: Int,
-    path: String?,
-    modifier: Modifier,
-) {
-    var bound by remember { mutableStateOf("") }
-    var inkNotice by remember { mutableStateOf<ch.fasrv.fanotes.ink.InkNotice?>(null) }
-    Box(modifier) {
-    AndroidView(
-        modifier = Modifier.matchParentSize(),
-        factory = { context ->
-            InkSurfaceView(context).apply {
-                session = model.session
-                onChanged = { model.noteChanged() }
-                onStroke = { model.recordFinishedStroke(it) }
-                onErased = { model.recordErasedStrokes(it) }
-                onInkNotice = { inkNotice = it }
-                onSwipeNote = { model.swipe(it) }
-                onEdgeHistory = { model.navigateHistory(it) }
-            }
-        },
-        update = { view ->
-            view.session = model.session
-            view.inkTool = tool
-            view.style = style
-            view.fingerDraws = finger
-            if (view.backdrop !== backdrop) view.backdrop = backdrop
-            view.onChanged = { model.noteChanged() }
-            view.onStroke = { model.recordFinishedStroke(it) }
-            view.onErased = { model.recordErasedStrokes(it) }
-            view.onInkNotice = { inkNotice = it }
-            view.onSwipeNote = { model.swipe(it) }
-            view.onEdgeHistory = { model.navigateHistory(it) }
-            val current = path ?: ""
-            if (bound != current) {
-                bound = current
-                view.tag = token
-                view.reload()
-            } else if (view.tag != token) {
-                view.tag = token
-                view.refresh()
-            }
-        },
-    )
-    InkNoticeBanner(inkNotice, { inkNotice = null }, Modifier.align(Alignment.TopCenter).fillMaxWidth())
-    }
-}
-
-@Composable
 private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val current = notice ?: return
     androidx.compose.runtime.LaunchedEffect(current) {
@@ -4237,26 +4082,8 @@ private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: ()
         modifier.padding(12.dp).background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(current.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
+        Text(ui(current.text), modifier = Modifier.weight(1f), fontSize = 13.sp)
         TextButton(onClick = onClose) { Text(ui("Schließen")) }
-    }
-}
-
-@Composable
-private fun MarkdownPanel(text: String, onChange: (String) -> Unit, modifier: Modifier) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        Column(Modifier.padding(16.dp)) {
-            Text(ui("Markdown"), style = MaterialTheme.typography.titleMedium)
-            Text(ui("Getippter Text liegt in der Notiz. Die Tinte bleibt in der .famd-Datei."), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            BasicTextField(
-                value = text,
-                onValueChange = onChange,
-                modifier = Modifier.fillMaxSize(),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            )
-        }
     }
 }
 
@@ -4403,17 +4230,17 @@ private fun WorksheetImportDialog(
                 ) {
                     if (stacked) {
                         SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent)
-                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew)
+                        SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SHEET_IMPORT_OPTION_GAP_DP.dp)) {
                             SheetImportChoice(Icons.Filled.FileCopy, ch.fasrv.fanotes.desk.SHEET_IMPORT_CURRENT, noteTitle ?: ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NONE), noteTitle != null, onCurrent, Modifier.weight(1f))
-                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL, true, onNew, Modifier.weight(1f))
+                            SheetImportChoice(Icons.AutoMirrored.Filled.NoteAdd, ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW, ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_NEW_DETAIL), true, onNew, Modifier.weight(1f))
                         }
                     }
                     SheetImportChoice(
                         Icons.AutoMirrored.Filled.MenuBook,
                         ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE,
-                        ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL,
+                        ui(ch.fasrv.fanotes.desk.SHEET_IMPORT_ONENOTE_DETAIL),
                         enabled = false,
                         onClick = {},
                         wide = true,

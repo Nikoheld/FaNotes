@@ -1533,6 +1533,55 @@ class SyncEngineTest {
     }
 
 
+    @Test
+    fun aSaveMadeWhileAStorySceneDownloadsIsNotOverwrittenByTheMerge() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Laptop")
+        val path = "Bücher/Roman.story/scenes/scene000001.json"
+        var armed = false
+        var mark = 0
+        var saved: ByteArray? = null
+        // After the download the editor saves a newer edit and is clean again: the busy check passes.
+        val engineB = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { false },
+            isPathBusy = { candidate ->
+                if (candidate == path && armed && saved == null && server.callsSince(mark).any { call -> call.method == "GET" && call.fileId != null }) {
+                    val newer = storyScene(Triple("para000001", "a0", "Eins"), Triple("para000002", "a1", "Zwei vom Tablet, neu gespeichert"),
+                        vectors = mapOf("para000002" to mapOf("tablet" to 2)))
+                    saved = newer
+                    hostB.put(path, newer, 5_000)
+                }
+                false
+            }))
+        engineB.attach(hostB)
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put(path, storyScene(Triple("para000001", "a0", "Eins"), Triple("para000002", "a1", "Zwei")), 1_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            hostA.put(path, storyScene(Triple("para000001", "a0", "Eins vom Laptop"), Triple("para000002", "a1", "Zwei"),
+                vectors = mapOf("para000001" to mapOf("laptop" to 2))), 2_000)
+            engineA.syncNow()
+            hostB.put(path, storyScene(Triple("para000001", "a0", "Eins"), Triple("para000002", "a1", "Zwei vom Tablet"),
+                vectors = mapOf("para000002" to mapOf("tablet" to 1))), 3_000)
+            mark = server.callCount()
+            armed = true
+            engineB.syncNow()
+            assertTrue(saved != null, "the save happened during the download")
+            assertTrue("Zwei vom Tablet, neu gespeichert" in storyTexts(hostB, path), "the newer save is not overwritten by a merge built from the older snapshot")
+            armed = false
+            engineB.syncNow()
+            engineA.syncNow()
+            val texts = storyTexts(hostB, path)
+            assertTrue("Eins vom Laptop" in texts && "Zwei vom Tablet, neu gespeichert" in texts, texts.toString())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
     /** Accounts made on the desktop by username (its default since 2026.11) sign in on Android by that name. */
     @Test
     fun aUsernameAccountSignsInAndCanChangeItsPassword() = runBlocking {
@@ -1830,6 +1879,81 @@ class SyncEngineTest {
             engine.syncNow("timer")
             assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
             assertEquals(1, signedOut.size)
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** A server must not be able to lower an account's key derivation: below the floor, or below what this device saw. */
+    @Test
+    fun refusesAServerThatLowersTheKeyDerivation() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            // Nothing is remembered by a registration; the first sign-in leaves the count it worked with.
+            assertNull(host.mergeBases[slot])
+            engine.logout()
+            engine.loginAndSettle("Ada@Example.com", "correct horse")
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            engine.logout()
+
+            // A cheaper KDF from the server is refused with the German message, no session, a log line, memory intact.
+            server.preloginIterations = 100_000
+            val error = assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+            assertEquals(KDF_DOWNGRADE_MESSAGE, error.message)
+            assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
+            assertTrue(engine.state.value.log.any { it.level == "warn" && it.text.contains("weaker key parameters") })
+            assertEquals(600_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            server.preloginIterations = 599_999
+            assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+
+            // The honest count works again.
+            server.preloginIterations = null
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.logout()
+
+            // A device that saw a higher count refuses even the default one; other accounts are not affected.
+            val memory = KdfMemory.parse(host.mergeBases[slot])
+            memory.remember(listOf("ada@example.com"), 900_000)
+            host.mergeBases[slot] = memory.encode()
+            assertFailsWith<IllegalArgumentException> { engine.login("ada@example.com", "correct horse") }
+            assertEquals(900_000, KdfMemory.parse(host.mergeBases[slot]).accounts["ada@example.com"])
+            assertEquals(null, KdfMemory.parse(host.mergeBases[slot]).accounts["grace@example.com"])
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** The one real account made with 300_000 iterations keeps signing in; 299_999 never does. */
+    @Test
+    fun anAccountAtThe300kFloorSignsInAndIsRememberedAtThatCount() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val slot = "fanotes-sync-kdf-floor-v1"
+        try {
+            val kdf = SyncKdf(KDF_ALGORITHM, 300_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+            val derived = deriveFromPassword("correct horse", kdf)
+            val wrap = wrapVaultSecret(ByteArray(32) { 5 }, derived.wrappingKey)
+            SyncApi(server).register("old@example.com", derived.authKey, kdf, wrap, "Alt", "linux")
+            engine.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(300_000, KdfMemory.parse(host.mergeBases[slot]).accounts["old@example.com"])
+            engine.logout()
+
+            // 299_999 is below the floor, whatever the device remembers.
+            server.preloginIterations = 299_999
+            assertFailsWith<IllegalArgumentException> { engine.login("old@example.com", "correct horse") }
+            // Once 600_000 is remembered, the account's real 300_000 is refused too.
+            server.preloginIterations = null
+            val memory = KdfMemory.parse(host.mergeBases[slot])
+            memory.remember(listOf("old@example.com"), 600_000)
+            host.mergeBases[slot] = memory.encode()
+            val error = assertFailsWith<IllegalArgumentException> { engine.login("old@example.com", "correct horse") }
+            assertEquals(KDF_DOWNGRADE_MESSAGE, error.message)
         } finally {
             engine.close()
         }
@@ -2993,6 +3117,9 @@ private class MemoryHost(private val id: String) : SyncHost {
  * The auth key is compared directly; the real server scrypts it again, which does not change the client.
  */
 private class MemorySyncServer : SyncTransport {
+    /** Makes prelogin report this iteration count (a server that lowers the key derivation). */
+    @Volatile var preloginIterations: Int? = null
+
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
     private val calls = mutableListOf<Call>()
@@ -3241,7 +3368,9 @@ private class MemorySyncServer : SyncTransport {
             return json(400, """{"error":${ch.fasrv.fanotes.json.escapeJson(error.message.orEmpty())}}""")
         }
         val account = accounts.values.firstOrNull { it.email == email }
-        val kdf = account?.kdf ?: SyncKdf(KDF_ALGORITHM, 600_000, "BwcHBwcHBwcHBwcHBwcHBw==")
+        val kdf = (account?.kdf ?: SyncKdf(KDF_ALGORITHM, 600_000, "BwcHBwcHBwcHBwcHBwcHBw==")).let { known ->
+            preloginIterations?.let { known.copy(iterations = it) } ?: known
+        }
         return json(200, """{"kdf":{"algorithm":"${kdf.algorithm}","iterations":${kdf.iterations},"salt":${ch.fasrv.fanotes.json.escapeJson(kdf.salt)}}}""")
     }
 

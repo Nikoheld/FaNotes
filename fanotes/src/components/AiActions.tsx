@@ -121,7 +121,7 @@ const errorText = (reason: string): string => ({
   math: uiText('Das Ergebnis hat eine Formel zerbrochen und wurde verworfen. Versuch es noch einmal.', 'The result broke a formula and was discarded. Try again.'),
   format: uiText('Die Antwort hatte nicht das erwartete Format. Versuch es noch einmal oder wähle ein anderes Modell.', 'The answer was not in the expected format. Try again or choose another model.'),
   'content-lost': uiText('Das Ergebnis hat Inhalt weggelassen und wurde verworfen. Nichts wurde geändert.', 'The result left out content and was discarded. Nothing was changed.'),
-  'too-long': uiText('Die Notiz ist für eine Aktion zu lang. Markiere einen Abschnitt und versuche es erneut.', 'The note is too long for one action. Select a section and try again.'),
+  'too-long': uiText('Der Text ist für eine Aktion zu lang. Markiere einen kürzeren Abschnitt und versuche es erneut.', 'The text is too long for one action. Select a shorter section and try again.'),
   'empty-input': uiText('Wähle Text aus oder öffne eine Notiz mit Inhalt.', 'Select some text or open a note with content.'),
 }[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
 

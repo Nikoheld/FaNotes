@@ -47,6 +47,7 @@ on:
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - 'fanotes/scripts/check-ink-open-flicker.mjs'
+      - 'fanotes/scripts/check-ink-open-draw.mjs'
       - 'fanotes/scripts/check-ink-grow-electron.mjs'
       - 'fanotes/scripts/check-text-field-position.mjs'
       - 'fanotes/scripts/check-text-field-toolbar.mjs'
@@ -101,6 +102,8 @@ jobs:
         run: npm run check:ink-open-flicker
       - name: A stroke drawn while a heavy note restores is kept
         run: npm run check:ink-open-draw
+      - name: A very heavy handwriting note saves, or says it cannot
+        run: npm run check:ink-big-save
       - name: Text boxes never select text and stay put
         run: npm run check:text-field-position
       - name: Text boxes use the document formatting toolbar

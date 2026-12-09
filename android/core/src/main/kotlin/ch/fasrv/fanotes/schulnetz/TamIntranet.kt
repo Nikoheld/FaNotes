@@ -217,7 +217,7 @@ fun parseTamAbsences(html: String): List<SchoolAbsence>? {
         val day = swissToIso(row.flexString("Datum").take(10)) ?: return@mapNotNull null
         val status = row.flexString("Status")
         val id = row.flexString("AbsenceEventID").ifBlank { stableId("tam-abs", day, row.flexString("Kurs_Anlass"), row.flexString("Zeit_Anzahl_Lekt")) }
-        val excused = status.lowercase().let { it.contains("entschuldigt") && !it.contains("unentschuldigt") && !it.contains("nicht") || it.contains("bewilligt") }
+        val excused = isExcusedStatus(status)
         SchoolAbsence(
             id = "tam-abs-$id",
             dateFrom = day,

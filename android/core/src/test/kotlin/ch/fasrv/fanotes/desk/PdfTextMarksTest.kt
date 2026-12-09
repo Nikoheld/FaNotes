@@ -6,6 +6,14 @@ import kotlin.test.assertTrue
 
 class PdfTextMarksTest {
     @Test
+    fun marksBeyondTheAddCapSurviveAWriteAndReadBack() {
+        val marks = (1..201).map { PdfTextMark(id = "m$it", page = 1, quote = "quote $it", kind = "highlight", nth = null) }
+        val back = readPdfMarks(writePdfMarks("# PDF\n", marks))
+        assertEquals(201, back.size)
+        assertEquals("quote 201", back.last().quote)
+    }
+
+    @Test
     fun aQuoteIsStoredOnItsPageAndReadBack() {
         val withMark = writePdfMarks("# PDF\n", addPdfMark(emptyList(), 2, "der Satz", "highlight"))
         val marks = readPdfMarks(withMark)

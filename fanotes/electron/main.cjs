@@ -71,6 +71,7 @@ const { createKeyedQueue } = require('./keyed-queue.cjs')
 const { relocatePath } = require('./relocate-path.cjs')
 const { STORY_FOLDER, compareEntries, createTreeReader, entryFromStat } = require('./tree-reader.cjs')
 const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
+const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
@@ -726,7 +727,10 @@ const { validateWorksheetBytes, validateWorksheetDocument } = worksheetDocument.
   legacyInternalDirectory: LEGACY_INTERNAL_VAULT_DIRECTORY,
 })
 const decodePngDataUrl = (imageData) => worksheetDocument.decodePngDataUrl(imageData, MAX_IMAGE_BYTES)
-const MAX_DRAWING_JSON_BYTES = 24 * 1024 * 1024
+// The most a handwriting page may weigh as JSON, in the renderer's save and in the records. A note file holds at most
+// 32 Mi chars of packed samples (about 700,000 points); the same page as plain JSON is twice that or more, so the
+// old 24 MiB refused every save of a page past 250,000 points that the note file would take.
+const MAX_DRAWING_JSON_BYTES = 128 * 1024 * 1024
 const MAX_WORKSHEET_JSON_BYTES = 4 * 1024 * 1024
 const MAX_SEARCH_RESULTS = 250
 const MAX_TREE_DEPTH = 80
@@ -1680,8 +1684,10 @@ async function persistConfig({
 } = {}) {
   // A caller without a vault (a migration before the path was read, a rollback) must not erase the known one: an
   // unclean exit would then start the next session in a new empty vault (QA D-1).
-  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
+  // Record the lists under the vault the settings belong to, not under the fallback written to disk: a caller without
+  // a vault holds blanked lists, and recording them for the last known vault would erase that vault's entry.
   vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
+  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
   const snapshot = JSON.stringify(
     {
       version: 3,
@@ -2010,28 +2016,34 @@ function assertOnboardingComplete(allowOnboarding) {
   }
 }
 
+// Several first IPC calls arrive together on a start without a vault. They must share one preparation: each running
+// it would ask the user about the same vault once per call.
+const selectInitialVault = singleFlight(async () => {
+  if (currentVaultPath) return
+  const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
+  await queueConfigMutation(async () => {
+    // Another bootstrap/config transaction may have selected a vault while
+    // the default directory was being prepared.
+    if (currentVaultPath) return
+    // Without a vault the lists were blanked on read; the chosen vault gets back the ones stored for it.
+    const settingsSnapshot = vaultExclusionLists.applyFor(vaultExclusions, preparedVault.vaultPath, currentSettings)
+    await persistConfig({
+      vaultPath: preparedVault.vaultPath,
+      settings: settingsSnapshot,
+      onboardingCompleted: !preparedVault.onboardingRequired,
+    })
+    setCurrentVaultPath(preparedVault.vaultPath)
+    markCurrentVaultValidated()
+    currentSettings = settingsSnapshot
+    currentOnboardingRequired = preparedVault.onboardingRequired
+  })
+})
+
 async function ensureBootstrap({ allowOnboarding = false } = {}) {
   await startupPreparationPromise
   if (startupPreparationError) throw startupPreparationError
   await readConfig()
-  if (!currentVaultPath) {
-    const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
-    await queueConfigMutation(async () => {
-      // Another bootstrap/config transaction may have selected a vault while
-      // the default directory was being prepared.
-      if (currentVaultPath) return
-      const settingsSnapshot = { ...currentSettings }
-      await persistConfig({
-        vaultPath: preparedVault.vaultPath,
-        settings: settingsSnapshot,
-        onboardingCompleted: !preparedVault.onboardingRequired,
-      })
-      setCurrentVaultPath(preparedVault.vaultPath)
-      markCurrentVaultValidated()
-      currentSettings = settingsSnapshot
-      currentOnboardingRequired = preparedVault.onboardingRequired
-    })
-  }
+  if (!currentVaultPath) await selectInitialVault()
 
   if (
     validatedVaultGeneration === currentVaultGeneration &&
@@ -6200,7 +6212,9 @@ function registerIpcHandlers() {
         const text = (await readRegularFileNoFollow(path.join(directory, name), ACCOUNT_STATS_MAX_BYTES)).toString('utf8')
         out.push({ device: name.slice(0, -'.json'.length), text })
       } catch {
-        // Too big, a link or unreadable: statistics only, the other devices still count.
+        // Too big, a link or unreadable: statistics only, the other devices still count. It is reported so that a
+        // device never replaces its own unreadable file with an empty one.
+        out.push({ device: name.slice(0, -'.json'.length), text: '', unreadable: true })
       }
     }
     return out

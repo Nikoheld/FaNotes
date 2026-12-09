@@ -271,7 +271,11 @@ fun paletteCommands(
             keywords = "vorlage template ${template.profile} ${template.title}",
         )
     }
-    return commands.filter { workRequests || it.id != "work-requests" } + templates
+    // The list carries some commands under two ids (the desktop id and its Android alias, see normalizeDesktopCommand):
+    // one row per label and detail. Dispatch normalizes the id, so the first of each pair runs the same command.
+    val seen = HashSet<Triple<String, String, String>>()
+    val unique = commands.filter { seen.add(Triple(it.label, it.group, it.detail)) }
+    return unique.filter { workRequests || it.id != "work-requests" } + templates
 }
 
 /** Every typed word must appear in the label, detail, group, or keywords. */

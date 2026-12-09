@@ -16,7 +16,7 @@ const planeBlock = css.slice(css.indexOf('.paper-sheet-plane {'), css.indexOf('.
 assert.match(planeBlock, /background:\s*#fff/)
 assert.match(planeBlock, /Padding is extra paper you can pan into, not a second surface\./)
 assert.doesNotMatch(planeBlock, /background-clip:\s*content-box/)
-assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*background: #edeff3;/u)
+assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*background: var\(--shell-bg-elevated\);/u)
 
 const design = css.slice(css.indexOf('.app-shell.background-clean'), css.indexOf('.app-shell.no-motion'))
 const cleanRule = design.slice(0, design.indexOf('.app-shell.background-gradient'))
@@ -137,7 +137,7 @@ writeFileSync(htmlPath, `<!doctype html>
 </style></head>
 <body><div class="shot">${shell('clean')}${shell('gradient')}${shell('mesh')}${shell('paper')}${shell('gradient', 'is-pdf-note')}</div></body></html>`)
 
-const chromium = spawn('chromium', [
+const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
   '--headless=new',
   '--no-sandbox',
   '--disable-gpu',
@@ -165,7 +165,8 @@ const samples = Object.fromEntries(names.map((name, index) => [name, {
 }]))
 const pdfSheet = png.average(280, 320 + 150, 28)
 const white = [255, 255, 255]
-const pdfStage = [237, 239, 243]
+// The PDF stage is --shell-bg-elevated, i.e. --bg-elevated of the theme (#f7f6f3 in the light theme this page uses).
+const pdfStage = [247, 246, 243]
 
 for (let i = 0; i < names.length; i += 1) {
   for (let j = i + 1; j < names.length; j += 1) {
@@ -180,7 +181,7 @@ assert.ok(distance(samples.gradient.sheet, white) > 24, `Verlauf sheet is still 
 assert.ok(distance(samples.mesh.sheet, white) > 24, `Aurora sheet is still white: ${samples.mesh.sheet}`)
 assert.ok(distance(samples.paper.sheet, white) > 20, `Papier sheet is still white: ${samples.paper.sheet}`)
 assert.ok(distance(samples.gradient.sheet, samples.mesh.sheet) > 28, 'Verlauf and Aurora tint the sheet the same way')
-assert.ok(distance(pdfSheet, pdfStage) < 12, `a PDF page room picked up the design: ${pdfSheet}`)
+assert.ok(distance(pdfSheet, pdfStage) < 6, `a PDF page room picked up the design: ${pdfSheet}`)
 assert.ok(distance(pdfSheet, samples.gradient.sheet) > 28, 'the PDF room matches the Verlauf sheet')
 
 rmSync(directory, { recursive: true, force: true })

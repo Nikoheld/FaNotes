@@ -669,7 +669,8 @@ private const val PERSONAL_DICTIONARY_LIMIT = 5_000
 fun personalSpellWords(stored: String?): LinkedHashSet<String> {
     val words = LinkedHashSet<String>()
     if (stored.isNullOrBlank()) return words
-    for (line in stored.lineSequence()) {
+    // Words are single tokens. An older app flattened the newlines to spaces when saving, so split on any whitespace.
+    for (line in stored.split(Regex("\\s+"))) {
         val normalized = normalizeForDictionary(line)
         if (normalized.isNotEmpty()) words += normalized
     }

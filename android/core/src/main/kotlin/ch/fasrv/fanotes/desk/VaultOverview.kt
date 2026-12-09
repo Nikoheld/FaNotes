@@ -63,10 +63,8 @@ fun vaultOverview(nodes: List<VaultNode>, colors: Map<String, String> = emptyMap
     )
 }
 
-fun overviewStatsLine(topFolders: Int, notes: Int): String {
-    val noteWord = if (notes == 1) "Notiz" else "Notizen"
-    return "$topFolders Ordner · $notes $noteWord"
-}
+fun overviewStatsLine(topFolders: Int, notes: Int, translate: (String) -> String = { it }): String =
+    chromeFormat(if (notes == 1) "{1} Ordner · {2} Notiz" else "{1} Ordner · {2} Notizen", topFolders.toString(), notes.toString(), translate = translate)
 
 fun overviewFolderCountLabel(count: Int): String =
     if (count == 0) "Bereit für dein erstes Fach" else "$count Einträge"

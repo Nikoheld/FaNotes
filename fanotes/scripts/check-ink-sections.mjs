@@ -768,7 +768,7 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.doesNotMatch(setLeft[0], /setPageExtent|shiftFrom|foldHeading|contentWidth|onSectionFold|strokesRef/, 'storing a left edge does not move ink or the note text')
   assert.match(setLeft[0], /applySharedSectionEdges\(sectionsRef\.current, id, \{ left \}\)/, 'the left edge is copied onto every section')
   assert.match(drag[0], /dataset\.edge === 'left'/, 'the drag follows the handle that was held')
-  const setTitle = board.match(/const setSectionTitle = useCallback\(\(id: string, value: string\) => \{[\s\S]*?\n  \}, \[commitSections, setDirty\]\)/)
+  const setTitle = board.match(/const setSectionTitle = useCallback\(\(id: string, value: string\) => \{[\s\S]*?\n  \}, \[bumpRevision, commitSections, setDirty\]\)/)
   assert.ok(setTitle, 'a typed title is stored on the section')
   assert.doesNotMatch(setTitle[0], /afterSectionChange|setPageExtent|shiftFrom|foldHeading|contentWidth|onSectionFold|growSheetBy|strokesRef/, 'typing a title does not move ink, the page, or the note text')
   assert.match(board, /inert=\{overlayInert\(inline, inputActive\) \|\| undefined\}/, 'keyboard mode keeps the ink board inert')

@@ -13,6 +13,7 @@ on:
       - 'fanotes/scripts/check-fullscreen-layout.mjs'
       - 'fanotes/scripts/check-sidebar-fold-button.mjs'
       - 'fanotes/scripts/check-heading-folds.mjs'
+      - 'fanotes/scripts/check-workspace-design.mjs'
       - '.github/workflows/fullscreen-folds.yml'
   workflow_dispatch:
 
@@ -47,3 +48,7 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright-core@1.65.0
           node scripts/check-fullscreen-layout.mjs
           node scripts/check-sidebar-fold-button.mjs
+      - name: Workspace Design backgrounds change visible pixels (Chrome screenshot)
+        env:
+          FANOTES_CHROMIUM: /usr/bin/google-chrome
+        run: node scripts/check-workspace-design.mjs

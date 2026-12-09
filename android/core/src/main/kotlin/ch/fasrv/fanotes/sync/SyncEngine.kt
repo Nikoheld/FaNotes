@@ -354,6 +354,9 @@ private const val MAX_NOTE_BASE_BYTES = 8 * 1024 * 1024
 /** All bases of a vault together; the state file is written on every cycle. */
 private const val MAX_META_BASES_TOTAL = 2 * 1024 * 1024
 
+/** Names the per-account KDF iteration memory in the host's small-record store (the desktop keeps the same record). */
+private const val KDF_MEMORY_SLOT = "fanotes-sync-kdf-floor-v1"
+
 private data class Secrets(
     val accountId: String,
     val deviceId: String,
@@ -655,11 +658,11 @@ class SyncEngine(
     suspend fun login(who: String, password: String) = onEngine {
         requireHost()
         val normalized = who.trim().let { if (it.contains('@')) it.lowercase() else it }
-        val kdf = api.prelogin(normalized)
-        if (!isValidKdf(kdf)) throw IllegalArgumentException("The server sent unsupported key parameters.")
+        val kdf = preloginKdf(normalized)
         val derived = deriveFromPassword(password, kdf)
         val result = api.login(normalized, derived.authKey, deviceInfo().first, deviceInfo().second)
         val secret = unwrapVaultSecret(result.vaultKeyWrap, derived.wrappingKey)
+        rememberKdf(listOf(normalized, result.username, result.email), kdf.iterations)
         // The name the account is shown and signed in with later (password change, account removal): its username
         // when it has one, as on the desktop, else the address.
         val label = result.username?.takeIf { it.isNotBlank() } ?: result.email?.takeIf { it.isNotBlank() } ?: normalized
@@ -669,6 +672,36 @@ class SyncEngine(
             secret.fill(0)
         }
         log("info", "Signed in as $label.")
+    }
+
+    /**
+     * The key derivation the server names for an account, checked before the password goes near it: a count below the
+     * floor or below what this account has signed in with before is refused, never silently used (engine.ts preloginKdf).
+     */
+    private suspend fun preloginKdf(who: String): SyncKdf {
+        val kdf = api.prelogin(who)
+        val remembered = readKdfMemory().accounts[who.trim().lowercase()] ?: 0
+        if (isKdfDowngrade(kdf, remembered)) {
+            log("warn", "The server offered weaker key parameters than this account has used; sign-in was cancelled.")
+            throw IllegalArgumentException(KDF_DOWNGRADE_MESSAGE)
+        }
+        if (!isValidKdf(kdf)) throw IllegalArgumentException("The server sent unsupported key parameters.")
+        return kdf
+    }
+
+    private suspend fun readKdfMemory(): KdfMemory = KdfMemory.parse(try { host?.readMergeBase(KDF_MEMORY_SLOT) } catch (_: Exception) { null })
+
+    /** After a sign-in worked: the count it used becomes this account's floor on this device. */
+    private suspend fun rememberKdf(names: List<String?>, iterations: Int) {
+        val current = host ?: return
+        try {
+            val memory = readKdfMemory()
+            if (memory.remember(names, iterations)) current.writeMergeBase(KDF_MEMORY_SLOT, memory.encode())
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The sign-in is fine; the floor of the app still applies.
+        }
     }
 
     suspend fun register(email: String, password: String) = onEngine {
@@ -692,7 +725,7 @@ class SyncEngine(
         val active = session ?: throw IllegalStateException("Nicht angemeldet.")
         val secretText = vaultSecretBase64 ?: throw IllegalStateException("Nicht angemeldet.")
         passwordProblems(nextPassword)?.let { throw IllegalArgumentException(it) }
-        val currentKdf = api.prelogin(active.email)
+        val currentKdf = preloginKdf(active.email)
         val current = deriveFromPassword(currentPassword, currentKdf)
         val kdf = newKdf()
         val next = deriveFromPassword(nextPassword, kdf)
@@ -708,7 +741,7 @@ class SyncEngine(
 
     suspend fun deleteAccount(password: String) = onEngine {
         val active = session ?: throw IllegalStateException("Nicht angemeldet.")
-        val kdf = api.prelogin(active.email)
+        val kdf = preloginKdf(active.email)
         val authKey = deriveFromPassword(password, kdf).authKey
         leaving = true
         try {
@@ -1384,7 +1417,9 @@ class SyncEngine(
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                     log("info", "“$path” was merged task by task.")
-                    currentHost.write(path, mergedHomework, options.now())
+                    // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
+                    if (pathBusy(path) || changedSince(path, local!!.bytes, currentHost)) return ApplyResult("deferred", path)
+                    currentHost.writeIfUnchanged(path, mergedHomework, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
                     // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
                     table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                     idIndex[entry.id] = path
@@ -1398,9 +1433,15 @@ class SyncEngine(
                     // The base becomes the remote revision with the remote size and no mtime, so the push uploads what stays here.
                     val remoteBase = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                     when {
-                        outcome is StoryMergeOutcome.Merged && outcome.sameAsRemote -> storyAdopt = true
+                        outcome is StoryMergeOutcome.Merged && outcome.sameAsRemote -> {
+                            if (changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                            storyAdopt = true
+                        }
                         outcome is StoryMergeOutcome.Merged -> {
-                            if (!outcome.sameAsLocal) currentHost.write(path, outcome.bytes, options.now())
+                            if (!outcome.sameAsLocal) {
+                                if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                                currentHost.writeIfUnchanged(path, outcome.bytes, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
+                            }
                             table.files[path] = remoteBase
                             idIndex[entry.id] = path
                             log("info", if (outcome.conflicts > 0) "“$path” was merged paragraph by paragraph; ${outcome.conflicts} paragraph(s) changed on both devices are kept twice." else "“$path” was merged paragraph by paragraph.")
@@ -2481,6 +2522,8 @@ class SyncEngine(
             return "skipped"
         }
         if (pathBusy(entry.path)) return "skipped"
+        // A save made during the download is newer than the bytes this restore decided on: the next scan looks again.
+        if (changedSince(entry.path, localBytes, currentHost)) return "skipped"
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
         currentHost.write(copyPath, localBytes, at.toEpochMilli())

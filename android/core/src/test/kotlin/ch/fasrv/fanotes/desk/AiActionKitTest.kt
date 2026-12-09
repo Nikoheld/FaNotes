@@ -10,6 +10,12 @@ class AiActionKitTest {
     private fun input(id: String, text: String, selection: Boolean = true) =
         AiActInput(aiActById(id)!!, editable = true, selection = selection, text = text, title = "T")
 
+    @Test fun aSelectionOverTheEditLimitIsRefusedNotCutOff() {
+        val long = "word ".repeat(10_000)
+        assertEquals("too-long", aiActPrepare(input("fix", long, selection = true)).error)
+        assertEquals("too-long", aiActPrepare(input("fix", long, selection = false)).error)
+    }
+
     @Test fun extractsResultTagsAndStripsNoise() {
         assertEquals("Hallo Welt", aiActExtract("<think>x</think>Sure, here it is:\n<result>Hallo Welt</result> trailing"))
         assertEquals("a\nb", aiActExtract("```markdown\na\nb\n```"))

@@ -18,13 +18,15 @@ export const toolbarProfilesAvailable = () => Boolean(api().readToolbarProfiles 
  * when the folder tree changes (renames and moves rewrite the assignments in the main process).
  * `folderExists` drives the lazy clean-up of assignments of folders that are gone; it runs on the next save only.
  */
-export function useToolbarProfiles(notePath: string | null, treeKey: string, folderExists: (folder: string) => boolean) {
+export function useToolbarProfiles(notePath: string | null, treeKey: string, folderExists: (folder: string) => boolean, onSaveError?: (message: string) => void) {
   const [doc, setDoc] = useState<ToolbarDoc>(emptyToolbarDoc)
   const writing = useRef(0)
   const docRef = useRef(doc)
   docRef.current = doc
   const existsRef = useRef(folderExists)
   existsRef.current = folderExists
+  const errorRef = useRef(onSaveError)
+  errorRef.current = onSaveError
   const available = toolbarProfilesAvailable()
 
   const reload = useCallback(async () => {
@@ -55,8 +57,12 @@ export function useToolbarProfiles(notePath: string | null, treeKey: string, fol
     if (!write) return
     writing.current += 1
     void write(next)
-      .catch(() => undefined)
-      .finally(() => { writing.current -= 1; if (writing.current === 0) void reload() })
+      .then(() => { writing.current -= 1; if (writing.current === 0) void reload() })
+      .catch(() => {
+        // A failed save keeps the layout on screen (reloading would silently snap back to the old file) and says so.
+        writing.current -= 1
+        errorRef.current?.('Die Werkzeugleisten konnten nicht gespeichert werden. Die Änderung gilt nur, bis die App geschlossen wird.')
+      })
   }, [reload])
 
   const active: ActiveProfile = useMemo(() => profileForPath(doc, notePath, { auto: available }), [doc, notePath, available])

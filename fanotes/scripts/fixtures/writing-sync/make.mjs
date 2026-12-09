@@ -55,5 +55,8 @@ const cases = [
     right: manifest({ updatedAt: '2026-11-11T10:00:00.000Z', binder: [{ id: 'chap000001', kind: 'chapter', title: 'Kapitel 1', children: [
       { id: 'scene000001', kind: 'scene', title: 'Anfang' }, { id: 'scene000002', kind: 'scene', title: 'Mitte' },
       { id: 'scene000003', kind: 'scene', title: 'Schluss (neu geschrieben)' }, { id: 'scene000004', kind: 'scene', title: 'Zurück' }] }] }) },
+  { name: 'comment resolved on one device stays resolved when the other only edited the scene', path: 'Roman.story/scenes/scene000001.json',
+    left: scene(base, { comments: { cm00000001: { id: 'cm00000001', author: 'Fabio', at: '2026-11-15', text: 'Gut', resolved: true } } }),
+    right: scene(base.map((para, index) => (index === 2 ? { ...para, runs: [{ text: 'Ende. (neu)' }], v: { laptop: 2 } } : para)), { comments: { cm00000001: { id: 'cm00000001', author: 'Fabio', at: '2026-11-15', text: 'Gut' } } }) },
 ]
 export default cases

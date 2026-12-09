@@ -229,6 +229,12 @@ const CALENDAR_MARKER = '<!-- fanotes-calendar-v1'
 const RECURRENCE = new Set(['none', 'daily', 'weekly', 'monthly', 'yearly'])
 const cleanText = (value, max) => (typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim().slice(0, max) : '')
 
+const intList = (value, min, max) => (
+  Array.isArray(value)
+    ? [...new Set(value.filter((entry) => Number.isInteger(entry) && entry >= min && entry <= max))].sort((a, b) => a - b)
+    : []
+)
+
 const sanitizeCalendarDocument = (raw) => {
   const source = raw && typeof raw === 'object' ? raw : {}
   const calendars = new Map()
@@ -255,6 +261,9 @@ const sanitizeCalendarDocument = (raw) => {
     const calendarId = cleanText(raw.calendarId, 80)
     if (!start || !end || !calendars.has(calendarId)) continue
     const recurrence = RECURRENCE.has(raw.recurrence) ? raw.recurrence : 'none'
+    const interval = Number.isInteger(raw.recurrenceInterval) && raw.recurrenceInterval >= 2 && raw.recurrenceInterval <= 999 ? raw.recurrenceInterval : 0
+    const weekdays = recurrence === 'weekly' ? intList(raw.recurrenceDays, 0, 6) : []
+    const monthDays = recurrence === 'monthly' ? intList(raw.recurrenceMonthDays, 1, 31) : []
     events.push({
       id: cleanText(raw.id, 80) || crypto.randomUUID(),
       calendarId,
@@ -266,6 +275,9 @@ const sanitizeCalendarDocument = (raw) => {
       notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 4000) : '',
       notePath: cleanText(raw.notePath, 400),
       recurrence,
+      ...(recurrence !== 'none' && interval ? { recurrenceInterval: interval } : {}),
+      ...(weekdays.length ? { recurrenceDays: weekdays } : {}),
+      ...(monthDays.length ? { recurrenceMonthDays: monthDays } : {}),
       recurrenceUntil: recurrence !== 'none' && typeof raw.recurrenceUntil === 'string' && DATE_RE.test(raw.recurrenceUntil) ? raw.recurrenceUntil : null,
       exceptionDates: recurrence === 'none' || !Array.isArray(raw.exceptionDates)
         ? []
@@ -293,11 +305,66 @@ const eventBounds = (event) => {
   return { start, end }
 }
 
+// Recurrence expansion mirrors calendarModel.ts (seriesFor, firstStepFor, expandOccurrences); this file cannot
+// import the renderer's TypeScript. scripts/check-mcp-calendar-parity.mjs compares both on random series.
 const instanceStart = (origin, step, frequency) => {
   if (frequency === 'weekly') return addDays(origin, step * 7)
   if (frequency === 'monthly') return addMonths(origin, step)
   if (frequency === 'yearly') return addMonths(origin, step * 12)
   return addDays(origin, step)
+}
+
+// A series that began long ago must not use up the loop guard before the range; one step of margin is kept.
+const firstStepFor = (origin, frequency, rangeStart, duration, interval = 1) => {
+  if (frequency === 'none') return 0
+  const reference = new Date(rangeStart.getTime() - duration)
+  if (reference.getTime() <= origin.getTime()) return 0
+  let estimate
+  if (frequency === 'monthly' || frequency === 'yearly') {
+    const months = (reference.getFullYear() - origin.getFullYear()) * 12 + reference.getMonth() - origin.getMonth()
+    estimate = frequency === 'yearly' ? Math.floor(months / 12) : months
+  } else {
+    const days = Math.floor((reference.getTime() - origin.getTime()) / 86_400_000)
+    estimate = frequency === 'weekly' ? Math.floor(days / 7) : days
+  }
+  return Math.max(0, Math.floor(estimate / interval) - 1)
+}
+
+const startOfWeek = (date) => addDays(startOfDay(date), -((date.getDay() + 6) % 7))
+
+const monthDayAt = (anchor, monthDay, months) => {
+  const first = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1, anchor.getHours(), anchor.getMinutes())
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
+  first.setDate(Math.min(monthDay, last))
+  return first
+}
+
+// The start sequences of one event: a plain series is one sequence, weekly weekdays and monthly month days one each.
+const seriesFor = (event, start) => {
+  const interval = event.recurrenceInterval > 1 ? event.recurrenceInterval : 1
+  if (event.recurrence === 'weekly' && event.recurrenceDays?.length) {
+    const weekStart = startOfWeek(start)
+    return event.recurrenceDays.map((weekday) => {
+      let origin = addDays(weekStart, (weekday + 6) % 7)
+      origin.setHours(start.getHours(), start.getMinutes(), 0, 0)
+      if (origin.getTime() < start.getTime()) origin = addDays(origin, 7 * interval)
+      const fixed = origin
+      return { origin: fixed, at: (step) => addDays(fixed, step * 7 * interval) }
+    })
+  }
+  if (event.recurrence === 'monthly' && event.recurrenceMonthDays?.length) {
+    return event.recurrenceMonthDays.map((monthDay) => {
+      let months = 0
+      let origin = monthDayAt(start, monthDay, 0)
+      if (origin.getTime() < start.getTime()) {
+        months = interval
+        origin = monthDayAt(start, monthDay, months)
+      }
+      const baseMonths = months
+      return { origin, at: (step) => monthDayAt(start, monthDay, baseMonths + step * interval) }
+    })
+  }
+  return [{ origin: start, at: (step) => instanceStart(start, step * interval, event.recurrence) }]
 }
 
 const expandOccurrences = (document, rangeStart, rangeEnd) => {
@@ -310,21 +377,28 @@ const expandOccurrences = (document, rangeStart, rangeEnd) => {
     const until = event.recurrenceUntil ? parseDateKey(event.recurrenceUntil) : null
     const untilEnd = until ? addDays(startOfDay(until), 1) : null
     const skipped = new Set(event.exceptionDates)
-    let step = 0
-    let cursor = bounds.start
-    let guard = 0
-    while (cursor < rangeEnd && guard < 500) {
-      if (untilEnd && cursor >= untilEnd) break
-      const end = new Date(cursor.getTime() + duration)
-      if (!skipped.has(dateKey(cursor)) && end > rangeStart) {
-        occurrences.push({ event, start: new Date(cursor), end, key: `${event.id}@${dateKey(cursor)}` })
+    const spanDays = event.allDay ? Math.max(1, Math.round(duration / 86_400_000)) : 0
+    const interval = event.recurrenceInterval > 1 ? event.recurrenceInterval : 1
+    const seen = new Set()
+    for (const series of seriesFor(event, bounds.start)) {
+      let step = firstStepFor(series.origin, event.recurrence, rangeStart, duration, interval)
+      let cursor = series.at(step)
+      let guard = 0
+      while (cursor < rangeEnd && guard < 500) {
+        if (untilEnd && cursor >= untilEnd) break
+        const end = event.allDay ? addDays(cursor, spanDays) : new Date(cursor.getTime() + duration)
+        const key = `${event.id}@${dateKey(cursor)}`
+        if (!skipped.has(dateKey(cursor)) && !seen.has(key) && end > rangeStart) {
+          seen.add(key)
+          occurrences.push({ event, start: new Date(cursor), end, key })
+        }
+        if (event.recurrence === 'none') break
+        step += 1
+        const next = series.at(step)
+        if (next.getTime() <= cursor.getTime()) break
+        cursor = next
+        guard += 1
       }
-      if (event.recurrence === 'none') break
-      step += 1
-      const next = instanceStart(bounds.start, step, event.recurrence)
-      if (next.getTime() <= cursor.getTime()) break
-      cursor = next
-      guard += 1
     }
   }
   return occurrences.sort((left, right) => left.start.getTime() - right.start.getTime() || left.event.title.localeCompare(right.event.title, 'de'))
@@ -1278,4 +1352,4 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   }
 }
 
-module.exports = { createVault, McpError, normalizeExcluded, KINDS, HOMEWORK_PATH, CALENDAR_PATH, locateEmbeddedJsonComment, stripMachine, loadHomework, serializeHomework }
+module.exports = { sanitizeCalendarDocument, expandOccurrences, createVault, McpError, normalizeExcluded, KINDS, HOMEWORK_PATH, CALENDAR_PATH, locateEmbeddedJsonComment, stripMachine, loadHomework, serializeHomework }

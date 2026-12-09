@@ -26,6 +26,13 @@ try {
   small = rememberShare(small, record('b'))
   small = rememberShare(small, record('a'))
   assert.deepEqual(small.shares.map((share) => share.id), ['a', 'b'], 'a link is listed once, newest first')
+  // Settings refetch the editor names of open edit shares; a failed read (null) must not clear the saved names.
+  const { fetchedEditorNames } = await vite.ssrLoadModule('/src/lib/sync/shareEdit.ts')
+  assert.equal(fetchedEditorNames(null), null, 'a failed read keeps the saved names')
+  assert.equal(fetchedEditorNames(undefined), null)
+  assert.equal(fetchedEditorNames({}), null, 'an answer without a list is not "nobody"')
+  assert.deepEqual(fetchedEditorNames({ editors: ['Ada'] }), ['Ada'])
+  assert.deepEqual(fetchedEditorNames({ editors: [] }), [], 'an empty list from the server clears the names')
   console.log('check-sync-share-directory: ok')
 } finally {
   await vite.close()

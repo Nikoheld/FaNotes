@@ -74,6 +74,8 @@ export class WebArchiveStore {
   private readonly indexed = new Map<string, Indexed>()
   private readonly broken = new Map<string, string>()
   private readonly cache = new Map<string, FanoteArchive>()
+  /** Bumped by every index/remove so a read that started earlier cannot re-cache stale bytes. */
+  private readonly generation = new Map<string, number>()
   private readonly options: WebArchiveStoreOptions
 
   constructor(options: WebArchiveStoreOptions) {
@@ -86,6 +88,7 @@ export class WebArchiveStore {
 
   /** Reads the directory and manifest of one archive. A file that cannot be read is remembered as unreadable, never dropped from the vault. */
   async index(archivePath: string): Promise<void> {
+    this.generation.set(archivePath, (this.generation.get(archivePath) ?? 0) + 1)
     this.cache.delete(archivePath)
     this.indexed.delete(archivePath)
     this.broken.delete(archivePath)
@@ -120,6 +123,7 @@ export class WebArchiveStore {
   }
 
   remove(archivePath: string) {
+    this.generation.set(archivePath, (this.generation.get(archivePath) ?? 0) + 1)
     this.cache.delete(archivePath)
     this.indexed.delete(archivePath)
     this.broken.delete(archivePath)
@@ -217,10 +221,12 @@ export class WebArchiveStore {
   private async open(archivePath: string): Promise<FanoteArchive | null> {
     const cached = this.cache.get(archivePath)
     if (cached) return cached
+    const generation = this.generation.get(archivePath) ?? 0
     const bytes = await this.options.readBytes(archivePath)
     if (!bytes) return null
     const archive = openFanote(bytes)
-    if (bytes.length <= CACHE_MAX_BYTES) this.remember(archivePath, archive)
+    // A re-index (or removal) during the read stored newer bytes: do not overwrite them with the old archive.
+    if (bytes.length <= CACHE_MAX_BYTES && (this.generation.get(archivePath) ?? 0) === generation) this.remember(archivePath, archive)
     return archive
   }
 

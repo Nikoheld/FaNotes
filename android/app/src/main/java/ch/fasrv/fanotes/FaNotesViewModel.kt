@@ -820,6 +820,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteChanged()
     }
 
+    /**
+     * True from onPause until onResume. An edit that lands in that time (a pen stroke the system cancels as the window
+     * goes away) is saved at once: the process may be killed before an autosave delay has passed.
+     */
+    private var inBackground = false
+
+    /** MainActivity.onResume: the autosave delay applies again. */
+    fun appResumed() { inBackground = false }
+
     fun noteChanged() {
         dirty = true
         unsaved.value = true
@@ -828,7 +837,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         publishBusy()
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
+            if (!inBackground) kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
             var attempt = 0
             while (true) {
                 try {
@@ -1978,6 +1987,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * even when this view model is cleared. The snapshot of the note is taken here, on the main thread.
      */
     fun saveInBackground() {
+        inBackground = true
         // The split's pending edit goes too: its own save waits for the autosave delay in this view model (A-12).
         if (splitUnsaved.value) {
             val note = splitNote
@@ -3049,7 +3059,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { mutateHighlights(worksheetId) { it + mark } }
-            } catch (error: java.io.IOException) {
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht gespeichert werden.")
                 return@launch
             }
@@ -3061,12 +3072,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun removeWorksheetHighlight(id: String) {
         val sheets = open.value?.worksheets.orEmpty()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for (worksheet in sheets) {
-                    val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
-                    if (marks.none { it.id == id }) continue
-                    mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+            try {
+                withContext(Dispatchers.IO) {
+                    for (worksheet in sheets) {
+                        val marks = readVaultMeta(".fanotes/worksheets/$worksheet.json", emptyList(), ::parseWorksheetHighlights)
+                        if (marks.none { it.id == id }) continue
+                        mutateHighlights(worksheet) { marks -> marks.filter { it.id != id } }
+                    }
                 }
+            } catch (error: Exception) {
+                if (!ch.fasrv.fanotes.desk.isVaultWriteFailure(error)) throw error
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Markierung konnte nicht entfernt werden.")
+                return@launch
             }
             refreshOverlays()
             graph.engine.notifyLocalChange()
@@ -3385,7 +3402,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val created = withContext(Dispatchers.IO) {
-                    graph.store.createMarkdown(ch.fasrv.fanotes.desk.linkedNoteParent(source.path), ch.fasrv.fanotes.desk.linkedNotePreferredName(source.path))
+                    ch.fasrv.fanotes.desk.createLinkedNote(graph.store, source.path)
                 }
                 // The note was created off the main thread; the link goes to the note it was placed on.
                 val current = open.value
@@ -3410,7 +3427,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 noteChanged()
                 refreshTree()
                 message.value = "Verlinkung gesetzt."
-            } catch (error: IllegalArgumentException) {
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Verlinkung konnte nicht gesetzt werden.")
             }
         }
@@ -3593,7 +3612,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun askDelete(path: String, folder: Boolean, name: String) {
         askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name), "Verschieben"),
+            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.vaultDeleteMessage(folder, name) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }, "Verschieben"),
         ) { delete(path) }
     }
 
@@ -4247,10 +4266,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var lastStrokeEndedAtMs: Long? = null
     private var reveal: Pair<String, Double>? = null
     private var boxesNeedSave = false
-    val aiReply = MutableStateFlow("")
     val aiPreview = MutableStateFlow<String?>(null)
     /** The note [aiPreview] was generated from; the preview is applied to that note only. */
     private var aiPreviewPath: String? = null
+    private var aiPreviewSource: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
     /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
@@ -5226,7 +5245,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun restoreNoteBackup(id: String) {
         val note = open.value ?: return
-        val content = restoreNoteBackup(parseNoteBackups(note.payload.array("noteBackups")), id, note.path) ?: return
+        val (list, content) = ch.fasrv.fanotes.desk.restoreNoteBackupKeepingCurrent(
+            parseNoteBackups(note.payload.array("noteBackups")), id, note.path, stripFamdPayload(markdown.value),
+        ) ?: return
+        if (ch.fasrv.fanotes.desk.noteBackupRestoreTruncates(content, stripFamdPayload(markdown.value))) {
+            message.value = "Die Sicherung ist gekürzt und würde das Ende der Notiz abschneiden. Sie wurde nicht wiederhergestellt."
+            return
+        }
+        val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
+        payload.put("noteBackups", noteBackupsJson(list))
+        open.value = note.copy(payload = payload)
         updateMarkdown(content)
         message.value = "Sicherung wiederhergestellt."
         destination.value = "notes"
@@ -6050,6 +6078,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reviewFlashcard(cardId: String, grade: String) {
         val today = java.time.LocalDate.now().toString()
+        if (ch.fasrv.fanotes.desk.storedCardsUnreadable(markdown.value)) {
+            message.value = "Die Karte konnte nicht gespeichert werden."
+            return
+        }
         val next = applyReview(markdown.value, cardId, grade, today)
         updateMarkdown(next)
     }
@@ -6160,6 +6192,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val next = withContext(Dispatchers.IO) {
                 runCatching {
                     val note = graph.store.readNote(card.path)
+                    check(!ch.fasrv.fanotes.desk.storedCardsUnreadable(note.markdown)) { "unreadable cards block" }
                     val updated = ch.fasrv.fanotes.desk.applyReview(note.markdown, card.card.id, grade, today)
                     graph.store.save(note, note.document, updated)
                     updated
@@ -6220,20 +6253,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val template = NOTE_TEMPLATES.find { it.id == id } ?: return
         val folder = open.value?.path?.substringBeforeLast('/', "").orEmpty()
         viewModelScope.launch {
-            val path = withContext(Dispatchers.IO) {
-                runCatching {
-                    val created = graph.store.createMarkdown(folder, template.fileName)
-                    val note = graph.store.readNote(created)
-                    graph.store.save(note, note.document, template.markdown)
-                    created
-                }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                ch.fasrv.fanotes.desk.createNoteFromTemplate(graph.store, folder, template.fileName, template.markdown)
             }
-            if (path == null) {
-                message.value = "Die Vorlage existiert in diesem Ordner schon."
-            } else {
-                refreshTree()
-                openPath(path, force = true)
-                destination.value = "notes"
+            when (result) {
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Created -> {
+                    refreshTree()
+                    openPath(result.path, force = true)
+                    destination.value = "notes"
+                }
+                ch.fasrv.fanotes.desk.TemplateCreateResult.Exists -> message.value = "Die Vorlage existiert in diesem Ordner schon."
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Failed -> message.value = "Die Vorlage konnte nicht erstellt werden."
             }
         }
     }
@@ -6339,14 +6369,24 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         conflictReview.value = null
     }
 
+    /** The text of an open note against its file: line endings and the final newline do not count as an edit. */
+    private fun sameNoteText(open: String, disk: String?): Boolean =
+        disk != null && open.replace("\r\n", "\n").trimEnd('\n') == disk.replace("\r\n", "\n").trimEnd('\n')
+
     fun resolveConflict(conflict: SyncConflict, choice: String) {
         viewModelScope.launch {
             // Unsaved edits of the open note must survive the choice: other notes are untouched, a plain markdown
             // note keeps them as a conflict copy of their own, anything else is saved before the files change.
             val openNote = open.value?.takeIf { it.path == conflict.path }
             var pendingText: String? = null
+            val localDocument = session.document
             if (openNote != null && dirty) {
-                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF) {
+                // An edit that left the text as it is on disk (a pen stroke, a moved box) has nothing to keep as a text
+                // copy: the reload would drop it. It is saved like any other note's edit, before the files change.
+                val textOnDisk = if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path)) {
+                    withContext(Dispatchers.IO) { runCatching { graph.vault.read(conflict.path)?.decodeToString() }.getOrNull() }
+                } else null
+                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF && sameNoteText(markdown.value, textOnDisk).not()) {
                     pendingText = markdown.value
                 } else {
                     val saved = try { saveNow(); !dirty } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }
@@ -6359,14 +6399,30 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val now = java.time.Instant.now()
             val deviceName = graph.deviceName()
             var keptCopy: String? = null
+            var inkCopyFailed = false
             val messageText = withContext(Dispatchers.IO) {
                 runCatching {
                     keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
                         graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
                     )
+                    // The copy is the complete local version: the ink goes beside its text, in the note's own format.
+                    val copy = keptCopy
+                    if (copy != null && localDocument.strokes.isNotEmpty()) {
+                        try {
+                            graph.store.save(graph.store.readNote(copy), localDocument, pendingText.orEmpty())
+                        } catch (error: Exception) {
+                            inkCopyFailed = true
+                        }
+                    }
                     if (keptCopy != null) "Konflikt gelöst. Deine ungespeicherten Änderungen liegen in einer Konfliktkopie."
                     else "Konflikt gelöst."
                 }.getOrElse { "Der Konflikt konnte nicht gelöst werden." }
+            }
+            if (inkCopyFailed) {
+                // The files are resolved, but the strokes are only in this editor: it stays open and unsaved.
+                refreshTree()
+                message.value = "Die Striche konnten nicht in die Konfliktkopie gespeichert werden. Die Notiz bleibt geöffnet."
+                return@launch
             }
             val resolved = messageText.startsWith("Konflikt gelöst.")
             if (resolved) {
@@ -6426,7 +6482,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun wordCountNow() = ch.fasrv.fanotes.desk.statusWordCount(settledMarkdown.value)
-    fun linksNow() = wikiTargets(markdown.value)
 
     fun applyProfile(profile: String, names: Set<String>? = null) {
         viewModelScope.launch {
@@ -6557,6 +6612,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 outcome.onSuccess { text ->
                     aiPreviewPath = note.path
+                    aiPreviewSource = source
                     aiPreview.value = text
                     aiStatus.value = "Vorschau bereit."
                 }.onFailure { error ->
@@ -6622,6 +6678,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (aiPreviewPath != null && open.value?.path != aiPreviewPath) {
             aiPreview.value = null
             aiStatus.value = "Die Vorschau gehörte zu einer anderen Notiz und wurde verworfen."
+            return
+        }
+        if (ch.fasrv.fanotes.desk.aiPreviewOutdated(aiPreviewSource, markdown.value)) {
+            aiPreview.value = null
+            aiStatus.value = "Die Notiz wurde geändert. Die Vorschau wurde verworfen."
             return
         }
         updateMarkdown(text)
@@ -6717,36 +6778,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
         .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
         .build()
-
-    fun askAi(prompt: String) {
-        val settings = deskSettings.value
-        val base = settings["ai-url"].orEmpty().ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
-        val key = settings["ai-key"].orEmpty()
-        val modelName = settings["ai-model"].orEmpty().ifBlank { "gpt-4o-mini" }
-        if (key.isBlank()) {
-            aiReply.value = "Kein API-Schlüssel. Trag ihn unter Einstellungen ein. Der Schlüssel bleibt auf diesem Tablet."
-            return
-        }
-        viewModelScope.launch {
-            aiReply.value = withContext(Dispatchers.IO) {
-                runCatching {
-                    val body = """{"model":${ch.fasrv.fanotes.json.escapeJson(modelName)},"messages":[{"role":"user","content":${ch.fasrv.fanotes.json.escapeJson(prompt.take(12000))}}]}"""
-                    val request = okhttp3.Request.Builder()
-                        .url("$base/chat/completions")
-                        .header("Authorization", "Bearer $key")
-                        .post(body.toByteArray().toRequestBody("application/json".toMediaType()))
-                        .build()
-                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
-                        val text = response.body?.string().orEmpty()
-                        if (!response.isSuccessful) "Der Anbieter antwortete mit ${response.code}."
-                        else Regex(""""content"\s*:\s*"((?:\\.|[^"])*)"""").find(text)?.groupValues?.get(1)
-                            ?.replace("\\n", "\n")?.replace("\\\"", "\"")
-                            ?: text.take(2000)
-                    }
-                }.getOrElse { it.message ?: "Die Anfrage ist fehlgeschlagen." }
-            }
-        }
-    }
 
     /**
      * What a screen's in-memory copy of `Hausaufgaben.md` / `Kalender.md` was read from: the file text (null: not read)

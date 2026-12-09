@@ -96,7 +96,7 @@ fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
     } catch (_: Exception) {
         return NoteSyncKind.UNREADABLE
     }
-    if ((text.contains("fanotes-famd:v1") || text.contains("fanotes-famd:v2")) && parsed.payload == null) {
+    if (hasFamdHeaderStart(text) && parsed.payload == null) {
         return NoteSyncKind.UNREADABLE
     }
     return if (documentIsBlank(parsed)) NoteSyncKind.BLANK else NoteSyncKind.PRESENT
@@ -120,7 +120,7 @@ fun identitySyncBytes(path: String, bytes: ByteArray, onShape: (JsonShape) -> Un
     } catch (_: Exception) {
         return null
     }
-    if ((text.contains("fanotes-famd:v1") || text.contains("fanotes-famd:v2")) && parsed.payload == null) return null
+    if (hasFamdHeaderStart(text) && parsed.payload == null) return null
     val payload = parsed.payload ?: return canonicalSyncBytes(path, bytes)
     onShape(payload.shape(SYNC_JSON_LIMITS))
     val copy = JsonValue.Obj(LinkedHashMap(payload.fields))
@@ -295,3 +295,8 @@ fun fanoteIdentityBytes(bytes: ByteArray): ByteArray? = try {
 } catch (_: Exception) {
     null
 }
+
+// A real header starts a line with the comment opener. Prose that only names the marker is not a damaged document.
+private val FAMD_HEADER_START = Regex("""(?:^|\n)<!--\s*fanotes-famd:v[12]\b""")
+
+internal fun hasFamdHeaderStart(text: String): Boolean = FAMD_HEADER_START.containsMatchIn(text)

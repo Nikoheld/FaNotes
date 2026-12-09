@@ -249,6 +249,86 @@ try {
   await assert.rejects(B.engine.login('fabio@example.com', 'falsches passwort!'), /E-Mail-Adresse oder Passwort/u)
   await assert.rejects(B.engine.login('niemand@example.com', 'korrektes pferd batterie'), /E-Mail-Adresse oder Passwort/u)
   await B.engine.login('fabio@example.com', 'korrektes pferd batterie')
+  // KDF no-downgrade: the floor, the per-account memory and a server that offers fewer iterations.
+  {
+    assert.equal(crypto.KDF_MIN_ITERATIONS, 300_000, 'the floor is the server minimum (one real account has 300_000)')
+    assert.equal(crypto.newKdf().iterations, 600_000, 'new accounts still use 600_000')
+    assert.ok(!crypto.isValidKdf({ ...crypto.newKdf(), iterations: 299_999 }), 'below the floor is not a usable KDF')
+    assert.ok(crypto.isValidKdf({ ...crypto.newKdf(), iterations: 300_000 }))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 100_000 }) && crypto.isKdfDowngrade({ iterations: 299_999 }))
+    assert.ok(!crypto.isKdfDowngrade({ iterations: 300_000 }) && !crypto.isKdfDowngrade({ iterations: 900_000 }, 900_000))
+    assert.ok(crypto.isKdfDowngrade({ iterations: 300_000 }, 600_000), 'a 300k KDF is refused once 600k is remembered')
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { old: 300_000 } })).accounts, { old: 300_000 }, 'a remembered 300k account is kept')
+    assert.ok(crypto.isKdfDowngrade({ iterations: 700_000 }, 900_000), 'below what the account used before')
+    const memory = crypto.parseKdfMemory(null)
+    assert.ok(crypto.rememberKdf(memory, ['Fabio@Example.com', null, ''], 900_000))
+    assert.ok(!crypto.rememberKdf(memory, ['fabio@example.com'], 700_000), 'a remembered count is never lowered')
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify(memory)).accounts, { 'fabio@example.com': 900_000 })
+    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { x: 1, y: 'a', z: 700_000 } })).accounts, { z: 700_000 }, 'junk entries are dropped')
+    assert.deepEqual(crypto.parseKdfMemory('{not json').accounts, {})
+
+    // A normal sign-in worked above and left its count in the host's state (the only place it is kept).
+    const remembered = [...hostB.store.state.entries()].filter(([key]) => /^[a-f0-9]{64}$/u.test(key)).map(([, json]) => JSON.parse(json))
+    assert.equal(remembered.length, 1)
+    assert.equal(remembered[0].kind, 'kdf-floor')
+    assert.equal(remembered[0].accounts['fabio@example.com'], 600_000)
+
+    // The real 300k account: no memory yet, the server names 300_000, and the sign-in works (vault key unwraps only
+    // with the key derived at that count, so the account is registered at 300k through the API first).
+    {
+      const legacyKdf = { ...crypto.newKdf(), iterations: 300_000 }
+      const legacy = await crypto.deriveFromPassword('korrektes pferd batterie', legacyKdf)
+      const legacySecret = crypto.newVaultSecret()
+      const legacyApi = new SyncApi(ORIGIN)
+      await legacyApi.register({ email: 'legacy300k@example.com', authKey: legacy.authKey, kdf: legacyKdf, vaultKeyWrap: await crypto.wrapVaultSecret(legacySecret, legacy.wrappingKey), device: { name: 'Alt', platform: 'linux' } })
+      const legacyHost = createFakeHost('kdf-legacy')
+      const legacyEngine = createEngine(legacyHost, 'Alt')
+      await legacyEngine.engine.start()
+      await legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie')
+      assert.ok(legacyEngine.engine.getState().account, 'a 300_000 account without memory signs in')
+      const kept = [...legacyHost.store.state.values()].map((json) => JSON.parse(json)).find((entry) => entry.kind === 'kdf-floor')
+      assert.equal(kept.accounts['legacy300k@example.com'], 300_000)
+      // Once 600k is remembered for it, a 300k prelogin is refused.
+      const memoryKey = [...legacyHost.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
+      legacyHost.store.state.set(memoryKey, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'legacy300k@example.com': 600_000 } }))
+      await legacyEngine.engine.logout()
+      await assert.rejects(legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+      // 299_999 is below the floor whatever is remembered.
+      const belowFloor = new SyncEngine(new SyncApi(ORIGIN, (input, init) => nodeFetch(input, init).then(async (response) => {
+        if (!String(input).endsWith('/prelogin')) return response
+        const body = await response.json()
+        return new Response(JSON.stringify({ ...body, kdf: { ...body.kdf, iterations: 299_999 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      })))
+      belowFloor.attach(createFakeHost('kdf-below'), { platform: 'linux', deviceName: () => 'Below', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+      await belowFloor.start()
+      await assert.rejects(belowFloor.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+    }
+
+    // A server that answers prelogin with a cheaper KDF is refused before the password is used.
+    const downgrading = (iterations) => (input, init) => nodeFetch(input, init).then(async (response) => {
+      if (!String(input).endsWith('/prelogin')) return response
+      const body = await response.json()
+      return new Response(JSON.stringify({ ...body, kdf: { ...body.kdf, iterations } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const refused = /schwächere Schlüsselparameter/u
+    const weakEngine = new SyncEngine(new SyncApi(ORIGIN, downgrading(100_000)))
+    weakEngine.attach(createFakeHost('kdf-weak2'), { platform: 'linux', deviceName: () => 'Weak', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+    await weakEngine.start()
+    await assert.rejects(weakEngine.login('fabio@example.com', 'korrektes pferd batterie'), refused)
+    assert.equal(weakEngine.getState().account, null, 'no session after a refused downgrade')
+    assert.ok(weakEngine.getState().log.some((entry) => refused.test(entry.text)), 'the refusal is logged')
+
+    // The same device remembers a higher count: even the default 600_000 is a downgrade then.
+    const seeded = createFakeHost('kdf-seeded')
+    const memoryId = [...hostB.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
+    seeded.store.state.set(memoryId, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'fabio@example.com': 900_000 } }))
+    const strictEngine = createEngine(seeded, 'Streng')
+    await strictEngine.engine.start()
+    await assert.rejects(strictEngine.engine.login('fabio@example.com', 'korrektes pferd batterie'), refused)
+    assert.equal(JSON.parse(seeded.store.state.get(memoryId)).accounts['fabio@example.com'], 900_000, 'a refusal does not change the memory')
+    // Another account on that device is unaffected, and a downgrade never lowers the memory.
+    await assert.rejects(strictEngine.engine.login('niemand@example.com', 'korrektes pferd batterie'), /E-Mail-Adresse oder Passwort/u)
+  }
   await B.engine.syncNow()
   assert.equal(B.engine.getState().status, 'idle', B.engine.getState().error)
   assert.equal(hostB.text('Mathe/Algebra.md'), '# Algebra\n\nErste Fassung.')
@@ -263,7 +343,9 @@ try {
   {
     const { readdirSync } = await import('node:fs')
     const accountsDirectory = join(dataDirectory, 'accounts')
-    const [accountId] = readdirSync(accountsDirectory)
+    // The account under test, not whichever directory comes first (the KDF block registers a second account).
+    const accountId = readdirSync(accountsDirectory).find((id) => JSON.parse(readFileSync(join(accountsDirectory, id, 'account.json'), 'utf8')).email === 'fabio@example.com')
+    assert.ok(accountId, 'the account under test is on the server')
     const log = readFileSync(join(accountsDirectory, accountId, 'changes.jsonl'), 'utf8')
     assert.ok(!log.includes('Algebra') && !log.includes('Mathe') && !log.includes('folder-colors'), 'no plaintext path reaches the server')
     const account = JSON.parse(readFileSync(join(accountsDirectory, accountId, 'account.json'), 'utf8'))
@@ -542,7 +624,9 @@ try {
   // An explicit clear is allowed, and the previous blob stays on the server.
   const revisionSizes = () => {
     const accountsDirectory = join(dataDirectory, 'accounts')
-    const [accountId] = readdirSync(accountsDirectory)
+    // The account under test, not whichever directory comes first (the KDF block registers a second account).
+    const accountId = readdirSync(accountsDirectory).find((id) => JSON.parse(readFileSync(join(accountsDirectory, id, 'account.json'), 'utf8')).email === 'fabio@example.com')
+    assert.ok(accountId, 'the account under test is on the server')
     const revisionsRoot = join(accountsDirectory, accountId, 'revisions')
     const sizes = []
     let names

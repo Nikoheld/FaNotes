@@ -4,7 +4,7 @@ import { DialogFrame } from './DialogFrame'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage } from '../i18n'
 import { VaultImg } from './study/VaultImg'
-import { appendQuestionCard, applyReview, cardsFromMarkdown, cardsToTsv, dueCards, gradePreviewDays, parseCardsTsv, reviewQueue, type FlashGrade } from '../lib/flashcards'
+import { appendQuestionCard, applyReview, cardsFromMarkdown, cardsToTsv, dueCards, gradePreviewDays, parseCardsTsv, reviewQueue, shouldAdoptExternalMarkdown, type FlashGrade } from '../lib/flashcards'
 
 const COPY = {
   de: {
@@ -74,6 +74,19 @@ export function FlashcardReview({
 }) {
   const copy = text()
   const [source, setSource] = useState(markdown)
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+  // The texts this dialog wrote itself (newest last): they come back as the prop and are not external changes.
+  const ownSaves = useRef<string[]>([])
+  const save = (value: string) => {
+    ownSaves.current = [...ownSaves.current.slice(-15), value]
+    onSave(value)
+  }
+  useEffect(() => {
+    if (!shouldAdoptExternalMarkdown(markdown, sourceRef.current, ownSaves.current)) return
+    undoStack.current = []
+    setSource(markdown)
+  }, [markdown])
   const [revealed, setRevealed] = useState(false)
   const [later, setLater] = useState<string[]>([])
   const [reviewedIds, setReviewedIds] = useState<string[]>([])
@@ -107,7 +120,7 @@ export function FlashcardReview({
     setNotice('')
     setSource(next)
     setRevealed(false)
-    onSave(next)
+    save(next)
     setLater((current) => {
       const without = current.filter((item) => item !== id)
       return value === 'again' ? [...without, id] : without
@@ -121,7 +134,7 @@ export function FlashcardReview({
     setRevealed(false)
     setReviewedIds((ids) => ids.slice(0, -1))
     setNotice(copy.undone)
-    onSave(previous.source)
+    save(previous.source)
   }
   const undoRef = useRef(undo)
   undoRef.current = undo
@@ -142,13 +155,14 @@ export function FlashcardReview({
   const importDeck = (file: File | undefined) => {
     if (!file) return
     void file.text().then((text) => {
-      const known = new Set(cards.map((item) => item.front))
+      const current = sourceRef.current
+      const known = new Set(cardsFromMarkdown(current).map((item) => item.front))
       const rows = parseCardsTsv(text).filter((row) => !known.has(row.front))
       if (!rows.length) { setNotice(copy.importNone); return }
-      const next = rows.reduce((markdown, row) => appendQuestionCard(markdown, row.front, row.back), source)
+      const next = rows.reduce((markdown, row) => appendQuestionCard(markdown, row.front, row.back), current)
       undoStack.current = []
       setSource(next)
-      onSave(next)
+      save(next)
       setNotice(copy.imported(rows.length))
     }).catch(() => setNotice(copy.importNone))
   }

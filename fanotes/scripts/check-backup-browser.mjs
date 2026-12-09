@@ -180,6 +180,13 @@ try {
   } finally {
     rmSync(vault, { recursive: true, force: true })
   }
+  // A failed read of a note's backups is shown as an error, not as "no backups", and the note's count stays.
+  const browser = read('src/components/BackupBrowser.tsx')
+  assert.match(browser, /catch \{ nextSnapshots = \[\]; failed = true \}/u, 'a failed backup read sets the failed flag')
+  assert.match(browser, /if \(!failed\) updateSummary\(/u, 'a failed read does not remove the note from the summary')
+  assert.match(browser, /timelineFailed && \(/u, 'the timeline shows an error message')
+  // Clicking a version that cannot be read gives feedback instead of an unhandled rejection.
+  assert.match(read('src/components/RightInspector.tsx'), /readNoteHistory\(path, snapshot\.id\)\.then\([\s\S]*?\}\)\.catch\(/u, 'the inspector catches an unreadable version')
   assert.match(read('package.json'), /"check:backup-browser": "node scripts\/check-backup-browser\.mjs"/u)
   console.log('backup-browser ok')
 } finally {

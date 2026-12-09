@@ -183,6 +183,8 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
       await runtime.uninstall(record.id)
       toast(`${record.manifest.name} wurde entfernt.`, 'info')
       setDetail((current) => (current?.record?.id === record.id ? null : current))
+    } catch (error) {
+      toast(`${record.manifest.name}: ${error instanceof Error ? error.message : String(error)}`, 'error')
     } finally {
       setBusy(null)
     }

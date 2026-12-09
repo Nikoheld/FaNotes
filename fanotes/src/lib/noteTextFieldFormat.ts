@@ -14,7 +14,7 @@ const wrap = (text: string, start: number, end: number, before: string, after: s
 }
 
 const mapLines = (text: string, start: number, end: number, fn: (line: string, index: number) => string): TextFieldEdit => {
-  const from = text.lastIndexOf('\n', Math.max(0, start) - 1) + 1
+  const from = (start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0)
   const lineEnd = text.indexOf('\n', end)
   const to = lineEnd === -1 ? text.length : lineEnd
   const block = text.slice(from, to).split('\n').map(fn).join('\n')
@@ -24,7 +24,7 @@ const mapLines = (text: string, start: number, end: number, fn: (line: string, i
 const template = (text: string, start: number, end: number, tpl: string, placeholder: string): TextFieldEdit => {
   const selected = text.slice(start, end) || placeholder
   const at = tpl.indexOf('{{selection}}')
-  const insert = tpl.replace('{{selection}}', selected)
+  const insert = tpl.replace('{{selection}}', () => selected)
   return { text: `${text.slice(0, start)}${insert}${text.slice(end)}`, start: start + at, end: start + at + selected.length }
 }
 

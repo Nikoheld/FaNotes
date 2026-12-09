@@ -516,6 +516,11 @@ function serializeFamd(markdown, payload, encoding) {
   if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) next.pdfFrame = payload.pdfFrame
   if (encoding === 'v2') return v2codec.encodeV2Document(body, next)
   const json = JSON.stringify(next)
+  if (json.length > MAX_FAMD_JSON_CHARS) {
+    // A v1 note whose page outgrew the v1 text (a v1 sample takes about 100 chars, a packed v2 one 45): it becomes
+    // a v2 note rather than refusing to save. Every reader opens v2. Over the cap in v2 as well, the v1 error stands.
+    try { return v2codec.encodeV2Document(body, next) } catch { /* too large either way */ }
+  }
   v2codec.assertPayloadFits(json)
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
 }

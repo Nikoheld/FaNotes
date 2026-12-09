@@ -319,6 +319,11 @@ try {
   assert.deepEqual([grokTest.ok, grokTest.code], [false, 'unauthorized'])
   await rejectsWith(chat(grok, { messages }), 'unauthorized')
 
+  // A non-streamed 2xx answer whose JSON body is an error is classified (it used to crash with a raw TypeError on `this`).
+  const odd = { provider: 'anthropic', baseUrl: '', apiKey: 'ak-odd', model: 'claude-new' }
+  const oddFetch = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  await rejectsWith(chat(odd, { messages }, {}, { fetchImpl: oddFetch }), 'serverError')
+
   for (const call of calls) assert.ok(!call.address.includes('secret') && !call.address.includes('bad-key'), 'Schlüssel nie in einer URL.')
 } finally { globalThis.fetch = realFetch }
 

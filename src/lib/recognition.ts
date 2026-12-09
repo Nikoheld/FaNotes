@@ -718,13 +718,12 @@ export const buildRecognitionModel = async (samples: Sample[]): Promise<Recognit
 
   const entryOf = async (sample: Sample) => {
     const standard = isStandardRecognitionSample(sample)
-    const cacheKey = `${sample.id}:${sample.labelId}:${inkFingerprint(sample)}:${sample.imageData.length}`
+    const augment = !standard && (labelTotals.get(sample.labelId) ?? 0) <= 4
+    // The augmentation flag is part of the key: a label dropping to four samples needs its variants.
+    const cacheKey = `${sample.id}:${sample.labelId}:${inkFingerprint(sample)}:${sample.imageData.length}:${augment ? 'a' : 'p'}`
     let features = featureCache.get(cacheKey)
     if (!features) {
-      features = await featureFromDataUrl(
-        sample.imageData,
-        !standard && (labelTotals.get(sample.labelId) ?? 0) <= 4,
-      )
+      features = await featureFromDataUrl(sample.imageData, augment)
       featureCache.set(cacheKey, features)
       if (featureCache.size > 8_192) featureCache.delete(featureCache.keys().next().value!)
     }

@@ -49,7 +49,7 @@ export function backspaceInTextField(text: string, start: number, end: number): 
 /** Tab / Shift+Tab on list items (every line of the selection): one level in or out. Null when no selected line is a list item. */
 export function indentInTextField(text: string, start: number, end: number, outdent: boolean): TextFieldEdit | null {
   const last = end > start && text[end - 1] === '\n' ? end - 1 : end
-  const from = text.lastIndexOf('\n', Math.max(0, start) - 1) + 1
+  const from = (start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0)
   const to = text.indexOf('\n', last)
   if (!text.slice(from, to === -1 ? text.length : to).split('\n').some((line) => LIST_LINE.test(line))) return null
   const edit = run(text, start, end, listTabCommand(outdent) as Command)

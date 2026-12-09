@@ -7,6 +7,8 @@
 export const rotatePdfTurn = async (input: {
   path: string
   rotation: number
+  /** The turn on screen right now; read after the await, so a second click made meanwhile is counted. */
+  currentRotation?: () => number
   /** Saves the side board; false blocks the turn. Null when there is nothing to save first. */
   beforeTurn: (() => Promise<boolean>) | null
   /** The note on screen now. */
@@ -14,5 +16,5 @@ export const rotatePdfTurn = async (input: {
 }): Promise<number | null> => {
   if (input.beforeTurn && !(await input.beforeTurn())) return null
   if (input.currentPath() !== input.path) return null
-  return (input.rotation + 90) % 360
+  return ((input.currentRotation ? input.currentRotation() : input.rotation) + 90) % 360
 }

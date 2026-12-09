@@ -54,8 +54,11 @@ class AccountStatsRecorder(
             pending.also { pending = settledPendingAccountStats(it, now, zone()) }
         }
         try {
-            val ownText = readOwn()
+            // A read error (it throws) or an unparsable file is not "no file": recreating it would reset the stored days
+            // and the baseline, and the reset would sync to the other devices. The batch stays pending instead.
+            val ownText = io.read(accountStatsPath(device))?.decodeToString()
             var stored = ownText?.let { parseAccountStats(it, device) }
+            if (ownText != null && stored == null) error("the stored statistics file cannot be read")
             if (stored == null && !canCreate) error("waiting for the first sync cycle")
             stored = stored ?: emptyAccountStats(device, kind, now)
             applyPendingAccountStats(stored, batch)

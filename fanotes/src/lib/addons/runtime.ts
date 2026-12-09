@@ -228,6 +228,7 @@ export class AddonUpdateHeldError extends Error {
 }
 
 export class AddonRuntime {
+  private readonly pathQueues = new Map<string, Promise<void>>()
   private state: AddonRuntimeState = {
     ready: false,
     installed: [],
@@ -670,16 +671,22 @@ export class AddonRuntime {
       }
       case 'notes.active':
         return bridge.notes.active()
-      case 'notes.write':
-        await bridge.notes.write(this.guardStorePath(instance, asPath(args[0]), 'write'), asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt'))
+      case 'notes.write': {
+        const path = this.guardStorePath(instance, asPath(args[0]), 'write')
+        const content = asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt')
+        await this.pathOp(path, () => bridge.notes.write(path, content))
         return true
+      }
       case 'notes.append': {
         const path = this.guardStorePath(instance, this.guardStorePath(instance, asPath(args[0]), 'read'), 'write')
         const addition = asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt')
-        const current = await bridge.notes.read(path)
-        if (current.length + addition.length > ADDON_LIMITS.maxNoteBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Notiz würde zu groß werden.')
-        const separator = current && !current.endsWith('\n') ? '\n' : ''
-        await bridge.notes.write(path, `${current}${separator}${addition}`)
+        // Read-modify-write: calls on one note run one after another, so un-awaited appends all land.
+        await this.pathOp(path, async () => {
+          const current = await bridge.notes.read(path)
+          if (current.length + addition.length > ADDON_LIMITS.maxNoteBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Notiz würde zu groß werden.')
+          const separator = current && !current.endsWith('\n') ? '\n' : ''
+          await bridge.notes.write(path, `${current}${separator}${addition}`)
+        })
         return true
       }
       case 'notes.create': {
@@ -715,8 +722,11 @@ export class AddonRuntime {
         return bridge.editor.format(asText(args[0], 40, 'Formatierung'))
       case 'ink.read':
         return bridge.ink.read(asPath(args[0]))
-      case 'ink.write':
-        return bridge.ink.write(asPath(args[0]), args[1], args[2] === 'replace' ? 'replace' : 'append')
+      case 'ink.write': {
+        const path = asPath(args[0])
+        const mode = args[2] === 'replace' ? 'replace' : 'append'
+        return this.pathOp(`ink:${path}`, () => bridge.ink.write(path, args[1], mode))
+      }
       case 'recognition.run':
         return bridge.recognition.run(isRecord(args[0]) ? args[0] as { text?: string; language?: string; pngBase64?: string } : {})
       case 'calendar.read':
@@ -935,6 +945,16 @@ export class AddonRuntime {
       default:
         throw new AddonApiError('E_UNKNOWN_METHOD', `Unbekannte Methode "${method}".`)
     }
+  }
+
+  /** Runs tasks on one key (a note path) one after another across all add-ons; a failed task does not block the next. */
+  private pathOp<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const tail = this.pathQueues.get(key) ?? Promise.resolve()
+    const run = tail.then(task)
+    const next = run.then(() => undefined, () => undefined)
+    this.pathQueues.set(key, next)
+    void next.then(() => { if (this.pathQueues.get(key) === next) this.pathQueues.delete(key) })
+    return run
   }
 
   /** Runs one storage call after all earlier ones of the same add-on have settled. */
@@ -1193,7 +1213,9 @@ export class AddonRuntime {
     try {
       await this.port.remove(id)
     } catch (error) {
+      // The stored record stays, so the add-on stays listed (stopped) instead of coming back on the next start.
       console.error('[addons] Deinstallation fehlgeschlagen', error)
+      throw new Error(`Das Add-on konnte nicht entfernt werden: ${error instanceof Error ? error.message : String(error)}`)
     }
     this.setState((current) => {
       const statuses = { ...current.statuses }

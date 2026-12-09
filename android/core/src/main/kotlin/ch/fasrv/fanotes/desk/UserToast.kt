@@ -11,6 +11,13 @@ fun userVisibleToast(message: String?): String? {
     return text
 }
 
+/**
+ * A vault write can fail with an IOException or, when the file cannot be located, an IllegalStateException.
+ * A CancellationException is an IllegalStateException too, but it must keep propagating.
+ */
+fun isVaultWriteFailure(error: Throwable): Boolean =
+    error !is CancellationException && (error is java.io.IOException || error is IllegalStateException)
+
 fun userVisibleFailure(error: Throwable, fallback: String): String? {
     if (isCancellation(error)) return null
     return userVisibleToast(friendlyFileError(error, fallback))

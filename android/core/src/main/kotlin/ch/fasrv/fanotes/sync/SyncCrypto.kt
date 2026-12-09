@@ -1,5 +1,11 @@
 package ch.fasrv.fanotes.sync
 
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.jsonNumber
+import ch.fasrv.fanotes.json.jsonObject
+import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -24,6 +30,15 @@ import javax.crypto.spec.SecretKeySpec
  * File blobs are `12-byte IV ‖ AES-GCM(plaintext)` with the file id as additional data.
  */
 const val KDF_ITERATIONS = 600_000
+
+/**
+ * The fewest PBKDF2 iterations a client accepts from a server: the server's own minimum (MIN_KDF_ITERATIONS in
+ * sync-api.mjs), because one real account was created with 300_000 (no shipped client creates that: new accounts
+ * use KDF_ITERATIONS). A higher floor would lock that account out. The protection against a server lowering the
+ * count is the per-account memory below: once a sign-in worked, a lower count is refused. Keep in step with crypto.ts.
+ */
+const val KDF_MIN_ITERATIONS = 300_000
+private const val KDF_MAX_ITERATIONS = 5_000_000
 const val KDF_ALGORITHM = "pbkdf2-sha256"
 private val HKDF_SALT = "fanotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
 internal const val GCM_IV_BYTES = 12
@@ -56,7 +71,59 @@ fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").d
 fun newKdf(): SyncKdf = SyncKdf(KDF_ALGORITHM, KDF_ITERATIONS, toBase64(randomBytes(16)))
 
 fun isValidKdf(kdf: SyncKdf): Boolean =
-    kdf.algorithm == KDF_ALGORITHM && kdf.iterations in 100_000..5_000_000 && kdf.salt.length >= 20
+    kdf.algorithm == KDF_ALGORITHM && kdf.iterations in KDF_MIN_ITERATIONS..KDF_MAX_ITERATIONS && kdf.salt.length >= 20
+
+/**
+ * True when a server-sent KDF asks for fewer iterations than the floor or than this account used before
+ * ([remembered], the highest count a sign-in to it ever succeeded with). Same rule as `isKdfDowngrade` in crypto.ts.
+ */
+fun isKdfDowngrade(kdf: SyncKdf, remembered: Int = 0): Boolean = kdf.iterations < maxOf(KDF_MIN_ITERATIONS, remembered)
+
+/** The German refusal shown when a server offers weaker key derivation than the account has (word for word the desktop's). */
+const val KDF_DOWNGRADE_MESSAGE = "Der Server hat schwächere Schlüsselparameter geliefert, als dieses Konto bisher verwendet. Die Anmeldung wurde aus Sicherheitsgründen abgebrochen."
+
+/** What this device remembers per account (lower-case username or e-mail): the highest iteration count that worked. */
+class KdfMemory(val accounts: LinkedHashMap<String, Int> = linkedMapOf()) {
+    /** Records [iterations] for each name; a count is only ever raised. Returns false when nothing changed. */
+    fun remember(names: List<String?>, iterations: Int): Boolean {
+        var changed = false
+        for (name in names) {
+            val key = name?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: continue
+            if ((accounts[key] ?: 0) >= iterations) continue
+            accounts.remove(key)
+            accounts[key] = iterations
+            changed = true
+        }
+        while (accounts.size > KDF_MEMORY_LIMIT) accounts.remove(accounts.keys.first())
+        return changed
+    }
+
+    fun encode(): String {
+        val entries = JsonValue.Obj()
+        for ((name, iterations) in accounts) entries.fields[name] = jsonNumber(iterations.toDouble())
+        return jsonObject("v" to jsonNumber(1.0), "kind" to jsonString("kdf-floor"), "accounts" to entries).stringify()
+    }
+
+    companion object {
+        private const val KDF_MEMORY_LIMIT = 200
+
+        fun parse(raw: String?): KdfMemory {
+            val memory = KdfMemory()
+            if (raw.isNullOrBlank()) return memory
+            try {
+                val parsed = parseJson(raw) as? JsonValue.Obj ?: return memory
+                if (parsed.double("v")?.toInt() != 1 || parsed.string("kind") != "kdf-floor") return memory
+                val entries = parsed.obj("accounts") ?: return memory
+                for ((name, value) in entries.fields) {
+                    val count = (value as? JsonValue.Num)?.value ?: continue
+                    if (count % 1.0 == 0.0 && count >= KDF_MIN_ITERATIONS && count <= KDF_MAX_ITERATIONS) memory.accounts[name] = count.toInt()
+                }
+            } catch (_: Exception) {
+            }
+            return memory
+        }
+    }
+}
 
 data class DerivedPassword(val wrappingKey: SecretKeySpec, val authKey: String)
 

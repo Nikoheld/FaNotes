@@ -215,6 +215,15 @@ private fun mergeById(left: JsonValue.Obj?, right: JsonValue.Obj?, combine: (Jso
     return JsonValue.Obj(LinkedHashMap<String, JsonValue>().also { sorted -> for (key in out.fields.keys.sorted()) sorted[key] = out.fields[key]!! })
 }
 
+/** Same as `pickComment` in syncMerge.ts: copies that differ only in `resolved` -> the resolved one wins. */
+private fun pickComment(a: JsonValue, b: JsonValue): JsonValue {
+    if (a is JsonValue.Obj && b is JsonValue.Obj && truthy(a["resolved"]) != truthy(b["resolved"])) {
+        fun withoutResolved(value: JsonValue.Obj) = jsStringify(JsonValue.Obj(LinkedHashMap(value.fields).also { it.remove("resolved") }))
+        if (withoutResolved(a) == withoutResolved(b)) return if (truthy(a["resolved"])) a else b
+    }
+    return larger(a, b)
+}
+
 private fun isDeletedRecord(value: JsonValue) = value is JsonValue.Obj && truthy(value["deleted"])
 
 /**
@@ -232,7 +241,7 @@ private fun mergeCommentRecord(a: JsonValue, b: JsonValue): JsonValue {
             (live != null && live.string("text") == tombstone.string("text") && live.string("author") == tombstone.string("author") && live.string("at") == tombstone.string("at"))
         return if (removed) tombstone else (if (aDeleted) b else a)
     }
-    return if (aDeleted) (if (jsStringify(a) >= jsStringify(b)) a else b) else larger(a, b)
+    return if (aDeleted) (if (jsStringify(a) >= jsStringify(b)) a else b) else pickComment(a, b)
 }
 
 data class SceneMergeResult(val scene: JsonValue.Obj, val conflicts: Int)

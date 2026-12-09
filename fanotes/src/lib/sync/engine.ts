@@ -63,7 +63,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, newKdf, parseKdfMemory, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -141,6 +141,8 @@ type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expir
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
 type DeviceKeys = { v: 1; keys: Record<string, { username: string; key: string }> }
 const DEVICE_KEYS_SLOT = 'device-keys'
+/** Names the per-account KDF iteration memory (stored as a 64-hex state the housekeeping leaves alone). */
+const KDF_MEMORY_ID = 'fanotes-sync-kdf-floor-v1'
 
 export type SyncEngineOptions = {
   platform: string
@@ -1420,10 +1422,18 @@ export class SyncEngine {
         if (unknownOutcome) throw error // the server may have created the account: keep the key for a retry or sign-in
         if (error.status === 409 && earlierPending) {
           // Taken, and we hold a key from an earlier attempt: that attempt may be the one that made it.
+          // Like a fresh account, it starts with cloud sync off until the user turns it on.
+          const syncBefore = this.options?.vaultSync?.() ?? true
+          this.newAccountHold = true
+          this.options?.setVaultSync?.(false)
           try {
             await this.loginWithDeviceKey(pendingId)
             return
-          } catch { /* not our account */ }
+          } catch {
+            // Not our account: the switch is back as the user had it.
+            this.newAccountHold = false
+            this.options?.setVaultSync?.(syncBefore)
+          }
         }
         delete pendingKeys.keys[pendingId]
         await this.writeDeviceKeys(pendingKeys).catch(() => undefined)
@@ -1465,11 +1475,11 @@ export class SyncEngine {
     this.requireHost()
     const normalized = who.trim()
     const identifier = normalized.includes('@') ? { email: normalized.toLowerCase() } : { username: normalized }
-    const { kdf } = await this.api.prelogin(identifier)
-    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    const kdf = await this.preloginKdf(identifier)
     const { wrappingKey, authKey } = await deriveFromPassword(password, kdf)
     const result = await this.api.login({ ...identifier, authKey, device: this.deviceInfo() })
     const secret = await unwrapVaultSecret(result.vaultKeyWrap, wrappingKey)
+    await this.rememberKdfOf([result.username, result.email])
     const label = result.username || result.email || normalized
     // Signing in to an existing account means "sync my notes here": cloud sync turns on even where it was off (an
     // account made on this device once, the switch turned off earlier). Another account's notes still wait (below).
@@ -1485,11 +1495,11 @@ export class SyncEngine {
     this.requireHost()
     const stored = (await this.readDeviceKeys()).keys[accountId]
     if (!stored) throw new Error('Auf diesem Gerät gibt es keinen Schlüssel für dieses Konto.')
-    const { kdf } = await this.api.prelogin({ username: stored.username })
-    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    const kdf = await this.preloginKdf({ username: stored.username })
     const { wrappingKey, authKey } = await deriveFromPassword(stored.key, kdf)
     const result = await this.api.login({ username: stored.username, authKey, device: this.deviceInfo() })
     const secret = await unwrapVaultSecret(result.vaultKeyWrap, wrappingKey)
+    await this.rememberKdfOf([result.username, result.email])
     await this.signInWith({ v: 1, accountId: result.accountId, deviceId: result.deviceId, token: result.token, expiresAt: result.expiresAt, email: result.email ?? '', username: result.username ?? stored.username, credential: result.credential, vaultSecret: toBase64(secret) })
     secret.fill(0)
     if (accountId.startsWith('pending:')) {
@@ -1523,6 +1533,43 @@ export class SyncEngine {
     return { Authorization: `Bearer ${this.session.token}`, 'X-FaNotes-Account': this.session.accountId }
   }
 
+  private pendingKdf: { name: string; iterations: number } | null = null
+
+  /**
+   * The key derivation the server names for an account, checked before the password goes near it: a count below the
+   * floor or below what this account has signed in with before is refused, never silently used.
+   */
+  private async preloginKdf(identifier: { email?: string; username?: string }) {
+    const { kdf } = await this.api.prelogin(identifier)
+    const name = (identifier.username ?? identifier.email ?? '').trim().toLowerCase()
+    if (isKdfDowngrade(kdf, (await this.readKdfMemory()).accounts[name] ?? 0)) {
+      this.log('warn', KDF_DOWNGRADE_MESSAGE)
+      throw new Error(KDF_DOWNGRADE_MESSAGE)
+    }
+    if (!isValidKdf(kdf)) throw new Error('Der Server hat unbrauchbare Schlüsselparameter geliefert.')
+    this.pendingKdf = { name, iterations: kdf.iterations }
+    return kdf
+  }
+
+  private async kdfMemoryId() {
+    return sha256Hex(new TextEncoder().encode(KDF_MEMORY_ID))
+  }
+
+  private async readKdfMemory() {
+    return parseKdfMemory(await this.host?.readState(await this.kdfMemoryId()).catch(() => null))
+  }
+
+  /** After a sign-in worked: the count it used becomes this account's floor on this device. */
+  private async rememberKdfOf(names: Array<string | null | undefined>) {
+    const pending = this.pendingKdf
+    this.pendingKdf = null
+    if (!pending || !this.host) return
+    try {
+      const memory = await this.readKdfMemory()
+      if (rememberKdf(memory, [pending.name, ...names], pending.iterations)) await this.host.writeState(await this.kdfMemoryId(), JSON.stringify(memory))
+    } catch { /* the sign-in is fine; the floor of this device still applies */ }
+  }
+
   private loginIdentifier() {
     if (!this.session) throw new Error('Nicht angemeldet.')
     return this.session.username ? { username: this.session.username } : { email: this.session.email }
@@ -1532,7 +1579,7 @@ export class SyncEngine {
   async setEmail(email: string, password?: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
     const secret = await this.accountSecret(password)
-    const { kdf } = await this.api.prelogin(this.loginIdentifier())
+    const kdf = await this.preloginKdf(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(secret, kdf)
     const normalized = email.trim().toLowerCase()
     const result = await this.api.setEmail(this.session, { email: normalized, authKey })
@@ -1704,7 +1751,7 @@ export class SyncEngine {
     if (!this.session || !this.vaultSecretBase64) throw new Error('Nicht angemeldet.')
     const problem = passwordProblems(nextPassword)
     if (problem) throw new Error(problem)
-    const { kdf: currentKdf } = await this.api.prelogin(this.loginIdentifier())
+    const currentKdf = await this.preloginKdf(this.loginIdentifier())
     const current = await deriveFromPassword(await this.accountSecret(currentPassword || undefined), currentKdf)
     const kdf = newKdf()
     const next = await deriveFromPassword(nextPassword, kdf)
@@ -1724,7 +1771,7 @@ export class SyncEngine {
   async deleteAccount(password: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
     await this.stopAndWait()
-    const { kdf } = await this.api.prelogin(this.loginIdentifier())
+    const kdf = await this.preloginKdf(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(await this.accountSecret(password || undefined), kdf)
     const accountId = this.session.accountId
     await this.api.deleteAccount(this.session, authKey)
@@ -3649,6 +3696,15 @@ export class SyncEngine {
             }
             await this.revertChosen(uploaded, now)
             throw error
+          }
+          // The upload took a while. An edit that landed on an original in that time (autosave, external tool) is newer
+          // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
+          for (const pair of group.pairs) {
+            const seen = await host.read(pair.path).catch(() => null)
+            if (this.pathBusy(pair.path) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
+              await this.revertChosen(uploaded, now)
+              return changed
+            }
           }
           for (const pair of group.pairs) {
             const bytes = chosen.get(pair.path)!

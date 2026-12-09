@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FileWarning, Info, RefreshCw, X } from 'lucide-react'
 import type { OfficeSourceStatus } from '../types'
 
@@ -19,10 +19,19 @@ export function OfficeSourceNotice({ path, onReconvert }: Props) {
   const [hintHidden, setHintHidden] = useState(() => readDismissed(path))
   const [changedHidden, setChangedHidden] = useState(false)
 
+  // A late answer for the previous note (the component stays mounted across note switches) must not be shown.
+  const pathRef = useRef(path)
+  useEffect(() => { pathRef.current = path }, [path])
   const refresh = useCallback(async () => {
     const read = window.fanotes.readOfficeSource
     if (!read) return
-    try { setStatus(await read(path)) } catch { setStatus(null) }
+    const asked = path
+    try {
+      const next = await read(asked)
+      if (pathRef.current === asked) setStatus(next)
+    } catch {
+      if (pathRef.current === asked) setStatus(null)
+    }
   }, [path])
 
   useEffect(() => {

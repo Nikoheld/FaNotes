@@ -920,20 +920,6 @@ class InkSurfaceView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** Drops a full circle at the compass radius, the same construction the desktop commits. */
-    fun drawCompassCircle() {
-        val pose = compassPose ?: defaultCompassPose().also { compassPose = it }
-        val current = session ?: return
-        val samples = sampleCompassCircle(pose, sessionWidth(), sessionHeight(), sheetDisplay())
-        val points = samples.map { sample -> StrokePoint(sample.x, sample.y, 0.0, 0.45, 0.0, 0.0, "pen") }
-        val before = current.document
-        val stroke = current.commitShape(points, style, nowIso()) ?: return
-        settleGrownPage(before)
-        invalidateTiles(stroke)
-        onChanged()
-        invalidate()
-    }
-
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw == 0) {
@@ -4263,8 +4249,6 @@ class InkSurfaceView @JvmOverloads constructor(
         const val MAX_TILES = 36
         /** Rows of ink tiles rasterized ahead above and below the screen, on [TileRaster]'s thread. */
         const val TILE_PREFETCH_ROWS = 3
-        const val MIN_CACHE_SCALE = 0.5f
-        const val MAX_CACHE_SCALE = 1.75f
         const val TEXT_PAD_X = 72f
         const val TEXT_PAD_Y = 78f
         const val TEXT_COLUMN = 900f - 144f
