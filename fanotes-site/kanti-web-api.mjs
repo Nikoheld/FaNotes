@@ -177,6 +177,7 @@ export const parseCookies = (header) => {
 export const createKantiWebStore = (options = {}) => {
   const root = resolve(options.root || process.env.FANOTES_SCHULNETZ_DIR || '/var/lib/fanotes-schulnetz', 'web')
   const now = options.now || (() => new Date())
+  const stampOf = options.syncAuthStamp || syncAuthStamp
   const sessionsDir = resolve(root, 'sessions')
   const pairingsDir = resolve(root, 'pairings')
   const tails = new Map()
@@ -625,9 +626,17 @@ export const createKantiWebStore = (options = {}) => {
       let session
       try { session = await readSession(hash) } catch { continue }
       if (!session?.push) continue
+      // A FaNotes sign-in ends with a password change (see authorize). The browser may not have asked since, so
+      // its session still holds the entry: it must not keep receiving the account's grades.
+      let signInEnded = false
+      if (session.fanotes) {
+        const stamp = await stampOf(session.fanotes.accountId)
+        signInEnded = !stamp || !sameText(stamp, session.fanotes.stamp)
+      }
       const on = new Set(pushedConnections(session))
       for (const connection of session.connections || []) {
         if (connection.accountId !== accountId || !on.has(connection.id)) continue
+        if (signInEnded && connection.source === 'fanotes') continue
         const key = `${session.push.endpoint}\n${connection.id}`
         if (seen.has(key)) continue
         seen.add(key)
