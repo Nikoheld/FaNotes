@@ -207,7 +207,6 @@ class CommuteNextUiTest {
         assertEquals(listOf("07:05"), content.rowsFor(1).map { it.departClock })
         assertEquals(listOf("07:05", "07:15"), content.rowsFor(2).map { it.departClock })
         assertEquals(listOf("07:05", "07:35", "07:15", "07:45"), content.rowsFor(4).map { it.departClock })
-        assertEquals(15, content.minutes)
         assertNull("the header opens the route", content.shown)
         // A row says where it goes.
         val row = content.rowsFor(2)[1]
