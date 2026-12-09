@@ -1411,7 +1411,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (cached.fetchedAt.isNotBlank() || cached.grades.isNotEmpty() || cached.events.isNotEmpty()) snapshot.value = cached
             // A TAM connection has no server status; a past sign-in and a cache mean it is connected.
             val tamLinked = connection.provider == SchoolProvider.TAM && prefs.contains("tam-signed-in-at")
-            link.value = link.value.copy(baseUrl = baseUrl(), linked = link.value.linked || tamLinked, displayName = if (tamLinked) connection.label else link.value.displayName)
+            // A Schulnetz connection the server confirmed before stays shown as connected after a restart; only the
+            // server saying it has no link (or a disconnect) ends that, never a status call that was skipped or failed.
+            link.value = link.value.copy(baseUrl = baseUrl(), linked = linkedOnStart(link.value.linked, tamLinked, schoolLinked()), displayName = if (tamLinked) connection.label else link.value.displayName)
         }
 
         /** A connection that is about to sign in for the first time starts from clean storage. */
@@ -1671,8 +1673,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val previous = snapshot.value
             prefs.edit().putLong("last-check", System.currentTimeMillis()).putString("last-check-error", "").apply()
             val remote = runCatching { client.status(session) }.getOrElse { error ->
-                if (error is SchulnetzHttpException && (error.status == 404 || error.status == 503)) {
+                if (error is SchulnetzHttpException && error.status == 404) {
                     SchulnetzLinkState(reachable = false, baseUrl = baseUrl(), lastError = error.message.orEmpty())
+                } else if (error is SchulnetzHttpException && error.status == 503) {
+                    // The server is down for a moment (a restart): the connection itself did not end.
+                    link.value.copy(reachable = false, linked = linkedOnStart(link.value.linked, false, schoolLinked()), lastError = error.message.orEmpty())
                 } else {
                     prefs.edit().putString("last-check-error", error.message ?: "Schulnetz nicht erreichbar").apply()
                     link.value.copy(lastError = error.message ?: "Schulnetz nicht erreichbar")
@@ -2728,3 +2733,10 @@ private fun fingerprint(value: String): String {
 
 /** Thrown instead of any school or server call while the demo is shown. */
 class DemoModeException : IllegalStateException("Demo-Modus: keine Verbindung zu Schulnetz oder Server")
+
+/**
+ * Whether a connection shows as connected before the server answered: what is already known, a TAM sign-in,
+ * or a Schulnetz link the server confirmed earlier (stored as "school-linked" until a disconnect).
+ */
+internal fun linkedOnStart(current: Boolean, tamSignedIn: Boolean, serverConfirmed: Boolean): Boolean =
+    current || tamSignedIn || serverConfirmed
