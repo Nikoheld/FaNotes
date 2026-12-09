@@ -195,7 +195,34 @@ data class CalendarEvent(
     val recurrenceDays: List<Int> = emptyList(),
     /** Monthly series: days of the month, 1..31. Empty means the day of the start. */
     val recurrenceMonthDays: List<Int> = emptyList(),
+    /** Monthly series: the nth weekday of the month (2nd Monday, last Friday). Wins over [recurrenceMonthDays]. */
+    val recurrenceNthWeekdays: List<NthWeekday> = emptyList(),
 )
+
+/** [n] is 1..5 or -5..-1 (-1 = last); [weekday] is 0 = Sunday .. 6 = Saturday. A month without that many clamps. */
+data class NthWeekday(val n: Int, val weekday: Int)
+
+/** Day of the month of the nth weekday, clamped into the month (the desktop `nthWeekdayDay`). */
+fun nthWeekdayDay(year: Int, month: Int, entry: NthWeekday): Int {
+    val first = java.time.LocalDate.of(year, month, 1)
+    val length = first.lengthOfMonth()
+    if (entry.n > 0) {
+        var day = 1 + ((entry.weekday - first.dayOfWeek.value % 7 + 7) % 7) + (entry.n - 1) * 7
+        while (day > length) day -= 7
+        return day
+    }
+    val lastWeekday = first.withDayOfMonth(length).dayOfWeek.value % 7
+    var day = length - ((lastWeekday - entry.weekday + 7) % 7) + (entry.n + 1) * 7
+    while (day < 1) day += 7
+    return day
+}
+
+/** Valid, de-duplicated entries in a stable order (the desktop `cleanNthWeekdays`). */
+fun cleanNthWeekdays(entries: List<NthWeekday>): List<NthWeekday> = entries
+    .filter { it.n != 0 && it.n in -5..5 && it.weekday in 0..6 }
+    .distinct()
+    .sortedWith(compareBy({ it.weekday }, { it.n }))
+
 data class CalendarDocument(val calendars: List<CalendarDef>, val events: List<CalendarEvent>)
 
 fun emptyCalendar(): CalendarDocument = CalendarDocument(
@@ -244,6 +271,12 @@ fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
                 recurrenceInterval = obj.double("recurrenceInterval")?.takeIf { it == Math.floor(it) && it in 2.0..999.0 }?.toInt() ?: 0,
                 recurrenceDays = intList(obj.array("recurrenceDays"), 0, 6),
                 recurrenceMonthDays = intList(obj.array("recurrenceMonthDays"), 1, 31),
+                recurrenceNthWeekdays = cleanNthWeekdays(obj.array("recurrenceNthWeekdays")?.items.orEmpty().mapNotNull { item ->
+                    val entry = item as? JsonValue.Obj ?: return@mapNotNull null
+                    val n = entry.double("n")?.takeIf { it == Math.floor(it) }?.toInt() ?: return@mapNotNull null
+                    val weekday = entry.double("weekday")?.takeIf { it == Math.floor(it) }?.toInt() ?: return@mapNotNull null
+                    NthWeekday(n, weekday)
+                }),
             )
         }
         NoteMarkdownLoad.Ready(CalendarDocument(calendars, events))
@@ -263,6 +296,9 @@ private fun recurrenceFieldsJson(event: CalendarEvent): String = buildString {
     if (event.recurrence != "none" && event.recurrenceInterval >= 2) append(""","recurrenceInterval":${event.recurrenceInterval}""")
     if (event.recurrence == "weekly" && event.recurrenceDays.isNotEmpty()) append(""","recurrenceDays":[${event.recurrenceDays.joinToString(",")}]""")
     if (event.recurrence == "monthly" && event.recurrenceMonthDays.isNotEmpty()) append(""","recurrenceMonthDays":[${event.recurrenceMonthDays.joinToString(",")}]""")
+    if (event.recurrence == "monthly" && event.recurrenceNthWeekdays.isNotEmpty()) {
+        append(""","recurrenceNthWeekdays":[${event.recurrenceNthWeekdays.joinToString(",") { """{"n":${it.n},"weekday":${it.weekday}}""" }}]""")
+    }
 }
 
 fun parseCalendarMarkdown(markdown: String): CalendarDocument = when (val loaded = loadCalendarMarkdown(markdown)) {
@@ -1174,7 +1210,13 @@ fun occurrencesOn(event: CalendarEvent, day: java.time.LocalDate): Boolean {
                 day >= origin && java.time.temporal.ChronoUnit.DAYS.between(origin, day) % (7 * interval) == 0L
             }
         }
-        "monthly" -> if (event.recurrenceMonthDays.isEmpty()) {
+        "monthly" -> if (event.recurrenceNthWeekdays.isNotEmpty()) {
+            event.recurrenceNthWeekdays.any { entry ->
+                val firstMonths = if (java.time.LocalDate.of(startDay.year, startDay.month, nthWeekdayDay(startDay.year, startDay.monthValue, entry)) < startDay) interval else 0L
+                monthsBetween >= firstMonths && (monthsBetween - firstMonths) % interval == 0L &&
+                    day.dayOfMonth == nthWeekdayDay(day.year, day.monthValue, entry)
+            }
+        } else if (event.recurrenceMonthDays.isEmpty()) {
             monthsBetween % interval == 0L && day.dayOfMonth == clamped(startDay.dayOfMonth)
         } else {
             event.recurrenceMonthDays.any { monthDay ->

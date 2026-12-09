@@ -113,6 +113,37 @@ try {
   const sane = model.sanitizeCalendarDocument({ ...doc, events: [{ ...ownRecurring, recurrenceInterval: 'x', recurrenceDays: [9, 'a', 3] }] })
   assert.equal(sane.events[0].recurrenceInterval, undefined)
   assert.deepEqual(sane.events[0].recurrenceDays, [3])
+
+  // Beta8 #4: ordinal BYDAY on monthly rules (Google / Outlook "second Monday", "last Friday") keeps its dates.
+  {
+    const monthly = (start, rule, tz = 'Europe/Zurich') => wrap([
+      'BEGIN:VEVENT', `DTSTART;TZID=${tz}:${start}`, `DTEND;TZID=${tz}:${start.slice(0, 9)}${String(Number(start.slice(9, 11)) + 1).padStart(2, '0')}${start.slice(11)}`,
+      `RRULE:${rule}`, 'UID:nth@example.com', 'SUMMARY:Nth', 'END:VEVENT',
+    ])
+    const run = (text, from, to) => shown(importInto(doc, text).document, from, to)
+    assert.deepEqual(run(monthly('20260112T090000', 'FREQ=MONTHLY;BYDAY=2MO'), [2026, 0, 1], [2026, 4, 1]),
+      ['2026-01-12 09:00', '2026-02-09 09:00', '2026-03-09 09:00', '2026-04-13 09:00'], 'second Monday')
+    assert.deepEqual(run(monthly('20260130T090000', 'FREQ=MONTHLY;BYDAY=-1FR'), [2026, 0, 1], [2026, 5, 30]),
+      ['2026-01-30 09:00', '2026-02-27 09:00', '2026-03-27 09:00', '2026-04-24 09:00', '2026-05-29 09:00', '2026-06-26 09:00'], 'last Friday')
+    assert.deepEqual(run(monthly('20260329T100000', 'FREQ=MONTHLY;BYDAY=-1SU'), [2026, 2, 1], [2026, 10, 30]),
+      ['2026-03-29 10:00', '2026-04-26 10:00', '2026-05-31 10:00', '2026-06-28 10:00', '2026-07-26 10:00', '2026-08-30 10:00',
+        '2026-09-27 10:00', '2026-10-25 10:00', '2026-11-29 10:00'], 'last Sunday across both DST changes')
+    assert.deepEqual(run(monthly('20260112T090000', 'FREQ=MONTHLY;BYDAY=MO;BYSETPOS=2'), [2026, 0, 1], [2026, 3, 1]),
+      ['2026-01-12 09:00', '2026-02-09 09:00', '2026-03-09 09:00'], 'Outlook BYSETPOS form')
+    assert.deepEqual(run(monthly('20260112T090000', 'FREQ=MONTHLY;COUNT=3;BYDAY=2MO'), [2026, 0, 1], [2026, 11, 1]),
+      ['2026-01-12 09:00', '2026-02-09 09:00', '2026-03-09 09:00'], 'COUNT counts nth-weekday instances')
+    assert.deepEqual(run(monthly('20260105T090000', 'FREQ=MONTHLY;BYDAY=1MO,3MO'), [2026, 0, 1], [2026, 2, 1]),
+      ['2026-01-05 09:00', '2026-01-19 09:00', '2026-02-02 09:00', '2026-02-16 09:00'], 'two ordinals of one weekday')
+    const imported = importInto(doc, monthly('20260112T090000', 'FREQ=MONTHLY;BYDAY=2MO')).document.events[0]
+    assert.deepEqual(imported.recurrenceNthWeekdays, [{ n: 2, weekday: 1 }])
+    assert.match(ics.exportIcs({ ...doc, events: [imported] }), /RRULE:FREQ=MONTHLY;BYDAY=2MO/u, 'export round trip')
+    const again = importInto(doc, ics.exportIcs({ ...doc, events: [imported] })).document.events[0]
+    assert.deepEqual(again.recurrenceNthWeekdays, [{ n: 2, weekday: 1 }])
+    const last = importInto(doc, monthly('20260130T090000', 'FREQ=MONTHLY;BYDAY=-1FR')).document.events[0]
+    assert.match(ics.exportIcs({ ...doc, events: [last] }), /BYDAY=-1FR/u)
+    // A plain weekly BYDAY and a monthly rule without ordinal stay as before.
+    assert.equal(importInto(doc, monthly('20260112T090000', 'FREQ=MONTHLY')).document.events[0].recurrenceNthWeekdays, undefined)
+  }
   console.log('check-ics-import: ok')
 } finally {
   await server.close()
