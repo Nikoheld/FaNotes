@@ -41,12 +41,19 @@ const CONTROL_ID = /^[a-z][a-z0-9-]{1,31}$/
 const MAX_CONTROLS = 64
 const MODS = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const
 
+/** Splits `Ctrl+Shift+F5` into modifiers and main key; the plus key itself is a main key (`+`, `Ctrl++`). */
+const splitCombo = (value: string): { mods: string[]; main: string } => {
+  if (value === '+') return { mods: [], main: '+' }
+  if (value.endsWith('++')) return { mods: value.slice(0, -2).split('+'), main: '+' }
+  const parts = value.split('+')
+  return { mods: parts.slice(0, -1), main: parts[parts.length - 1] }
+}
+
 const sanitizeCombo = (value: unknown): string | null => {
   if (typeof value !== 'string' || value.length < 1 || value.length > 40) return null
-  const parts = value.split('+')
-  const main = parts[parts.length - 1]
+  const { mods, main } = splitCombo(value)
   if (!main || (MODS as readonly string[]).includes(main)) return null
-  return parts.slice(0, -1).every((part) => (MODS as readonly string[]).includes(part)) ? value : null
+  return mods.every((part) => (MODS as readonly string[]).includes(part)) ? value : null
 }
 
 const sanitizeMods = (value: unknown): string | null => {
@@ -169,9 +176,7 @@ export const comboFromKeyEvent = (event: KeyLike): string | null => {
 
 /** A plain printable key (no Ctrl, Alt or Meta): it must never fire while the user types. */
 export const isPlainTextCombo = (combo: string) => {
-  const parts = combo.split('+')
-  const main = parts[parts.length - 1]
-  const mods = parts.slice(0, -1)
+  const { mods, main } = splitCombo(combo)
   return !mods.includes('Ctrl') && !mods.includes('Alt') && !mods.includes('Meta') && (main.length === 1 || main === 'Space')
 }
 

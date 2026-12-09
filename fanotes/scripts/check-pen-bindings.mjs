@@ -147,6 +147,15 @@ try {
   assert.equal(bindings.comboFromKeyEvent(key({ key: 'Control', code: 'ControlLeft', ctrlKey: true })), null, 'a bare modifier is not a combo')
   assert.equal(bindings.comboFromKeyEvent(key({ key: 'Unidentified', code: 'F20' })), 'F20')
   assert.equal(bindings.comboFromKeyEvent(key({ key: ' ', code: 'Space' })), 'Space')
+  // The plus key (Ctrl+Plus is the usual zoom-in key of a tablet's express key) must survive the settings sanitizer and stay a typing key.
+  for (const combo of ['+', 'Ctrl++', 'Ctrl+Shift++']) {
+    assert.deepEqual(bindings.sanitizeTrigger({ kind: 'key', combo }), { kind: 'key', combo }, `${combo} is kept by the renderer sanitizer`)
+    assert.deepEqual(packaged.sanitizePenBindings({ profiles: { 'wacom-intuos-pro-m': { triggers: { 'express-1': { kind: 'key', combo } } } } }).profiles['wacom-intuos-pro-m'].triggers['express-1'], { kind: 'key', combo }, `${combo} is kept by the packaged sanitizer`)
+  }
+  assert.equal(bindings.comboFromKeyEvent(key({ key: '+', code: 'Equal', ctrlKey: true })), 'Ctrl++')
+  assert.equal(bindings.isPlainTextCombo('+'), true, 'a bare plus is a typing key')
+  assert.equal(bindings.isPlainTextCombo('Ctrl++'), false)
+  for (const combo of ['Ctrl+', '+Ctrl', 'Ctrl+++', '++']) assert.equal(bindings.sanitizeTrigger({ kind: 'key', combo }), null, `${combo} stays rejected`)
   assert.ok(bindings.isPlainTextCombo('B') && bindings.isPlainTextCombo('Shift+B') && bindings.isPlainTextCombo('Space'))
   assert.ok(!bindings.isPlainTextCombo('Ctrl+B') && !bindings.isPlainTextCombo('F5') && !bindings.isPlainTextCombo('Alt+Left'))
   const wheel = bindings.wheelTriggerFromEvent({ deltaY: -120, deltaX: 0, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false })
