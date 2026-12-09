@@ -133,5 +133,9 @@ class ProfileApiTest {
         assertEquals("GET", seen[1].method)
         assertNull(fetchPublicProfile(ShareTransport { error("no request") }, "admin"))
         assertFailsWith<ProfileException> { fetchPublicProfile(ShareTransport { ShareHttpResponse(500, "") }, "anna") }
+        // A captive portal answers 200 with HTML: not a definitive "not public".
+        assertFailsWith<ProfileException> { fetchPublicProfile(ShareTransport { ShareHttpResponse(200, "<html><body>Login</body></html>") }, "anna") }
+        assertFailsWith<ProfileException> { fetchPublicProfile(ShareTransport { ShareHttpResponse(200, "[1,2]") }, "anna") }
+        assertNull(fetchPublicProfile(ShareTransport { ShareHttpResponse(200, "{\"public\":false}") }, "anna"))
     }
 }
