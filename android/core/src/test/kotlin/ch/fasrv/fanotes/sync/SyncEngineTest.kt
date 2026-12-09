@@ -1137,6 +1137,118 @@ class SyncEngineTest {
         }
     }
 
+    /** A transport that lets [tamper] rewrite what the real in-memory server answers (a malicious or buggy server). */
+    private fun tampering(server: MemorySyncServer, tamper: suspend (SyncHttpRequest, SyncHttpResponse) -> SyncHttpResponse) =
+        SyncApi(SyncTransport { request -> tamper(request, server.execute(request)) })
+
+    private fun blobAnswer(like: SyncHttpResponse, blob: ByteArray) = SyncHttpResponse(
+        200,
+        like.headers + ("x-fanotes-sha256" to sha256Hex(blob)),
+        blob,
+    )
+
+    @Test
+    fun aContentBlobServedInPlaceOfItsMetadataBlobIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("swap-a")
+        val hostC = MemoryHost("swap-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineC = engine(tampering(server) { request, response ->
+            if (request.method == "GET" && Regex("/files/[0-9a-f]{64}$").containsMatchIn(request.url) && response.status == 200) {
+                // Same key and same AAD: the metadata blob decrypts fine, but its SHA-256 is not the one the metadata names.
+                blobAnswer(response, java.util.Base64.getDecoder().decode(response.headers["x-fanotes-meta"].orEmpty()))
+            } else response
+        }, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "secret one\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "nothing written from a swapped blob")
+        } finally {
+            engineA.close()
+            engineC.close()
+        }
+    }
+
+    @Test
+    fun aContentBlobServedAsTheMetadataIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("swapmeta-a")
+        val hostC = MemoryHost("swapmeta-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        var tampered = 0
+        val engineC = engine(tampering(server) { request, response ->
+            if (request.method == "GET" && request.url.contains("/changes") && response.status == 200) {
+                val body = response.body.decodeToString()
+                val id = Regex("\"id\":\"([0-9a-f]{64})\"").find(body)?.groupValues?.get(1)
+                if (id != null) {
+                    val file = server.execute(SyncHttpRequest("GET", request.url.substringBefore("/changes") + "/files/" + id, request.headers, null))
+                    tampered += 1
+                    val swapped = body.replace(Regex("\"meta\":\"[^\"]*\""), "\"meta\":\"" + java.util.Base64.getEncoder().encodeToString(file.body) + "\"")
+                    SyncHttpResponse(response.status, response.headers, swapped.encodeToByteArray())
+                } else response
+            } else response
+        }, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "secret two\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(tampered > 0, "the change list was tampered")
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "nothing written from a swapped meta")
+        } finally {
+            engineA.close()
+            engineC.close()
+        }
+    }
+
+    @Test
+    fun anOlderVersionsContentNextToTheCurrentMetadataIsNeverWritten() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("old-a")
+        val hostB = MemoryHost("old-b")
+        val hostC = MemoryHost("old-c")
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        var oldBlob: ByteArray? = null
+        var replay = false
+        val replaying = tampering(server) { request, response ->
+            val isDownload = request.method == "GET" && Regex("/files/[0-9a-f]{64}$").containsMatchIn(request.url) && response.status == 200
+            if (isDownload && oldBlob == null) oldBlob = response.body
+            if (isDownload && replay) blobAnswer(response, oldBlob!!) else response
+        }
+        val engineB = engine(replaying, hostB, "Tablet B")
+        val engineC = engine(replaying, hostC, "Tablet C")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/N.md", "version one\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("version one\n", hostB.read("Notes/N.md").decodeToString())
+            assertTrue(oldBlob != null)
+            hostA.put("Notes/N.md", "version two, newer\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            replay = true
+            engineB.syncNow()
+            assertEquals("version one\n", hostB.read("Notes/N.md").decodeToString(), "no rollback or corruption")
+            engineC.loginAndSettle("ada@example.com", "correct horse")
+            engineC.syncNow()
+            assertTrue(synchronized(hostC.files) { hostC.files.isEmpty() }, "old content under new metadata is not written")
+            replay = false
+            engineB.syncNow()
+            engineC.syncNow()
+            assertEquals("version two, newer\n", hostB.read("Notes/N.md").decodeToString())
+            assertEquals("version two, newer\n", hostC.read("Notes/N.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
+            engineC.close()
+        }
+    }
+
     @Test
     fun aDamagedRemoteBlobIsSkippedWhileTheRestOfThePullAndThePushRun() = runBlocking {
         val server = MemorySyncServer()

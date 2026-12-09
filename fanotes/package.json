@@ -471,6 +471,7 @@
     "check:sync-session-live": "node scripts/check-sync-session-live.mjs",
     "check:sync-clear": "node scripts/check-sync-clear.mjs",
     "check:sync-write-cas": "node scripts/check-sync-write-cas.mjs",
+    "check:sync-meta-match": "node scripts/check-sync-meta-match.mjs",
     "check:sync-share-merge": "node scripts/check-sync-share-merge.mjs",
     "check:sync-share-directory": "node scripts/check-sync-share-directory.mjs",
     "check:sync-session-pack": "node scripts/check-sync-session-pack.mjs",
