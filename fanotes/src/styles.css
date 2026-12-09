@@ -2655,8 +2655,11 @@ html.is-printing .pdf-form-layer { display: none !important; }
 .cm-table-shell { position: relative; display: block; margin: .55em 0 1.1em; padding-bottom: 6px; font-family: var(--ui-font); font-size: .95em; line-height: 1.45; color: var(--text); }
 .cm-table-body { position: relative; display: flex; align-items: stretch; gap: 6px; }
 .cm-table-scroll { min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: color-mix(in srgb, var(--panel-strong) 40%, transparent); overscroll-behavior-x: contain; }
-.cm-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; }
-.cm-table th, .cm-table td { min-width: 5.5em; max-width: 26em; height: 2.5em; padding: 8px 14px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; outline: none; cursor: text; caret-color: var(--accent); }
+.cm-table { width: 100%; min-width: min-content; border-collapse: separate; border-spacing: 0; table-layout: auto; }
+.cm-table th, .cm-table td { min-width: 5.5em; height: 2.5em; padding: 8px 14px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; outline: none; cursor: text; caret-color: var(--accent); }
+.cm-table th.is-editing, .cm-table td.is-editing { white-space: pre-wrap; }
+.cm-table th.is-selected, .cm-table td.is-selected { background: color-mix(in srgb, var(--accent) 22%, var(--panel-strong)) !important; }
+.cm-table.is-ranging ::selection { background: transparent; }
 .cm-table th:last-child, .cm-table td:last-child { border-right: 0; }
 .cm-table tbody tr:last-child td { border-bottom: 0; }
 .cm-table th { font-weight: 700; background: color-mix(in srgb, var(--accent) 9%, var(--panel-strong)); border-bottom: 1.5px solid var(--border-strong); }

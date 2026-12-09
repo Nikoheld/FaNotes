@@ -115,6 +115,7 @@
     "check:packaged-i18n": "node scripts/check-packaged-i18n.cjs",
     "check:markdown": "node scripts/check-markdown.mjs",
     "check:markdown-table": "node scripts/check-markdown-table.mjs",
+    "check:table-writing": "node scripts/check-table-writing-electron.mjs",
     "check:note-text-markdown": "node scripts/check-note-text-markdown.mjs",
     "check:text-field-toolbar": "node scripts/check-text-field-toolbar.mjs",
     "check:text-field-zoom": "node scripts/check-text-field-zoom.mjs",

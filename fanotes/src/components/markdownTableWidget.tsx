@@ -34,7 +34,7 @@ import {
   type TableBlock,
   type TableModel,
 } from '../lib/markdownTable'
-import { renderInlineMarkdown, tabularText, type InlineRenderContext } from '../lib/markdownTableDom'
+import { cellEditText, cellRawToEdit, domPositionAt, editOffsetOf, renderInlineMarkdown, tabularText, type InlineRenderContext } from '../lib/markdownTableDom'
 
 import { docFlags } from '../lib/cmDocFlags'
 import { windowIsInactive } from '../lib/windowFocus'
@@ -120,11 +120,8 @@ function TableToolbar({ state, actions }: { state: ToolbarState; actions: Toolba
 
 const caretOffset = (cell: HTMLElement) => {
   const selection = cell.ownerDocument.getSelection()
-  if (!selection || selection.rangeCount === 0 || !cell.contains(selection.anchorNode)) return null
-  const range = cell.ownerDocument.createRange()
-  range.selectNodeContents(cell)
-  range.setEnd(selection.anchorNode!, selection.anchorOffset)
-  return range.toString().length
+  if (!selection || selection.rangeCount === 0 || !selection.anchorNode || !cell.contains(selection.anchorNode)) return null
+  return editOffsetOf(cell, selection.anchorNode, selection.anchorOffset)
 }
 
 const placeCaret = (cell: HTMLElement, offset: number | 'end' | 'all') => {
@@ -132,19 +129,21 @@ const placeCaret = (cell: HTMLElement, offset: number | 'end' | 'all') => {
   const selection = doc.getSelection()
   if (!selection) return
   const range = doc.createRange()
-  const text = cell.firstChild
-  if (offset === 'all' || !text) {
+  if (offset === 'all' || cell.childNodes.length === 0) {
     range.selectNodeContents(cell)
   } else if (offset === 'end') {
     range.selectNodeContents(cell)
     range.collapse(false)
   } else {
-    range.setStart(text, Math.min(offset, text.textContent?.length ?? 0))
+    const at = domPositionAt(cell, offset)
+    range.setStart(at.node, at.offset)
     range.collapse(true)
   }
   selection.removeAllRanges()
   selection.addRange(range)
 }
+
+type CellRange = { row1: number; column1: number; row2: number; column2: number }
 
 class TableController {
   readonly dom: ControllerHost
@@ -157,6 +156,9 @@ class TableController {
   private active = { row: 0, column: 0 }
   private editing: HTMLTableCellElement | null = null
   private destroyed = false
+  private range: CellRange | null = null
+  private dragFrom: { row: number; column: number } | null = null
+  private readonly onDocumentMouseUp = () => { this.dragFrom = null }
 
   constructor(
     private readonly view: EditorView,
@@ -202,6 +204,12 @@ class TableController {
     this.dom.addEventListener('input', (event) => this.onInput(event))
     this.dom.addEventListener('keydown', (event) => this.onKeyDown(event))
     this.dom.addEventListener('paste', (event) => this.onPaste(event))
+    this.dom.addEventListener('copy', (event) => this.onCopy(event, false))
+    this.dom.addEventListener('cut', (event) => this.onCopy(event, true))
+    this.dom.addEventListener('mousedown', (event) => this.onMouseDown(event))
+    this.dom.addEventListener('mouseover', (event) => this.onMouseOver(event))
+    this.dom.addEventListener('selectstart', (event) => { if (this.range) event.preventDefault() })
+    doc.addEventListener('mouseup', this.onDocumentMouseUp)
     this.dom.addEventListener('dragstart', (event) => event.preventDefault())
     this.render()
   }
@@ -213,6 +221,7 @@ class TableController {
   destroy() {
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.destroyed = true
+    this.dom.ownerDocument.removeEventListener('mouseup', this.onDocumentMouseUp)
     const root = this.root
     // React refuses to unmount while it is rendering; defer to a task.
     window.setTimeout(() => root.unmount(), 0)
@@ -225,11 +234,34 @@ class TableController {
     if (!parsed) return
     if (this.timer !== null) { window.clearTimeout(this.timer); this.timer = null }
     const hadFocus = this.dom.contains(this.dom.ownerDocument.activeElement)
+    const before = this.model
     this.docText = source
     this.model = parsed
     this.editing = null
     this.render()
-    if (hadFocus) this.focusCell(Math.min(this.active.row, tableRowCount(parsed) - 1), Math.min(this.active.column, tableColumnCount(parsed) - 1), 'end')
+    if (!hadFocus) return
+    // Undo / redo: put the caret where the text changed, not at the end of whatever cell was active.
+    const changed = this.firstChange(before, parsed)
+    if (changed) this.focusCell(changed.row, changed.column, changed.offset)
+    else this.focusCell(Math.min(this.active.row, tableRowCount(parsed) - 1), Math.min(this.active.column, tableColumnCount(parsed) - 1), 'end')
+  }
+
+  /** First cell whose text differs, with the caret offset at the end of the changed stretch. */
+  private firstChange(before: TableModel, after: TableModel): { row: number; column: number; offset: number } | null {
+    const rows = Math.min(tableRowCount(before), tableRowCount(after))
+    const columns = Math.min(tableColumnCount(before), tableColumnCount(after))
+    for (let row = 0; row < rows; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        const old = cellRawToEdit(getCell(before, row, column))
+        const next = cellRawToEdit(getCell(after, row, column))
+        if (old === next) continue
+        let suffix = 0
+        const prefix = (() => { let at = 0; while (at < old.length && at < next.length && old[at] === next[at]) at += 1; return at })()
+        while (suffix < old.length - prefix && suffix < next.length - prefix && old[old.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix += 1
+        return { row, column, offset: next.length - suffix }
+      }
+    }
+    return null
   }
 
   // ---- rendering -----------------------------------------------------------
@@ -244,6 +276,8 @@ class TableController {
     const editable = this.editable
     this.table.replaceChildren()
     this.cells = []
+    this.range = null
+    this.table.classList.remove('is-ranging')
     const make = (row: number) => {
       const tr = doc.createElement('tr')
       const line: HTMLTableCellElement[] = []
@@ -409,10 +443,11 @@ class TableController {
     if (!hit) return
     this.active = { row: hit.row, column: hit.column }
     if (this.editing !== hit.cell && this.editable) {
-      const raw = getCell(this.model, hit.row, hit.column)
+      const raw = cellRawToEdit(getCell(this.model, hit.row, hit.column))
       this.editing = hit.cell
+      hit.cell.classList.add('is-editing')
       // Plain cells keep the caret where it was clicked; formatted ones switch to their Markdown source.
-      if (hit.cell.textContent !== raw) {
+      if (cellEditText(hit.cell) !== raw) {
         hit.cell.textContent = raw
         placeCaret(hit.cell, 'end')
       }
@@ -428,6 +463,7 @@ class TableController {
     this.commit(false)
     if (this.editing === hit.cell) {
       this.editing = null
+      hit.cell.classList.remove('is-editing')
       if (this.cells[hit.row]?.[hit.column] === hit.cell) this.showRendered(hit.cell, hit.row, hit.column)
     }
   }
@@ -435,7 +471,7 @@ class TableController {
   private onInput(event: Event) {
     const hit = this.cellOf(event.target)
     if (!hit || !this.editable) return
-    this.model = setCell(this.model, hit.row, hit.column, escapeTableCell(hit.cell.textContent ?? ''))
+    this.model = setCell(this.model, hit.row, hit.column, escapeTableCell(cellEditText(hit.cell)))
     this.schedule()
   }
 
@@ -454,6 +490,10 @@ class TableController {
     const rows = tableRowCount(this.model)
     const columns = tableColumnCount(this.model)
     const stop = () => { event.preventDefault(); event.stopPropagation() }
+    if (this.range) {
+      if ((key === 'Delete' || key === 'Backspace') && !mod) { stop(); this.clearRangeCells(); return }
+      if (!mod && key !== 'Shift' && key !== 'Control' && key !== 'Meta' && key !== 'Alt') this.setRange(null)
+    }
     if (mod && !event.altKey) {
       const lower = key.toLowerCase()
       if (lower === 'z' || lower === 'y') {
@@ -486,7 +526,7 @@ class TableController {
     }
     if (key === 'Enter') {
       stop()
-      if (event.shiftKey) { cell.ownerDocument.execCommand('insertText', false, '<br>'); return }
+      if (event.shiftKey) { cell.ownerDocument.execCommand('insertText', false, '\n'); return }
       if (row < rows - 1) this.focusCell(row + 1, column, 'all')
       else this.change(insertRow(this.model, rows), { row: rows, column })
       return
@@ -495,7 +535,7 @@ class TableController {
     const selection = cell.ownerDocument.getSelection()
     if (!selection?.isCollapsed || event.shiftKey || event.altKey) return
     const offset = caretOffset(cell) ?? 0
-    const length = cell.textContent?.length ?? 0
+    const length = cellEditText(cell).length
     if (key === 'ArrowLeft' && offset === 0) {
       if (column > 0) { stop(); this.focusCell(row, column - 1, 'end') }
       else if (row > 0) { stop(); this.focusCell(row - 1, columns - 1, 'end') }
@@ -510,10 +550,14 @@ class TableController {
       const range = selection.rangeCount ? selection.getRangeAt(0) : null
       const caret = range?.getClientRects()[0] ?? range?.getBoundingClientRect()
       const box = cell.getBoundingClientRect()
-      const slack = 22
+      // Only the first / last visual line of a wrapped cell counts as the edge.
+      const style = cell.ownerDocument.defaultView?.getComputedStyle(cell)
+      const line = (caret && caret.height > 0 ? caret.height : 20) * 0.8
+      const padTop = Number.parseFloat(style?.paddingTop ?? '') || 0
+      const padBottom = Number.parseFloat(style?.paddingBottom ?? '') || 0
       const edge = key === 'ArrowUp'
-        ? !caret || caret.height === 0 || caret.top - box.top < slack
-        : !caret || caret.height === 0 || box.bottom - caret.bottom < slack
+        ? !caret || caret.height === 0 || caret.top - (box.top + padTop) < line
+        : !caret || caret.height === 0 || (box.bottom - padBottom) - caret.bottom < line
       if (!edge) return
       stop()
       if (key === 'ArrowUp') {
@@ -527,6 +571,93 @@ class TableController {
     }
   }
 
+  // ---- selecting across cells ----------------------------------------------
+
+  private setRange(next: CellRange | null) {
+    this.range = next
+    this.table.classList.toggle('is-ranging', Boolean(next))
+    for (const line of this.cells) for (const cell of line) cell.classList.remove('is-selected')
+    if (!next) return
+    const [row1, row2] = [Math.min(next.row1, next.row2), Math.max(next.row1, next.row2)]
+    const [column1, column2] = [Math.min(next.column1, next.column2), Math.max(next.column1, next.column2)]
+    for (let row = row1; row <= row2; row += 1) for (let column = column1; column <= column2; column += 1) this.cells[row]?.[column]?.classList.add('is-selected')
+  }
+
+  /** Keeps a harmless native selection in the anchor cell so copy / cut / paste events still reach the table. */
+  private holdFocusIn(row: number, column: number) {
+    const cell = this.cells[row]?.[column]
+    if (!cell) return
+    if (this.dom.ownerDocument.activeElement !== cell) cell.focus({ preventScroll: true })
+    placeCaret(cell, 'all')
+  }
+
+  private onMouseDown(event: MouseEvent) {
+    if (event.button !== 0) return
+    const hit = this.cellOf(event.target)
+    if (!hit) return
+    if (event.shiftKey && this.dom.contains(this.dom.ownerDocument.activeElement) && (this.active.row !== hit.row || this.active.column !== hit.column)) {
+      event.preventDefault()
+      const from = this.range ? { row: this.range.row1, column: this.range.column1 } : this.active
+      this.setRange({ row1: from.row, column1: from.column, row2: hit.row, column2: hit.column })
+      this.holdFocusIn(from.row, from.column)
+      return
+    }
+    this.setRange(null)
+    this.dragFrom = { row: hit.row, column: hit.column }
+  }
+
+  private onMouseOver(event: MouseEvent) {
+    if (!this.dragFrom || (event.buttons & 1) === 0) { this.dragFrom = null; return }
+    const hit = this.cellOf(event.target)
+    if (!hit) return
+    const from = this.dragFrom
+    if (hit.row === from.row && hit.column === from.column) {
+      if (this.range) this.setRange(null)
+      return
+    }
+    this.setRange({ row1: from.row, column1: from.column, row2: hit.row, column2: hit.column })
+    this.active = { row: from.row, column: from.column }
+    this.holdFocusIn(from.row, from.column)
+  }
+
+  private rangeBounds() {
+    const range = this.range
+    if (!range) return null
+    return {
+      row1: Math.min(range.row1, range.row2),
+      row2: Math.max(range.row1, range.row2),
+      column1: Math.min(range.column1, range.column2),
+      column2: Math.max(range.column1, range.column2),
+    }
+  }
+
+  private clearRangeCells() {
+    const bounds = this.rangeBounds()
+    if (!bounds || !this.editable) return
+    let next = this.model
+    for (let row = bounds.row1; row <= bounds.row2; row += 1) for (let column = bounds.column1; column <= bounds.column2; column += 1) next = setCell(next, row, column, '')
+    this.change(next, { row: bounds.row1, column: bounds.column1 })
+  }
+
+  private onCopy(event: ClipboardEvent, cut: boolean) {
+    const bounds = this.rangeBounds()
+    if (!bounds || !event.clipboardData) return
+    event.preventDefault()
+    event.stopPropagation()
+    const field = (raw: string) => {
+      const value = raw.replace(/\\\|/gu, '|').replace(/<br\s*\/?>/giu, '\n')
+      return /[\t\n"]/u.test(value) ? `"${value.replace(/"/gu, '""')}"` : value
+    }
+    const lines: string[] = []
+    for (let row = bounds.row1; row <= bounds.row2; row += 1) {
+      const values: string[] = []
+      for (let column = bounds.column1; column <= bounds.column2; column += 1) values.push(field(getCell(this.model, row, column)))
+      lines.push(values.join('\t'))
+    }
+    event.clipboardData.setData('text/plain', lines.join('\n'))
+    if (cut) this.clearRangeCells()
+  }
+
   private onPaste(event: ClipboardEvent) {
     const hit = this.cellOf(event.target)
     if (!hit || !this.editable) return
@@ -535,11 +666,13 @@ class TableController {
     const text = event.clipboardData?.getData('text/plain') ?? ''
     const grid = tabularText(text)
     if (grid && (grid.length > 1 || grid[0].length > 1)) {
-      const next = fillCells(this.model, hit.row, hit.column, grid)
-      this.change(next, { row: hit.row, column: hit.column })
+      const origin = this.range ? { row: Math.min(this.range.row1, this.range.row2), column: Math.min(this.range.column1, this.range.column2) } : hit
+      const next = fillCells(this.model, origin.row, origin.column, grid)
+      this.change(next, { row: origin.row, column: origin.column })
       return
     }
-    hit.cell.ownerDocument.execCommand('insertText', false, text.replace(/\s*\r?\n\s*/gu, ' '))
+    if (this.range) this.setRange(null)
+    hit.cell.ownerDocument.execCommand('insertText', false, text.replace(/\r\n?/gu, '\n').replace(/\n+$/u, ''))
   }
 }
 
