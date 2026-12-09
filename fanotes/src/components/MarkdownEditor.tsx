@@ -1145,8 +1145,8 @@ const selectionBeforeKey = EditorView.domEventHandlers({
     if (!selection || selection.rangeCount !== 0 || !view.hasFocus) return false
     view.focus()
     traceHandoff(`key ${event.key} without a selection, after focus: ${selection.rangeCount}`)
-    if (selection.rangeCount !== 0) return false
-    // Still nowhere for the browser to insert: type a plain character ourselves rather than lose it.
+    // The browser picks the insertion target before the keydown handlers run, so a selection set only now does not rescue
+    // this key (it is dropped without a beforeinput): type a plain character ourselves rather than lose it.
     if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || view.state.readOnly) return false
     event.preventDefault()
     view.dispatch(view.state.replaceSelection(event.key), { userEvent: 'input.type', scrollIntoView: true })
