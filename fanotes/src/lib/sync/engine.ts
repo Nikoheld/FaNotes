@@ -3409,6 +3409,11 @@ export class SyncEngine {
       if (!this.acceptsPath(path) || waiting.has(base.id)) continue
       const remote = server.get(base.id)
       if (remote && !remote.deleted && remote.revision >= base.revision) continue
+      // A tombstone the pull has not listed yet (another device deleted or renamed the note after this cycle's pull)
+      // is not "missing on the server": the next pull applies it (an unchanged note goes, an edited one is kept and
+      // uploaded again). Forgetting the base here made the push put the unchanged copy back on top of the tombstone,
+      // and the deleted note came back on every device.
+      if (remote?.deleted && remote.revision > base.revision && remote.revision > this.state.cursor) continue
       if (this.isPendingDelete(path)) continue
       delete this.state.files[path]
       reset += 1

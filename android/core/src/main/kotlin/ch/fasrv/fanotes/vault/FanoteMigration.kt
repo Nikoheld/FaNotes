@@ -289,8 +289,38 @@ class FanoteMigration(
         // A worksheet picture that more than one note shows is copied into each archive and stays in the vault: moving
         // it into the first archive would leave the other notes without it.
         val shown = items.flatMap { item -> item.legacy.keys.filter { it.startsWith(WORKSHEETS_DIR) } }.groupingBy { it }.eachCount()
-        return items.map { item -> item.copy(moved = item.moved.filter { (shown[it] ?: 0) <= 1 }) }
+        // Worksheets are stored by id, so a note outside the plan (an excluded root, the shared inbox, a note whose
+        // family has an unusable entry name) may show the same files: those stay in the vault too.
+        val outside = if (items.any { item -> item.moved.any { it.startsWith(WORKSHEETS_DIR) } }) legacyWorksheetReaders(index) else null
+        return items.map { item ->
+            item.copy(moved = item.moved.filter { (shown[it] ?: 0) <= 1 && !shownOutside(outside, it, item.legacy.keys) })
+        }
     }
+
+    /** Notes of the vault that still show a worksheet: worksheet file -> note paths (`"*"` = a note could not be read). */
+    private fun legacyWorksheetReaders(index: Map<String, List<String>>): Map<String, Set<String>> {
+        val readers = HashMap<String, MutableSet<String>>()
+        fun add(file: String, note: String) { readers.getOrPut(file) { HashSet() }.add(note) }
+        for (entry in io.walkFiles()) {
+            val path = entry.path
+            if (path.split('/').any { it.startsWith(".") }) continue
+            if (path.split('/').dropLast(1).any { it.endsWith(".story", ignoreCase = true) }) continue
+            if (extensionOf(path) !in NOTE_EXTENSIONS) continue
+            val family = runCatching { legacyFamilyFor(io, path, index) }.getOrNull()
+            val readable = family != null && listOfNotNull(family.markdown, family.famd).all { io.readHead(it, 1)?.bytes != null }
+            if (!readable) {
+                // Unreadable counts as showing everything: nothing is removed on a guess.
+                for (files in index.values) for (file in files) add(file, path)
+                continue
+            }
+            for (file in family!!.worksheets) add(file, path)
+        }
+        return readers
+    }
+
+    /** True when a legacy note that is not one of [own] (the converted family's files) shows worksheet [file]. */
+    private fun shownOutside(readers: Map<String, Set<String>>?, file: String, own: Collection<String>): Boolean =
+        readers != null && (readers[file]?.any { it !in own } ?: false)
 
     private fun mirrors(prosePath: String, famdPath: String): Boolean {
         val prose = io.readHead(prosePath, 8 * 1024 * 1024)?.bytes?.decodeToString()?.replace("\r\n", "\n")?.trim() ?: return false
@@ -411,8 +441,12 @@ class FanoteMigration(
             update(item)
         }
         if (item.state == MigrationItemState.VERIFIED) {
+            // Re-read the vault once a note with worksheet files is about to lose them: a note converted or edited since
+            // the plan may change who still shows a file.
+            val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) && io.exists(it) }) legacyWorksheetReaders(worksheetIndex(io)) else null
             for (file in item.moved) {
                 if (!io.exists(file)) continue
+                if (file.startsWith(WORKSHEETS_DIR) && shownOutside(readers, file, item.legacy.keys)) continue
                 // Only a file still holding the converted bytes is removed; a newer edit stays (a straggler later).
                 if (sha(file) == item.legacy[file]) {
                     // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.

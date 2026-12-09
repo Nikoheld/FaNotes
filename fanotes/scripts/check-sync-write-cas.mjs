@@ -97,6 +97,8 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
     if (device.slowPut && (init.method ?? 'GET') === 'PUT') await new Promise((resolve) => setTimeout(resolve, device.slowPut))
     const response = await nodeFetch(input, init)
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
+    // Something another device does after the server answered this request and before this device goes on.
+    await device.afterResponse?.(url, init)
     // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
     if ((init.method ?? 'GET') === 'PUT' && device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
     return response
@@ -318,6 +320,62 @@ await check('engine: a state file that cannot be saved is reported once in the s
   const lines = a.engine.getState().log.filter((entry) => entry.level === 'error' && /Sync-Zustand/u.test(entry.text))
   assert.equal(lines.length, 1, 'one error line, not one per failed save')
   assert.ok(lines[0].text.includes('disk full'), 'it names the cause')
+})
+
+// ── The reconcile after a start or an offline spell: a delete that lands between the pull and the reconcile ──
+// The pull listed the changes, then another device deleted (or renamed away) a note, then the reconcile listed the
+// server's table and found that note deleted there. It took that for "missing on the server", forgot the note's base
+// and the push uploaded the unchanged local copy on top of the tombstone: the deleted note came back on every device.
+await check('engine: a note deleted elsewhere between the pull and the reconcile is not put back on the server', async () => {
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  a.put('Weg.md', 'geloescht auf dem Laptop\n')
+  a.put('Bleibt.md', 'bleibt\n')
+  await a.sync()
+  await b.sync()
+  assert.equal(b.text('Weg.md'), 'geloescht auf dem Laptop\n')
+  // B's next cycle reconciles (as after every start and every offline spell). Right after its pull listed the
+  // changes, A deletes the note.
+  let injected = 0
+  b.afterResponse = async (url, init) => {
+    if (injected || (init.method ?? 'GET') !== 'GET' || !/\/changes\?since=/u.test(url)) return
+    injected += 1
+    a.files.delete('Weg.md')
+    a.engine.markDeleted('Weg.md')
+    await a.sync()
+  }
+  const mark = log.length
+  await b.engine.retryFailed()
+  await b.engine.flushMergeBases()
+  b.afterResponse = null
+  assert.equal(injected, 1, 'the delete landed between the pull and the reconcile')
+  assert.equal(puts(mark, b), 0, 'B did not upload the deleted note again')
+  await b.sync()
+  await a.sync()
+  await b.sync()
+  assert.equal(a.text('Weg.md'), null, 'the note stays deleted on the device that deleted it')
+  assert.equal(b.text('Weg.md'), null, 'the delete arrived on the other device')
+  assert.equal(a.text('Bleibt.md'), 'bleibt\n')
+  assert.equal(b.text('Bleibt.md'), 'bleibt\n')
+  // An edit made here before the delete arrived still wins over it (unchanged behaviour).
+  a.put('Edit.md', 'eins\n')
+  await a.sync()
+  await b.sync()
+  b.put('Edit.md', 'eins\nzwei von B\n')
+  injected = 0
+  b.afterResponse = async (url, init) => {
+    if (injected || (init.method ?? 'GET') !== 'GET' || !/\/changes\?since=/u.test(url)) return
+    injected += 1
+    a.files.delete('Edit.md')
+    a.engine.markDeleted('Edit.md')
+    await a.sync()
+  }
+  await b.engine.retryFailed()
+  b.afterResponse = null
+  assert.equal(injected, 1)
+  await b.sync()
+  await a.sync()
+  assert.equal(b.text('Edit.md'), 'eins\nzwei von B\n', 'the edit is kept here')
+  assert.equal(a.text('Edit.md'), 'eins\nzwei von B\n', 'and comes back to the device that deleted the older version')
 })
 
 await check('engine: a state file that cannot be saved does not become an unhandled rejection', async () => {
