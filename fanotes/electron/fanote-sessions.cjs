@@ -781,8 +781,21 @@ class FanoteSessions {
     if (packedPreview && (!currentPreview || Buffer.compare(currentPreview, Buffer.from(packedPreview.buffer, packedPreview.byteOffset, packedPreview.byteLength)) !== 0)) {
       updates.set(ENTRY.preview, packedPreview)
     }
+    // An entry taken from the other side is only written when the working copy still is what was packed. A file the
+    // editor wrote while the archive was being written is newer than the merge: it stays, the session stays dirty and
+    // the next pack sees it as a local change on top of the (now merged) base, so it wins.
+    const packedState = asStateMap(state)
+    const written = new Set()
     for (const [name, data] of updates) {
       const target = entryTarget(session.entriesDir, name)
+      if (name !== ENTRY.preview) {
+        const info = await fsp.lstat(target).then((stat) => (stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino } : null), () => null)
+        if (!sameFileState(new Map(info ? [[name, info]] : []), new Map(packedState.has(name) ? [[name, packedState.get(name)]] : []))) {
+          this.log('fanote: an entry changed while packing; keeping the newer working copy', { archivePath: session.archivePath })
+          continue
+        }
+      }
+      written.add(name)
       if (!data) {
         await fsp.rm(target, { force: true })
         continue
@@ -813,7 +826,7 @@ class FanoteSessions {
     }
     const current = await walkFiles(session.entriesDir)
     // Our own updates changed some files on purpose; any other difference is an edit made while packing.
-    const untouched = (map) => new Map([...map].filter(([name]) => !updates.has(name)))
+    const untouched = (map) => new Map([...map].filter(([name]) => !written.has(name)))
     const editedSince = !sameFileState(untouched(current), untouched(state))
     session.fileState = fileStateObject(current)
     session.dirty = editedSince
