@@ -100,6 +100,17 @@ data class ProfileState(
 )
 
 /** The result of a slow request, with the username as it was typed while the request ran (not the snapshot taken before). */
+/**
+ * Folds the result of the profile page check into the state. Only a definitive answer from the server
+ * (page found, or 404 / not public) may change the stored switch; an unreachable server or an error
+ * response keeps the last known state and shows a short hint.
+ */
+internal fun applyOverviewFetch(current: ProfileState, result: Result<PublicProfile?>): ProfileState {
+    if (result.isFailure) return current.copy(message = "Das Profil konnte nicht geprüft werden. Der letzte Stand bleibt erhalten.")
+    val overview = result.getOrNull()
+    return current.copy(overview = overview, public = if (overview == null) false else current.public)
+}
+
 internal fun keepTypedUsername(result: ProfileState, current: ProfileState): ProfileState = result.copy(username = current.username)
 
 /**
@@ -325,9 +336,10 @@ class ShareService(context: Context, private val graph: AppGraph) {
         val name = normalizeUsername(draft.username) ?: return
         if (!draft.claimed) return
         scope.launch {
-            val overview = runCatching { fetchPublicProfile(transport, name) }.getOrNull()
-            profile.value = profile.value.copy(overview = overview)
-            if (overview == null && draft.public) saveProfile(profile.value.copy(public = false))
+            val result = runCatching { fetchPublicProfile(transport, name) }
+            val before = profile.value
+            val next = applyOverviewFetch(before, result)
+            if (next.public != before.public) saveProfile(next) else profile.value = next
         }
     }
 
