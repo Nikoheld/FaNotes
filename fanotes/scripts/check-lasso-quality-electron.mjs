@@ -1,5 +1,5 @@
 // Real Electron: stretching handwriting with the lasso keeps it sharp.
-//   A handwriting selection is stretched 2.5x along one axis with the east grip of the 8-handle box, once on a
+//   A handwriting selection is stretched 2.5x along one axis with the east grip of the 8-handle box (Shift held), once on a
 //   heavy page (the cached-bitmap drag proxy of #1742) and once on a light page (live vector repaint).
 //   1. After the commit the saved points are the exact linear map of the old ones (full precision, one axis only),
 //      with the same count, pressure, timing and pen width (a stretch never makes strokes fat or thin).
@@ -136,14 +136,16 @@ try {
     if (!first) return null
     const grip = await gripCenter('e')
     const target = { x: grip.x + first.w * (FACTOR - 1), y: grip.y }
-    await mouse('mouseMoved', grip)
-    await mouse('mousePressed', grip, { buttons: 1, clickCount: 1 })
+    // Shift (CDP modifier 8) is held: the free stretch along one axis; without it the grip scales evenly.
+    const shift = { modifiers: 8 }
+    await mouse('mouseMoved', grip, shift)
+    await mouse('mousePressed', grip, { buttons: 1, clickCount: 1, ...shift })
     await page.evaluate(() => {
       const state = window.__lassoPerf = { long: [] }
       state.observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) state.long.push(entry.duration) })
       state.observer.observe({ entryTypes: ['longtask'] })
     })
-    for (const point of steps(grip, target, 45).slice(1)) { await mouse('mouseMoved', point, { buttons: 1 }); await sleep(16) }
+    for (const point of steps(grip, target, 45).slice(1)) { await mouse('mouseMoved', point, { buttons: 1, ...shift }); await sleep(16) }
     // The pointer stays down: this is the frame the user looks at while stretching.
     await sleep(900)
     const grown = await box()
@@ -154,8 +156,8 @@ try {
     fs.writeFileSync(path.join(shots, `${tag}${label}-mid-gesture.png`), mid)
     const long = await page.evaluate(() => { const state = window.__lassoPerf; state.observer.disconnect(); return state.long })
     // The screenshot can make the browser replay a stale hover position; the pointer is put back where it was.
-    await mouse('mouseMoved', target, { buttons: 1 })
-    await mouse('mouseReleased', target, { buttons: 0, clickCount: 1 })
+    await mouse('mouseMoved', target, { buttons: 1, ...shift })
+    await mouse('mouseReleased', target, { buttons: 0, clickCount: 1, ...shift })
     await sleep(1200)
     const after = await page.screenshot({ clip })
     fs.writeFileSync(path.join(shots, `${tag}${label}-after-commit.png`), after)
