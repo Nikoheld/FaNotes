@@ -275,7 +275,7 @@ import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, deci
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { liveTranslucentCanGrow, paintGrowingTranslucentStroke, type LiveTranslucentSession } from '../lib/liveTranslucentInk'
 import { PointCanvasPanel } from './PointCanvasPanel'
-import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, reshapePointDrawing, tapDot, undoDot, type GridDot, type PointDrawing, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
+import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, switchPointGrid, tapDot, undoDot, type GridDot, type PointDrawing, type PointDrawingStash, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
 import { MATH_FIGURES, FIGURE_LINE_MAX, FIGURE_LINE_MIN, FIGURE_LINE_STEP, clampFigureLineWidth, clampFigureParams, defaultFigureParams, figureLineWidthForSize, isMathFigureId, mathFigurePaths, type MathFigureGroup, type MathFigureId, type MathFigureParam } from '../lib/mathFigures'
 import {
   DEFAULT_GRAPH_EXPRESSION,
@@ -311,6 +311,8 @@ import {
   drawingLoadStep,
   inkDocumentIsOwnSave,
   inkPagePersists,
+  inkSaveBlocked,
+  inkStrokesAfterSlowLoad,
   isDrawingInkSurfaceTarget,
   overlayGlobalPointerLockOn,
   overlayHitEnabled,
@@ -1845,9 +1847,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * or it could not be read. Writing them would replace the note's ink with an
    * empty or partial page, so every save path asks this first.
    */
-  const inkLoadBlocksSave = useCallback(() => (
-    inkLoadPendingRef.current || inkHydratingRef.current || inkLoadFailedRef.current
-  ), [])
+  const inkLoadBlocksSave = useCallback(() => inkSaveBlocked({
+    loadPending: inkLoadPendingRef.current,
+    hydrating: inkHydratingRef.current,
+    failed: inkLoadFailedRef.current,
+    // The 10 s read fallback lets the pen draw, but the note's page has not answered: nothing is written over it.
+    readOutstanding: inkPendingRef.current,
+  }), [])
   const inkOpenTokenRef = useRef(0)
   /**
    * A pen or mouse stroke that began while a packed page was still restoring. Its samples are kept and replayed
@@ -2148,6 +2154,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [pointPen, setPointPen] = useState<PointPenState>({ lifted: true })
   const pointDrawingRef = useRef(pointDrawing)
   pointDrawingRef.current = pointDrawing
+  // Drawings of the other grid kind, kept for the session so switching the grid never loses lines.
+  const pointStashRef = useRef<PointDrawingStash>({})
   const [graphPanelOpen, setGraphPanelOpen] = useState(false)
   const [graphExpression, setGraphExpression] = useState(DEFAULT_GRAPH_EXPRESSION)
   const [graphXMin, setGraphXMin] = useState(DEFAULT_GRAPH_X_MIN)
@@ -4052,7 +4060,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       history: { undo: InkStroke[][]; redo: InkStroke[][] },
     ) => {
       if (cancelled || token !== inkOpenTokenRef.current) return
-      strokesRef.current = strokes
+      // Strokes drawn on the empty board after the read fallback (the page took longer than the timeout) go on top.
+      const drawnMeanwhile = loadedDrawingIdRef.current === undefined ? strokesRef.current : []
+      strokesRef.current = inkStrokesAfterSlowLoad(strokes, drawnMeanwhile)
       // Construction layers: the saved list (missing in a note that never used layers), one for every layer id a
       // stroke uses that the list lacks, and what this device chose to show.
       layerNoteKeyRef.current = sourceId ?? ''
@@ -4097,7 +4107,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!inkPageIsHeavy(strokes)) markInkReadyRef.current()
       clearRecognitionScope()
       bumpInkRevision({ updateTranscript: false })
-      setDirty(false)
+      setDirty(drawnMeanwhile.length > 0)
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
       loadedDrawingJsonRef.current = initialDrawingJson
@@ -11181,9 +11191,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const changePointGrid = (grid: PointGridKind, cells: number) => {
-    const next = reshapePointDrawing(pointDrawing, grid, cells)
+    const { drawing: next, stash } = switchPointGrid(pointDrawing, pointStashRef.current, grid, cells)
+    pointStashRef.current = stash
     setPointDrawing(next)
-    if (next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
+    if (next !== pointDrawing && next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
   }
 
   /** "Einfügen": the middle of the part of the page that is on screen and not under the panel. */

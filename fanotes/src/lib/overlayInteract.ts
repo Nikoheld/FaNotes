@@ -108,6 +108,23 @@ export const inkPagePersists = (strokeCount: number, hasRecord: boolean) => (
   strokeCount > 0 || hasRecord === true
 )
 
+/**
+ * Whether the strokes in memory may not be written. They are not the note's page while it is still loading,
+ * restoring, unreadable, or while the note's ink read has not answered: the pen may already be live then (the
+ * read-timeout fallback), but a page of only the new strokes would replace the note's real ink.
+ */
+export const inkSaveBlocked = (state: {
+  loadPending: boolean
+  hydrating: boolean
+  failed: boolean
+  readOutstanding: boolean
+}) => state.loadPending || state.hydrating || state.failed || state.readOutstanding
+
+/** The loaded page with the strokes drawn on the empty board while its read was outstanding on top. */
+export const inkStrokesAfterSlowLoad = <T>(loaded: readonly T[], drawnMeanwhile: readonly T[]): T[] => (
+  drawnMeanwhile.length ? [...loaded, ...drawnMeanwhile] : [...loaded]
+)
+
 export type AuthoredInkSave = { id: string | null; drawingJson: string }
 
 /**

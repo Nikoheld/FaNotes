@@ -298,6 +298,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
+import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
@@ -2486,6 +2487,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (previousPath && previousPath !== path) flushPageStats(previousPath, Date.now(), false)
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
+    // The editor of the previous note goes away with this render: tell it whether a text editor follows (not for a PDF).
+    expectTextEditor(!isPdfNotePath(path))
+    traceHandoff(`switch to ${path} active=${document.activeElement?.tagName}`)
     setActivePath(path)
     if (splitSwap) {
       setSplitPath(splitSwap)
