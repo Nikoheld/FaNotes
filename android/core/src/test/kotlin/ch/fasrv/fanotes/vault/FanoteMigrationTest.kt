@@ -123,6 +123,46 @@ class FanoteMigrationTest {
         assertTrue(Files.exists(root.resolve(".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.png")))
     }
 
+    /**
+     * Worksheets are stored by id, so the notes of a duplicated folder share them. The copy that stays legacy (an
+     * excluded root, the shared inbox) still shows the files: converting the other copy must not remove them.
+     */
+    @Test
+    fun aWorksheetANoteOutsideTheConversionStillShowsIsKept() {
+        val id = FanoteTestVault.WORKSHEET_ID
+        val root = FanoteTestVault.build()
+        Files.createDirectories(root.resolve("Geteilt/Bio"))
+        Files.writeString(root.resolve("Geteilt/Bio/Blatt.md"), "# Blatt\n\n<!-- fanotes-worksheet:$id -->\n")
+        Files.createDirectories(root.resolve("$SHARED_INBOX_FOLDER/Lea"))
+        Files.writeString(root.resolve("$SHARED_INBOX_FOLDER/Lea/Blatt.md"), "# Blatt\n\n<!-- fanotes-worksheet:$id -->\n")
+        val hooks = Recorder(root)
+        assertTrue(migration(root, hooks, excluded = listOf("Geteilt")).run().finished)
+        assertTrue(Files.exists(root.resolve("Bio/Blatt.fanote")))
+        assertFalse(Files.exists(root.resolve("Bio/Blatt.md")))
+        for (leaf in listOf("png", "json")) {
+            assertTrue(Files.exists(root.resolve(".fanotes/worksheets/$id.$leaf")), "$leaf stays for the legacy notes")
+            assertFalse(hooks.removed.any { it.first == ".fanotes/worksheets/$id.$leaf" }, "no delete is reported for $leaf")
+        }
+        assertTrue(Files.exists(root.resolve("Geteilt/Bio/Blatt.md")))
+        // The converted note still carries its own copy.
+        assertTrue("pictures/$id.png" in openFanote(Files.readAllBytes(root.resolve("Bio/Blatt.fanote"))).names)
+    }
+
+    /** The same, when the other copy only arrives after the plan was made (a sync brought it in mid-conversion). */
+    @Test
+    fun aNoteThatArrivesAfterThePlanKeepsItsWorksheet() {
+        val id = FanoteTestVault.WORKSHEET_ID
+        val root = FanoteTestVault.build()
+        val conversion = migration(root, object : MigrationSyncHooks {})
+        conversion.prepare()
+        Files.createDirectories(root.resolve("Kopie"))
+        Files.writeString(root.resolve("Kopie/Blatt.md"), "# Blatt\n\n<!-- fanotes-worksheet:$id -->\n")
+        assertTrue(conversion.run().finished)
+        assertTrue(Files.exists(root.resolve("Bio/Blatt.fanote")))
+        assertTrue(Files.exists(root.resolve("Kopie/Blatt.md")) || Files.exists(root.resolve("Kopie/Blatt.fanote")))
+        assertTrue(Files.exists(root.resolve(".fanotes/worksheets/$id.png")))
+    }
+
     /** Medium: undoing a conversion whose backup is gone writes the note back from its archive and keeps the archive. */
     @Test
     fun undoWithoutTheBackupNeverJustDeletesTheArchive() {
