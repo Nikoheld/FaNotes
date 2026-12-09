@@ -6,6 +6,9 @@
 import { type AiActionDef, type AiActionKind, type AiSource, effectiveKind } from './actions'
 import { checkEdit, dropUnknownWikilinks, extractResult, maskProtected, parseCards, parseMarks, parseQuiz, quizToMarkdown, restoreProtected, wordRetention, type ParsedCard, type ParsedQuizQuestion, type EditCheck } from './parse'
 import { diffText, type DiffSegment } from './diff'
+import { buildConstruction, type ConstructionDrawing } from '../aiConstruct/drawing'
+import { PlanError } from '../aiConstruct/plan'
+import { CONSTRUCT_MAX_TOKENS, CONSTRUCT_SYSTEM, constructPrompt, planRefusal } from '../aiConstruct/prompt'
 
 export const MAX_EDIT_CHARS = 40_000
 export const MAX_READ_CHARS = 60_000
@@ -27,6 +30,8 @@ export type RunInput = {
   instruction?: string
   /** The previous raw result when the user refines. */
   previous?: string
+  /** Construct only: the change the user asked for (the task itself stays in `instruction`). */
+  refine?: string
   hasImage?: boolean
   /** Words that end up in the note (quiz answer label). */
   labels?: { answer: string; quiz: string }
@@ -65,6 +70,7 @@ const JSON_RULES = [
 export const maxTokensFor = (kind: AiActionKind, chars: number): number => {
   if (kind === 'edit') return Math.min(16_000, Math.max(1_024, Math.ceil(chars / 2) + 1_024))
   if (kind === 'cards' || kind === 'marks') return 3_000
+  if (kind === 'construct') return CONSTRUCT_MAX_TOKENS
   return 2_500
 }
 
@@ -73,6 +79,14 @@ export const prepareRun = (input: RunInput): PreparedRun => {
   const kind = effectiveKind(def, { source: input.source, editable: input.editable, hasText: input.text.length > 0 })
   const fail = (error: string): PreparedRun => ({ system: '', prompt: '', temperature: 0, maxTokens: 0, spans: [], kind, error })
   const limit = kind === 'edit' ? MAX_EDIT_CHARS : MAX_READ_CHARS
+  if (kind === 'construct') {
+    // The task is what the user typed, else the selected text, else the handwriting image. The whole note is never the task.
+    const material = input.scope === 'selection' ? input.text : ''
+    if (!input.instruction?.trim() && !material.trim() && !input.hasImage) return fail('empty')
+    let prompt = constructPrompt({ task: input.instruction, material, title: input.title, hasImage: input.hasImage })
+    if (input.previous && input.refine?.trim()) prompt += `\n\nYOUR PREVIOUS PLAN:\n<previous>\n${extractResult(input.previous).text.slice(0, 12_000)}\n</previous>\n\nTHE USER WANTS THIS CHANGED: ${input.refine.trim()}\nSend the complete new plan.`
+    return { system: CONSTRUCT_SYSTEM, prompt, temperature: def.temperature, maxTokens: CONSTRUCT_MAX_TOKENS, spans: [], kind }
+  }
   if (!input.text.trim() && !input.hasImage) return fail('empty')
   if (input.text.length > limit && kind === 'edit') return fail('too-long')
   const body = input.text.length > limit ? input.text.slice(0, limit) : input.text
@@ -120,13 +134,17 @@ export const prepareRun = (input: RunInput): PreparedRun => {
 
 // ---- reading the result ----------------------------------------------------
 
+/** Only a plan whose element list is empty can be a refusal; a full plan with an "error" word in a step is not. */
+const stripRefusalSource = (raw: string): string => (/"elements"\s*:\s*\[\s*\]/u.test(raw) ? raw : '')
+
 export type Interpreted =
   | { kind: 'edit'; text: string; segments: DiffSegment[]; check: EditCheck; retention?: number }
   | { kind: 'answer'; markdown: string }
   | { kind: 'insert'; markdown: string }
   | { kind: 'cards'; cards: ParsedCard[] }
   | { kind: 'marks'; marks: Array<{ from: number; to: number; quote: string }> }
-  | { kind: 'error'; reason: 'empty' | 'protected' | 'fence' | 'math' | 'format' | 'content-lost' | 'too-long' }
+  | { kind: 'construct'; drawing: ConstructionDrawing; title: string }
+  | { kind: 'error'; reason: 'empty' | 'protected' | 'fence' | 'math' | 'format' | 'content-lost' | 'too-long' | 'plan'; detail?: string }
 
 export const noteLinkNames = (notes: ReadonlyArray<{ title: string; relativePath: string }>): Set<string> => {
   const names = new Set<string>()
@@ -142,6 +160,17 @@ export const noteLinkNames = (notes: ReadonlyArray<{ title: string; relativePath
 export const interpretResult = (input: RunInput, prepared: PreparedRun, raw: string): Interpreted => {
   const { def } = input
   const kind = prepared.kind
+  if (kind === 'construct') {
+    // "Cannot be constructed" is an answer for the user, not a format error to retry.
+    const refusal = planRefusal(stripRefusalSource(raw))
+    if (refusal) return { kind: 'answer', markdown: refusal }
+    try {
+      const built = buildConstruction(raw)
+      return { kind: 'construct', drawing: built.drawing, title: built.plan.title }
+    } catch (error) {
+      return { kind: 'error', reason: 'plan', detail: error instanceof PlanError ? error.message : String(error) }
+    }
+  }
   const extracted = extractResult(raw)
   const text = extracted.text
   if (kind === 'edit') {

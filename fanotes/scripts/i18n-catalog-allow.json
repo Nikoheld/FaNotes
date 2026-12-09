@@ -42,7 +42,10 @@
     "src/siteViewer/symbols.ts",
     "src/siteViewer/viewer.ts"
   ],
-  "allowLocations": [],
+  "allowLocations": [
+    "src/lib/aiConstruct/prompt.ts:Dreieck aus",
+    "src/lib/aiConstruct/prompt.ts:Thaleskreis über"
+  ],
   "webOnlyFiles": [
     "src/lib/browserApi.ts",
     "src/lib/browserPreview.ts",
