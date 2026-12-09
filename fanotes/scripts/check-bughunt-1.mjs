@@ -136,7 +136,11 @@ try {
     assert.equal(stemGroupTaken('Name.pdf', occupied('Other.md', 'Name 2.md')), false)
     assert.equal(stemGroupTaken('Name.txt', occupied('Name.md')), false)
     const main = read('electron/main.cjs')
-    assert.equal((main.match(/stemGroupTaken\(candidate, occupied\)/gu) ?? []).length, 4, 'office, PDF note, book, availableName')
+    // The office conversion checks its names through office-pdf-names.cjs (legacyOfficePdfNameTaken), which also calls stemGroupTaken.
+    assert.equal((main.match(/stemGroupTaken\(candidate, occupied\)/gu) ?? []).length, 3, 'PDF note, book, availableName')
+    assert.match(main, /legacyOfficePdfNameTaken\(candidate, occupied, stemGroupTaken/u, 'office')
+    const officeNames = read('electron/office-pdf-names.cjs')
+    assert.match(officeNames, /stemGroupTaken\(candidate, occupied\)/u, 'office helper')
     assert.match(main, /availableName\(parentTarget, desiredName, null, \{ sharedStem: true \}\)/u, 'dropped text/office files')
   })
 

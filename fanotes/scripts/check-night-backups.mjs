@@ -69,7 +69,7 @@ try {
 
   // IP2: a failed link write removes the PDF it just made.
   const importBlock = main.slice(main.indexOf('async function importOfficeDocument('), main.indexOf('handle(IPC.importOfficeDocument'))
-  assert.match(importBlock, /catch \(error\) \{\s*await discardOfficePdf\(entry\.relativePath\)\s*throw error/u)
+  assert.match(importBlock, /catch \(error\) \{\s*await discardOfficePdf\(entry\.relativePath, \{ archive: createdAsArchive \}\)\s*throw error/u)
   const write = main.slice(main.indexOf('async function writeOfficePdf('), main.indexOf('async function importOfficeDocument('))
   assert.match(write, /await discardOfficePdf\(entry\.relativePath\)/u)
   console.log('night-backups ok')
