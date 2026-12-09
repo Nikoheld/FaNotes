@@ -131,6 +131,21 @@ try {
   assert.equal(effective['pen-barrel'], 'construction.toggle')
   assert.equal(effective['pen-tip'], 'ink')
   assert.equal(bindings.effectiveTabletButtons(shared, profiles, null)['pen-barrel'], 'tool.lasso')
+  // Settings and the 3D configurator show and edit the same binding: the one in force for the active tablet.
+  for (const control of Object.keys(buttons.DEFAULT_TABLET_BUTTON_ACTIONS)) {
+    for (const id of ['wacom-intuos-pro-m', 'huion-kamvas-13', null]) {
+      assert.equal(bindings.resolveControlAction(shared, profiles, id, control), bindings.effectiveTabletButtons(shared, profiles, id)[control], `${control} on ${id}: shown = used`)
+    }
+  }
+  const overridden = bindings.assignControlAction(shared, profiles, 'wacom-intuos-pro-m', 'pen-barrel', 'tool.marker')
+  assert.equal(overridden.penBindings.profiles['wacom-intuos-pro-m'].actions['pen-barrel'], 'tool.marker', 'a tablet override is edited in place')
+  assert.equal(overridden.tabletButtons['pen-barrel'], 'tool.lasso', 'the shared binding stays')
+  assert.equal(bindings.resolveControlAction(overridden.tabletButtons, overridden.penBindings, 'wacom-intuos-pro-m', 'pen-barrel'), 'tool.marker')
+  const sharedEdit = bindings.assignControlAction(shared, profiles, 'huion-kamvas-13', 'pen-barrel', 'tool.marker')
+  assert.equal(sharedEdit.tabletButtons['pen-barrel'], 'tool.marker', 'without an override the shared binding changes')
+  assert.equal(sharedEdit.penBindings.profiles['wacom-intuos-pro-m'].actions['pen-barrel'], 'construction.toggle', 'other profiles are untouched')
+  assert.equal(bindings.assignControlAction(shared, profiles, 'generic', 'pen-tip', 'tool.pen').tabletButtons['pen-tip'], 'ink', 'the tip still always writes')
+  assert.equal(bindings.resolveControlAction(shared, { device: 'auto', profiles: { generic: { actions: { 'pen-tip': 'tool.pen' }, triggers: {} } } }, 'generic', 'pen-tip'), 'ink', 'a profile entry for the tip is never shown as in force')
   assert.equal(buttons.sanitizeTabletButtonMap({ 'pen-tip': 'tool.pen' })['pen-tip'], 'ink', 'the tip cannot be turned into a command')
   assert.equal(buttons.sanitizeTabletButtonMap({ 'pen-barrel': 'palette:save' })['pen-barrel'], 'palette:save')
   assert.equal(buttons.sanitizeTabletButtonMap({ 'pen-barrel': 'bogus' })['pen-barrel'], 'eraser')

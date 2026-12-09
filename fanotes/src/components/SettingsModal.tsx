@@ -46,7 +46,7 @@ import {
 } from 'lucide-react'
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import {
   generateHomeworkApiChannelId,
@@ -62,12 +62,13 @@ import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
 import type { RemoteSupportSession } from '../lib/remoteSupport'
 import {
-  sanitizeTabletButtonMap,
   tabletButtonActionLabel,
   tabletButtonControlsInGroup,
   type TabletButtonAction,
 } from '../lib/tabletButtons'
 import { PEN_ACTION_GROUPS, PEN_ACTIONS, PALETTE_ACTION_PREFIX } from '../lib/penActions'
+import { activeProfileId, assignControlAction, resolveControlAction } from '../lib/penBindings'
+import { getDetectedTablet, subscribeDetectedTablet } from '../lib/penBindingsRuntime'
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
@@ -677,6 +678,8 @@ export function SettingsModal({
     })
     return () => { activeRequest = false }
   }, [isWeb])
+  const detectedTablet = useSyncExternalStore(subscribeDetectedTablet, getDetectedTablet, getDetectedTablet)
+  const penProfileId = activeProfileId(settings.penBindings, detectedTablet.model)
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     onChange({ ...settings, [key]: value })
   }
@@ -1164,7 +1167,8 @@ export function SettingsModal({
                       <div key={group} className={`tablet-button-group is-${group}`}>
                         <div className="tablet-button-group-label">{group === 'pen' ? 'Stift' : 'Tablett'}</div>
                         {tabletButtonControlsInGroup(group).map((control) => {
-                          const assignments = sanitizeTabletButtonMap(settings.tabletButtons)
+                          // The action in force for the active tablet, exactly as the 3D configurator shows it.
+                          const value = resolveControlAction(settings.tabletButtons, settings.penBindings, penProfileId, control.id)
                           return (
                             <label key={control.id} className="tablet-button-row" data-control={control.id}>
                               <span>
@@ -1173,13 +1177,13 @@ export function SettingsModal({
                               </span>
                               <select
                                 aria-label={`${control.label} Aktion`}
-                                value={assignments[control.id]}
-                                onChange={(event) => update('tabletButtons', {
-                                  ...assignments,
-                                  [control.id]: event.target.value as TabletButtonAction,
-                                })}
+                                value={value}
+                                onChange={(event) => {
+                                  const next = assignControlAction(settings.tabletButtons, settings.penBindings, penProfileId, control.id, event.target.value as TabletButtonAction)
+                                  onChange({ ...settings, tabletButtons: next.tabletButtons, penBindings: next.penBindings })
+                                }}
                               >
-                                {penActionOptions(assignments[control.id])}
+                                {penActionOptions(value)}
                               </select>
                             </label>
                           )
