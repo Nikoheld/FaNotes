@@ -131,7 +131,7 @@ fun TodayScreen(model: CompanionModel) {
     val commuteBoard = remember(model.commute, nowMs / 60_000) { model.commute.relevant(nowMs) }
     CommuteRefreshTimer(model, commuteBoard, nowMs)
     val absenceTally = remember(model.snapshot) { model.absencePoints() }
-    val zone = ZoneId.systemDefault()
+    val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
     val today = now.atZone(zone).toLocalDate()
     val sync by model.graph.engine.state.collectAsStateWithLifecycle()
     val online = LocalOnline.current
@@ -537,7 +537,7 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
     var picker by remember { mutableStateOf(false) }
     var sourceMenu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
-    val zone = ZoneId.systemDefault()
+    val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
     val now = rememberNow()
     val today = now.atZone(zone).toLocalDate()
     val clock = now.atZone(zone).toLocalTime().let { it.hour * 60 + it.minute }
@@ -819,7 +819,7 @@ private fun TasksScreen(model: CompanionModel) {
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
     var task by remember { mutableStateOf<HomeworkTask?>(null) }
     var schoolTask by remember { mutableStateOf<SchoolHomework?>(null) }
-    val today = rememberNow().atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = rememberNow().atZone(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE).toLocalDate()
     Column(Modifier.fillMaxSize()) {
         SearchField(query, { query = it }, t(R.string.find_an_assignment), Modifier.padding(horizontal = Space.page, vertical = 6.dp))
         ChoiceRow(listOf("open" to t(R.string.open), "done" to t(R.string.completed), "school" to t(R.string.from_school)), model.taskSource, { model.taskSource = it }, Modifier.padding(horizontal = Space.page))

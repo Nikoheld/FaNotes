@@ -150,7 +150,9 @@ class TamClient(private val transport: TamTransport) {
         return Read(snapshot, TamProblem.NONE, person)
     }
 
-    private fun pathOf(url: String): String = runCatching { java.net.URI(url).path }.getOrNull().orEmpty().take(80)
+    /** The path for the diagnostic log. The calendar export link holds the user's credential in its path (`/auth/<user>:<token>/`). */
+    private fun pathOf(url: String): String = runCatching { java.net.URI(url).path }.getOrNull().orEmpty()
+        .replace(Regex("(?i)(/auth/)[^/]+"), "$1[redacted]").take(80)
 
     companion object {
         /** Expands every course row of the Kendo gradebook so its grades load into the page. */

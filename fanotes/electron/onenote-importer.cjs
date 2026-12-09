@@ -638,11 +638,15 @@ async function writeNoteFiles(directory, title, markdown, famdText, modifiedAt) 
     if (!famdText && fs.existsSync(famdPath)) continue
     let famdHandle = null
     let mdHandle = null
+    // Only paths whose exclusive create succeeded in this attempt are ever removed again.
+    const created = []
     try {
       if (famdText) {
         famdHandle = await open(famdPath)
+        created.push(famdPath)
       }
       mdHandle = await open(mdPath)
+      created.push(mdPath)
       if (famdHandle) { await famdHandle.writeFile(famdText); await famdHandle.sync() }
       await mdHandle.writeFile(markdown)
       await mdHandle.sync()
@@ -656,13 +660,9 @@ async function writeNoteFiles(directory, title, markdown, famdText, modifiedAt) 
     } catch (error) {
       await famdHandle?.close().catch(() => {})
       await mdHandle?.close().catch(() => {})
-      if (error?.code === 'EEXIST') {
-        // Only a file this attempt created may be removed: the EEXIST one belongs to the user.
-        if (famdHandle && !mdHandle) await fsp.rm(famdPath, { force: true }).catch(() => {})
-        continue
-      }
-      await fsp.rm(mdPath, { force: true }).catch(() => {})
-      if (famdHandle) await fsp.rm(famdPath, { force: true }).catch(() => {})
+      // A file that already existed (EEXIST) or whose create failed belongs to the user and stays untouched.
+      for (const file of created) await fsp.rm(file, { force: true }).catch(() => {})
+      if (error?.code === 'EEXIST') continue
       throw error
     }
   }
