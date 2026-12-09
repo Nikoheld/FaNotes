@@ -199,7 +199,9 @@ export const loadVaultStats = async (host: StatsHost, signal: AbortSignal, onUpd
       for (const relative of (await host.storyList!(file.path)).filter((name) => /^progress\/[0-9a-z]{4,40}\.json$/u.test(name))) {
         if (signal.aborted) return
         const raw = await reader(`${file.path}/${relative}`)
-        const progress = raw ? sanitizeProgress(JSON.parse(raw)) : null
+        let progress: ReturnType<typeof sanitizeProgress> | null = null
+        // One corrupt progress file (partial sync write) must not drop the story's other words.
+        try { progress = raw ? sanitizeProgress(JSON.parse(raw)) : null } catch { progress = null }
         for (const [day, entry] of Object.entries(progress?.days ?? {})) days[day] = (days[day] ?? 0) + Math.max(0, entry.words)
       }
       storyCache.set(file.path, { sig, days })

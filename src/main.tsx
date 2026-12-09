@@ -5,10 +5,14 @@ import { initializeGlyphenWerkLocalization } from './i18n'
 import 'katex/dist/katex.min.css'
 import './styles.css'
 
-void initializeGlyphenWerkLocalization().then(() => {
+const render = () => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
     </StrictMode>,
   )
-})
+}
+
+// A failed catalog chunk (stale hash after a redeploy, dropped request) must not leave a blank page:
+// the app renders in German instead.
+void initializeGlyphenWerkLocalization().then(render, render)
