@@ -337,6 +337,13 @@ try {
   assert.equal(configureDesktopGpu({ commandLine: gpuChromium }).gpuRasterization, true)
   assert.equal(gpuChromium.hasSwitch('enable-gpu-rasterization'), true)
   assert.ok(gpuChromium.getSwitchValue('enable-features').includes('CanvasOopRasterization'))
+  const winGpu = mockCommandLine()
+  assert.equal(configureDesktopGpu({ commandLine: winGpu }, {}, 'win32').ignoreGpuBlocklist, true)
+  assert.equal(winGpu.hasSwitch('ignore-gpu-blocklist'), true)
+  const winRespect = mockCommandLine()
+  assert.equal(configureDesktopGpu({ commandLine: winRespect }, { FANOTES_RESPECT_GPU_BLOCKLIST: '1' }, 'win32').ignoreGpuBlocklist, false)
+  assert.equal(winRespect.hasSwitch('ignore-gpu-blocklist'), false)
+  assert.equal(configureDesktopGpu({ commandLine: mockCommandLine() }, {}, 'linux').ignoreGpuBlocklist, false)
 
   const resourceProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-resource-test-'))
   temporaryProfiles.push(resourceProfile)
