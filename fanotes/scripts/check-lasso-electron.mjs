@@ -220,6 +220,40 @@ try {
   check('the corner grip mirrors left-right', cornerFlip.magenta.right > cornerFlip.magenta.left * 2, JSON.stringify(cornerFlip.magenta))
   await press('Control+z')
   check('undo reverts the corner mirror', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // A second pointer must not hijack a live drag: a foreign pointerdown/move/up on the box mid-drag is ignored,
+  // so the drag stays one move and one undo step.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const dragBox = await box()
+  const grab = { x: dragBox.x + dragBox.w / 2, y: dragBox.y + dragBox.h / 2 }
+  const foreign = (type, x, y) => page.evaluate(([kind, px, py]) => {
+    const element = document.querySelector('.lw-selection-rect.is-editable')
+    element?.dispatchEvent(new PointerEvent(kind, { pointerId: 77, pointerType: 'touch', isPrimary: false, bubbles: true, cancelable: true, clientX: px, clientY: py, buttons: kind === 'pointerup' ? 0 : 1 }))
+  }, [type, x, y])
+  await drag(steps(grab, { x: grab.x + 60, y: grab.y }, 12), 'pen', {
+    hold: async () => {
+      await foreign('pointerdown', grab.x, grab.y)
+      await foreign('pointermove', grab.x + 300, grab.y + 200)
+      await foreign('pointerup', grab.x + 300, grab.y + 200)
+      await sleep(200)
+    },
+  })
+  const dragged = await ink()
+  const shiftPx = (dragged.magenta.x0 - start.magenta.x0) * dragged.scale
+  check('a second pointer does not hijack the drag', Math.abs(shiftPx - 60) < 4 && Math.abs(dragged.magenta.y0 - start.magenta.y0) < 3, JSON.stringify({ shiftPx, dragged: dragged.magenta, start: start.magenta }))
+  await press('Control+z')
+  check('the hijack-proof drag is one undo step', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // Undo mid-drag ends the drag: the box goes, nothing half-moved stays and the release adds no step.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const dragBox2 = await box()
+  const grab2 = { x: dragBox2.x + dragBox2.w / 2, y: dragBox2.y + dragBox2.h / 2 }
+  await drag(steps(grab2, { x: grab2.x + 60, y: grab2.y }, 12), 'pen', { hold: async () => { await press('Control+z') } })
+  await sleep(300)
+  check('undo mid-drag leaves the ink where it started', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta), JSON.stringify((await ink()).magenta))
+  check('undo mid-drag drops the selection box', (await box()) === null)
 } catch (error) {
   check('flow completed', false, error instanceof Error ? error.message : String(error))
 } finally {

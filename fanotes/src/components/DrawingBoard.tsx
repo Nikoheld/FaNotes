@@ -2442,6 +2442,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const selectedStrokeIndexesRef = useRef<number[]>([])
   const inkDragRef = useRef<{
     kind: 'move' | 'scale'
+    /** The pointer that owns the drag; events from any other pointer are ignored. */
+    pointerId: number
     startX: number
     startY: number
     origin: SelectionRect
@@ -9925,6 +9927,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     dragProxyRef.current = null
   }, [])
 
+  /**
+   * Drops a lasso drag without committing it, for when the selection goes away mid-drag (undo, redo, deselect):
+   * no pointerup will reach the unmounted box. The undo step it pushed stays; nothing more is pushed.
+   */
+  const abortInkDrag = useCallback(() => {
+    if (!inkDragRef.current && !dragProxyRef.current && inkMoveFrameRef.current === null) return
+    if (inkMoveFrameRef.current !== null) { cancelAnimationFrame(inkMoveFrameRef.current); inkMoveFrameRef.current = null }
+    if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
+    inkMovePendingRef.current = { dx: 0, dy: 0 }
+    const hadProxy = dragProxyRef.current !== null || dragHideRef.current !== null
+    inkDragRef.current = null
+    dragHideRef.current = null
+    dragProxyRef.current?.dispose()
+    dragProxyRef.current = null
+    if (hadProxy) { committedCanvasDirtyRef.current = true; scheduleRedraw() }
+  }, [scheduleRedraw])
+  useEffect(() => {
+    if (!selectionRect) abortInkDrag()
+  }, [selectionRect, abortInkDrag])
+
   /** Ends a move or resize drag: the box shrinks back around the ink, so the next resize starts from the real edges. */
   const endInkDrag = useCallback((box: HTMLElement) => {
     const drag = inkDragRef.current
@@ -12822,12 +12844,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onPointerDown={(event) => {
                 if (selectionPurpose !== 'edit' || selectionMode) return
                 event.stopPropagation()
+                const live = inkDragRef.current
+                // A second pointer (a finger while the pen drags) must not take over a live drag.
+                // A stale drag (box gone or capture lost) never blocks a new one.
+                if (live && live.pointerId !== event.pointerId && live.box?.isConnected && live.box.hasPointerCapture(live.pointerId)) return
                 event.currentTarget.setPointerCapture(event.pointerId)
                 const point = pointFromEvent(event.nativeEvent)
                 if (!point) return
                 const grip = (event.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle
                 inkDragRef.current = {
                   kind: isInkSelectHandle(grip) ? 'scale' : 'move',
+                  pointerId: event.pointerId,
                   startX: point.x,
                   startY: point.y,
                   origin: selectionRect,
@@ -12846,7 +12873,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onPointerMove={(event) => {
                 const drag = inkDragRef.current
                 const point = pointFromEvent(event.nativeEvent)
-                if (!drag || !point) return
+                if (!drag || !point || drag.pointerId !== event.pointerId) return
                 const x = point.x
                 const y = point.y
                 const dx = x - drag.startX
@@ -12897,8 +12924,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   inkMoveFrameRef.current = requestAnimationFrame(flushInkMove)
                 }
               }}
-              onPointerUp={(event) => endInkDrag(event.currentTarget)}
-              onPointerCancel={(event) => endInkDrag(event.currentTarget)}
+              onPointerUp={(event) => { if (inkDragRef.current && inkDragRef.current.pointerId !== event.pointerId) return; endInkDrag(event.currentTarget) }}
+              onPointerCancel={(event) => { if (inkDragRef.current && inkDragRef.current.pointerId !== event.pointerId) return; endInkDrag(event.currentTarget) }}
             >
               <span>{selectionMode
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
