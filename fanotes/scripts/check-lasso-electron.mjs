@@ -1,6 +1,7 @@
 // Real Electron: the toolbar's Lasso gives a Word-like selection box.
 //   The Lasso button circles ink and shows a box with eight round grips (regression: 2026.12.1-beta.4 opened an older
-//   lasso with a dashed box, no grips and no dragging). A side grip dragged past the opposite side mirrors the ink,
+//   lasso with a dashed box, no grips and no dragging). A side grip dragged past the opposite side mirrors the ink
+//   (without Shift too: then only the dragged axis flips and the ink stays upright),
 //   dragging inside the box moves it, arrow keys nudge, each transform is one undo step, and the note on disk keeps
 //   every stroke with its colour and pressure.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
@@ -88,6 +89,7 @@ try {
     const magenta = box()
     const cyan = box()
     const columns = new Uint32Array(width)
+    const rows = new Uint32Array(height)
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const i = (y * width + x) * 4
@@ -97,7 +99,7 @@ try {
         target.n += 1
         target.x0 = Math.min(target.x0, x); target.x1 = Math.max(target.x1, x)
         target.y0 = Math.min(target.y0, y); target.y1 = Math.max(target.y1, y)
-        if (target === magenta) columns[x] += 1
+        if (target === magenta) { columns[x] += 1; rows[y] += 1 }
       }
     }
     const fifth = Math.max(1, Math.round((magenta.x1 - magenta.x0) / 5))
@@ -105,7 +107,12 @@ try {
     let right = 0
     for (let x = magenta.x0; x < magenta.x0 + fifth; x += 1) left += columns[x]
     for (let x = magenta.x1 - fifth + 1; x <= magenta.x1; x += 1) right += columns[x]
-    return { magenta: { ...magenta, left, right }, cyan, scale: canvas.getBoundingClientRect().width / width }
+    const tall = Math.max(1, Math.round((magenta.y1 - magenta.y0) / 5))
+    let top = 0
+    let bottom = 0
+    for (let y = magenta.y0; y < magenta.y0 + tall; y += 1) top += rows[y]
+    for (let y = magenta.y1 - tall + 1; y <= magenta.y1; y += 1) bottom += rows[y]
+    return { magenta: { ...magenta, left, right, top, bottom }, cyan, scale: canvas.getBoundingClientRect().width / width }
   })
   const box = () => page.evaluate(() => {
     const element = document.querySelector('.lw-selection-rect.is-editable')
@@ -244,6 +251,33 @@ try {
   check('the even drag leaves other ink alone', JSON.stringify(even.cyan) === JSON.stringify(start.cyan))
   await press('Control+z')
   check('undo reverts the even scale', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // Without Shift, an east grip dragged past the west side flips the ink left-right only (#1933): the "L" keeps its
+  // foot at the bottom (a 180 degree turn would put it on top) and the size stays even on both axes.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const flipBox = await box()
+  const flipEast = await center('.lw-selection-scale.is-e')
+  await drag(steps(flipEast, { x: flipEast.x - flipBox.w * 2, y: flipEast.y }, 24), 'pen')
+  const evenFlip = await ink()
+  check('an even side drag past the opposite side mirrors left-right', evenFlip.magenta.right > evenFlip.magenta.left * 2, JSON.stringify(evenFlip.magenta))
+  check('an even side flip keeps the ink upright (no 180 degree turn)', evenFlip.magenta.bottom > evenFlip.magenta.top * 2, JSON.stringify({ start: start.magenta, flipped: evenFlip.magenta }))
+  check('an even side flip keeps the proportions', Math.abs(spanX(evenFlip) / spanX(start) - spanY(evenFlip) / spanY(start)) < 0.08, JSON.stringify({ x: spanX(evenFlip) / spanX(start), y: spanY(evenFlip) / spanY(start) }))
+  await press('Control+z')
+  check('undo reverts the even flip', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // The grip on the short axis of a wide selection takes its sensitivity from the long side (#1933): a 30 px drag
+  // on the south grip scales by 30 / box width, not 30 / box height, and the edge moves less than the pointer.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const shortBox = await box()
+  const south = await center('.lw-selection-scale.is-s')
+  await drag(steps(south, { x: south.x, y: south.y + 30 }, 10), 'pen')
+  const shortAxis = await ink()
+  const shortGrow = spanX(shortAxis) / spanX(start)
+  check('the short-axis grip is gentle on a wide box', shortBox.w > shortBox.h * 1.2 && shortGrow > 1.01 && Math.abs((shortGrow - 1) - 30 / shortBox.w) < 0.04 && (shortGrow - 1) < 30 / shortBox.h - 0.03, JSON.stringify({ shortGrow, box: shortBox }))
+  await press('Control+z')
+  check('undo reverts the short-axis scale', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
 
   // A second pointer must not hijack a live drag: a foreign pointerdown/move/up on the box mid-drag is ignored,
   // so the drag stays one move and one undo step.

@@ -1247,10 +1247,15 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     }
 
     let intercepting = false
-    // While the pointer is over the sheet the blocking listener stays on this element (only). Without it the
-    // first ctrl+wheel tick of every gesture reaches Chromium as a non-cancelable event (no blocking wheel
-    // handler anywhere), so Chromium's own default action shifts the sheet vertically against the zoom origin.
-    let hovering = false
+    // The blocking (non-passive) listener is attached only while Ctrl/Meta/Alt is held, so a plain wheel scroll
+    // over the sheet never waits for the main thread (the Windows scroll lag of #1911). A held modifier is seen
+    // before the wheel (keydown, or the modifier state of pointer events when the window has no focus), so the
+    // first ctrl+wheel tick of a gesture is already cancelable. A trackpad pinch arrives as ctrl+wheel with no
+    // key held: the passive probe zooms from its first tick and attaches the blocking listener for the rest of
+    // the pinch; the first tick's default action is harmless because Electron locks the visual zoom
+    // (setVisualZoomLevelLimits(1, 1)) and its page zoom request (zoom-changed) is ignored right after a wheel
+    // zoom (lastWheelZoomAtRef).
+    let modifierHeld = false
     let releaseTimer = 0
     const attachIntercept = () => {
       if (releaseTimer) {
@@ -1266,13 +1271,23 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         window.clearTimeout(releaseTimer)
         releaseTimer = 0
       }
-      if (!intercepting || hovering) return
+      if (!intercepting || modifierHeld) return
       intercepting = false
       root.removeEventListener('wheel', onInterceptWheel, { capture: true })
     }
     const scheduleRelease = () => {
       if (releaseTimer) window.clearTimeout(releaseTimer)
       releaseTimer = window.setTimeout(releaseIntercept, 200)
+    }
+    const heldIn = (event: { ctrlKey: boolean; metaKey: boolean; altKey: boolean }) => event.ctrlKey || event.metaKey || event.altKey
+    const noteModifiers = (held: boolean) => {
+      if (held === modifierHeld) {
+        if (held && !intercepting) attachIntercept()
+        return
+      }
+      modifierHeld = held
+      if (held) attachIntercept()
+      else scheduleRelease()
     }
 
     const onProbe = (event: WheelEvent) => {
@@ -1283,6 +1298,8 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         // pinch tick — Chromium may already have defaultPrevented a visual
         // zoom it cannot perform (limits 1–1), which used to drop zoom-in.
         if (firstTick) onInterceptWheel(event)
+        // A pinch (no key held): keep blocking until it pauses, then scroll passively again.
+        if (!modifierHeld) scheduleRelease()
         return
       }
       // A pan after a zoom: settle the camera now, before this wheel scrolls.
@@ -1297,39 +1314,42 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         commitZoomGestureRef.current()
       }
       lastPanWheelAtRef.current = performance.now()
-      scheduleRelease()
+      if (intercepting) scheduleRelease()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) attachIntercept()
+      if (event.key === 'Control' || event.key === 'Meta' || event.key === 'Alt' || heldIn(event)) noteModifiers(true)
     }
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey) scheduleRelease()
+      // On keyup of the modifier itself its own flag is already clear.
+      noteModifiers(heldIn(event))
+    }
+    const onBlur = () => {
+      modifierHeld = false
+      releaseIntercept()
     }
 
     const onPointer = (event: PointerEvent) => {
       // The HUD is not a point on the sheet: zooming around it pushed the
       // page towards the bottom-right corner.
+      noteModifiers(heldIn(event))
       if (event.target instanceof Element && event.target.closest('.paper-view-hud')) return
       lastZoomOriginRef.current = { x: event.clientX, y: event.clientY }
     }
     root.addEventListener('wheel', onProbe, { capture: true, passive: true })
     root.addEventListener('pointermove', onPointer, { passive: true })
-    const onEnter = () => { hovering = true; attachIntercept() }
-    const onLeave = () => { hovering = false; scheduleRelease() }
+    const onEnter = (event: PointerEvent) => noteModifiers(heldIn(event))
     root.addEventListener('pointerenter', onEnter, { passive: true })
-    root.addEventListener('pointerleave', onLeave, { passive: true })
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', releaseIntercept)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', onBlur)
     return () => {
       root.removeEventListener('wheel', onProbe, { capture: true })
       root.removeEventListener('pointermove', onPointer)
       root.removeEventListener('pointerenter', onEnter)
-      root.removeEventListener('pointerleave', onLeave)
-      hovering = false
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('blur', releaseIntercept)
+      modifierHeld = false
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', onBlur)
       if (zoomFrame) window.cancelAnimationFrame(zoomFrame)
       releaseIntercept()
       commitZoomGestureRef.current()
