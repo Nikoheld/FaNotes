@@ -1247,6 +1247,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     }
 
     let intercepting = false
+    // While the pointer is over the sheet the blocking listener stays on this element (only). Without it the
+    // first ctrl+wheel tick of every gesture reaches Chromium as a non-cancelable event (no blocking wheel
+    // handler anywhere), so Chromium's own default action shifts the sheet vertically against the zoom origin.
+    let hovering = false
     let releaseTimer = 0
     const attachIntercept = () => {
       if (releaseTimer) {
@@ -1262,7 +1266,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         window.clearTimeout(releaseTimer)
         releaseTimer = 0
       }
-      if (!intercepting) return
+      if (!intercepting || hovering) return
       intercepting = false
       root.removeEventListener('wheel', onInterceptWheel, { capture: true })
     }
@@ -1310,12 +1314,19 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     }
     root.addEventListener('wheel', onProbe, { capture: true, passive: true })
     root.addEventListener('pointermove', onPointer, { passive: true })
+    const onEnter = () => { hovering = true; attachIntercept() }
+    const onLeave = () => { hovering = false; scheduleRelease() }
+    root.addEventListener('pointerenter', onEnter, { passive: true })
+    root.addEventListener('pointerleave', onLeave, { passive: true })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', releaseIntercept)
     return () => {
       root.removeEventListener('wheel', onProbe, { capture: true })
       root.removeEventListener('pointermove', onPointer)
+      root.removeEventListener('pointerenter', onEnter)
+      root.removeEventListener('pointerleave', onLeave)
+      hovering = false
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', releaseIntercept)
