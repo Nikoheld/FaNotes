@@ -8,7 +8,11 @@ const stripComments = (text: string) => {
   let out = ''
   for (let i = 0; i < text.length;) {
     const char = text[i]
-    if (char === '/' && text[i + 1] === '*') {
+    if (char === '\\' && i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r' && text[i + 1] !== '\f') {
+      // An escape consumes the next character: `\/*` is an escaped slash and a star, not a comment start.
+      out += text.slice(i, i + 2)
+      i += 2
+    } else if (char === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2)
       if (end === -1) break
       i = end + 2
