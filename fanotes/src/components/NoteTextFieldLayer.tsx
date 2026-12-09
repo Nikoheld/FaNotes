@@ -30,6 +30,8 @@ import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
 import { keyOf } from '../lib/shortcutGuards'
+import { formBoxPx, formIsSingleLine, layoutFormBox } from '../lib/pdfForm/fit'
+import { screenBaselineShift, screenFormMeasure } from '../lib/pdfForm/screen'
 
 type FieldLayout = {
   id: string
@@ -39,6 +41,14 @@ type FieldLayout = {
   top: number
   width: number
   pageWidth: number
+  /**
+   * PDF notes: the page the box is on, in layer px, without the frame drawn around it (the PDF's own area).
+   * A box fitted to a form field is laid out from these, so it lands on the printed line to the pixel.
+   */
+  pageLeft: number
+  pageTop: number
+  innerWidth: number
+  innerHeight: number
   /** Multiplier from the stored font size to layout px (PDF pages scale with the window). */
   scale: number
   /** 1 / sheet zoom, so the chrome around a box keeps a constant on-screen size. */
@@ -79,6 +89,11 @@ type NoteTextFieldLayerProps = {
   onSelectedChange?: (id: string | null) => void
   /** Opens web, note and PDF page links; without it only web addresses open. */
   onOpenLink?: (href: string) => void
+  /**
+   * PDF notes with "Formularfelder": Tab, Shift+Tab or Enter in a box fitted to a form field goes to the next
+   * or previous field of the page. Returns false when there is none (the key then keeps its usual meaning).
+   */
+  onFormStep?: (field: NoteTextField, direction: 1 | -1) => boolean
 }
 
 type Gesture =
@@ -109,6 +124,8 @@ const lockTextSelection = (): (() => void) => {
 const MIN_BOX_HEIGHT = 1.9 // em
 
 const fitTextArea = (node: HTMLTextAreaElement) => {
+  // One character per box, or a tick: the height is the field's.
+  if (node.dataset.formFixed) return
   node.style.height = '0px'
   node.style.height = `${Math.max(node.scrollHeight, 0)}px`
 }
@@ -175,6 +192,44 @@ export function NoteTextFieldToolbar({ field, hideTypeable = false, onStyle, onT
   const custom = field.color ?? '#20222b'
   // Controls that need their own press (slider, colour picker) keep the native behaviour.
   const needsOwnPress = (target: EventTarget) => target instanceof Element && Boolean(target.closest('.lw-color-custom, .note-text-field-range'))
+  const trailing = (
+    <>
+      <ToolbarMenu label="Schriftgröße und Farbe" icon={<Baseline aria-hidden="true" size={14} strokeWidth={2} />}>
+        <label className="note-text-field-range" title="Schriftgröße">
+          <span>Größe</span>
+          <input
+            type="range"
+            aria-label="Schriftgröße"
+            min={10}
+            max={48}
+            step={1}
+            value={field.fontSize}
+            onChange={(event) => onStyle(field.id, { fontSize: Number(event.target.value) })}
+          />
+          <output>{field.fontSize} px</output>
+        </label>
+        <div className="note-text-field-colors" role="group" aria-label="Schriftfarbe">
+          {NOTE_TEXT_FIELD_COLORS.map((color) => (
+            <button
+              key={color.label}
+              type="button"
+              className={`note-text-field-swatch ${(field.color ?? undefined) === color.value ? 'is-on' : ''}`}
+              style={{ '--swatch': color.css } as CSSProperties}
+              aria-label={color.label}
+              title={color.label}
+              aria-pressed={(field.color ?? undefined) === color.value}
+              onClick={() => onStyle(field.id, { color: color.value })}
+            />
+          ))}
+          <label className="lw-color-custom" title="Eigene Farbe">
+            <input type="color" aria-label="Eigene Farbe" value={custom} onChange={(event) => onStyle(field.id, { color: event.target.value })} />
+            <span style={{ background: custom }} />
+          </label>
+        </div>
+      </ToolbarMenu>
+      <button type="button" className="is-danger" aria-label="Textfeld entfernen" title="Textfeld entfernen" onClick={() => onRemove(field.id)}><Trash2 size={14} aria-hidden="true" /></button>
+    </>
+  )
   return (
     <div
       className="note-text-field-toolbar"
@@ -184,51 +239,19 @@ export function NoteTextFieldToolbar({ field, hideTypeable = false, onStyle, onT
       }}
       onMouseDown={(event) => { if (!needsOwnPress(event.target)) event.preventDefault() }}
     >
-      <FormattingToolbar
-        hideTypeable={hideTypeable}
-        onFormat={format}
-        onInsertLatex={insertLatex}
-        onLatexError={onLatexError}
-        trailingSlots={2}
-        trailing={(
-          <>
-            <ToolbarMenu label="Schriftgröße und Farbe" icon={<Baseline aria-hidden="true" size={14} strokeWidth={2} />}>
-              <label className="note-text-field-range" title="Schriftgröße">
-                <span>Größe</span>
-                <input
-                  type="range"
-                  aria-label="Schriftgröße"
-                  min={10}
-                  max={48}
-                  step={1}
-                  value={field.fontSize}
-                  onChange={(event) => onStyle(field.id, { fontSize: Number(event.target.value) })}
-                />
-                <output>{field.fontSize} px</output>
-              </label>
-              <div className="note-text-field-colors" role="group" aria-label="Schriftfarbe">
-                {NOTE_TEXT_FIELD_COLORS.map((color) => (
-                  <button
-                    key={color.label}
-                    type="button"
-                    className={`note-text-field-swatch ${(field.color ?? undefined) === color.value ? 'is-on' : ''}`}
-                    style={{ '--swatch': color.css } as CSSProperties}
-                    aria-label={color.label}
-                    title={color.label}
-                    aria-pressed={(field.color ?? undefined) === color.value}
-                    onClick={() => onStyle(field.id, { color: color.value })}
-                  />
-                ))}
-                <label className="lw-color-custom" title="Eigene Farbe">
-                  <input type="color" aria-label="Eigene Farbe" value={custom} onChange={(event) => onStyle(field.id, { color: event.target.value })} />
-                  <span style={{ background: custom }} />
-                </label>
-              </div>
-            </ToolbarMenu>
-            <button type="button" className="is-danger" aria-label="Textfeld entfernen" title="Textfeld entfernen" onClick={() => onRemove(field.id)}><Trash2 size={14} aria-hidden="true" /></button>
-          </>
-        )}
-      />
+      {field.form ? (
+        // A box fitted to a form field holds plain text: size, colour and remove only, no Markdown buttons.
+        <div className="formatting-toolbar" aria-label="Formularfeld" role="toolbar">{trailing}</div>
+      ) : (
+        <FormattingToolbar
+          hideTypeable={hideTypeable}
+          onFormat={format}
+          onInsertLatex={insertLatex}
+          onLatexError={onLatexError}
+          trailingSlots={2}
+          trailing={trailing}
+        />
+      )}
     </div>
   )
 }
@@ -252,6 +275,7 @@ export function NoteTextFieldLayer({
   onRemap,
   onSelectedChange,
   onOpenLink,
+  onFormStep,
 }: NoteTextFieldLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
@@ -379,6 +403,9 @@ export function NoteTextFieldLayer({
         { left: layerRect.left, top: layerRect.top },
       )
       const pageWidth = Math.max(1, pageRect ? pageRect.width / zoom : layoutWidth)
+      const origin = page && pageRect
+        ? noteLinkMarkerCss({ x: 0, y: 0 }, paperBox, { left: pageRect.left + page.clientLeft * zoom, top: pageRect.top + page.clientTop * zoom, width: pageRect.width, height: pageRect.height }, { left: layerRect.left, top: layerRect.top })
+        : { left: 0, top: 0 }
       return {
         id: field.id,
         side: Boolean(sidePage),
@@ -386,6 +413,10 @@ export function NoteTextFieldLayer({
         top: css.top,
         width: Math.max(96, field.width * pageWidth),
         pageWidth,
+        pageLeft: origin.left,
+        pageTop: origin.top,
+        innerWidth: Math.max(1, page ? page.clientWidth : pageWidth),
+        innerHeight: Math.max(1, page ? page.clientHeight : layoutHeight),
         scale: pdf && pageRect ? pageWidth / NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH : 1,
         inverse: 1 / Math.max(usedZoom, 0.05),
       }
@@ -397,6 +428,10 @@ export function NoteTextFieldLayer({
         && item.left === next[index].left
         && item.top === next[index].top
         && item.width === next[index].width
+        && item.pageLeft === next[index].pageLeft
+        && item.pageTop === next[index].pageTop
+        && item.innerWidth === next[index].innerWidth
+        && item.innerHeight === next[index].innerHeight
         && item.side === next[index].side
         && item.scale === next[index].scale
         && item.inverse === next[index].inverse
@@ -635,6 +670,33 @@ export function NoteTextFieldLayer({
       finish(event.currentTarget)
       return
     }
+    // A box fitted to a form field: Tab / Shift+Tab walk through the fields of the PDF, Enter in a one-line
+    // field goes on to the next one, and a tick is taken out with the keys that would clear it.
+    if (field.form && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const position = layout.find((item) => item.id === field.id)
+      const single = formIsSingleLine(field.form, position ? position.innerHeight / position.innerWidth : 1.414)
+      const step = event.key === 'Tab' ? (event.shiftKey ? -1 : 1) : event.key === 'Enter' && !event.shiftKey && single ? 1 : 0
+      if (field.form.kind === 'check' && [' ', 'Enter', 'Backspace', 'Delete'].includes(event.key)) {
+        event.preventDefault()
+        event.stopPropagation()
+        onRemove(field.id)
+        return
+      }
+      if (step) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (onFormStep?.(field, step)) return
+        if (event.key === 'Enter') { finish(event.currentTarget); return }
+        // No further field: on to the next text box of the note, like Tab between ordinary boxes.
+        const next = adjacentNoteTextField(fields, field.id, step)
+        const area = next ? layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(next.id)}"]`) : null
+        if (area) { area.focus(); area.select() } else finish(event.currentTarget)
+        return
+      }
+      // Plain text: no list or Markdown keys in a form field.
+      if (!mod) event.stopPropagation()
+      return
+    }
     // Lists, checklists and quotes continue like in the note editor: Enter adds the next item (an empty item
     // ends the list), Backspace behind a marker removes it, Tab / Shift+Tab indent or outdent list items.
     if (!event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -700,6 +762,90 @@ export function NoteTextFieldLayer({
           '--tf-inv': inverse,
           '--tf-ink': field.color ?? '#20222b',
         } as CSSProperties
+        // Fitted to a form field of the PDF page: plain text at the exact size and baseline, no box chrome
+        // that would shift it. Shown on its page only (not while the box waits for a place).
+        if (field.form && pdf && position && !position.side) {
+          const form = field.form
+          const mono = form.kind === 'comb'
+          const measureText = screenFormMeasure(Boolean(field.bold))
+          const laid = layoutFormBox(
+            formBoxPx(form, position.innerWidth, position.innerHeight, position.pageLeft, position.pageTop),
+            field.text || ' ',
+            measureText,
+            screenBaselineShift(mono),
+          )
+          const fixed = form.kind === 'comb' || form.kind === 'check'
+          const advance = mono ? measureText('0', laid.size, true) : 0
+          const spacing = mono && laid.cell ? laid.cell - advance : 0
+          return (
+            <div
+              key={field.id}
+              className={`note-text-field is-form is-form-${form.kind} ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''}`}
+              style={{ left: laid.left, top: laid.top, width: laid.width, '--tf-inv': inverse, '--tf-ink': field.color ?? '#20222b' } as CSSProperties}
+              onFocus={() => setSelectedId(field.id)}
+              onBlur={(event) => {
+                const next = event.relatedTarget
+                if (next instanceof Element && next.closest('.note-text-field-toolbar, .ftb-popover, .ftb-grid')) return
+                if (next instanceof Node && !event.currentTarget.contains(next) && !composingRef.current) setSelectedId((current) => current === field.id ? null : current)
+              }}
+            >
+              {form.kind !== 'check' && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="note-text-field-move"
+                  aria-label="Textfeld verschieben"
+                  title="Textfeld verschieben"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerDown={(event) => beginMove(field, event)}
+                  onPointerMove={(event) => applyGesture(event, false)}
+                  onPointerUp={endGesture}
+                  onPointerCancel={cancelGesture}
+                >
+                  <span aria-hidden="true" />
+                </button>
+              )}
+              <textarea
+                data-note-text-field={field.id}
+                data-form-field={form.kind}
+                data-form-fixed={fixed ? 'true' : undefined}
+                aria-label={form.kind === 'check' ? 'Kästchen' : 'Formularfeld'}
+                value={field.text}
+                rows={1}
+                wrap={form.kind === 'comb' ? 'off' : undefined}
+                readOnly={form.kind === 'check'}
+                maxLength={form.kind === 'comb' ? Math.max(1, form.cells ?? 1) : NOTE_TEXT_FIELD_MAX_CHARS}
+                spellCheck={false}
+                style={{
+                  fontSize: `${laid.size}px`,
+                  lineHeight: `${laid.lineHeight}px`,
+                  height: fixed ? `${laid.height}px` : undefined,
+                  minHeight: `${laid.lineHeight}px`,
+                  padding: mono ? `0 0 0 ${Math.max(0, spacing / 2)}px` : `0 ${laid.padX}px`,
+                  letterSpacing: mono ? `${spacing}px` : undefined,
+                  textAlign: form.kind === 'check' ? 'center' : laid.align,
+                  fontWeight: field.bold ? 700 : 400,
+                }}
+                onChange={(event) => {
+                  if (form.kind === 'check') return
+                  const value = form.kind === 'comb'
+                    ? Array.from(event.target.value.replace(/\s+/gu, ' ')).slice(0, Math.max(1, form.cells ?? 1)).join('')
+                    : event.target.value
+                  onText(field.id, value)
+                }}
+                onClick={form.kind === 'check' ? (event) => { event.preventDefault(); onRemove(field.id) } : undefined}
+                onCompositionStart={() => { composingRef.current = true }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false
+                  const wrap = event.currentTarget.closest('.note-text-field')
+                  if (wrap && !wrap.contains(document.activeElement)) setSelectedId((current) => current === field.id ? null : current)
+                }}
+                onKeyDown={(event) => onKeyDown(field, event)}
+                onPointerDown={(event) => event.stopPropagation()}
+              />
+            </div>
+          )
+        }
         return (
           <div
             key={field.id}

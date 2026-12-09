@@ -572,6 +572,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   showWordCount: true,
   hideMarkdownKeyButtons: false,
   showFormattingMarks: false,
+  pdfFormFields: false,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',

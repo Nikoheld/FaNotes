@@ -2177,6 +2177,66 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .pdf-note-page > .pdf-page-link { position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer; }
 .pdf-note-page > .pdf-page-link:hover,
 .pdf-note-page > .pdf-page-link:focus-visible { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+/* "Formularfelder": the writing places found on the page. Invisible until pointed at; then an outline, a caret
+   and a faint sample show where typed text will stand. Sizes follow the page (cqw of the layer). The page is
+   paper in every theme, so the colours are paper colours. */
+.pdf-form-layer { position: absolute; inset: 0; z-index: 3; container-type: size; pointer-events: none; }
+.pdf-form-field { position: absolute; border-radius: 2px; pointer-events: none; }
+.pdf-form-layer.is-clickable .pdf-form-field { pointer-events: auto; cursor: text; }
+.pdf-form-layer.is-clickable .pdf-form-field[data-kind="checkbox"] { cursor: pointer; }
+.pdf-form-ghost { position: absolute; inset: 0; pointer-events: none; }
+.pdf-form-ghost-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 7%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 55%, transparent);
+}
+.pdf-form-ghost.is-line .pdf-form-ghost-outline,
+.pdf-form-ghost.is-lines .pdf-form-ghost-outline { box-shadow: 0 0 0 1px color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 26%, transparent); }
+.pdf-form-ghost.is-filled .pdf-form-ghost-outline { background: transparent; }
+.pdf-form-ghost-text {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: visible;
+  white-space: nowrap;
+  color: color-mix(in srgb, #20222b 36%, transparent);
+  font-family: var(--ui-font);
+}
+.pdf-form-ghost-text.is-mono { font-family: var(--mono-font, 'JetBrains Mono', ui-monospace, monospace); }
+.pdf-form-ghost-caret {
+  display: inline-block;
+  width: max(1px, .06em);
+  height: 1.05em;
+  margin-right: .06em;
+  vertical-align: -.16em;
+  letter-spacing: 0;
+  background: var(--paper-accent-readable, var(--accent));
+  animation: pdf-form-caret 1.1s steps(1) infinite;
+}
+@keyframes pdf-form-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pdf-form-ghost-caret { animation: none; } }
+html.is-printing .pdf-form-layer { display: none !important; }
+/* A text box fitted to a form field: plain text at the exact size and baseline, no chrome that would shift it. */
+.note-text-field.is-form { min-width: 0; }
+.note-text-field.is-form textarea {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  white-space: pre-wrap;
+  transition: background-color .12s ease, box-shadow .12s ease;
+}
+.note-text-field.is-form:hover textarea,
+.note-text-field.is-form.is-empty textarea { border: 0; box-shadow: 0 0 0 1px color-mix(in srgb, var(--tf-line) 45%, transparent); }
+.note-text-field.is-form.is-selected textarea,
+.note-text-field.is-form textarea:focus {
+  border: 0;
+  background: rgba(255, 255, 255, .6);
+  box-shadow: 0 0 0 1px var(--tf-line), 0 0 0 3px color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 14%, transparent);
+}
+.note-text-field.is-form-comb textarea { white-space: pre; font-family: var(--mono-font, 'JetBrains Mono', ui-monospace, monospace); }
+.note-text-field.is-form-check textarea { cursor: pointer; caret-color: transparent; -webkit-user-select: none; user-select: none; }
+.note-text-field.is-form .note-text-field-move { top: calc(-18px * var(--tf-inv, 1)); }
 .pdf-note-page canvas {
   display: block;
   position: absolute;
