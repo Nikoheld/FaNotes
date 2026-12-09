@@ -927,8 +927,45 @@ const createConverter = (config = {}) => {
     })
   }
 
+  // An `excluded` note was never written: its legacy files stay, so it still shows what it references.
   const referencedElsewhere = (journal, item, relative) => journal.items.some((other) => other !== item
-    && !FINAL_STATES.has(other.state) && other.legacy[relative] !== undefined && !other.keep.includes(relative))
+    && (!FINAL_STATES.has(other.state) || other.state === 'excluded') && other.legacy[relative] !== undefined && !other.keep.includes(relative))
+
+  /**
+   * Worksheet ids that legacy notes outside this run still show: notes that stay in the old format (a shared root, the
+   * shared inbox, a read-only linked folder, a note too large to upload, one converted back) and notes no pass has
+   * planned yet. Worksheets are stored by id, not by note: a duplicated folder's notes show the same files. Removing
+   * such a file with the first note that is converted would take it from the note that stays (and, through the
+   * delete mark, from every device). It stays in the vault; the archive holds its own copy. Read once per batch,
+   * and only when a note with worksheet files is about to lose them.
+   */
+  const stayingWorksheets = new Map()
+  const worksheetsOfStayingNotes = async (root, journal) => {
+    if (stayingWorksheets.has(root)) return stayingWorksheets.get(root)
+    const loc = await locatorFor(root)
+    const claimed = new Set()
+    for (const other of journal.items) if (!FINAL_STATES.has(other.state)) for (const relative of Object.keys(other.legacy)) claimed.add(relative)
+    const { notes } = await findFamilies(root, await scanVault(root, loc), claimed, loc)
+    const ids = new Set()
+    for (const note of notes) {
+      if (note.kind === 'story') continue
+      for (const file of [note.kind === 'pdf' ? null : note.main, note.famd]) {
+        if (!file) continue
+        const text = await fsp.readFile(await loc.physical(file.path), 'utf8').catch(() => null)
+        // Unreadable counts as showing everything: nothing is removed on a guess.
+        if (text === null) { ids.add('*'); continue }
+        for (const id of markerIds(text, worksheetsOfFamd(text)).worksheets) ids.add(id)
+      }
+    }
+    stayingWorksheets.set(root, ids)
+    return ids
+  }
+  const WORKSHEETS_PREFIX = `${INTERNAL}/worksheets/`
+  const shownByStayingNote = async (root, journal, relative) => {
+    if (!relative.startsWith(WORKSHEETS_PREFIX)) return false
+    const ids = await worksheetsOfStayingNotes(root, journal)
+    return ids.has('*') || ids.has(idOfFile(path.posix.basename(relative)))
+  }
 
   const removeEmptyDirs = async (root, relative, stopAt) => {
     let current = path.posix.dirname(relative)
@@ -1030,6 +1067,7 @@ const createConverter = (config = {}) => {
       if (referencedElsewhere(journal, item, relative)) continue
       const target = await at(root, relative, item.mainPath)
       if (!await exists(target)) continue
+      if (await shownByStayingNote(root, journal, relative)) continue
       // The backup must hold these very bytes before the file goes (a backup of other content under the same path
       // makes the file get its own backup name).
       const backup = backupPathOf(root, item, relative)
@@ -1144,6 +1182,7 @@ const createConverter = (config = {}) => {
     running.add(root)
     removedNow = new Set()
     locators.delete(root)
+    stayingWorksheets.delete(root)
     try {
       await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
