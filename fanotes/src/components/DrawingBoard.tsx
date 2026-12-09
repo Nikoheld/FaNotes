@@ -1145,6 +1145,8 @@ const snapshotStrokes = (strokes: InkStroke[]): InkStroke[] => strokes.slice()
 export const INK_SAVE_RETRY_DELAY_MS = 4_000
 /** `flush` rewrites the page while strokes keep landing during a write, up to this many rounds. */
 export const INK_FLUSH_MAX_ROUNDS = 6
+/** How long a flush waits for the page restore to replay a buffered stroke. */
+const INK_FLUSH_RESTORE_WAIT_MS = 60_000
 
 const BACKGROUND_RECOGNITION_CHUNK = 24
 
@@ -1860,6 +1862,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * through the normal handlers once the page is ready, so the stroke lands on top of the restored ink
    * instead of vanishing. Touch is not kept: a finger there only pans.
    */
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
   const pendingInkPointerRef = useRef<{ pointerId: number; target: HTMLElement; events: { event: PointerEvent; coalesced: PointerEvent[] }[]; stop: () => void; ended: boolean }[]>([])
   const markInkReadyRef = useRef<() => void>(() => {})
   const flushPendingInkRef = useRef<() => void>(() => {})
@@ -7051,6 +7055,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const stop = () => { for (const type of types) window.removeEventListener(type, keep, true) }
         const gesture = { pointerId, target: event.currentTarget, events, stop, ended: false }
         kept.push(gesture)
+        // The host guards note switches and the window close with its dirty flag: a buffered stroke is unsaved ink.
+        onDirtyChangeRef.current?.(true)
       }
       return
     }
@@ -9372,14 +9378,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (activePointerRef.current !== null || activeStrokeRef.current) forceEndActivePointerRef.current('blur')
       // A dot in its double-tap window is part of the page the caller wants written.
       commitPendingSolverTap()
+      // A stroke buffered while the page restores is not on the page yet: wait for its replay (bounded), so the
+      // write below carries it. A restore that never ends fails the flush instead of reporting a save.
+      for (let waited = 0; pendingInkPointerRef.current.length > 0 && waited < INK_FLUSH_RESTORE_WAIT_MS; waited += 50) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50))
+      }
+      if (pendingInkPointerRef.current.length > 0) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
       // Strokes drawn while a write is in flight bump the revision; only a
       // write that saw the latest revision may clear the dirty flag.
       for (let attempt = 0; attempt < INK_FLUSH_MAX_ROUNDS; attempt += 1) {
-        // A note switch or the app closing while the stored page is still
-        // loading (or failed to load) finds nothing to keep: the pen is off
-        // until it is in, and the only change is the extent the layout grew.
+        // A note switch or the app closing while the stored page failed to load
+        // finds nothing to keep (a stroke buffered during the restore was
+        // replayed above): the only change is the extent the layout grew.
         if (inkLoadBlocksSave()) return
         if (!dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
         await waitForCanvasExport()
