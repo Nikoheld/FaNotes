@@ -823,14 +823,14 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             return WidgetData(snapshot, hidden, desk?.widgetCompact == true)
         }
 
-        internal fun rowsFor(data: WidgetData, zone: ZoneId): List<ch.fasrv.fanotes.schulnetz.WidgetRow> =
+        internal fun rowsFor(data: WidgetData, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE): List<ch.fasrv.fanotes.schulnetz.WidgetRow> =
             data.snapshot?.let { ch.fasrv.fanotes.schulnetz.widgetRows(it.events, it.exams, data.hidden, java.time.Instant.now(), zone) }.orEmpty()
 
         fun update(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val data = loadData(context)
             val snapshot = data.snapshot
             val hidden = data.hidden
-            val zone = ZoneId.systemDefault()
+            val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
             val rows = rowsFor(data, zone)
             val today = java.time.LocalDate.now(zone)
             val content = lessonWidgetContent(snapshot, rows, today)

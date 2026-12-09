@@ -160,6 +160,8 @@ const pairedConnection = (connection) => ({
   label: cleanLabel(connection.label, connection.provider === 'tam' ? 'TAM' : 'Schulnetz'),
   baseUrl: typeof connection.baseUrl === 'string' ? connection.baseUrl.slice(0, 200) : '',
   source: 'pair',
+  // The FaNotes account's authentication stamp when the app paired it (see authorize); a guest identity has none.
+  ...(typeof connection.stamp === 'string' && connection.stamp && connection.stamp.length <= 200 ? { stamp: connection.stamp } : {}),
 })
 
 export const parseCookies = (header) => {
@@ -757,6 +759,7 @@ export const createKantiWebAppRoutes = (store, options = {}) => {
         provider,
         label: cleanLabel(body?.label, provider === 'tam' ? 'TAM' : 'Schulnetz'),
         baseUrl: String(link.baseUrl || '').slice(0, 200),
+        ...(typeof link.stamp === 'string' && link.stamp ? { stamp: link.stamp.slice(0, 200) } : {}),
       }
       const result = await store.joinPairing(body?.code, entry, body?.finish === true)
       if (result.missing) {
@@ -1076,8 +1079,10 @@ export const createKantiWebApi = (options = {}) => {
     if (!found) fail(401, 'Bitte erneut anmelden.')
     const stamp = found.session.fanotes ? await authStamp(found.session.fanotes.accountId) : ''
     const owners = new Map()
+    const pairStamps = new Map()
     for (const connection of found.session.connections || []) {
       if (connection.source !== 'fanotes') owners.set(connection.accountId, await access.ownerExists(connection.accountId))
+      if (connection.stamp && !pairStamps.has(connection.accountId)) pairStamps.set(connection.accountId, await authStamp(connection.accountId))
     }
     const session = await store.updateSession(found.hash, (current) => {
       let changed = false
@@ -1088,7 +1093,9 @@ export const createKantiWebApi = (options = {}) => {
         fanotes = null
         changed = true
       }
-      const kept = connections.filter((connection) => connection.source === 'fanotes' || owners.get(connection.accountId) !== false)
+      // A connection the app paired from a FaNotes account ends with that account's password change, like a sign-in does.
+      const kept = connections.filter((connection) => (connection.source === 'fanotes' || owners.get(connection.accountId) !== false)
+        && !(connection.stamp && !sameText(pairStamps.get(connection.accountId), connection.stamp)))
       if (kept.length !== connections.length) changed = true
       if (!kept.length) return 'delete'
       const at = now().getTime()
