@@ -165,7 +165,7 @@ class AndroidReleaseTest {
             .filterNot { it == "quit" || it == "pen-buttons" || it == "open-fanote-files" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
-        val palette = paletteCommands().map { it.id }.toSet()
+        val palette = paletteCommands().flatMap { listOf(it.id, normalizeDesktopCommand(it.id)) }.toSet()
         val extras = CommandExtras(
             pdfName = "Kapitel.pdf",
             onenoteBytes = oneNoteZip(),

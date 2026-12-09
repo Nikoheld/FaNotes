@@ -112,8 +112,10 @@ private fun replaceReferences(
             while (tick + ticks < line.length && line[tick + ticks] == '`') ticks += 1
             val closer = indexOfTicks(line, tick + ticks, ticks)
             if (closer < 0) {
-                out.append(line.substring(index))
-                break
+                // No closing tick: the tick is plain text, references after it still count.
+                out.append(line, index, tick + ticks)
+                index = tick + ticks
+                continue
             }
             out.append(line, index, closer + ticks)
             index = closer + ticks

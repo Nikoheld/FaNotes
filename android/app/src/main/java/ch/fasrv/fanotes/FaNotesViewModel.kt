@@ -5248,6 +5248,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val (list, content) = ch.fasrv.fanotes.desk.restoreNoteBackupKeepingCurrent(
             parseNoteBackups(note.payload.array("noteBackups")), id, note.path, stripFamdPayload(markdown.value),
         ) ?: return
+        if (ch.fasrv.fanotes.desk.noteBackupRestoreTruncates(content, stripFamdPayload(markdown.value))) {
+            message.value = "Die Sicherung ist gekürzt und würde das Ende der Notiz abschneiden. Sie wurde nicht wiederhergestellt."
+            return
+        }
         val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
         payload.put("noteBackups", noteBackupsJson(list))
         open.value = note.copy(payload = payload)
@@ -6249,20 +6253,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val template = NOTE_TEMPLATES.find { it.id == id } ?: return
         val folder = open.value?.path?.substringBeforeLast('/', "").orEmpty()
         viewModelScope.launch {
-            val path = withContext(Dispatchers.IO) {
-                runCatching {
-                    val created = graph.store.createMarkdown(folder, template.fileName)
-                    val note = graph.store.readNote(created)
-                    graph.store.save(note, note.document, template.markdown)
-                    created
-                }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                ch.fasrv.fanotes.desk.createNoteFromTemplate(graph.store, folder, template.fileName, template.markdown)
             }
-            if (path == null) {
-                message.value = "Die Vorlage existiert in diesem Ordner schon."
-            } else {
-                refreshTree()
-                openPath(path, force = true)
-                destination.value = "notes"
+            when (result) {
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Created -> {
+                    refreshTree()
+                    openPath(result.path, force = true)
+                    destination.value = "notes"
+                }
+                ch.fasrv.fanotes.desk.TemplateCreateResult.Exists -> message.value = "Die Vorlage existiert in diesem Ordner schon."
+                is ch.fasrv.fanotes.desk.TemplateCreateResult.Failed -> message.value = "Die Vorlage konnte nicht erstellt werden."
             }
         }
     }

@@ -1137,6 +1137,7 @@
     <string name="tam_calendar_link">Link calendario TAM (facoltativo)</string>
     <string name="tam_calendar_link_body">Per gli appuntamenti: nell’intranet TAM, sotto Termine, copia il link del calendario (iCal) e incollalo qui. Viene salvato in modo cifrato su questo dispositivo.</string>
     <string name="tam_calendar_link_invalid">Questo non è il link del calendario TAM di questa scuola.</string>
+    <string name="tam_calendar_link_storage_failed">Il link non è stato salvato su questo dispositivo. Riprova.</string>
     <string name="tam_calendar_link_saved">Link del calendario salvato.</string>
     <string name="connection_switched">Visualizzazione di %1$s.</string>
     <string name="could_not_remove_connection">Impossibile rimuovere la connessione. Riprova.</string>
