@@ -258,14 +258,25 @@ try {
     assert.ok(crypto.isKdfDowngrade({ iterations: 100_000 }) && crypto.isKdfDowngrade({ iterations: 299_999 }))
     assert.ok(!crypto.isKdfDowngrade({ iterations: 300_000 }) && !crypto.isKdfDowngrade({ iterations: 900_000 }, 900_000))
     assert.ok(crypto.isKdfDowngrade({ iterations: 300_000 }, 600_000), 'a 300k KDF is refused once 600k is remembered')
-    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { old: 300_000 } })).accounts, { old: 300_000 }, 'a remembered 300k account is kept')
+    assert.deepEqual({ ...crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { old: 300_000 } })).accounts }, { old: 300_000 }, 'a remembered 300k account is kept')
     assert.ok(crypto.isKdfDowngrade({ iterations: 700_000 }, 900_000), 'below what the account used before')
     const memory = crypto.parseKdfMemory(null)
     assert.ok(crypto.rememberKdf(memory, ['Fabio@Example.com', null, ''], 900_000))
     assert.ok(!crypto.rememberKdf(memory, ['fabio@example.com'], 700_000), 'a remembered count is never lowered')
-    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify(memory)).accounts, { 'fabio@example.com': 900_000 })
-    assert.deepEqual(crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { x: 1, y: 'a', z: 700_000 } })).accounts, { z: 700_000 }, 'junk entries are dropped')
-    assert.deepEqual(crypto.parseKdfMemory('{not json').accounts, {})
+    assert.deepEqual({ ...crypto.parseKdfMemory(JSON.stringify(memory)).accounts }, { 'fabio@example.com': 900_000 })
+    assert.deepEqual({ ...crypto.parseKdfMemory(JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { x: 1, y: 'a', z: 700_000 } })).accounts }, { z: 700_000 }, 'junk entries are dropped')
+    assert.deepEqual({ ...crypto.parseKdfMemory('{not json').accounts }, {})
+    // Names that are members of every plain object are ordinary account names here.
+    for (const name of ['constructor', '__proto__', 'valueof', 'tostring']) {
+      const fresh = crypto.parseKdfMemory(null)
+      assert.equal(crypto.rememberedKdf(fresh, name), 0, `${name}: nothing remembered yet`)
+      assert.ok(crypto.isKdfDowngrade({ iterations: 300_000 }, crypto.rememberedKdf(fresh, name)) === false)
+      assert.ok(crypto.rememberKdf(fresh, [name], 600_000))
+      assert.equal(crypto.rememberedKdf(fresh, name), 600_000)
+      assert.ok(crypto.isKdfDowngrade({ iterations: 300_000 }, crypto.rememberedKdf(fresh, name)), `${name}: 300_000 is a downgrade after 600_000`)
+      const reloaded = crypto.parseKdfMemory(JSON.stringify(fresh))
+      assert.equal(crypto.rememberedKdf(reloaded, name), 600_000, `${name}: survives a save and load`)
+    }
 
     // A normal sign-in worked above and left its count in the host's state (the only place it is kept).
     const remembered = [...hostB.store.state.entries()].filter(([key]) => /^[a-f0-9]{64}$/u.test(key)).map(([, json]) => JSON.parse(json))
@@ -281,18 +292,66 @@ try {
       const legacySecret = crypto.newVaultSecret()
       const legacyApi = new SyncApi(ORIGIN)
       await legacyApi.register({ email: 'legacy300k@example.com', authKey: legacy.authKey, kdf: legacyKdf, vaultKeyWrap: await crypto.wrapVaultSecret(legacySecret, legacy.wrappingKey), device: { name: 'Alt', platform: 'linux' } })
+      const memoryOf = (host) => [...host.store.state.values()].map((json) => JSON.parse(json)).find((entry) => entry.kind === 'kdf-floor')
+      const legacyKdfOnServer = async (email) => (await new SyncApi(ORIGIN).prelogin({ email })).kdf
+      // A second 300_000 account for the failure path.
+      const failKdf = { ...crypto.newKdf(), iterations: 300_000 }
+      const failDerived = await crypto.deriveFromPassword('korrektes pferd batterie', failKdf)
+      await legacyApi.register({ email: 'legacyfail@example.com', authKey: failDerived.authKey, kdf: failKdf, vaultKeyWrap: await crypto.wrapVaultSecret(crypto.newVaultSecret(), failDerived.wrappingKey), device: { name: 'Alt', platform: 'linux' } })
+
+      // Decision function.
+      assert.ok(crypto.shouldUpgradeKdf(300_000) && crypto.shouldUpgradeKdf(599_999), 'below the default: upgrade')
+      assert.ok(!crypto.shouldUpgradeKdf(600_000) && !crypto.shouldUpgradeKdf(900_000), 'at or above the default: no upgrade')
+      assert.ok(!crypto.shouldUpgradeKdf(undefined) && !crypto.shouldUpgradeKdf(299_999), 'junk and below-floor values never trigger it')
+
+      // Failure path: the password change fails (offline); nothing changes and the sign-in still works.
+      const failHost = createFakeHost('kdf-legacy-fail')
+      const failing = new SyncEngine(new SyncApi(ORIGIN, (input, init) => String(input).endsWith('/password') ? Promise.reject(new TypeError('offline')) : nodeFetch(input, init)))
+      failing.attach(failHost, { platform: 'linux', deviceName: () => 'Fail', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+      await failing.start()
+      await failing.login('legacyfail@example.com', 'korrektes pferd batterie')
+      await failing.kdfUpgradeSettled()
+      assert.ok(failing.getState().account, 'a failed upgrade does not break the sign-in')
+      assert.equal((await legacyKdfOnServer('legacyfail@example.com')).iterations, 300_000, 'a failed upgrade leaves the server as it was')
+      assert.equal(memoryOf(failHost).accounts['legacyfail@example.com'], 300_000, 'a failed upgrade leaves the remembered count')
+      assert.ok(failing.getState().log.some((entry) => /Schlüsselableitung konnte nicht/u.test(entry.text) && !/korrektes pferd/u.test(entry.text)), 'the failure is logged without secrets')
+      await failing.logout()
+      await failing.login('legacyfail@example.com', 'korrektes pferd batterie') // retried on the next sign-in, now with a working network
+      await failing.kdfUpgradeSettled()
+
+      // Success path (real server): sign in at 300_000, the account is upgraded, and signs in again at 600_000.
       const legacyHost = createFakeHost('kdf-legacy')
       const legacyEngine = createEngine(legacyHost, 'Alt')
       await legacyEngine.engine.start()
       await legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie')
       assert.ok(legacyEngine.engine.getState().account, 'a 300_000 account without memory signs in')
-      const kept = [...legacyHost.store.state.values()].map((json) => JSON.parse(json)).find((entry) => entry.kind === 'kdf-floor')
-      assert.equal(kept.accounts['legacy300k@example.com'], 300_000)
-      // Once 600k is remembered for it, a 300k prelogin is refused.
-      const memoryKey = [...legacyHost.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
-      legacyHost.store.state.set(memoryKey, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'legacy300k@example.com': 600_000 } }))
+      await legacyEngine.engine.kdfUpgradeSettled()
+      assert.equal((await legacyKdfOnServer('legacy300k@example.com')).iterations, 600_000, 'the account was upgraded')
+      assert.equal(memoryOf(legacyHost).accounts['legacy300k@example.com'], 600_000, 'the remembered count follows the upgrade')
+      assert.ok(legacyEngine.engine.getState().account && legacyEngine.engine.getSession(), 'this device stays signed in')
       await legacyEngine.engine.logout()
-      await assert.rejects(legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+      await legacyEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie')
+      assert.ok(legacyEngine.engine.getState().account, 'the same password signs in again at 600_000')
+      const calls = []
+      const spyEngine = new SyncEngine(new SyncApi(ORIGIN, (input, init) => { calls.push(String(input)); return nodeFetch(input, init) }))
+      spyEngine.attach(createFakeHost('kdf-legacy-spy'), { platform: 'linux', deviceName: () => 'Spy', automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+      await spyEngine.start()
+      await spyEngine.login('legacy300k@example.com', 'korrektes pferd batterie')
+      await spyEngine.kdfUpgradeSettled()
+      assert.ok(!calls.some((url) => url.endsWith('/password')), 'no upgrade at 600_000')
+      // A failed sign-in never upgrades.
+      calls.length = 0
+      await assert.rejects(spyEngine.login('legacyfail@example.com', 'falsches passwort 123'))
+      await spyEngine.kdfUpgradeSettled()
+      assert.ok(!calls.some((url) => url.endsWith('/password')), 'no upgrade after a failed sign-in')
+      // Once 600k is remembered for an account, a 300k prelogin is refused.
+      const refusedHost = createFakeHost('kdf-legacy-refused')
+      const refusedEngine = createEngine(refusedHost, 'Refused')
+      await refusedEngine.engine.start()
+      const memoryKey = [...legacyHost.store.state.keys()].find((key) => /^[a-f0-9]{64}$/u.test(key))
+      refusedHost.store.state.set(memoryKey, JSON.stringify({ v: 1, kind: 'kdf-floor', accounts: { 'legacy300k@example.com': 900_000 } }))
+      await assert.rejects(refusedEngine.engine.login('legacy300k@example.com', 'korrektes pferd batterie'), /schwächere Schlüsselparameter/u)
+      for (const engine of [failing, legacyEngine.engine, spyEngine, refusedEngine.engine]) engine.dispose()
       // 299_999 is below the floor whatever is remembered.
       const belowFloor = new SyncEngine(new SyncApi(ORIGIN, (input, init) => nodeFetch(input, init).then(async (response) => {
         if (!String(input).endsWith('/prelogin')) return response

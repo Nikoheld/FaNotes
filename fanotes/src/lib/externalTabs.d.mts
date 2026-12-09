@@ -60,3 +60,10 @@ export function companionToFollow(input: { from: string; to: string }): { from: 
 
 export function conflictCopyBase(path: string): string
 export function conflictDeviceName(configured: unknown, platform: unknown): string
+
+export function decideUntypedSave(facts: {
+  content: string
+  savedContent: string
+  ownWrites?: readonly string[] | null
+  disk: TabDiskState
+}): { action: 'write' | 'skip' }
