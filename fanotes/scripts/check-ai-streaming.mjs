@@ -296,6 +296,7 @@ try {
   const anthropicBody = calls.find((call) => call.address === 'https://api.anthropic.com/v1/messages').body
   assert.equal(anthropicBody.system, 'Sei kurz.')
   assert.equal(anthropicBody.messages[0].content[0].type, 'image')
+  assert.equal('temperature' in anthropicBody, false, 'no sampling parameter: current Claude models answer it with a 400')
 
   const gemini = { provider: 'gemini', baseUrl: '', apiKey: 'gk-secret-key', model: 'gemini-3-flash' }
   assert.deepEqual((await listModels(gemini)).map((model) => model.key), ['gemini-3-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview-05-20'], 'Stabile Modelle vor Vorschauen, neueste Version zuerst.')
