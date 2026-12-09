@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { ClipboardPaste, Copy, FileUp, ImagePlus } from 'lucide-react'
+import { ClipboardPaste, Copy, FileUp, ImagePlus, Sparkles } from 'lucide-react'
+import { CLOSE_FLOATING_MENUS_EVENT, aiMenuAvailable, openAiMenuAt } from '../lib/aiMenuBridge'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
 
 type PdfPictureMenuProps = {
@@ -28,10 +29,12 @@ export function PdfPictureMenu({ x, y, canCopy, onCopy, onPaste, onPickFile, onI
     document.addEventListener('pointerdown', onClose)
     document.addEventListener('keydown', closeOnEscape)
     window.addEventListener('blur', onClose)
+    window.addEventListener(CLOSE_FLOATING_MENUS_EVENT, onClose)
     return () => {
       document.removeEventListener('pointerdown', onClose)
       document.removeEventListener('keydown', closeOnEscape)
       window.removeEventListener('blur', onClose)
+      window.removeEventListener(CLOSE_FLOATING_MENUS_EVENT, onClose)
     }
   }, [onClose])
   const run = (action: () => void) => () => { onClose(); action() }
@@ -44,11 +47,12 @@ export function PdfPictureMenu({ x, y, canCopy, onCopy, onPaste, onPickFile, onI
       onKeyDown={onMenuKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
-      style={{ left: Math.min(Math.max(8, x), window.innerWidth - 276), top: Math.min(Math.max(8, y), window.innerHeight - 190) }}
+      style={{ left: Math.min(Math.max(8, x), window.innerWidth - 276), top: Math.min(Math.max(8, y), window.innerHeight - 230) }}
     >
       {canCopy && <button type="button" role="menuitem" onClick={run(onCopy)}><Copy aria-hidden="true" size={15} /> Kopieren</button>}
       {onPaste && <button type="button" role="menuitem" onClick={run(onPaste)}><ClipboardPaste aria-hidden="true" size={15} /> Bild einfügen</button>}
       {onPickFile && <button type="button" role="menuitem" onClick={run(onPickFile)}><ImagePlus aria-hidden="true" size={15} /> Bild aus Datei …</button>}
+      {aiMenuAvailable() && <button type="button" role="menuitem" onClick={run(() => { openAiMenuAt({ left: x, top: y, bottom: y }, onPaste ? 'pdf' : 'note') })}><Sparkles aria-hidden="true" size={15} /> AI-Aktionen</button>}
       {onInsertPdf && <button type="button" role="menuitem" onClick={run(onInsertPdf)}><FileUp aria-hidden="true" size={15} /> PDF einfügen …</button>}
     </div>
   )

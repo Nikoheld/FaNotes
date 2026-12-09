@@ -5,6 +5,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSettings } from '../types'
 import { uiText, getUiLanguage, uiFormat } from '../i18n'
+import { AVOIDED_TOOLBARS, closeFloatingMenus, exclusiveMenuOpen, registerAiMenuOpener, visibleRects } from '../lib/aiMenuBridge'
 import { AI_ACTIONS, GROUP_ORDER, GROUP_TITLES, effectiveKind, isAvailable, optionLabel, type AiActionDef, type AiActionIcon, type AiSource } from '../lib/aiActions/actions'
 import { customToDef, loadCustomActions, removeCustomAction, saveCustomActions, upsertCustomAction, type CustomAiAction } from '../lib/aiActions/custom'
 import { applyHunks, changesFor, diffText, hunksOf, type DiffSegment, type TextChange } from '../lib/aiActions/diff'
@@ -102,6 +103,22 @@ const place = (anchor: Anchor, width: number, height: number) => {
   return { left, top: Math.max(margin, Math.min(window.innerHeight - height - margin, top)) }
 }
 
+const overlapsAny = (box: { left: number; top: number; width: number; height: number }, rects: DOMRect[]) => rects.some((rect) => box.left < rect.right && rect.left < box.left + box.width && box.top < rect.bottom && rect.top < box.top + box.height)
+
+/** Like `place`, but flips between below and above the anchor so the box never covers an open toolbar. Null: no free spot. */
+const placeClear = (anchor: Anchor, width: number, height: number): { left: number; top: number } | null => {
+  const avoid = visibleRects(AVOIDED_TOOLBARS)
+  const first = place(anchor, width, height)
+  if (!avoid.length || !overlapsAny({ ...first, width, height }, avoid)) return first
+  const margin = 10
+  const left = first.left
+  for (const top of [anchor.top - height - 8, anchor.bottom + 8]) {
+    if (top < margin || top + height + margin > window.innerHeight) continue
+    if (!overlapsAny({ left, top, width, height }, avoid)) return { left, top }
+  }
+  return null
+}
+
 /** One editor transaction from "before" to "after": the unchanged head and tail stay out of the change. */
 export const docChange = (before: string, after: string): TextChange[] => {
   if (before === after) return []
@@ -149,6 +166,7 @@ export function AiActions({
 }) {
   const [menu, setMenu] = useState<Menu | null>(null)
   const [pill, setPill] = useState<{ anchor: Anchor; source: 'note' | 'pdf' } | null>(null)
+  const [, setLayoutTick] = useState(0)
   const [session, setSession] = useState<Session | null>(null)
   const [customActions, setCustomActions] = useState<CustomAiAction[]>(() => loadCustomActions())
   const [autoInsert, setAutoInsert] = useState(readAutoInsert)
@@ -215,20 +233,26 @@ export function AiActions({
       if (!source || sourceOf(selection.focusNode) !== source) { setPill(null); return }
       const anchor = anchorOfRange(selection.getRangeAt(0))
       if (!anchor || selection.toString().trim().length < MIN_TEXT) { setPill(null); return }
+      // Another menu answers for this word (spelling suggestions, the page menu, a popover): never stack the pill on it.
+      if (exclusiveMenuOpen()) { setPill(null); return }
       setPill({ anchor, source })
     }
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(read) }
-    const onPointerUp = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-pill, .ai-actions-card, .ai-actions-menu'))) window.setTimeout(schedule, 0) }
+    const onPointerUp = (event: PointerEvent) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('.ai-actions-pill, .ai-actions-card, .ai-actions-menu'))) window.setTimeout(schedule, 0) }
+    // A right-click opens a menu of its own: the pill steps aside for it.
+    const onContextMenuHide = () => setPill(null)
     const onKeyUp = (event: KeyboardEvent) => { if (event.shiftKey || event.key === 'Shift' || (keyOf(event).toLowerCase() === 'a' && (event.ctrlKey || event.metaKey))) schedule() }
     const onSelectionChange = () => { const selection = window.getSelection(); if (!selection || selection.isCollapsed) setPill(null) }
     const hide = () => setPill(null)
     document.addEventListener('pointerup', onPointerUp, true)
     document.addEventListener('keyup', onKeyUp, true)
+    document.addEventListener('contextmenu', onContextMenuHide, true)
     document.addEventListener('selectionchange', onSelectionChange)
     window.addEventListener('scroll', hide, true)
     window.addEventListener('resize', hide)
     return () => {
       cancelAnimationFrame(frame)
+      document.removeEventListener('contextmenu', onContextMenuHide, true)
       document.removeEventListener('pointerup', onPointerUp, true)
       document.removeEventListener('keyup', onKeyUp, true)
       document.removeEventListener('selectionchange', onSelectionChange)
@@ -236,6 +260,26 @@ export function AiActions({
       window.removeEventListener('resize', hide)
     }
   }, [connected])
+
+  // While the pill is shown, a menu that opens after it (the spelling list answers asynchronously) hides it and a toolbar
+  // that appears moves it. Nothing is observed while no pill is shown, so typing costs nothing.
+  const pillAnchor = pill?.anchor ?? null
+  useEffect(() => {
+    if (!pillAnchor) return undefined
+    let last = JSON.stringify(placeClear(pillAnchor, 250, 34))
+    let frame = 0
+    const observer = new MutationObserver(() => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (exclusiveMenuOpen()) { setPill(null); return }
+        const next = JSON.stringify(placeClear(pillAnchor, 250, 34))
+        if (next !== last) { last = next; setLayoutTick((value) => value + 1) }
+      })
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => { cancelAnimationFrame(frame); observer.disconnect() }
+  }, [pillAnchor])
 
   // ---- context menu in the editor -----------------------------------------
 
@@ -254,6 +298,18 @@ export function AiActions({
     }
     document.addEventListener('contextmenu', onContextMenu)
     return () => document.removeEventListener('contextmenu', onContextMenu)
+  }, [connected, captureTarget])
+
+  // The menus that answer a right-click (spelling suggestions, the page menu) hand over to the AI list at their own spot.
+  useEffect(() => {
+    if (!connected) return undefined
+    return registerAiMenuOpener((anchor, domSource) => {
+      const target = captureTarget(anchor, domSource)
+      if (!target) return false
+      setPill(null)
+      setMenu({ anchor, target, mode: 'list' })
+      return true
+    })
   }, [connected, captureTarget])
 
   // ---- run -----------------------------------------------------------------
@@ -462,6 +518,8 @@ export function AiActions({
   // ---- closing ---------------------------------------------------------------
 
   const open = Boolean(session || menu)
+  // Opening the AI list closes the spelling menu and the page menu: one menu near the caret.
+  useEffect(() => { if (menu) closeFloatingMenus() }, [menu])
   useEffect(() => {
     if (!open) return undefined
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); closeAll() } }
@@ -492,7 +550,7 @@ export function AiActions({
 
   if (!connected && !menu && !session) return null
 
-  const pillPosition = pill && !menu && !session ? place(pill.anchor, 250, 34) : null
+  const pillPosition = pill && !menu && !session ? placeClear(pill.anchor, 250, 34) : null
   const pillIds = pill?.source === 'pdf' ? PILL_READ : PILL_NOTE
   const openPill = () => {
     if (!pill) return
@@ -506,7 +564,7 @@ export function AiActions({
   }
 
   const cardWidth = Math.min(440, window.innerWidth - 20)
-  const cardPosition = session ? place(session.target.anchor, cardWidth, cardHeight) : null
+  const cardPosition = session ? placeClear(session.target.anchor, cardWidth, cardHeight) ?? place(session.target.anchor, cardWidth, cardHeight) : null
 
   return <>
     {pill && pillPosition && (
@@ -608,7 +666,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   useEffect(() => { setActive(0) }, [needle])
   useLayoutEffect(() => { const next = ref.current?.offsetHeight; if (next && Math.abs(next - height) > 2) setHeight(next) })
   const width = Math.min(320, window.innerWidth - 20)
-  const position = place(menu.anchor, width, height)
+  const position = placeClear(menu.anchor, width, height) ?? place(menu.anchor, width, height)
   const floating = useFloatingWindow(ref, position)
   const grouped = GROUP_ORDER.map((group) => ({ group, items: shown.filter((def) => def.group === group) })).filter((entry) => entry.items.length)
   const flat = grouped.flatMap((entry) => entry.items)

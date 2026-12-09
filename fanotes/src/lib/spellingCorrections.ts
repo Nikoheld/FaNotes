@@ -9,9 +9,10 @@ import {
   type EditorState,
   type Extension,
 } from '@codemirror/state'
-import { Decoration, EditorView, keymap, showTooltip, tooltips, type DecorationSet, type Tooltip, type TooltipView } from '@codemirror/view'
+import { Decoration, EditorView, ViewPlugin, keymap, showTooltip, tooltips, type DecorationSet, type Tooltip, type TooltipView } from '@codemirror/view'
 import type { TextLanguage } from '../types'
 import { languageTag, type LanguageEvidence } from './languageDetect'
+import { CLOSE_FLOATING_MENUS_EVENT, aiMenuAvailable, openAiMenuAt } from './aiMenuBridge'
 import {
   addPersonalWord,
   declineAutocorrect,
@@ -480,6 +481,14 @@ const renderMenu = (dom: HTMLElement, view: EditorView, menu: MenuState) => {
     addPersonalWord(menu.word)
     rerun([])
   }))
+  // One menu near the word: the AI actions live in this menu instead of opening a second one on top of it.
+  if (aiMenuAvailable()) {
+    actions.append(menuButton('AI-Aktionen', 'cm-spelling-menu__ai', () => {
+      const rect = dom.getBoundingClientRect()
+      view.dispatch({ selection: EditorSelection.range(menu.from, menu.to), effects: openMenu.of(null) })
+      openAiMenuAt({ left: rect.left, top: rect.top, bottom: rect.top }, 'note')
+    }))
+  }
   dom.append(actions)
 
   dom.onkeydown = (event) => {
@@ -581,6 +590,12 @@ export function spellingCorrections(options: SpellingCorrectionsOptions): Extens
     languageProfileField,
     lastAutocorrect,
     spellingMenu,
+    // The AI list (or any other floating menu) asks this one to step aside.
+    ViewPlugin.fromClass(class {
+      private readonly close = () => { closeSpellingMenu(this.view) }
+      constructor(private readonly view: EditorView) { window.addEventListener(CLOSE_FLOATING_MENUS_EVENT, this.close) }
+      destroy() { window.removeEventListener(CLOSE_FLOATING_MENUS_EVENT, this.close) }
+    }),
     EditorView.inputHandler.of((view, from, to, text) => {
       if (from !== to || !BOUNDARY.test(text) || !readyForAutocorrect(view, options)) return false
       if (view.state.selection.main.head !== from) return false
