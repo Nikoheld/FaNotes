@@ -211,12 +211,13 @@ const mergeSections = (base, current, incoming) => {
     const currentSection = byKey[1].get(key)
     const incomingSection = byKey[2].get(key)
     if (!currentSection && !incomingSection) continue
+    // One side removed the section: drop it unless the other side edited it (an edit wins over a delete).
     if (currentSection && !incomingSection) {
-      result.push(currentSection)
+      if (!baseSection || JSON.stringify(currentSection) !== JSON.stringify(baseSection)) result.push(currentSection)
       continue
     }
     if (incomingSection && !currentSection) {
-      result.push(incomingSection)
+      if (!baseSection || JSON.stringify(incomingSection) !== JSON.stringify(baseSection)) result.push(incomingSection)
       continue
     }
     const currentJson = JSON.stringify(currentSection)

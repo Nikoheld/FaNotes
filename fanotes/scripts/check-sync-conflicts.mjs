@@ -216,6 +216,7 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
     }
     if (device.expired?.(url, init)) return new Response(JSON.stringify({ error: 'Die Anmeldung ist abgelaufen.' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
     if (device.slowPut && (init.method ?? 'GET') === 'PUT') await new Promise((resolve) => setTimeout(resolve, device.slowPut))
+    if (device.onPut && (init.method ?? 'GET') === 'PUT') { const run = device.onPut; device.onPut = null; run() }
     const response = await nodeFetch(input, init)
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
     // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
@@ -734,6 +735,25 @@ await check('N1-AS3: a remote delete, rename or edit never touches a file in a f
   await b.sync()
   await a.sync()
   assert.equal(since(mark, (item) => item.file), 0, 'settled: no further file request')
+})
+
+await check('beta8-11: "keep the copy" does not replace an original that was edited during the upload', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  a.put('Mitten.md', '# K\n\neins\n')
+  await a.sync()
+  await b.sync()
+  a.put('Mitten.md', '# K\n\nLinux\n')
+  b.put('Mitten.md', '# K\n\nTablet\n')
+  await b.sync()
+  await a.sync()
+  const [group] = await a.engine.listConflicts()
+  const shown = await fingerprints(a, group)
+  // A save lands on the original while the copy goes up.
+  a.onPut = () => a.put('Mitten.md', '# K\n\nLinux\nnoch ein Satz\n')
+  const result = await a.engine.resolveConflict(group, 'copy', shown)
+  assert.equal(result.status, 'changed', result.message)
+  assert.equal(a.text('Mitten.md'), '# K\n\nLinux\nnoch ein Satz\n', 'the newer edit is still there')
+  assert.equal(a.copies().length, 1, 'the conflict copy stays')
 })
 
 console.log(`check-sync-conflicts: ok (${passed} checks)`)
