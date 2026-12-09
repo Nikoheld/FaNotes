@@ -34,10 +34,25 @@ fun gotoLineCursor(markdown: String, input: String, currentLine: Int): GotoLineC
         line = line * (if (sign == "-") -1 else 1) + start
     }
     val clamped = line.coerceIn(1, lines.toLong()).toInt()
-    val startOffset = revealLineStart(text, clamped)
-    val lineLength = text.substring(startOffset).substringBefore('\n').length
+    // Offsets must address the caller's own text, so CRLF notes are measured as written.
+    val startOffset = rawLineStart(markdown, clamped)
+    var lineEnd = startOffset
+    while (lineEnd < markdown.length && markdown[lineEnd] != '\n' && markdown[lineEnd] != '\r') lineEnd++
+    val lineLength = lineEnd - startOffset
     val column = if (columnPart.isEmpty()) 0 else columnPart.drop(1).toLongOrNull()?.coerceIn(0, lineLength.toLong())?.toInt() ?: 0
     return GotoLineCursor(clamped, column, startOffset + column)
+}
+
+/** Offset of the first character of a 1-based line in [text] as written (CRLF, LF and lone CR all end a line). */
+private fun rawLineStart(text: String, line: Int): Int {
+    var offset = 0
+    var current = 1
+    while (current < line && offset < text.length) {
+        val c = text[offset]
+        offset += if (c == '\r' && offset + 1 < text.length && text[offset + 1] == '\n') 2 else 1
+        if (c == '\n' || c == '\r') current++
+    }
+    return offset
 }
 
 /** 1-based line at a character offset. A trailing newline counts as its own line. */
