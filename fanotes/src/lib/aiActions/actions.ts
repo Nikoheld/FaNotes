@@ -4,12 +4,15 @@
  */
 
 export type AiActionGroup = 'rewrite' | 'understand' | 'study' | 'organise' | 'custom'
-/** edit: replaces the text (reviewed as a diff). insert: adds text. answer: shown in the card only. cards: flashcards to pick. marks: passages to highlight. */
-export type AiActionKind = 'edit' | 'insert' | 'answer' | 'cards' | 'marks'
+/**
+ * edit: replaces the text (reviewed as a diff). insert: adds text. answer: shown in the card only. cards: flashcards to pick.
+ * marks: passages to highlight. construct: a geometry construction plan drawn as ink (lib/aiConstruct).
+ */
+export type AiActionKind = 'edit' | 'insert' | 'answer' | 'cards' | 'marks' | 'construct'
 export type AiSource = 'note' | 'pdf' | 'ink'
 export type AiActionIcon =
   | 'spell' | 'sparkles' | 'shorter' | 'longer' | 'tone' | 'simple' | 'translate'
-  | 'explain' | 'summary' | 'question' | 'cards' | 'quiz' | 'structure' | 'links' | 'highlight' | 'transcribe' | 'custom'
+  | 'explain' | 'summary' | 'question' | 'cards' | 'quiz' | 'structure' | 'links' | 'highlight' | 'transcribe' | 'construct' | 'custom'
 
 export type AiActionOption = { key: 'tone' | 'language'; choices: ReadonlyArray<{ value: string; label: readonly [string, string]; prompt: string }>; fallback: string }
 
@@ -89,6 +92,9 @@ export const AI_ACTIONS: readonly AiActionDef[] = [
     task: 'Create 3 to 12 flashcards from the material, one per important fact or concept, fewer if the material has little. Each question must make sense on its own (never refer to "the note" or "the text"); each answer is one or two sentences. Use only facts from the material, no duplicates. Reply with JSON only: {"cards":[{"q":"question","a":"answer"}]}.' },
   { id: 'quiz', group: 'study', kind: 'insert', icon: 'quiz', title: ['Quiz', 'Quiz'], hint: ['Multiple-Choice zum Üben', 'Multiple choice to practise'], sources: ['note'], temperature: 0.4,
     task: 'Write 3 to 6 multiple-choice questions that test understanding of the material. Each has 4 options with exactly one correct answer. Use only facts from the material, in its language, no duplicate questions. Reply with JSON only: {"questions":[{"question":"…","options":["…","…","…","…"],"answer":0,"explanation":"one short sentence"}]} where "answer" is the 0-based index of the correct option.' },
+  // The model only plans; lib/aiConstruct computes and draws (the task text is its own system prompt there).
+  { id: 'construct', group: 'study', kind: 'construct', icon: 'construct', title: ['Konstruieren', 'Construct'], hint: ['Geometrie mit Zirkel und Lineal als Tinte', 'Compass-and-ruler geometry as ink'], sources: ['note', 'ink'], temperature: 0.1,
+    task: 'Construct the geometry task as a construction plan.' },
   // Organise
   { id: 'structure', group: 'organise', kind: 'edit', icon: 'structure', title: ['Markdown strukturieren', 'Structure as Markdown'], hint: ['Überschriften, Listen, Absätze', 'Headings, lists, paragraphs'], sources: ['note'], temperature: 0.1,
     task: 'Improve the Markdown structure: add headings (## and ###) where sections begin, split overly long paragraphs, turn enumerations into lists, fix heading levels. Add headings only where the text has clearly separate sections; short texts get none. Copy the text word for word and change only headings, line breaks and list markers: every sentence of the input must appear in the output.' },
@@ -111,11 +117,13 @@ export const GROUP_TITLES: Record<AiActionGroup, readonly [string, string]> = {
 
 export const actionById = (id: string): AiActionDef | undefined => AI_ACTIONS.find((action) => action.id === id)
 
-export type AvailabilityContext = { source: AiSource; editable: boolean; hasText: boolean }
+/** `drawing`: a drawing board is open that can take a construction (lib/aiConstruct/bridge.ts). */
+export type AvailabilityContext = { source: AiSource; editable: boolean; hasText: boolean; drawing?: boolean }
 
 /** Whether an action can run here. Edits and inserts need a note that can be edited; in PDFs they show the answer only. */
 export const isAvailable = (def: AiActionDef, context: AvailabilityContext): boolean => {
   if (!def.sources.includes(context.source)) return false
+  if (def.kind === 'construct') return context.drawing === true && context.editable
   if (def.needsImage && context.source !== 'ink') return false
   if (def.id === 'important') return context.source === 'pdf' || context.editable
   if (!context.editable && (def.kind === 'cards' || def.id === 'structure' || def.id === 'links' || def.id === 'quiz')) return false
@@ -124,6 +132,7 @@ export const isAvailable = (def: AiActionDef, context: AvailabilityContext): boo
 
 /** What the card does with the result in this context. Read-only contexts show edits as plain answers with a copy button. */
 export const effectiveKind = (def: AiActionDef, context: AvailabilityContext): AiActionKind => {
+  if (def.kind === 'construct') return 'construct'
   if (def.kind === 'marks') return 'marks'
   if (context.source === 'pdf' && def.kind !== 'answer') return 'answer'
   if (!context.editable && (def.kind === 'edit' || def.kind === 'insert')) return 'answer'

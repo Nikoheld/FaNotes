@@ -39,7 +39,8 @@ try {
       assert.ok(/⟦P1⟧/u.test(prepared.system) && /exactly once/u.test(prepared.system) && /unchanged/u.test(prepared.system), `${label}: the edit prompt must keep the token rule (every ⟦P⟧ token unchanged, exactly once)`)
       assert.ok(/LaTeX/u.test(prepared.system) && /Markdown/u.test(prepared.system), `${label}: the edit prompt must protect Markdown and LaTeX`)
     }
-    assert.ok(prepared.system.length < 1400, `${label}: system prompt too long (${prepared.system.length} chars)`)
+    // Konstruieren carries its plan schema and worked examples (lib/aiConstruct/prompt.ts); every other prompt stays short.
+    assert.ok(prepared.system.length < (prepared.kind === 'construct' ? 9000 : 1400), `${label}: system prompt too long (${prepared.system.length} chars)`)
     assert.ok(def.task.length < 520, `${label}: task too long (${def.task.length} chars)`)
   }
 
