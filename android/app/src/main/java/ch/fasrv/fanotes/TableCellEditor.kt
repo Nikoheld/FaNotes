@@ -129,7 +129,7 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
                 isFocusable = false
                 isFocusableInTouchMode = false
                 isClickable = true
-                contentDescription = description
+                contentDescription = ui(description)
                 setPadding(dp(8), 0, dp(8), 0)
                 minimumWidth = dp(38)
                 setOnClickListener { run() }
@@ -142,7 +142,7 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
             var label: TextView? = null
             if (text != null) {
                 label = TextView(context).apply {
-                    this.text = text
+                    this.text = ui(text)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(if (danger) DANGER else INK)
                     setPadding(dp(4), 0, 0, 0)
@@ -184,7 +184,7 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
             cornerRadius = dp(8).toFloat()
         }
         bar.elevation = dp(4).toFloat()
-        bar.contentDescription = "Tabelle bearbeiten"
+        bar.contentDescription = ui("Tabelle bearbeiten")
     }
 
     private fun refreshBar(table: PipeTable) {
