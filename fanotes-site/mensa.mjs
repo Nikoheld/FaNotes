@@ -22,6 +22,8 @@ const FETCH_TIMEOUT_MS = 15_000
 export const MAX_HTML_BYTES = 2 * 1024 * 1024
 const HOUR_MS = 3_600_000
 const RETRY_AFTER_FAILURE_MS = 10 * 60_000
+/** A cache without the day the card aims at is asked again after this long (the source may publish it late). */
+const MISSING_DAY_RETRY_MS = 30 * 60_000
 const KEEP_DAYS_MS = 7 * 24 * HOUR_MS
 /** One extra try for a timeout or a 408/429/5xx. A 4xx and a thrown application error are not retried. */
 const UPSTREAM_ATTEMPTS = 2
@@ -182,22 +184,36 @@ const addDays = (date, count) => {
   return value.toISOString().slice(0, 10)
 }
 
-/** Today's day; after 14:00 Zurich or on a weekend the next school day's. null when not known. */
-export const pickMensaDay = (days, now = new Date()) => {
-  const list = Array.isArray(days) ? days : []
+/** The date the menu card aims at: today in Zurich, after 14:00 or on a weekend the next school day. */
+export const mensaTargetDate = (now = new Date()) => {
   const local = zurichParts(now)
   let target = local.date
   if (local.weekday === 'Sa' || local.weekday === 'So' || local.hour >= 14) {
     do { target = addDays(target, 1) } while (['Sa', 'So'].includes(weekdayOf(target)))
   }
+  return target
+}
+
+/** Today's day; after 14:00 Zurich or on a weekend the next school day's. null when not known. */
+export const pickMensaDay = (days, now = new Date()) => {
+  const list = Array.isArray(days) ? days : []
+  const target = mensaTargetDate(now)
   return list.find((day) => day?.date === target) || null
 }
 
-const needsRefresh = (fetchedAtMs, nowDate) => {
+/** The cache is old: 3 hours on school days 06-15 Zurich time, 12 hours otherwise. */
+const isAged = (fetchedAtMs, nowDate) => {
   if (!fetchedAtMs) return true
   const local = zurichParts(nowDate)
   const schoolHours = local.weekday !== 'Sa' && local.weekday !== 'So' && local.hour >= 6 && local.hour < 15
   return nowDate.getTime() - fetchedAtMs > (schoolHours ? 3 : 12) * HOUR_MS
+}
+
+/** Due when aged, or when the cache lacks the target day and the last good fetch is 30 minutes old. */
+const needsRefresh = (fetchedAtMs, nowDate, days = []) => {
+  if (isAged(fetchedAtMs, nowDate)) return true
+  const missing = !pickMensaDay(days, nowDate)
+  return missing && nowDate.getTime() - fetchedAtMs >= MISSING_DAY_RETRY_MS
 }
 
 export const createMensa = (options = {}) => {
@@ -385,7 +401,7 @@ export const createMensa = (options = {}) => {
   const body = () => {
     const instant = now()
     const days = cache?.days || []
-    const stale = !cache || lastFailed || needsRefresh(Date.parse(cache.fetchedAt), instant)
+    const stale = !cache || lastFailed || isAged(Date.parse(cache.fetchedAt), instant)
     return { fetchedAt: cache?.fetchedAt || null, stale, day: pickMensaDay(days, instant), days }
   }
 
@@ -393,7 +409,7 @@ export const createMensa = (options = {}) => {
   const get = async () => {
     await load()
     const instant = now()
-    const due = needsRefresh(cache ? Date.parse(cache.fetchedAt) : 0, instant)
+    const due = needsRefresh(cache ? Date.parse(cache.fetchedAt) : 0, instant, cache?.days)
       && !(lastFailed && instant.getTime() - lastFailureAt < RETRY_AFTER_FAILURE_MS)
     if (due) {
       const running = refresh()

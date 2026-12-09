@@ -83,5 +83,54 @@ fun mensaPreselectedDate(slots: List<MensaWeekSlot>, now: LocalDateTime): LocalD
 /** "13.50" style amount for the student price; whole francs keep two decimals too. */
 fun mensaPrice(value: Double): String = String.format(java.util.Locale.ROOT, "%.2f", value)
 
-/** A cached feed is worth a new request after this long (3 hours on school mornings, else 12). */
-fun mensaRefreshDue(fetchedAtMillis: Long, nowMillis: Long): Boolean = fetchedAtMillis <= 0 || nowMillis - fetchedAtMillis > 3 * 3_600_000L
+private const val MINUTE_MS = 60_000L
+private const val HOUR_MS = 3_600_000L
+/** A feed that lacks a day the server normally publishes is asked again after this long at the earliest. */
+private const val MENSA_INCOMPLETE_RETRY_MS = 10 * MINUTE_MS
+
+/** Wait before the next try after [failures] failed requests in a row: 1, 2, 5, then 10 minutes. */
+fun mensaRetryDelayMillis(failures: Int): Long = when {
+    failures <= 0 -> 0L
+    failures == 1 -> MINUTE_MS
+    failures == 2 -> 2 * MINUTE_MS
+    failures == 3 -> 5 * MINUTE_MS
+    else -> 10 * MINUTE_MS
+}
+
+/**
+ * True when the cached feed has no menu entry for the day the card aims at ([mensaTargetDate]) or for a
+ * later school day of that week. Days before today are not missed: they are over.
+ */
+fun mensaFeedIncomplete(feed: MensaFeed, now: LocalDateTime): Boolean {
+    val target = mensaTargetDate(now)
+    val known = feed.days.mapTo(HashSet()) { it.date }
+    if (target !in known) return true
+    val first = maxOf(now.toLocalDate(), target.with(DayOfWeek.MONDAY))
+    return generateSequence(first) { it.plusDays(1) }.takeWhile { it <= target.with(DayOfWeek.FRIDAY) }.any { it !in known }
+}
+
+/**
+ * Whether the phone should ask the server for the Mensa menu now.
+ *
+ * - never fetched: yes;
+ * - after a failed attempt: not before [mensaRetryDelayMillis] (1, 2, 5, 10 min) has passed;
+ * - never more often than once a minute;
+ * - the cache lacks the target day or a later school day of its week: yes once the last attempt is 10 minutes old;
+ * - otherwise when the cache is older than 3 hours on school days 06-15 Zurich time, 12 hours at other times.
+ *
+ * [fetchedAtMillis] is the last good fetch (0 = none), [lastAttemptMillis] the last try of any outcome (0 = none),
+ * [failures] the failed tries in a row since the last good one.
+ */
+fun mensaRefreshDue(feed: MensaFeed?, fetchedAtMillis: Long, lastAttemptMillis: Long, failures: Int, nowMillis: Long): Boolean {
+    val sinceAttempt = if (lastAttemptMillis > 0) nowMillis - lastAttemptMillis else Long.MAX_VALUE
+    // A clock that went back must not block a retry for long.
+    if (sinceAttempt in 0 until MINUTE_MS) return false
+    if (failures > 0 && sinceAttempt in 0 until mensaRetryDelayMillis(failures)) return false
+    if (feed == null || fetchedAtMillis <= 0) return true
+    val local = java.time.Instant.ofEpochMilli(nowMillis).atZone(SCHOOL_ZONE).toLocalDateTime()
+    val lastTry = maxOf(fetchedAtMillis, lastAttemptMillis)
+    if (mensaFeedIncomplete(feed, local) && (nowMillis - lastTry !in 0 until MENSA_INCOMPLETE_RETRY_MS)) return true
+    val schoolHours = local.dayOfWeek < DayOfWeek.SATURDAY && local.hour in 6 until 15
+    val age = nowMillis - fetchedAtMillis
+    return age < 0 || age > (if (schoolHours) 3 else 12) * HOUR_MS
+}

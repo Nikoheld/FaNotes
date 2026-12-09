@@ -193,6 +193,12 @@ class SchulnetzClient(
         .connectTimeout(8, TimeUnit.SECONDS)
         .build()
 
+    /** The Mensa menu is read in the background, so it may take a little longer than a push callback allows. */
+    private val mensaHttp: OkHttpClient = http.newBuilder()
+        .callTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .build()
+
     /** Bound used by the FCM callback so a push finishes inside a few seconds. */
     private val quickHttp: OkHttpClient = http.newBuilder()
         .callTimeout(6, TimeUnit.SECONDS)
@@ -246,9 +252,9 @@ class SchulnetzClient(
         )
     }
 
-    /** Today's Mensa menu from the Kanti+ server (public, no sign-in). null when it cannot be read. */
+    /** The Mensa menu from the Kanti+ server (public, no sign-in). null when it cannot be read. Bounded at 20 s, not the push client's 6 s. */
     fun mensa(): String? {
-        val (code, body) = call("GET", "$SYNC_ORIGIN$SCHULNETZ_API_PATH/mensa", mapOf("Accept" to "application/json"), null, quickHttp)
+        val (code, body) = call("GET", "$SYNC_ORIGIN$SCHULNETZ_API_PATH/mensa", mapOf("Accept" to "application/json"), null, mensaHttp)
         return body.takeIf { code in 200..299 }
     }
 

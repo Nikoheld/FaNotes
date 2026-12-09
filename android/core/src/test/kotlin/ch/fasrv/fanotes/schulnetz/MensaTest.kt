@@ -49,9 +49,80 @@ class MensaTest {
     @Test
     fun priceFormattingAndRefreshWindow() {
         assertEquals("10.50", mensaPrice(10.5))
-        assertTrue(mensaRefreshDue(0, 1000))
-        assertFalse(mensaRefreshDue(1_000_000, 1_000_000 + 3_600_000))
-        assertTrue(mensaRefreshDue(1_000_000, 1_000_000 + 4 * 3_600_000))
+    }
+
+    private val zone = SCHOOL_ZONE
+    private fun ms(local: String) = LocalDateTime.parse(local).atZone(zone).toInstant().toEpochMilli()
+    private val fullWeeks = listOf("2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20")
+    private fun feed(vararg dates: String) = MensaFeed("2026-11-10T08:00:00Z", false, dates.map { day(it) })
+    private val full get() = feed(*fullWeeks.toTypedArray())
+    private fun due(feed: MensaFeed?, fetched: String?, now: String, attempt: String? = null, failures: Int = 0) =
+        mensaRefreshDue(feed, fetched?.let(::ms) ?: 0, (attempt ?: fetched)?.let(::ms) ?: 0, failures, ms(now))
+
+    @Test
+    fun neverFetchedIsDue() {
+        assertTrue(due(null, null, "2026-11-10T08:00"))
+        assertTrue(due(full, null, "2026-11-10T08:00"))
+    }
+
+    @Test
+    fun ageRulesFollowSchoolHours() {
+        // Tuesday morning: 3 hours.
+        assertFalse(due(full, "2026-11-10T07:00", "2026-11-10T09:59"))
+        assertTrue(due(full, "2026-11-10T06:30", "2026-11-10T09:45"))
+        // Outside 06-15 and on weekends: 12 hours.
+        assertFalse(due(full, "2026-11-10T16:00", "2026-11-10T23:00"))
+        assertTrue(due(full, "2026-11-10T16:00", "2026-11-11T04:30"))
+        assertFalse(due(full, "2026-11-14T08:00", "2026-11-14T18:00"))
+        assertTrue(due(full, "2026-11-14T08:00", "2026-11-14T20:30"))
+    }
+
+    @Test
+    fun missingTargetDayRetriesAfterTenMinutes() {
+        val noTuesday = feed("2026-11-09", "2026-11-11", "2026-11-12", "2026-11-13")
+        assertFalse(due(noTuesday, "2026-11-10T08:00", "2026-11-10T08:05"))
+        assertTrue(due(noTuesday, "2026-11-10T08:00", "2026-11-10T08:11"))
+        // A try just now holds it back again, even though the feed is fresh by age.
+        assertFalse(due(noTuesday, "2026-11-10T08:00", "2026-11-10T08:20", attempt = "2026-11-10T08:15"))
+    }
+
+    @Test
+    fun targetDayMovesAt1400AndOnWeekends() {
+        val thisWeekOnly = feed("2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13")
+        // Wednesday 13:00 aims at Wednesday: complete. At 14:00 it aims at Thursday: still complete.
+        assertFalse(due(thisWeekOnly, "2026-11-11T12:30", "2026-11-11T13:00"))
+        assertFalse(due(thisWeekOnly, "2026-11-11T12:30", "2026-11-11T14:30"))
+        // Friday after 14:00 and the weekend aim at next Monday, which this feed lacks.
+        assertTrue(due(thisWeekOnly, "2026-11-13T10:00", "2026-11-13T14:30"))
+        assertTrue(due(thisWeekOnly, "2026-11-13T10:00", "2026-11-14T11:00"))
+        assertFalse(due(thisWeekOnly, "2026-11-14T10:55", "2026-11-14T11:00"))
+        assertEquals(java.time.LocalDate.parse("2026-11-16"), mensaTargetDate(LocalDateTime.parse("2026-11-15T10:00")))
+    }
+
+    @Test
+    fun missingLaterDayOfTheWeekCounts() {
+        val noThursday = feed("2026-11-09", "2026-11-10", "2026-11-11", "2026-11-13")
+        assertTrue(mensaFeedIncomplete(noThursday, LocalDateTime.parse("2026-11-10T09:00")))
+        // After Thursday has passed the gap is no longer missed.
+        assertFalse(mensaFeedIncomplete(noThursday, LocalDateTime.parse("2026-11-13T09:00")))
+        assertFalse(mensaFeedIncomplete(full, LocalDateTime.parse("2026-11-10T09:00")))
+    }
+
+    @Test
+    fun failureBackoffIsBoundedAndNeverBelowAMinute() {
+        assertEquals(listOf(0L, 1L, 2L, 5L, 10L, 10L), (0..5).map { mensaRetryDelayMillis(it) / 60_000 })
+        // Nothing cached and the first try failed: wait 1 minute, then 2, then 5, then 10.
+        assertFalse(due(null, null, "2026-11-10T08:00:30", attempt = "2026-11-10T08:00", failures = 1))
+        assertTrue(due(null, null, "2026-11-10T08:01:01", attempt = "2026-11-10T08:00", failures = 1))
+        assertFalse(due(null, null, "2026-11-10T08:01:30", attempt = "2026-11-10T08:00", failures = 2))
+        assertTrue(due(null, null, "2026-11-10T08:02:01", attempt = "2026-11-10T08:00", failures = 2))
+        assertFalse(due(null, null, "2026-11-10T08:04:30", attempt = "2026-11-10T08:00", failures = 3))
+        assertTrue(due(null, null, "2026-11-10T08:05:01", attempt = "2026-11-10T08:00", failures = 3))
+        assertFalse(due(null, null, "2026-11-10T08:09:30", attempt = "2026-11-10T08:00", failures = 9))
+        assertTrue(due(null, null, "2026-11-10T08:10:01", attempt = "2026-11-10T08:00", failures = 9))
+        // A stale cache that failed to refresh backs off the same way.
+        assertFalse(due(full, "2026-11-10T04:00", "2026-11-10T08:00:30", attempt = "2026-11-10T08:00", failures = 1))
+        assertTrue(due(full, "2026-11-10T04:00", "2026-11-10T08:01:01", attempt = "2026-11-10T08:00", failures = 1))
     }
 
     private fun day(date: String, closed: Boolean = false) = MensaDay(LocalDate.parse(date), closed, "", if (closed) emptyList() else listOf(MensaMenu("Dish", "", "Daily", 10.0, 8.0)))

@@ -335,7 +335,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val textRecovery = TextRecovery(File(context.filesDir, "text-recovery"))
     val snapshot = MutableStateFlow(SchulnetzSnapshot())
     val link = MutableStateFlow(SchulnetzLinkState())
-    val mensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }
+    private val realMensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }
+    /** Tests replace the store so no request leaves the process. */
+    @Volatile internal var mensaStoreOverride: MensaStore? = null
+    val mensaStore: MensaStore get() = mensaStoreOverride ?: realMensaStore
     /** Tests switch this off so a UI test never reaches the commute server. */
     @Volatile internal var commuteRequestsAllowed = true
     /** Pendelstrecken: routes and boards of the shown connection's Kanti+ identity (see CommuteStore). */
