@@ -151,7 +151,7 @@ const safeguards = [
   ['overlayAfterNoteSwitch', 'Notizwechsel hält eine bereite Stiftebene, nicht key 0'],
   ['inkNoticeAutoClearDelayMs', 'vorübergehende Hinweise verschwinden von selbst'],
   ['decodeInkHistory(', 'Strg+Z und Strg+Y laden die gespeicherte Tinten-Historie'],
-  ['encodeInkHistory(', 'Strg+Z und Strg+Y werden mit der Seite gespeichert'],
+  ['encodePersistedInkHistory(', 'Strg+Z und Strg+Y werden mit der Seite gespeichert'],
   ['Piktogramme', 'Piktogramme bleiben im Stiftmodus erreichbar'],
   ['is-docked-chrome', 'Stiftleiste dockt in das normale Menü, statt zu schweben'],
   ['is-viewport-chrome', 'Hinweise und Studio liegen außerhalb des Blatt-Zooms'],
