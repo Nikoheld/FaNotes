@@ -274,7 +274,7 @@ assert.ok(readCompanion.indexOf('recordInkForEmptyCompanion(') >= 0 && readCompa
 const board = fs.readFileSync(path.join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
 assert.match(board, /const inkLoadPendingRef = useRef\(Boolean\(initialDrawingJson\)\)/u)
 assert.match(board, /const inkLoadFailedRef = useRef\(false\)/u)
-assert.match(board, /const inkLoadBlocksSave = useCallback\(\(\) => \(\n\s+inkLoadPendingRef\.current \|\| inkHydratingRef\.current \|\| inkLoadFailedRef\.current\n\s+\), \[\]\)/u)
+assert.match(board, /const inkLoadBlocksSave = useCallback\(\(\) => inkSaveBlocked\(\{\n\s+loadPending: inkLoadPendingRef\.current,\n\s+hydrating: inkHydratingRef\.current,\n\s+failed: inkLoadFailedRef\.current,\n[^\n]*\n\s+readOutstanding: inkPendingRef\.current,\n\s+\}\), \[\]\)/u)
 const loadEffect = section(board, '    if (!initialDrawingJson) return\n', '  }, [bumpInkRevision, clearRecognitionScope, drawingId, initialDrawingJson, packedInk, setDirty, updateHistoryState])', 'load effect')
 assert.ok(loadEffect.indexOf('inkLoadPendingRef.current = false') >= 0 && loadEffect.indexOf('inkLoadPendingRef.current = false') < loadEffect.indexOf('drawingLoadStep('), 'the load effect takes the pending page first')
 const failLoad = section(loadEffect, 'const failLoad = () => {', '\n    }\n', 'failLoad')
