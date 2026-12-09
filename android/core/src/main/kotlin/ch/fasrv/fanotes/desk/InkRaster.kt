@@ -102,9 +102,14 @@ fun boundsNearTile(bounds: DoubleArray, pageWidth: Double, pageHeight: Double, p
     return right >= tileX - pad && left <= tileX + tile + pad && bottom >= tileY - pad && top <= tileY + tile + pad
 }
 
-/** How far past its samples a stroke may paint, in page px, for the tile test. Symbols and figures reach their size. */
-fun tileStrokePad(stroke: ch.fasrv.fanotes.ink.InkStroke): Double =
-    if (stroke.symbolId != null || stroke.figurePaths.isNotEmpty()) stroke.baseWidth + (stroke.figureLineWidth ?: 0.0) else 40.0
+/**
+ * How far past its samples a stroke may paint, in page px, for the tile test. Symbols and figures reach their size;
+ * a wide pressure brush or a neon glow can reach past the flat 40 px, so the stroke's own paint reach wins then.
+ */
+fun tileStrokePad(stroke: ch.fasrv.fanotes.ink.InkStroke): Double {
+    val flat = if (stroke.symbolId != null || stroke.figurePaths.isNotEmpty()) stroke.baseWidth + (stroke.figureLineWidth ?: 0.0) else 40.0
+    return kotlin.math.max(flat, ch.fasrv.fanotes.ink.strokePaintReach(stroke))
+}
 
 /**
  * [strokeSampleBounds] for every stroke of a document, rebuilt only for strokes that are new since the last call.
