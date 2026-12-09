@@ -83,12 +83,33 @@ export const focusIsAtTabOrBody = () => isTabOrBody(document.activeElement)
 export const guardEditorFocus = (focusEditor: () => void, typeInEditor: (text: string) => void, stillMounted: () => boolean) => {
   const until = performance.now() + 1500
   let ended = false
+  let swallowMouseDown = false
   const end = () => {
     if (ended) return
     ended = true
     window.removeEventListener('focusout', onOut, true)
     window.removeEventListener('keydown', onKey, true)
-    window.removeEventListener('pointerdown', end, true)
+    window.removeEventListener('pointerdown', onPointer, true)
+    window.removeEventListener('mousedown', onMouse, true)
+  }
+  // The sheet stays hidden (and unclickable) while its remembered camera is restored (PaperView). A click on the picture or the
+  // empty page that is shown meanwhile hits nothing and would drop the focus to the page body, so the keys that follow would
+  // go nowhere: keep the focus where it is. A click on a control, or anywhere outside the hidden sheet, works as usual.
+  const hitsHiddenSheet = (event: PointerEvent) => {
+    const sheet = document.querySelector('.paper-view[data-camera-restoring]')
+    if (!sheet || !(event.target instanceof Element)) return false
+    const box = sheet.getBoundingClientRect()
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return false
+    return event.target.closest('button, a, input, textarea, select, summary, [tabindex], [contenteditable], [role]') === null
+  }
+  const onPointer = (event: PointerEvent) => {
+    if (live() && hitsHiddenSheet(event)) { swallowMouseDown = true; traceHandoff('click on the hidden sheet keeps the focus'); return }
+    end()
+  }
+  const onMouse = (event: MouseEvent) => {
+    if (!swallowMouseDown) return
+    swallowMouseDown = false
+    event.preventDefault()
   }
   const live = () => !ended && stillMounted() && performance.now() < until
   const onOut = () => {
@@ -109,6 +130,7 @@ export const guardEditorFocus = (focusEditor: () => void, typeInEditor: (text: s
   }
   window.addEventListener('focusout', onOut, true)
   window.addEventListener('keydown', onKey, true)
-  window.addEventListener('pointerdown', end, true)
+  window.addEventListener('pointerdown', onPointer, true)
+  window.addEventListener('mousedown', onMouse, true)
   window.setTimeout(end, 1500)
 }

@@ -159,6 +159,11 @@ try {
   })
   const app = await launch(profile)
   const page = app.page
+  // HELD_THROTTLE=4 slows the renderer's CPU 4x (CDP), like a small CI runner, so a slow machine can be tried on a fast one.
+  if (Number(process.env.HELD_THROTTLE || 1) > 1) {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.HELD_THROTTLE) })
+  }
   for (const stem of ['Lang', 'Tinte']) await openFromTree(page, stem)
   const goTo = async (stem) => { await page.locator('.note-tab-main', { hasText: stem }).first().click() }
   const snapshots = () => page.evaluate(() => Number(document.documentElement.dataset.tabSnapshots || 0))
@@ -205,8 +210,9 @@ try {
       window.__handoffT0 = t0
       if (window.__handoffProbe) return
       window.__handoffProbe = true
-      const describe = (event) => { const t = event.target; return `${t?.tagName}.${String(t?.className).slice(0, 12)} sel=${document.getSelection()?.rangeCount} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 12)}` }
+      const describe = (event) => { const t = event.target; return `${t?.tagName}.${String(t?.className).slice(0, 12)} sel=${document.getSelection()?.rangeCount}${document.getSelection()?.anchorNode?.parentElement?.closest?.('.cm-content') ? '(in editor)' : '(outside)'} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 12)}` }
       window.addEventListener('keydown', (event) => { window.__handoffTrace.push(`${Math.round(performance.now())}ms keydown ${event.key} ${describe(event)} prevented=${event.defaultPrevented}`) }, false)
+      window.addEventListener('pointerdown', (event) => { const e = event.target; window.__handoffTrace.push(`${Math.round(performance.now())}ms pointerdown ${event.clientX},${event.clientY} on ${e?.tagName}.${String(e?.className).slice(0, 20)} stack=${document.elementsFromPoint(event.clientX, event.clientY).slice(0, 5).map((n) => `${n.tagName}.${String(n.className).slice(0, 14)}`).join('>')} editor=${(() => { const b = document.querySelector('.cm-editor')?.getBoundingClientRect(); return b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null })()} lines=${document.querySelectorAll('.cm-line').length}`) }, true)
       window.addEventListener('beforeinput', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms beforeinput ${event.data}`), true)
       window.addEventListener('input', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms input ${event.data}`), true)
       window.addEventListener('focusin', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms focusin ${event.target?.tagName}.${String(event.target?.className).slice(0, 12)}`), true)
@@ -215,7 +221,7 @@ try {
     await page.locator('.note-tab-main', { hasText: 'Tinte' }).first().click()
     const overlay = await page.evaluate(() => document.querySelectorAll('.tab-snapshot').length)
     if (process.env.HELD_WAIT) await sleep(Number(process.env.HELD_WAIT))
-    if (process.env.HELD_DEBUG) console.log('DEBUG at point', JSON.stringify(await page.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); const b = null; return { el: `${e?.tagName}.${String(e?.className).slice(0, 50)}`, line: b ? [Math.round(b.x), Math.round(b.y)] : null, want: [x, y] } }, line)))
+    if (process.env.HELD_DEBUG) console.log('DEBUG at point', JSON.stringify(await page.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); const r = (n) => { const b = n?.getBoundingClientRect(); return b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null }; const sc = document.querySelector('.cm-scroller'); return { el: `${e?.tagName}.${String(e?.className).slice(0, 50)}`, want: [x, y], editor: r(document.querySelector('.cm-editor')), scroller: r(sc), scrollTop: sc?.scrollTop, lines: [...document.querySelectorAll('.cm-line')].slice(0, 4).map(r), nlines: document.querySelectorAll('.cm-line').length, split: r(document.querySelector('.editor-split')), overlay: document.querySelectorAll('.tab-snapshot').length } }, line)))
     await page.mouse.click(line.x, line.y)
     // Different letters every round (so text typed in an earlier round cannot be mistaken for this one).
     const word = [...TYPED].map((character, index) => String.fromCharCode(97 + ((character.charCodeAt(0) + round * 5 + index * 7) % 26))).join('')

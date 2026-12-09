@@ -1142,9 +1142,12 @@ const compositionFormats = new WeakMap<EditorView, { pos: number; pending: Pendi
 const selectionBeforeKey = EditorView.domEventHandlers({
   keydown: (event, view) => {
     const selection = (view.root as Document | ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.() ?? null
-    if (!selection || selection.rangeCount !== 0 || !view.hasFocus) return false
+    // No selection, or one that lies outside the editor (a click on the page around it moved it there): the browser finds no
+    // insertion point either way.
+    const inside = selection !== null && selection.rangeCount > 0 && selection.anchorNode !== null && view.contentDOM.contains(selection.anchorNode)
+    if (!selection || inside || !view.hasFocus) return false
     view.focus()
-    traceHandoff(`key ${event.key} without a selection, after focus: ${selection.rangeCount}`)
+    traceHandoff(`key ${event.key} without a selection in the editor (${selection.rangeCount} ranges), after focus: ${selection.rangeCount}`)
     // The browser picks the insertion target before the keydown handlers run, so a selection set only now does not rescue
     // this key (it is dropped without a beforeinput): type a plain character ourselves rather than lose it.
     if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || view.state.readOnly) return false
