@@ -154,6 +154,7 @@ class AndroidReleaseTest {
             .map { it.groupValues[1] }
             .distinct()
             // "pdf-side-pages": blank pages beside PDF pages, scoped to the desktop app by the owner.
+            // "pdf-form-fields": detected form fields of a PDF (hover ghost, click to type); desktop-only by the owner.
             // "shortcuts", "whats-new", "toggle-theme", "ui-zoom-*": keyboard help, release card and window/UI zoom of the desktop shell.
             // "flashcard-from-selection", "flashcard-cloze": editor-selection card creation, desktop-only scope for this round.
             // "close-all-tabs": desktop tab-bar button and Ctrl+Shift+W; the owner scoped it to the Electron app.
@@ -162,7 +163,7 @@ class AndroidReleaseTest {
             // "ai-provider": opens the desktop provider dialog; the tablet reaches provider and model through its AI screen ("ai-assistant").
             // "insert-pdf": inserting a PDF's pages into a note; desktop-only by the owner (the Android app already shows the pages).
             // "open-fanote-files": native multi-select dialog for .fanote files; desktop-only (the tablet opens notes from its own file picker).
-            .filterNot { it == "quit" || it == "pen-buttons" || it == "open-fanote-files" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            .filterNot { it == "quit" || it == "pen-buttons" || it == "open-fanote-files" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "pdf-form-fields" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().flatMap { listOf(it.id, normalizeDesktopCommand(it.id)) }.toSet()
