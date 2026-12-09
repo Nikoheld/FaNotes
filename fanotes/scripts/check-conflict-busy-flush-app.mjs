@@ -121,6 +121,20 @@ const drawOn = async (page, yFraction) => {
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.at(-1).x, y: points.at(-1).y, buttons: 0, clickCount: 1, ...common })
   await sleep(500)
 }
+/**
+ * Dismisses the notices of earlier resolutions. They stay on the conflicts page until dismissed; a stale "gilt jetzt"
+ * notice of an earlier round would otherwise be taken for the result of the next one (seen on CI: the checks then ran
+ * before that resolution had finished).
+ */
+const clearConflictNotices = async (page) => {
+  for (let index = 0; index < 10; index += 1) {
+    const dismiss = page.locator('.conflict-notice button', { hasText: 'Ausblenden' }).first()
+    if (!await dismiss.count()) return
+    await dismiss.click().catch(() => undefined)
+    await sleep(150)
+  }
+  throw new Error('old conflict notices could not be dismissed')
+}
 const openNoteInPenMode = async (page, name = /^\s*Aufgaben\s*$/u) => {
   const row = page.locator('.file-tree__row:not([data-kind="folder"])').filter({ hasText: name }).first()
   for (const folder of ['Mathematik', 'Ähnlichkeit']) {
@@ -196,6 +210,7 @@ try {
     await sleep(2500)
     ok(`${label}: the drawing board is open on the ${openCopy ? 'copy' : 'note'}`, await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'))))
     await openSettings(page, 'Konflikte')
+    await clearConflictNotices(page)
     await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
     await page.locator('.conflict-version.is-copy .conflict-keep').first().click({ timeout: 30_000 })
     await page.locator('.conflict-confirm .primary-button').first().click()
@@ -246,6 +261,7 @@ try {
     }
     await sleep(2000)
     await openSettings(page, 'Konflikte')
+    await clearConflictNotices(page)
     await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
     await page.locator(`.conflict-version.is-${keep} .conflict-keep`).first().click({ timeout: 30_000 })
     slowDeleteMs = 12_000
