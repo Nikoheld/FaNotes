@@ -158,10 +158,23 @@ upload. Both take the same path (`applyRemote`), in this order:
      in common. Accepted only when the two sides' changes are separated by at least one unchanged line
      (identical changes count once). The result is checked by projection: undoing one side's hunks must
      give back the other side exactly, and the other way round.
+     - Lines both sides added at the very same place, replacing nothing (two devices that each add to the
+       end of a list), keep both blocks: this device's first, lines both blocks start or end with once
+       (2026-12-09). An added line next to a line the other side edited or removed is still not merged.
    - Ink: strokes have no id in the file, so a stroke's identity is its exact content. The result is the
      local strokes minus those the other side erased, plus those it added. Every other payload part must be
      changed on one side only (or identically on both); duplicate strokes or anything else changed on both
      sides is not merged.
+     - The drawing is the strokes and what they are stored against (the page frame, sections, PDF layout,
+       layers). A side that left the drawing as it was gives way to the other side's drawing as a whole;
+       strokes of both sides are united only when the rest of the drawing is the same on both.
+     - What is no drawing never blocks that (2026-12-09, `INK_DERIVED`): the invisible search transcript
+       and its time (the editors rewrite them in a save of their own a few seconds after every ink edit),
+       each device's recognition setting, the solver's results, the overlay quality stamp. Each is settled
+       three-way on its own; two different transcripts keep every line of both, two different settings
+       keep this device's.
+   Android runs the same rules (`AutoMerge.kt`); `scripts/fixtures/merge-golden.json` holds both clients to
+   the same bytes.
    The merge is written here, uploaded in the same cycle with the remote revision as base, and logged
    ("... wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.").
 3. **Conflict copy** as before, whenever 1 and 2 do not apply. Nothing is ever dropped.

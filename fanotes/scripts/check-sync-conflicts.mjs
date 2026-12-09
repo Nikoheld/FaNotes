@@ -1,6 +1,6 @@
 // Sync conflicts: the 409 storm and the automatic merges.
 //   - Merge rules (src/lib/sync/autoMerge.ts): non-overlapping Markdown edits merge, overlapping or touching ones do
-//     not; ink strokes union by content; anything both sides changed differently is refused. A randomized check
+//     not (lines both sides added at one place keep both blocks, see check-sync-fewer-conflicts.mjs); ink strokes union by content; anything both sides changed differently is refused. A randomized check
 //     proves the projection property on every merge it accepts.
 //   - Engine against the real server module on localhost (temp data dir, throwaway accounts):
 //       * a note open in pen mode (busy) whose .famd keeps changing while another device changed it sends at most
@@ -83,11 +83,13 @@ await check('text: edits of different lines merge, each side exactly once', () =
   assert.equal(merge.mergeTextStrict(base, 'a\nB\nc\nd\ne\n', 'a\nB\nc\nd\ne\n'), 'a\nB\nc\nd\ne\n')
   assert.equal(merge.mergeTextStrict(base, 'a\nB\nc\nd\nE\n', 'a\nB\nc\nd\ne\n'), 'a\nB\nc\nd\nE\n')
 })
-await check('text: the same line, neighbouring lines or the same insertion point are not merged', () => {
+await check('text: the same line or neighbouring lines are not merged; lines added at one place keep both blocks', () => {
   const base = 'a\nb\nc\nd\n'
   assert.equal(merge.mergeTextStrict(base, 'a\nX\nc\nd\n', 'a\nY\nc\nd\n'), null)
   assert.equal(merge.mergeTextStrict(base, 'a\nX\nc\nd\n', 'a\nb\nY\nd\n'), null, 'adjacent lines touch')
-  assert.equal(merge.mergeTextStrict(base, 'a\nb\nX\nc\nd\n', 'a\nb\nY\nc\nd\n'), null, 'two insertions at one place have no safe order')
+  // Two insertions at one place replace no line of the other side: both stay, this device's first (2026-12-09).
+  assert.equal(merge.mergeTextStrict(base, 'a\nb\nX\nc\nd\n', 'a\nb\nY\nc\nd\n'), 'a\nb\nX\nY\nc\nd\n')
+  assert.equal(merge.mergeTextStrict(base, 'a\nb\nX\nc\nd\n', 'a\nB\nc\nd\n'), null, 'an insertion next to a line the other side edited')
   assert.equal(merge.mergeTextStrict(base, 'a\nc\nd\n', 'a\nb2\nc\nd\n'), null, 'a deleted line edited on the other side')
 })
 await check('text: line endings, a missing final newline and a byte-order mark are kept byte for byte', () => {
