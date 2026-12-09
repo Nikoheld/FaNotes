@@ -31,6 +31,7 @@ import {
   RotateCw,
   Search,
   SquareSplitHorizontal,
+  TextCursorInput,
   X,
   ZoomIn,
   ZoomOut,
@@ -102,6 +103,8 @@ import type { PaperStyle } from '../types'
 import { sidePagePaperStepPercent } from '../lib/paperStyles'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
+import { PdfFormContext, PdfFormPageLayer, usePdfFormFields, type PdfFormContextValue } from './PdfFormFields'
+import type { PdfFormHit } from '../lib/pdfForm/session'
 
 type PdfNoteViewProps = {
   path: string
@@ -143,6 +146,14 @@ type PdfNoteViewProps = {
   onOpenUrl?: (url: string) => void
   /** Desktop only: shows "Link zu dieser Seite kopieren". */
   onCopyPageLink?: (page: number) => void
+  /** "Formularfelder": the writing places of the pages are found and offered for typing. */
+  formFields?: boolean
+  /** Shows the toolbar toggle; desktop only. */
+  onToggleFormFields?: () => void
+  /** A field was clicked: put a text box in it (or go to the one that is there). Without it nothing is detected. */
+  onFormField?: (hit: PdfFormHit) => void
+  /** The text tool is placing a box: fields show on hover, the click belongs to the tool. */
+  formFieldPlacing?: boolean
 }
 
 const SIDE_PAGES_PAPER_CLASS = 'has-pdf-side-pages'
@@ -579,6 +590,7 @@ const PdfPage = memo(function PdfPage({
       style={{ aspectRatio: `1 / ${ratio}` }}
     >
       <span className="pdf-note-page-label">{number}</span>
+      {mounted && <PdfFormPageLayer number={number} />}
       {mounted && <PdfPageLinks pdf={pdf} number={number} rotation={rotation} legacyFrame={legacyFrame} />}
       {mounted && (
         <PdfPageCanvas
@@ -775,6 +787,10 @@ export function PdfNoteView({
   onReplaceTextField,
   onOpenUrl,
   onCopyPageLink,
+  formFields,
+  onToggleFormFields,
+  onFormField,
+  formFieldPlacing,
 }: PdfNoteViewProps) {
   // Boxes on hidden side pages are not on screen, so find and replace leave them alone.
   const sideFieldsHidden = Boolean(onToggleSidePages) && !sidePages
@@ -1860,6 +1876,39 @@ export function PdfNoteView({
     </aside>
   )
 
+  // "Formularfelder": the detector lives as long as the toggle is on and this PDF is open.
+  const formHost = usePdfFormFields({
+    enabled: Boolean(formFields && onFormField),
+    pdf,
+    path,
+    cacheKey: () => {
+      const identity = pdfIdentityRef.current
+      return identity && identity.path === path ? `${identity.stamp}:${identity.size}` : ''
+    },
+    rotation,
+    legacyFrame,
+    password,
+    currentPage: () => currentPageRef.current,
+  })
+  // Only the boxes fitted to a field, and only their places: typing in one does not re-render the pages.
+  const textFieldsRef = useRef(textFields)
+  textFieldsRef.current = textFields
+  const formBoxKey = formHost ? (textFields ?? []).filter((box) => box.form).map((box) => `${box.id}:${box.page}:${box.form?.kind}:${box.form?.x}:${box.form?.y}:${box.form?.w}:${box.form?.baseline ?? ''}`).join('|') : ''
+  const formBoxes = useMemo(
+    () => (formBoxKey ? (textFieldsRef.current ?? []).filter((box) => box.form) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [formBoxKey],
+  )
+  const onFormFieldRef = useRef(onFormField)
+  onFormFieldRef.current = onFormField
+  const formContext = useMemo<PdfFormContextValue | null>(() => (formHost ? {
+    host: formHost,
+    boxes: formBoxes,
+    clickable: !inputDisabled && !formFieldPlacing,
+    trackPointer: Boolean(inputDisabled || formFieldPlacing),
+    onField: (hit) => onFormFieldRef.current?.(hit),
+  } : null), [formBoxes, formFieldPlacing, formHost, inputDisabled])
+
   // The customizable bar items (lib/toolbar/registry.ts, surface `pdf`): the user's toolbar profile picks bar, menu or hidden.
   // Shortcuts (Strg+F, Strg+Umschalt+H, …) are handled by the view itself, so a hidden item keeps its key.
   const canOrganize = Boolean(onPagesOrganized && window.fanotes.createPdfNoteFromBytes)
@@ -1876,6 +1925,7 @@ export function PdfNoteView({
     copyLink: onCopyPageLink ? { icon: ClipboardCopy, label: 'Link zu dieser Seite kopieren', title: 'Link zu dieser Seite kopieren', disabled: !pdf, onClick: () => onCopyPageLink(currentPageRef.current) } : null,
     organize: canOrganize ? { icon: LayoutGrid, label: 'Seiten verwalten', title: 'Seiten verwalten (löschen, anordnen)', disabled: !pdf, onClick: () => setOrganizerOpen(true) } : null,
     sidePages: onToggleSidePages ? { icon: SquareSplitHorizontal, label: 'Leere Seiten daneben', title: 'Leere Seiten daneben', active: sidePages, pressed: sidePages, disabled: !pdf, onClick: onToggleSidePages } : null,
+    formFields: onToggleFormFields ? { icon: TextCursorInput, label: 'Formularfelder', title: 'Formularfelder: Linien, Kästchen und Felder im PDF anklicken und passend hineinschreiben', active: Boolean(formFields), pressed: Boolean(formFields), disabled: !pdf, onClick: onToggleFormFields } : null,
   }
   const pdfBarIds = pdfLayout.bar.filter((id) => pdfTools[id])
   const pdfMoreIds = pdfLayout.more.filter((id) => pdfTools[id])
@@ -1980,6 +2030,7 @@ export function PdfNoteView({
 
   return (
     <PdfFrameContext.Provider value={legacyFrame}>
+    <PdfFormContext.Provider value={formContext}>
     <PdfLinkContext.Provider value={onOpenUrl && !inputDisabled ? followPdfLink : null}>
     <section
       ref={viewRef}
@@ -2065,6 +2116,7 @@ export function PdfNoteView({
       )}
     </section>
     </PdfLinkContext.Provider>
+    </PdfFormContext.Provider>
     </PdfFrameContext.Provider>
   )
 }

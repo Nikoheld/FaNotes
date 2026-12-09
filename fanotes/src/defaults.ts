@@ -63,6 +63,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   showWordCount: true,
   hideMarkdownKeyButtons: false,
   showFormattingMarks: false,
+  pdfFormFields: false,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',

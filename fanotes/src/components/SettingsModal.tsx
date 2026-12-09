@@ -223,6 +223,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Werkzeugleisten anpassen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste toolbar symbole ausblenden anordnen profil ordner anpassen menü mehr' },
   { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
   { label: 'Formatierungszeichen anzeigen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeichen absatzmarke pilcrow word sup sub quelltext formatting marks' },
+  { label: 'Formularfelder in PDFs', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'pdf formular ausfüllen arbeitsblatt linie kästchen feld tabelle ankreuzen textfeld form fields fill worksheet' },
   { label: 'GlyphenWerk & Training', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-glyphenwerk', keywords: 'handschrift trainieren import zip symbole mathematik' },
   { label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math', keywords: 'mathematik formel latex posformer q4 sequenzmodell lokal download' },
   { label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision', keywords: 'qwen3-vl qwen vision npu intel openvino texterkennung handschrift modell' },
@@ -574,6 +575,8 @@ export function SettingsModal({
     if (!terms.length) return []
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && (item.section === 'senddata' || item.section === 'addons')) return false
+      // The row only exists in the desktop app.
+      if (isWeb && item.label === 'Formularfelder in PDFs') return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
       const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
@@ -1099,6 +1102,7 @@ export function SettingsModal({
                   <SettingRow title="Formatierungszeichen anzeigen" keys={['showFormattingMarks']} description="Zeigt die Markdown-Zeichen wie ** oder <sup> im Text, statt sie wie in Word auszublenden. Umschalten auch mit dem ¶-Knopf oder Strg+Umschalt+8."><Toggle label="Formatierungszeichen anzeigen" checked={Boolean(settings.showFormattingMarks)} onChange={(value) => update('showFormattingMarks', value)} /></SettingRow>
                   {onCustomizeToolbar && <SettingRow title="Werkzeugleisten anpassen" description="Symbole ein- oder ausblenden, ordnen und ins Menü verschieben. Ein eigenes Profil gilt für einen Ordner und alles darin."><button type="button" className="secondary-button" onClick={onCustomizeToolbar}>Anpassen …</button></SettingRow>}
                   <SettingRow title="Markdown-Tasten ausblenden" keys={['hideMarkdownKeyButtons']} description="Blendet in der Werkzeugleiste alle Schaltflächen aus, die du auch einfach tippen kannst: Fett, Kursiv, Überschriften, Listen, Zitat, Code und Link."><Toggle label="Markdown-Tasten ausblenden" checked={Boolean(settings.hideMarkdownKeyButtons)} onChange={(value) => update('hideMarkdownKeyButtons', value)} /></SettingRow>
+                  {!isWeb && <SettingRow title="Formularfelder in PDFs" keys={['pdfFormFields']} description="Erkennt in PDF-Notizen Linien, Kästchen, Tabellenzellen und Formularfelder, in die man schreiben soll. Beim Darüberfahren siehst du, wo der Text stehen wird; ein Klick setzt ein passendes Textfeld. Umschalten auch in der PDF-Leiste."><Toggle label="Formularfelder in PDFs" checked={Boolean(settings.pdfFormFields)} onChange={(value) => update('pdfFormFields', value)} /></SettingRow>}
                   <SettingRow title="Gliederung anzeigen" keys={['showOutline']} description="Zeigt die Überschriften der Notiz als Gliederung."><Toggle label="Gliederung" checked={settings.showOutline} onChange={(value) => update('showOutline', value)} /></SettingRow>
                 </div>
                 <PersonalDictionarySection />

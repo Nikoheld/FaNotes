@@ -18,6 +18,7 @@ import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, typ
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
 import { drawnFieldText, layoutMarkdown } from './textLayout'
+import { layoutFormBox, type FormBoxPx, type FormMeasure } from '../pdfForm/fit'
 
 export type PdfNoteBox = { page: number; side: boolean; left: number; top: number; width: number; height: number; rotation: number }
 
@@ -33,6 +34,12 @@ export type PdfNoteFieldMark = {
   color?: string
   bold?: boolean
   text: string
+  /**
+   * The box is fitted to a form field of the page ("Formularfelder"): the field's place and exact font size in
+   * paper px. Its text is then plain text laid out like on screen (baseline on the rule, one character per box,
+   * a tick), not Markdown in a padded box.
+   */
+  form?: FormBoxPx
 }
 
 /** What the ink board knows about a PDF note's marks, in paper px. */
@@ -160,6 +167,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
   const fieldFaces = new Set<FontFace>()
   const fieldTexts = (snapshot?.fields ?? []).map((field) => field.text.replace(/[*_`~#>\\[\]()]/gu, ''))
   for (const field of snapshot?.fields ?? []) {
+    // A fitted box is plain text: every character as typed.
+    if (field.form) fieldTexts.push(field.text)
     // Math is drawn as Unicode ("α ≤ β", italic letters): its characters choose the fonts too.
     const drawn = drawnFieldText(field.text)
     fieldTexts.push(drawn.text)
@@ -169,11 +178,17 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
   }
   if (fieldTexts.length) await fonts.prepare(fieldTexts, 'sans', fieldFaces)
   // Inline code and code blocks need the monospace font, or their text is left out.
-  const monoTexts = (snapshot?.fields ?? []).filter((field) => field.text.includes('`')).map((field) => field.text)
+  const monoTexts = (snapshot?.fields ?? []).filter((field) => field.text.includes('`') || field.form?.kind === 'comb').map((field) => field.text)
   if (monoTexts.length) await fonts.prepare(monoTexts, 'mono', new Set<FontFace>(['regular', ...fieldFaces]))
   const measure = (text: string, face: FontFace, mono: boolean, size: number) => fonts.width(text, mono ? 'mono' : 'sans', face, size)
   // Characters no bundled font has (CJK, emoji) are drawn with the system fonts, per laid-out run as drawField uses them.
-  await fonts.prepareRaster((snapshot?.fields ?? []).flatMap((field) => layoutMarkdown(field.text, Math.max(8, field.width - (0.8 * field.fontSize + 2)), field.fontSize, measure, { bold: field.bold })
+  await fonts.prepareRaster((snapshot?.fields ?? []).filter((field) => field.form && field.form.kind !== 'check').flatMap((field) => (
+    // One character per box is drawn one by one.
+    (field.form?.kind === 'comb' ? Array.from(field.text) : [field.text]).map((text) => (
+      { text, family: field.form?.kind === 'comb' ? 'mono' as const : 'sans' as const, face: field.bold ? 'bold' as const : 'regular' as const, color: field.color ?? '#20222b' }
+    ))
+  )))
+  await fonts.prepareRaster((snapshot?.fields ?? []).filter((field) => !field.form).flatMap((field) => layoutMarkdown(field.text, Math.max(8, field.width - (0.8 * field.fontSize + 2)), field.fontSize, measure, { bold: field.bold })
     .lines.flatMap((line) => line.runs.map((run) => ({ text: run.text, family: run.mono ? 'mono' as const : 'sans' as const, face: run.face, color: field.color ?? '#20222b' })))))
 
   const boxes = new Map<number, PdfNoteBox>()
@@ -203,7 +218,53 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
     }
   }
 
+  /** A box fitted to a form field: the same layout as on screen (lib/pdfForm/fit.ts), drawn with the export's fonts. */
+  const drawFormField = (surface: PageSurface, field: PdfNoteFieldMark, form: FormBoxPx, matrix: Affine) => {
+    const [a, b, c, d, e, f] = matrix
+    const toPage = (x: number, y: number): [number, number] => [a * x + c * y + e, b * x + d * y + f]
+    const hex = field.color ?? '#20222b'
+    const color = rgbOperands(parseInkColor(hex))
+    const scale = Math.hypot(a, b)
+    const face: FontFace = field.bold ? 'bold' : 'regular'
+    const ops: string[] = []
+    if (form.kind === 'check') {
+      if (!field.text.trim()) return
+      // A tick as a path: no font has to carry the glyph.
+      const side = Math.min(form.width, form.height)
+      const left = form.left + (form.width - side) / 2
+      const top = form.top + (form.height - side) / 2
+      const points = ([[0.2, 0.54], [0.42, 0.76], [0.8, 0.24]] as const).map(([u, v]) => toPage(left + u * side, top + v * side))
+      ops.push(`q ${color} RG ${fmt3(Math.max(0.5, side * 0.11) * scale)} w 1 J 1 j ${points.map(([x, y], index) => `${fmt3(x)} ${fmt3(y)} ${index ? 'l' : 'm'}`).join(' ')} S Q`)
+      surface.push(...ops)
+      return
+    }
+    const formMeasure: FormMeasure = (text, size, mono) => fonts.width(text, mono ? 'mono' : 'sans', face, size)
+    const laid = layoutFormBox(form, field.text, formMeasure)
+    const family = laid.mono ? 'mono' as const : 'sans' as const
+    const drawText = (text: string, x: number, baseline: number) => {
+      let cursor = x
+      for (const piece of fonts.encode(text, family, face, hex)) {
+        const w = fonts.width(piece.text, family, face, laid.size)
+        if (piece.raster) {
+          const h = (piece.raster.ascent + piece.raster.descent) * laid.size
+          const [ox, oy] = toPage(cursor, baseline + piece.raster.descent * laid.size)
+          ops.push(`q ${fmt3(a * w)} ${fmt3(b * w)} ${fmt3(-c * h)} ${fmt3(-d * h)} ${fmt3(ox)} ${fmt3(oy)} cm /${surface.image(piece.raster.image)} Do Q`)
+        } else {
+          const [px, py] = toPage(cursor, baseline)
+          ops.push(`BT ${color} rg /${surface.font(piece.entry.font)} ${fmt3(laid.size)} Tf ${fmt3(a)} ${fmt3(b)} ${fmt3(-c)} ${fmt3(-d)} ${fmt3(px)} ${fmt3(py)} Tm ${piece.hex} Tj ET`)
+        }
+        cursor += w
+      }
+    }
+    for (const line of laid.lines) {
+      if (line.chars) for (const item of line.chars) { if (item.char.trim()) drawText(item.char, item.x, line.baseline) }
+      else if (line.text) drawText(line.text, line.x, line.baseline)
+    }
+    surface.push(...ops)
+  }
+
   const drawField = (surface: PageSurface, field: PdfNoteFieldMark, matrix: Affine) => {
+    if (field.form) { drawFormField(surface, field, field.form, matrix); return }
     const padX = 0.4 * field.fontSize + 1
     const padY = 0.22 * field.fontSize + 1
     const laid = layoutMarkdown(field.text, Math.max(8, field.width - padX * 2), field.fontSize, measure, { bold: field.bold })
