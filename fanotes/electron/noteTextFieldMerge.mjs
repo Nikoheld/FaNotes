@@ -7,8 +7,9 @@
 // Electron main process (require), the renderer (import) and the checks.
 //
 // A box is the sanitised shape of `src/lib/noteTextField.ts`:
-//   { id, page, x, y, width, fontSize, text, color?, bold?, updatedAt?, aspect?, side? }
+//   { id, page, x, y, width, fontSize, text, color?, bold?, updatedAt?, aspect?, side?, form? }
 // `aspect` is the sheet height/width that `y` was written against (additive).
+// `form` is the exact fit of a box to a form field of a PDF page (additive; a flat object of numbers and strings).
 // `updatedAt` is the epoch millisecond of the last edit of that one box. A
 // deleted box leaves a tombstone `{ id, deletedAt }` in the payload so a stale
 // edit of it can be told apart from a box that never existed.
@@ -28,6 +29,14 @@ const byId = (list) => {
   return map
 }
 
+const FORM_KEYS = ['kind', 'x', 'y', 'w', 'h', 'size', 'baseline', 'gap', 'count', 'cells', 'align', 'name']
+
+/** Two fits are the same when every key holds the same value (missing equals missing). */
+export const sameNoteTextFieldForm = (left, right) => {
+  if (!left || !right) return !left && !right
+  return FORM_KEYS.every((key) => (left[key] ?? null) === (right[key] ?? null))
+}
+
 /** Everything the user sees or edits, without the edit time. */
 export const sameNoteTextFieldContent = (left, right) => (
   left.page === right.page
@@ -40,6 +49,7 @@ export const sameNoteTextFieldContent = (left, right) => (
   && (left.color ?? null) === (right.color ?? null)
   && Boolean(left.bold) === Boolean(right.bold)
   && Boolean(left.side) === Boolean(right.side)
+  && sameNoteTextFieldForm(left.form, right.form)
 )
 
 export const noteTextFieldsEqual = (left, right) => (

@@ -320,6 +320,8 @@ export const applyRemoteTextFields = (
       ...(existing?.aspect !== undefined && existing.y === field.y ? { aspect: existing.aspect } : {}),
       // Shares carry no side pages. A box nobody moved (same key) stays on this device's side page.
       ...(existing?.side ? { side: true } : {}),
+      // Nor the fit to a form field: it stays while the box is where it was, with its size and width.
+      ...(existing?.form && existing.width === field.width && existing.fontSize === field.fontSize ? { form: existing.form } : {}),
     }
   })
 }

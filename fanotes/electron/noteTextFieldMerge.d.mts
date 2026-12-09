@@ -10,6 +10,10 @@ export type MergeableTextField = {
   color?: string
   bold?: boolean
   updatedAt?: number
+  aspect?: number
+  side?: boolean
+  /** Exact fit to a form field of a PDF page (`NoteTextFieldForm`). */
+  form?: object
 }
 
 export type NoteTextFieldTombstone = { id: string; deletedAt: number }
@@ -24,6 +28,7 @@ export const NOTE_TEXT_FIELD_TOMBSTONE_LIMIT: number
 export const NOTE_TEXT_FIELD_TOMBSTONE_TTL_MS: number
 export const NOTE_TEXT_FIELD_CLOCK_SKEW_MS: number
 
+export function sameNoteTextFieldForm(left: object | null | undefined, right: object | null | undefined): boolean
 export function sameNoteTextFieldContent(left: MergeableTextField, right: MergeableTextField): boolean
 export function noteTextFieldsEqual(left: readonly MergeableTextField[], right: readonly MergeableTextField[]): boolean
 export function persistableNoteTextFields<T extends MergeableTextField>(local: readonly T[], base: readonly MergeableTextField[] | null | undefined): T[]

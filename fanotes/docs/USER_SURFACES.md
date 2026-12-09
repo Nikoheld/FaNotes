@@ -2,7 +2,7 @@
 
 Inventory walked from the shipped UI entry points. Each row names a user-visible surface and the source that implements it. The check `scripts/check-user-surfaces.cjs` re-reads those files and fails if a listed needle disappears.
 
-Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
+Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
 
 ## Notes / vault
 
@@ -212,6 +212,10 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | PDF text recognition | `src/lib/pdfOcr.ts` | `export const pageNeedsLocalOcr` |
 | PDF open camera centers the page | `src/lib/pdfOpenCamera.ts` | `export const pdfOpenCamera` |
 | PDF open camera on tall pages | `src/lib/pdfOpenCamera.ts` | `export const pdfOpenCameraFromScroller` |
+| Form fields in PDFs (Formularfelder): detection | `src/lib/pdfForm/analyze.ts` | `export const analyzePdfFormPage` |
+| Form fields in PDFs: hover ghost and click | `src/components/PdfFormFields.tsx` | `export const PdfFormPageLayer` |
+| Form fields in PDFs: text box fitted to a field | `src/lib/pdfForm/fit.ts` | `export const formFieldTextBox` |
+| Form fields in PDFs: palette toggle | `src/App.tsx` | `id: 'pdf-form-fields'` |
 | Worksheet layer | `src/components/WorksheetLayer.tsx` | `WorksheetLayer` |
 | Import worksheet / PDF IPC | `electron/preload.cjs` | `importPdfNote: 'fanotes:import-pdf-note'` |
 

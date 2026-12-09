@@ -192,6 +192,8 @@ export type AppSettings = {
   hideMarkdownKeyButtons: boolean
   /** Shows the Markdown markers (`**`, `<sup>`, `#` …) as text instead of hiding them Word-like. Missing means false. */
   showFormattingMarks?: boolean
+  /** PDF notes: find the places meant to be written in (lines, boxes, cells, form fields) and offer them for typing. */
+  pdfFormFields?: boolean
   /** Editor toolbar placement: horizontal bar on top or vertical bar at the left edge. */
   toolbarPosition: 'top' | 'side'
   showOutline: boolean

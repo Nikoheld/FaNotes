@@ -66,6 +66,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   showWordCount: { type: 'boolean' },
   hideMarkdownKeyButtons: { type: 'boolean' },
   showFormattingMarks: { type: 'boolean' },
+  pdfFormFields: { type: 'boolean' },
   toolbarPosition: { type: 'enum', values: ['top', 'side'] },
   showOutline: { type: 'boolean' },
   defaultFolder: { type: 'relative', max: 480 },

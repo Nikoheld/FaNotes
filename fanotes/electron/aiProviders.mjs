@@ -362,7 +362,8 @@ const ADAPTERS = {
           return { role: message.role, content: images.length ? [...images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })), { type: 'text', text: message.content }] : message.content }
         }),
         stream: true,
-        temperature: request.temperature,
+        // No `temperature`: current Claude models (Opus 4.7 and later, Sonnet 5.5, Haiku 5.5, Fable) reject any
+        // non-default sampling value with a 400, and older ones work well without it.
       },
     }),
     read(event, state) {

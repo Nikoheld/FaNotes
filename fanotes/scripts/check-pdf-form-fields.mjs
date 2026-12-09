@@ -1,0 +1,206 @@
+// "Formularfelder": detection of the places to write in on a PDF page (src/lib/pdfForm), pure logic.
+//
+// Part 1 reads the fixtures in scripts/fixtures/pdf-form/ with pdf.js the way the app does (operator list, text,
+// annotations) and runs the same analysis the worker runs. Every fixture has the fields a person would type into
+// (expected.json, written by scripts/make-pdf-form-fixtures.mjs). Asserted: precision and recall per fixture, no
+// field at all on the negative pages, the rotated page, the scan (bitmap only), and the committed fixtures still
+// matching their generator.
+// Part 2 checks the fit of a text box to a field (font size, baseline, comb, check box) and the storage format:
+// the additive `form` key survives both sanitizers, the merge and a .famd round trip, and older readers still
+// get a valid box with the text.
+//
+// PDF_FORM_VERBOSE=1 prints every miss and every extra field.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createServer } from 'vite'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const fixtureDir = join(root, 'scripts', 'fixtures', 'pdf-form')
+const verbose = process.env.PDF_FORM_VERBOSE === '1'
+const server = await createServer({ root, appType: 'spa', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, fs: { strict: false } } })
+const fail = async (error) => { await server.close(); throw error }
+
+try {
+  const analyze = await server.ssrLoadModule('/src/lib/pdfForm/analyze.ts')
+  const vector = await server.ssrLoadModule('/src/lib/pdfForm/vector.ts')
+  const acro = await server.ssrLoadModule('/src/lib/pdfForm/acro.ts')
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const standardFontDataUrl = `${join(root, 'node_modules/pdfjs-dist/standard_fonts')}/`
+  const expected = JSON.parse(readFileSync(join(fixtureDir, 'expected.json'), 'utf8'))
+  const ops = vector.pdfFormOpCodes(pdfjs.OPS)
+
+  const open = (bytes) => pdfjs.getDocument({ data: new Uint8Array(bytes), standardFontDataUrl, verbosity: 0 }).promise
+  /** What the app sends to the worker for one page, read with pdf.js in node. */
+  const pageInput = async (document, number, turn = 0) => {
+    const page = await document.getPage(number)
+    const quarter = (((page.rotate + turn) % 360) + 360) % 360
+    const viewport = page.getViewport({ scale: 1, rotation: quarter })
+    const [operators, text, annotations] = await Promise.all([
+      page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE }),
+      page.getTextContent(),
+      page.getAnnotations({ intent: 'display' }),
+    ])
+    return {
+      page: number,
+      quarter,
+      width: viewport.width,
+      height: viewport.height,
+      base: Array.from(viewport.transform),
+      operators: { fnArray: operators.fnArray, argsArray: operators.argsArray },
+      ops,
+      text: text.items.filter((item) => typeof item.str === 'string').map((item) => ({ str: item.str, transform: Array.from(item.transform), width: item.width, height: item.height, fontName: item.fontName })),
+      annotations: acro.slimPdfFormAnnotations(annotations),
+    }
+  }
+  const detect = async (name, turn = 0) => {
+    const document = await open(readFileSync(join(fixtureDir, `${name}.pdf`)))
+    const fields = []
+    const raster = []
+    for (let number = 1; number <= document.numPages; number += 1) {
+      const result = analyze.analyzePdfFormPage(await pageInput(document, number, turn))
+      fields.push(...result.fields)
+      if (result.wantsRaster) raster.push(number)
+    }
+    return { document, fields, raster }
+  }
+
+  const overlapShare = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0)) / Math.max(1e-9, Math.max(a1 - a0, b1 - b0))
+  const iou = (a, b) => {
+    const shared = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+    return shared / (a.w * a.h + b.w * b.h - shared)
+  }
+  /** Does the found field sit where the expected one is, with the same meaning? `loose` is for the scan. */
+  const matches = (want, got, loose = false) => {
+    if (want.page !== got.page || want.kind !== got.kind) return false
+    const lineSlack = loose ? 0.006 : 0.004
+    if (want.kind === 'line') {
+      return Math.abs(want.baseline - got.baseline) <= lineSlack && overlapShare(want.rect.x, want.rect.x + want.rect.w, got.view.x, got.view.x + got.view.w) >= (loose ? 0.9 : 0.94)
+    }
+    if (want.kind === 'lines') {
+      return Math.abs(want.baseline - got.baseline) <= lineSlack && want.lineCount === got.lineCount && Math.abs(want.lineGap - got.lineGap) <= 0.0015
+        && overlapShare(want.rect.x, want.rect.x + want.rect.w, got.view.x, got.view.x + got.view.w) >= 0.95
+    }
+    if (want.kind === 'comb' && want.cells !== got.cells) return false
+    if (want.kind === 'acro' && (want.acro !== got.acro?.type && !(want.acro === 'checkbox' && got.acro?.type === 'radio'))) return false
+    return iou(want.rect, got.view) >= (loose ? 0.6 : 0.8)
+  }
+  const score = (name, want, got, loose = false) => {
+    const usedGot = new Set()
+    const missed = []
+    for (const field of want) {
+      const at = got.findIndex((candidate, index) => !usedGot.has(index) && matches(field, candidate, loose))
+      if (at < 0) missed.push(field)
+      else usedGot.add(at)
+    }
+    const extra = got.filter((_field, index) => !usedGot.has(index))
+    const precision = got.length ? usedGot.size / got.length : 1
+    const recall = want.length ? (want.length - missed.length) / want.length : 1
+    console.log(`${name}: ${got.length} found, ${want.length} expected, precision ${(precision * 100).toFixed(1)} %, recall ${(recall * 100).toFixed(1)} %`)
+    if (verbose) {
+      for (const field of missed) console.log('  missed', JSON.stringify(field))
+      for (const field of extra) console.log('  extra ', JSON.stringify(field))
+    }
+    return { precision, recall, missed, extra }
+  }
+
+  // ---- Part 1: detection on the fixtures -----------------------------------------
+  const worksheet = await detect('worksheet')
+  const worksheetScore = score('worksheet', expected.worksheet, worksheet.fields)
+  assert.ok(worksheetScore.precision >= 0.97, `worksheet precision ${worksheetScore.precision}`)
+  assert.ok(worksheetScore.recall >= 0.95, `worksheet recall ${worksheetScore.recall}`)
+  assert.deepEqual(worksheet.raster, [], 'a vector page never asks for its bitmap')
+  for (const [kind, least] of Object.entries({ line: 9, lines: 3, cell: 15, box: 4, comb: 5, checkbox: 8 })) {
+    assert.ok(worksheet.fields.filter((field) => field.kind === kind).length >= least, `worksheet: at least ${least} fields of kind ${kind}`)
+  }
+  assert.ok(worksheet.fields.some((field) => field.source === 'text'), 'underscores and dot leaders come from the text')
+  // The page with its own /Rotate 90: found at that turn, upright there, and stored in unrotated page space.
+  const turned = worksheet.fields.filter((field) => field.page === 5)
+  assert.ok(turned.length >= 5 && turned.every((field) => field.quarter === 90), 'the rotated page is read at its own turn')
+  const turnedLine = turned.find((field) => field.kind === 'line')
+  assert.ok(turnedLine.view.w > turnedLine.view.h * 4 && turnedLine.rect.h > turnedLine.rect.w * 4, 'a line of the rotated page lies along the page in unrotated space')
+  assert.ok(worksheet.fields.every((field) => field.confidence >= 0.5 && field.confidence <= 1))
+  // Reading order inside a page: the header blanks come left to right.
+  const header = worksheet.fields.filter((field) => field.page === 1).slice(0, 3)
+  assert.ok(header[0].view.x < header[1].view.x && header[1].view.x < header[2].view.x, 'fields of one row are ordered left to right')
+  // The viewer turned by a quarter: nothing reads upright any more, and nothing may be invented.
+  const sideways = await detect('worksheet', 90)
+  assert.ok(sideways.fields.filter((field) => field.page === 1 && (field.kind === 'line' || field.kind === 'lines')).length === 0, 'no answer lines on a page that is shown sideways')
+
+  const negative = await detect('negative')
+  score('negative', [], negative.fields)
+  assert.deepEqual(negative.fields.map((field) => `${field.page}:${field.kind}`), [], 'nothing is found on prose, frames around text, header rules, a filled table, a chart or a contents list')
+
+  const acroform = await detect('acroform')
+  const acroScore = score('acroform', expected.acroform, acroform.fields)
+  assert.equal(acroScore.precision, 1, 'acroform precision')
+  assert.equal(acroScore.recall, 1, 'acroform recall')
+  assert.ok(acroform.fields.every((field) => field.source === 'acro'), 'widgets win over the boxes drawn for them')
+  const comb = acroform.fields.find((field) => field.acro?.type === 'comb')
+  assert.equal(comb.cells, 4)
+  assert.equal(comb.acro.name, 'plz')
+  assert.ok(!acroform.fields.some((field) => field.acro?.name === 'kundennummer'), 'a read-only widget is not offered')
+
+  // The scan: one JPEG, no text, no vectors. The bitmap reader has to find the fields.
+  const scan = await detect('scan')
+  assert.deepEqual(scan.fields, [], 'a scan has no vector fields')
+  assert.deepEqual(scan.raster, [1], 'a scan asks for its bitmap')
+  let canvasModule = null
+  try { canvasModule = await import('@napi-rs/canvas') } catch { canvasModule = null }
+  if (canvasModule) {
+    const page = await scan.document.getPage(1)
+    const natural = page.getViewport({ scale: 1 })
+    const viewport = page.getViewport({ scale: 1400 / natural.width })
+    const canvas = canvasModule.createCanvas(Math.round(viewport.width), Math.round(viewport.height))
+    const context = canvas.getContext('2d')
+    await page.render({ canvasContext: context, viewport }).promise
+    const image = context.getImageData(0, 0, canvas.width, canvas.height)
+    const started = performance.now()
+    const fields = analyze.analyzePdfFormRaster({ page: 1, quarter: 0, bitmap: { data: image.data, width: canvas.width, height: canvas.height, channels: 4, pageWidth: natural.width, pageHeight: natural.height } })
+    const took = performance.now() - started
+    const scanScore = score('scan', expected.scan, fields, true)
+    assert.ok(scanScore.precision >= 0.85, `scan precision ${scanScore.precision}`)
+    assert.ok(scanScore.recall >= 0.85, `scan recall ${scanScore.recall}`)
+    assert.ok(fields.every((field) => field.source === 'raster'))
+    assert.ok(took < 1500, `the bitmap of one page is read in ${Math.round(took)} ms`)
+    // Blank paper and a photo-like page give nothing.
+    const blank = new Uint8Array(700 * 990).fill(236)
+    assert.deepEqual(analyze.analyzePdfFormRaster({ page: 1, quarter: 0, bitmap: { data: blank, width: 700, height: 990, channels: 1, pageWidth: 595, pageHeight: 842 } }), [])
+    let seed = 7
+    const noise = new Uint8Array(700 * 990).map(() => { seed = (seed * 1103515245 + 12345) >>> 0; return (seed >>> 16) & 255 })
+    assert.deepEqual(analyze.analyzePdfFormRaster({ page: 1, quarter: 0, bitmap: { data: noise, width: 700, height: 990, channels: 1, pageWidth: 595, pageHeight: 842 } }), [])
+  } else {
+    console.log('scan: bitmap part skipped (no @napi-rs/canvas)')
+  }
+
+  // The committed fixtures are what the generator writes (expected.json would lie otherwise).
+  const builders = await import(pathToFileURL(join(root, 'scripts/lib/pdf-form-fixtures.mjs')).href)
+  const round = (value) => (typeof value === 'number' ? Math.round(value * 1e5) / 1e5 : value)
+  const tidy = (list) => JSON.parse(JSON.stringify(list, (_key, value) => round(value)))
+  for (const [name, build] of [['worksheet', builders.buildWorksheetPdf], ['negative', builders.buildNegativePdf], ['acroform', builders.buildAcroFormPdf]]) {
+    assert.deepEqual(tidy((await build()).expected), expected[name], `${name}: expected.json is out of date (run scripts/make-pdf-form-fixtures.mjs)`)
+  }
+
+  // Degenerate input never throws.
+  const emptyPage = { page: 1, quarter: 0, width: 595, height: 842, base: [1, 0, 0, -1, 0, 842], operators: null, ops, text: [], annotations: [] }
+  assert.deepEqual(analyze.analyzePdfFormPage(emptyPage), { fields: [], wantsRaster: false })
+  assert.deepEqual(analyze.analyzePdfFormPage({ ...emptyPage, operators: { fnArray: [ops.constructPath, 9999], argsArray: [[ops.stroke, [null], null], null] } }).fields, [])
+  // Squared paper is not a form: thousands of cells are nobody's table.
+  {
+    const fnArray = []
+    const argsArray = []
+    const line = (x0, y0, x1, y1) => { fnArray.push(ops.constructPath); argsArray.push([ops.stroke, [new Float32Array([0, x0, y0, 1, x1, y1])], null]) }
+    for (let x = 28; x <= 568; x += 14.17) line(x, 28, x, 814)
+    for (let y = 28; y <= 814; y += 14.17) line(28, y, 568, y)
+    assert.deepEqual(analyze.analyzePdfFormPage({ ...emptyPage, operators: { fnArray, argsArray } }).fields, [], 'squared paper')
+  }
+
+  await import(pathToFileURL(join(root, 'scripts/lib/check-pdf-form-fit.mjs')).href).then((module) => module.checkPdfFormFit({ server, root, worksheet: worksheet.fields, acroform: acroform.fields }))
+
+  await server.close()
+  console.log('pdf-form-fields: ok')
+} catch (error) {
+  await fail(error)
+}

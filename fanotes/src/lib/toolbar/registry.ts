@@ -143,6 +143,7 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       bar('thumbs', 'Miniaturen'),
       bar('markSelection', 'Auswahl markieren'),
       bar('sidePages', 'Leere Seiten daneben'),
+      bar('formFields', 'Formularfelder'),
       more('outline', 'PDF-Gliederung'),
       more('rotate', 'Seite drehen'),
       more('organize', 'Seiten verwalten'),

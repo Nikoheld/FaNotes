@@ -20,6 +20,7 @@ import {
   CloudOff,
   Columns2,
   SquareSplitHorizontal,
+  TextCursorInput,
   Command,
   Copy,
   Database,
@@ -259,6 +260,8 @@ import {
   placeNoteTextField,
   type NoteTextField,
 } from './lib/noteTextField'
+import { formFieldTextBox, textBoxOfFormField } from './lib/pdfForm/fit'
+import { pdfFormFieldAt, pdfFormStep, type PdfFormHit } from './lib/pdfForm/session'
 import {
   diffNoteTextFields,
   mergeNoteTextFields,
@@ -4788,9 +4791,47 @@ export default function App({ startupBootstrap }: AppProps) {
     setTextFieldPlacing((current) => !current)
   }, [toast])
 
+  // "Formularfelder": a text box fitted to a detected field of the PDF page. A field that already has its box
+  // gets the keyboard instead of a second one; a check box is ticked and unticked.
+  const fillFormField = useCallback((hit: PdfFormHit): boolean => {
+    const path = activePathRef.current
+    if (!path) return false
+    const boxes = noteTextFieldsRef.current
+    const existing = textBoxOfFormField(boxes, hit.field, hit.page)
+    if (existing) {
+      if (existing.form?.kind === 'check') rememberNoteTextFields(path, boxes.filter((box) => box.id !== existing.id), true)
+      else setTextFieldFocusId(existing.id)
+      return true
+    }
+    if (boxes.length >= 200) {
+      toast('Auf dieser Notiz sind schon 200 Textfelder.', 'info')
+      return false
+    }
+    const box = formFieldTextBox(hit.field, hit.page)
+    if (!box) return false
+    const tick = box.form?.kind === 'check'
+    // A tick is complete at once. An empty box is not committed: the layer drops it again when nothing is typed.
+    rememberNoteTextFields(path, [...boxes, box], tick)
+    setTextFieldPlacing(false)
+    if (!tick) setTextFieldFocusId(box.id)
+    return true
+  }, [rememberNoteTextFields, toast])
+
+  const stepFormField = useCallback((box: NoteTextField, direction: 1 | -1): boolean => {
+    const path = activePathRef.current
+    if (!path || !settingsRef.current.pdfFormFields) return false
+    const hit = pdfFormStep(path, box, direction)
+    return hit ? fillFormField(hit) : false
+  }, [fillFormField])
+
   const placeTextFieldAt = useCallback((point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => {
     const path = activePathRef.current
     if (!path) return
+    // With "Formularfelder" on, the text tool snaps to the field under the pointer.
+    if (settingsRef.current.pdfFormFields && !point.side) {
+      const hit = pdfFormFieldAt(path, point.page, point.x, point.y)
+      if (hit && fillFormField(hit)) return
+    }
     if (noteTextFieldsRef.current.length >= 200) {
       toast('Auf dieser Notiz sind schon 200 Textfelder.', 'info')
       return
@@ -4801,7 +4842,7 @@ export default function App({ startupBootstrap }: AppProps) {
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], false)
     setTextFieldPlacing(false)
     setTextFieldFocusId(field.id)
-  }, [rememberNoteTextFields, toast])
+  }, [fillFormField, rememberNoteTextFields, toast])
 
   const changeTextFieldText = useCallback((id: string, text: string) => {
     const path = activePathRef.current
@@ -6576,6 +6617,10 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => window.fanotes?.onFullscreenChange?.((on) => { if (!on) setToolbarFullscreen(false) }), [])
 
   /** ¶ in the toolbar and Ctrl+Shift+8: show the Markdown marks or hide them Word-like. */
+  const togglePdfFormFields = useCallback(() => {
+    applySettings({ ...settingsRef.current, pdfFormFields: !settingsRef.current.pdfFormFields })
+  }, [applySettings])
+
   const toggleFormattingMarks = useCallback(() => {
     applySettings({ ...settingsRef.current, showFormattingMarks: !settingsRef.current.showFormattingMarks })
   }, [applySettings])
@@ -8128,6 +8173,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: () => { setStudyOpen(true); setOverviewOpen(false); setHomeworkOpen(false); setCalendarOpen(false); setGlyphenWerkOpen(false) } },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
+    ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <TextCursorInput size={15} />, run: togglePdfFormFields }]),
     { id: 'flashcard-from-selection', label: 'Karteikarte aus Auswahl', detail: 'Markierter „Begriff: Definition“ wird Frage und Antwort', group: 'Lernen', keywords: 'flashcard karteikarte auswahl begriff definition', icon: <Sparkles size={15} />, run: () => addCardFromSelection('pair') },
     { id: 'flashcard-cloze', label: 'Lückenkarte aus Auswahl', detail: 'Markiertes Wort im Satz wird zur Lücke', group: 'Lernen', keywords: 'cloze lücke lückentext karteikarte', icon: <Sparkles size={15} />, run: () => addCardFromSelection('cloze') },
     { id: 'flashcards', label: 'Karteikarten', detail: activeTab && !isPdfNotePath(activeTab.path) && hasStudyCards(activeTab.content) ? `Lernfragen dieser Notiz wiederholen · ${dueCards(cardsFromMarkdown(activeTab.content)).length} fällig` : 'Lernfragen dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
@@ -8195,7 +8241,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -9644,6 +9690,10 @@ export default function App({ startupBootstrap }: AppProps) {
                           onReplaceTextField={changeTextFieldText}
                           onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, activeTab.path) }}
                           onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(activeTab.path, page)}
+                          formFields={!isWeb && Boolean(settings.pdfFormFields)}
+                          onToggleFormFields={isWeb ? undefined : togglePdfFormFields}
+                          onFormField={isWeb ? undefined : fillFormField}
+                          formFieldPlacing={textFieldPlacing}
                         />
                       </SafeBoundary>
                     </Suspense>
@@ -9751,6 +9801,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     onRemap={remapPlacedTextFields}
                     onSelectedChange={setSelectedTextFieldId}
                     onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }}
+                    onFormStep={isPdfActive && !isWeb ? stepFormField : undefined}
                   />
                   <StudyAnnotationLayer
                     path={activeTab.path}
