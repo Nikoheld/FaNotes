@@ -1,7 +1,7 @@
 # Tablet app performance
 
 Notes on what keeps the FaNotes tablet app (`android/app`, shared `android/core`) smooth, what was changed for
-that, and how to measure it on a device. Kanti+ (`android/companion`) is not covered here.
+that, and how to measure it on a device. Kanti+ (`android/companion`) has its own section at the end.
 
 ## Pen ink
 
@@ -167,3 +167,66 @@ For repeatable numbers, a Macrobenchmark module (`androidx.benchmark:benchmark-m
 (`UiDevice.swipe` with many steps on the page) and a PDF-open scenario would give before/after numbers in
 CI on a device; the same module can generate the baseline profile with `BaselineProfileRule` instead of the
 hand-written rules.
+
+# Kanti+ performance
+
+What keeps Kanti+ (`android/companion`) fast to open, smooth and light in the background, and the JVM checks that guard
+it (Robolectric over the synthetic school year of `PerfFixture`; absolute milliseconds are not phone numbers).
+
+## Start-up
+
+- **The cached snapshot is parsed once per connection.** The graph loaded `sessions() + current()`, and the shown
+  connection is one of the registered ones, so every linked user parsed the whole year twice before Heute had its data.
+  `StartupPerfTest` counts the parses (deterministic) and times graph → `snapshotReady` → `schoolReady`.
+- **`Application.onCreate` does less on the main thread.** It no longer touches `CookieManager` (cookies are on by
+  default; the call loaded the WebView engine at every process start, also for widget ticks, pushes and jobs). The exit
+  reason lookup runs on the IO scope, and the legacy push clean-up only in `boot()` (it ran twice).
+- **Baseline profile** (`companion/src/main/baseline-prof.txt`) also covers the commute logic, the vault tree and the
+  sync engine, which every start runs.
+
+## Background
+
+- **Lesson widget minute tick off the main thread.** `WidgetTickReceiver`, `onUpdate` and `NextLessonWidget.update`
+  draw on the widget's own thread (`goAsync`); the full-year merge of lessons, exams and hiding rules and the next exam
+  are kept while the snapshot, the hidden lessons (and the day) are the same, so a tick only builds the rows of now.
+  Without a placed widget nothing is read. `WidgetTickPerfTest` fails on schedule work on the main thread or a re-parse.
+- **Push notices do not parse the school year.** Only "Noten erraten" needs it (to redact a new grade), and then once
+  per batch; before, every notice of a push read and parsed the whole cached year. `PushNoticeCostTest`.
+- **Document search:** the forced library walk runs on the first opening in a process, not on every return to the app;
+  later returns ask for a pass that costs nothing without changes (the search page still forces one).
+
+## Screens
+
+- **Agenda:** grouping the year's events by day is kept per snapshot and hiding rules, so a week the planner had not
+  built yet only builds its own days. When the agenda cache is full (paging through weeks), Heute's two weeks and the
+  shown week stay; before, the cache was replaced and going back to Heute rebuilt both weeks on the main thread
+  (`UiRegressionGuardTest`, action "Planer 6 weeks back -> Heute").
+- Planner day/week and task lists give their rows a `contentType`, so scrolled-out rows are reused for rows of the
+  same kind.
+
+## APK size
+
+- Kanti+ leaves out :core's tablet-only Java resources: the spell dictionaries (`spell/*.words`, `*.bloom`) and the
+  tablet's UI catalogs (`en/fr/it.json`, `templates.*.json`). `KantiResourceDietTest` fails if Kanti+ starts loading them.
+
+## Measuring
+
+```sh
+cd android
+./gradlew :companion:testDebugUnitTest --tests '*StartupPerfTest*' --tests '*WidgetTickPerfTest*' --tests '*PushNoticeCostTest*'
+cat companion/build/startup-perf.txt companion/build/widget-tick-perf.txt
+./gradlew :companion:testDebugUnitTest --tests '*UiPerformanceTest*'   # build/ui-perf.txt
+```
+
+On a phone (release build): `adb shell am start -W -n ch.fasrv.kantiplus/ch.fasrv.fanotes.companion.MainActivity`
+(cold `TotalTime`), `adb shell dumpsys gfxinfo ch.fasrv.kantiplus` while scrolling Heute and the planner, and Perfetto
+with `-a ch.fasrv.kantiplus` for a widget minute tick (no main-thread slice should remain).
+
+## Not changed yet
+
+- **R8 keeps all app classes** (`-keep class ch.fasrv.fanotes.** { *; }` in `proguard-rules.pro`), so the unused
+  tablet code of :core ships and app code is not optimized; the dex is ~10.5 MB. `-keepnames` instead of `-keep` would
+  let R8 shrink and optimize while stack traces keep their names; it needs a release smoke test on a phone.
+- **x86 and x86_64 native libraries** (Tesseract) are a third of the universal APK; phones need only the ARM ones.
+- **The `.fanote` rollout** runs 20 s after every process start (also background ones) and, on a converted account,
+  syncs once more before its straggler scan; skipping that sync when the engine synced moments ago would save a cycle.
