@@ -461,6 +461,10 @@ const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
 const StableWorksheetLayer = memo(WorksheetLayer)
 const STARTUP_TREE_REFRESH_DELAY_MS = 18_000
+/** Longest wait for a frame after the conflict lock is set; hidden windows never get one. */
+const CONFLICT_FRAME_WAIT_MS = 250
+/** Longest wait for a running conflict resolution to release its tabs before the app quits or the vault closes. */
+const CONFLICT_QUIT_WAIT_MS = 10_000
 const STARTUP_DOCUMENT_LAYER_DELAY_MS = 160
 /**
  * Opening a document keeps the previous one on screen while the next one's
@@ -3049,6 +3053,11 @@ export default function App({ startupBootstrap }: AppProps) {
     saveTimers.current.delete(path)
     // The file was deleted or edited outside FaNotes and nobody has decided yet: write nothing, keep the text.
     if (tabHoldsRef.current[path]) {
+      // A conflict resolution holds the tab for a moment; its text is saved when the lock is released.
+      if (tabHoldsRef.current[path]?.kind === 'resolving') {
+        if (!options?.quiet) toast('Der Konflikt wird gerade aufgelöst – gleich wieder bearbeitbar.', 'info')
+        return false
+      }
       if (!options?.quiet) toast('Speichern ist pausiert: Diese Notiz wurde ausserhalb von FaNotes verändert. Entscheide zuerst im Hinweis über dem Text.', 'info')
       return false
     }
@@ -3298,6 +3307,10 @@ export default function App({ startupBootstrap }: AppProps) {
     // Paused tabs (their file was deleted or edited outside FaNotes) are not written. Whoever closes the
     // app or the vault gets their unsaved text kept as conflict copies instead, so that neither side is lost.
     if (!options?.keepHeld) {
+      // A running conflict resolution only holds its tabs briefly and saves their text on release: wait for it
+      // (bounded) instead of parking that text as a conflict copy.
+      const waitUntil = Date.now() + CONFLICT_QUIT_WAIT_MS
+      while (Date.now() < waitUntil && Object.values(tabHoldsRef.current).some((hold) => hold?.kind === 'resolving')) await new Promise<void>((resolve) => { window.setTimeout(resolve, 100) })
       for (const path of Object.keys(tabHoldsRef.current)) {
         if (!await parkHeldTabRef.current(path)) return false
       }
@@ -3324,7 +3337,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const documentLayersSaved = await flushDocumentLayers()
     const notesSaved = documentLayersSaved && await flushPendingWrites({ keepHeld: true })
     if (notesSaved && tabHoldsRef.current[activePathRef.current ?? '']) {
-      toast('Speichern ist pausiert: Diese Notiz wurde ausserhalb von FaNotes verändert. Entscheide zuerst im Hinweis über dem Text.', 'info')
+      toast(tabHoldsRef.current[activePathRef.current ?? '']?.kind === 'resolving'
+        ? 'Der Konflikt wird gerade aufgelöst – gleich wieder bearbeitbar.'
+        : 'Speichern ist pausiert: Diese Notiz wurde ausserhalb von FaNotes verändert. Entscheide zuerst im Hinweis über dem Text.', 'info')
       return false
     }
     if (notesSaved) {
@@ -3346,6 +3361,9 @@ export default function App({ startupBootstrap }: AppProps) {
       saveTimers.current.delete(path)
     })
     // Paused tabs inside the entry keep their unsaved text as conflict copies; nothing is written to their files.
+    // A tab held by a running conflict resolution is released with its text saved: wait for that (bounded) first.
+    const resolvingUntil = Date.now() + CONFLICT_QUIT_WAIT_MS
+    while (Date.now() < resolvingUntil && Object.entries(tabHoldsRef.current).some(([path, hold]) => belongsToEntry(path) && hold?.kind === 'resolving')) await new Promise<void>((resolve) => { window.setTimeout(resolve, 100) })
     for (const path of Object.keys(tabHoldsRef.current)) {
       if (belongsToEntry(path) && !await parkHeldTabRef.current(path)) return false
     }
@@ -3635,7 +3653,12 @@ export default function App({ startupBootstrap }: AppProps) {
         conflictCloseDrawingRef.current()
       }
       // Let React put the read-only editors and the closed board on screen before the checks run.
-      await new Promise<void>((resolve) => { window.requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
+      // A minimized or hidden window never fires animation frames (background throttling), so the wait is capped:
+      // the resolution goes on after at most CONFLICT_FRAME_WAIT_MS (React has rendered the lock by then).
+      await new Promise<void>((resolve) => {
+        const timeout = window.setTimeout(resolve, CONFLICT_FRAME_WAIT_MS)
+        window.requestAnimationFrame(() => { window.setTimeout(() => { window.clearTimeout(timeout); resolve() }, 0) })
+      })
     }
     return { failed }
   }, [flushDocumentLayers, saveContent, setTabHold, syncPathNotes, tabHoldsRef])

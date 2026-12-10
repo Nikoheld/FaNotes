@@ -241,7 +241,7 @@ try {
   await round('copy-open', true)
 
   /** Starts a resolution with a slow copy delete and runs `during` while it waits; returns the chosen version. */
-  const slowRound = async (label, { openCopy, pen, keep, during }) => {
+  const slowRound = async (label, { openCopy, pen, keep, during, before }) => {
     for (let index = 0; index < 4; index += 1) { await page.keyboard.press('Control+w'); await sleep(300) }
     await sleep(2500)
     await syncNow(page)
@@ -265,10 +265,11 @@ try {
     await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
     await page.locator(`.conflict-version.is-${keep} .conflict-keep`).first().click({ timeout: 30_000 })
     slowDeleteMs = 12_000
+    await before?.()
     await page.locator('.conflict-confirm .primary-button').first().click()
     await closeSettings(page)
     await during(chosen)
-    const done = await until(() => copies().length === 0 || null, 'copy removed', 90_000).then(() => true, () => false)
+    const done = await until(() => copies().length === 0 || null, 'copy removed', before ? 40_000 : 90_000).then(() => true, () => false)
     slowDeleteMs = 0
     ok(`${label}: the resolution finished`, done, copies().join(','))
     await sleep(6000)
@@ -311,6 +312,36 @@ try {
     const onDisk = await Promise.all(fs.readdirSync(path.dirname(target)).filter((name) => name.endsWith('.fanote')).map((name) => readArchive(path.join(path.dirname(target), name)).then((note) => note.text.includes('TIPPTEXT'), () => false)))
     ok('copy-typing: typed text is either refused by a read-only tab or kept on disk', !typedShown || onDisk.some(Boolean), `typed shown: ${typedShown}, on disk: ${onDisk}`)
     ok('copy-typing: the removed copy is not written again', strays().length === 0, strays().join(','))
+  }
+  // 3. Ctrl+S on a locked tab: the message says the conflict is being resolved (not "changed outside FaNotes").
+  {
+    let toasts = []
+    await slowRound('locked-save', {
+      openCopy: false, pen: false, keep: 'original',
+      during: async () => {
+        await sleep(1500)
+        await page.locator('.cm-content').first().click({ timeout: 5000 }).catch(() => undefined)
+        for (const close of await page.locator('.toast-stack button[aria-label="Meldung schließen"]').all()) await close.click().catch(() => undefined)
+        await page.keyboard.press('Control+s')
+        await sleep(500)
+        toasts = await page.locator('.toast-stack .toast').allInnerTexts().catch(() => [])
+        toasts.push(`banners: ${(await page.locator('.external-banner').allInnerTexts().catch(() => [])).join(' / ').replace(/\s+/gu, ' ')}`)
+      },
+    })
+    ok('locked-save: Ctrl+S during a resolution says the conflict is being resolved', toasts.some((text) => /Konflikt wird gerade aufgelöst/u.test(text)), toasts.join(' | '))
+    ok('locked-save: it does not claim an outside change', !toasts.some((text) => /ausserhalb von FaNotes/u.test(text)), toasts.join(' | '))
+  }
+
+  // 4. A window that gets no animation frames (minimized, hidden: background throttling) must not hang the lock.
+  {
+    await slowRound('no-frames', {
+      openCopy: false, pen: false, keep: 'original',
+      before: async () => { await page.evaluate(() => { window.__rafOriginal = window.requestAnimationFrame; window.requestAnimationFrame = () => 0 }) },
+      during: async () => { await sleep(500) },
+    })
+    await page.evaluate(() => { if (window.__rafOriginal) window.requestAnimationFrame = window.__rafOriginal }).catch(() => undefined)
+    ok('no-frames: the resolution finished although no animation frame ever fired (see the "resolution finished" check above)', copies().length === 0, copies().join(','))
+    ok('no-frames: the tab is writable again afterwards', await until(() => page.evaluate(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'true') || null, 'editable', 15_000).then(() => true, () => false))
   }
   const chosen = await round('note-open', false)
 

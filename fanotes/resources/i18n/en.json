@@ -1807,6 +1807,7 @@
   "der klassische Abstandsschätzer wertet einen einzelnen abgesetzten Anschluss innerhalb eines Wortes nicht mehr allein wegen seines statistischen Ausreisserstatus als Wortgrenze; eine strengere absolute Schwelle aus Buchstabenbreite und x-Höhe schützt unbekannte Wörter, während kompakte Grenzen zwischen zwei bekannten Wörtern weiterhin durch gemeinsame Geometrie und Wortpartitionierung zurückgewonnen werden": "the classic spacing estimator no longer treats a single detached join inside a word as a word boundary merely because it is a statistical outlier; a stricter absolute threshold based on character width and x-height protects unknown words, while compact boundaries between two known words are still recovered through combined geometry and word partitioning",
   "Der Konflikt konnte nicht gelöst werden.": "The conflict could not be resolved.",
   "Der Konflikt konnte nicht gelöst werden. Beide Fassungen sind noch da.": "The conflict could not be resolved. Both versions are still there.",
+  "Der Konflikt wird gerade aufgelöst – gleich wieder bearbeitbar.": "The conflict is being resolved – editable again in a moment.",
   "Der Kopf des Delta-Pakets enthält kein gültiges JSON.": "The delta packet header does not contain valid JSON.",
   "Der Kopf des Delta-Pakets ist ungültig groß.": "The header of the delta packet is invalidly sized.",
   "Der Kopf des Delta-Pakets ist ungültig.": "The delta packet header is invalid.",

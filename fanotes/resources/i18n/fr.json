@@ -1807,6 +1807,7 @@
   "der klassische Abstandsschätzer wertet einen einzelnen abgesetzten Anschluss innerhalb eines Wortes nicht mehr allein wegen seines statistischen Ausreisserstatus als Wortgrenze; eine strengere absolute Schwelle aus Buchstabenbreite und x-Höhe schützt unbekannte Wörter, während kompakte Grenzen zwischen zwei bekannten Wörtern weiterhin durch gemeinsame Geometrie und Wortpartitionierung zurückgewonnen werden": "l’estimateur d’espacement classique ne considère plus une seule liaison détachée à l’intérieur d’un mot comme une limite de mot du seul fait de son statut de valeur aberrante statistique ; un seuil absolu plus strict basé sur la largeur des lettres et la hauteur d’x protège les mots inconnus, tandis que les limites compactes entre deux mots connus sont toujours récupérées grâce à la géométrie commune et au partitionnement des mots",
   "Der Konflikt konnte nicht gelöst werden.": "Le conflit n’a pas pu être résolu.",
   "Der Konflikt konnte nicht gelöst werden. Beide Fassungen sind noch da.": "Le conflit n’a pas pu être résolu. Les deux versions sont toujours là.",
+  "Der Konflikt wird gerade aufgelöst – gleich wieder bearbeitbar.": "Le conflit est en cours de résolution – la note sera de nouveau modifiable dans un instant.",
   "Der Kopf des Delta-Pakets enthält kein gültiges JSON.": "L’en-tête du paquet delta ne contient pas de JSON valide.",
   "Der Kopf des Delta-Pakets ist ungültig groß.": "La taille de l’en-tête du paquet delta est invalide.",
   "Der Kopf des Delta-Pakets ist ungültig.": "L’en-tête du paquet delta est invalide.",
