@@ -120,6 +120,41 @@ test('grade maths matches the Swiss pass line', () => {
   assert.equal(wunschnote(marks, 4, 1).alreadyMet, true)
 })
 
+test('course grades round exact ties up (no floating-point drift)', () => {
+  const a = [{ mark: 3.6, weight: 0.5 }, { mark: 5.1, weight: 1 }, { mark: 1.2, weight: 0.5 }]
+  assert.equal(weightedAverage(a), 3.75)
+  assert.equal(roundToHalf(weightedAverage(a)), 4)
+  assert.equal(promotionPoints(roundToHalf(weightedAverage(a))), 0)
+  const b = [3.4, 3.9, 5.1, 4.6].map((mark) => ({ mark, weight: 1.5 }))
+  assert.equal(weightedAverage(b), 4.25)
+  assert.equal(roundToHalf(weightedAverage(b)), 4.5)
+  assert.equal(roundToHalf(3.7499999999999996), 4)
+  assert.equal(roundToHalf(4.7399999), 4.5)
+})
+
+test('randomized ties match an exact rational reference', () => {
+  let seed = 12345
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n }
+  const weights = [0.5, 1, 1.5, 2]
+  let ties = 0
+  for (let i = 0; i < 20000; i += 1) {
+    const count = 1 + rnd(6)
+    const items = Array.from({ length: count }, () => ({ mark: (10 + rnd(51)) / 10, weight: weights[rnd(4)] }))
+    let num = 0n
+    let den = 0n
+    for (const item of items) {
+      const w2 = BigInt(Math.round(item.weight * 2))
+      num += BigInt(Math.round(item.mark * 10)) * w2
+      den += w2
+    }
+    // average = num / (10 * den); half-up to 0.5 steps: floor(2 * avg + 1/2) / 2 in exact integers
+    const twice = (4n * num + 10n * den) / (20n * den)
+    if ((4n * num) % (10n * den) === 0n && ((4n * num) / (10n * den)) % 2n === 1n) ties += 1
+    assert.equal(roundToHalf(weightedAverage(items)), Number(twice) / 2, JSON.stringify(items))
+  }
+  assert.ok(ties > 50, 'the generator must hit real ties')
+})
+
 test('Aargau pluspunkte round the Zeugnisnote and skip sport', () => {
   assert.equal(roundToHalf(4.74), 4.5)
   assert.equal(roundToHalf(4.75), 5)

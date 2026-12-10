@@ -64,10 +64,31 @@ private const val PASS_MARK = 4.0
 private const val MIN_MARK = 1.0
 private const val MAX_MARK = 6.0
 
+/** Marks as hundredths and weights as thousandths, or null when the value has more decimals. */
+private fun scaledLong(value: Double, scale: Double): Long? {
+    val scaled = Math.round(value * scale)
+    return if (kotlin.math.abs(value * scale - scaled) < 1e-6) scaled else null
+}
+
+/**
+ * Exact integer sums, one final division: a true tie such as 3.75 is the exact double 3.75 (not 3.7499999999999996).
+ * Identical to weightedAverage in schulnetz-logic.mjs; inputs with more decimals fall back to floating point.
+ */
 fun weightedAverage(marks: List<WeightedMark>): Double? {
     val usable = marks.filter { it.weight > 0.0 && it.mark.isFinite() }
     val weight = usable.sumOf { it.weight }
     if (weight <= 0.0) return null
+    var num = 0L
+    var den = 0L
+    var exact = true
+    for (m in usable) {
+        val mark = scaledLong(m.mark, 100.0)
+        val w = scaledLong(m.weight, 1000.0)
+        if (mark == null || w == null) { exact = false; break }
+        num += mark * w
+        den += w
+    }
+    if (exact && den > 0L && num < (1L shl 53) && den < (1L shl 46)) return num.toDouble() / (den * 100L).toDouble()
     return usable.sumOf { it.mark * it.weight } / weight
 }
 
@@ -77,8 +98,10 @@ fun weightedAverage(marks: List<WeightedMark>): Double? {
  */
 fun roundToHalf(value: Double): Double {
     if (!value.isFinite()) return value
+    // Snap float noise to 1e-9 first so exact ties always round up (same as roundToHalf in schulnetz-logic.mjs).
     return BigDecimal.valueOf(value)
         .multiply(BigDecimal.valueOf(2.0))
+        .setScale(9, RoundingMode.HALF_UP)
         .setScale(0, RoundingMode.HALF_UP)
         .divide(BigDecimal.valueOf(2.0))
         .toDouble()
