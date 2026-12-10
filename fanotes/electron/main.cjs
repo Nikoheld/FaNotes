@@ -5497,7 +5497,8 @@ function registerIpcHandlers() {
       } else if (info.isFile()) {
         const oldExtension = path.extname(currentName).toLocaleLowerCase('en-US')
         const newExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
-        if (!newExtension) desiredName += oldExtension
+        // A typed suffix is an extension only when it is a known one; in "Kapitel 1.2" or "Dr. Meier" the dot belongs to the name.
+        if (!TREE_EXTENSIONS.has(newExtension)) desiredName += oldExtension
         const resultingExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
         if (!TREE_EXTENSIONS.has(resultingExtension)) throw new Error('Dieser Dateityp wird nicht unterstützt.')
         // A text note keeps a text extension and a file (PDF, Office, picture, audio) does not become one: `X.md` renamed

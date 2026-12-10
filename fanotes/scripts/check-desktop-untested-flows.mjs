@@ -483,6 +483,28 @@ section('rename', async () => {
       ok('an Office file still renames (and keeps .docx)', office.value === 'Bericht 2026.docx' && fs.existsSync(path.join(profile.vault, 'Bericht 2026.docx')), JSON.stringify(office))
       const officeOther = await rename('Bericht 2026.docx', 'Bericht 2026.doc')
       ok('an Office file may change its Office extension', officeOther.value === 'Bericht 2026.doc', JSON.stringify(officeOther))
+      // A dot inside a name is part of the name: only a known extension counts as one.
+      fs.writeFileSync(path.join(profile.vault, 'Dotted.md'), '# Dotted\n')
+      fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf())
+      fs.mkdirSync(path.join(profile.vault, 'Ordner'))
+      for (const [from, to, expected] of [
+        ['Dotted.md', 'Kapitel 1.2', 'Kapitel 1.2.md'],
+        ['Kapitel 1.2.md', 'Dr. Meier', 'Dr. Meier.md'],
+        ['Dr. Meier.md', 'Notiz v2.0', 'Notiz v2.0.md'],
+        ['Notiz v2.0.md', 'Notiz v2.0.MARKDOWN', 'Notiz v2.0.MARKDOWN'],
+        ['Blatt.pdf', 'Blatt 3.1', 'Blatt 3.1.pdf'],
+        ['Ordner', 'Ordner v1.2', 'Ordner v1.2'],
+      ]) {
+        const result = await rename(from, to)
+        ok(`renaming ${from} to "${to}" gives ${expected}`, result.value === expected && fs.existsSync(path.join(profile.vault, expected)) && !fs.existsSync(path.join(profile.vault, from)), JSON.stringify(result))
+      }
+      const { bytes: dottedArchive } = await require('../electron/fanote-store.cjs').core.writeFanote({
+        kind: 'markdown', title: 'Fan', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z',
+        generator: { app: 'FaNotes', version: 'test', platform: 'linux' }, entries: new Map([['note.md', new TextEncoder().encode('# Fan\n')]]),
+      })
+      fs.writeFileSync(path.join(profile.vault, 'Fan.fanote'), dottedArchive)
+      const archived = await rename('Fan.md', 'Dr. Meier v2.0')
+      ok('a .fanote note renames to a dotted name', fs.existsSync(path.join(profile.vault, 'Dr. Meier v2.0.fanote')) && !fs.existsSync(path.join(profile.vault, 'Fan.fanote')), JSON.stringify(archived))
       const toNote = await rename('Bericht 2026.doc', 'Bericht.md')
       ok('an Office file does not become a text note', Boolean(toNote.error) && fs.existsSync(path.join(profile.vault, 'Bericht 2026.doc')) && !fs.existsSync(path.join(profile.vault, 'Bericht.md')), JSON.stringify(toNote))
     })
