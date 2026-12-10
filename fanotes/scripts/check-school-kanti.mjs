@@ -197,9 +197,10 @@ fs.writeFileSync(join(userData, 'config.json'), `${JSON.stringify({
   settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
-// A monday-to-friday timetable around today.
+// A monday-to-friday timetable in NEXT week: every lesson and exam lies in the future whatever weekday the check
+// runs on (notifications are only for what is still ahead; a timetable in the current week broke from Thursday on).
 const now = new Date()
-const monday = isoDay(-((now.getDay() + 6) % 7))
+const monday = isoDay(7 - ((now.getDay() + 6) % 7))
 const week = (index) => isoDay(index, new Date(`${monday}T12:00:00`))
 const slots = [['08:00', '08:45'], ['09:00', '09:45'], ['10:15', '11:00']]
 const subjects = ['Mathematik', 'Deutsch', 'Physik', 'Geschichte', 'Englisch']
@@ -246,6 +247,9 @@ try {
   await page.getByRole('button', { name: 'Kalender öffnen' }).click()
   await page.waitForSelector('.cal-grid', { timeout: 20_000 })
   await page.getByRole('tab', { name: 'Woche' }).click().catch(() => undefined)
+  await pause(300)
+  // The timetable is next week's (see `monday`).
+  await page.locator('.cal-toolbar').getByRole('button', { name: 'Nächster Zeitraum' }).click()
   await pause(600)
   const lessons = await page.locator('.cal-event.is-lesson').count()
   ok('the week shows the Kanti+ lessons', lessons >= 10, lessons)

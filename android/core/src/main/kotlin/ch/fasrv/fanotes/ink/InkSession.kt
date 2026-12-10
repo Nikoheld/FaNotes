@@ -447,7 +447,9 @@ class InkSession(document: InkDocument) {
         // The new list is only built once a stroke is actually cut; a frame that touches nothing allocates nothing.
         var next: MutableList<InkStroke>? = null
         var widest = 0.0
-        var fillBox: DoubleArray? = null
+        // Every stroke taken out or cut, in full: a symbol or figure goes whole while ink of it lies far past the
+        // nib, and a cut piece is drawn anew from its own first samples (marker width, grain), not only near the cut.
+        var changedBox: DoubleArray? = null
         for (index in strokes.indices) {
             val stroke = strokes[index]
             val pieces = if (stroke.isFill()) {
@@ -464,14 +466,10 @@ class InkSession(document: InkDocument) {
             }
             if (next == null) next = ArrayList<InkStroke>(strokes.size + pieces.size).also { it.addAll(strokes.subList(0, index)) }
             widest = max(widest, maxRibbonHalfWidth(stroke))
-            if (stroke.isFill()) {
-                // A whole fill disappears, not only the part under the nib: the repaint box must cover all of it.
-                val box = stroke.bounds()
-                if (!box[0].isNaN()) {
-                    val mine = doubleArrayOf(box[0] * width, box[1] * height, box[2] * width, box[3] * height)
-                    val old = fillBox
-                    fillBox = if (old == null) mine else doubleArrayOf(min(old[0], mine[0]), min(old[1], mine[1]), max(old[2], mine[2]), max(old[3], mine[3]))
-                }
+            val mine = strokePaintBounds(stroke, width, height)
+            if (mine != null) {
+                val old = changedBox
+                changedBox = if (old == null) mine else doubleArrayOf(min(old[0], mine[0]), min(old[1], mine[1]), max(old[2], mine[2]), max(old[3], mine[3]))
             }
             next.addAll(pieces)
         }
@@ -483,8 +481,8 @@ class InkSession(document: InkDocument) {
         selection = emptySet()
         document = document.copy(strokes = next, updatedAt = now)
         val erased = erasedBox(sweep, radiusPagePx, widest)
-        val fills = fillBox
-        erasedBounds = if (fills == null) erased else doubleArrayOf(min(erased[0], fills[0] - 2.0), min(erased[1], fills[1] - 2.0), max(erased[2], fills[2] + 2.0), max(erased[3], fills[3] + 2.0))
+        val changed = changedBox
+        erasedBounds = if (changed == null) erased else doubleArrayOf(min(erased[0], changed[0]), min(erased[1], changed[1]), max(erased[2], changed[2]), max(erased[3], changed[3]))
         return true
     }
 
