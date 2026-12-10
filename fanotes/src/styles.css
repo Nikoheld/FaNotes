@@ -1881,6 +1881,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   pointer-events: none;
 }
 .worksheet-layer.is-floating.is-disabled { z-index: auto; }
+.worksheet-layer[hidden] { display: none; }
 .sheet-image { outline: 0; user-select: none; -webkit-user-select: none; }
 .sheet-image > img { width: 100%; height: auto; display: block; min-height: 0; pointer-events: none; -webkit-user-drag: none; }
 .sheet-image:not(.is-floating) > img { min-height: 120px; }

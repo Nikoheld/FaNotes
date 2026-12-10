@@ -5,7 +5,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdf
 import type { WorksheetDocument, WorksheetPlacement, WorksheetTextBox } from '../types'
 import { pdfJsDocumentOptions } from '../lib/pdfDocument'
 import { WORKSHEET_INKING_CLASS } from '../lib/pdfInkHit'
-import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, SHEET_ORIGIN_GROW_EVENT, sheetImageAfterOriginPad, sheetImageBottom, takeFreshSheetImage } from '../lib/sheetImage'
+import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, SHEET_ORIGIN_GROW_EVENT, SHEET_SECTION_PICTURES_EVENT, sectionHiddenPictures, sheetImageAfterOriginPad, sheetImageBottom, takeFreshSheetImage, type SheetSectionPicturesDetail } from '../lib/sheetImage'
 import { createPdfPagePainter, type PdfPagePainter } from '../lib/pdfPagePainter'
 import { clampPagePlacement, isPagePlacement, legacyPlacementBox, pagePlacementBox, pageRectFor, pdfPageRects, placementOnPages, type PdfPageRect } from '../lib/pdfSheetImage'
 import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
@@ -352,6 +352,8 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState(() => freshRef.current === true)
+  /** Folded away inside a collapsed handwriting section: not shown until the section opens again. */
+  const [sectionHidden, setSectionHidden] = useState(false)
   const [draft, setDraft] = useState<WorksheetPlacement | null>(null)
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const [oneNoteScale, setOneNoteScale] = useState(1)
@@ -611,19 +613,26 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
   }, [document.placement, aspect, measureAnchor])
 
   // A floating picture reserves its room on the sheet, so the paper is long enough to scroll to it. On a PDF note
-  // the pages are the sheet: nothing to reserve.
+  // the pages are the sheet: nothing to reserve. A picture folded away in a section reserves nothing either.
+  // `data-sheet-picture` tells the ink board where the picture is, so section edits move it with the ink.
   useLayoutEffect(() => {
     const layer = layerRef.current
     const paper = layer?.closest<HTMLElement>('.unified-paper') ?? null
     if (!layer || !paper) return
-    if (floating && placement && !pdfPages) layer.dataset.sheetExtent = String(sheetImageBottom(placement, aspect) + 0.3)
-    else delete layer.dataset.sheetExtent
+    if (floating && placement && !pdfPages && !sectionHidden) {
+      layer.dataset.sheetExtent = String(sheetImageBottom(placement, aspect) + 0.3)
+      layer.dataset.sheetPicture = JSON.stringify({ id: documentRef.current.id, top: placement.y, bottom: sheetImageBottom(placement, aspect) })
+    } else {
+      delete layer.dataset.sheetExtent
+      delete layer.dataset.sheetPicture
+    }
     syncSheetExtent(paper)
     return () => {
       delete layer.dataset.sheetExtent
+      delete layer.dataset.sheetPicture
       syncSheetExtent(paper)
     }
-  }, [floating, placement, aspect, pdfPages])
+  }, [floating, placement, aspect, pdfPages, sectionHidden])
 
   // The contextual bar sits above the picture, or below / inside it when there is no room, and never leaves the view.
   useLayoutEffect(() => {
@@ -770,6 +779,29 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     }
     paper.addEventListener(SHEET_ORIGIN_GROW_EVENT, onGrow)
     return () => paper.removeEventListener(SHEET_ORIGIN_GROW_EVENT, onGrow)
+  }, [applyPlacement, isImage, pdfPages])
+
+  // A handwriting section moved, folded or unfolded: the picture keeps its place among the ink (lib/sheetImage.ts).
+  useLayoutEffect(() => {
+    if (!isImage || pdfPages) return
+    const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!paper) return
+    const id = documentRef.current.id
+    setSectionHidden(sectionHiddenPictures(paper).has(id))
+    const onSections = (event: Event) => {
+      const detail = (event as CustomEvent<SheetSectionPicturesDetail>).detail
+      if (!detail) return
+      const hidden = detail.hidden.includes(id)
+      setSectionHidden(hidden)
+      if (hidden) setSelected(false)
+      const top = detail.moves[id]
+      const current = documentRef.current.placement
+      if (top === undefined || !Number.isFinite(top) || !current || isPagePlacement(current)) return
+      const moved = clampSheetPlacement({ ...current, y: top })
+      if (Math.abs(moved.y - current.y) > 1e-6) applyPlacement({ ...current, y: moved.y })
+    }
+    paper.addEventListener(SHEET_SECTION_PICTURES_EVENT, onSections)
+    return () => paper.removeEventListener(SHEET_SECTION_PICTURES_EVENT, onSections)
   }, [applyPlacement, isImage, pdfPages])
 
   /** Ctrl+Z / Ctrl+Shift+Z on a selected picture: its moves and resizes. Undo right after a paste takes the paste back. */
@@ -1141,6 +1173,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     <section
       ref={layerRef}
       data-worksheet-id={document.id}
+      hidden={sectionHidden || undefined}
       // PDF notes: the page placement as shown (a legacy one already read onto its page), for the export.
       data-pdf-placement={pdfPages && anchor ? JSON.stringify(anchor.placement) : undefined}
       className={layerClass}

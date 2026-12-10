@@ -41,6 +41,7 @@ const {
   serializeSections,
   sortSections,
   topLevelSectionIndex,
+  hiddenSectionPictureIds,
 } = await server.ssrLoadModule('/src/lib/inkSections.ts')
 
 // ── A tiny model of the board ────────────────────────────────────────────────
@@ -749,7 +750,7 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.match(board, /data-edge="left"/, 'the left handle drags the left edge')
   assert.match(board, /aria-label=\{isSub \? 'Breite des Unterabschnitts' : 'Breite des Abschnitts'\}/, 'a section has the same width handle')
   assert.match(board, /lw-ink-section-move/, 'a section has a handle to change its order')
-  assert.match(board, /reorderSection\(strokesRef\.current, sectionsRef\.current, id, toIndex/, 'the handle reorders the band and its ink')
+  assert.match(board, /reorderSection\(withSectionPictures\(strokesRef\.current\), sectionsRef\.current, id, toIndex/, 'the handle reorders the band, its ink and its pictures')
   assert.match(board, /aria-label=\{isSub \? 'Unterabschnitt verschieben' : 'Abschnitt verschieben'\}/, 'the handle names the band it moves')
   const moveDrag = board.match(/const beginSectionReorderDrag = useCallback\(\(id: string, event: ReactPointerEvent<HTMLElement>\) => \{[\s\S]*?\n  \}, \[moveSectionTo/)
   assert.ok(moveDrag, 'reorder drag is a band gesture')
@@ -822,6 +823,17 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   keepSectionEdgesOnPage(right, { prev: 900, next: 1200, pad: 0 })
   assert.ok(Math.abs(right[0].width * 1200 - 900) < 1e-6 && right[0].left === 0, 'a right grow keeps the right edge on its paper pixel')
   assert.equal(keepSectionEdgesOnPage([band(0, 1)], { prev: 900, next: 900, pad: 0 }), false, 'no grow, nothing moves')
+}
+
+// ── Pictures folded away in a section keep their place in the saved section ──
+{
+  const saved = [{ id: 's1', top: 0.1, bodyTop: 0.13, collapsed: true, hidden: { widthPx: 900, heightPx: 400, strokes: [], pictures: [{ id: 'ws1', y: 0.25 }, { id: 'ws1', y: 0.5 }, { id: 'bad id', y: 0.1 }, { id: 'ws2', y: 'x' }, { id: 'ws3', y: 7 }], sections: [{ id: 'c1', top: 0.5, bodyTop: 0.6, collapsed: true, parentId: 's1', hidden: { widthPx: 900, heightPx: 100, strokes: [], pictures: [{ id: 'ws4', y: 0.1 }] } }] } }]
+  const sections = deserializeSections(saved, (raw) => (Array.isArray(raw) ? raw : []))
+  assert.deepEqual(sections[0].hidden.pictures, [{ id: 'ws1', y: 0.25 }, { id: 'ws3', y: 1 }], 'folded picture places are read, malformed and repeated ones dropped')
+  assert.deepEqual(hiddenSectionPictureIds(sections).sort(), ['ws1', 'ws3', 'ws4'], 'a picture parked in a folded subsection counts as folded')
+  const round = serializeSections(sections)
+  assert.deepEqual(round[0].hidden.pictures, [{ id: 'ws1', y: 0.25 }, { id: 'ws3', y: 1 }], 'folded picture places are saved')
+  assert.equal('pictures' in serializeSections(deserializeSections([{ id: 's2', top: 0.1, bodyTop: 0.13, collapsed: true, hidden: { widthPx: 900, heightPx: 400, strokes: [] } }], () => []))[0].hidden, false, 'a fold without pictures saves as before')
 }
 
 await server.close()
