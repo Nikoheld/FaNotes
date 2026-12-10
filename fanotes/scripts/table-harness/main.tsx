@@ -1,6 +1,7 @@
 // Test-only page for scripts/check-markdown-table.mjs: the real MarkdownEditor on a synthetic note.
 import { createRoot } from 'react-dom/client'
 import { EditorView } from '@codemirror/view'
+import { redo, undo } from '@codemirror/commands'
 import '../../src/styles.css'
 import '../../src/touch.css'
 import { DEFAULT_SETTINGS } from '../../src/defaults'
@@ -19,6 +20,15 @@ w.__text = () => view().state.doc.toString()
 w.__changes = changes
 w.__setSelection = (anchor: number) => view().dispatch({ selection: { anchor } })
 w.__undo = () => document.execCommand('undo')
+// An edit from outside the table (sync pull, a split view on the same note): replaces the first `search`.
+w.__outside = (search: string, replace: string) => {
+  const at = view().state.doc.toString().indexOf(search)
+  if (at < 0) throw new Error(`not in the note: ${search}`)
+  view().dispatch({ changes: { from: at, to: at + search.length, insert: replace } })
+}
+// The editor's own history commands (toolbar / menu path), not the table's Ctrl+Z.
+w.__historyUndo = () => undo(view())
+w.__historyRedo = () => redo(view())
 
 const formats: string[] = []
 w.__formats = formats

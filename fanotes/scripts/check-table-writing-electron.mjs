@@ -1,7 +1,8 @@
 // Writing in the grid table editor, driven like a person would with a real Chromium (the same
 // CodeMirror widget the Electron app mounts, via scripts/table-harness): typing, Tab / Enter / arrows,
 // IME composition, multi-line and spreadsheet paste, undo / redo, leaving the table with the arrows,
-// narrow columns, escaped pipes / backslashes / math, selecting across cells.
+// narrow columns, escaped pipes / backslashes / math, selecting across cells, edits from outside the
+// table (sync, split view) while a cell is being typed in.
 // Run: xvfb-run -a node scripts/check-table-writing-electron.mjs   (skipped without chromium / playwright-core)
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync } from 'node:fs'
@@ -290,6 +291,99 @@ try {
   assert.ok(metrics.widths.every((width) => width >= 60), 'no column collapses')
   assert.ok(metrics.widths[1] < metrics.widths[0] && metrics.widths[1] < metrics.widths[2], 'the short column stays narrow')
   assert.ok(metrics.rowHeight > 70, 'long text wraps onto several lines')
+  await page.close()
+
+  // 12. Outside edits (sync pull, a split view on the same note) while a cell is being edited.
+  const outside = (page, search, replace) => page.evaluate(([a, b]) => window.__outside(a, b), [search, replace])
+  // 12a. A saved cell keeps the caret: an outside change elsewhere must not pull it into that cell.
+  page = await open(note)
+  await page.locator(cell(1, 0)).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('x')
+  await settle(page)
+  await outside(page, '| 4 | 5 | 6 |', '| 4 | 5 | 6z |')
+  assert.deepEqual(await active(page), [1, 0], 'an outside edit keeps the active cell')
+  assert.equal(await caret(page), 2, 'and the caret offset')
+  await page.keyboard.type('Q')
+  await settle(page)
+  assert.equal(await rowOf(page, 2), '| 1xQ | 2 | 3 |', 'typing after an outside edit stays in its cell')
+  assert.equal(await rowOf(page, 3), '| 4 | 5 | 6z |', 'the outside edit is kept as it came')
+  await page.close()
+
+  // 12b. Typing not saved yet (inside the save delay) survives an outside edit, elsewhere or in the same cell.
+  page = await open(note)
+  await page.locator(cell(1, 0)).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('xy')
+  await page.waitForTimeout(50)
+  await outside(page, '| 4 | 5 | 6 |', '| 4 | 5 | 6z |')
+  assert.deepEqual(await active(page), [1, 0])
+  assert.equal(await caret(page), 3, 'caret stays behind the typed text')
+  await page.keyboard.type('w')
+  await settle(page)
+  assert.equal(await rowOf(page, 2), '| 1xyw | 2 | 3 |', 'typed text inside the save delay is not lost')
+  assert.equal(await rowOf(page, 3), '| 4 | 5 | 6z |')
+  await page.close()
+  page = await open(note)
+  await page.locator(cell(1, 0)).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('xy')
+  await page.waitForTimeout(50)
+  await outside(page, '| 1 | 2 | 3 |', '| 1Q | 2 | 3 |')
+  await settle(page)
+  assert.equal(await rowOf(page, 2), '| 1xy | 2 | 3 |', 'the same cell changed outside: the local typing (newer) wins')
+  assert.deepEqual(await active(page), [1, 0])
+  assert.equal(await caret(page), 3)
+  await page.close()
+
+  // 12c. A row inserted above while typing: the typed text and the caret follow their row.
+  page = await open(note)
+  await page.locator(cell(2, 1)).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('ab')
+  await outside(page, '| --- | --- | --- |\n', '| --- | --- | --- |\n| n | n | n |\n')
+  assert.deepEqual(await active(page), [3, 1], 'the caret follows the row it types into')
+  await page.keyboard.type('c')
+  await settle(page)
+  assert.deepEqual((await lines(page)).slice(4, 7), ['| n | n | n |', '| 1 | 2 | 3 |', '| 4 | 5abc | 6 |'], 'typed text lands in its own row')
+  await page.close()
+
+  // 12d. Typing through a burst of outside edits: no character lost, the caret stays in its cell.
+  page = await open(note)
+  await page.locator(cell(1, 1)).click()
+  await page.keyboard.press('End')
+  await page.evaluate(() => {
+    let n = 0
+    window.__burst = setInterval(() => {
+      const row = window.__text().split('\n').find((line) => line.startsWith('| 4'))
+      window.__outside(row, `| 4${'.'.repeat(++n % 7)} | 5 | 6 |`)
+    }, 37)
+  })
+  const burst = 'typing through a sync burst 12345'
+  await page.keyboard.type(burst, { delay: 15 })
+  await page.evaluate(() => clearInterval(window.__burst))
+  assert.deepEqual(await active(page), [1, 1], 'the caret stayed in its cell during the burst')
+  assert.equal(await caret(page), 1 + burst.length, 'at the end of the typed text')
+  await settle(page)
+  assert.equal(await rowOf(page, 2), `| 1 | 2${burst} | 3 |`, 'no character lost during the burst')
+  assert.match(await rowOf(page, 3), /^\| 4\.* \| 5 \| 6 \|$/u, 'the outside edits are kept')
+  await page.close()
+
+  // 12e. The editor's own undo / redo (toolbar, menu) still puts the caret at the changed cell.
+  page = await open(note)
+  await page.locator(cell(2, 1)).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('abc')
+  await settle(page, 700)
+  await page.locator(cell(1, 2)).click()
+  await page.evaluate(() => window.__historyUndo())
+  assert.equal(await rowOf(page, 3), '| 4 | 5 | 6 |')
+  assert.deepEqual(await active(page), [2, 1], 'editor undo returns to the changed cell')
+  assert.equal(await caret(page), 1)
+  await page.evaluate(() => window.__historyRedo())
+  assert.equal(await rowOf(page, 3), '| 4 | 5abc | 6 |')
+  assert.deepEqual(await active(page), [2, 1], 'editor redo too')
+  assert.equal(await caret(page), 4)
   await page.close()
 
   await browser.close()

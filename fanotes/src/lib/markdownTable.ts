@@ -228,6 +228,60 @@ export function fillCells(model: TableModel, row: number, column: number, values
   return next
 }
 
+/** Index of the entry matching `test` closest to `near`, or null. */
+function nearestIndex<T>(items: T[], test: (item: T) => boolean, near: number): number | null {
+  let best: number | null = null
+  items.forEach((item, index) => {
+    if (test(item) && (best === null || Math.abs(index - near) < Math.abs(best - near))) best = index
+  })
+  return best
+}
+
+/**
+ * Keeps a cell's not-yet-saved text when the table changed elsewhere (sync pull, a split view).
+ * `base` is the table the typing started from, `incoming` the changed one, `value` the typed cell text.
+ * The typed text wins for its own cell: it is the newer user action. The other cells come from
+ * `incoming`. When the shape changed, the cell is found again by its row (the other cells of the
+ * row) and its column (the header text), nearest match first; a row or column that was removed
+ * elsewhere comes back holding the typed text rather than dropping it.
+ */
+export function keepCellEdit(base: TableModel, incoming: TableModel, row: number, column: number, value: string): { model: TableModel; row: number; column: number } {
+  const sameColumns = tableColumnCount(base) === tableColumnCount(incoming)
+  const columnOf = (at: number): number | null => sameColumns
+    ? at
+    : nearestIndex(incoming.header, (header) => header === base.header[at], at)
+  let targetColumn = columnOf(column)
+  let targetRow: number | null = row
+  const baseRow = row === 0 ? null : base.rows[row - 1]
+  if (baseRow && tableRowCount(base) !== tableRowCount(incoming)) {
+    const compared = base.header.map((_, at) => (at === column ? null : columnOf(at)))
+    targetRow = compared.some((to) => to !== null)
+      ? nearestIndex(incoming.rows, (candidate) => compared.every((to, at) => to === null || candidate[to] === baseRow[at]), row - 1)
+      : (row < tableRowCount(incoming) ? row - 1 : null)
+    if (targetRow !== null) targetRow += 1
+  }
+  let model = incoming
+  if (targetColumn === null) {
+    const at = Math.min(column, tableColumnCount(model))
+    model = insertColumn(model, at)
+    if (row !== 0) model = setCell(model, 0, at, base.header[column] ?? '')
+    targetColumn = at
+  }
+  if (targetRow === null) {
+    const at = Math.max(1, Math.min(row, tableRowCount(model)))
+    model = insertRow(model, at)
+    const inserted = targetColumn
+    base.header.forEach((_, from) => {
+      let to = from === column ? inserted : columnOf(from)
+      if (to === null) return
+      if (from !== column && !sameColumns && tableColumnCount(model) > tableColumnCount(incoming) && to >= inserted) to += 1
+      model = setCell(model, at, to, baseRow?.[from] ?? '')
+    })
+    targetRow = at
+  }
+  return { model: setCell(model, targetRow, targetColumn, value), row: targetRow, column: targetColumn }
+}
+
 /** Plain pipe-table text for a new rows x columns table. `firstCell` fills the first header cell. */
 export function newTableText(rows: number, columns: number, firstCell = ''): string {
   const model = makeTable(rows, columns)
