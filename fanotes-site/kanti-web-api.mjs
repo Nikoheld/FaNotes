@@ -619,6 +619,39 @@ export const createKantiWebStore = (options = {}) => {
     return rest
   })
 
+  // What a password change ended in this session, by the accounts' current stamps (fetched once per account).
+  // `signIn`: the FaNotes sign-in is over, so its `source: 'fanotes'` connections are too. `ids`: every ended
+  // connection, whatever its source. A connection without a stamp (a guest identity, or a pairing older than
+  // stamps) is judged only by the sign-in, as authorize does. An account missing from `stamps` (added since
+  // they were read) has not ended.
+  const endedBy = (session, stamps) => {
+    const over = (id, stamp) => stamps.has(id) && !sameText(stamps.get(id) || '', stamp)
+    const signIn = Boolean(session.fanotes) && over(session.fanotes.accountId, session.fanotes.stamp)
+    const ids = new Set()
+    for (const connection of session.connections || []) {
+      if (signIn && connection.source === 'fanotes') ids.add(connection.id)
+      else if (connection.stamp && over(connection.accountId, connection.stamp)) ids.add(connection.id)
+    }
+    return { signIn, ids }
+  }
+  const endedIn = async (session) => {
+    const stamps = new Map()
+    const want = [session.fanotes?.accountId, ...(session.connections || []).filter((item) => item.stamp).map((item) => item.accountId)]
+    for (const id of want) {
+      if (id && !stamps.has(id)) stamps.set(id, await stampOf(id))
+    }
+    return { ...endedBy(session, stamps), stamps }
+  }
+  // Removes what a password change ended, as authorize would on the browser's next request; a session left
+  // with no connection goes. Judged again under the session lock, against the session as it is then.
+  const pruneEnded = (hash, stamps) => updateSession(hash, (current) => {
+    const { signIn, ids } = endedBy(current, stamps)
+    if (!signIn && !ids.size) return null
+    const connections = (current.connections || []).filter((connection) => !ids.has(connection.id))
+    if (!connections.length) return 'delete'
+    return { ...current, fanotes: signIn ? null : current.fanotes, connections }
+  })
+
   /** Who gets a push for this identity: every live session whose subscription is on for it. */
   const pushTargets = async (accountId) => {
     const out = []
@@ -629,17 +662,17 @@ export const createKantiWebStore = (options = {}) => {
       let session
       try { session = await readSession(hash) } catch { continue }
       if (!session?.push) continue
-      // A FaNotes sign-in ends with a password change (see authorize). The browser may not have asked since, so
-      // its session still holds the entry: it must not keep receiving the account's grades.
-      let signInEnded = false
-      if (session.fanotes) {
-        const stamp = await stampOf(session.fanotes.accountId)
-        signInEnded = !stamp || !sameText(stamp, session.fanotes.stamp)
-      }
+      // A FaNotes sign-in, and a connection the app paired from a FaNotes account (its `stamp`), end with that
+      // account's password change (see authorize). The browser may not have asked since, so its session still
+      // holds them: they must not keep receiving the account's grades. A stamp that cannot be read skips the
+      // session for this push and changes nothing.
+      let ended
+      try { ended = await endedIn(session) } catch { continue }
+      if (ended.signIn || ended.ids.size) await pruneEnded(hash, ended.stamps).catch(() => undefined)
       const on = new Set(pushedConnections(session))
       for (const connection of session.connections || []) {
         if (connection.accountId !== accountId || !on.has(connection.id)) continue
-        if (signInEnded && connection.source === 'fanotes') continue
+        if (ended.ids.has(connection.id)) continue
         const key = `${session.push.endpoint}\n${connection.id}`
         if (seen.has(key)) continue
         seen.add(key)
