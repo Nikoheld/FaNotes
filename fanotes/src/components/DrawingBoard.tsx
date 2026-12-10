@@ -228,7 +228,7 @@ import {
 } from '../lib/inkNotice'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
-import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
+import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
   bottomOfStrokes,
@@ -9904,8 +9904,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     if (dx === 0 && dy === 0) return
+    const shift = clampInkSelectionShift(strokesRef.current, selectedStrokeIndexesRef.current, dx, dy)
     commitTransformedInk(moveInkSelection(strokesRef.current, selectedStrokeIndexesRef.current, dx, dy))
-    drag.origin = { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }
+    drag.origin = { ...drag.origin, x: drag.origin.x + shift.dx, y: drag.origin.y + shift.dy }
     setSelectionRect({ ...drag.origin, x: clamp(drag.origin.x), y: clamp(drag.origin.y, 0, 8) })
   }, [commitTransformedInk])
 
@@ -10035,10 +10036,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
+    const shift = clampInkSelectionShift(strokesRef.current, indexes, 0.03, 0.03)
     const copied = copyInkSelection(strokesRef.current, indexes, 0.03, 0.03)
     strokesRef.current = copied.strokes
     selectedStrokeIndexesRef.current = copied.indexes
-    setSelectionRect((current) => current && { ...current, x: clamp(current.x + 0.03), y: clamp(current.y + 0.03, 0, 8) })
+    setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
     setDirty(true)
@@ -10273,8 +10275,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstRef.current = true
     window.clearTimeout(nudgeBurstTimerRef.current)
     nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
+    const shift = clampInkSelectionShift(strokesRef.current, indexes, dx, dy)
     commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy), true)
-    setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
+    setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
   }, [commitTransformedInk, pushInkUndo])
 
   /** Paints the selected strokes in the current pen color (one undo step). */

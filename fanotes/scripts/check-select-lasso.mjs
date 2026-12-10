@@ -267,6 +267,35 @@ try {
   assert.equal((copyFn.match(/pushInkUndo(?:Step)?\(/g) ?? []).length, 1)
   assert.match(copyFn, /copyInkSelection\(strokesRef\.current, indexes, 0\.03, 0\.03\)/)
 
+  // Edge moves shift the whole selection: a stroke crossing the page edge is never flattened onto it.
+  const edge = [{ id: 'edge', points: [{ x: 0.9, y: 0.4 }, { x: 0.95, y: 0.41 }, { x: 0.98, y: 0.42 }] }]
+  const edgeShape = remember(edge)
+  const pastRight = select.moveInkSelection(edge, [0], 0.1, 0)
+  assert.ok(near(pastRight[0].points[2].x, 1), 'the right-most point stops at the edge')
+  assert.ok(near(pastRight[0].points[0].x, 0.92) && near(pastRight[0].points[1].x, 0.97), 'the shape is kept at the edge')
+  const backLeft = select.moveInkSelection(pastRight, [0], -0.1, 0)
+  for (let point = 0; point < 3; point += 1) {
+    assert.ok(near(backLeft[0].points[point].x, edge[0].points[point].x - 0.1 + 0.02), 'moving back keeps the gaps')
+    assert.ok(near(pastRight[0].points[point].y, edgeShape[0][point].y))
+  }
+  assert.ok(near(backLeft[0].points[1].x - backLeft[0].points[0].x, 0.05))
+  const nudged = select.moveInkSelection(edge, [0], 0.004, 0)
+  assert.ok(near(nudged[0].points[2].x, 0.984) && near(nudged[0].points[0].x, 0.904), 'a nudge inside the page moves rigidly')
+  const nudgedAtEdge = select.moveInkSelection(pastRight, [0], 0.004, 0)
+  assert.deepEqual(remember(nudgedAtEdge), remember(pastRight), 'a nudge at the edge does not squash the stroke')
+  const topEdge = select.moveInkSelection(edge, [0], 0, -1)
+  assert.ok(near(topEdge[0].points[0].y, 0) && near(topEdge[0].points[2].y, 0.02))
+  const bottom = select.moveInkSelection(edge, [0], 0, 20)
+  assert.ok(near(bottom[0].points[2].y, 8) && near(bottom[0].points[0].y, 7.98))
+  const copiedEdge = select.copyInkSelection(edge, [0], 0.03, 0.03)
+  const dupEdge = copiedEdge.strokes[copiedEdge.indexes[0]]
+  assert.ok(near(dupEdge.points[2].x, 1) && near(dupEdge.points[1].x - dupEdge.points[0].x, 0.05), 'a duplicate at the edge keeps its shape')
+  assert.ok(near(dupEdge.points[0].y, 0.43))
+  // Ink that already sticks out of an old note may move back in but not further out.
+  const stuck = [{ id: 'stuck', points: [{ x: 0.9, y: 0.4 }, { x: 1.2, y: 0.4 }] }]
+  assert.ok(near(select.moveInkSelection(stuck, [0], 0.1, 0)[0].points[1].x, 1.2))
+  assert.ok(near(select.moveInkSelection(stuck, [0], -0.1, 0)[0].points[1].x, 1.1))
+
   console.log(JSON.stringify({
     indexes,
     moved: moved[0].points[0],
