@@ -1,6 +1,6 @@
 // The Kanti+ tab: the view helpers (today, exams, week grid) and (FANOTES_KANTI_DESKTOP=1) the real Electron app
 // with a fake Kanti+ data source: the ribbon button only while linked, every section from a fake snapshot, the averages,
-// a lesson click that opens its day note, and a grade notification that opens Noten.
+// a lesson click that opens its day note, and a grade notification that opens Noten once (later ribbon clicks open Heute).
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -216,6 +216,18 @@ try {
   const sent = fs.readFileSync(notifyLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
   const gradeNote = sent.find((note) => note.target === 'grades')
   ok('the grade notification points at the grades and carries no value', gradeNote?.body === 'Neue Note in Deutsch' && !JSON.stringify(sent).includes('"body":"Neue Note in Deutsch:'), gradeNote?.body)
+
+  // After the notification the ribbon button opens Heute again, not the Noten section of that one notification.
+  await page.getByRole('button', { name: 'Notizen', exact: true }).first().click()
+  await page.waitForSelector('.kanti-view', { state: 'detached', timeout: 10_000 }).catch(() => undefined)
+  await ribbon.click()
+  await page.waitForSelector('.kanti-view', { timeout: 10_000 })
+  ok('a later ribbon click opens Heute, not the notification\'s Noten', (await tab('Heute').getAttribute('aria-selected')) === 'true')
+  await page.getByRole('button', { name: 'Notizen', exact: true }).first().click()
+  await page.waitForSelector('.kanti-view', { state: 'detached', timeout: 10_000 }).catch(() => undefined)
+  await ribbon.click()
+  await page.waitForSelector('.kanti-view', { timeout: 10_000 })
+  ok('and again on the next click', (await tab('Heute').getAttribute('aria-selected')) === 'true')
 
   // unlinking removes the tab again
   writeFake({ ...base, linked: false, revision: 4 })

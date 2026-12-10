@@ -31,9 +31,10 @@ import {
  * Why a tab is paused. While it is, nothing is written to its file: `deleted`
  * (the file is gone) or `conflict` (the file was edited outside while the tab
  * holds unsaved text, `external` is what the file held then). `archive`: the web
- * build shows a `.fanote` note read-only (useArchiveReadOnly); no outside change settles it.
+ * build shows a `.fanote` note read-only (useArchiveReadOnly); no outside change settles it. `resolving`: a sync
+ * conflict of this note is being resolved; the tab is read-only and its board closed until the result is loaded.
  */
-export type TabHold = { kind: 'deleted' | 'conflict' | 'archive'; external?: string; at: number }
+export type TabHold = { kind: 'deleted' | 'conflict' | 'archive' | 'resolving'; external?: string; at: number }
 export type TabHolds = Record<string, TabHold>
 
 /** The paused tabs and the memory of what this app wrote itself. App needs both before it can save anything. */
@@ -264,7 +265,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || isBusy(path)) return
     const hold = d.holdsRef.current[path]
-    if (hold?.kind === 'archive') return
+    // A tab locked for a conflict resolution is reloaded by it when it is over (and checked again then).
+    if (hold?.kind === 'archive' || hold?.kind === 'resolving') return
     const content = d.pendingWrites.current.get(path) ?? tab.content
     const decision = decideTabReconcile({
       content,

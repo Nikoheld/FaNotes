@@ -481,6 +481,8 @@
     "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
     "check:sync-fewer-conflicts": "node scripts/check-sync-fewer-conflicts.mjs",
     "check:conflict-queue": "node scripts/check-conflict-queue.mjs",
+    "check:conflict-busy-flush": "node scripts/check-conflict-busy-flush.mjs",
+    "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
     "check:sync-item-merge": "node scripts/check-sync-item-merge.mjs",
     "check:sync-session-live": "node scripts/check-sync-session-live.mjs",
     "check:sync-clear": "node scripts/check-sync-clear.mjs",

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Lock, TriangleAlert } from 'lucide-react'
+import { LoaderCircle, Lock, TriangleAlert } from 'lucide-react'
 
 export type ExternalChangeBannerProps = {
   /** `deleted`: the note's file is gone. `conflict`: the file was edited outside while the tab holds unsaved text. */
-  kind: 'deleted' | 'conflict' | 'archive'
+  kind: 'deleted' | 'conflict' | 'archive' | 'resolving'
   title: string
   /** A PDF note cannot be written again from its text. */
   canRestore: boolean
@@ -32,6 +32,18 @@ export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore,
     event.preventDefault()
     if (!name.trim() || busy) return
     onSaveAs(name)
+  }
+
+  if (kind === 'resolving') {
+    return (
+      <section className="external-banner is-archive" role="status" aria-label="Sync-Konflikt wird gelöst">
+        <LoaderCircle aria-hidden="true" size={16} className="spin" />
+        <div className="external-banner__text">
+          <strong>Sync-Konflikt wird gelöst …</strong>
+          <span>Bis die gewählte Fassung geladen ist, kann diese Notiz nicht bearbeitet werden.</span>
+        </div>
+      </section>
+    )
   }
 
   if (kind === 'archive') {

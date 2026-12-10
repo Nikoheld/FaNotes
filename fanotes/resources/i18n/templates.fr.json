@@ -264,5 +264,11 @@
   "Worker konnte nicht gestartet werden: {c1}": "Impossible de démarrer le worker : {c1}",
   "Zeile {p1}": "Ligne {p1}",
   "Zeitlimit überschritten: {p1} {p2}": "Délai dépassé : {p1} {p2}",
-  "Zeitüberschreitung ({n1} s) bei \"{p2}\".": "Délai dépassé ({n1} s) pour \"{p2}\"."
+  "Zeitüberschreitung ({n1} s) bei \"{p2}\".": "Délai dépassé ({n1} s) pour \"{p2}\".",
+  "„{p1}“ ist gerade geöffnet und konnte nicht gespeichert werden. Beide Fassungen sind noch da; versuche es erneut, sobald die Notiz gespeichert ist.": "« {p1} » est ouvert et n’a pas pu être enregistré. Les deux versions sont toujours là ; réessaie dès que la note est enregistrée.",
+  "„{p1}“ wartet auf deine Entscheidung: die Notiz wurde ausserhalb von FaNotes geändert. Entscheide im Hinweis über der Notiz und versuche es dann erneut.": "« {p1} » attend ta décision : la note a été modifiée en dehors de FaNotes. Décide dans l’avis au-dessus de la note, puis réessaie.",
+  "„{p1}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.": "« {p1} » est ouvert en mode écriture. Ferme le mode écriture, puis réessaie.",
+  "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflit « {p1} » : les modifications ouvertes n’ont pas pu être enregistrées ({p2}).",
+  "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflit « {p1} » : la note ouverte n’a pas pu être rechargée ({p2}).",
+  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflit « {p1} » : les notes verrouillées n’ont pas pu être libérées ({p2})."
 }

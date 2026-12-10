@@ -85,6 +85,16 @@ export class ConflictQueue {
     return true
   }
 
+  /**
+   * Runs a failed entry once more, with the same choice and the versions that were shown (the user pressed
+   * "Erneut versuchen"). A failure is never retried on its own: it stays one notice until the user acts.
+   */
+  retry(id: string): boolean {
+    const entry = this.entries.find((candidate) => candidate.id === id)
+    if (!entry || entry.state !== 'failed') return false
+    return this.enqueue(entry.group, entry.keep, entry.expected, entry.title)
+  }
+
   /** Removes a finished entry (its notice was read). Pending entries stay. */
   dismiss(id: string) {
     const before = this.entries.length

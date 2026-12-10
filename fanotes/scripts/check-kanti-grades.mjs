@@ -73,6 +73,9 @@ try {
   assert.equal(math.roundToHalf(4.25), 4.5)
   assert.equal(math.roundToHalf(4.24), 4)
   assert.equal(math.roundToHalf(5.75), 6)
+  // exact ties: 3.6/0.5, 5.1/1, 1.2/0.5 average exactly 3.75 (float sum gives 3.7499999999999996)
+  assert.equal(math.roundToHalf(math.weightedAverage([{ mark: 3.6, weight: 0.5 }, { mark: 5.1, weight: 1 }, { mark: 1.2, weight: 0.5 }])), 4)
+  assert.equal(math.roundToHalf(math.weightedAverage([3.4, 3.9, 5.1, 4.6].map((mark) => ({ mark, weight: 1.5 })))), 4.5)
 
   // logic.test.ts "labels a course like the app"
   assert.equal(math.courseLabel(grade({ course: 'B-K26A', subject: 'Biologie' })), 'Biologie (B-K26A)')

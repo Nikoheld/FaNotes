@@ -606,8 +606,6 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (syncErrorTitle) return `Sync error${syncErrorTitle[1] ? `: ${translateCore(syncErrorTitle[1])}` : ''}. Click to try again; details are in the sync settings.`
   const oneNoteOverflow = /^„(.+)“: Textblöcke über dem Limit stehen nur in der Suche\.$/u.exec(source)
   if (oneNoteOverflow) return `“${oneNoteOverflow[1]}”: text blocks over the limit are only available in search.`
-  const busyConflict = /^„(.+)“ ist gerade geöffnet und noch nicht gespeichert\. Speichere die Notiz und versuche es dann erneut\.$/u.exec(source)
-  if (busyConflict) return `“${busyConflict[1]}” is open and not saved yet. Save the note, then try again.`
   const customizationOptions = /^Anpassung · (\d+) Optionen$/u.exec(source)
   if (customizationOptions) {
     const count = Number(customizationOptions[1])
