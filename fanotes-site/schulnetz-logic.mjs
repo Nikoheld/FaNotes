@@ -1792,10 +1792,28 @@ const diffAgenda = (previous, next, category, created, removed, changes, skipWee
   }
 }
 
+// Marks are scaled to hundredths and weights to thousandths so the average is one exact integer division:
+// a true tie such as 3.75 is then the exact double 3.75, not 3.7499999999999996. Inputs with more decimals
+// fall back to the plain floating-point sum. Keep identical to GradeMath.kt and fanotes/src/lib/schulnetz/grades.ts.
+const scaledInt = (value, scale) => {
+  const scaled = Math.round(value * scale)
+  return Math.abs(value * scale - scaled) < 1e-6 ? scaled : null
+}
+
 export const weightedAverage = (marks) => {
   const usable = marks.filter((mark) => mark.weight > 0 && Number.isFinite(mark.mark))
   const weight = usable.reduce((sum, mark) => sum + mark.weight, 0)
   if (weight <= 0) return null
+  let num = 0
+  let den = 0
+  for (const mark of usable) {
+    const m = scaledInt(mark.mark, 100)
+    const w = scaledInt(mark.weight, 1000)
+    if (m == null || w == null) { num = NaN; break }
+    num += m * w
+    den += w
+  }
+  if (Number.isSafeInteger(num) && Number.isSafeInteger(den * 100) && den > 0) return num / (den * 100)
   return usable.reduce((sum, mark) => sum + mark.mark * mark.weight, 0) / weight
 }
 
@@ -1806,7 +1824,8 @@ export const pluspunkte = (marks) => marks
 /** Aargau gymnasium promotion: round the course average to 0.5, then Note−4 or twice below 4. */
 export const roundToHalf = (value) => {
   if (!Number.isFinite(value)) return value
-  return Math.round(value * 2 + Number.EPSILON) / 2
+  // Snap float noise (x.2499999999) to 1e-9 first so exact ties always round up.
+  return Math.round(Math.round(value * 2 * 1e9) / 1e9) / 2
 }
 
 export const isSportCourse = (name) => {

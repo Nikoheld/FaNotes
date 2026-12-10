@@ -61,6 +61,38 @@ class GradeMathTest {
     )
 
     @Test
+    fun exactTiesRoundUp() {
+        val a = listOf(WeightedMark(3.6, 0.5, "a"), WeightedMark(5.1, 1.0, "b"), WeightedMark(1.2, 0.5, "c"))
+        assertEquals(3.75, weightedAverage(a))
+        assertEquals(4.0, roundToHalf(weightedAverage(a)!!))
+        val b = listOf(3.4, 3.9, 5.1, 4.6).map { WeightedMark(it, 1.5, "x") }
+        assertEquals(4.25, weightedAverage(b))
+        assertEquals(4.5, roundToHalf(weightedAverage(b)!!))
+        assertEquals(4.0, roundToHalf(3.7499999999999996))
+    }
+
+    @Test
+    fun randomizedTiesMatchExactReference() {
+        val random = java.util.Random(12345)
+        val weights = doubleArrayOf(0.5, 1.0, 1.5, 2.0)
+        var ties = 0
+        repeat(20000) {
+            val items = List(1 + random.nextInt(6)) { WeightedMark((10 + random.nextInt(51)) / 10.0, weights[random.nextInt(4)], "m") }
+            var num = 0L
+            var den = 0L
+            for (item in items) {
+                val w2 = Math.round(item.weight * 2)
+                num += Math.round(item.mark * 10) * w2
+                den += w2
+            }
+            val twice = (4 * num + 10 * den) / (20 * den)
+            if ((4 * num) % (10 * den) == 0L && (4 * num) / (10 * den) % 2 == 1L) ties++
+            assertEquals(twice / 2.0, roundToHalf(weightedAverage(items)!!), items.toString())
+        }
+        assertTrue(ties > 50)
+    }
+
+    @Test
     fun weightedAverageAndAargauPluspunkteRoundTheCourseMark() {
         val average = weightedAverage(marks)
         assertNotNull(average)
