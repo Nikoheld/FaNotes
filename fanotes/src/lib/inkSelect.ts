@@ -1,3 +1,4 @@
+import { clampProxyShift, proxyBoundsOf } from './inkDragProxy'
 import {
   pixelsOf,
   planInkPieces,
@@ -260,6 +261,25 @@ const movedPoint = <T extends EditablePoint>(point: T, x: number, y: number): T 
   y: clampRange(y, 0, 8),
 })
 
+/**
+ * The shift the selection can really move by: the whole selection's bounds stay on the page (x 0..1, y 0..8),
+ * so a stroke crossing an edge is never squashed onto it. Same rule as the drag proxy.
+ */
+export const clampInkSelectionShift = (
+  strokes: readonly EditableStroke[],
+  indexes: readonly number[],
+  dx: number,
+  dy: number,
+): { dx: number; dy: number } => {
+  const bounds = proxyBoundsOf(strokes, indexes)
+  return bounds ? clampProxyShift(bounds, dx, dy) : { dx, dy }
+}
+
+const shiftedStrokes = <T extends EditableStroke>(stroke: T, dx: number, dy: number): T => ({
+  ...stroke,
+  points: stroke.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })),
+})
+
 /** Shallow copy of the stroke list, the snapshot the edit gesture pushes before it changes ink. */
 export const inkEditUndoSnapshot = <T>(strokes: readonly T[]): T[] => strokes.slice()
 
@@ -270,10 +290,9 @@ export const moveInkSelection = <T extends EditableStroke>(
   dy: number,
 ): T[] => {
   const selected = new Set(indexes)
+  const shift = clampInkSelectionShift(strokes, indexes, dx, dy)
   return strokes.map((stroke, index) => (
-    selected.has(index)
-      ? { ...stroke, points: stroke.points.map((point) => movedPoint(point, point.x + dx, point.y + dy)) }
-      : stroke
+    selected.has(index) ? shiftedStrokes(stroke, shift.dx, shift.dy) : stroke
   ))
 }
 
@@ -463,13 +482,11 @@ export const copyInkSelection = <T extends EditableStroke>(
   dy = 0.03,
 ): { strokes: T[]; indexes: number[] } => {
   const copies: T[] = []
+  const shift = clampInkSelectionShift(strokes, indexes, dx, dy)
   for (const index of indexes) {
     const stroke = strokes[index]
     if (!stroke) continue
-    copies.push({
-      ...stroke,
-      points: stroke.points.map((point) => movedPoint(point, point.x + dx, point.y + dy)),
-    })
+    copies.push(shiftedStrokes(stroke, shift.dx, shift.dy))
   }
   const start = strokes.length
   return {
