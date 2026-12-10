@@ -78,7 +78,9 @@ try {
   // A passive window listener records how each wheel arrives.
   await page.evaluate(() => {
     window.__wheelLog = []
-    window.addEventListener('wheel', (event) => window.__wheelLog.push({ ctrl: event.ctrlKey, cancelable: event.cancelable }), { capture: true, passive: true })
+    window.addEventListener('wheel', (event) => window.__wheelLog.push({ ctrl: event.ctrlKey, cancelable: event.cancelable, at: performance.now() }), { capture: true, passive: true })
+    window.__scrollLog = []
+    document.addEventListener('scroll', (event) => window.__scrollLog.push({ at: performance.now(), el: event.target?.className?.toString?.().slice(0, 40), top: event.target?.scrollTop }), { capture: true, passive: true })
   })
   const wheelLog = () => page.evaluate(() => window.__wheelLog.splice(0))
   const wheel = (deltaY, modifiers = 0) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: spot.x, y: spot.y, deltaX: 0, deltaY, modifiers })
@@ -135,20 +137,22 @@ try {
 
   // ctrl+wheel without a key (a trackpad pinch reaches the page like this): zooms from its first tick.
   await sleep(1200)
+  await page.evaluate(() => { window.__scrollLog.length = 0 })
   const zoomPinchBefore = await zoomNow()
   const anchorPinchBefore = await anchorNow()
   const scrollPinchBefore = await scrollNow()
   await wheel(-100, 2)
   await sleep(700)
   const keyless = await wheelLog()
+  if (process.env.WHEEL_DEBUG) console.log('debug', JSON.stringify(keyless), JSON.stringify(await page.evaluate(() => window.__scrollLog.splice(0).slice(-12))))
   const zoomPinch = await zoomNow()
   console.log(`measured: keyless ctrl+wheel first tick cancelable=${keyless[0]?.cancelable} zoom ${zoomPinchBefore.toFixed(3)} -> ${zoomPinch.toFixed(3)} scroll ${scrollPinchBefore} -> ${await scrollNow()}`)
   check('a keyless ctrl+wheel zooms from its first tick', zoomPinch > zoomPinchBefore * 1.02, `${zoomPinchBefore} -> ${zoomPinch}`)
-  // Measured only: its first tick is not cancelable, and a CDP-synthesized notch (not a real device event) then also
-  // scrolls by its delta. A real mouse needs Ctrl held for ctrl+wheel, which the keydown or the pointer's modifier
-  // state reports first; a real trackpad pinch (below) stays anchored.
+  // Its first tick is not cancelable, so Chromium also scrolls by its delta; the sheet undoes that scroll before it
+  // zooms, so the zoom stays anchored (it drifted 90 px before, which moved the ink under a later eraser).
   const keylessDrift = drift(anchorPinchBefore, await anchorNow())
-  console.log(`measured: keyless ctrl+wheel (CDP notch), sheet point under the pointer moved ${keylessDrift.toFixed(1)} px`)
+  console.log(`measured: keyless ctrl+wheel notch, sheet point under the pointer moved ${keylessDrift.toFixed(1)} px`)
+  check('a keyless ctrl+wheel notch stays anchored under the pointer', keylessDrift < 6, keylessDrift.toFixed(1))
   await sleep(500)
   check('after the keyless zoom the blocking listener goes again', (await blocking()).length === 0)
 
