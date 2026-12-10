@@ -1108,6 +1108,8 @@ export type FaNotesApi = {
   revealInFolder: (relativePath: string) => Promise<void>
   /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
   showFanoteContents?: (relativePath: string) => Promise<void>
+  /** Desktop only: packs the open working copy of a `.fanote` (its vault path), so the archive holds every saved edit. */
+  flushFanoteArchive?: (archivePath: string) => Promise<{ written: boolean }>
   openExternal: (url: string) => Promise<void>
   /** Desktop only: Kanti+ routes of the FaNotes account (`/status`, `/snapshot`), fetched by the main process; null when unavailable. */
   schoolFetch?: (route: '/status' | '/snapshot', headers: Record<string, string>) => Promise<unknown | null>

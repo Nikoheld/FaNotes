@@ -1,6 +1,6 @@
 import { ArrowLeft, Check, CheckCircle2, CloudOff, Copy, FileText, Image as ImageIcon, LoaderCircle, PenLine, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { getUiLanguage, getUiLocale } from '../i18n'
+import { getUiLanguage, getUiLocale, translateUiText } from '../i18n'
 import { createMarkerCoverage, drawInkStroke } from '../lib/inkStrokePaint'
 import { conflictFingerprint, type ConflictGroup, type ConflictKeep } from '../lib/sync/conflicts'
 import { changedLines, previewOfVersion, type ConflictPreview } from '../lib/sync/conflictPreview'
@@ -27,7 +27,7 @@ const entryNotice = (entry: ConflictEntry): Notice => {
     return { kind: 'info', text: L(`„${entry.title}“: eine der beiden Fassungen hat sich inzwischen geändert. Nichts wurde ersetzt; vergleiche bitte noch einmal.`, `“${entry.title}”: one of the versions changed in the meantime. Nothing was replaced; please compare again.`) }
   }
   if (entry.state === 'failed') {
-    return { kind: 'error', text: L(`„${entry.title}“ wurde nicht gelöst: ${entry.message ?? 'unbekannter Fehler'} Vergleiche bitte noch einmal.`, `“${entry.title}” was not resolved: ${entry.message ?? 'unknown error'} Please compare again.`) }
+    return { kind: 'error', text: L(`„${entry.title}“ wurde nicht gelöst: ${entry.message ?? 'unbekannter Fehler'}`, `“${entry.title}” was not resolved: ${entry.message ? translateUiText(entry.message) : 'unknown error'}`) }
   }
   return {
     kind: 'success',
@@ -262,6 +262,9 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
     setLoadingVersions(true)
     setConfirm(null)
     try {
+      // What the app still holds for the note (typing, ink of an open board) is saved first: the comparison shows
+      // the versions as they really are, and the choice is made on them.
+      await engine.prepareConflictFiles(group)
       const expected: Record<string, string | null> = {}
       const original = []
       const copy = []
@@ -313,6 +316,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
           <div key={entry.id} className={`conflict-notice is-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
             {notice.kind === 'success' ? <CheckCircle2 size={15} /> : notice.kind === 'error' ? <TriangleAlert size={15} /> : <RefreshCw size={15} />}
             <span data-i18n-ignore>{notice.text}</span>
+            {entry.state === 'failed' && <button type="button" className="sync-card-action" onClick={() => queue.retry(entry.id)}>{L('Erneut versuchen', 'Try again')}</button>}
             <button type="button" className="sync-card-action" onClick={() => queue.dismiss(entry.id)}>{L('Ausblenden', 'Dismiss')}</button>
           </div>
         )

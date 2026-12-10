@@ -485,6 +485,7 @@ const IPC = Object.freeze({
   updateInstallLater: 'fanotes:update-install-later',
   revealInFolder: 'fanotes:reveal-in-folder',
   showFanoteContents: 'fanotes:fanote-show-contents',
+  fanoteFlushArchive: 'fanotes:fanote-flush-archive',
   openExternal: 'fanotes:open-external',
   schoolFetch: 'fanotes:school-fetch',
   schoolNotify: 'fanotes:school-notify',
@@ -7856,6 +7857,16 @@ function registerIpcHandlers() {
       throw new Error(localizeText('Zu dieser Notiz gibt es keine .fanote-Datei.', currentUiLanguage()))
     }
     await showFanoteContentsOf(target)
+  })
+
+  // Before a sync conflict is compared or resolved: the open working copy of this archive (vault path of the
+  // `.fanote`) is packed, so the archive on disk holds every saved edit. No working copy: nothing happens.
+  handle(IPC.fanoteFlushArchive, async (_event, archivePath) => {
+    await ensureBootstrap()
+    if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return { written: false }
+    const relative = normalizeRelativePath(archivePath).split(path.sep).join('/')
+    const result = await fanoteVaultInstance.flush(currentVaultPath, await fanoteArchiveAbsolute(currentVaultPath, relative, { allowMissing: true }), 'conflict')
+    return { written: Boolean(result?.written) }
   })
 
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))

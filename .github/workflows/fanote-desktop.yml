@@ -62,6 +62,8 @@ jobs:
         run: node scripts/check-sync-session-live.mjs
       - name: Conflict page shows the pages of .fanote notes
         run: node scripts/check-conflict-view-fanote.mjs
+      - name: Resolving a conflict of an open note saves it first (pen mode, unsaved text or ink, failed save, no retry loop)
+        run: node scripts/check-conflict-busy-flush.mjs
       - name: Conversion of a synced vault (two devices, server migration steps, undo)
         run: node scripts/check-fanote-migration.mjs
       - name: Linked folders (convert in place, beta.5 repair, two devices)
@@ -86,6 +88,8 @@ jobs:
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)
         run: node scripts/check-fanote-open-close-app.mjs || { echo "::warning::open/close app check failed once; retrying"; node scripts/check-fanote-open-close-app.mjs; }
+      - name: A conflict of a .fanote open in pen mode resolves to exactly the chosen version, the board does not write the old ink back
+        run: node scripts/check-conflict-busy-flush-app.mjs || { echo "::warning::conflict busy flush app check failed once; retrying"; node scripts/check-conflict-busy-flush-app.mjs; }
       - name: Rich content round trip (table, nested lists, details with ink, code, math, links) is byte-stable with ink intact
         run: node scripts/check-fanote-rich-roundtrip-app.mjs || { echo "::warning::rich round trip check failed once; retrying"; node scripts/check-fanote-rich-roundtrip-app.mjs; }
       - name: A scrolled note (long text with pictures, ink note) comes back at its position after a tab switch, a restart and a closed tab
