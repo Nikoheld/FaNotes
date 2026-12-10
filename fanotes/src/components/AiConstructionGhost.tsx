@@ -5,9 +5,15 @@ import { uiText } from '../i18n'
 
 type Point = { x: number; y: number }
 
+/** A touch that moves this far (screen px) is a scroll, not a tap. */
+const TAP_SLOP_PX = 12
+/** A touch held longer than this is not a tap. */
+const TAP_MAX_MS = 500
+
 /**
  * The placement ghost of an AI construction: the whole figure follows the pointer at true size for the current zoom
- * (it is drawn inside the zoomed board, like the drafting tools). A click or tap places it, Esc cancels.
+ * (it is drawn inside the zoomed board, like the drafting tools). A pen or mouse press places it, a finger only
+ * places on a tap (a one-finger scroll moves the page instead). Esc cancels.
  *
  * Positions are measured against `sheet`, the element the ink's 0–1 coordinates refer to (the note paper inline),
  * which can be smaller than the board layer the ghost is drawn in.
@@ -68,12 +74,21 @@ export const AiConstructionGhost = memo(function AiConstructionGhost({ drawing, 
     }
     const swallow = (event: Event) => { event.preventDefault(); event.stopImmediatePropagation() }
     let swallowClick = false
+    // A finger may be about to scroll or pinch the page: its events go on to the board (which pans) and only a tap
+    // (a short press that stays put) places. Pen and mouse place on press.
+    let tap: { id: number; x: number; y: number; at: number } | null = null
     const onMove = (event: PointerEvent) => {
+      if (tap && event.pointerId === tap.id && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) >= TAP_SLOP_PX) tap = null
       if (!onSheet(event)) return
       pointerRef.current = { x: event.clientX, y: event.clientY }
       groupRef.current?.setAttribute('transform', transformRef.current(pointerRef.current))
     }
     const onDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        // A second finger makes it a pinch, never a tap.
+        tap = event.isPrimary && onSheet(event) ? { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp } : null
+        return
+      }
       if (event.button > 0) return
       const point = onSheet(event)
       if (!point) return
@@ -81,6 +96,20 @@ export const AiConstructionGhost = memo(function AiConstructionGhost({ drawing, 
       swallowClick = true
       latest.current.onPlace(point)
     }
+    const onUp = (event: PointerEvent) => {
+      if (!tap || event.pointerId !== tap.id) return
+      const start = tap
+      tap = null
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= TAP_SLOP_PX || event.timeStamp - start.at > TAP_MAX_MS) return
+      const point = onSheet(event)
+      if (!point) return
+      swallow(event)
+      // The compatibility mouse events of the tap must not reach the page either.
+      swallowClick = true
+      pointerRef.current = { x: event.clientX, y: event.clientY }
+      latest.current.onPlace(point)
+    }
+    const onCancelPointer = (event: PointerEvent) => { if (tap && event.pointerId === tap.id) tap = null }
     const onMouse = (event: MouseEvent) => {
       if (!swallowClick) return
       swallow(event)
@@ -92,7 +121,7 @@ export const AiConstructionGhost = memo(function AiConstructionGhost({ drawing, 
       event.preventDefault(); event.stopPropagation()
       latest.current.onCancel()
     }
-    const listeners: Array<[string, (event: never) => void]> = [['pointermove', onMove], ['pointerdown', onDown], ['mousedown', onMouse], ['mouseup', onMouse], ['click', onMouse], ['contextmenu', onMenu], ['keydown', onKey]]
+    const listeners: Array<[string, (event: never) => void]> = [['pointermove', onMove], ['pointerdown', onDown], ['pointerup', onUp], ['pointercancel', onCancelPointer], ['mousedown', onMouse], ['mouseup', onMouse], ['click', onMouse], ['contextmenu', onMenu], ['keydown', onKey]]
     for (const [type, listener] of listeners) window.addEventListener(type, listener as EventListener, true)
     document.body.classList.add('is-placing-ai-construction')
     return () => {

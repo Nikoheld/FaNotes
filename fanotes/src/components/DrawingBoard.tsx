@@ -105,7 +105,7 @@ import {
   type ConstructionLayer,
 } from '../lib/constructionLayers'
 import { registerConstructionCommands } from '../lib/constructionCommands'
-import { registerConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
+import { activateConstructionBoard, placementBlock, registerConstructionBoard, type ConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
 import type { ConstructionDrawing } from '../lib/aiConstruct/drawing'
 import { AI_CONSTRUCTION_LAYER_NAME, constructionInk, drawingExtent } from '../lib/aiConstruct/ink'
 import { AiConstructionGhost } from './AiConstructionGhost'
@@ -10248,7 +10248,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitLayers, ensureWriteRoom, readDraftingDisplay, scheduleRedraw, setDirty, undo, updateHistoryState])
 
-  useEffect(() => registerConstructionBoard({
+  useEffect(() => {
+    const entry: ConstructionBoard = {
     room: () => {
       const display = readDraftingDisplay()
       const widthMm = normToMm(1, sourceWidthRef.current)
@@ -10259,7 +10260,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       aiPlacementRef.current?.finish({ placed: false })
       setAiPlacement({ drawing, scale: options.scale, finish: resolve })
     }),
-  }), [readDraftingDisplay])
+    }
+    const unregister = registerConstructionBoard(entry)
+    // Split view: the board of the note touched or focused last is the target; closing it leaves the other one.
+    const onActivity = (event: Event) => {
+      const board = boardRef.current
+      const area = board?.closest('.paper-view') ?? board
+      if (area && event.target instanceof Node && area.contains(event.target)) activateConstructionBoard(entry)
+    }
+    window.addEventListener('pointerdown', onActivity, true)
+    window.addEventListener('focusin', onActivity, true)
+    return () => {
+      window.removeEventListener('pointerdown', onActivity, true)
+      window.removeEventListener('focusin', onActivity, true)
+      unregister()
+    }
+  }, [readDraftingDisplay])
   // A board that goes away (another note) ends an open placement.
   useEffect(() => () => aiPlacementRef.current?.finish({ placed: false }), [])
 
@@ -12925,6 +12941,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 onPlace={(center) => {
                   const current = aiPlacementRef.current
                   if (!current) return
+                  const blocked = placementBlock({
+                    loadFailed: inkLoadFailedRef.current,
+                    ready: inkReadyRef.current,
+                    busy: exportingCanvasRef.current || restoringCanvasRef.current,
+                  })
+                  if (blocked === 'read-only') {
+                    setAiPlacement(null)
+                    setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
+                    current.finish({ placed: false })
+                    return
+                  }
+                  if (blocked === 'loading') {
+                    // The ghost stays: the next click places once the page is ready.
+                    setNotice({ kind: 'info', text: 'Die Handschrift wird noch geladen – bitte kurz warten.' })
+                    return
+                  }
                   setAiPlacement(null)
                   current.finish(placeAiConstruction(current.drawing, current.scale, center))
                 }}

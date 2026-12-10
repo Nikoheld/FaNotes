@@ -931,7 +931,11 @@ try {
 
     // Erase across one stroke: that stroke is cut, every other one stays.
     await relabel('md-erase')
-    const target = await evaluate(`(() => { const s = window.__ink; const f = s.frameOf(); const live = s.strokes.filter((k) => !k.gone && k.points.length > 20); for (const k of live.reverse()) { const p = k.points[Math.floor(k.points.length / 2)]; const x = f.left + p.x * f.sx; const y = f.top + p.y * f.sy; if (y > 200 && y < 820 && x > 330 && x < 1200) return { id: k.id, x, y } } return null })()`)
+    // The eraser crosses the target vertically (36 px, plus its own size): pick the stroke whose crossing stays
+    // farthest from every other stroke, so a neighbour the eraser rightly cuts is not judged as lost ink (which
+    // strokes lie close together depends on the scroll and zoom the earlier scenarios leave).
+    const target = await evaluate(`(() => { const s = window.__ink; const f = s.frameOf(); const live = s.strokes.filter((k) => !k.gone && k.points.length > 20); const room = (k, x, y) => { let best = Infinity; for (const o of live) { if (o === k) continue; for (const q of o.points) { const qx = f.left + q.x * f.sx; const qy = f.top + q.y * f.sy; const cy = Math.max(y - 18, Math.min(y + 18, qy)); best = Math.min(best, Math.hypot(qx - x, qy - cy)) } } return best }; let pick = null; for (const k of [...live].reverse()) { const p = k.points[Math.floor(k.points.length / 2)]; const x = f.left + p.x * f.sx; const y = f.top + p.y * f.sy; if (!(y > 200 && y < 820 && x > 330 && x < 1200)) continue; const r = room(k, x, y); if (!pick || r > pick.room) pick = { id: k.id, x, y, room: r } } return pick })()`)
+    if (verbose) console.log('erase target', JSON.stringify(target))
     if (target && await clickTitle('/^Radierer/')) {
       await sleep(300)
       await evaluate(`window.__ink.mark([${target.id}], { unsure: true, erased: true })`)

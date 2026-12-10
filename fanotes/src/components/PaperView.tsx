@@ -219,6 +219,9 @@ type PaperViewProps = {
 
 const WHEEL_ARM_MS = 200
 
+/** How long a non-cancelable ctrl+wheel notch waits for Chromium's own scroll before it zooms (see zoomAfterStrayScroll). */
+const STRAY_SCROLL_WAIT_MS = 120
+
 export function PaperView({ children, className = '', viewKey, showHud = true, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
   const openZoomRef = useRef(openZoom)
   openZoomRef.current = openZoom
@@ -1247,10 +1250,17 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     }
 
     let intercepting = false
-    // While the pointer is over the sheet the blocking listener stays on this element (only). Without it the
-    // first ctrl+wheel tick of every gesture reaches Chromium as a non-cancelable event (no blocking wheel
-    // handler anywhere), so Chromium's own default action shifts the sheet vertically against the zoom origin.
-    let hovering = false
+    // The blocking (non-passive) listener is attached only while Ctrl/Meta/Alt is held, so a plain wheel scroll
+    // over the sheet never waits for the main thread (the Windows scroll lag of #1911). A held modifier is seen
+    // before the wheel (keydown, or the modifier state of pointer events when the window has no focus), so the
+    // first ctrl+wheel tick of a gesture is already cancelable. A trackpad pinch arrives as ctrl+wheel with no
+    // key held: the passive probe zooms from its first tick and attaches the blocking listener for the rest of
+    // the pinch; the first tick's default action is harmless because Electron locks the visual zoom
+    // (setVisualZoomLevelLimits(1, 1)) and its page zoom request (zoom-changed) is ignored right after a wheel
+    // zoom (lastWheelZoomAtRef). A ctrl+wheel notch with no key seen (synthetic input, or Ctrl pressed while
+    // another window had focus and the pointer still) is also scrolled by Chromium: zoomAfterStrayScroll undoes
+    // that scroll before it zooms.
+    let modifierHeld = false
     let releaseTimer = 0
     const attachIntercept = () => {
       if (releaseTimer) {
@@ -1266,13 +1276,60 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         window.clearTimeout(releaseTimer)
         releaseTimer = 0
       }
-      if (!intercepting || hovering) return
+      if (!intercepting || modifierHeld) return
       intercepting = false
       root.removeEventListener('wheel', onInterceptWheel, { capture: true })
     }
     const scheduleRelease = () => {
       if (releaseTimer) window.clearTimeout(releaseTimer)
       releaseTimer = window.setTimeout(releaseIntercept, 200)
+    }
+    const heldIn = (event: { ctrlKey: boolean; metaKey: boolean; altKey: boolean }) => event.ctrlKey || event.metaKey || event.altKey
+    const noteModifiers = (held: boolean) => {
+      if (held === modifierHeld) {
+        if (held && !intercepting) attachIntercept()
+        return
+      }
+      modifierHeld = held
+      if (held) attachIntercept()
+      else scheduleRelease()
+    }
+
+    let strayTimer = 0
+    // Scroll positions as of the last scroll event. A non-blocking wheel is scrolled on the compositor before the
+    // page sees the wheel event, so at that point only this record still holds the position from before it.
+    const seenScroll = new WeakMap<EventTarget, { top: number; left: number }>()
+    const onSeenScroll = (event: Event) => {
+      const node = event.target
+      if (node instanceof Element) seenScroll.set(node, { top: node.scrollTop, left: node.scrollLeft })
+    }
+    const zoomAfterStrayScroll = (event: WheelEvent) => {
+      // Electron's own zoom request for this notch (zoom-changed) is ignored meanwhile.
+      lastWheelZoomAtRef.current = performance.now()
+      const scrollers: Array<{ node: Element; top: number; left: number }> = []
+      for (let node = event.target instanceof Element ? event.target : null; node; node = node === root ? null : node.parentElement) {
+        if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth) {
+          const seen = seenScroll.get(node)
+          scrollers.push({ node, top: seen?.top ?? node.scrollTop, left: seen?.left ?? node.scrollLeft })
+        }
+      }
+      const restore = () => {
+        for (const { node, top, left } of scrollers) {
+          if (node.scrollTop !== top) node.scrollTop = top
+          if (node.scrollLeft !== left) node.scrollLeft = left
+        }
+      }
+      const onStrayScroll = (scrolled: Event) => {
+        if (scrollers.some((entry) => entry.node === scrolled.target)) restore()
+      }
+      root.addEventListener('scroll', onStrayScroll, { capture: true, passive: true })
+      if (strayTimer) window.clearTimeout(strayTimer)
+      strayTimer = window.setTimeout(() => {
+        strayTimer = 0
+        root.removeEventListener('scroll', onStrayScroll, { capture: true })
+        restore()
+        onInterceptWheel(event)
+      }, STRAY_SCROLL_WAIT_MS)
     }
 
     const onProbe = (event: WheelEvent) => {
@@ -1282,7 +1339,14 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         // Newly added listeners skip this event. Always apply the first
         // pinch tick — Chromium may already have defaultPrevented a visual
         // zoom it cannot perform (limits 1–1), which used to drop zoom-in.
-        if (firstTick) onInterceptWheel(event)
+        if (firstTick && !event.cancelable && isSheetZoomWheel(event) && !isPinchZoomWheel(event)) {
+          // A ctrl+wheel notch that could not be cancelled (no key was seen before it): Chromium scrolls by its
+          // delta once the wheel is acknowledged (a pinch only asks for the locked visual zoom). Undo that scroll
+          // when it lands, then zoom, so the zoom stays anchored under the pointer.
+          zoomAfterStrayScroll(event)
+        } else if (firstTick) onInterceptWheel(event)
+        // A pinch (no key held): keep blocking until it pauses, then scroll passively again.
+        if (!modifierHeld) scheduleRelease()
         return
       }
       // A pan after a zoom: settle the camera now, before this wheel scrolls.
@@ -1297,40 +1361,46 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         commitZoomGestureRef.current()
       }
       lastPanWheelAtRef.current = performance.now()
-      scheduleRelease()
+      if (intercepting) scheduleRelease()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) attachIntercept()
+      if (event.key === 'Control' || event.key === 'Meta' || event.key === 'Alt' || heldIn(event)) noteModifiers(true)
     }
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey) scheduleRelease()
+      // On keyup of the modifier itself its own flag is already clear.
+      noteModifiers(heldIn(event))
+    }
+    const onBlur = () => {
+      modifierHeld = false
+      releaseIntercept()
     }
 
     const onPointer = (event: PointerEvent) => {
       // The HUD is not a point on the sheet: zooming around it pushed the
       // page towards the bottom-right corner.
+      noteModifiers(heldIn(event))
       if (event.target instanceof Element && event.target.closest('.paper-view-hud')) return
       lastZoomOriginRef.current = { x: event.clientX, y: event.clientY }
     }
     root.addEventListener('wheel', onProbe, { capture: true, passive: true })
+    root.addEventListener('scroll', onSeenScroll, { capture: true, passive: true })
     root.addEventListener('pointermove', onPointer, { passive: true })
-    const onEnter = () => { hovering = true; attachIntercept() }
-    const onLeave = () => { hovering = false; scheduleRelease() }
+    const onEnter = (event: PointerEvent) => noteModifiers(heldIn(event))
     root.addEventListener('pointerenter', onEnter, { passive: true })
-    root.addEventListener('pointerleave', onLeave, { passive: true })
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', releaseIntercept)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', onBlur)
     return () => {
       root.removeEventListener('wheel', onProbe, { capture: true })
+      root.removeEventListener('scroll', onSeenScroll, { capture: true })
       root.removeEventListener('pointermove', onPointer)
       root.removeEventListener('pointerenter', onEnter)
-      root.removeEventListener('pointerleave', onLeave)
-      hovering = false
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('blur', releaseIntercept)
+      modifierHeld = false
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', onBlur)
       if (zoomFrame) window.cancelAnimationFrame(zoomFrame)
+      if (strayTimer) window.clearTimeout(strayTimer)
       releaseIntercept()
       commitZoomGestureRef.current()
     }

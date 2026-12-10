@@ -87,14 +87,16 @@ try {
   // Shift (freeStretch) is the old free resize.
   const free = (handle, dx, dy) => resize(handle, dx, dy, { freeStretch: true })
   // By default every grip scales evenly: one factor for both axes.
-  // A side grip takes the factor from its own axis; the opposite side stays and the box stays centred on the other axis.
+  // A side grip moves its edge by the pointer delta measured against the LONGER side of the box (page pixels): the
+  // opposite side stays and the box stays centred on the other axis. This 0.4 x 0.2 box (pageAspect 1) is wide, so
+  // e/w follow the pointer and n/s move their edge by half the pointer delta.
   for (const [side, dx, dy, factor, expected] of [
     ['e', 0.1, 0.3, 1.25, { x: 0.2, y: 0.275, width: 0.5, height: 0.25 }],
     ['w', -0.2, -0.3, 1.5, { x: 0, y: 0.25, width: 0.6, height: 0.3 }],
-    ['n', 0.3, -0.1, 1.5, { x: 0.1, y: 0.2, width: 0.6, height: 0.3 }],
-    ['s', -0.3, -0.1, 0.5, { x: 0.3, y: 0.3, width: 0.2, height: 0.1 }],
+    ['n', 0.3, -0.1, 1.25, { x: 0.15, y: 0.25, width: 0.5, height: 0.25 }],
+    ['s', -0.3, -0.2, 0.5, { x: 0.3, y: 0.3, width: 0.2, height: 0.1 }],
   ]) {
-    const step = resize(side, dx, dy)
+    const step = resize(side, dx, dy, { pageAspect: 1 })
     assert.ok(near(step.scaleX, factor) && near(step.scaleY, factor), `${side} scales both axes evenly: ${JSON.stringify(step)}`)
     nearRect(step.rect, expected, `${side} even`)
     const centre = side === 'e' || side === 'w' ? [step.rect.y + step.rect.height / 2, box.y + box.height / 2] : [step.rect.x + step.rect.width / 2, box.x + box.width / 2]
@@ -131,13 +133,51 @@ try {
   assert.deepEqual([...select.INK_SELECT_HANDLES].sort(), ['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w'])
   nearRect(free('nw', -0.1, -0.052).rect, { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a free diagonal drag snaps to the proportions')
 
-  // Even: past the opposite side both axes mirror with one negative factor, the cross axis around the centre.
+  // Thin selections (#1933): one line of handwriting, 0.6 page wide and 0.02 page high, on an A4 page (default aspect).
+  // A grip on the short axis takes its sensitivity from the long side: a 5 px drag no longer makes the line 25% longer.
+  const line = { x: 0.2, y: 0.3, width: 0.6, height: 0.02 }
+  const px = 1 / 900
+  const pxY = 1 / 1273
+  for (const [drag, limit] of [[5, 1.01], [15, 1.03]]) {
+    const down = select.resizeInkRect(line, 's', 0, drag * pxY)
+    assert.ok(down.scaleX > 1 && down.scaleX < limit && near(down.scaleX, down.scaleY), `a ${drag} px drag on the short axis scales the line gently: ${JSON.stringify(down)}`)
+    // The factor comes from the long side in the same physical units: 1 + delta / width.
+    assert.ok(near(down.scaleX, 1 + drag * px / 0.6), `the factor follows the long side: ${down.scaleX}`)
+    // The edge moves less than the pointer, but it moves.
+    const edgeMoved = (down.rect.y + down.rect.height - (line.y + line.height)) * 1273
+    assert.ok(edgeMoved > 0 && edgeMoved < drag, `the short-axis edge moves less than the pointer: ${edgeMoved} px`)
+    const up = select.resizeInkRect(line, 'n', 0, -drag * pxY)
+    assert.ok(near(up.scaleX, down.scaleX) && near(up.scaleY, down.scaleY), 'n and s scale alike')
+  }
+  // On the long axis nothing changed: the edge follows the pointer.
+  const along = select.resizeInkRect(line, 'e', 30 * px, 0)
+  assert.ok(near(along.rect.x + along.rect.width, line.x + line.width + 30 * px) && near(along.scaleX, 1 + 30 * px / 0.6), `the long-axis edge follows the pointer: ${JSON.stringify(along)}`)
+  // A tall thin selection (a column): the vertical grips follow the pointer, the side grips are the gentle ones.
+  const column = { x: 0.5, y: 0.2, width: 0.02, height: 0.5 }
+  const tall = select.resizeInkRect(column, 's', 0, 0.1)
+  assert.ok(near(tall.rect.y + tall.rect.height, 0.8) && near(tall.scaleY, 1.2), `the long vertical axis follows the pointer: ${JSON.stringify(tall)}`)
+  const sideways = select.resizeInkRect(column, 'e', 0.02, 0)
+  assert.ok(near(sideways.scaleX, 1 + 0.02 / (0.5 * 1273 / 900)) && sideways.scaleX < 1.03, `a column's side grip takes the long (vertical) side in page pixels: ${sideways.scaleX}`)
+  // The square case is unchanged: both sides are the long side.
+  assert.ok(near(select.resizeInkRect({ x: 0.2, y: 0.2, width: 0.2, height: 0.2 * 900 / 1273 }, 's', 0, 0.05).scaleY, 1 + 0.05 / (0.2 * 900 / 1273)), 'a square box follows the pointer on both axes')
+  // The page edges and the minimum size still hold on the short axis.
+  const tiny = select.resizeInkRect(line, 'n', 0, 5)
+  assert.ok(tiny.rect.width >= 0.004 - 1e-12 && tiny.rect.height >= 0.004 - 1e-12 && tiny.rect.y >= -1e-9 && tiny.rect.y + tiny.rect.height <= 8 + 1e-9, `a short-axis drag stays on the page: ${JSON.stringify(tiny)}`)
+  const huge = select.resizeInkRect(line, 's', 0, 7)
+  assert.ok(huge.rect.x >= -1e-9 && huge.rect.x + huge.rect.width <= 1 + 1e-9, `a short-axis drag stays on the page: ${JSON.stringify(huge)}`)
+
+  // Even: past the opposite side only the dragged axis mirrors (a flip, never a 180 degree turn); the size stays even.
   const evenFlipE = resize('e', -0.6, 0)
-  assert.ok(near(evenFlipE.scaleX, -0.5) && near(evenFlipE.scaleY, -0.5), `e past the left side mirrors both axes: ${JSON.stringify(evenFlipE)}`)
+  assert.ok(near(evenFlipE.scaleX, -0.5) && near(evenFlipE.scaleY, 0.5), `e past the left side flips x only: ${JSON.stringify(evenFlipE)}`)
   nearRect(evenFlipE.rect, { x: 0, y: 0.35, width: 0.2, height: 0.1 }, 'the evenly mirrored box grows left and stays centred')
-  const evenFlipN = resize('n', 0, 0.5)
-  assert.ok(near(evenFlipN.scaleX, -1.5) && near(evenFlipN.scaleY, -1.5) && near(evenFlipN.anchorY, 0.5), `n past the bottom mirrors both axes: ${JSON.stringify(evenFlipN)}`)
+  const evenFlipN = resize('n', 0, 1, { pageAspect: 1 })
+  assert.ok(near(evenFlipN.scaleX, 1.5) && near(evenFlipN.scaleY, -1.5) && near(evenFlipN.anchorY, 0.5), `n past the bottom flips y only: ${JSON.stringify(evenFlipN)}`)
   nearRect(evenFlipN.rect, { x: 0.1, y: 0.5, width: 0.6, height: 0.3 }, 'n past the bottom, even')
+  for (const side of ['e', 'w', 'n', 's']) {
+    const far = resize(side, side === 'e' ? -0.7 : side === 'w' ? 0.7 : 0, side === 's' ? -1 : side === 'n' ? 1 : 0, { pageAspect: 1 })
+    const horizontal = side === 'e' || side === 'w'
+    assert.ok((horizontal ? far.scaleX < 0 && far.scaleY > 0 : far.scaleY < 0 && far.scaleX > 0) && near(Math.abs(far.scaleX), Math.abs(far.scaleY)), `${side} past the opposite side flips its own axis only: ${JSON.stringify(far)}`)
+  }
   const evenFlipCorner = resize('se', -0.9, -0.5, { pageAspect: 1 })
   assert.ok(evenFlipCorner.scaleX < 0 && near(evenFlipCorner.scaleX, evenFlipCorner.scaleY), 'a corner past the anchor mirrors both axes with one factor')
 
@@ -211,6 +251,10 @@ try {
   assert.ok(mirrored[0].points[0].x > mirrored[0].points[1].x, 'left and right swap: the ink is mirrored')
   assert.ok(near(mirrored[0].points[0].y, 0.35) && near(mirrored[0].points[1].y, 0.45), 'a side grip keeps the other axis')
   // The next frame of the same drag starts from the untouched ink, so dragging back restores it exactly.
+  // An even side flip keeps the ink upright: x mirrors, y keeps its order (scaled around the centre).
+  const evenMirrored = select.resizeInkSelection(rich, undoScale, [0], evenFlipE)
+  assert.ok(evenMirrored[0].points[0].x > evenMirrored[0].points[1].x, 'the even side flip mirrors left and right')
+  assert.ok(evenMirrored[0].points[0].y < evenMirrored[0].points[1].y, 'the even side flip keeps top and bottom (no 180 degree turn)')
   const back = select.resizeInkSelection(mirrored, undoScale, [0], free('e', 0, 0))
   assert.deepEqual(remember(back), beforeScale)
   assert.deepEqual(remember(undoScale), beforeScale, 'the undo snapshot is not touched')
