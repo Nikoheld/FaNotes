@@ -3327,6 +3327,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
             "duplicate" -> onDuplicate()
             "collapse" -> setChromeOpen(false)
             "laser" -> activatePenTool(InkTool.LASER)
+            // Rectangle select from "Mehr": the pen quick menu that also offers it opens only for a pen (#1921).
+            "select" -> activatePenTool(InkTool.SELECT)
             "pen-quick-menu" -> openQuickMenu(width / 2f, height / 2f)
             "zeichenstudio" -> { activateMarker(); openCard("studio") }
             "midpoint" -> toggleMidpointMode()

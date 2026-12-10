@@ -3559,6 +3559,8 @@ private fun EditorMoreMenu(
     // Rarely needed, so these live here and not in the pen bar; a tool that is on shows in the bar until it is turned off.
     MoreGroup("Werkzeuge") {
         MoreAction("Laser") { model.runPageTool("laser") }
+        // Rectangle select: the pen quick menu offers it too, but that menu opens only for a pen, not a finger.
+        MoreAction("Verschieben") { model.runPageTool("select") }
         MoreAction("Geodreieck") { model.runPageTool("setsquare") }
         MoreAction("Zirkel") { model.runPageTool("compass") }
         MoreAction("Figuren") { model.runPageTool("figures") }

@@ -10,12 +10,22 @@
 // remote side changed them must give exactly the local text, and the same the other way round. So
 // every line either side has is in the result, in its place, and nothing else changed.
 //
+// Text, same place: lines both sides added at the very same place (the end of a list) replace no line
+// of the other side, so both blocks are kept, this device's first (lines both blocks start or end
+// with count once). Only their order is a choice. A last line without a line break is merged as if it
+// had one, and whether the result ends with a line break is settled three-way on its own.
+//
 // Ink (.famd): strokes carry no id in the file, so a stroke's identity is its full content (the
 // exact JSON). Both sides' changes are "strokes added" and "strokes removed" against the base. The
 // result is the local list minus what the remote side erased, plus what the remote side added, in
 // order. Any other part of the payload must be changed on one side only (or identically on both).
 // Duplicate strokes in one list, an unparseable side, or anything both sides changed differently
 // means null.
+//
+// An ink page also carries data that is no drawing (INK_DERIVED): the invisible search transcript
+// and its time, which the editor rewrites in a second save a few seconds after every ink edit, each
+// device's recognition setting, the overlay quality stamp. They never decide whether the drawing can
+// be merged; each is settled on its own and no transcript line of either side is dropped.
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
 
@@ -90,7 +100,29 @@ export const mergeTextStrict = (base: string, local: string, remote: string): st
   if (local === remote) return local
   if (local === base) return remote
   if (remote === base) return local
+  // A side that only rewrote the line endings or the byte-order mark (a Windows editor) made no edit of its own:
+  // the other side's text, as it is.
+  if (sameTextIgnoringLineEndings(local, base)) return remote
+  if (sameTextIgnoringLineEndings(remote, base)) return local
   if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
+  // Most notes end without a line break, and a line added after such a last line would count as an edit of that
+  // line (it gains its terminator). So the lines are merged with every last line terminated, and whether the result
+  // ends with a line break is settled on its own, three-way: a side that changed it decides, else it stays.
+  const terminator = (base || local).includes('\r\n') ? '\r\n' : '\n'
+  const open = (text: string) => text !== '' && !text.endsWith('\n')
+  const closed = (text: string) => (open(text) ? text + terminator : text)
+  const merged = mergeLinesStrict(closed(base), closed(local), closed(remote))
+  if (merged === null) return null
+  const endsOpen = open(local) === open(remote) || open(remote) === open(base) ? open(local) : open(remote)
+  if (!endsOpen || !merged.endsWith('\n')) return merged
+  return merged.slice(0, merged.endsWith(terminator) ? -terminator.length : -1)
+}
+
+/** `mergeTextStrict` for three texts whose last lines are all terminated (or empty). */
+const mergeLinesStrict = (base: string, local: string, remote: string): string | null => {
+  if (local === remote) return local
+  if (local === base) return remote
+  if (remote === base) return local
   const baseLines = splitLines(base)
   const localHunks = hunksOf(baseLines, splitLines(local))
   const remoteHunks = hunksOf(baseLines, splitLines(remote))
@@ -107,9 +139,34 @@ export const mergeTextStrict = (base: string, local: string, remote: string): st
     let from: Segment['from'] = side
     if (next && touches(hunk, next.hunk)) {
       // Both sides edited this region. Only the very same edit on both sides is safe to take once.
-      if (next.side === side || !sameHunk(hunk, next.hunk)) return null
+      if (next.side === side) return null
       const after = events[index + 2]
       if (after && touches(hunk, after.hunk)) return null
+      if (!sameHunk(hunk, next.hunk)) {
+        // Lines added by both sides at the very same place, replacing nothing (two devices that each add to the end
+        // of a list): no line of either side is touched by the other, so both blocks stay, this device's first.
+        // Anything that replaces or removes a base line here is an edit of the same region and is refused.
+        const sameGap = hunk.start === hunk.end && next.hunk.start === next.hunk.end && hunk.start === next.hunk.start
+        if (!sameGap || side !== 'local') return null
+        if (hunk.start < cursor) return null
+        if (hunk.start > cursor) segments.push({ from: 'base', base: baseLines.slice(cursor, hunk.start), lines: baseLines.slice(cursor, hunk.start) })
+        // Lines both blocks start or end with (one device went on from what the other already had) count once.
+        const mine = hunk.lines
+        const theirs = next.hunk.lines
+        let head = 0
+        while (head < mine.length && head < theirs.length && mine[head] === theirs[head]) head += 1
+        let tail = 0
+        while (tail < mine.length - head && tail < theirs.length - head && mine[mine.length - 1 - tail] === theirs[theirs.length - 1 - tail]) tail += 1
+        segments.push(
+          { from: 'both', base: [], lines: mine.slice(0, head) },
+          { from: 'local', base: [], lines: mine.slice(head, mine.length - tail) },
+          { from: 'remote', base: [], lines: theirs.slice(head, theirs.length - tail) },
+          { from: 'both', base: [], lines: mine.slice(mine.length - tail) },
+        )
+        cursor = hunk.end
+        index += 1
+        continue
+      }
       from = 'both'
       index += 1
     }
@@ -141,6 +198,31 @@ const stable = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
   const record = value as Record<string, unknown>
   return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`
+}
+
+/**
+ * The same note written by another writer: the same prose (line endings and a byte-order mark aside) and the same
+ * payload whatever the order of its keys (the desktop and Android do not write them in one order). Page statistics
+ * and the save times are no content, as for the identity hash. Two notes that are equal here hold the same strokes,
+ * text boxes and annotations, value for value; anything else (another encoding, unreadable bytes) is not "the same".
+ */
+export const sameNoteContent = (left: Uint8Array, right: Uint8Array): boolean => {
+  try {
+    const [l, r] = [decoder.decode(left), decoder.decode(right)]
+    if (l === r) return true
+    const [pl, pr] = [parseFamd(l), parseFamd(r)]
+    if (!pl.payload && !pr.payload) return !l.includes('fanotes-famd:') && !r.includes('fanotes-famd:') && sameTextIgnoringLineEndings(l, r)
+    if (!pl.payload || !pr.payload || famdEncodingForSave(l) !== famdEncodingForSave(r)) return false
+    if (!sameTextIgnoringLineEndings(pl.markdown, pr.markdown)) return false
+    const content = (payload: FamdPayload) => {
+      const { pageStats: _pageStats, updatedAt: _updatedAt, ink, ...rest } = payload as FamdPayload & Record<string, unknown>
+      const page = ink && typeof ink === 'object' && !Array.isArray(ink) ? { ...(ink as Record<string, unknown>), updatedAt: undefined } : ink
+      return stable({ ...rest, ink: page })
+    }
+    return content(pl.payload) === content(pr.payload)
+  } catch {
+    return false
+  }
 }
 
 const NO_MERGE = Symbol('no-merge')
@@ -195,6 +277,52 @@ export const mergeStrokesStrict = (base: unknown, local: unknown, remote: unknow
   return result
 }
 
+/**
+ * Parts of an ink page that are no drawing: derived from the strokes (the invisible search transcript and its time,
+ * the detected mode, the solver's results) or this device's settings (the recognition preference, the overlay
+ * quality stamp). The editor rewrites the transcript in a save of its own a few seconds after every ink edit, so
+ * these can differ between two devices although nobody changed the drawing. They never decide whether strokes can be united.
+ */
+const INK_DERIVED = new Set([
+  'searchTranscript',
+  'transcriptUpdatedAt',
+  'transcriptMode',
+  'recognitionPreference',
+  'detectedRecognitionMode',
+  'mathSolverEnabled',
+  'mathSolverHistory',
+  'overlayQuality',
+  'overlayQualityZoom',
+])
+
+/**
+ * Two search transcripts both sides changed: this device's lines, then every line the other side has that neither
+ * the base nor this device holds. No recognized (or hand-corrected) line of either side is dropped; a line the other
+ * side removed can stay, which only means the search still finds it until the page is read again.
+ */
+const uniteTranscripts = (base: string, local: string, remote: string) => {
+  const lines = (text: string) => text.split('\n')
+  const known = new Set([...lines(base), ...lines(local)])
+  const added: string[] = []
+  for (const line of lines(remote)) {
+    if (!line.replace(/[ \t\r]/gu, '') || known.has(line)) continue
+    known.add(line)
+    added.push(line)
+  }
+  return added.length ? [...(local ? [local] : []), ...added].join('\n') : local
+}
+
+const mergeDerivedInk = (key: string, base: unknown, local: unknown, remote: unknown): Merged => {
+  const simple = mergeValue(base, local, remote)
+  if (simple !== NO_MERGE) return simple
+  if (key === 'transcriptUpdatedAt') return laterStamp(local, remote)
+  if (key === 'searchTranscript') return typeof local === 'string' && typeof remote === 'string' ? uniteTranscripts(typeof base === 'string' ? base : '', local, remote) : NO_MERGE
+  // Results the solver gave on each device: every entry of both, none twice.
+  if (key === 'mathSolverHistory') return mergeStrokesStrict(base, local, remote) ?? NO_MERGE
+  // A setting both devices changed differently: this device's stays.
+  return local
+}
+
 const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   const simple = mergeValue(base, local, remote)
   if (simple !== NO_MERGE) return simple
@@ -202,20 +330,23 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   if (!isRecord(local) || !isRecord(remote) || (base !== null && base !== undefined && !isRecord(base))) return NO_MERGE
   const b = (base ?? {}) as Record<string, unknown>
   const keys = new Set([...Object.keys(b), ...Object.keys(local), ...Object.keys(remote)])
-  // Stroke points are stored relative to the drawing's frame (source size and origin, which grow while one
-  // draws), and next to them sit values derived from the strokes (search transcript, recognition mode). Strokes
-  // of both sides can only be put together when everything else about the drawing is the same on both sides:
-  // a stroke from a smaller frame would land in the wrong place.
-  for (const key of keys) {
-    if (key === 'strokes' || key === 'updatedAt' || key === 'inkHistory') continue
-    if (stable(local[key]) !== stable(remote[key])) return NO_MERGE
-  }
+  // The drawing: the strokes and everything they are stored against. Stroke points are fractions of the drawing's
+  // frame (source size and origin, which grow while one draws), so the drawing of one side is only ever taken whole,
+  // or its strokes are united with the other side's when everything else about the drawing is the same on both
+  // sides: a stroke from a smaller frame would land in the wrong place.
+  const drawing = [...keys].filter((key) => !INK_DERIVED.has(key) && key !== 'updatedAt' && key !== 'inkHistory')
+  const sameDrawing = (left: Record<string, unknown>, right: Record<string, unknown>, strokes: boolean) => drawing.every((key) => (key === 'strokes' && !strokes) || stable(left[key]) === stable(right[key]))
+  // One side left the drawing as it was (it only rewrote the transcript, say): the other side's drawing, as it is.
+  const whole = sameDrawing(local, remote, true) || sameDrawing(remote, b, true) ? local : sameDrawing(local, b, true) ? remote : null
+  if (!whole && !sameDrawing(local, remote, false)) return NO_MERGE
   const out: Record<string, unknown> = {}
   for (const key of keys) {
     let value: Merged
     if (key === 'updatedAt') value = laterStamp(local[key], remote[key])
-    else if (key === 'strokes') value = mergeStrokesStrict(b[key], local[key], remote[key]) ?? NO_MERGE
     else if (key === 'inkHistory') continue
+    else if (INK_DERIVED.has(key)) value = mergeDerivedInk(key, b[key], local[key], remote[key])
+    else if (whole) value = whole[key]
+    else if (key === 'strokes') value = mergeStrokesStrict(b[key], local[key], remote[key]) ?? NO_MERGE
     else value = mergeValue(b[key], local[key], remote[key])
     if (value === NO_MERGE) return NO_MERGE
     if (value !== undefined) out[key] = value

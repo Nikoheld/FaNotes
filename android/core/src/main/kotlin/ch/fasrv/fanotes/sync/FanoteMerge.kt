@@ -121,6 +121,36 @@ fun parseFanoteBase(bytes: ByteArray, archiveSha256: String): FanoteBase? = try 
     null
 }
 
+/**
+ * Two archives that hold the same note in other bytes: every entry that counts is there on both sides, byte for byte
+ * (CRC-32 and size), or, for the text entries, the same note written by another writer ([sameNoteContent]: key order,
+ * line endings, statistics and save times aside). The preview, the title and the manifest's times are no content.
+ * The desktop's `sameFanoteContent`.
+ */
+fun sameFanoteContent(local: ByteArray, remote: ByteArray): Boolean = try {
+    local.size <= MAX_FANOTE_MERGE_BYTES && remote.size <= MAX_FANOTE_MERGE_BYTES && sameFanoteContentOrThrow(local, remote)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    false
+}
+
+private fun sameFanoteContentOrThrow(local: ByteArray, remote: ByteArray): Boolean {
+    val left = openFanote(local)
+    val right = openFanote(remote)
+    val kind = left.kind
+    if (left.readOnly || right.readOnly || kind == null || kind != right.kind) return false
+    val leftPrints = fingerprintsOf(left)
+    val rightPrints = fingerprintsOf(right)
+    if (leftPrints.size != rightPrints.size) return false
+    for ((name, print) in leftPrints) {
+        val other = rightPrints[name] ?: return false
+        if (other == print) continue
+        if (name !in MERGEABLE || !sameNoteContent(left.read(name), right.read(name))) return false
+    }
+    return true
+}
+
 sealed class FanoteMergeOutcome {
     /** The archive that keeps both sides' edits. */
     class Merged(val bytes: ByteArray) : FanoteMergeOutcome()

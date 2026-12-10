@@ -93,7 +93,28 @@ fun mergeTextStrict(base: String, local: String, remote: String): String? {
     if (local == remote) return local
     if (local == base) return remote
     if (remote == base) return local
+    // A side that only rewrote the line endings or the byte-order mark (a Windows editor) made no edit of its own:
+    // the other side's text, as it is.
+    if (sameTextIgnoringLineEndings(local, base)) return remote
+    if (sameTextIgnoringLineEndings(remote, base)) return local
     if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
+    // Most notes end without a line break, and a line added after such a last line would count as an edit of that
+    // line (it gains its terminator). So the lines are merged with every last line terminated, and whether the result
+    // ends with a line break is settled on its own, three-way: a side that changed it decides, else it stays.
+    val terminator = if (base.ifEmpty { local }.contains("\r\n")) "\r\n" else "\n"
+    fun open(text: String) = text.isNotEmpty() && !text.endsWith("\n")
+    fun closed(text: String) = if (open(text)) text + terminator else text
+    val merged = mergeLinesStrict(closed(base), closed(local), closed(remote)) ?: return null
+    val endsOpen = if (open(local) == open(remote) || open(remote) == open(base)) open(local) else open(remote)
+    if (!endsOpen || !merged.endsWith("\n")) return merged
+    return merged.dropLast(if (merged.endsWith(terminator)) terminator.length else 1)
+}
+
+/** [mergeTextStrict] for three texts whose last lines are all terminated (or empty). */
+private fun mergeLinesStrict(base: String, local: String, remote: String): String? {
+    if (local == remote) return local
+    if (local == base) return remote
+    if (remote == base) return local
     val baseLines = splitLines(base)
     val localHunks = hunksOf(baseLines, splitLines(local)) ?: return null
     val remoteHunks = hunksOf(baseLines, splitLines(remote)) ?: return null
@@ -108,9 +129,32 @@ fun mergeTextStrict(base: String, local: String, remote: String): String? {
         val next = events.getOrNull(index + 1)
         var from = side
         if (next != null && touches(hunk, next.first)) {
-            if (next.second == side || !sameHunk(hunk, next.first)) return null
+            if (next.second == side) return null
             val after = events.getOrNull(index + 2)
             if (after != null && touches(hunk, after.first)) return null
+            if (!sameHunk(hunk, next.first)) {
+                // Lines added by both sides at the very same place, replacing nothing (two devices that each add to the
+                // end of a list): no line of either side is touched by the other, so both blocks stay, this device's
+                // first. Anything that replaces or removes a base line here is an edit of the same region and is refused.
+                val sameGap = hunk.start == hunk.end && next.first.start == next.first.end && hunk.start == next.first.start
+                if (!sameGap || side != From.LOCAL) return null
+                if (hunk.start < cursor) return null
+                if (hunk.start > cursor) segments.add(Segment(From.BASE, baseLines.subList(cursor, hunk.start), baseLines.subList(cursor, hunk.start)))
+                // Lines both blocks start or end with (one device went on from what the other already had) count once.
+                val mine = hunk.lines
+                val theirs = next.first.lines
+                var head = 0
+                while (head < mine.size && head < theirs.size && mine[head] == theirs[head]) head += 1
+                var tail = 0
+                while (tail < mine.size - head && tail < theirs.size - head && mine[mine.size - 1 - tail] == theirs[theirs.size - 1 - tail]) tail += 1
+                segments.add(Segment(From.BOTH, emptyList(), mine.subList(0, head)))
+                segments.add(Segment(From.LOCAL, emptyList(), mine.subList(head, mine.size - tail)))
+                segments.add(Segment(From.REMOTE, emptyList(), theirs.subList(head, theirs.size - tail)))
+                segments.add(Segment(From.BOTH, emptyList(), mine.subList(mine.size - tail, mine.size)))
+                cursor = hunk.end
+                index += 2
+                continue
+            }
             from = From.BOTH
             index += 1
         }
@@ -149,6 +193,41 @@ internal fun stable(value: JsonValue?): String = when (value) {
     is JsonValue.Bool -> value.value.toString()
     is JsonValue.Arr -> "[" + value.items.joinToString(",") { stable(it) } + "]"
     is JsonValue.Obj -> "{" + value.fields.keys.sorted().joinToString(",") { key -> "\"$key\":${stable(value.fields[key])}" } + "}"
+}
+
+/**
+ * The same note written by another writer: the same prose (line endings and a byte-order mark aside) and the same
+ * payload whatever the order of its keys (the desktop and Android do not write them in one order). Page statistics
+ * and the save times are no content, as for the identity hash. Anything else (another encoding, unreadable bytes) is
+ * not "the same". The desktop's `sameNoteContent`.
+ */
+fun sameNoteContent(left: ByteArray, right: ByteArray): Boolean = try {
+    sameNoteContentOrThrow(left, right)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    false
+}
+
+private fun sameNoteContentOrThrow(left: ByteArray, right: ByteArray): Boolean {
+    val l = strictText(left) ?: return false
+    val r = strictText(right) ?: return false
+    if (l == r) return true
+    val pl = parseFamd(l)
+    val pr = parseFamd(r)
+    val lp = pl.payload
+    val rp = pr.payload
+    if (lp == null && rp == null) return !l.contains("fanotes-famd:") && !r.contains("fanotes-famd:") && sameTextIgnoringLineEndings(l, r)
+    if (lp == null || rp == null || famdEncodingForSave(l) != famdEncodingForSave(r)) return false
+    if (!sameTextIgnoringLineEndings(pl.markdown, pr.markdown)) return false
+    fun content(payload: JsonValue.Obj): String {
+        val copy = JsonValue.Obj(LinkedHashMap(payload.fields))
+        copy.fields.remove("pageStats")
+        copy.fields.remove("updatedAt")
+        (copy.fields["ink"] as? JsonValue.Obj)?.let { ink -> copy.fields["ink"] = JsonValue.Obj(LinkedHashMap(ink.fields)).also { it.fields.remove("updatedAt") } }
+        return stable(copy)
+    }
+    return content(lp) == content(rp)
 }
 
 private val NO_MERGE: JsonValue = JsonValue.Str("\u0000no-merge")
@@ -211,6 +290,55 @@ fun mergeStrokesStrict(base: JsonValue?, local: JsonValue?, remote: JsonValue?):
     return result
 }
 
+/**
+ * Parts of an ink page that are no drawing: derived from the strokes (the invisible search transcript and its time,
+ * the detected mode, the solver's results) or a device's settings (the recognition preference, the overlay quality
+ * stamp). The transcript is rewritten in a save of its own after every ink edit, so these can differ between two devices
+ * although nobody changed the drawing. They never decide whether strokes can be united (the desktop's `INK_DERIVED`).
+ */
+private val INK_DERIVED = setOf(
+    "searchTranscript",
+    "transcriptUpdatedAt",
+    "transcriptMode",
+    "recognitionPreference",
+    "detectedRecognitionMode",
+    "mathSolverEnabled",
+    "mathSolverHistory",
+    "overlayQuality",
+    "overlayQualityZoom",
+)
+
+/**
+ * Two search transcripts both sides changed: this device's lines, then every line the other side has that neither
+ * the base nor this device holds. No recognized (or hand-corrected) line of either side is dropped; a line the other
+ * side removed can stay, which only means the search still finds it until the page is read again.
+ */
+private fun uniteTranscripts(base: String, local: String, remote: String): String {
+    val known = HashSet<String>().apply { addAll(base.split("\n")); addAll(local.split("\n")) }
+    val added = ArrayList<String>()
+    for (line in remote.split("\n")) {
+        if (line.none { it != ' ' && it != '\t' && it != '\r' } || line in known) continue
+        known.add(line)
+        added.add(line)
+    }
+    if (added.isEmpty()) return local
+    return ((if (local.isEmpty()) emptyList() else listOf(local)) + added).joinToString("\n")
+}
+
+private fun mergeDerivedInk(key: String, base: JsonValue?, local: JsonValue?, remote: JsonValue?): JsonValue? {
+    val simple = mergeValue(base, local, remote)
+    if (simple !== NO_MERGE) return simple
+    return when (key) {
+        "transcriptUpdatedAt" -> laterStamp(local, remote)
+        "searchTranscript" ->
+            if (local is JsonValue.Str && remote is JsonValue.Str) JsonValue.Str(uniteTranscripts((base as? JsonValue.Str)?.value.orEmpty(), local.value, remote.value)) else NO_MERGE
+        // Results the solver gave on each device: every entry of both, none twice.
+        "mathSolverHistory" -> mergeStrokesStrict(base, local, remote)?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
+        // A setting both devices changed differently: this device's stays.
+        else -> local
+    }
+}
+
 private fun mergeInk(base: JsonValue?, local: JsonValue?, remote: JsonValue?): JsonValue? {
     val simple = mergeValue(base, local, remote)
     if (simple !== NO_MERGE) return simple
@@ -218,17 +346,27 @@ private fun mergeInk(base: JsonValue?, local: JsonValue?, remote: JsonValue?): J
     if (base != null && base != JsonValue.Null && base !is JsonValue.Obj) return NO_MERGE
     val b = (base as? JsonValue.Obj)?.fields ?: emptyMap()
     val keys = LinkedHashSet<String>().apply { addAll(b.keys); addAll(local.fields.keys); addAll(remote.fields.keys) }
-    // Strokes of both sides can only be put together when everything else about the drawing is the same on both sides.
-    for (key in keys) {
-        if (key == "strokes" || key == "updatedAt" || key == "inkHistory") continue
-        if (stable(local.fields[key]) != stable(remote.fields[key])) return NO_MERGE
+    // The drawing: the strokes and everything they are stored against. Stroke points are fractions of the drawing's
+    // frame, so the drawing of one side is only ever taken whole, or its strokes are united with the other side's when
+    // everything else about the drawing is the same on both sides.
+    val drawing = keys.filter { it !in INK_DERIVED && it != "updatedAt" && it != "inkHistory" }
+    fun sameDrawing(left: Map<String, JsonValue>, right: Map<String, JsonValue>, strokes: Boolean) =
+        drawing.all { key -> (key == "strokes" && !strokes) || stable(left[key]) == stable(right[key]) }
+    // One side left the drawing as it was (it only rewrote the transcript, say): the other side's drawing, as it is.
+    val whole: Map<String, JsonValue>? = when {
+        sameDrawing(local.fields, remote.fields, true) || sameDrawing(remote.fields, b, true) -> local.fields
+        sameDrawing(local.fields, b, true) -> remote.fields
+        else -> null
     }
+    if (whole == null && !sameDrawing(local.fields, remote.fields, false)) return NO_MERGE
     val out = JsonValue.Obj()
     for (key in keys) {
-        val value: JsonValue? = when (key) {
-            "updatedAt" -> laterStamp(local.fields[key], remote.fields[key])
-            "strokes" -> mergeStrokesStrict(b[key], local.fields[key], remote.fields[key])?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
-            "inkHistory" -> continue
+        val value: JsonValue? = when {
+            key == "updatedAt" -> laterStamp(local.fields[key], remote.fields[key])
+            key == "inkHistory" -> continue
+            key in INK_DERIVED -> mergeDerivedInk(key, b[key], local.fields[key], remote.fields[key])
+            whole != null -> whole[key]
+            key == "strokes" -> mergeStrokesStrict(b[key], local.fields[key], remote.fields[key])?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
             else -> mergeValue(b[key], local.fields[key], remote.fields[key])
         }
         if (value === NO_MERGE) return NO_MERGE
