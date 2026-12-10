@@ -225,8 +225,10 @@ with `-a ch.fasrv.kantiplus` for a widget minute tick (no main-thread slice shou
 ## Not changed yet
 
 - **R8 keeps all app classes** (`-keep class ch.fasrv.fanotes.** { *; }` in `proguard-rules.pro`), so the unused
-  tablet code of :core ships and app code is not optimized; the dex is ~10.5 MB. `-keepnames` instead of `-keep` would
-  let R8 shrink and optimize while stack traces keep their names; it needs a release smoke test on a phone.
-- **x86 and x86_64 native libraries** (Tesseract) are a third of the universal APK; phones need only the ARM ones.
+  tablet code of :core ships and app code is not optimized; the dex is ~10.5 MB. `-keepnames`/`-keepclassmembernames`
+  instead of `-keep`/`-keepclassmembers` let R8 shrink and optimize while stack traces keep their names: measured
+  10.51 -> 8.25 MB dex (-2.3 MB APK). It needs a release smoke test on a phone (WebView bridges, WorkManager, push).
+- **x86 and x86_64 native libraries** (Tesseract, 15.8 MB) are a third of the universal APK; phones need only the ARM
+  ones (`ndk.abiFilters`). x86 Chromebooks and emulators would then run the ARM libraries translated.
 - **The `.fanote` rollout** runs 20 s after every process start (also background ones) and, on a converted account,
   syncs once more before its straggler scan; skipping that sync when the engine synced moments ago would save a cycle.
