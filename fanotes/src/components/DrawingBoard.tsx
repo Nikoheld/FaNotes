@@ -105,7 +105,7 @@ import {
   type ConstructionLayer,
 } from '../lib/constructionLayers'
 import { registerConstructionCommands } from '../lib/constructionCommands'
-import { registerConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
+import { activateConstructionBoard, placementBlock, registerConstructionBoard, type ConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
 import type { ConstructionDrawing } from '../lib/aiConstruct/drawing'
 import { AI_CONSTRUCTION_LAYER_NAME, constructionInk, drawingExtent } from '../lib/aiConstruct/ink'
 import { AiConstructionGhost } from './AiConstructionGhost'
@@ -228,7 +228,7 @@ import {
 } from '../lib/inkNotice'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
-import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
+import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
   bottomOfStrokes,
@@ -9904,8 +9904,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     if (dx === 0 && dy === 0) return
+    const shift = clampInkSelectionShift(strokesRef.current, selectedStrokeIndexesRef.current, dx, dy)
     commitTransformedInk(moveInkSelection(strokesRef.current, selectedStrokeIndexesRef.current, dx, dy))
-    drag.origin = { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }
+    drag.origin = { ...drag.origin, x: drag.origin.x + shift.dx, y: drag.origin.y + shift.dy }
     setSelectionRect({ ...drag.origin, x: clamp(drag.origin.x), y: clamp(drag.origin.y, 0, 8) })
   }, [commitTransformedInk])
 
@@ -10035,10 +10036,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
+    const shift = clampInkSelectionShift(strokesRef.current, indexes, 0.03, 0.03)
     const copied = copyInkSelection(strokesRef.current, indexes, 0.03, 0.03)
     strokesRef.current = copied.strokes
     selectedStrokeIndexesRef.current = copied.indexes
-    setSelectionRect((current) => current && { ...current, x: clamp(current.x + 0.03), y: clamp(current.y + 0.03, 0, 8) })
+    setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
     setDirty(true)
@@ -10246,7 +10248,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitLayers, ensureWriteRoom, readDraftingDisplay, scheduleRedraw, setDirty, undo, updateHistoryState])
 
-  useEffect(() => registerConstructionBoard({
+  useEffect(() => {
+    const entry: ConstructionBoard = {
     room: () => {
       const display = readDraftingDisplay()
       const widthMm = normToMm(1, sourceWidthRef.current)
@@ -10257,7 +10260,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       aiPlacementRef.current?.finish({ placed: false })
       setAiPlacement({ drawing, scale: options.scale, finish: resolve })
     }),
-  }), [readDraftingDisplay])
+    }
+    const unregister = registerConstructionBoard(entry)
+    // Split view: the board of the note touched or focused last is the target; closing it leaves the other one.
+    const onActivity = (event: Event) => {
+      const board = boardRef.current
+      const area = board?.closest('.paper-view') ?? board
+      if (area && event.target instanceof Node && area.contains(event.target)) activateConstructionBoard(entry)
+    }
+    window.addEventListener('pointerdown', onActivity, true)
+    window.addEventListener('focusin', onActivity, true)
+    return () => {
+      window.removeEventListener('pointerdown', onActivity, true)
+      window.removeEventListener('focusin', onActivity, true)
+      unregister()
+    }
+  }, [readDraftingDisplay])
   // A board that goes away (another note) ends an open placement.
   useEffect(() => () => aiPlacementRef.current?.finish({ placed: false }), [])
 
@@ -10273,8 +10291,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstRef.current = true
     window.clearTimeout(nudgeBurstTimerRef.current)
     nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
+    const shift = clampInkSelectionShift(strokesRef.current, indexes, dx, dy)
     commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy), true)
-    setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
+    setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
   }, [commitTransformedInk, pushInkUndo])
 
   /** Paints the selected strokes in the current pen color (one undo step). */
@@ -12922,6 +12941,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 onPlace={(center) => {
                   const current = aiPlacementRef.current
                   if (!current) return
+                  const blocked = placementBlock({
+                    loadFailed: inkLoadFailedRef.current,
+                    ready: inkReadyRef.current,
+                    busy: exportingCanvasRef.current || restoringCanvasRef.current,
+                  })
+                  if (blocked === 'read-only') {
+                    setAiPlacement(null)
+                    setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
+                    current.finish({ placed: false })
+                    return
+                  }
+                  if (blocked === 'loading') {
+                    // The ghost stays: the next click places once the page is ready.
+                    setNotice({ kind: 'info', text: 'Die Handschrift wird noch geladen – bitte kurz warten.' })
+                    return
+                  }
                   setAiPlacement(null)
                   current.finish(placeAiConstruction(current.drawing, current.scale, center))
                 }}

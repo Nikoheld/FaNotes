@@ -1,3 +1,4 @@
+import { clampProxyShift, proxyBoundsOf } from './inkDragProxy'
 import {
   pixelsOf,
   planInkPieces,
@@ -260,6 +261,25 @@ const movedPoint = <T extends EditablePoint>(point: T, x: number, y: number): T 
   y: clampRange(y, 0, 8),
 })
 
+/**
+ * The shift the selection can really move by: the whole selection's bounds stay on the page (x 0..1, y 0..8),
+ * so a stroke crossing an edge is never squashed onto it. Same rule as the drag proxy.
+ */
+export const clampInkSelectionShift = (
+  strokes: readonly EditableStroke[],
+  indexes: readonly number[],
+  dx: number,
+  dy: number,
+): { dx: number; dy: number } => {
+  const bounds = proxyBoundsOf(strokes, indexes)
+  return bounds ? clampProxyShift(bounds, dx, dy) : { dx, dy }
+}
+
+const shiftedStrokes = <T extends EditableStroke>(stroke: T, dx: number, dy: number): T => ({
+  ...stroke,
+  points: stroke.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })),
+})
+
 /** Shallow copy of the stroke list, the snapshot the edit gesture pushes before it changes ink. */
 export const inkEditUndoSnapshot = <T>(strokes: readonly T[]): T[] => strokes.slice()
 
@@ -270,10 +290,9 @@ export const moveInkSelection = <T extends EditableStroke>(
   dy: number,
 ): T[] => {
   const selected = new Set(indexes)
+  const shift = clampInkSelectionShift(strokes, indexes, dx, dy)
   return strokes.map((stroke, index) => (
-    selected.has(index)
-      ? { ...stroke, points: stroke.points.map((point) => movedPoint(point, point.x + dx, point.y + dy)) }
-      : stroke
+    selected.has(index) ? shiftedStrokes(stroke, shift.dx, shift.dy) : stroke
   ))
 }
 
@@ -322,9 +341,12 @@ const signOf = (value: number) => (value < 0 ? -1 : 1)
  * The box after `handle` was dragged by (dx, dy).
  * By default every grip scales evenly (the proportions are kept), like a picture with a locked aspect ratio:
  * - a corner follows the pointer projected onto the box diagonal; the opposite corner stays put;
- * - a side grip takes its factor from the dragged axis and applies it to both axes: the opposite side stays put
- *   and the box stays centred on the other axis.
- * Dragging past the opposite side mirrors both axes (one negative factor) and the box grows again from there.
+ * - a side grip applies one factor to both axes: the opposite side stays put and the box stays centred on the
+ *   other axis. The factor's sensitivity comes from the LONGER side of the box (in page pixels), so on the long
+ *   axis the edge follows the pointer and on the short axis of a thin selection (one line of handwriting) the edge
+ *   moves less than the pointer instead of a few pixels making the line much longer.
+ * Dragging a corner past the opposite corner mirrors both axes (one negative factor); dragging a side past the
+ * opposite side mirrors only the dragged axis (a flip), the size stays even on both. The box grows again from there.
  * `freeStretch` (Shift) gives the free resize: a side grip stretches its own axis only, a corner follows the
  * pointer on both axes (snapping to the proportions near the diagonal) and mirrors only the axis it crossed.
  * The box stays on the page (x 0..1, y 0..8) on both axes and never shrinks below MIN_RESIZE_SIDE.
@@ -370,18 +392,24 @@ export const resizeInkRect = (
   let scaleY = 1
   if (even) {
     // One signed factor for both axes: a corner projects the pointer onto the box diagonal (in page pixels),
-    // a side grip takes the factor of the axis it moves.
-    let shared = horizontal ? rawX : rawY
+    // a side grip moves its edge by the pointer delta measured against the longer side of the box.
+    // y is in page heights, x in page widths: `aspect` converts y to page-width units.
+    const aspect = options.pageAspect ?? DEFAULT_PAGE_ASPECT
+    let shared: number
     if (corner) {
-      const aspect = options.pageAspect ?? DEFAULT_PAGE_ASPECT
       const wx = width * width
       const wy = height * height * aspect * aspect
       shared = (rawX * wx + rawY * wy) / (wx + wy)
+    } else {
+      const delta = horizontal ? (west ? -dx : dx) : (north ? -dy : dy) * aspect
+      shared = 1 + delta / Math.max(width, height * aspect)
     }
     const sign = signOf(shared)
+    // The cross axis of a side grip is centred: its limit does not depend on the sign.
     const size = Math.max(minX, minY, Math.min(Math.abs(shared), limitX(sign), limitY(sign)))
-    scaleX = sign * size
-    scaleY = sign * size
+    // A corner mirrors both axes; a side mirrors only the axis it drags (no 180 degree turn).
+    scaleX = (horizontal ? sign : 1) * size
+    scaleY = (vertical ? sign : 1) * size
   } else {
     if (horizontal) scaleX = signOf(rawX) * Math.max(minX, Math.min(Math.abs(rawX), limitX(signOf(rawX))))
     if (vertical) scaleY = signOf(rawY) * Math.max(minY, Math.min(Math.abs(rawY), limitY(signOf(rawY))))
@@ -463,13 +491,11 @@ export const copyInkSelection = <T extends EditableStroke>(
   dy = 0.03,
 ): { strokes: T[]; indexes: number[] } => {
   const copies: T[] = []
+  const shift = clampInkSelectionShift(strokes, indexes, dx, dy)
   for (const index of indexes) {
     const stroke = strokes[index]
     if (!stroke) continue
-    copies.push({
-      ...stroke,
-      points: stroke.points.map((point) => movedPoint(point, point.x + dx, point.y + dy)),
-    })
+    copies.push(shiftedStrokes(stroke, shift.dx, shift.dy))
   }
   const start = strokes.length
   return {

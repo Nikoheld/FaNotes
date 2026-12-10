@@ -70,15 +70,33 @@ export const isSportCourse = (name: string) => {
   return blob.split(/[\s_/()+-]+/u).some((token) => token === 'sport' || token.startsWith('sport'))
 }
 
-/** Marks with a weight of zero or less, or without a value, do not take part. */
+const scaledInt = (value: number, scale: number): number | null => {
+  const scaled = Math.round(value * scale)
+  return Math.abs(value * scale - scaled) < 1e-6 ? scaled : null
+}
+
+/**
+ * Marks with a weight of zero or less, or without a value, do not take part. Marks are scaled to hundredths and
+ * weights to thousandths so ties such as 3.75 come out exact (same algorithm as schulnetz-logic.mjs).
+ */
 export const weightedAverage = (marks: Array<{ mark: number, weight: number }>): number | null => {
   const usable = marks.filter((mark) => mark.weight > 0 && Number.isFinite(mark.mark))
   const weight = usable.reduce((sum, mark) => sum + mark.weight, 0)
   if (weight <= 0) return null
+  let num = 0
+  let den = 0
+  for (const mark of usable) {
+    const m = scaledInt(mark.mark, 100)
+    const w = scaledInt(mark.weight, 1000)
+    if (m == null || w == null) { num = Number.NaN; break }
+    num += m * w
+    den += w
+  }
+  if (Number.isSafeInteger(num) && Number.isSafeInteger(den * 100) && den > 0) return num / (den * 100)
   return usable.reduce((sum, mark) => sum + mark.mark * mark.weight, 0) / weight
 }
 
-export const roundToHalf = (value: number) => (Number.isFinite(value) ? Math.round(value * 2 + Number.EPSILON) / 2 : value)
+export const roundToHalf = (value: number) => (Number.isFinite(value) ? Math.round(Math.round(value * 2 * 1e9) / 1e9) / 2 : value)
 
 export const courseKey = (grade: SchoolGrade) => grade.courseId || grade.course || grade.subject || ''
 

@@ -44,6 +44,8 @@ on:
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'
       - 'fanotes/scripts/check-construction-layers-keyboard.mjs'
       - 'fanotes/scripts/check-toolbar-wheel-electron.mjs'
+      - 'fanotes/scripts/check-paper-wheel-passive-electron.mjs'
+      - 'fanotes/src/components/PaperView.tsx'
       - 'fanotes/scripts/check-pen-configurator-keyboard-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-2-electron.mjs'
       - 'fanotes/scripts/check-pen-eraser-end.mjs'
@@ -313,6 +315,8 @@ jobs:
         run: npm run check:pen-eraser-end && (npm run check:ink-hunt-2-electron || { echo "::warning::ink hunt 2 check failed once; retrying"; npm run check:ink-hunt-2-electron; })
       - name: Narrow pen toolbar scrolls sideways with a plain mouse wheel (the Mehr menu stays reachable)
         run: npm run check:toolbar-wheel || { echo "::warning::toolbar wheel check failed once; retrying"; npm run check:toolbar-wheel; }
+      - name: Plain wheel over the sheet stays passive; Ctrl+wheel and pinch zoom from the first tick
+        run: npm run check:paper-wheel-passive || { echo "::warning::paper wheel check failed once; retrying"; npm run check:paper-wheel-passive; }
       - name: Note export (unit)
         run: npm run check:note-export-unit
       - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
@@ -328,7 +332,7 @@ jobs:
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)
         run: npm run check:ai-actions-flow || { echo "::warning::ai actions flow failed once; retrying"; npm run check:ai-actions-flow; }
       - name: AI constructions (plan DSL and geometry, ghost placement at true cm, construction layer, one undo step)
-        run: npm run check:ai-construct && (npm run check:ai-construct-flow || { echo "::warning::ai construct flow failed once; retrying"; npm run check:ai-construct-flow; })
+        run: npm run check:ai-construct && npm run check:ai-construct-guards && (npm run check:ai-construct-flow || { echo "::warning::ai construct flow failed once; retrying"; npm run check:ai-construct-flow; })
       - name: AI menu never stacks on another menu (spelling suggestions, page menu, table toolbar; merged AI entry)
         run: npm run check:ai-menu-overlap || { echo "::warning::ai menu overlap failed once; retrying"; npm run check:ai-menu-overlap; }
       - name: AI providers (keys survive restart, update and reset; AI card inside the window and draggable; default, order, fallback; subscription CLIs)

@@ -6,6 +6,7 @@
 //   - a click places everything as ink: result strokes in the pen colour, helper lines as construction strokes on
 //     the new "KI-Konstruktion" layer, AB exactly 6 cm through the drafting-tool scale
 //   - one undo (the toast, or Ctrl+Z) removes every stroke and the layer again
+//   - a one-finger touch scroll keeps the ghost and places nothing; a finger tap places
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Screenshots go to FANOTES_AI_SHOTS.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -197,6 +198,38 @@ try {
   ok('the undo takes the new layer away too', !(undone.constructionLayers ?? []).some((entry) => entry.name === 'KI-Konstruktion'), JSON.stringify(undone.constructionLayers ?? null))
   ok('the original stroke is untouched', (undone.strokes ?? []).some((stroke) => stroke.color === '#d62828'))
   await shot('4-undone')
+
+  // A finger only places on a tap (#1935): a one-finger scroll moves the page and keeps the ghost.
+  const cdp = await page.context().newCDPSession(page)
+  const touch = async (points, pause = 30) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: points[0].x, y: points[0].y, id: 1 }] })
+    for (const point of points.slice(1)) { await sleep(pause); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y, id: 1 }] }) }
+    await sleep(pause)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await sleep(500)
+  }
+  const strokesNow = () => (savedInk().strokes ?? []).length
+  // The card closed with the placement: ask again (the fake model answers the same way).
+  await openConstruct()
+  await page.locator('.ai-actions-card input[aria-label="Konstruktionsaufgabe"]').fill('Thaleskreis über AB = 6 cm')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.ai-actions-steps', { timeout: 30_000 })
+  {
+    await page.locator('.ai-actions-card button', { hasText: 'Platzieren' }).click()
+    await page.waitForSelector('[data-ai-construction-ghost]', { timeout: 10_000 })
+    const sheetNow = await page.evaluate(() => { const r = document.querySelector('.paper-view .unified-paper').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+    const from = { x: sheetNow.x + sheetNow.w * 0.5, y: 560 }
+    const strokesBeforeTouch = strokesNow()
+    await touch(Array.from({ length: 9 }, (_, k) => ({ x: from.x, y: from.y - k * 20 })))
+    await sleep(600)
+    ok('a one-finger scroll keeps the ghost', (await page.locator('[data-ai-construction-ghost]').count()) === 1)
+    ok('a one-finger scroll places nothing', strokesNow() === strokesBeforeTouch, `${strokesNow()} vs ${strokesBeforeTouch}`)
+    await touch([{ x: from.x, y: from.y }, { x: from.x + 2, y: from.y + 1 }])
+    await until(async () => (await page.locator('[data-ai-construction-ghost]').count()) === 0, 'a tap places the construction')
+    const tapped = await wait(() => (strokesNow() > strokesBeforeTouch ? true : null))
+    ok('a finger tap places the construction', Boolean(tapped), `${strokesNow()} vs ${strokesBeforeTouch}`)
+    await shot('5-tapped')
+  }
 } catch (error) {
   ok(`flow completed (${String(error?.message ?? error).slice(0, 240)})`, false)
   console.log(app.output().slice(-1200))

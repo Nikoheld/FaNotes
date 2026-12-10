@@ -30,8 +30,9 @@ export const proxyBoundsOf = (strokes: readonly ProxyStroke[], indexes: readonly
  * (the committed move clamps points one by one, which would squash ink the preview had not squashed).
  */
 export const clampProxyShift = (bounds: ProxyBounds, dx: number, dy: number) => ({
-  dx: Math.max(-bounds.minX, Math.min(1 - bounds.maxX, dx)),
-  dy: Math.max(-bounds.minY, Math.min(8 - bounds.maxY, dy)),
+  // Ink that already sticks out (an old note) may move back in, but never further out.
+  dx: Math.max(Math.min(0, -bounds.minX), Math.min(Math.max(0, 1 - bounds.maxX), dx)),
+  dy: Math.max(Math.min(0, -bounds.minY), Math.min(Math.max(0, 8 - bounds.maxY), dy)),
 })
 
 /** Largest bitmap the proxy may hold (device pixels). */
