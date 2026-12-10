@@ -2,7 +2,10 @@
 // playwright-core over CDP, temp profiles, synthetic vaults) and verified on disk:
 //   pdf          annotate / highlight / erase / undo on a PDF, text marks, text fields on a PDF page
 //   split        split view with the PDF in either pane
-//   export       Export as PDF and LaTeX (content of the files), PDF import through the import action
+//   export       Export as PDF and LaTeX (content of the files), PDF import through the import action, the import
+//                summary for .fanote files (opened, broken, cancelled)
+//   views        a main view opened from the palette (Lernzeit) gives way to a note click, Notizen and Escape
+//   rename       a text note keeps a text extension, an Office file keeps working and does not become a note
 //   history      version history restore; trash restore
 //   account      account WITH password: create, sign out, wrong password, sign in on a second profile
 //   share        share Decline and Block flows between two profiles, "Sync attachments" off
@@ -384,7 +387,104 @@ section('export', async () => {
         await page.locator('.sidebar button[aria-label="Importieren"]').first().click()
         ok('an .rtf import keeps the original and makes a PDF note', await waitFor(() => fs.existsSync(path.join(profile.vault, 'Brief.rtf')) && fs.existsSync(path.join(profile.vault, 'Brief.pdf')), 'rtf converted', 120_000))
       }
+      // .fanote files through the same Import button: only what really opened counts as opened. A broken archive and
+      // a cancelled "not in your vault" question are listed as failed with a reason.
+      const fanoteCore = require('../electron/fanote-store.cjs').core
+      const { bytes: archive } = await fanoteCore.writeFanote({
+        kind: 'markdown', title: 'Draussen', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z',
+        generator: { app: 'FaNotes', version: 'test', platform: 'linux' }, entries: new Map([['note.md', new TextEncoder().encode('# Draussen\n')]]),
+      })
+      const valid = path.join(mixedDir, 'Draussen.fanote')
+      const broken = path.join(mixedDir, 'Kaputt.fanote')
+      fs.writeFileSync(valid, archive)
+      fs.writeFileSync(broken, 'kein zip')
+      const messageLog = `${profile.dialogs}.messages`
+      fs.rmSync(messageLog, { force: true })
+      // 1st message box: the broken file (any answer); 2nd: the question for the valid one, answered "Abbrechen".
+      profile.answerDialogs({ open: [broken, valid], message: [0, 2] })
+      const fanoteOutcome = await page.evaluate(() => window.fanotes.importFiles(''))
+      ok('a broken and a cancelled .fanote do not count as opened', fanoteOutcome?.fanote === 0, JSON.stringify(fanoteOutcome))
+      const failedFanote = Object.fromEntries((fanoteOutcome?.failed ?? []).map((entry) => [entry.name, entry.reason]))
+      ok('both are listed as failed, each with a reason', /nicht öffnen|not be opened|cannot be opened/iu.test(failedFanote['Kaputt.fanote'] ?? '') && /Abgebrochen|Cancelled/iu.test(failedFanote['Draussen.fanote'] ?? ''), JSON.stringify(fanoteOutcome?.failed))
+      fs.rmSync(messageLog, { force: true })
+      // The question answered "In Tresor übernehmen": now it is opened and counted.
+      profile.answerDialogs({ open: [valid], message: [0] })
+      const takenOver = await page.evaluate(() => window.fanotes.importFiles(''))
+      ok('a .fanote taken into the vault counts as opened', takenOver?.fanote === 1 && takenOver.failed.length === 0 && fs.existsSync(path.join(profile.vault, 'Draussen.fanote')), JSON.stringify(takenOver))
+      // The toast of the Import button says so too.
+      fs.rmSync(messageLog, { force: true })
+      profile.answerDialogs({ open: [broken], message: [0] })
+      await page.locator('.sidebar button[aria-label="Importieren"]').first().click()
+      ok('the summary toast lists the broken .fanote as not imported, not as opened', await waitFor(async () => {
+        const text = await page.locator('body').innerText()
+        return /Nicht importiert[^\n]*Kaputt\.fanote/u.test(text) && !/\.fanote-Notizen geöffnet/u.test(text)
+      }, 'fanote toast', 10_000))
       profile.answerDialogs({})
+    })
+  } finally {
+    profile.dispose()
+  }
+})
+
+// ---- Main views: a view opened from the palette never traps the note ----------------------------------------
+section('views', async () => {
+  const profile = createProfile('flow-views-')
+  fs.writeFileSync(path.join(profile.vault, 'Alpha.md'), '# Alpha\n\nErste Notiz.\n')
+  fs.writeFileSync(path.join(profile.vault, 'Beta.md'), '# Beta\n\nZweite Notiz.\n')
+  try {
+    await withApp(profile, async (page) => {
+      const study = page.locator('.study-overview')
+      const notizen = page.locator('nav.ribbon').getByRole('button', { name: 'Notizen', exact: true })
+      const notizenActive = async () => ((await notizen.getAttribute('class')) ?? '').split(/\s+/u).includes('active')
+      const openStudy = async () => {
+        await page.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => {})
+        await page.keyboard.press('Control+p')
+        await page.locator('.command-palette input').first().fill('Lernzeit')
+        await sleep(300)
+        await page.keyboard.press('Enter')
+        await study.waitFor({ state: 'visible', timeout: 15_000 })
+      }
+      await openFile(page, 'Alpha')
+      await page.waitForSelector('.cm-content', { timeout: 30_000 })
+      await openStudy()
+      ok('Lernzeit opens from the palette and Notizen is not highlighted', !(await notizenActive()))
+      await openFile(page, 'Beta')
+      ok('a note click closes Lernzeit and shows the note', await waitFor(async () => (await study.count()) === 0 && /Zweite Notiz/u.test(await page.locator('.cm-content').first().innerText().catch(() => '')), 'note shown', 10_000))
+      ok('Notizen is highlighted again', await notizenActive())
+      await openStudy()
+      await notizen.click()
+      ok('Notizen closes Lernzeit', await waitFor(async () => (await study.count()) === 0 && (await page.locator('.cm-content').count()) > 0, 'Notizen', 10_000))
+      await openStudy()
+      await page.keyboard.press('Escape')
+      ok('Escape closes Lernzeit', await waitFor(async () => (await study.count()) === 0 && await notizenActive(), 'Escape', 10_000))
+    })
+  } finally {
+    profile.dispose()
+  }
+})
+
+// ---- Rename: a note keeps a note extension -------------------------------------------------------------------
+section('rename', async () => {
+  const profile = createProfile('flow-rename-')
+  fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), '# Notiz\n\nText.\n')
+  fs.writeFileSync(path.join(profile.vault, 'Bericht.docx'), Buffer.from('PK\u0003\u0004 kein echtes Word'))
+  try {
+    await withApp(profile, async (page) => {
+      const rename = (from, to) => page.evaluate(([a, b]) => window.fanotes.renameEntry(a, b).then((value) => ({ value }), (error) => ({ error: String(error?.message ?? error) })), [from, to])
+      for (const target of ['Notiz.doc', 'Notiz.ods', 'Notiz.pdf']) {
+        const result = await rename('Notiz.md', target)
+        ok(`a text note is not renamed to ${target}`, Boolean(result.error) && /Endung|extension/iu.test(result.error) && fs.existsSync(path.join(profile.vault, 'Notiz.md')) && !fs.existsSync(path.join(profile.vault, target)), JSON.stringify(result))
+      }
+      const plain = await rename('Notiz.md', 'Neu')
+      ok('a name without an extension keeps .md', plain.value === 'Neu.md' && fs.existsSync(path.join(profile.vault, 'Neu.md')), JSON.stringify(plain))
+      const markdown = await rename('Neu.md', 'Neu.markdown')
+      ok('.md to .markdown stays allowed', markdown.value === 'Neu.markdown', JSON.stringify(markdown))
+      const office = await rename('Bericht.docx', 'Bericht 2026')
+      ok('an Office file still renames (and keeps .docx)', office.value === 'Bericht 2026.docx' && fs.existsSync(path.join(profile.vault, 'Bericht 2026.docx')), JSON.stringify(office))
+      const officeOther = await rename('Bericht 2026.docx', 'Bericht 2026.doc')
+      ok('an Office file may change its Office extension', officeOther.value === 'Bericht 2026.doc', JSON.stringify(officeOther))
+      const toNote = await rename('Bericht 2026.doc', 'Bericht.md')
+      ok('an Office file does not become a text note', Boolean(toNote.error) && fs.existsSync(path.join(profile.vault, 'Bericht 2026.doc')) && !fs.existsSync(path.join(profile.vault, 'Bericht.md')), JSON.stringify(toNote))
     })
   } finally {
     profile.dispose()

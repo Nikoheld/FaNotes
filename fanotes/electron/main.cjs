@@ -5500,6 +5500,11 @@ function registerIpcHandlers() {
         if (!newExtension) desiredName += oldExtension
         const resultingExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
         if (!TREE_EXTENSIONS.has(resultingExtension)) throw new Error('Dieser Dateityp wird nicht unterstützt.')
+        // A text note keeps a text extension and a file (PDF, Office, picture, audio) does not become one: `X.md` renamed
+        // to `X.docx` is no longer readable as a note, and `X.docx` renamed to `X.md` would be opened and saved as text.
+        const textNote = MARKDOWN_EXTENSIONS.has(oldExtension)
+        if (textNote && !MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Notiz behält beim Umbenennen ihre Endung (.md, .markdown oder .famd).')
+        if (!textNote && MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Datei wird durch Umbenennen nicht zur Notiz. Importiere sie stattdessen.')
       }
 
       if (desiredName === currentName) return relativePath
@@ -6821,7 +6826,13 @@ function registerIpcHandlers() {
       const name = path.basename(selectedPath)
       const extension = path.extname(selectedPath).toLocaleLowerCase('en-US')
       try {
-        if (extension === '.fanote') { await handleFanoteLaunch(selectedPath, { showContents: false }); outcome.fanote += 1; continue }
+        if (extension === '.fanote') {
+          // Only a note that was opened, taken into the vault or shown counts; a broken file or a cancelled question is a failure.
+          const launched = await handleFanoteLaunch(selectedPath, { showContents: false })
+          if (launched.ok) outcome.fanote += 1
+          else outcome.failed.push({ name, reason: localizeText(launched.reason, currentUiLanguage()) })
+          continue
+        }
         if (IMPORT_ONENOTE_EXTENSIONS.has(extension)) { outcome.onenote.push(selectedPath); continue }
         const office = officeEngines.OFFICE_KINDS[extension]
         const supported = extension === '.pdf' || extension === '.md' || extension === '.markdown' || extension === '.txt' || IMPORT_PICTURE_EXTENSIONS.has(extension) || office
@@ -8494,6 +8505,8 @@ async function showFanoteContentsOf(archivePath) {
 /**
  * A .fanote file from the OS (double-click, "Open with", --show-contents). Validated before anything is shown; inside the
  * vault it opens as its logical note, outside it is offered for import or viewing.
+ * Resolves to `{ ok: true }` when the note was opened, taken into the vault or shown, otherwise to `{ ok: false, reason }`
+ * (a German UI sentence; the problem was already told in a message box, the import summary lists it as failed).
  */
 async function handleFanoteLaunch(file, { showContents }) {
   const name = path.basename(file)
@@ -8501,21 +8514,24 @@ async function handleFanoteLaunch(file, { showContents }) {
   if (showContents) {
     try {
       await showFanoteContentsOf(file)
+      return { ok: true }
     } catch (error) {
-      await tell('error', error?.code ? fanoteProblemText(error) : ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
+      const text = error?.code ? fanoteProblemText(error) : ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')]
+      await tell('error', text)
+      return { ok: false, reason: text[0] }
     }
-    return
   }
   let loaded
   try {
     loaded = await require('./fanote-store.cjs').readFanoteFile(file)
   } catch (error) {
-    await tell('error', fanoteProblemText(error))
-    return
+    const text = fanoteProblemText(error)
+    await tell('error', text)
+    return { ok: false, reason: text[0] }
   }
   if (loaded.archive.readOnly) {
     await tell('info', ['Diese Notiz braucht eine neuere FaNotes-Version.', 'Aktualisiere FaNotes, um sie zu öffnen. Ihren Inhalt kannst du über „Inhalt anzeigen“ ansehen.'])
-    return
+    return { ok: false, reason: 'Diese Notiz braucht eine neuere FaNotes-Version.' }
   }
   const vault = currentVaultPath
   const layout = require('./fanote-layout.cjs')
@@ -8527,7 +8543,7 @@ async function handleFanoteLaunch(file, { showContents }) {
       if (logical) {
         queueNoteOpen(logical, vault)
         deliverNoteOpen()
-        return
+        return { ok: true }
       }
     }
   }
@@ -8546,8 +8562,10 @@ async function handleFanoteLaunch(file, { showContents }) {
   if (choice === 'Inhalt anzeigen') {
     try {
       await showFanoteContentsOf(file)
+      return { ok: true }
     } catch (error) {
       await tell('error', ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
+      return { ok: false, reason: 'Der Inhalt ließ sich nicht anzeigen.' }
     }
   } else if (choice === 'In Tresor übernehmen') {
     try {
@@ -8562,10 +8580,13 @@ async function handleFanoteLaunch(file, { showContents }) {
         queueNoteOpen(logical, vault)
         deliverNoteOpen()
       }
+      return { ok: true }
     } catch (error) {
       await tell('error', ['Die Notiz ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
+      return { ok: false, reason: 'Die Notiz ließ sich nicht in den Tresor übernehmen.' }
     }
   }
+  return { ok: false, reason: 'Abgebrochen.' }
 }
 
 /** .fanote paths in the launch arguments (first start and second-instance): each plain open gets its own tab. */

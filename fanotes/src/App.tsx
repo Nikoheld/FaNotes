@@ -1070,6 +1070,16 @@ export default function App({ startupBootstrap }: AppProps) {
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
   const [studyOpen, setStudyOpen] = useState(false)
+  /** Closes every view that replaces the note area. Every opener (a note, Notizen, the overview, the calendar, ...) goes
+   * through here, so a view added later can't stay on screen over the note; the search panel is the caller's choice. */
+  const closeMainViews = useCallback(() => {
+    setOverviewOpen(false)
+    setHomeworkOpen(false)
+    setCalendarOpen(false)
+    setKantiOpen(false)
+    setGlyphenWerkOpen(false)
+    setStudyOpen(false)
+  }, [])
   const [cardsOpen, setCardsOpen] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
   const [focusToken, setFocusToken] = useState(0)
@@ -2611,11 +2621,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const session = vaultSessionGenerationRef.current
     const structureRevision = vaultStructureRevisionRef.current
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
-    setGlyphenWerkOpen(false)
+    closeMainViews()
     // Activating the note shown in the second pane swaps the panes instead of
     // showing the same note twice.
     const previousActive = activePathRef.current
@@ -2678,7 +2684,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       openingNotesRef.current.delete(requestKey)
     }
-  }, [flushDocumentLayers, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  }, [closeMainViews, flushDocumentLayers, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => trackActivity('open', openNoteUntracked(path)), [openNoteUntracked])
 
   /** "Original geändert": converts again into a new PDF note. The earlier one keeps its ink and is never overwritten. */
@@ -6645,15 +6651,11 @@ export default function App({ startupBootstrap }: AppProps) {
   const openLmStudio = useCallback(() => {
     setPaletteOpen(false)
     setSearchOpen(false)
-    setGlyphenWerkOpen(false)
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
+    closeMainViews()
     void loadSecureSettings()
       .then(() => setLmStudioOpen(true))
       .catch((error) => toast(error instanceof Error ? error.message : 'Geschützte AI-Einstellungen konnten nicht geladen werden.', 'error'))
-  }, [loadSecureSettings, toast])
+  }, [closeMainViews, loadSecureSettings, toast])
 
   /** Opens the AI actions where the text is: the selection menu (or the action named by `actionId`). */
   const openAiActions = useCallback((actionId?: string) => {
@@ -6997,10 +6999,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     drawingOpenRef.current = true
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
+    closeMainViews()
     setSearchOpen(false)
     setDrawingOpen(true)
     // A mounted session already shows this note's saved ink (keyboard mode
@@ -7016,7 +7015,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
       setDrawingSession({ ...drawingSessionFromLoad(requestId, document), path })
     })
-  }, [activeTab, noteDrawingKey, toast])
+  }, [activeTab, closeMainViews, noteDrawingKey, toast])
 
   conflictOpenDrawingRef.current = openDrawing
   conflictCloseDrawingRef.current = closeDrawing
@@ -7222,54 +7221,45 @@ export default function App({ startupBootstrap }: AppProps) {
   const showFiles = useCallback(() => {
     if (!closeDrawing()) return
     setSearchOpen(false)
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
-    setGlyphenWerkOpen(false)
+    closeMainViews()
     setSidebarVisible(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
 
   const openOverview = useCallback(() => {
     if (!closeDrawing()) return
-    setGlyphenWerkOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
+    closeMainViews()
     setOverviewOpen(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
 
   const openHomework = useCallback(() => {
     if (!closeDrawing()) return
-    setGlyphenWerkOpen(false)
-    setOverviewOpen(false)
+    closeMainViews()
     setSearchOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
     setHomeworkOpen(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
 
   const openCalendar = useCallback(() => {
     if (!closeDrawing()) return
-    setGlyphenWerkOpen(false)
-    setOverviewOpen(false)
+    closeMainViews()
     setSearchOpen(false)
-    setHomeworkOpen(false)
-    setKantiOpen(false)
     setCalendarOpen(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
 
   const openKanti = useCallback((section?: KantiSection) => {
     if (!closeDrawing()) return
-    setGlyphenWerkOpen(false)
-    setOverviewOpen(false)
+    closeMainViews()
     setSearchOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setStudyOpen(false)
-    if (section) setKantiFocus((current) => ({ section, seq: (current?.seq ?? 0) + 1 }))
+    // Without a section (the ribbon button) the view opens on Heute: an old focus (a grade notification) is dropped,
+    // or every later remount would land on Noten again.
+    setKantiFocus((current) => (section ? { section, seq: (current?.seq ?? 0) + 1 } : null))
     setKantiOpen(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
+
+  const openStudy = useCallback(() => {
+    if (!closeDrawing()) return
+    closeMainViews()
+    setStudyOpen(true)
+  }, [closeDrawing, closeMainViews])
 
   /** A click on a Kanti+ notification: grades open the Kanti+ tab on Noten, timetable and exams open the calendar on that day. */
   const openSchoolTarget = useCallback((target: string) => {
@@ -7286,14 +7276,11 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!closeDrawing()) return
     setPaletteOpen(false)
     setSearchOpen(false)
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
+    closeMainViews()
     setLmStudioOpen(false)
     setSidebarVisible(true)
     setGlyphenWerkOpen(true)
-  }, [closeDrawing])
+  }, [closeDrawing, closeMainViews])
 
   const openGlyphenWerkView = useCallback((view: GlyphenWerkView) => {
     setGlyphenWerkView(view)
@@ -7492,12 +7479,9 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     setSearchOpen(false)
-    setOverviewOpen(false)
-    setHomeworkOpen(false)
-    setCalendarOpen(false)
-    setKantiOpen(false)
+    closeMainViews()
     setWorksheetImportOpen(true)
-  }, [])
+  }, [closeMainViews])
 
   const importWorksheet = useCallback(async (target: 'current' | 'new') => {
     if (worksheetImportBusy) return
@@ -8410,7 +8394,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
-    { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: () => { setStudyOpen(true); setOverviewOpen(false); setHomeworkOpen(false); setCalendarOpen(false); setKantiOpen(false); setGlyphenWerkOpen(false) } },
+    { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: openStudy },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
     ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <TextCursorInput size={15} />, run: togglePdfFormFields }]),
     { id: 'flashcard-from-selection', label: 'Karteikarte aus Auswahl', detail: 'Markierter „Begriff: Definition“ wird Frage und Antwort', group: 'Lernen', keywords: 'flashcard karteikarte auswahl begriff definition', icon: <Sparkles size={15} />, run: () => addCardFromSelection('pair') },
@@ -8481,7 +8465,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -9074,6 +9058,7 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (settingsOpen) setSettingsOpen(false)
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
+        else if (studyOpen) setStudyOpen(false)
         else if (calendarOpen) setCalendarOpen(false)
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
@@ -9094,7 +9079,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -9252,7 +9237,7 @@ export default function App({ startupBootstrap }: AppProps) {
       </Suspense>
     </div>
   )
-  const editorToolbarVisible = !calendarOpen && !kantiOpen && !homeworkOpen && !overviewOpen && !glyphenWerkOpen
+  const editorToolbarVisible = !calendarOpen && !kantiOpen && !homeworkOpen && !overviewOpen && !glyphenWerkOpen && !studyOpen
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
@@ -9262,7 +9247,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
-        <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
+        <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
         <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg ⇧ F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
         {!editorToolbarVisible && <button type="button" className={drawingOpen ? 'active' : ''} title={drawingOpen ? 'Zur Tastatureingabe wechseln' : 'Auf derselben Seite mit Stift schreiben'} data-tooltip={drawingOpen ? 'Zur Tastatur · Strg D' : 'Mit Stift schreiben · Strg D'} aria-label={drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben'} aria-pressed={drawingOpen} onClick={toggleDrawing}><PenLine size={14} /><span className="ribbon-label">Stift</span></button>}
         <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Hausaufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
