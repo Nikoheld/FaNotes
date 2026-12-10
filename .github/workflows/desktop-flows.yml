@@ -38,6 +38,8 @@ on:
       - 'fanotes/src/components/AiActions.tsx'
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
+      - 'fanotes/scripts/check-figure-resize-electron.mjs'
+      - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
@@ -301,6 +303,8 @@ jobs:
         run: npm run check:qol-night-pen-3
       - name: Lasso box in the real app (grips, mirror, move, nudge, undo, saved note)
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
+      - name: A library figure resizes with the lasso grips (box fits the figure, bigger size saved, undo)
+        run: npm run check:figure-resize-electron || { echo "::warning::figure resize check failed once; retrying"; npm run check:figure-resize-electron; }
       - name: Inserted sections, text boxes, links and pictures stay put at the first stroke near an edge
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
       - name: Remote strokes that arrive during an export survive its restore
