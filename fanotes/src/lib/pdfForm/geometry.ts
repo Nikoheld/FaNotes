@@ -142,4 +142,6 @@ export type PageGeometry = {
   tolerance: number
   /** A picture covers most of the page (a scan). */
   scanLike: boolean
+  /** Check boxes printed as characters (☐, □, ❏ and the like), in view points. */
+  boxes?: Array<{ x0: number; y0: number; x1: number; y1: number }>
 }

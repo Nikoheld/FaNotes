@@ -10,7 +10,7 @@
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { slimPdfFormAnnotations } from './acro'
 import { readPdfFormCache, writePdfFormCache, type PdfFormCachedPage } from './cache'
-import { pdfFormOpCodes, slimOperatorList, type PdfFormOpCodes, type PdfFormTextItem } from './vector'
+import { pdfFormDingbatFonts, pdfFormOpCodes, slimOperatorList, type PdfFormOpCodes, type PdfFormTextItem } from './vector'
 import type { PdfFormField } from './types'
 
 export type PdfFormPageEntry = PdfFormCachedPage & { quarter: number }
@@ -188,10 +188,12 @@ export const createPdfFormDetector = (options: PdfFormDetectorOptions): PdfFormD
     }
     if (total > OPERATOR_SLICE) { await yieldToWindow(); slice = performance.now() }
     const items: PdfFormTextItem[] = []
-    for (const item of text?.items ?? []) {
-      const entry = item as { str?: unknown; transform?: ArrayLike<number>; width?: number; height?: number; fontName?: string }
+    const textItems = (text?.items ?? []) as Array<{ str?: unknown; transform?: ArrayLike<number>; width?: number; height?: number; fontName?: string }>
+    // The operator list is loaded, so the page's fonts are known by their real names.
+    const dingbats = pdfFormDingbatFonts(page.commonObjs, textItems.map((entry) => entry.fontName))
+    for (const entry of textItems) {
       if (typeof entry.str !== 'string' || !entry.transform) continue
-      items.push({ str: entry.str, transform: Array.from(entry.transform), width: Number(entry.width) || 0, height: Number(entry.height) || 0, fontName: entry.fontName })
+      items.push({ str: entry.str, transform: Array.from(entry.transform), width: Number(entry.width) || 0, height: Number(entry.height) || 0, fontName: entry.fontName, ...(entry.fontName && dingbats.has(entry.fontName) ? { dingbats: true } : {}) })
     }
     const reply = ask(id)
     live.postMessage({

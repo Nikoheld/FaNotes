@@ -11,6 +11,7 @@
  *   underscores, dots  -> answer lines too (they arrive as text segments)
  */
 import type { HSegment, PageGeometry, VSegment } from './geometry'
+import { openTableFields } from './openTables'
 import type { PdfFormSource, RawFormField } from './types'
 
 type Cell = { x0: number; y0: number; x1: number; y1: number; text: boolean; art: boolean; strokes: boolean; group: number }
@@ -61,20 +62,55 @@ const mergeVertical = (segments: readonly VSegment[], tolerance: number): VSegme
     let end = start + 1
     while (end < sorted.length && sorted[end].x - sorted[start].x <= tolerance * 0.45) end += 1
     const column = sorted.slice(start, end).sort((a, b) => a.y0 - b.y0)
-    let open = false
+    let weight = 0
     for (const segment of column) {
-      const current = open ? merged[merged.length - 1] : null
-      if (current && segment.y0 - current.y1 <= tolerance * 0.8) {
+      const current = weight > 0 ? merged[merged.length - 1] : null
+      const length = segment.y1 - segment.y0
+      // Dashes drawn one by one join like the dashes of a horizontal rule.
+      const shortPieces = current !== null && length <= 9 && (current.y1 - current.y0 <= 9 || weight > 1)
+      if (current && segment.y0 - current.y1 <= (shortPieces ? Math.max(4.5, tolerance * 2) : tolerance * 0.8)) {
         current.y1 = Math.max(current.y1, segment.y1)
         current.t = Math.max(current.t, segment.t)
+        weight += 1
         continue
       }
       merged.push({ ...segment })
-      open = true
+      weight = 1
     }
     start = end
   }
   return merged
+}
+
+/**
+ * Dotted vertical lines: every dot arrives as a tiny horizontal piece. Dots stacked at one x, close together, are
+ * one vertical line; the rest stay horizontal (the dots of a dotted rule join in mergeHorizontal).
+ */
+const dotColumns = (segments: readonly HSegment[]): { h: HSegment[]; v: VSegment[] } => {
+  const dots = segments.filter((segment) => !segment.text && segment.x1 - segment.x0 <= 3.5)
+  if (dots.length < 4) return { h: [...segments], v: [] }
+  const sorted = [...dots].sort((a, b) => (a.x0 + a.x1) - (b.x0 + b.x1) || a.y - b.y)
+  const taken = new Set<HSegment>()
+  const v: VSegment[] = []
+  let start = 0
+  while (start < sorted.length) {
+    const x = (sorted[start].x0 + sorted[start].x1) / 2
+    let end = start + 1
+    while (end < sorted.length && (sorted[end].x0 + sorted[end].x1) / 2 - x <= 0.6) end += 1
+    const column = sorted.slice(start, end).sort((a, b) => a.y - b.y)
+    let first = 0
+    for (let index = 1; index <= column.length; index += 1) {
+      if (index < column.length && column[index].y - column[index - 1].y <= 6 && column[index].y - column[index - 1].y > 0.5) continue
+      if (index - first >= 4) {
+        const run = column.slice(first, index)
+        for (const dot of run) taken.add(dot)
+        v.push({ x, y0: run[0].y, y1: run[run.length - 1].y, t: run[0].t })
+      }
+      first = index
+    }
+    start = end
+  }
+  return { h: segments.filter((segment) => !taken.has(segment)), v }
 }
 
 const lowerBound = (list: readonly HSegment[], y: number) => {
@@ -93,8 +129,11 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
   const th = geo.textHeight
   const fields: RawFormField[] = []
   const trust = source === 'raster' ? 0.9 : 1
-  const hAll = mergeHorizontal(geo.h, tolerance)
-  const vAll = mergeVertical(geo.v, tolerance).filter((segment) => segment.y1 - segment.y0 >= 3)
+  // Strokes this close still meet: lines that stop a few points short of each other (a little more on big pages).
+  const snap = Math.max(tolerance, Math.min(4.5, Math.min(width, height) * 0.0065))
+  const dotted = dotColumns(geo.h)
+  const hAll = mergeHorizontal(dotted.h, tolerance)
+  const vAll = mergeVertical([...geo.v, ...dotted.v], tolerance).filter((segment) => segment.y1 - segment.y0 >= 3)
   const rules = hAll.filter((segment) => !segment.text).sort((a, b) => a.y - b.y)
   const usedRule = new Set<HSegment>()
 
@@ -105,17 +144,17 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
     for (const top of rules) {
       if (top.x1 - top.x0 < 5 || cells.length >= MAX_CELLS) continue
       const crossing = vAll
-        .filter((segment) => segment.x >= top.x0 - tolerance && segment.x <= top.x1 + tolerance && segment.y0 <= top.y + tolerance && segment.y1 >= top.y + 5)
+        .filter((segment) => segment.x >= top.x0 - snap && segment.x <= top.x1 + snap && segment.y0 <= top.y + snap && segment.y1 >= top.y + 5)
         .sort((a, b) => a.x - b.x)
       for (let index = 0; index + 1 < crossing.length; index += 1) {
         const left = crossing[index]
         const right = crossing[index + 1]
         if (right.x - left.x < 5) continue
-        const reach = Math.min(left.y1, right.y1) + tolerance
+        const reach = Math.min(left.y1, right.y1) + snap
         let bottom: HSegment | null = null
         for (let at = lowerBound(rules, top.y + 5); at < rules.length && rules[at].y <= reach; at += 1) {
           const candidate = rules[at]
-          if (candidate.x0 <= left.x + tolerance && candidate.x1 >= right.x - tolerance) { bottom = candidate; break }
+          if (candidate.x0 <= left.x + snap && candidate.x1 >= right.x - snap) { bottom = candidate; break }
         }
         if (!bottom) continue
         const key = `${Math.round(left.x)}:${Math.round(top.y)}:${Math.round(right.x)}:${Math.round(bottom.y)}`
@@ -151,9 +190,9 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
   for (let a = 0; a < cells.length; a += 1) {
     for (let b = a + 1; b < cells.length; b += 1) {
       const one = cells[a]; const two = cells[b]
-      const sideBySide = (Math.abs(one.x1 - two.x0) <= tolerance || Math.abs(two.x1 - one.x0) <= tolerance)
+      const sideBySide = (Math.abs(one.x1 - two.x0) <= snap || Math.abs(two.x1 - one.x0) <= snap)
         && overlap(one.y0, one.y1, two.y0, two.y1) >= 0.6 * Math.min(one.y1 - one.y0, two.y1 - two.y0)
-      const stacked = (Math.abs(one.y1 - two.y0) <= tolerance || Math.abs(two.y1 - one.y0) <= tolerance)
+      const stacked = (Math.abs(one.y1 - two.y0) <= snap || Math.abs(two.y1 - one.y0) <= snap)
         && overlap(one.x0, one.x1, two.x0, two.x1) >= 0.6 * Math.min(one.x1 - one.x0, two.x1 - two.x0)
       if (sideBySide || stacked) cells[find(a)].group = find(b)
     }
@@ -243,14 +282,42 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
     if (mates.length >= 2) fields.push({ kind: 'checkbox', x: cell.x0, y: cell.y0, w, h: cell.y1 - cell.y0, source, confidence: 0.7 * trust })
   }
 
+  // ---- tables that are not closed all round ------------------------------------
+  const open = openTableFields({ rules, verticals: vAll, closed: cells, ink, textHeight: th, snap, width, height, source })
+  fields.push(...open.fields)
+  for (const rule of open.used) usedRule.add(rule)
+
+  // ---- check boxes printed as characters (☐) -----------------------------------------
+  for (const box of geo.boxes ?? []) fields.push({ kind: 'checkbox', x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0, source: 'text', confidence: 0.85 })
+
   // ---- rules to write on ------------------------------------------------------
+  // Grid lines of a chart: three or more rules of one length at one pitch with a drawing between them.
+  const chartRule = new Set<HSegment>()
+  {
+    const sorted = [...rules].filter((rule) => rule.x1 - rule.x0 >= 40).sort((a, b) => a.x0 - b.x0 || a.y - b.y)
+    const stacks: HSegment[][] = []
+    for (const rule of sorted) {
+      const stack = stacks.find((list) => Math.abs(list[0].x0 - rule.x0) <= 2.5 && Math.abs(list[0].x1 - rule.x1) <= 2.5)
+      if (stack) stack.push(rule)
+      else stacks.push([rule])
+    }
+    for (const stack of stacks) {
+      if (stack.length < 3) continue
+      stack.sort((a, b) => a.y - b.y)
+      let drawn = 0
+      for (let index = 1; index < stack.length; index += 1) {
+        if (ink.artIn(stack[index].x0 + 2, stack[index - 1].y + 1.5, stack[index].x1 - 2, stack[index].y - 1.5) > 0) drawn += 1
+      }
+      if (drawn * 2 >= stack.length - 1) for (const rule of stack) chartRule.add(rule)
+    }
+  }
   const need = Math.max(7.5, Math.min(13, th * 0.85))
   const candidates: HSegment[] = []
   for (const rule of hAll) {
     const length = rule.x1 - rule.x0
     if (length < (rule.text ? 18 : 22) || rule.t > 3.2) continue
     if (!rule.text) {
-      if (usedRule.has(rule)) continue
+      if (usedRule.has(rule) || chartRule.has(rule)) continue
       // Running head and foot rules.
       if ((rule.y < height * 0.085 || rule.y > height * 0.925) && length > width * 0.45) continue
       // A rule that meets a vertical stroke belongs to a frame, a table or an axis.
@@ -265,6 +332,7 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
     candidates.push(rule)
   }
 
+  const labelledLeft = (rule: HSegment) => ink.textIn(rule.x0 - 36, rule.y - th * 0.75 - 1, rule.x0 - 0.3, rule.y + 1.5) > 0
   // Stacks: rules of one length, one under the other at one distance, with nothing printed between them.
   const stacked = new Set<HSegment>()
   const slack = source === 'raster' ? 6 : 2.5
@@ -288,6 +356,8 @@ export const detectFields = (geo: PageGeometry, source: Extract<PdfFormSource, '
           && ink.any(rule.x0 + 1, column[index - 1].y + 1.6, rule.x1 - 1, rule.y - 1.2) === 0
       }
       // Rules far apart for their length are separate blanks (the bars of fractions to fill in), not ruled paper.
+      // So are rules that each have their own label in front ("12 + 19 = ____" over "144 : 12 = ____").
+      if (labelledLeft(column[start]) && labelledLeft(column[start + 1])) { start += 1; continue }
       if (gap >= 9 && gap <= 64 && column[start].x1 - column[start].x0 >= gap * 2.5) while (end < column.length && fits(end)) end += 1
       // Two rules alone are an answer area only when they are close; further apart they frame something.
       if (end - start === 2 && gap > 36) end = start + 1

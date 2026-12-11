@@ -1,10 +1,10 @@
 // Writes the "Formularfelder" fixtures to scripts/fixtures/pdf-form/: the PDFs and expected.json (the fields a
 // person would type into). The files are committed; run this again only when scripts/lib/pdf-form-fixtures.mjs changes.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { buildAcroFormPdf, buildNegativePdf, buildScanPdf, buildWorksheetPdf } from './lib/pdf-form-fixtures.mjs'
+import { buildAcroFormPdf, buildNegativePdf, buildScanPdf, buildTablesPdf, buildWorksheetPdf } from './lib/pdf-form-fixtures.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const out = join(root, 'scripts', 'fixtures', 'pdf-form')
@@ -16,7 +16,11 @@ const tidy = (field) => JSON.parse(JSON.stringify(field, (_key, value) => round(
 const expected = {}
 const scan = await buildScanPdf({ pdfjs, standardFontDataUrl })
 if (!scan) throw new Error('@napi-rs/canvas is needed to draw the scan fixture')
-for (const [name, fixture] of Object.entries({ worksheet: await buildWorksheetPdf(), negative: await buildNegativePdf(), acroform: await buildAcroFormPdf(), scan })) {
+// The ballot box characters of the tables fixture need a font that has U+2610.
+const ballotPath = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+if (!existsSync(ballotPath)) throw new Error(`${ballotPath} is needed to draw the tables fixture`)
+const tables = await buildTablesPdf({ ballotFont: readFileSync(ballotPath) })
+for (const [name, fixture] of Object.entries({ worksheet: await buildWorksheetPdf(), negative: await buildNegativePdf(), acroform: await buildAcroFormPdf(), scan, tables })) {
   writeFileSync(join(out, `${name}.pdf`), fixture.bytes)
   expected[name] = fixture.expected.map(tidy)
   console.log(`${name}.pdf ${fixture.bytes.length} bytes, ${fixture.expected.length} fields`)

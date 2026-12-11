@@ -22,7 +22,31 @@ export const pdfFormOpCodes = (ops: Record<string, number>): PdfFormOpCodes => {
 }
 
 export type PdfFormOperatorList = { fnArray: ArrayLike<number>; argsArray: ArrayLike<unknown> }
-export type PdfFormTextItem = { str: string; transform: ArrayLike<number>; width: number; height: number; fontName?: string }
+/** `dingbats`: the item is set in a symbol font of boxes and marks (Wingdings, Zapf Dingbats), see pdfFormDingbatFonts. */
+export type PdfFormTextItem = { str: string; transform: ArrayLike<number>; width: number; height: number; fontName?: string; dingbats?: boolean }
+
+/** Fonts whose letters and private-use codes are pictures (check boxes among them). Symbol is not one of them. */
+const DINGBAT_FONT = /wingding|dingbat|webding/iu
+
+/** The page's fonts as pdf.js keeps them once the operator list is loaded (`page.commonObjs`). */
+export type PdfFormFontObjects = { has: (id: string) => boolean; get: (id: string) => unknown }
+
+/** Font ids (the `fontName` of text items) that are dingbat fonts, read from the real font names. */
+export const pdfFormDingbatFonts = (objects: PdfFormFontObjects | null | undefined, ids: Iterable<string | undefined>): Set<string> => {
+  const found = new Set<string>()
+  if (!objects) return found
+  for (const id of new Set(ids)) {
+    if (!id) continue
+    try {
+      if (!objects.has(id)) continue
+      const font = objects.get(id) as { name?: unknown } | null
+      if (typeof font?.name === 'string' && DINGBAT_FONT.test(font.name)) found.add(id)
+    } catch {
+      // A font that is not loaded (yet) is not taken for a dingbat font.
+    }
+  }
+  return found
+}
 
 /** Advance widths (em) of the glyphs a page shows, per font name, so underscores inside a text item can be placed. */
 export type PdfFormGlyphWidths = Record<string, Record<string, number>>
@@ -109,6 +133,17 @@ const fallbackAdvance = (char: string): number => {
   return 0.52
 }
 
+/**
+ * Empty check boxes typed as characters: ballot box, white squares, shadowed squares. Ticked ones (☑, ☒) are
+ * already filled in. In a dingbat font the boxes come out as plain letters or private-use codes (Zapf Dingbats
+ * o, q, r; Wingdings o, q, r, ¨ or U+F06F, U+F071, U+F072, U+F0A8). Only there: in Symbol the same codes are ο, θ
+ * and ♦, and an "o" is a letter everywhere else.
+ */
+const BALLOT = new Set(['☐', '□', '▢', '◻', '⬜', '❏', '❐', '❑', '❒'])
+const DINGBAT_BALLOT = new Set(['o', 'q', 'r', '\u00A8', '\uF06F', '\uF071', '\uF072', '\uF0A8'])
+
+const PLACEHOLDER = /^\s*(?:\?|…|\.{2,3})\s*$/u
+
 const LEADER = /_{3,}|(?:_ ){3,}_?|[.…]{4,}|(?:\. ){4,}\.?/gu
 
 export type VectorGeometry = PageGeometry & {
@@ -122,6 +157,7 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   const ink = new Occupancy(width, height)
   const h: HSegment[] = []
   const v: VSegment[] = []
+  const boxes: NonNullable<PageGeometry['boxes']> = []
   let overflow = false
   let scanLike = false
   const base = Array.from(input.base).slice(0, 6) as Matrix
@@ -334,6 +370,8 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   for (const item of input.text) {
     const str = typeof item.str === 'string' ? item.str : ''
     if (!str.trim() || !(item.width > 0)) continue
+    // A lone question mark or ellipsis (a table cell "?") is a placeholder: the place is still blank.
+    if (PLACEHOLDER.test(str)) continue
     const t = item.transform
     const [ox, oy] = applyMatrix(base, Number(t[4]), Number(t[5]))
     const alongLength = Math.hypot(Number(t[0]), Number(t[1])) || 1
@@ -364,6 +402,13 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
       while (to > from && !chars[to - 1].trim()) to -= 1
       if (to > from) ink.markText(ox + offsets[from], oy - size * 0.72, ox + offsets[to], oy + size * 0.12)
     }
+    chars.forEach((char, index) => {
+      if (!(BALLOT.has(char) || (item.dingbats && DINGBAT_BALLOT.has(char))) || boxes.length >= 400) return
+      // The square of a ballot box is about 0.72 em, centred in its advance, standing on the baseline.
+      const side = size * 0.72
+      const middle = ox + (offsets[index] + offsets[index + 1]) / 2
+      boxes.push({ x0: middle - side / 2, y0: oy - side, x1: middle + side / 2, y1: oy })
+    })
     let cursor = 0
     LEADER.lastIndex = 0
     for (let match = LEADER.exec(str); match; match = LEADER.exec(str)) {
@@ -387,5 +432,5 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   heights.sort((left, right) => left - right)
   const textHeight = heights.length ? Math.max(6, Math.min(24, heights[Math.floor(heights.length / 2)])) : 11
 
-  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow }
+  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow, boxes }
 }
