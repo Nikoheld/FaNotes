@@ -202,18 +202,18 @@ fun homeworkTasksFromApiJson(json: String): List<HomeworkTask>? = try {
 fun serializeHomeworkMarkdown(document: HomeworkDocument): String {
     val tasks = document.tasks.joinToString(",\n") { task ->
         buildString {
-            append("""{"id":${json(task.id)},"title":${json(task.title)},"notes":${json(task.notes)}""")
-            append(""","subject":${json(task.subject)},"dueDate":${task.dueDate?.let(::json) ?: "null"}""")
-            append(""","dueTime":${task.dueTime?.let(::json) ?: "null"},"done":${task.done}""")
-            append(""","kind":${json(task.kind)},"priority":${json(task.priority)}""")
-            append(""","createdAt":${json(task.createdAt)},"updatedAt":${json(task.updatedAt)}""")
+            append("""{"id":${jsonSafe(task.id)},"title":${jsonSafe(task.title)},"notes":${jsonSafe(task.notes)}""")
+            append(""","subject":${jsonSafe(task.subject)},"dueDate":${task.dueDate?.let(::jsonSafe) ?: "null"}""")
+            append(""","dueTime":${task.dueTime?.let(::jsonSafe) ?: "null"},"done":${task.done}""")
+            append(""","kind":${jsonSafe(task.kind)},"priority":${jsonSafe(task.priority)}""")
+            append(""","createdAt":${jsonSafe(task.createdAt)},"updatedAt":${jsonSafe(task.updatedAt)}""")
             append(homeworkTaskTailJson(task))
             append("}")
         }
     }
-    val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { json(it) }}]"""
+    val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { jsonSafe(it) }}]"""
     val tombstones = sanitizeHomeworkTombstones(document.deletedTasks)
-    val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${json(it.id)},"deletedAt":${json(it.deletedAt)}}""" }}]"""
+    val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${jsonSafe(it.id)},"deletedAt":${jsonSafe(it.deletedAt)}}""" }}]"""
     return """
         |# Hausaufgaben
         |

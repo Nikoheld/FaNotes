@@ -126,4 +126,22 @@ class HomeworkLessonTest {
         assertEquals(lessonA, back.lesson)
         assertEquals(future, back.extra)
     }
+
+    @Test
+    fun titleAndNotesWithCommentEndersNeverBreakTheNote() {
+        val task = HomeworkTask("t4", "Kapitel 3 --> 4", notes = "siehe --> S. 5 <!-- x", subject = "M --> N", createdAt = "c", updatedAt = "u")
+        val saved = serializeHomeworkMarkdown(HomeworkDocument(listOf(task), listOf("p-->1")))
+        assertEquals(1, Regex("-->").findAll(saved.substringAfter("<!-- fanotes-homework-v1")).count(), saved)
+        val ready = loadHomeworkMarkdown(saved) as NoteMarkdownLoad.Ready
+        assertEquals(task, ready.document.tasks.single())
+        assertEquals(listOf("p-->1"), ready.document.publishedIds)
+        assertEquals(saved, serializeHomeworkMarkdown(ready.document))
+    }
+
+    @Test
+    fun anOldFileWithoutCommentEndersReadsAndWritesByteIdentically() {
+        val old = serializeHomeworkMarkdown(HomeworkDocument(listOf(HomeworkTask("t5", "Alt", notes = "a\nb", subject = "Fach", dueDate = "2026-12-14", createdAt = "c", updatedAt = "u"))))
+        assertEquals(old, serializeHomeworkMarkdown(parseHomeworkMarkdown(old)))
+        assertTrue(!old.contains("u003e"))
+    }
 }
