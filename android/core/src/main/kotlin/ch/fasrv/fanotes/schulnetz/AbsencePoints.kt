@@ -100,6 +100,26 @@ private fun cellLines(cell: Element): List<String> =
 
 private fun pointsNumber(raw: String): Double? = POINTS.find(cleanText(raw).replace(" ", ""))?.value?.replace(',', '.')?.toDoubleOrNull()
 
+/** Cell text without the hidden `.mdl-tooltip` Schulnetz puts after some values. */
+private fun textWithoutTooltips(cell: Element): String {
+    if (cell.selectFirst(".mdl-tooltip") == null) return cleanText(cell.text())
+    val copy = cell.clone()
+    copy.select(".mdl-tooltip").remove()
+    return cleanText(copy.text())
+}
+
+private data class BookedLesson(val order: String, val from: String, val to: String, val course: String)
+
+private val BOOKED_LESSON = Regex("""^(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s*von\s+(\d{1,2}:\d{2})\s+bis\s+(\d{1,2}:\d{2})(?:\s*,\s*(.+))?$""", RegexOption.IGNORE_CASE)
+
+/** One line of a booked absence's tooltip: "03.11.2026, von 08:00 bis 08:45, mat 2.1". */
+private fun bookedLesson(line: String): BookedLesson? {
+    val match = BOOKED_LESSON.find(cleanText(line)) ?: return null
+    val (d, m, y, from, to) = match.destructured
+    val start = clockOf(from)
+    return BookedLesson("$y-${m.padStart(2, '0')}-${d.padStart(2, '0')} ${start.padStart(5, '0')}", start, clockOf(to), cleanText(match.groupValues[6]))
+}
+
 /** Later rows with the same id get -2, -3 ... so a double lesson reported twice stays two rows. */
 private fun distinctIds(rows: List<SchoolAbsence>): List<SchoolAbsence> {
     val seen = mutableMapOf<String, Int>()
@@ -181,20 +201,23 @@ fun parseAbsenceStatement(html: String): AbsenceStatement? {
                 val shift = if (rowSpan > headerSpan) rowSpan - headerSpan else 0
                 fun cellAt(column: Int): Element? = laid.indexOfFirst { column >= it.start && column < it.start + it.span }.takeIf { it >= 0 }?.let { cells[it] }
                 val pointsCell = cellAt(point.start + shift)
-                val points = pointsCell?.let { pointsNumber(it.text()) }
-                    ?: cells.drop(2).mapNotNull { cell -> cleanText(cell.text()).takeIf { !SWISS_DATE.containsMatchIn(it) }?.let(::pointsNumber) }.lastOrNull()
+                // The points cell carries a hidden tooltip with the booked lessons ("03.11.2026, von 08:00 bis 08:45, mat 2.1");
+                // its dates are not points.
+                val points = pointsCell?.let { pointsNumber(textWithoutTooltips(it)) }
+                    ?: cells.drop(2).mapNotNull { cell -> textWithoutTooltips(cell).takeIf { !SWISS_DATE.containsMatchIn(it) }?.let(::pointsNumber) }.lastOrNull()
                 val reason = reasonColumn?.let { column ->
                     (column.start until column.start + column.span).mapNotNull { cellAt(it) }.distinct()
-                        .map { cleanText(it.text()) }.filter { it.isNotEmpty() }.joinToString(" · ")
+                        .map { textWithoutTooltips(it) }.filter { it.isNotEmpty() }.joinToString(" · ")
                 }.orEmpty()
                 val toText = cleanText(cells.getOrNull(1)?.text().orEmpty())
+                val lessons = row.select(".mdl-tooltip").flatMap(::cellLines).mapNotNull(::bookedLesson).sortedBy { it.order }
                 booked += SchoolAbsence(
                     id = stableId("abs", firstText, toText, reason),
                     dateFrom = day,
                     dateTo = swissDay(toText).ifEmpty { day },
-                    hourFrom = clockOf(firstText),
-                    hourTo = clockOf(toText),
-                    subject = "",
+                    hourFrom = clockOf(firstText).ifEmpty { lessons.firstOrNull()?.from.orEmpty() },
+                    hourTo = clockOf(toText).ifEmpty { lessons.lastOrNull()?.to.orEmpty() },
+                    subject = lessons.map { it.course }.filter { it.isNotEmpty() }.distinct().joinToString(", "),
                     reason = reason,
                     excused = false,
                     acknowledged = true,
@@ -233,6 +256,48 @@ fun readAbsenceStatement(html: String): PageRead<AbsenceStatement> {
     val rows = parseAbsencesPage(html).ifEmpty { parseAbsencesByHeader(html) }
     if (rows.isNotEmpty() || html.contains("Datum von")) return PageRead(AbsenceStatement(rows, read = true), null)
     return PageRead(AbsenceStatement(emptyList()), "Absenzen: Seite geladen, aber nicht lesbar", html)
+}
+
+/** One row of the start page's "Absenzen" card: an absence that still needs an excuse, and until when. */
+data class ExcuseDeadline(val dateFrom: String, val dateTo: String, val until: String)
+
+/**
+ * The start page (pageid 1) lists the absences still to be excused in a table "Abwesend von | Abwesend bis |
+ * Entschuldigen bis". The Absenzen page has no deadline column, so this is the only place Schulnetz shows it.
+ */
+fun parseStartExcuseDeadlines(html: String): List<ExcuseDeadline> {
+    if (html.isBlank()) return emptyList()
+    val doc = Jsoup.parse(html)
+    val found = mutableListOf<ExcuseDeadline>()
+    for (table in doc.select("table")) {
+        val rows = ownRows(table)
+        val headerRow = rows.firstOrNull { row -> ownCellsOf(row, table).any { it.tagName() == "th" } } ?: continue
+        val labels = ownCellsOf(headerRow, table).map { foldAbsenceLabel(it.text()) }
+        val fromAt = labels.indexOf("abwesend von")
+        val toAt = labels.indexOf("abwesend bis")
+        val untilAt = labels.indexOfFirst { it.startsWith("entschuldigen bis") }
+        if (fromAt < 0 || untilAt < 0) continue
+        for (row in rows.dropWhile { it != headerRow }.drop(1)) {
+            val cells = ownCellsOf(row, table).map { cleanText(it.text()) }
+            val from = swissDay(cells.getOrElse(fromAt) { "" })
+            val until = swissDay(cells.getOrElse(untilAt) { "" })
+            if (from.isEmpty() || until.isEmpty()) continue
+            found += ExcuseDeadline(from, swissDay(cells.getOrElse(toAt) { "" }).ifEmpty { from }, until)
+        }
+    }
+    return found
+}
+
+/** [absences] with the start page's excuse deadline on every unexcused absence of the same days that has none yet. */
+fun withExcuseDeadlines(absences: List<SchoolAbsence>, deadlines: List<ExcuseDeadline>): List<SchoolAbsence> {
+    if (deadlines.isEmpty()) return absences
+    return absences.map { absence ->
+        if (absence.excused || absence.excuseUntil.isNotBlank()) return@map absence
+        val from = swissDay(absence.dateFrom)
+        val to = swissDay(absence.dateTo).ifEmpty { from }
+        val match = deadlines.firstOrNull { it.dateFrom == from && it.dateTo == to } ?: return@map absence
+        absence.copy(excuseUntil = match.until)
+    }
 }
 
 /** [snapshot] with a statement read from the Absenzen page. An unread page keeps what was there. */

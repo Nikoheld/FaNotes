@@ -42,10 +42,19 @@ private fun teacherSection(html: String, label: Regex, other: Regex): List<Strin
         Regex("""</div\b""", OPTS).find(rest)?.range?.first,
     )
     if (stops.isNotEmpty()) rest = rest.substring(0, stops.min())
-    return SECTION_BREAK.replace(rest, "\n").split('\n')
-        .map { teacherText(it).take(TEACHER_ABSENCE_MAX_CHARS).trim() }
-        .filter { it.isNotEmpty() }
-        .take(TEACHER_ABSENCE_MAX_ENTRIES)
+    val entries = mutableListOf<String>()
+    for (piece in SECTION_BREAK.replace(rest, "\n").split('\n')) {
+        val entry = teacherText(piece).trim()
+        if (entry.isEmpty()) continue
+        // Schulnetz writes a teacher's note on the next line of the same paragraph: "Name<br>(ab 10.15 Uhr: …)".
+        // It belongs to that teacher and is not another one.
+        if (entry.startsWith("(") && entries.isNotEmpty()) {
+            entries[entries.lastIndex] = "${entries.last()} $entry".take(TEACHER_ABSENCE_MAX_CHARS).trim()
+        } else if (entries.size < TEACHER_ABSENCE_MAX_ENTRIES) {
+            entries += entry.take(TEACHER_ABSENCE_MAX_CHARS).trim()
+        }
+    }
+    return entries
 }
 
 /**

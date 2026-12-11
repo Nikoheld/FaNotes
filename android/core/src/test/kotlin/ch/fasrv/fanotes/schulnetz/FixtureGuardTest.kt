@@ -28,6 +28,10 @@ class FixtureGuardTest {
             "stundenplan-5141.html",
             "pruefungsplan-5141.html",
             "terminliste-alle.html",
+            "absenzen-aksa-5141.html",
+            "start-5141.html",
+            "terminliste-5141.html",
+            "kontoauszug-5141.html",
         )
         for (name in names) {
             val html = checkNotNull(javaClass.getResource("/schulnetz/$name")) { name }.readText()
