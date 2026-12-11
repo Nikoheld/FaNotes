@@ -42,6 +42,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Lernseite<
 <table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>
 <p><img id="local" src="bild.png" alt="Lokal"></p>
 <p><img id="remote" src="${origin}/remote.png" alt="Fern" onerror="document.body.setAttribute('data-ran', 'onerror')"></p>
+<p><img id="missing" src="${origin}/missing.png" alt="Fehlt"></p>
 <p><a id="ext" href="https://example.org/ziel">Externer Link</a></p>
 <iframe src="${origin}/frame"></iframe>
 <script>
@@ -112,7 +113,9 @@ try {
     }
   }, 'remote picture', 30_000).catch(() => null)
   ok('"Einmal laden" shows the remote picture', Boolean(reloaded))
-  ok('only the picture and the stylesheet were requested', JSON.stringify([...hits].sort()) === JSON.stringify(['/remote.css', '/remote.png']), JSON.stringify(hits))
+  ok('only the picture and the stylesheet were requested', JSON.stringify([...hits].sort()) === JSON.stringify(['/missing.png', '/remote.css', '/remote.png']), JSON.stringify(hits))
+
+  ok('an item that failed to load leaves a notice with the count', await page.locator('.html-file-blocked', { hasText: '1 externe Inhalte konnten nicht geladen werden' }).isVisible())
 
   // "Als Notiz übernehmen": a Markdown note next to the page, never over Seite.md.
   await page.locator('.html-file-action', { hasText: 'Als Notiz übernehmen' }).click()

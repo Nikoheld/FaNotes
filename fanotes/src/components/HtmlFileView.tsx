@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FilePlus2, Globe, LoaderCircle, ShieldAlert, X } from 'lucide-react'
 import { buildHtmlView, scanHtmlResources, type HtmlRemoteResult } from '../lib/htmlFile'
 import { uiFormat, uiText } from '../i18n'
@@ -21,6 +21,7 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState('')
   const [remote, setRemote] = useState<Map<string, HtmlRemoteResult> | null>(null)
+  const [remoteFailed, setRemoteFailed] = useState(0)
   const [busy, setBusy] = useState<'remote' | 'convert' | null>(null)
   const pathRef = useRef(path)
   pathRef.current = path
@@ -30,6 +31,7 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
     setLoaded(null)
     setError('')
     setRemote(null)
+    setRemoteFailed(0)
     const api = window.fanotes.htmlFile
     if (!api) { setError(uiText('HTML-Dateien lassen sich nur in der Desktop-App öffnen.', 'HTML files can only be opened in the desktop app.')); return undefined }
     void (async () => {
@@ -54,8 +56,9 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
     return () => { cancelled = true }
   }, [path])
 
-  const view = loaded ? buildHtmlView({ html: loaded.html, filePath: path, localImages: loaded.localImages, localStyles: loaded.localStyles, remote }) : null
-  const remoteItems = loaded ? scanHtmlResources(loaded.html, path).remote : []
+  // Both walk the whole page (up to 16 MB) with a DOMParser: only redo them when the page, its path or the loaded remote items change.
+  const view = useMemo(() => (loaded ? buildHtmlView({ html: loaded.html, filePath: path, localImages: loaded.localImages, localStyles: loaded.localStyles, remote }) : null), [loaded, path, remote])
+  const remoteItems = useMemo(() => (loaded ? scanHtmlResources(loaded.html, path).remote : []), [loaded, path])
 
   const loadRemoteOnce = useCallback(async () => {
     const api = window.fanotes.htmlFile
@@ -64,9 +67,16 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
     setBusy('remote')
     try {
       const results = await api.fetchRemote(remoteItems)
-      if (pathRef.current === asked) setRemote(new Map(results.filter((item) => item.ok).map((item) => [item.url, item])))
+      if (pathRef.current === asked) {
+        const okItems = results.filter((item) => item.ok)
+        setRemote(new Map(okItems.map((item) => [item.url, item])))
+        setRemoteFailed(Math.max(0, remoteItems.length - okItems.length))
+      }
     } catch {
-      if (pathRef.current === asked) setRemote(new Map())
+      if (pathRef.current === asked) {
+        setRemote(new Map())
+        setRemoteFailed(remoteItems.length)
+      }
     } finally {
       setBusy(null)
     }
@@ -96,6 +106,12 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
               {busy === 'remote' ? <LoaderCircle className="spin" size={13} aria-hidden="true" /> : null}
               {uiText('Einmal laden', 'Load once')}
             </button>
+          </span>
+        )}
+        {remote && remoteFailed > 0 && (
+          <span className="html-file-blocked" role="status">
+            <ShieldAlert size={14} aria-hidden="true" />
+            {uiFormat('{p1} externe Inhalte konnten nicht geladen werden', '{p1} external items could not be loaded', { p1: String(remoteFailed) })}
           </span>
         )}
         <span className="html-file-spacer" />
