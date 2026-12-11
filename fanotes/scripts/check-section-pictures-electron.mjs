@@ -69,8 +69,10 @@ const worksheet = (id, shade, placement) => {
     createdAt: at, updatedAt: at, textBoxes: [], placement, aspect: 0.75,
   }))
 }
-worksheet('ws1', 0x55, { x: 0.55, y: 0.2, width: 0.25 })
-worksheet('ws2', 0x99, { x: 0.55, y: 0.6, width: 0.25 })
+// A placement's y is in paper widths (the 900 px sheet width), the ink in fractions of the 2400 px sheet height.
+const paperWidths = (sheetFraction) => sheetFraction * H / 900
+worksheet('ws1', 0x55, { x: 0.55, y: paperWidths(0.2), width: 0.25 })
+worksheet('ws2', 0x99, { x: 0.55, y: paperWidths(0.55), width: 0.25 })
 const shots = process.env.SECTION_PICTURE_SHOTS || profile.temporary
 const readNote = () => parseFamd(fs.readFileSync(notePath, 'utf8')).payload
 const readSheet = (id) => JSON.parse(fs.readFileSync(path.join(sheets, `${id}.json`), 'utf8'))

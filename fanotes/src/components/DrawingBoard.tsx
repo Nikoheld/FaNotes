@@ -4593,6 +4593,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   /** Stand-ins for placed pictures, only while a section edit runs (`pictureStandIn`). */
   const pictureStandInsRef = useRef<InkStroke[]>([])
+  /** Layout px of the 0–1 sheet's height while those stand-ins are out (the paper lays the sheet out scaled). */
+  const pictureSheetLayoutRef = useRef(0)
   const forEachTrackedPoint = useCallback((visit: (point: StrokePoint) => void) => {
     const seen = new Set<StrokePoint>()
     // Undo and redo snapshots share stroke objects. Skipping a stroke already
@@ -6331,12 +6333,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pictureStandInsRef.current = []
     const paper = resolvePaperElement()
     if (!paper || paper.classList.contains('is-pdf-note')) return
+    // The bands are laid out as fractions of this box, so its height is the sheet's height in layout px.
+    // Measured even with no picture on show: an unfold may bring folded ones back.
+    const overlay = paper.querySelector<HTMLElement>('.lw-ink-sections')
+    const layoutHeight = overlay?.offsetHeight ?? 0
+    pictureSheetLayoutRef.current = layoutHeight > 0 ? layoutHeight / Math.max(1, sheetPx().height) : 0
     const pictures = readSheetPictures(paper)
-    if (!pictures.length) return
     const unit = sheetPictureUnitPx(paper)
-    const sheet = sheetPx()
-    if (!(unit > 0) || !(sheet.height > 0)) return
-    pictureStandInsRef.current = pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / sheet.height, picture.bottom * unit / sheet.height))
+    if (!pictures.length || !(unit > 0) || !(layoutHeight > 0)) return
+    pictureStandInsRef.current = pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight))
   }, [resolvePaperElement, sheetPx])
 
   /** The strokes a section plan looks at: the ink plus the pictures on show. */
@@ -6382,11 +6387,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const shown = [...before, ...live.filter((stroke) => pictureIdOf(stroke))]
     if (shown.length) {
       const unit = sheetPictureUnitPx(paper)
-      const sheet = sheetPx()
+      // Same layout scale as at the start: the sheet may have grown or shrunk by the edit, the scale did not.
+      const layoutHeight = sheetPx().height * pictureSheetLayoutRef.current
       const folded = new Set(hidden)
       for (const stroke of shown) {
         const id = pictureIdOf(stroke)!
-        if (!folded.has(id) && unit > 0) moves[id] = strokeTop(stroke) * sheet.height / unit
+        if (!folded.has(id) && unit > 0 && layoutHeight > 0) moves[id] = strokeTop(stroke) * layoutHeight / unit
       }
     }
     publishSectionPictures(paper, { moves, hidden })
