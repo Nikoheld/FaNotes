@@ -321,9 +321,10 @@ export class UserShareManager {
     const generation = this.generation
     const controller = new AbortController()
     this.abort = controller
+    const session = this.session
     void (async () => {
       try {
-        const response = await this.api.openEvents(this.session!, controller.signal)
+        const response = await this.api.openEvents(session, controller.signal)
         if (generation !== this.generation) return
         this.reconnect = RECONNECT_MIN_MS
         this.set({ live: true })
@@ -347,7 +348,8 @@ export class UserShareManager {
         }
       } catch (error) {
         if (controller.signal.aborted) return
-        if (error instanceof SyncApiError && error.unauthorized) return
+        // Signed out on the server: the engine drops the sign-in, which ends the shares too (no reconnect).
+        if (error instanceof SyncApiError && error.unauthorized) { void this.engine.sessionRejected(session); return }
       }
       if (generation !== this.generation || controller.signal.aborted) return
       this.set({ live: false })
@@ -500,7 +502,7 @@ export class UserShareManager {
         if (view.role === 'recipient' && view.status === 'accepted') void this.syncShare(view.id)
       }
     } catch (error) {
-      if (error instanceof SyncApiError && error.unauthorized) return
+      if (error instanceof SyncApiError && error.unauthorized) { void this.engine.sessionRejected(session); return }
       if (generation === this.generation) this.set({ error: error instanceof Error ? error.message : 'Freigaben konnten nicht geladen werden.' })
     }
   }
@@ -612,7 +614,7 @@ export class UserShareManager {
         void this.refresh()
         return
       }
-      if (error instanceof SyncApiError && error.unauthorized) return
+      if (error instanceof SyncApiError && error.unauthorized) { void this.engine.sessionRejected(session); return }
       this.patchView(id, { problem: error instanceof Error ? error.message : 'Diese Freigabe konnte nicht abgeglichen werden.' })
     }
   }

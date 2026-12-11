@@ -479,6 +479,7 @@
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
     "check:sync-case-collision": "node scripts/check-sync-case-collision.mjs",
     "check:sync-stop": "node scripts/check-sync-stop.mjs",
+    "check:sync-refusals": "node scripts/check-sync-refusals.mjs",
     "check:sync-stress": "node scripts/check-sync-stress.mjs",
     "check:sync-all-notes": "node scripts/check-sync-all-notes.mjs",
     "check:sync-excluded-sidecars": "node scripts/check-sync-excluded-sidecars.mjs",

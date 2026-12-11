@@ -1974,6 +1974,7 @@
   "Der Sync-Server hat einen internen Fehler.": "Il server di sincronizzazione ha un errore interno.",
   "Der Sync-Server ist nicht erreichbar.": "Il server di sincronizzazione non è raggiungibile.",
   "Der Sync-Server lässt die Umwandlung noch nicht zu.": "Il server di sincronizzazione non consente ancora la conversione.",
+  "Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.": "Il server di sincronizzazione rifiuta ripetutamente questa versione (conflitto con la versione sul server). Resta su questo dispositivo e verrà inviata di nuovo solo dopo la prossima modifica o una nuova versione dal server.",
   "Der Sync-Server meldete keinen Stand des Uploads.": "Il server di sincronizzazione non ha comunicato lo stato del caricamento.",
   "Der Sync-Zustand ist ungültig.": "Lo stato della sincronizzazione non è valido.",
   "Der Term behält denselben Wert.": "Il termine mantiene lo stesso valore.",

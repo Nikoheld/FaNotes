@@ -232,6 +232,14 @@ const THROTTLE_RETRY_MS = 20_000
 const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
 const MAX_SKIPPED = 1000
+/** How old the known .fanote migration state may be for the callers that poll it (GET /formats/fanote). */
+export const FANOTE_VIEW_MAX_AGE_MS = 60_000
+
+/** How often the same bytes from the same base are sent after the server refused them (409) without anything settling it. */
+const MAX_UPLOAD_REFUSALS = 2
+const TOMBSTONE_REFUSED_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.'
+const UPLOAD_REFUSED_MESSAGE = 'Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.'
+
 /** The per-file limit when the server has not told another one (`usage.maxFileBytes` of GET /account). */
 const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
 /** The largest limit honoured, whatever the server says (the host reads at most this much). */
@@ -870,6 +878,14 @@ export class SyncEngine {
 
   private fanoteView: FanoteFormatView | null = null
   private fanoteViewAt = 0
+  /** The GET /formats/fanote in flight, shared by every caller that asks meanwhile. */
+  private fanoteViewRequest: { session: SyncSession; promise: Promise<FanoteFormatView> } | null = null
+
+  private forgetFanoteView() {
+    this.fanoteView = null
+    this.fanoteViewAt = 0
+    this.fanoteViewRequest = null
+  }
 
   private noteFanoteView(view: FanoteFormatView | null | undefined) {
     if (!view || typeof view !== 'object' || typeof view.state !== 'string') return
@@ -877,23 +893,46 @@ export class SyncEngine {
     this.fanoteViewAt = Date.now()
   }
 
-  /** The account's migration state. Goes through this engine's API, so it carries the capability header. */
-  async fanoteFormatState(): Promise<FanoteFormatView> {
-    if (!this.session) throw new Error('Nicht angemeldet.')
-    const view = await this.api.fanoteFormatState(this.session)
-    this.noteFanoteView(view)
-    return view
+  /**
+   * The account's migration state. Goes through this engine's API, so it carries the capability header. Callers that
+   * ask often (the new-note policy, the archive gate, the sweeps) pass `maxAgeMs` and get the last answer while it is
+   * that young; everyone shares the request in flight, so one sync cycle asks the server once, not once per caller.
+   * A 401 signs out (see `sessionRejected`).
+   */
+  async fanoteFormatState(options: { maxAgeMs?: number } = {}): Promise<FanoteFormatView> {
+    const session = this.session
+    if (!session) throw new Error('Nicht angemeldet.')
+    const maxAgeMs = options.maxAgeMs ?? 0
+    if (maxAgeMs > 0 && this.fanoteView && Date.now() - this.fanoteViewAt <= maxAgeMs) return this.fanoteView
+    if (this.fanoteViewRequest?.session === session) return this.fanoteViewRequest.promise
+    const request = { session, promise: null as unknown as Promise<FanoteFormatView> }
+    request.promise = (async () => {
+      try {
+        const view = await this.api.fanoteFormatState(session)
+        if (this.session === session) this.noteFanoteView(view)
+        return view
+      } catch (error) {
+        if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
+        throw error
+      } finally {
+        if (this.fanoteViewRequest === request) this.fanoteViewRequest = null
+      }
+    })()
+    this.fanoteViewRequest = request
+    return request.promise
   }
 
   /** One migration step (claim, heartbeat, progress, release, done, abort, revert) with this engine's session and header. */
   async fanoteFormatStep(step: FanoteStep, body: { done?: number; total?: number } = {}): Promise<FanoteFormatView> {
-    if (!this.session) throw new Error('Nicht angemeldet.')
+    const session = this.session
+    if (!session) throw new Error('Nicht angemeldet.')
     try {
-      const view = await this.api.fanoteFormatStep(this.session, step, body)
+      const view = await this.api.fanoteFormatStep(session, step, body)
       this.noteFanoteView(view)
       return view
     } catch (error) {
       if (error instanceof SyncApiError) this.noteFanoteView(error.body?.fanote as FanoteFormatView | undefined)
+      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
       throw error
     }
   }
@@ -906,9 +945,7 @@ export class SyncEngine {
    */
   private async archivesAllowed(): Promise<boolean> {
     if (!this.session) return false
-    if (!this.fanoteView || Date.now() - this.fanoteViewAt > 60_000) {
-      try { await this.fanoteFormatState() } catch { /* the last known state, else no */ }
-    }
+    try { await this.fanoteFormatState({ maxAgeMs: FANOTE_VIEW_MAX_AGE_MS }) } catch { /* the last known state, else no */ }
     const view = this.fanoteView
     return Boolean(view && (view.gate || FANOTE_GATE_STATES.has(view.state)))
   }
@@ -1304,6 +1341,7 @@ export class SyncEngine {
     this.keys = await deriveSyncKeys(await importVaultSecret(fromBase64(secrets.vaultSecret)))
     this.vaultSecretBase64 = secrets.vaultSecret
     this.session = { accountId: secrets.accountId, deviceId: secrets.deviceId, token: secrets.token, expiresAt: secrets.expiresAt, email: secrets.email, username: secrets.username ?? null, credential: secrets.credential ?? 'password' }
+    this.forgetFanoteView()
     this.vaultId ??= await this.host.vaultId()
     this.state = parseState(await this.host.readState(this.vaultId), secrets.accountId)
     // A new session starts without the previous one's pause and without its unreadable-file reports.
@@ -1811,24 +1849,36 @@ export class SyncEngine {
     this.pendingBaseBytes = 0
     this.vaultSecretBase64 = null
     this.state = null
+    this.forgetFanoteView()
+    this.uploadRefusals.clear()
     // The pause belonged to this session. Whoever signs in next starts with an open gate.
     this.throttledUntil = 0
     this.newAccountHold = false
     this.unreadableLogged.clear()
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = null
-    // The writer stops after the base in hand (it sees no session); only then are the slots deleted, so a write
-    // that lands late cannot bring one back.
-    while (this.baseWriter) await this.baseWriter.catch(() => undefined)
-    await this.removeBaseSlots(await baseSlots)
-    await this.persistSecrets(null)
-    // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
-    // does not upload them there without asking.
-    if (this.host && this.vaultId && former) {
-      const marker = { ...emptyState(''), signedOutFrom: former }
-      await this.host.writeState(this.vaultId, JSON.stringify(marker))
+    if (this.debounce !== null) window.clearTimeout(this.debounce)
+    this.debounce = null
+    // The sign-in leaves the disk first: a restart (or a reload) while the cleanup below runs, or a step of it that
+    // fails, must not bring back a session the server refuses, and with it a round of refused requests on every start.
+    let failure: unknown = null
+    await this.persistSecrets(null).catch((error: unknown) => { failure = error })
+    try {
+      // The writer stops after the base in hand (it sees no session); only then are the slots deleted, so a write
+      // that lands late cannot bring one back.
+      while (this.baseWriter) await this.baseWriter.catch(() => undefined)
+      await this.removeBaseSlots(await baseSlots)
+      // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
+      // does not upload them there without asking.
+      if (this.host && this.vaultId && former) {
+        const marker = { ...emptyState(''), signedOutFrom: former }
+        await this.host.writeState(this.vaultId, JSON.stringify(marker))
+      }
+    } catch (error) {
+      failure ??= error
     }
     this.setState({ status: 'signed-out', account: null, info: null, progress: null, pausedUntil: null, pendingLocal: 0, trackedFiles: 0, heldRemote: 0, conflicts: [], openConflicts: 0, error: null, foreignVault: null })
+    if (failure) throw failure
   }
 
   /**
@@ -1840,14 +1890,17 @@ export class SyncEngine {
     if (!this.session) return null
     const current = this.snapshot.info
     if (options.onlyIfChanged && current && !this.accountStale && current.accountId === this.session.accountId && Date.now() - this.accountFetchedAt < ACCOUNT_MAX_AGE_MS) return current
+    const session = this.session
     try {
       this.accountStale = false
-      const info = await this.api.account(this.session)
+      const info = await this.api.account(session)
+      // Signed out (or into another account) meanwhile: these details belong to a session that is gone.
+      if (this.session !== session) return null
       this.accountFetchedAt = Date.now()
       this.setState({ info })
       return info
     } catch (error) {
-      if (error instanceof SyncApiError && error.unauthorized) await this.handleUnauthorized()
+      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
       throw error
     }
   }
@@ -1938,6 +1991,8 @@ export class SyncEngine {
 
   /** Legacy notes edited here that another device deleted (converted): kept back from the upload while their archive is here. */
   private readonly keptOverTombstone = new Set<string>()
+  /** Uploads the server refused (409), by path: which bytes from which base, and how often. See `MAX_UPLOAD_REFUSALS`. */
+  private readonly uploadRefusals = new Map<string, { key: string; count: number; reason?: string }>()
   private formatHeldVanished = new Set<string>()
 
   /**
@@ -1969,14 +2024,34 @@ export class SyncEngine {
     if (!this.host || !this.options) throw new Error('Sync steht in dieser Umgebung nicht zur Verfügung.')
   }
 
+  /** The sign-out after a 401 while it runs; every other 401 that arrives meanwhile waits for it instead of starting another. */
+  private signingOut: Promise<void> | null = null
+
+  /**
+   * The server refused `session` as signed out (401: expired, or ended on another device). The sign-in is dropped at
+   * once and nothing polls the server (sync cycles, account details, the .fanote state, shares) until the user signs in
+   * again; the signed-out state and its message are shown once, however many requests were refused. The server has no
+   * token refresh, so there is nothing to try first. A 401 for a session that was replaced meanwhile is ignored.
+   */
+  sessionRejected(session: SyncSession | null = this.session): Promise<void> {
+    if (this.signingOut) return this.signingOut
+    if (!session || this.session !== session) return Promise.resolve()
+    const run = this.handleUnauthorized().finally(() => { if (this.signingOut === run) this.signingOut = null })
+    this.signingOut = run
+    return run
+  }
+
   private async handleUnauthorized() {
     const reason = 'Die Anmeldung ist abgelaufen oder wurde von einem anderen Gerät beendet. Bitte erneut anmelden.'
     // A running cycle takes no further file: the session and the state it works on are gone.
     this.requestStop()
-    await this.forgetSession()
-    this.setState({ error: reason })
-    this.log('warn', reason)
-    this.options?.onSignedOut?.(reason)
+    try {
+      await this.forgetSession()
+    } finally {
+      this.setState({ error: reason })
+      this.log('warn', reason)
+      this.options?.onSignedOut?.(reason)
+    }
   }
 
   // ── Scheduling ──────────────────────────────────────────────────────────
@@ -2152,7 +2227,7 @@ export class SyncEngine {
         return
       }
       if (error instanceof SyncApiError && error.unauthorized) {
-        await this.handleUnauthorized()
+        await this.sessionRejected(session)
         return
       }
       if (error instanceof SyncApiError && error.formatRejected) {
@@ -3258,6 +3333,15 @@ export class SyncEngine {
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
     if (waiting) return this.holdUpload(entry.path, waiting)
+    // The same bytes from the same base were refused (409) before and nothing settled it: sending them again can only
+    // be refused again. They wait until the file changes here or a pull moves the base, and the file is listed with
+    // the reason instead of being sent on every cycle.
+    const refusalKey = `${id}:${base?.revision ?? 0}:${sha256}`
+    const refusals = this.uploadRefusals.get(entry.path)
+    if (refusals && refusals.key === refusalKey && refusals.count >= MAX_UPLOAD_REFUSALS) {
+      this.failures.set(entry.path, refusals.reason ?? UPLOAD_REFUSED_MESSAGE)
+      return 'held'
+    }
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
     let baseRevision = base?.revision ?? 0
     const blob = await this.encryptForUpload(entry.path, id, baseRevision, bytes, sha256)
@@ -3270,6 +3354,7 @@ export class SyncEngine {
       try {
         const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         this.cleared.delete(entry.path)
+        this.uploadRefusals.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
         this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
         this.state.files[entry.path] = {
@@ -3305,6 +3390,13 @@ export class SyncEngine {
           }
           throw error
         }
+        // A chunked upload's own refusals (offset, incomplete, chunk hash) are resumed, not settled: they do not count.
+        if (attempt === 0 && error.reason !== 'offset' && error.reason !== 'incomplete' && error.reason !== 'chunk-hash') {
+          const earlier = this.uploadRefusals.get(entry.path)
+          const count = earlier?.key === refusalKey ? earlier.count + 1 : 1
+          this.uploadRefusals.set(entry.path, { key: refusalKey, count })
+          if (count >= MAX_UPLOAD_REFUSALS) this.log('warn', `„${entry.path}“: ${UPLOAD_REFUSED_MESSAGE}`)
+        }
         const current = error.entry && error.entry.id === id ? error.entry : null
         // The server refused the body itself as empty or collapsed (it says so with reason 'guard'; older servers send
         // no reason and the base was current). Sending it again cannot help: keep this file beside the note and put
@@ -3320,6 +3412,16 @@ export class SyncEngine {
             }
           }
           if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard')
+          // A new file here under the name of a note deleted on the server: the server keeps refusing a much shorter
+          // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
+          // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
+          // It stays listed as not synced, and the same bytes are not sent again until they change.
+          if (current?.deleted) {
+            this.uploadRefusals.set(entry.path, { key: refusalKey, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
+            this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
+            this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+            return 'skipped'
+          }
           return 'skipped'
         }
         if (current?.deleted) {
@@ -3414,29 +3516,34 @@ export class SyncEngine {
     return this.uploadPath(stat, depth + 1)
   }
 
+  /**
+   * Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter note on
+   * top of the deleted one (its content stays in the server's history). The file stays here as it is and is not sent
+   * again until it changes; without this every cycle sent it (or downloaded the tombstone) again and got another 409.
+   */
+  private async keepBesideTombstone(entry: SyncScanEntry, id: string, revision: number, localBytes: Uint8Array): Promise<'skipped'> {
+    if (!this.state) return 'skipped'
+    const identityBytes = identitySyncBytes(entry.path, localBytes)
+    this.state.files[entry.path] = {
+      id,
+      revision,
+      sha256: await sha256Hex(canonicalSyncBytes(entry.path, localBytes)),
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
+      ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+    }
+    this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
+    this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+    return 'skipped'
+  }
+
   /** The blank (or, after a guard rejection, collapsed) local file is kept beside the note. The server copy is written back. */
   private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank'): Promise<'conflict' | 'skipped'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.pathBusy(entry.path)) return 'skipped'
     const download = await this.api.download(this.session, base.id)
-    if ('deleted' in download) {
-      // Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter
-      // note on top of the deleted one. The file stays here as it is and is not sent again until it changes; without
-      // this every cycle downloaded the tombstone again and reported a conflict.
-      const identityBytes = identitySyncBytes(entry.path, localBytes)
-      this.state.files[entry.path] = {
-        id: base.id,
-        revision: download.revision,
-        sha256: await sha256Hex(canonicalSyncBytes(entry.path, localBytes)),
-        size: entry.size,
-        mtimeMs: entry.mtimeMs,
-        ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
-      }
-      this.failures.set(entry.path, 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.')
-      this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
-      return 'skipped'
-    }
+    if ('deleted' in download) return this.keepBesideTombstone(entry, base.id, download.revision, localBytes)
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
@@ -3942,7 +4049,7 @@ export class SyncEngine {
         return { status: 'resolved' as const, message }
       } catch (error) {
         if (error instanceof SyncApiError && error.unauthorized) {
-          await this.handleUnauthorized()
+          await this.sessionRejected()
           throw new Error('Die Sync-Anmeldung ist abgelaufen. Melde dich erneut an; der Konflikt bleibt bis dahin bestehen.')
         }
         // A request cancelled here (vault switch, sign-out) is not a lost connection.
