@@ -340,6 +340,98 @@ try {
   assert.ok(near(select.moveInkSelection(stuck, [0], 0.1, 0)[0].points[1].x, 1.2))
   assert.ok(near(select.moveInkSelection(stuck, [0], -0.1, 0)[0].points[1].x, 1.1))
 
+  {
+    // Turning the selection: four quarter turns give back the same points, pressure and width stay, and the turn is
+    // measured on paper (x in page widths, y in page heights) so nothing is squashed.
+    const aspect = 1273 / 900
+    const word = [
+      { id: 'w1', baseWidth: 6, points: [{ x: 0.3, y: 0.3, pressure: 0.2, t: 1 }, { x: 0.4, y: 0.32, pressure: 0.8, t: 9 }] },
+      { id: 'w2', baseWidth: 3, points: [{ x: 0.35, y: 0.28, pressure: 0.5, t: 12 }, { x: 0.36, y: 0.35, pressure: 0.6, t: 20 }] },
+      { id: 'other', points: [{ x: 0.8, y: 0.8 }] },
+    ]
+    const pivot = { x: 0.35, y: 0.315 }
+    let turning = word
+    for (let quarter = 0; quarter < 4; quarter += 1) {
+      const plan = select.planInkRotation(turning, [0, 1], pivot.x, pivot.y, 90, aspect)
+      assert.ok(plan && plan.dx === 0 && plan.dy === 0, 'a quarter turn in the middle of the page needs no shift')
+      turning = select.rotateInkSelection(turning, turning, [0, 1], plan, aspect)
+      if (quarter === 0) {
+        // Clockwise on screen: the point right of the pivot goes below it, by the same distance on paper.
+        const right = turning[0].points[1]
+        assert.ok(near(right.x, pivot.x - (0.32 - pivot.y) * aspect), 'x after a quarter turn')
+        assert.ok(near((right.y - pivot.y) * aspect, 0.4 - pivot.x), 'y after a quarter turn is aspect-correct')
+        const lengthBefore = Math.hypot(0.1, 0.02 * aspect)
+        const p0 = turning[0].points[0]
+        assert.ok(near(Math.hypot(right.x - p0.x, (right.y - p0.y) * aspect), lengthBefore), 'a turn keeps the length on paper')
+        assert.equal(turning[2], word[2], 'unselected strokes stay the same objects')
+      }
+    }
+    for (let index = 0; index < 2; index += 1) {
+      word[index].points.forEach((point, k) => {
+        const back = turning[index].points[k]
+        assert.ok(near(back.x, point.x) && near(back.y, point.y), 'four quarter turns give back the points')
+        assert.equal(back.pressure, point.pressure)
+        assert.equal(back.t, point.t)
+      })
+      assert.equal(turning[index].baseWidth, word[index].baseWidth)
+    }
+    const half = select.rotateInkSelection(word, word, [0, 1], select.planInkRotation(word, [0, 1], pivot.x, pivot.y, 180, aspect), aspect)
+    const ninety = select.rotateInkSelection(word, word, [0, 1], select.planInkRotation(word, [0, 1], pivot.x, pivot.y, 90, aspect), aspect)
+    const twoQuarters = select.rotateInkSelection(ninety, ninety, [0, 1], select.planInkRotation(ninety, [0, 1], pivot.x, pivot.y, 90, aspect), aspect)
+    assert.ok(half[0].points.every((point, k) => near(point.x, twoQuarters[0].points[k].x) && near(point.y, twoQuarters[0].points[k].y)), 'two quarter turns make a half turn')
+    const back = select.rotateInkSelection(ninety, ninety, [0, 1], select.planInkRotation(ninety, [0, 1], pivot.x, pivot.y, -90, aspect), aspect)
+    assert.ok(back[1].points.every((point, k) => near(point.x, word[1].points[k].x) && near(point.y, word[1].points[k].y)), '-90 undoes 90')
+    // A free angle keeps distances on paper too.
+    const free = select.rotateInkSelection(word, word, [0], select.planInkRotation(word, [0], pivot.x, pivot.y, 37, aspect), aspect)
+    const paperLength = (stroke) => Math.hypot(stroke.points[1].x - stroke.points[0].x, (stroke.points[1].y - stroke.points[0].y) * aspect)
+    assert.ok(near(paperLength(free[0]), paperLength(word[0])), 'a free turn keeps the length on paper')
+    // Clamp: a turn that pushes ink over an edge shifts the whole selection back, without squashing it.
+    const atEdge = [{ id: 'bar', points: [{ x: 0.9, y: 0.02 }, { x: 0.98, y: 0.02 }] }]
+    const edgePlan = select.planInkRotation(atEdge, [0], 0.94, 0.02, 90, aspect)
+    assert.ok(edgePlan && edgePlan.dy > 0 && edgePlan.dx === 0, 'a turn over the top edge shifts down')
+    const edgeTurned = select.rotateInkSelection(atEdge, atEdge, [0], edgePlan, aspect)
+    const ys = edgeTurned[0].points.map((point) => point.y)
+    assert.ok(near(Math.min(...ys), 0), 'the shifted selection touches the edge')
+    assert.ok(near((Math.max(...ys) - Math.min(...ys)) * aspect, 0.08), 'the turned bar keeps its length (not squashed)')
+    assert.ok(edgeTurned[0].points.every((point) => near(point.x, 0.94)))
+    // A selection that cannot fit the page width once turned is refused.
+    const tall = [{ id: 'tall', points: [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 1.5 }] }]
+    assert.equal(select.planInkRotation(tall, [0], 0.5, 1, 90, aspect), null)
+    // A symbol or figure stamp turns with the ink; a function graph keeps its axes upright.
+    const stamps = [
+      { id: 'star', symbolId: 'star', symbolRotation: 170, points: [{ x: 0.5, y: 0.5 }] },
+      { id: 'fig', figureId: 'triangle', points: [{ x: 0.6, y: 0.5 }] },
+      { id: 'graph', graphExpression: 'x', symbolRotation: 0, points: [{ x: 0.55, y: 0.6 }] },
+    ]
+    const turnedStamps = select.rotateInkSelection(stamps, stamps, [0, 1, 2], select.planInkRotation(stamps, [0, 1, 2], 0.55, 0.55, 30, aspect), aspect)
+    assert.equal(turnedStamps[0].symbolRotation, -160, 'stamp rotation wraps into -180..180')
+    assert.equal(turnedStamps[1].symbolRotation, 30)
+    assert.equal(turnedStamps[2].symbolRotation, 0)
+    assert.equal(select.snapInkAngle(22), 15)
+    assert.equal(select.snapInkAngle(23), 30)
+    assert.equal(select.snapInkAngle(-176), 180)
+    assert.equal(select.normalizeInkAngle(270), -90)
+    // The board turns about the middle of the box that includes a figure's drawn extent. Android computes the same
+    // pivot and points (SelectionRotateTest.aFigureTurnsAboutTheSameBoxAsOnTheDesktop pins these numbers).
+    const stampModule = await server.ssrLoadModule('/src/lib/inkStamp.ts')
+    const withFigure = [
+      { points: [{ x: 0.30, y: 0.30 }, { x: 0.42, y: 0.33 }], baseWidth: 4 },
+      { points: [{ x: 0.5, y: 0.36 }], baseWidth: 120, symbolRotation: 30, figureLineWidth: 3, figureId: 'triangle',
+        figurePaths: ['M4 12a8 8 0 1 0 16 0', 'M3 3C6 9 18 9 21 3', 'M2 20Q12 14 22 21', 'M5 5h4v6H5z'] },
+    ]
+    const figureBox = select.boundsOfInkIndexes(withFigure, [0, 1], (stroke) => stampModule.inkStampExtent(stroke, { width: 900, height: 1273 }))
+    const pivotX = figureBox.x + figureBox.width / 2
+    const pivotY = figureBox.y + figureBox.height / 2
+    assert.ok(Math.abs(pivotX - 0.4349839684279443) < 1e-12 && Math.abs(pivotY - 0.355715295824941) < 1e-12, `pivot ${pivotX},${pivotY}`)
+    const figureTurned = select.rotateInkSelection(withFigure, withFigure, [0, 1], select.planInkRotation(withFigure, [0, 1], pivotX, pivotY, 90, aspect), aspect)
+    const pinned = [[[0.5137901590781109, 0.2602827965435978], [0.47135682574477744, 0.34512175962293795]], [[0.4289234924114442, 0.40168106834249806]]]
+    pinned.forEach((points, index) => points.forEach(([x, y], k) => {
+      assert.ok(Math.abs(figureTurned[index].points[k].x - x) < 1e-12 && Math.abs(figureTurned[index].points[k].y - y) < 1e-12, 'figure turn matches Android')
+    }))
+    assert.equal(figureTurned[1].symbolRotation, 120)
+    assert.ok(near(select.inkAngleAt(0.6, 0.5, 0.5, 0.5, aspect), 0) && near(select.inkAngleAt(0.5, 0.6, 0.5, 0.5, aspect), 90))
+  }
+
   // Figures from the figure library (and art symbols, graphs) are stamps: ONE point drawn at a size (`baseWidth`
   // source px, a 24x24 icon box), with a line of `figureLineWidth` page units. Regression (owner, 2026-12-10):
   // the grips only moved that point, so a figure never got bigger or smaller, and the box hugged its centre point.

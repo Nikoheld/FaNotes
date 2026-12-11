@@ -1013,7 +1013,14 @@ export type FaNotesApi = {
   importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean; pdf?: Uint8Array }) => Promise<OfficeImportResult>
   readOfficeSource?: (pdfRelativePath: string) => Promise<OfficeSourceStatus | null>
   /** Saves edited PDF bytes (page subset / new order) as a new PDF note. Desktop only. */
-  importDroppedFile?: (payload: { name: string; bytes: Uint8Array; parentPath?: string }) => Promise<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }>
+  importDroppedFile?: (payload: { name: string; bytes: Uint8Array; parentPath?: string }) => Promise<{ relativePath: string; kind: 'pdf' | 'note' | 'office' | 'html' }>
+  /** Desktop only: web pages in the vault (read-only view, "Als Notiz übernehmen"); see src/lib/htmlFile.ts. */
+  htmlFile?: {
+    read: (relativePath: string) => Promise<string>
+    readStylesheet: (relativePath: string) => Promise<string>
+    fetchRemote: (items: Array<{ url: string; kind: 'image' | 'css' }>) => Promise<Array<{ url: string; ok: boolean; dataUrl?: string; css?: string }>>
+    storeImage: (source: { path: string } | { dataUrl: string }) => Promise<{ relativePath: string }>
+  }
   createPdfNoteFromBytes?: (payload: { bytes: Uint8Array; name: string; parentPath?: string }) => Promise<CreateResult>
   /** Asks for a OneNote file, converts it and returns the page tree to choose from (null when cancelled). */
   importOneNote: () => Promise<OneNoteScan | null>
@@ -1310,7 +1317,7 @@ declare global {
 }
 
 export type ImportFilesOutcome = {
-  imported: Array<{ name: string; relativePath: string; kind: 'pdf' | 'note' | 'office' | 'image' }>
+  imported: Array<{ name: string; relativePath: string; kind: 'pdf' | 'note' | 'office' | 'image' | 'html' }>
   skipped: Array<{ name: string }>
   failed: Array<{ name: string; reason: string }>
   /** Number of .fanote files that were opened. */

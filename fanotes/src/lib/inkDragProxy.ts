@@ -117,6 +117,11 @@ export type InkDragProxy = {
    * size in short slices (throttled) and swapped in, so the ink never stays a magnified bitmap.
    */
   scale: (anchorX: number, anchorY: number, scaleX: number, scaleY: number) => void
+  /**
+   * Turns the bitmap by `degrees` (clockwise on screen) about the page point (centerX, centerY), then shifts it by
+   * (dx, dy) page units. A turn never magnifies, so the painted bitmap is only moved by CSS.
+   */
+  rotate: (centerX: number, centerY: number, degrees: number, dx: number, dy: number) => void
   /** Stops repainting (the drag ended); the bitmap on screen stays. */
   freeze: () => void
   dispose: () => void
@@ -236,10 +241,16 @@ export const createInkDragProxy = (options: InkDragProxyOptions): InkDragProxy |
   let frozen = false
   let changedAt = 0
   let shift = { dx: 0, dy: 0 }
+  let turn: { centerX: number; centerY: number; degrees: number; dx: number; dy: number } | null = null
 
   const applyTransform = () => {
     const layer = current as Layer
     const { canvas } = layer
+    if (turn) {
+      canvas.style.transformOrigin = `${(turn.centerX - layer.left) * cssWidth}px ${(turn.centerY - layer.top) * cssHeight}px`
+      canvas.style.transform = `translate(${turn.dx * cssWidth}px, ${turn.dy * cssHeight}px) rotate(${turn.degrees}deg)`
+      return
+    }
     if (target === IDENTITY && !shift.dx && !shift.dy) { canvas.style.transform = ''; return }
     if (target === IDENTITY) {
       canvas.style.transformOrigin = '0 0'
@@ -302,6 +313,10 @@ export const createInkDragProxy = (options: InkDragProxyOptions): InkDragProxy |
       applyTransform()
       if (!visible || frozen) return
       if (!frame && (pending || proxyOff((current as Layer).baked, target) > PROXY_SETTLED_OFF)) frame = requestAnimationFrame(pump)
+    },
+    rotate: (centerX, centerY, degrees, dx, dy) => {
+      turn = { centerX, centerY, degrees, dx, dy }
+      applyTransform()
     },
     freeze: () => {
       frozen = true

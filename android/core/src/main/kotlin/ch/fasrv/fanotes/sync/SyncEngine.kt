@@ -25,7 +25,11 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,6 +61,23 @@ const val TRANSIENT_VISIBLE_FAILURES = 3
 const val TRANSIENT_VISIBLE_AFTER_MS = 120_000L
 val TRANSIENT_RETRY_BACKOFF_MS = listOf(5_000L, 15_000L, 45_000L)
 const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+
+/**
+ * A file whose ciphertext is larger than this is not downloaded inside the sync cycle: the cycle finishes with the
+ * notes (and reports "synced"), and the file follows in the background, streamed to disk and resumable
+ * ([SyncEngineOptions.downloadDirectory]). Smaller files keep the in-memory path with its merges.
+ */
+const val LARGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
+
+/** How long a background job (WorkManager, at most 10 minutes) waits for large downloads after its cycle. */
+const val BACKGROUND_DOWNLOAD_WAIT_MS = 8L * 60_000L
+
+/**
+ * Waits before a file that could not be taken from the server (skipped) or a background download that failed is
+ * tried again: 1, 5, 15, 60 minutes, then every 3 hours. A manual sync tries them at once. Without it the same
+ * files were downloaded again on every cycle (every minute in the foreground).
+ */
+val SKIP_RETRY_BACKOFF_MS = listOf(60_000L, 5 * 60_000L, 15 * 60_000L, 60 * 60_000L, 3 * 60 * 60_000L)
 
 /**
  * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (1 GiB since 2026.12.1, capped
@@ -133,6 +154,8 @@ data class SyncPublicState(
      * uses `.fanote`, or until their own upload went through.
      */
     val heldNotes: Int = 0,
+    /** Large files still being downloaded in the background after the cycle finished (see [LARGE_DOWNLOAD_BYTES]). */
+    val backgroundDownloads: Int = 0,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
@@ -202,6 +225,17 @@ interface SyncHost {
         return if (matches) write(path, bytes, mtimeMs) else null
     }
 
+    /**
+     * Writes [size] bytes from [open] whose SHA-256 must be [sha256], replacing the file only once the new bytes are
+     * complete and checked (a large download is never held whole where the host streams: the apps use
+     * [ch.fasrv.fanotes.vault.VaultIo.writeVerified]). Throws, leaving the previous file, when the bytes differ.
+     */
+    suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+        val bytes = open().use { it.readBytes() }
+        if (bytes.size.toLong() != size || sha256Hex(bytes) != sha256) throw java.io.IOException("The download of $path did not read back intact")
+        return write(path, bytes, mtimeMs)
+    }
+
     suspend fun remove(path: String)
     suspend fun readState(vaultId: String): String?
     suspend fun writeState(vaultId: String, json: String?)
@@ -249,6 +283,25 @@ interface SyncHost {
     }
 }
 
+/** Free storage kept beyond twice a large file's size before its background download starts. */
+private const val BACKGROUND_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
+
+/** A server file id as a file name in the download directory (the ids are hex). */
+private val SAFE_FILE_ID = Regex("[A-Za-z0-9_-]{1,200}")
+
+/** Reads that stop once [job] is cancelled (a logout or a vault switch stops a large download or decryption). */
+private class CancellableInput(input: java.io.InputStream, private val job: Job?) : java.io.FilterInputStream(input) {
+    override fun read(): Int {
+        job?.ensureActive()
+        return super.read()
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        job?.ensureActive()
+        return super.read(b, off, len)
+    }
+}
+
 /** Where [SyncHost.trash] keeps a file on a host without its own trash. */
 const val SYNC_TRASH_DIRECTORY = ".fanotes/trash/sync"
 
@@ -279,6 +332,7 @@ private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner 
     override suspend fun read(path: String): ByteArray = local { inner.read(path) }
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
     override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = local { inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
+    override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry = local { inner.writeVerified(path, open, size, sha256, mtimeMs) }
     override suspend fun remove(path: String) = local { inner.remove(path) }
     override suspend fun readState(vaultId: String): String? = local { inner.readState(vaultId) }
     override suspend fun writeState(vaultId: String, json: String?) = local { inner.writeState(vaultId, json) }
@@ -307,6 +361,15 @@ class SyncEngineOptions(
     val retryBackoffMs: List<Long> = TRANSIENT_RETRY_BACKOFF_MS,
     /** How long a logout or vault switch waits for the requests in flight before it gives up on them; tests shorten it. */
     val stopAbortMs: Long = STOP_ABORT_MS,
+    /**
+     * Where large files are downloaded to before they are checked and moved into the vault (app cache storage).
+     * Null: every file is downloaded in memory inside the cycle, as before.
+     */
+    val downloadDirectory: () -> java.io.File? = { null },
+    /** See [LARGE_DOWNLOAD_BYTES]; tests lower it. */
+    val largeDownloadBytes: Long = LARGE_DOWNLOAD_BYTES,
+    /** See [SKIP_RETRY_BACKOFF_MS]; tests shorten it. */
+    val skipRetryBackoffMs: List<Long> = SKIP_RETRY_BACKOFF_MS,
 )
 
 private data class LocalBase(
@@ -493,6 +556,10 @@ class SyncEngine(
     suspend fun switchVault() = onEngine {
         val current = host ?: return@onEngine
         stopCycleAndWait()
+        // Large downloads waiting belong to the other vault.
+        backgroundQueue.clear()
+        declinedBackground.clear()
+        retries.clear()
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
@@ -878,6 +945,8 @@ class SyncEngine(
     private suspend fun stopCycleAndWait() {
         stopRequested = true
         queued = false
+        // A large download in the background stops too; what arrived is kept and continued later.
+        stopBackgroundDownloads(join = true)
         debounce?.cancel()
         debounce = null
         // The file in flight may finish; a request that hangs past [SyncEngineOptions.stopAbortMs] is given up and
@@ -1039,11 +1108,11 @@ class SyncEngine(
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
             refreshLimits()
-            var conflicts = pull()
+            var conflicts = pull(manual)
             checkStop()
             val pushed = push()
             checkStop()
-            if (pushed.conflicts > 0) conflicts += pull()
+            if (pushed.conflicts > 0) conflicts += pull(manual)
             memoryStrikes = 0
             memoryCooling = false
             failureStreak = 0
@@ -1061,6 +1130,8 @@ class SyncEngine(
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
             schedule(options.autoIntervalMs)
+            // Large files follow in the background: the notes are in and the status says so already.
+            startBackgroundDownloads()
         } catch (_: OutOfMemoryError) {
             memoryFailure()
         } catch (_: SyncStopException) {
@@ -1211,7 +1282,7 @@ class SyncEngine(
             error = "Sync paused because memory is low. Local and remote copies were kept. Retry manually."))
     }
 
-    private suspend fun pull(): Int {
+    private suspend fun pull(manual: Boolean = false): Int {
         phase = "pull"
         val active = session ?: return 0
         val currentHost = host ?: return 0
@@ -1234,7 +1305,12 @@ class SyncEngine(
         if (more) log("warn", "Sync pull stopped after $pages pages; more changes remain.")
         val listed = pending.size
         val seen = pending.map { it.id }.toMutableSet()
+        // A manual sync tries every file that failed now, also the large ones waiting in the background.
+        if (manual) retries.clear()
+        val now = options.now()
         for (entry in table.skipped) {
+            // A file that failed waits before it is tried again ([SKIP_RETRY_BACKOFF_MS]); a manual sync tries it now.
+            if (!manual && !retryDue(entry.id, now)) continue
             if (seen.add(entry.id)) pending += entry
         }
         if (pending.isEmpty()) return 0
@@ -1257,7 +1333,13 @@ class SyncEngine(
             if ((result.result == "written" || result.result == "conflict") && result.path != null) written += result.path
             if (result.result == "removed" && result.path != null) removed += result.path
             if (result.result == "deferred") holdCursor = minOf(holdCursor, entry.revision - 1)
-            else if (result.result == "skipped") rememberSkip(table, entry)
+            else if (result.result == "skipped") {
+                rememberSkip(table, entry)
+                retryLater(entry.id)
+            }
+            // Kept on the skip list (so the cursor may pass it, and an older build still fetches it) until the
+            // background download has put it in place.
+            else if (result.result == "large") rememberSkip(table, entry)
             else forgetSkip(table, entry.id)
             publish(state.value.copy(progress = SyncProgress("pull", index + 1, pending.size)))
         }
@@ -1308,7 +1390,7 @@ class SyncEngine(
         diagnostic("sync applyRemote skipped reason=${error.why} deepCopyDepth=0")
         if (table.skipped.none { it.id == entry.id && it.revision == entry.revision }) {
             val subject = error.path?.let { "“$it”" } ?: "A note"
-            log("warn", "$subject could not be taken from the server (${error.label}). It is retried on every sync.")
+            log("warn", "$subject could not be taken from the server (${error.label}). It is tried again later.")
         }
         ApplyResult("skipped", error.path)
     } catch (_: OutOfMemoryError) {
@@ -1407,6 +1489,12 @@ class SyncEngine(
             table.uploads.remove(path)
             idIndex[entry.id] = path
             return ApplyResult("noop", path)
+        }
+        // A large file is neither read here nor downloaded inside the cycle: it follows in the background. Not after a
+        // 409: the local copy changed then, and that clash is settled here (merge or keep both).
+        if (!rejected && takesBackgroundDownload(path, entry.size, currentHost, entry.id, entry.revision)) {
+            queueBackgroundDownload(BackgroundDownload(entry.id, entry.revision, entry.size, path, meta.sha256, entry.sha256, restore = false))
+            return ApplyResult("large", path)
         }
         val local = localSnapshot(path, currentHost)
         // Match the server hash only. A stored identity means the local file still
@@ -1694,8 +1782,12 @@ class SyncEngine(
                 log("error", syncFilesTooLargeMessage(tooLargeForOneRequest.map { it.path }))
             }
         }
+        // A file whose server version waits for its background download is not sent meanwhile: the download first
+        // compares it (the same bytes are adopted without any transfer; a changed copy is settled by the pull).
+        val awaitingDownload = backgroundQueue.values.mapTo(HashSet()) { it.path }
         val candidates = entries.filter { entry ->
             if (entry.size > syncMaxFileBytes || pathBusy(entry.path) || refusedAsTooLarge(entry)) return@filter false
+            if (entry.path in awaitingDownload) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }
@@ -2666,6 +2758,20 @@ class SyncEngine(
 
     private fun forgetSkip(table: EngineState, id: String) {
         table.skipped.removeAll { it.id == id }
+        retries.remove(id)
+        if (backgroundQueue.remove(id) != null) publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
+    }
+
+    /** File id -> failures in a row and when it may be tried again ([SKIP_RETRY_BACKOFF_MS]). */
+    private val retries = HashMap<String, Pair<Int, Long>>()
+
+    private fun retryDue(id: String, now: Long): Boolean = (retries[id]?.second ?: 0L) <= now
+
+    private fun retryLater(id: String) {
+        val failures = (retries[id]?.first ?: 0) + 1
+        val steps = options.skipRetryBackoffMs
+        val wait = steps.getOrNull(failures - 1) ?: steps.lastOrNull() ?: 0L
+        retries[id] = failures to options.now() + wait
     }
 
     private suspend fun restoreVanished(path: String, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost) {
@@ -2673,6 +2779,14 @@ class SyncEngine(
         // A listing can miss a file (a storage-provider hiccup). If it still reads, it is
         // not gone, and writing the server copy over it could lose a newer local edit.
         if (stillReadable(path, currentHost)) return
+        val cipherBytes = base.size + SYNC_ENCRYPTION_OVERHEAD_BYTES
+        if (takesBackgroundDownload(path, cipherBytes, currentHost)) {
+            // Brought back in the background, streamed to disk, like a large pulled file.
+            queueBackgroundDownload(BackgroundDownload(base.id, base.revision, cipherBytes, path, base.sha256, null, restore = true))
+            return
+        }
+        // A restore that failed waits like a skipped file, instead of being downloaded again on every cycle.
+        if (!retryDue(base.id, options.now())) return
         try {
             when (val download = api.download(active, base.id, base.size)) {
                 is DownloadResult.Deleted -> table.files.remove(path)
@@ -2690,11 +2804,314 @@ class SyncEngine(
                         contentSha256 = identity,
                         blank = false,
                     )
+                    retries.remove(base.id)
                 }
             }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (_: Exception) {
             // Leave the tracking entry. Do not upload and do not tombstone.
+            retryLater(base.id)
         }
+    }
+
+    // ---- Large files in the background ----------------------------------------------------------------------------
+
+    /** A large file waiting for its background download: a pulled entry, or a tracked file that vanished here. */
+    private data class BackgroundDownload(
+        val id: String,
+        val revision: Long,
+        /** Ciphertext bytes. */
+        val size: Long,
+        val path: String,
+        /** SHA-256 of the plain bytes the change list (or the tracked base) names. */
+        val plainSha256: String,
+        /** SHA-256 of the ciphertext the change list names; null for a restore. */
+        val cipherSha256: String?,
+        val restore: Boolean,
+    )
+
+    /** By file id. Rebuilt by the pulls after a restart (the entries stay on the skip list until they are in place). */
+    private val backgroundQueue = LinkedHashMap<String, BackgroundDownload>()
+
+    /** File id -> revision the background lane handed back to the in-memory path (the local copy changed too). */
+    private val declinedBackground = HashMap<String, Long>()
+    private var backgroundJob: Job? = null
+    private var spaceWarned = false
+
+    private fun takesBackgroundDownload(path: String, cipherBytes: Long, currentHost: SyncHost, id: String? = null, revision: Long? = null): Boolean {
+        if (cipherBytes <= options.largeDownloadBytes || !currentHost.streams) return false
+        if (options.downloadDirectory() == null) return false
+        // Notes the cycle merges or checks as documents keep the in-memory path.
+        if (isFamdSyncPath(path) || metaSyncPolicy(path) != null || storyRoleOf(path) != null) return false
+        if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH)) return false
+        if (id != null && revision != null && declinedBackground[id] == revision) return false
+        return true
+    }
+
+    private fun queueBackgroundDownload(item: BackgroundDownload) {
+        if (!SAFE_FILE_ID.matches(item.id)) return
+        val current = backgroundQueue[item.id]
+        if (current != null && current.revision >= item.revision) return
+        backgroundQueue[item.id] = item
+        publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
+    }
+
+    /** Starts the background downloads after a finished cycle (one at a time, smallest first), unless they run already. */
+    private fun startBackgroundDownloads() {
+        if (backgroundJob?.isActive == true || backgroundQueue.isEmpty() || session == null || disposed || leaving) return
+        backgroundJob = scope.launch { runBackgroundDownloads() }
+    }
+
+    /** Waits (at most [timeoutMs]) for the background downloads of this process; a background job lets them finish. */
+    suspend fun awaitBackgroundDownloads(timeoutMs: Long) {
+        val job = onEngine { backgroundJob } ?: return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { job.join() }
+    }
+
+    private suspend fun stopBackgroundDownloads(join: Boolean) {
+        val job = backgroundJob ?: return
+        backgroundJob = null
+        if (join && job !== kotlin.coroutines.coroutineContext[Job]) job.cancelAndJoin() else job.cancel()
+    }
+
+    private suspend fun runBackgroundDownloads() {
+        val active = session ?: return
+        val table = engineState ?: return
+        val syncKeys = keys ?: return
+        val currentHost = host ?: return
+        val directory = options.downloadDirectory() ?: return
+        var announced = false
+        try {
+            while (true) {
+                if (session !== active || engineState !== table || disposed || leaving) return
+                val now = options.now()
+                val next = backgroundQueue.values.filter { retryDue(it.id, now) }.minByOrNull { it.size } ?: return
+                if (!announced) {
+                    announced = true
+                    val count = backgroundQueue.size
+                    log("info", if (count == 1) "1 large file is downloaded in the background." else "$count large files are downloaded in the background.")
+                }
+                val outcome = try {
+                    downloadInBackground(next, active, table, syncKeys, currentHost, directory)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: SyncApiError) {
+                    // A sign-in that ended, or a client the account no longer accepts: the next cycle reports it.
+                    if (error.unauthorized || error.upgradeRequired) return
+                    diagnostic("sync background download failed status=${error.status} transient=${if (error.transient) 1 else 0}")
+                    "retry"
+                } catch (_: SyncDecryptFailed) {
+                    diagnostic("sync background download failed reason=decrypt")
+                    "failed"
+                } catch (error: LocalVaultIoFailure) {
+                    diagnostic("sync background download failed reason=local")
+                    "retry"
+                } catch (error: OutOfMemoryError) {
+                    diagnostic("sync background download failed reason=oom")
+                    "retry"
+                } catch (error: Exception) {
+                    diagnostic("sync background download failed class=${safeLogToken(error.javaClass.simpleName)}")
+                    if (isNetworkCause(error)) "retry" else "failed"
+                }
+                when (outcome) {
+                    "done", "dropped" -> backgroundQueue.remove(next.id)
+                    "declined" -> {
+                        // The local copy changed as well: the cycle's in-memory path settles it (merge or keep both).
+                        declinedBackground[next.id] = next.revision
+                        backgroundQueue.remove(next.id)
+                        retries.remove(next.id)
+                    }
+                    "busy" -> retries[next.id] = (retries[next.id]?.first ?: 0) to options.now() + LOCAL_DEBOUNCE_MS * 4
+                    "failed" -> {
+                        retryLater(next.id)
+                        log("warn", "“${next.path}” could not be taken from the server. It is tried again later.")
+                    }
+                    else -> retryLater(next.id)
+                }
+                publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
+            }
+        } finally {
+            if (backgroundJob === kotlin.coroutines.coroutineContext[Job]) backgroundJob = null
+            publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
+        }
+    }
+
+    /** The entry is still the one to bring here: not superseded by a newer pull, not settled another way. */
+    private fun backgroundStillWanted(item: BackgroundDownload, table: EngineState): Boolean {
+        if (backgroundQueue[item.id] != item) return false
+        if (!acceptsPath(item.path)) return false
+        val base = table.files[item.path]
+        return if (item.restore) {
+            base != null && base.id == item.id && base.revision == item.revision
+        } else {
+            table.skipped.any { it.id == item.id && it.revision == item.revision } &&
+                !(base != null && base.id == item.id && base.revision >= item.revision)
+        }
+    }
+
+    /** SHA-256 and size of the local file, streamed; null when there is none. */
+    private suspend fun localStreamHash(path: String, currentHost: SyncHost): Pair<String, Long>? = withContext(Dispatchers.IO) {
+        val job = coroutineContext[Job]
+        currentHost.openStream(path)?.use { ch.fasrv.fanotes.vault.streamSha256(CancellableInput(it, job)) }
+    }
+
+    private suspend fun fanoteFileIdentity(file: java.io.File): String? = withContext(Dispatchers.IO) {
+        ch.fasrv.fanotes.fanote.ChannelFanoteSource(java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.READ)).use { source ->
+            ch.fasrv.fanotes.famd.fanoteIdentityBytes(source)?.let { sha256Hex(it) }
+        }
+    }
+
+    /**
+     * One large file: the local copy is looked at first (the same file adopts the entry without a download; a copy
+     * changed here goes back to the in-memory path, which merges or keeps both), then the ciphertext is streamed to
+     * [directory] (continued with `Range` after an interruption), checked against its SHA-256, decrypted and
+     * authenticated to a plain file, checked against the SHA-256 its metadata names, and only then moved into the
+     * vault under the cycle lock. Nothing partial or unchecked ever reaches the vault.
+     */
+    private suspend fun downloadInBackground(
+        item: BackgroundDownload,
+        active: SyncSession,
+        table: EngineState,
+        syncKeys: SyncKeys,
+        currentHost: SyncHost,
+        directory: java.io.File,
+    ): String {
+        if (!backgroundStillWanted(item, table)) return "dropped"
+        if (pathBusy(item.path) || item.path in unicodeTwins) return "busy"
+        val fanote = ch.fasrv.fanotes.vault.isFanotePath(item.path)
+        val local = localStreamHash(item.path, currentHost)
+        if (local != null && !item.restore) {
+            if (local.first == item.plainSha256) {
+                // This device has the file already (the same bytes): no download.
+                return cycleLock.withLock {
+                    if (session !== active || engineState !== table || !backgroundStillWanted(item, table)) return@withLock "dropped"
+                    if (localStreamHash(item.path, currentHost) != local) return@withLock "busy"
+                    val identity = if (fanote) currentHost.openSource(item.path)?.use { source ->
+                        withContext(Dispatchers.IO) { ch.fasrv.fanotes.famd.fanoteIdentityBytes(source) }?.let { sha256Hex(it) }
+                    }.orEmpty() else item.plainSha256
+                    val stat = currentHost.scan().firstOrNull { it.path == item.path }
+                    table.files[item.path] = LocalBase(item.id, item.revision, item.plainSha256, local.second, stat?.mtimeMs ?: 0L, identity, false)
+                    forgetSkip(table, item.id)
+                    persistState()
+                    "done"
+                }
+            }
+            val base = table.files[item.path]
+            val unchanged = base != null && base.id == item.id && (
+                local.first == base.sha256 ||
+                    (fanote && base.contentSha256.isNotEmpty() && currentHost.openSource(item.path)?.use { source ->
+                        withContext(Dispatchers.IO) { ch.fasrv.fanotes.famd.fanoteIdentityBytes(source) }?.let { sha256Hex(it) }
+                    } == base.contentSha256)
+                )
+            if (!unchanged) return "declined"
+        } else if (local != null) {
+            // A vanished file that is back: the next scan sees it.
+            return "dropped"
+        }
+        directory.mkdirs()
+        val free = directory.usableSpace
+        if (free in 1 until item.size * 2 + BACKGROUND_SPACE_MARGIN_BYTES) {
+            if (!spaceWarned) log("warn", "Not enough free storage to download “${item.path}”. It is tried again later.")
+            spaceWarned = true
+            return "retry"
+        }
+        val part = java.io.File(directory, "${item.id}.${item.revision}.part")
+        // Leftovers of other revisions of this file are of no use.
+        directory.listFiles()?.filter { it.name.startsWith("${item.id}.") && it.name != part.name }?.forEach { it.delete() }
+        val download = api.downloadToFile(active, item.id, item.revision, item.size, part)
+        val blob = when (download) {
+            is FileDownload.Deleted -> {
+                // Deleted on the server: the pull of its tombstone settles the local copy.
+                if (!item.restore) cycleLock.withLock { if (engineState === table) table.skipped.removeAll { it.id == item.id && it.revision <= item.revision } }
+                return "dropped"
+            }
+            is FileDownload.Blob -> download
+        }
+        if (blob.revision < item.revision) {
+            part.delete()
+            return "retry"
+        }
+        val meta = try {
+            decryptMeta(syncKeys, item.id, blob.meta)
+        } catch (_: Exception) {
+            part.delete()
+            return "failed"
+        }
+        if (meta.path != item.path) {
+            part.delete()
+            return "failed"
+        }
+        val received = part.length()
+        if (received < blob.size) return "retry" // Cut off: continued from here next time.
+        val cipherHash = localFileHash(part)
+        val listed = item.cipherSha256?.takeIf { blob.revision == item.revision }
+        if (received != blob.size || cipherHash != blob.sha256 || (listed != null && listed != cipherHash)) {
+            part.delete()
+            return "failed"
+        }
+        val plain = java.io.File(directory, "${item.id}.${blob.revision}.plain")
+        try {
+            val plainHash = withContext(Dispatchers.IO) {
+                val job = coroutineContext[Job]
+                java.io.FileOutputStream(plain).use { output ->
+                    java.io.BufferedOutputStream(output, 64 * 1024).use { buffered ->
+                        part.inputStream().use { input -> decryptStreaming(syncKeys, item.id, CancellableInput(input, job), received, buffered) }
+                    }
+                }
+            }
+            if (plainHash != meta.sha256) {
+                part.delete()
+                return "failed"
+            }
+            part.delete()
+            val identity = if (fanote) {
+                val kind = withContext(Dispatchers.IO) {
+                    ch.fasrv.fanotes.fanote.ChannelFanoteSource(java.nio.channels.FileChannel.open(plain.toPath(), java.nio.file.StandardOpenOption.READ)).use {
+                        ch.fasrv.fanotes.famd.fanoteSyncKind(it)
+                    }
+                }
+                // An archive that does not read is never written over anything (the in-memory path refuses it too).
+                if (kind == NoteSyncKind.UNREADABLE) return "failed"
+                if (kind == NoteSyncKind.BLANK && local != null) return "declined"
+                fanoteFileIdentity(plain).orEmpty()
+            } else {
+                meta.sha256
+            }
+            val written = cycleLock.withLock {
+                if (session !== active || engineState !== table || !backgroundStillWanted(item, table)) return@withLock false
+                if (pathBusy(item.path) || item.path in unicodeTwins) return@withLock null
+                // The local file must be as it was looked at: a save since then is never replaced.
+                if (localStreamHash(item.path, currentHost) != local) return@withLock null
+                val stat = withContext(Dispatchers.IO) {
+                    currentHost.writeVerified(item.path, { plain.inputStream() }, plain.length(), meta.sha256, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
+                }
+                table.files[item.path] = LocalBase(item.id, blob.revision, meta.sha256, stat.size, stat.mtimeMs, identity, false)
+                table.skipped.removeAll { it.id == item.id && it.revision <= blob.revision }
+                retries.remove(item.id)
+                if (fanote && plain.length() <= MAX_FANOTE_MERGE_BYTES) {
+                    // The version both devices now have, for a later merge (as the in-memory path keeps it).
+                    try {
+                        keepNoteBase(item.path, item.id, blob.revision, meta.sha256, withContext(Dispatchers.IO) { plain.readBytes() }, syncKeys, currentHost)
+                    } catch (_: OutOfMemoryError) {
+                        dropNoteBase(item.id, currentHost)
+                    }
+                }
+                persistState()
+                true
+            } ?: return "busy"
+            if (!written) return "dropped"
+        } finally {
+            plain.delete()
+        }
+        options.onApplied(listOf(item.path), emptyList())
+        log("info", "“${item.path}” was downloaded (${syncByteLabel(item.size)}).")
+        return "done"
+    }
+
+    private suspend fun localFileHash(file: java.io.File): String = withContext(Dispatchers.IO) {
+        val job = coroutineContext[Job]
+        file.inputStream().use { ch.fasrv.fanotes.vault.streamSha256(CancellableInput(it, job)).first }
     }
 
     private suspend fun localSnapshot(path: String, currentHost: SyncHost): Snapshot? = try {
@@ -2862,6 +3279,14 @@ class SyncEngine(
 
     /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
     private suspend fun forgetSession(keepState: Boolean = false) {
+        stopBackgroundDownloads(join = false)
+        backgroundQueue.clear()
+        declinedBackground.clear()
+        retries.clear()
+        spaceWarned = false
+        // Parts of large downloads are encrypted with this account's key; they go with it (a sign-in that only
+        // expired keeps them, to continue).
+        if (!keepState) runCatching { options.downloadDirectory()?.listFiles()?.forEach { it.delete() } }
         refusedTooLarge.clear()
         unicodeTwins = emptyMap()
         needsChunks.clear()

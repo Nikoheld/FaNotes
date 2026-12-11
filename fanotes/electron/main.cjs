@@ -62,7 +62,8 @@ try {
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
 const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
-const { decodeImportedText } = require('./text-decode.cjs')
+const { decodeHtmlBytes, decodeImportedText } = require('./text-decode.cjs')
+const htmlFile = require('./html-file.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { writeFileAtomicSync } = require('./atomic-file.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
@@ -452,6 +453,8 @@ const IPC = Object.freeze({
   cancelNoteHtmlPdf: 'fanotes:render-note-html-pdf-cancel',
   readAssetDataUrl: 'fanotes:read-asset-data-url',
   readAssetBytes: 'fanotes:read-asset-bytes',
+  readHtmlFile: 'fanotes:read-html-file',
+  storeHtmlImage: 'fanotes:store-html-image',
   loadSpellingResources: 'fanotes:load-spelling-resources',
   loadSpellingWordCandidates: 'fanotes:load-spelling-word-candidates',
   loadHandwritingRecognitionResources: 'fanotes:load-handwriting-recognition-resources',
@@ -705,11 +708,15 @@ const WORKSHEET_FORMATS = new Map([
   ['.pdf', { kind: 'pdf', mimeType: 'application/pdf', maxBytes: MAX_PDF_FILE_BYTES }],
   ['.html', { kind: 'html', mimeType: 'text/html', maxBytes: 128 * 1024 * 1024 }],
 ])
+const HTML_FILE_EXTENSIONS = new Set(['.html', '.htm'])
+const MAX_HTML_FILE_BYTES = 16 * 1024 * 1024
 const TREE_ASSET_EXTENSIONS = new Set([
   ...IMAGE_MIME_TYPES.keys(),
   '.pdf',
   // Word, PowerPoint and spreadsheet files are listed; opening one converts it to a PDF note (see importOfficeDocument).
   ...Object.keys(officeEngines.OFFICE_KINDS),
+  // Web pages: listed as files and shown read-only in a sandboxed view (src/components/HtmlFileView.tsx), never as a note.
+  ...HTML_FILE_EXTENSIONS,
   '.mp3',
   '.wav',
   '.ogg',
@@ -6847,8 +6854,10 @@ function registerIpcHandlers() {
     const isText = extension === '.md' || extension === '.markdown' || extension === '.txt'
     const isOffice = Boolean(officeEngines.OFFICE_KINDS[extension]) && !officeEngines.isOfficeTempName(rawName)
     const isPicture = !isOffice && IMPORT_PICTURE_EXTENSIONS.has(extension)
-    if (!isText && !isOffice && !isPicture) throw new Error('Dieser Dateityp lässt sich nicht importieren. Unterstützt: PDF, Markdown, Text, Word, PowerPoint, Excel und Bilder.')
-    const bytes = coerceWorksheetBytes(payload?.bytes, isOffice ? officeConvert.MAX_OFFICE_BYTES : isPicture ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES)
+    // A web page is copied as it is (bytes, own encoding) and opens in the read-only HTML view.
+    const isHtml = HTML_FILE_EXTENSIONS.has(extension)
+    if (!isText && !isOffice && !isPicture && !isHtml) throw new Error('Dieser Dateityp lässt sich nicht importieren. Unterstützt: PDF, Markdown, Text, HTML, Word, PowerPoint, Excel und Bilder.')
+    const bytes = coerceWorksheetBytes(payload?.bytes, isOffice ? officeConvert.MAX_OFFICE_BYTES : isPicture ? MAX_IMAGE_BYTES : isHtml ? MAX_HTML_FILE_BYTES : MAX_TEXT_BYTES)
     if (!bytes.length) throw new Error('Die Datei ist leer.')
     const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
     const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
@@ -6868,7 +6877,7 @@ function registerIpcHandlers() {
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, candidate)
         if (isText) await writeFamdCompanion(entry.relativePath, text).catch((error) => console.warn('FaNotes: .famd-Begleiter zur importierten Notiz fehlte:', error?.message ?? error))
-        return { relativePath: entry.relativePath, kind: isText ? 'note' : isPicture ? 'image' : 'office' }
+        return { relativePath: entry.relativePath, kind: isText ? 'note' : isPicture ? 'image' : isHtml ? 'html' : 'office' }
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error
       }
@@ -6886,6 +6895,7 @@ function registerIpcHandlers() {
     { name: 'PowerPoint', extensions: ['pptx', 'ppt', 'odp'] },
     { name: 'Excel', extensions: ['xlsx', 'xls', 'ods'] },
     { name: 'Bilder', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
+    { name: 'Webseiten (HTML)', extensions: ['html', 'htm'] },
     { name: 'OneNote', extensions: ['one', 'onepkg', 'onetoc2'] },
   ]
   handle(IPC.importFiles, async (_event, rawParentPath) => {
@@ -6912,9 +6922,9 @@ function registerIpcHandlers() {
         }
         if (IMPORT_ONENOTE_EXTENSIONS.has(extension)) { outcome.onenote.push(selectedPath); continue }
         const office = officeEngines.OFFICE_KINDS[extension]
-        const supported = extension === '.pdf' || extension === '.md' || extension === '.markdown' || extension === '.txt' || IMPORT_PICTURE_EXTENSIONS.has(extension) || office
+        const supported = extension === '.pdf' || extension === '.md' || extension === '.markdown' || extension === '.txt' || IMPORT_PICTURE_EXTENSIONS.has(extension) || HTML_FILE_EXTENSIONS.has(extension) || office
         if (!supported || (office && officeEngines.isOfficeTempName(name))) { outcome.skipped.push({ name }); continue }
-        const limit = extension === '.pdf' ? MAX_PDF_FILE_BYTES : office ? officeConvert.MAX_OFFICE_BYTES : IMPORT_PICTURE_EXTENSIONS.has(extension) ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES
+        const limit = extension === '.pdf' ? MAX_PDF_FILE_BYTES : office ? officeConvert.MAX_OFFICE_BYTES : IMPORT_PICTURE_EXTENSIONS.has(extension) ? MAX_IMAGE_BYTES : HTML_FILE_EXTENSIONS.has(extension) ? MAX_HTML_FILE_BYTES : MAX_TEXT_BYTES
         const bytes = await readRegularFileNoFollow(selectedPath, limit)
         const imported = await importFileBytes({ name, bytes, parentPath })
         outcome.imported.push({ name, relativePath: imported.relativePath, kind: imported.kind })
@@ -7545,6 +7555,67 @@ function registerIpcHandlers() {
     const { target } = await resolveVaultPath(relativePath, { allowInternal: true, expected: 'file' })
     const tooLarge = worksheetFormat?.kind === 'pdf' ? 'Das PDF ist größer als 512 MB und kann nicht geöffnet werden.' : undefined
     return readRegularFileNoFollow(target, worksheetFormat?.maxBytes ?? MAX_IMAGE_BYTES, tooLarge)
+  })
+
+  // ---- Web pages (.html/.htm) in the vault: read-only view and "Als Notiz übernehmen" (src/components/HtmlFileView.tsx) ----
+  // The renderer sanitizes the page and shows it in an iframe without scripts. Main only hands out text and bytes:
+  // the page itself, a stylesheet next to it, and (after the user asked once) remote pictures and stylesheets.
+  handle(IPC.readHtmlFile, async (_event, request) => {
+    await ensureBootstrap()
+    if (!isPlainObject(request)) throw new Error('Ungültige Anfrage.')
+    if (request.op === 'remote') return htmlFile.fetchHtmlRemote(request.items, { fetch: (url, options) => net.fetch(url, options), decodeText: decodeImportedText })
+    if (typeof request.path !== 'string') throw new Error('Ungültiger Dateipfad.')
+    const extension = path.extname(request.path).toLocaleLowerCase('en-US')
+    if (request.op === 'read') {
+      if (!HTML_FILE_EXTENSIONS.has(extension)) throw new Error('Das ist keine HTML-Datei.')
+      const { target } = await resolveVaultPath(request.path, { expected: 'file' })
+      const bytes = await readRegularFileNoFollow(target, MAX_HTML_FILE_BYTES, 'Die HTML-Datei ist größer als 16 MB.')
+      return decodeHtmlBytes(bytes)
+    }
+    if (request.op === 'css') {
+      // A stylesheet saved next to the page ("Seite_files/style.css"); never anything inside .fanotes/.
+      if (extension !== '.css') throw new Error('Das ist kein Stylesheet.')
+      const { target } = await resolveVaultPath(request.path, { expected: 'file' })
+      return decodeImportedText(await readRegularFileNoFollow(target, 2 * 1024 * 1024))
+    }
+    throw new Error('Ungültige Anfrage.')
+  })
+
+  // "Als Notiz übernehmen": a picture of the page is copied into the vault's attachment folder
+  // (.fanotes/assets/html/, synced like other attachments) under a new name; nothing is overwritten.
+  handle(IPC.storeHtmlImage, async (_event, request) => {
+    await ensureBootstrap()
+    if (!isPlainObject(request)) throw new Error('Ungültige Anfrage.')
+    let bytes
+    let extension
+    if (typeof request.path === 'string') {
+      extension = path.extname(request.path).toLocaleLowerCase('en-US')
+      if (!IMPORT_PICTURE_EXTENSIONS.has(extension)) throw new Error('Dieser Bildtyp wird nicht übernommen.')
+      const { target } = await resolveVaultPath(request.path, { expected: 'file' })
+      bytes = await readRegularFileNoFollow(target, MAX_IMAGE_BYTES)
+    } else if (typeof request.dataUrl === 'string') {
+      const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/u.exec(request.dataUrl.slice(0, Math.ceil(MAX_IMAGE_BYTES * 1.4)))
+      if (!match) throw new Error('Dieser Bildtyp wird nicht übernommen.')
+      extension = match[1] === 'jpeg' ? '.jpg' : `.${match[1]}`
+      bytes = Buffer.from(match[2], 'base64')
+    } else {
+      throw new Error('Ungültige Anfrage.')
+    }
+    if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('Das Bild ist leer oder zu groß.')
+    const { root, assetsDirectory } = await ensureInternalAssetsDirectory()
+    const directory = path.join(assetsDirectory, 'html')
+    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    const info = await fsp.lstat(directory)
+    if (!info.isDirectory() || info.isSymbolicLink() || !isInsideRoot(root, await fsp.realpath(directory))) throw new Error('Der Anhangordner ist unsicher.')
+    const name = `${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24)}${extension}`
+    const target = path.join(directory, name)
+    try {
+      await queueFileWrite(target, async () => atomicWrite(target, bytes, { mode: 0o600, exclusive: true }))
+    } catch (error) {
+      // The same picture is already there (the name is its content hash): it is shared, never replaced.
+      if (error?.code !== 'EEXIST') throw error
+    }
+    return { relativePath: `${INTERNAL_VAULT_DIRECTORY}/assets/html/${name}` }
   })
 
   let spellingResourcesPromise = null
@@ -8681,6 +8752,74 @@ async function queueFanoteFilesFromArgv(argv, workingDirectory) {
   }
 }
 
+/**
+ * "Open with FaNotes" on a web page. Inside the vault it opens in the read-only HTML view; outside, FaNotes asks first
+ * and then copies it into the vault root under a free name (never over another file). Nothing is opened from outside the vault.
+ */
+async function handleHtmlLaunch(file) {
+  const name = path.basename(file)
+  const tell = (type, text) => showFanoteMessage(type, Object.assign([...text], { name }))
+  const vault = currentVaultPath
+  if (!vault) {
+    await tell('info', ['Es ist kein Tresor geöffnet.', 'Öffne zuerst einen Tresor, dann kann FaNotes die Seite anzeigen.'])
+    return
+  }
+  const inside = await fanoteOpen().relativeInside(vault, file)
+  const identity = inside ?? folderLocations.identityPath(vault, file, folderLocationMap(vault))
+  if (identity && !identity.startsWith('.fanotes/')) {
+    queueNoteOpen(identity, vault)
+    deliverNoteOpen()
+    return
+  }
+  // Checked before anything is asked: a missing file, a link, a FIFO or a device, or a page over the cap is refused.
+  const checked = await htmlFile.inspectLaunchFile(file, MAX_HTML_FILE_BYTES)
+  if (!checked.ok) {
+    await tell('error', [
+      'Die Seite ließ sich nicht in den Tresor übernehmen.',
+      checked.reason === 'too-large' ? 'Die HTML-Datei ist größer als 16 MB.' : checked.reason === 'missing' ? 'Die Datei wurde nicht gefunden.' : 'Die Datei ist keine reguläre Datei.',
+    ])
+    return
+  }
+  const language = currentUiLanguage()
+  const buttons = ['In Tresor übernehmen', 'Abbrechen']
+  const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+    type: 'question',
+    message: localizeText('Diese Seite liegt nicht in deinem Tresor.', language),
+    detail: `${name}\n\n${localizeText('FaNotes legt eine Kopie im Tresor an und zeigt sie an. Das Original bleibt unverändert.', language)}`,
+    buttons: buttons.map((label) => localizeText(label, language)),
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  })
+  if (answer.response !== 0) return
+  try {
+    // Read without following a link or blocking on a FIFO; the check before the question is repeated on the open file.
+    const bytes = await htmlFile.readLaunchFile(file, MAX_HTML_FILE_BYTES)
+    const target = await fanoteOpen().importIntoDirectory(vault, name, bytes, path.extname(name).toLocaleLowerCase('en-US') === '.htm' ? '.htm' : '.html')
+    treeScanCache.bump()
+    vaultSearchIndex?.markDirty()
+    vaultWatcher?.nudge()
+    if (currentVaultPath === vault) {
+      queueNoteOpen(path.basename(target), vault)
+      deliverNoteOpen()
+    }
+  } catch (error) {
+    await tell('error', ['Die Seite ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
+  }
+}
+
+async function queueHtmlFilesFromArgv(argv, workingDirectory) {
+  try {
+    const files = fanoteOpen().parseHtmlLaunchArguments(argv, { cwd: workingDirectory || process.cwd() })
+    if (!files.length) return
+    await startupPreparationPromise
+    await readConfig()
+    for (const file of files) await handleHtmlLaunch(file)
+  } catch (error) {
+    console.warn('FaNotes-HTML-Datei:', error?.message ?? error)
+  }
+}
+
 // Only an argument that is exactly fanotes://share/<32 hex> counts (protocol-handler.cjs).
 const shareOpenIdFromArgv = (argv) => shareIdFromArgv(argv)
 
@@ -8709,6 +8848,7 @@ if (!app.requestSingleInstanceLock()) {
     if (id) pendingShareOpenId = id
     void queueNoteLinkFromArgv(argv)
     void queueFanoteFilesFromArgv(argv, workingDirectory)
+    void queueHtmlFilesFromArgv(argv, workingDirectory)
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
@@ -8791,6 +8931,7 @@ if (!app.requestSingleInstanceLock()) {
       void applyOsSearch()
       void queueNoteLinkFromArgv(process.argv)
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
+      void queueHtmlFilesFromArgv(process.argv, process.cwd())
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 

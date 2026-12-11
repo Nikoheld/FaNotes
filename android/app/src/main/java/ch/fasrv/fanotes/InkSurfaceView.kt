@@ -49,7 +49,9 @@ import ch.fasrv.fanotes.ink.angleToPoint
 import ch.fasrv.fanotes.ink.attachSetSquareToRuler
 import ch.fasrv.fanotes.ink.brushOpacity
 import ch.fasrv.fanotes.ink.clampCompassRadius
+import ch.fasrv.fanotes.ink.compassArcFill
 import ch.fasrv.fanotes.ink.compassPencilPoint
+import ch.fasrv.fanotes.ink.compassTurnSign
 import ch.fasrv.fanotes.ink.defaultCompassPose
 import ch.fasrv.fanotes.ink.defaultRulerPose
 import ch.fasrv.fanotes.ink.defaultSetSquarePose
@@ -115,6 +117,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -569,6 +572,17 @@ class InkSurfaceView @JvmOverloads constructor(
     private var buttonMap: Map<String, String> = emptyMap()
     private var selecting = false
     private var movingSelection = false
+    /** A drag of the selection's rotate handle: the pivot (middle of the selection, sheet units), the starting angle, the angle shown. */
+    private var rotatingSelection = false
+    private var rotatePivot: Pair<Double, Double>? = null
+    private var rotateStartAngle = 0.0
+    private var rotateShown = 0.0
+    private val rotateHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rotateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
     private var anchorX = 0.0
     private var anchorY = 0.0
     private var selectRect: FloatArray? = null
@@ -1683,6 +1697,16 @@ class InkSurfaceView @JvmOverloads constructor(
                 onPenActive(false)
                 inkPointer = MotionEvent.INVALID_POINTER_ID
             }
+            (inkTool == InkTool.LASSO || inkTool == InkTool.SELECT) && rotateHandleHit(event.getX(index), event.getY(index)) -> {
+                val pivot = current.selectionCenter()
+                if (pivot != null) {
+                    rotatingSelection = true
+                    rotatePivot = pivot
+                    rotateStartAngle = current.selectionAngleAt(x, y, pivot)
+                    rotateShown = 0.0
+                    current.beginRotate()
+                }
+            }
             inkTool == InkTool.LASSO -> {
                 lassoing = true
                 lassoPoints.clear()
@@ -1754,6 +1778,18 @@ class InkSurfaceView @JvmOverloads constructor(
         } else if (lassoing) {
             val (x, y) = screenToNorm(event.getX(index), event.getY(index))
             lassoPoints += StrokePoint(x, y, 0.0, 0.0, 0.0, 0.0, "pen")
+        } else if (rotatingSelection) {
+            val pivot = rotatePivot ?: return
+            val (x, y) = screenToNorm(event.getX(index), event.getY(index))
+            val raw = ch.fasrv.fanotes.ink.SelectionRotate.normalize(current.selectionAngleAt(x, y, pivot) - rotateStartAngle)
+            // No Shift on a tablet: the angle clicks onto 15 degree steps within 3 degrees.
+            val snapped = ch.fasrv.fanotes.ink.SelectionRotate.snap(raw)
+            val degrees = if (abs(raw - snapped) < 3.0 || abs(abs(raw - snapped) - 360.0) < 3.0) snapped else raw
+            if (current.rotateSelectionTo(degrees, pivot, nowIso())) {
+                rotateShown = degrees
+                invalidateTiles()
+                onChanged()
+            }
         } else if (erasing) {
             val samples = ArrayList<StrokePoint>(history + 1)
             for (h in 0 until history) samples += point(event, index, historical = h)
@@ -1776,10 +1812,10 @@ class InkSurfaceView @JvmOverloads constructor(
             }
         } else {
             if (!shapeSnapped) {
-                for (h in 0 until history) addGrownSample(current, penSample(event, index, h))
-                val samplePoint = penSample(event, index)
+                for (h in 0 until history) addPenSample(current, event, index, h)
                 val previous = current.livePoints.lastOrNull()
-                if (addGrownSample(current, samplePoint)) onPenSample(samplePoint.x, samplePoint.y)
+                val (samplePoint, accepted) = addPenSample(current, event, index)
+                if (accepted) onPenSample(samplePoint.x, samplePoint.y)
                 val distance = if (previous == null) 1.0 else {
                     hypot(
                         (samplePoint.x - previous.x) * sessionWidth(),
@@ -1837,6 +1873,13 @@ class InkSurfaceView @JvmOverloads constructor(
                 current.endErase()
                 val removed = before - current.document.strokes.size
                 if (removed > 0) onErased(removed)
+            }
+            rotatingSelection -> {
+                rotatingSelection = false
+                rotatePivot = null
+                current.endMove()
+                onSelection(current.selection.size)
+                invalidateTiles()
             }
             selecting -> {
                 selecting = false
@@ -2114,7 +2157,9 @@ class InkSurfaceView @JvmOverloads constructor(
             if (motion.pointerCount == 0) return emptyList()
             val raw = pageNorm(motion.x, motion.y)
             val snapped = snapPen(raw.first, raw.second)
-            return listOf(point(motion, 0, snapped.first, snapped.second, predicted = true))
+            val ahead = point(motion, 0, snapped.first, snapped.second, predicted = true)
+            // On the compass the predicted tail follows the arc too, like the stored stroke will.
+            return compassGap(session?.livePoints.orEmpty(), ahead) + ahead
         }
     }
 
@@ -2169,6 +2214,7 @@ class InkSurfaceView @JvmOverloads constructor(
         hoverPaint.color = accentColor
         selectPaint.color = accentColor
         current.selection.forEach { index -> current.document.strokes.getOrNull(index)?.let { drawSelection(canvas, it, scale) } }
+        drawRotateHandle(canvas)
         selectRect?.let { rect ->
             val (x1, y1) = normToScreen(rect[0].toDouble(), rect[1].toDouble())
             val (x2, y2) = normToScreen(rect[2].toDouble(), rect[3].toDouble())
@@ -2653,6 +2699,62 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun drawStroke(canvas: Canvas, stroke: InkStroke, scale: Float) {
         paintCommittedStroke(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight(), strokeSmoothing.toDouble(), parseColor(stroke.color))
+    }
+
+    /** Screen box of the selection (with the 8 px margin drawSelection paints), or null. */
+    private fun selectionScreenBox(): FloatArray? {
+        val current = session ?: return null
+        if (current.selection.isEmpty()) return null
+        var left = Float.POSITIVE_INFINITY
+        var top = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var bottom = Float.NEGATIVE_INFINITY
+        for (index in current.selection) {
+            val stroke = current.document.strokes.getOrNull(index) ?: continue
+            val box = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: continue
+            for ((nx, ny) in listOf(box[0] to box[1], box[2] to box[1], box[0] to box[3], box[2] to box[3])) {
+                val (sx, sy) = normToScreen(nx, ny)
+                left = min(left, sx); right = max(right, sx); top = min(top, sy); bottom = max(bottom, sy)
+            }
+        }
+        return if (left > right) null else floatArrayOf(left - 8f, top - 8f, right + 8f, bottom + 8f)
+    }
+
+    /** The round rotate handle above the selection (screen px), shown with the lasso or select tool. */
+    private fun rotateHandlePoint(): Pair<Float, Float>? {
+        if (inkTool != InkTool.LASSO && inkTool != InkTool.SELECT) return null
+        if (lassoing || (selecting && !movingSelection)) return null
+        val box = selectionScreenBox() ?: return null
+        return (box[0] + box[2]) / 2f to box[1] - 30f * resources.displayMetrics.density
+    }
+
+    private fun rotateHandleHit(x: Float, y: Float): Boolean {
+        val (hx, hy) = rotateHandlePoint() ?: return false
+        return hypot((x - hx).toDouble(), (y - hy).toDouble()) <= 24.0 * resources.displayMetrics.density
+    }
+
+    private fun drawRotateHandle(canvas: Canvas) {
+        val density = resources.displayMetrics.density
+        rotateHandlePaint.color = accentColor
+        if (rotatingSelection) {
+            // The angle, upright above the pivot while the handle turns the ink.
+            val pivot = rotatePivot ?: return
+            val (px, py) = normToScreen(pivot.first, pivot.second)
+            val text = "${rotateShown.roundToInt()}°"
+            rotateTextPaint.textSize = 13f * density
+            val half = rotateTextPaint.measureText(text) / 2f + 8f * density
+            rotateHandlePaint.style = Paint.Style.FILL
+            canvas.drawRoundRect(px - half, py - 12f * density, px + half, py + 10f * density, 7f * density, 7f * density, rotateHandlePaint)
+            canvas.drawText(text, px, py + 4f * density, rotateTextPaint)
+            return
+        }
+        val (hx, hy) = rotateHandlePoint() ?: return
+        val box = selectionScreenBox() ?: return
+        rotateHandlePaint.style = Paint.Style.STROKE
+        rotateHandlePaint.strokeWidth = 2f * density
+        canvas.drawLine(hx, hy + 8f * density, hx, box[1], rotateHandlePaint)
+        rotateHandlePaint.style = Paint.Style.FILL
+        canvas.drawCircle(hx, hy, 8f * density, rotateHandlePaint)
     }
 
     private fun drawSelection(canvas: Canvas, stroke: InkStroke, scale: Float) {
@@ -3714,6 +3816,49 @@ class InkSurfaceView @JvmOverloads constructor(
         val raw = pageNorm(sx, sy)
         val snapped = snapPen(raw.first, raw.second)
         return point(event, index, snapped.first, snapped.second, historical)
+    }
+
+    /**
+     * Adds one pen sample. On the compass a fast pen's samples are far apart, and the straight segment
+     * between two of them is a chord inside the circle: the gap is filled along the arc first.
+     * Returns the sample and whether the session took it.
+     */
+    private fun addPenSample(current: InkSession, event: MotionEvent, index: Int, historical: Int = -1): Pair<StrokePoint, Boolean> {
+        var sample = penSample(event, index, historical)
+        val document = current.document
+        for (step in compassGap(current.livePoints, sample)) {
+            addGrownSample(current, step)
+            // The page grew under the arc: the sample is mapped again on the grown page, the rest is not needed.
+            if (current.document !== document) {
+                sample = penSample(event, index, historical)
+                break
+            }
+        }
+        return sample to addGrownSample(current, sample)
+    }
+
+    /** Points along the compass circle between the last live point and [sample], when both lie on it. */
+    private fun compassGap(live: List<StrokePoint>, sample: StrokePoint): List<StrokePoint> {
+        val pose = compassPose ?: return emptyList()
+        val lock = snapLock
+        if (lock != null && lock.kind != DraftingKind.COMPASS) return emptyList()
+        val last = live.lastOrNull() ?: return emptyList()
+        val before = live.getOrNull(live.size - 2)
+        val display = sheetDisplay()
+        val heading = if (before == null) 0 else compassTurnSign(pose, before.x, before.y, last.x, last.y, sessionWidth(), sessionHeight(), display)
+        val steps = compassArcFill(pose, last.x, last.y, sample.x, sample.y, sessionWidth(), sessionHeight(), display, heading)
+        if (steps.isEmpty()) return emptyList()
+        fun lerp(a: Double, b: Double, share: Double) = a + (b - a) * share
+        return steps.map { step ->
+            sample.copy(
+                x = step.x,
+                y = step.y,
+                t = lerp(last.t, sample.t, step.share),
+                pressure = lerp(last.pressure, sample.pressure, step.share),
+                tiltX = lerp(last.tiltX, sample.tiltX, step.share),
+                tiltY = lerp(last.tiltY, sample.tiltY, step.share),
+            )
+        }
     }
 
     private fun snapPen(x: Double, y: Double): Pair<Double, Double> {

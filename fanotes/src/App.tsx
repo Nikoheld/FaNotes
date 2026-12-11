@@ -75,6 +75,7 @@ import {
   Type,
   X,
   ListX,
+  Globe,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
@@ -117,6 +118,7 @@ import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
 import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
+import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
 import { decideUntypedSave, sameNoteText, type TabDiskState } from './lib/externalTabs.mjs'
@@ -458,6 +460,7 @@ const CalendarView = lazy(() => import('./components/CalendarView').then((module
 const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((module) => ({ default: module.InsertPdfDialog })))
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
+const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
 const StableWorksheetLayer = memo(WorksheetLayer)
@@ -1075,6 +1078,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
   const [studyOpen, setStudyOpen] = useState(false)
+  /** Web pages open read-only in their own tabs beside the note tabs (desktop only, src/components/HtmlFileView.tsx). */
+  const [htmlTabs, setHtmlTabs] = useState<Array<{ path: string; title: string }>>([])
+  const [htmlActivePath, setHtmlActivePath] = useState<string | null>(null)
   /** Closes every view that replaces the note area. Every opener (a note, Notizen, the overview, the calendar, ...) goes
    * through here, so a view added later can't stay on screen over the note; the search panel is the caller's choice. */
   const closeMainViews = useCallback(() => {
@@ -1084,6 +1090,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setKantiOpen(false)
     setGlyphenWerkOpen(false)
     setStudyOpen(false)
+    setHtmlActivePath(null)
   }, [])
   const [cardsOpen, setCardsOpen] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -2574,6 +2581,18 @@ export default function App({ startupBootstrap }: AppProps) {
       if (splitPathRef.current === path) splitEditorRef.current?.flushChanges()
       if (!await flushDocumentLayers()) return false
     }
+    if (isHtmlFilePath(path)) {
+      // A web page opens read-only in its own tab; it is never read or saved as a note.
+      if (!window.fanotes.htmlFile) {
+        toast('HTML-Dateien lassen sich nur in der Desktop-App öffnen.', 'info')
+        return false
+      }
+      closeMainViews()
+      const name = fileName(path)
+      setHtmlTabs((current) => current.some((tab) => tab.path === path) ? current : [...current, { path, title: name }])
+      setHtmlActivePath(path)
+      return true
+    }
     if (/\.story$/iu.test(path)) {
       // A story opens in the writing mode; the notes stay as they are underneath.
       setWritingPath(path)
@@ -2692,6 +2711,35 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [closeMainViews, flushDocumentLayers, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => trackActivity('open', openNoteUntracked(path)), [openNoteUntracked])
 
+  const closeHtmlTab = useCallback((path: string) => {
+    setHtmlTabs((current) => current.filter((tab) => tab.path !== path))
+    // The note area comes back; another web page tab stays one click away.
+    setHtmlActivePath((current) => current === path ? null : current)
+  }, [])
+
+  /** "Als Notiz übernehmen": the page as a Markdown note next to it (a free name, never over another file), then opened. */
+  const convertHtmlToNote = useCallback(async (path: string, html: string, remote: Map<string, HtmlRemoteResult> | null) => {
+    const api = window.fanotes.htmlFile
+    if (!api) return
+    const session = vaultSessionGenerationRef.current
+    try {
+      const markdown = await htmlFileToMarkdown(html, path, api, remote)
+      if (session !== vaultSessionGenerationRef.current) return
+      const slash = path.lastIndexOf('/')
+      const stem = fileName(path).replace(/\.html?$/iu, '').trim() || 'Webseite'
+      vaultStructureRevisionRef.current += 1
+      const created = await window.fanotes.createNote(slash > 0 ? path.slice(0, slash) : undefined, `${stem}.md`)
+      await window.fanotes.writeFile(created.relativePath, markdown ? `${markdown}\n` : '')
+      vaultStructureRevisionRef.current += 1
+      await refreshTree().catch(() => undefined)
+      if (session !== vaultSessionGenerationRef.current) return
+      toast(uiFormat('Als Notiz „{p1}“ übernommen. Die Webseite bleibt unverändert.', 'Saved as note “{p1}”. The web page stays unchanged.', { p1: fileName(created.relativePath) }), 'success')
+      await openNote(created.relativePath)
+    } catch (error) {
+      if (session === vaultSessionGenerationRef.current) toast(error instanceof Error && error.message ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Die Seite konnte nicht als Notiz übernommen werden.', 'error')
+    }
+  }, [openNote, refreshTree, toast])
+
   /** "Original geändert": converts again into a new PDF note. The earlier one keeps its ink and is never overwritten. */
   const reconvertOffice = useCallback(async (sourcePath: string) => {
     const convert = window.fanotes.importOfficeDocument
@@ -2740,6 +2788,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [revealInTree, toast])
 
   /** Files dragged from the file manager onto the tree (or a folder in it). */
+  const importDroppedFilesRef = useRef<(files: File[], destFolder: string) => Promise<void>>(async () => undefined)
   const importDroppedFiles = useCallback(async (droppedFiles: File[], destFolder: string) => {
     const importFile = window.fanotes.importDroppedFile
     let files = droppedFiles
@@ -2751,7 +2800,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const allImages = files.filter(isImage)
     const images = allImages.slice(0, 10)
     files = files.filter((file) => !isImage(file))
-    const imported: Array<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }> = []
+    const imported: Array<{ relativePath: string; kind: 'pdf' | 'note' | 'office' | 'html' }> = []
     // Pictures beyond the limit are reported instead of dropped silently.
     const failed: string[] = allImages.slice(10).map((image) => image.name)
     let lastError = ''
@@ -2803,6 +2852,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiFormat('„{p1}“ importiert.', 'Imported “{p1}”.', { p1: fileName(imported[0].relativePath) }) : uiFormat('{p1} Dateien importiert.', '{p1} files imported.', { p1: imported.length }), 'success')
     if (failed.length) toast((failed.length === 1 ? uiFormat('„{p1}“ konnte nicht importiert werden.', '“{p1}” could not be imported.', { p1: failed[0] }) : uiFormat('{p1} Dateien konnten nicht importiert werden.', '{p1} files could not be imported.', { p1: failed.length })) + (lastError ? ` ${lastError}` : ''), 'error')
   }, [openNote, refreshTree, revealInTree, toast, tree])
+  importDroppedFilesRef.current = importDroppedFiles
 
   /**
    * Bring back the tabs, pins and split the vault was left with. The active
@@ -5199,7 +5249,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (session !== vaultSessionGenerationRef.current) return
       if (converted.length) { vaultStructureRevisionRef.current += 1; try { await refreshTree() } catch { /* the tree refreshes on the next change */ } }
-      const openable = outcome.imported.filter((entry) => entry.kind === 'pdf' || entry.kind === 'note').map((entry) => entry.relativePath)
+      const openable = outcome.imported.filter((entry) => entry.kind === 'pdf' || entry.kind === 'note' || entry.kind === 'html').map((entry) => entry.relativePath)
       const last = converted.length ? converted[converted.length - 1] : openable[openable.length - 1]
       if (last) await openNote(last)
       if (outcome.onenote.length) {
@@ -6775,6 +6825,8 @@ export default function App({ startupBootstrap }: AppProps) {
       setTabs([])
       setActivePath(null)
       setSplitPath(null)
+      setHtmlTabs([])
+      setHtmlActivePath(null)
       noteHistoryRef.current = EMPTY_NOTE_HISTORY
       setNoteHistory(EMPTY_NOTE_HISTORY)
       closedTabsRef.current = []
@@ -8421,7 +8473,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const buildPaletteActions = useCallback((): PaletteAction[] => [
     { id: 'new-note', label: 'Neue Notiz', detail: 'Markdown-Datei im Standardordner', shortcut: 'Ctrl N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
     // The id stays `import-pdf-note`: the Android command parity test and saved palette history know it.
-    { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, Markdown, Text und .fanote-Dateien', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild markdown text fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
+    { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, HTML, Markdown, Text und .fanote-Dateien', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild html htm webseite markdown text fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
     { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
     { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
@@ -9114,6 +9166,7 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
         else if (studyOpen) setStudyOpen(false)
+        else if (htmlActivePath) setHtmlActivePath(null)
         else if (calendarOpen) setCalendarOpen(false)
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
@@ -9134,7 +9187,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -9156,8 +9209,19 @@ export default function App({ startupBootstrap }: AppProps) {
         .catch(() => toast('Das PDF konnte nicht gelesen werden.', 'error'))
       return true
     }
+    // A copied or dropped web page file: imported as a copy beside the open note (or the vault root), then opened.
+    const takeHtmlFiles = (data: DataTransfer | null, event: Event) => {
+      const pages = [...(data?.files ?? [])].filter((file) => /\.html?$/iu.test(file.name))
+      if (!pages.length || !window.fanotes.htmlFile || !window.fanotes.importDroppedFile) return false
+      event.preventDefault()
+      event.stopPropagation()
+      const active = activePathRef.current
+      void importDroppedFilesRef.current(pages, active && active.includes('/') ? active.slice(0, active.lastIndexOf('/')) : '')
+      return true
+    }
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      if (takeHtmlFiles(event.clipboardData, event)) return
       // A copied PDF file: its pages go into the open note.
       if (takePdf(event.clipboardData, event)) return
       const asked = Date.now() - pictureMenuPasteRef.current < 3000
@@ -9188,6 +9252,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (isModalOpen()) return
+      if (takeHtmlFiles(event.dataTransfer, event)) return
       if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
       const droppedFanotes = [...(event.dataTransfer?.files ?? [])].filter((file) => /\.fanote$/iu.test(file.name))
       if (droppedFanotes.length && window.fanotes.openFanoteFiles) {
@@ -9212,7 +9277,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (inTree(event)) { event.preventDefault(); return }
         // Only pictures can land in the note: show the no-drop cursor for everything else.
         const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
-        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'application/pdf' && !isWeb && activePathRef.current))) {
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'text/html' && !isWeb) || (item.type === 'application/pdf' && !isWeb && activePathRef.current))) {
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
           event.preventDefault()
           return
@@ -9292,7 +9357,7 @@ export default function App({ startupBootstrap }: AppProps) {
       </Suspense>
     </div>
   )
-  const editorToolbarVisible = !calendarOpen && !kantiOpen && !homeworkOpen && !overviewOpen && !glyphenWerkOpen && !studyOpen
+  const editorToolbarVisible = !calendarOpen && !kantiOpen && !homeworkOpen && !overviewOpen && !glyphenWerkOpen && !studyOpen && !htmlActivePath
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
@@ -9528,7 +9593,7 @@ export default function App({ startupBootstrap }: AppProps) {
               {tabs.map((tab, index) => (
                 <NoteTabButton
                   key={tab.path}
-                  active={tab.path === activePath}
+                  active={tab.path === activePath && !htmlActivePath}
                   inSplit={tab.path === splitPath}
                   dirty={tab.content !== tab.savedContent}
                   pinned={Boolean(tab.pinned)}
@@ -9549,6 +9614,15 @@ export default function App({ startupBootstrap }: AppProps) {
                   }}
                   onDragEnd={() => setTabDrag(null)}
                 />
+              ))}
+              {htmlTabs.map((tab) => (
+                <div key={`html:${tab.path}`} className={`note-tab is-html ${tab.path === htmlActivePath ? 'active' : ''}`} title={tab.path} role="presentation" data-html-tab={tab.path}>
+                  <button type="button" className="note-tab-main" aria-current={tab.path === htmlActivePath ? 'true' : undefined} aria-label={uiFormat('{p1}, Webseite, nur lesen', '{p1}, web page, read-only', { p1: tab.title })} onClick={() => void openNote(tab.path)} onAuxClick={(event) => { if (event.button === 1) closeHtmlTab(tab.path) }}>
+                    <Globe aria-hidden="true" size={13} />
+                    <span>{tab.title}</span>
+                  </button>
+                  <button className="tab-close" type="button" aria-label={`${tab.title} ${uiText('schließen', 'close')}`} title={uiText('Tab schließen', 'Close tab')} onClick={() => closeHtmlTab(tab.path)}><X aria-hidden="true" size={12} /></button>
+                </div>
               ))}
             </div>
             <SharePresence people={sharePeople} />
@@ -9852,7 +9926,7 @@ export default function App({ startupBootstrap }: AppProps) {
               )
             )}
             <div className="editor-stage-main">
-            {!(glyphenWerkOpen || calendarOpen || kantiOpen || homeworkOpen || studyOpen || overviewOpen) && [activeTab, splitTab].map((tab, position) => {
+            {!(glyphenWerkOpen || calendarOpen || kantiOpen || homeworkOpen || studyOpen || overviewOpen || htmlActivePath) && [activeTab, splitTab].map((tab, position) => {
               const hold = tab ? tabHolds[tab.path] : undefined
               if (!tab || !hold || (position === 1 && tab.path === activeTab?.path)) return null
               return (
@@ -9908,6 +9982,15 @@ export default function App({ startupBootstrap }: AppProps) {
                   onClose={() => setHomeworkOpen(false)}
                   onOpenNote={(path) => { setHomeworkOpen(false); return openNote(path) }}
                   onDocumentPersisted={(document) => { void syncPublishedHomework(settingsRef.current, document) }}
+                />
+              </SafeBoundary>
+            ) : htmlActivePath ? (
+              <SafeBoundary name="Webseite" fallbackTitle="Die Webseitenansicht ist abgestürzt">
+                <HtmlFileView
+                  path={htmlActivePath}
+                  title={htmlTabs.find((tab) => tab.path === htmlActivePath)?.title ?? fileName(htmlActivePath)}
+                  onClose={() => closeHtmlTab(htmlActivePath)}
+                  onConvert={convertHtmlToNote}
                 />
               </SafeBoundary>
             ) : studyOpen ? (
@@ -10244,7 +10327,7 @@ export default function App({ startupBootstrap }: AppProps) {
           </div>
         </main>
 
-        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
+        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
         {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
       </div>

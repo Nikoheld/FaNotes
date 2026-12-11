@@ -51,6 +51,7 @@ import {
   zurichToday,
 } from './schulnetz-logic.mjs'
 import { establishWebSession, scrapeWithSession } from './schulnetz-web.mjs'
+import { createPageCapture } from './schulnetz-capture.mjs'
 import {
   claimPushKeys,
   pushAttemptsAllFailed,
@@ -264,6 +265,8 @@ export const createSchulnetzRuntime = (options = {}) => {
   const log = options.log || ((level, message) => {
     console.log(`${now().toISOString()} schulnetz ${level} ${redactSecrets(message)}`)
   })
+  // Anonymized shapes of pages that broke a read (schulnetz-capture.mjs). Watches the reads below, sends nothing.
+  const pageCapture = options.pageCapture || createPageCapture({ root, log, now })
   let keyPromise = null
   const key = async () => {
     if (options.key) return options.key
@@ -1596,7 +1599,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     const baseUrl = link.baseUrl
     const scrape = async (session) => {
       const stored = await readSnapshotFile(accountId)
-      return scrapeWithSession(baseUrl, { ...session, userAgent }, fetchImpl, {
+      return pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
         gradesOnly,
         previousEvents: stored?.events || [],
         previousExams: stored?.exams || [],
@@ -1609,11 +1612,11 @@ export const createSchulnetzRuntime = (options = {}) => {
         icalFetchedAt: stored?.icalFetchedAt || '',
         today: zurichToday(now()),
         now: now().toISOString(),
-      })
+      }))
     }
     let scraped = serverSession ? await scrape(serverSession) : { problem: 'login' }
     if (scraped.problem) {
-      const established = await establishWebSession(baseUrl, cookies, fetchImpl, userAgent)
+      const established = await pageCapture.signIn(fetchImpl, (watched) => establishWebSession(baseUrl, cookies, watched, userAgent))
       if (established.needsInteraction) {
         // Shape only (host kind, path, status, markers, error codes): why Microsoft did not sign in silently.
         log('info', `Anmeldung nicht erneuert ${accountId.slice(0, 8)} error=${established.error || '-'} ${established.shape || ''}`.trim())

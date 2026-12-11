@@ -24,6 +24,8 @@ on:
       - 'fanotes/scripts/check-markdown-table.mjs'
       - 'fanotes/scripts/check-table-writing-electron.mjs'
       - 'fanotes/scripts/check-html-paste.mjs'
+      - 'fanotes/scripts/check-html-file-convert.mjs'
+      - 'fanotes/src/lib/htmlFile.ts'
       - 'fanotes/scripts/check-editor-text-hunt.mjs'
       - 'fanotes/scripts/check-heading-agreement.mjs'
       - 'fanotes/scripts/check-editor-ime.mjs'
@@ -81,6 +83,8 @@ jobs:
       - name: Writing in table cells (arrows, IME, paste, undo, ranges)
         run: node scripts/check-table-writing-electron.mjs
       - run: node scripts/check-html-paste.mjs
+      - name: Opened web page to Markdown note (Als Notiz übernehmen), launch arguments, page charset
+        run: node scripts/check-html-file-convert.mjs
       - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
         run: node scripts/check-editor-text-hunt.mjs
       - run: node scripts/check-heading-agreement.mjs

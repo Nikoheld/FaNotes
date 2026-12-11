@@ -180,6 +180,50 @@ class InkSession(document: InkDocument) {
     fun endMove() {
         moving = false
         moveCheckpoint = false
+        rotateBase = null
+    }
+
+    /** The strokes as a rotate drag found them ([beginRotate]); every frame turns these, so turning back restores them. */
+    private var rotateBase: List<InkStroke>? = null
+
+    /** A drag of the rotate handle starts: all its frames ([rotateSelectionTo]) become one undo step. */
+    fun beginRotate() {
+        beginMove()
+        rotateBase = document.strokes
+    }
+
+    /** Sheet height in sheet-width units: a turn converts y with it, so the ink turns as it looks on paper. */
+    private fun sheetAspect() = document.sourceHeight / document.sourceWidth.coerceAtLeast(1.0)
+
+    /** The middle of the selection box (stamps with their drawn size), the pivot of a turn, or null without a selection. */
+    fun selectionCenter(): Pair<Double, Double>? =
+        SelectionRotate.center(document.strokes, selection, document.sourceWidth, document.sourceHeight)
+
+    /** The angle of (x, y) about [center] (degrees, clockwise), measured on paper. */
+    fun selectionAngleAt(x: Double, y: Double, center: Pair<Double, Double>): Double =
+        SelectionRotate.angleAt(x, y, center.first, center.second, sheetAspect())
+
+    /**
+     * Turns the selection, as the rotate drag found it, by [degrees] about [center]. One undo step per drag.
+     * False when the turned selection would not fit the sheet (the last turn that fitted stays).
+     */
+    fun rotateSelectionTo(degrees: Double, center: Pair<Double, Double>, now: String): Boolean {
+        val base = rotateBase ?: return false
+        if (selection.isEmpty()) return false
+        val next = SelectionRotate.rotate(base, selection, center.first, center.second, degrees, sheetAspect()) ?: return false
+        if (!moveCheckpoint) pushUndo()
+        moveCheckpoint = true
+        document = document.copy(strokes = next, updatedAt = now)
+        return true
+    }
+
+    /** Turns the selection by [degrees] (90: clockwise) about its middle as one undo step. False when it cannot fit. */
+    fun rotateSelection(degrees: Double, now: String): Boolean {
+        val center = selectionCenter() ?: return false
+        val next = SelectionRotate.rotate(document.strokes, selection, center.first, center.second, degrees, sheetAspect()) ?: return false
+        pushUndo()
+        document = document.copy(strokes = next, updatedAt = now)
+        return true
     }
 
     fun beginStroke() {

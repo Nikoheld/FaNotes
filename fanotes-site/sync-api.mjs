@@ -1573,21 +1573,46 @@ const handleGetFile = async (request, response, auth, fileId) => {
     handedOff = true
     handle.close().catch(() => {})
   }
+  const etag = `"${entry.revision}"`
+  const fileHeaders = {
+    'Content-Type': 'application/octet-stream',
+    ETag: etag,
+    'X-FaNotes-Revision': String(entry.revision),
+    'X-FaNotes-Meta': entry.meta,
+    'X-FaNotes-Sha256': entry.sha256,
+  }
+  // One range only (bytes=START- or bytes=START-END); anything else is ignored.
+  // A stale If-Range (not the current ETag) also ignores the range: the blob changed.
+  let range = null
+  const rangeMatch = /^\s*bytes\s*=\s*(\d{1,15})\s*-\s*(\d{0,15})\s*$/u.exec(String(request.headers.range ?? ''))
+  const ifRange = request.headers['if-range']
+  if (rangeMatch && (ifRange === undefined || String(ifRange).trim() === etag)) {
+    const start = Number(rangeMatch[1])
+    const end = Math.min(rangeMatch[2] === '' ? size - 1 : Number(rangeMatch[2]), size - 1)
+    range = { start, end, satisfiable: start < size && end >= start }
+  }
   try {
-    response.writeHead(200, {
-      ...baseHeaders(request),
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': size,
-      ETag: `"${entry.revision}"`,
-      'X-FaNotes-Revision': String(entry.revision),
-      'X-FaNotes-Meta': entry.meta,
-      'X-FaNotes-Sha256': entry.sha256,
-    })
+    if (range && !range.satisfiable) {
+      response.writeHead(416, { ...baseHeaders(request), ...fileHeaders, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 })
+      response.end()
+      return
+    }
+    if (range) {
+      response.writeHead(206, {
+        ...baseHeaders(request),
+        ...fileHeaders,
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+        'Content-Length': range.end - range.start + 1,
+      })
+    } else {
+      response.writeHead(200, { ...baseHeaders(request), ...fileHeaders, 'Accept-Ranges': 'bytes', 'Content-Length': size })
+    }
     if (request.method === 'HEAD' || size === 0) {
       response.end()
       return
     }
-    const stream = handle.createReadStream({ start: 0, end: size - 1 })
+    const stream = handle.createReadStream({ start: range ? range.start : 0, end: range ? range.end : size - 1 })
     handedOff = true
     stream.on('error', () => { if (!response.destroyed) response.destroy() })
     // pipe() does not destroy the source when the client aborts: close the file handle with the response.

@@ -30,6 +30,8 @@ export const escapeLineStart = (line: string) => line
   .replace(/^(\s*)([-=_]{3,})\s*$/u, '$1\\$2')
 
 const WORD_ITEM = '\u0001'
+/** Set only while htmlDocumentToMarkdown runs (the conversion is synchronous): turns an <img> into Markdown. */
+let imageHook: ((source: string, alt: string) => string | null) | null = null
 type Ctx = { listDepth: number }
 
 const styleOf = (element: Element) => element.getAttribute('style') ?? ''
@@ -42,7 +44,11 @@ function inline(node: Node, inHeading: boolean): string {
   if (SKIPPED.has(tag)) return ''
   if (/mso-list\s*:\s*ignore/iu.test(styleOf(element))) return ''
   if (tag === 'br') return HARD_BREAK
-  if (tag === 'img') return ''
+  if (tag === 'img') {
+    if (!imageHook) return ''
+    const alt = (element.getAttribute('alt') ?? '').replace(/[\s ]+/gu, ' ').trim()
+    return imageHook(element.getAttribute('src') ?? '', alt) ?? (alt ? escapeText(alt) : '')
+  }
   if (tag === 'code' || tag === 'kbd' || tag === 'samp' || tag === 'tt') {
     const text = (element.textContent ?? '').replace(/\s+/gu, ' ')
     if (!text.trim()) return text
@@ -82,7 +88,7 @@ const inlineChildren = (element: Element, inHeading = false) => joinRuns(Array.f
   .split('\n').map(escapeLineStart).join('\n')
 
 const BLOCK_TAGS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'address', 'center', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'table', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'form', 'fieldset'])
-const isBlock = (node: Node) => node.nodeType === 1 && BLOCK_TAGS.has((node as Element).tagName.toLowerCase())
+const isBlock = (node: Node): boolean => node.nodeType === 1 && BLOCK_TAGS.has((node as Element).tagName.toLowerCase())
 const containsBlock = (node: Node): boolean => node.nodeType === 1 && Array.from(node.childNodes).some((child) => isBlock(child) || containsBlock(child))
 /**
  * Google Docs wraps the whole clipboard in `<b style="font-weight:normal">`, other sources in a `<span>` or `<font>`:
@@ -262,4 +268,21 @@ export function htmlToMarkdown(html: string): string | null {
   const text = blocks(doc.body, { listDepth: 0 }).map((block) => block.replaceAll(WORD_ITEM, '')).join('\n\n').replace(/\n{3,}/gu, '\n\n').trim()
   if (!text) return null
   return text
+}
+
+/**
+ * A whole web page (an opened .html file) as Markdown: the same rules as rich paste, but every page converts (also
+ * plain text) and pictures are kept through `image`, which returns the Markdown for one picture (or null to keep
+ * only its alt text). Only the body is read; head, scripts and styles never reach the note.
+ */
+export function htmlDocumentToMarkdown(html: string, options: { image?: (source: string, alt: string) => string | null } = {}): string {
+  if (!html) return ''
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  if (!doc.body) return ''
+  imageHook = options.image ?? null
+  try {
+    return blocks(doc.body, { listDepth: 0 }).map((block) => block.replaceAll(WORD_ITEM, '')).join('\n\n').replace(/\n{3,}/gu, '\n\n').trim()
+  } finally {
+    imageHook = null
+  }
 }
