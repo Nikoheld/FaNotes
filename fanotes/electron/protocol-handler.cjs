@@ -14,7 +14,12 @@ const HANDLER_NAME = 'fanotes-url-handler.desktop'
 const SCHEME_MIME = 'x-scheme-handler/fanotes'
 // .fanote notes (docs/FANOTE_FORMAT.md 12); the shared-mime-info file comes from fanote-open.cjs.
 const FANOTE_MIME = 'application/vnd.fasrv.fanote+zip'
-const MIME_LINE = `MimeType=${SCHEME_MIME};${FANOTE_MIME};`
+// Web pages: FaNotes is only ever an "Open with" candidate, never their default. The handler lists text/html only when
+// another program already is the default for it (xdg-mime query), so an entry that lists it can never be picked as the
+// fallback default on a system without one; FaNotes never runs `xdg-mime default` for text/html or writes mimeapps.list.
+const HTML_MIME = 'text/html'
+const mimeLine = (html) => `MimeType=${SCHEME_MIME};${FANOTE_MIME};${html ? `${HTML_MIME};` : ''}`
+const MIME_LINE = mimeLine(false)
 
 /** The share id of one exact deep link, lower case, or ''. Surrounding quotes and spaces are ignored; anything else is not. */
 function parseShareLink(value) {
@@ -44,7 +49,7 @@ function desktopExecArgument(value) {
   return quoted.replace(/\\/gu, '\\\\')
 }
 
-function buildUrlHandlerDesktopEntry(appImagePath) {
+function buildUrlHandlerDesktopEntry(appImagePath, { html = false } = {}) {
   if (typeof appImagePath !== 'string' || !appImagePath || /[\r\n\0]/u.test(appImagePath)) throw new Error('invalid AppImage path')
   return [
     '[Desktop Entry]',
@@ -54,12 +59,21 @@ function buildUrlHandlerDesktopEntry(appImagePath) {
     'Icon=fanotes',
     'Terminal=false',
     'NoDisplay=true',
-    MIME_LINE,
+    mimeLine(html),
     '',
   ].join('\n')
 }
 
 const execLine = (text) => (/^Exec=.*$/mu.exec(String(text || '')) || [''])[0]
+
+/** The desktop entry that is the default for `mime` now ('' when none or when the query fails). */
+const queryDefault = (mime) => new Promise((resolve) => {
+  try {
+    execFile('xdg-mime', ['query', 'default', mime], { timeout: 10_000, windowsHide: true }, (error, stdout) => resolve(error ? '' : String(stdout ?? '').trim()))
+  } catch {
+    resolve('')
+  }
+})
 
 const run = (command, args) => new Promise((resolve) => {
   try {
@@ -73,16 +87,19 @@ const run = (command, args) => new Promise((resolve) => {
  * Registers the AppImage as the fanotes:// handler for this user. Writes the entry only when it is
  * missing or points at another AppImage path, and tells xdg to use it on every start. Never throws.
  */
-async function registerLinuxUrlHandler({ appImagePath, home, dataHome, runCommand = run } = {}) {
+async function registerLinuxUrlHandler({ appImagePath, home, dataHome, runCommand = run, queryDefaultFor = queryDefault } = {}) {
   try {
     if (!appImagePath || !path.isAbsolute(appImagePath)) return false
     const base = dataHome && path.isAbsolute(dataHome) ? dataHome : path.join(home || '', '.local', 'share')
     if (!path.isAbsolute(base)) return false
     const directory = path.join(base, 'applications')
     const target = path.join(directory, HANDLER_NAME)
-    const text = buildUrlHandlerDesktopEntry(appImagePath)
+    // "Open with" for web pages only next to an existing default (another program's), see HTML_MIME above.
+    const htmlDefault = await Promise.resolve(queryDefaultFor(HTML_MIME)).catch(() => '')
+    const html = /^[^\s/]+\.desktop$/u.test(htmlDefault) && htmlDefault !== HANDLER_NAME
+    const text = buildUrlHandlerDesktopEntry(appImagePath, { html })
     const existing = await fs.promises.readFile(target, 'utf8').catch(() => '')
-    const unchanged = Boolean(existing) && execLine(existing) === execLine(text) && existing.includes(MIME_LINE)
+    const unchanged = Boolean(existing) && execLine(existing) === execLine(text) && existing.includes(`\n${mimeLine(html)}\n`)
     if (!unchanged) {
       await fs.promises.mkdir(directory, { recursive: true })
       const temporary = `${target}.${process.pid}.tmp`

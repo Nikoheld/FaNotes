@@ -49,13 +49,13 @@ const MIME_XML = `<?xml version="1.0" encoding="UTF-8"?>
 const isFanoteName = (value) => typeof value === 'string' && value.toLowerCase().endsWith(EXTENSION) && value.length > EXTENSION.length
 
 /** One argument as a file path: strips quotes, decodes file:// URIs, makes relative paths absolute. '' when it is none. */
-function pathFromArgument(argument, cwd) {
+function pathFromArgument(argument, cwd, accepts = isFanoteName) {
   if (typeof argument !== 'string' || argument.length === 0 || argument.length > 4096 || argument.includes('\0')) return ''
   let value = argument.trim().replace(/^(["'])(.*)\1$/u, '$2')
   if (/^file:\/\//iu.test(value)) {
     try { value = fileURLToPath(value) } catch { return '' }
   }
-  if (!isFanoteName(value)) return ''
+  if (!accepts(value)) return ''
   if (path.isAbsolute(value)) return path.normalize(value)
   return cwd && path.isAbsolute(cwd) ? path.resolve(cwd, value) : ''
 }
@@ -90,6 +90,23 @@ function parseLaunchArguments(argv, { cwd = '' } = {}) {
     }
   }
   return result
+}
+
+const isHtmlName = (value) => typeof value === 'string' && /[^/\\]\.html?$/iu.test(value)
+
+/**
+ * Web pages in the launch arguments ("Open with FaNotes" on a .html/.htm file): plain, file:// URI or relative paths.
+ * Options and every other argument are ignored. They open in the read-only HTML view (main.cjs handleHtmlLaunch).
+ */
+function parseHtmlLaunchArguments(argv, { cwd = '' } = {}) {
+  const files = []
+  if (!Array.isArray(argv)) return files
+  for (const argument of argv) {
+    if (typeof argument !== 'string' || argument.startsWith('--')) continue
+    const file = pathFromArgument(argument, cwd, isHtmlName)
+    if (file && !files.includes(file) && files.length < MAX_LAUNCH_FILES) files.push(file)
+  }
+  return files
 }
 
 const comparable = (value, platform) => (platform === 'win32' ? value.toLowerCase() : value)
@@ -141,10 +158,11 @@ function safeStem(name, fallback = 'Notiz') {
  * The file is created exclusively, so an existing note is never overwritten, not even by a racing writer.
  * @returns {Promise<string>} the new file's path
  */
-async function importIntoDirectory(directory, sourceName, bytes) {
-  const stem = safeStem(path.basename(sourceName))
+async function importIntoDirectory(directory, sourceName, bytes, extension = EXTENSION) {
+  const base = path.basename(sourceName)
+  const stem = extension === EXTENSION ? safeStem(base) : safeStem(base.slice(0, base.length - path.extname(base).length), 'Seite')
   for (let attempt = 1; attempt <= MAX_IMPORT_ATTEMPTS; attempt += 1) {
-    const target = path.join(directory, attempt === 1 ? `${stem}${EXTENSION}` : `${stem} (${attempt})${EXTENSION}`)
+    const target = path.join(directory, attempt === 1 ? `${stem}${extension}` : `${stem} (${attempt})${extension}`)
     let handle
     try {
       handle = await fsp.open(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600)
@@ -293,6 +311,8 @@ module.exports = {
   importIntoDirectory,
   prepareContents,
   isFanoteName,
+  isHtmlName,
+  parseHtmlLaunchArguments,
   parseLaunchArguments,
   registerLinuxMimeType,
   relativeInside,

@@ -16,6 +16,7 @@ on:
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
+      - 'fanotes/scripts/check-html-file-*.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
       - 'fanotes/scripts/check-share-presence.mjs'
       - 'fanotes/scripts/check-qa-desktop-ui.mjs'
@@ -260,6 +261,8 @@ jobs:
         run: npm run check:qol-night-pdf-desktop || { echo "::warning::pdf qol check failed once; retrying"; npm run check:qol-night-pdf-desktop; }
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
+      - name: HTML files (no script, no network, links to the browser, Einmal laden, Als Notiz übernehmen, Importieren)
+        run: npm run check:html-file || { echo "::warning::html file check failed once; retrying"; npm run check:html-file; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Subject book import names the book after the picked file

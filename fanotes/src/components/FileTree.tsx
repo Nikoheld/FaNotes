@@ -34,6 +34,7 @@ import {
   Files,
   FileText,
   FileImage,
+  Globe,
   FileInput,
   FileSpreadsheet,
   FileType2,
@@ -227,6 +228,11 @@ function isImageEntry(entry: VaultEntry) {
   return entry.kind === 'file' && isImageDocumentPath(entry.name)
 }
 
+/** A web page (desktop): opens read-only in the HTML view, never as a note. */
+function isHtmlEntry(entry: VaultEntry) {
+  return entry.kind === 'file' && /\.html?$/i.test(entry.name)
+}
+
 function isPdfEntry(entry: VaultEntry) {
   return entry.kind === 'file' && /\.pdf$/i.test(entry.name)
 }
@@ -389,6 +395,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
                 <File size={16} />
               ) : isImageEntry(entry) ? (
                 <FileImage size={16} />
+              ) : isHtmlEntry(entry) ? (
+                <Globe size={16} />
               ) : isStoryEntry(entry) ? (
                 <BookOpen size={16} />
               ) : (
@@ -1476,8 +1484,8 @@ export const FileTree = memo(function FileTree({
             : { left: contextMenu.x, top: contextMenu.y, visibility: 'hidden' }}
         >
           <div className="file-tree__menu-head">
-            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : officeKindOf(contextMenu.entry) === 'excel' ? <FileSpreadsheet size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
-            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
+            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : officeKindOf(contextMenu.entry) === 'excel' ? <FileSpreadsheet size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isHtmlEntry(contextMenu.entry) ? <Globe size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
+            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isHtmlEntry(contextMenu.entry) ? 'Webseite' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
           </div>
           {contextMenu.entry.kind === 'folder' && (
             <>
@@ -1615,7 +1623,7 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
-          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && !(onOfficeShowPdf && isImageEntry(contextMenu.entry)) && (
+          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !(onOfficeShowPdf && isImageEntry(contextMenu.entry)) && (
             <button
               onClick={() => {
                 const path = contextMenu.entry.relativePath
@@ -1694,7 +1702,7 @@ export const FileTree = memo(function FileTree({
           {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath || onShowContents) && (
             <>
               <span className="file-tree__menu-label">Kopieren</span>
-              {contextMenu.entry.kind === 'file' && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
+              {contextMenu.entry.kind === 'file' && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
                 <button
                   onClick={() => {
                     const path = contextMenu.entry.relativePath
@@ -1736,7 +1744,7 @@ export const FileTree = memo(function FileTree({
                   Ordner als ZIP exportieren
                 </button>
               )}
-              {contextMenu.entry.kind === 'file' && onCopyWikiLink && !officeKindOf(contextMenu.entry) && (
+              {contextMenu.entry.kind === 'file' && onCopyWikiLink && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && (
                 <button
                   onClick={() => {
                     const path = contextMenu.entry.relativePath

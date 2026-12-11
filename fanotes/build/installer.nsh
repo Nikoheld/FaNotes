@@ -23,6 +23,10 @@
     ; .fanote notes: the extension and ProgID (written by electron-builder's fileAssociations) and the "Inhalt anzeigen" verb.
     DeleteRegKey HKCU "Software\Classes\.fanote"
     DeleteRegKey HKCU "Software\Classes\FaNotes.Note"
+    ; Web pages: only the "Open with" entry FaNotes added; the default program for .html/.htm was never touched.
+    DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "FaNotes.HTML"
+    DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "FaNotes.HTML"
+    DeleteRegKey HKCU "Software\Classes\FaNotes.HTML"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${endIf}
 !macroend
@@ -44,6 +48,14 @@
   ; (electron/fanote-open.cjs). The open verb and the extension itself come from package.json build.fileAssociations.
   WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt" "" "Inhalt anzeigen"
   WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --show-contents "%1"'
+  ; Web pages (.html/.htm): FaNotes appears under "Open with" and opens them read-only. Only OpenWithProgids is
+  ; written, never the extension's default value, so the browser stays the default program (electron-builder's
+  ; fileAssociations would take over the default, which is why they are not used for HTML).
+  WriteRegStr HKCU "Software\Classes\FaNotes.HTML" "" "HTML-Dokument (FaNotes)"
+  WriteRegStr HKCU "Software\Classes\FaNotes.HTML\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\FaNotes.HTML\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegNone HKCU "Software\Classes\.html\OpenWithProgids" "FaNotes.HTML"
+  WriteRegNone HKCU "Software\Classes\.htm\OpenWithProgids" "FaNotes.HTML"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ; An update replaces FaNotes.exe at the same path, so Explorer keeps the old logo from its icon cache: rebuild it.
   nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
