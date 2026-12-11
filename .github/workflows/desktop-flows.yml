@@ -39,6 +39,7 @@ on:
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
+      - 'fanotes/scripts/check-compass-fast-electron.mjs'
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'
@@ -209,6 +210,8 @@ jobs:
         run: npm run check:lasso-quality-electron || { echo "::warning::lasso quality check failed once; retrying"; npm run check:lasso-quality-electron; }
       - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
+      - name: A fast pen stroke around the compass stays on the circle (every stored point, no chord gaps)
+        run: npm run check:compass-fast-electron || { echo "::warning::compass fast check failed once; retrying"; npm run check:compass-fast-electron; }
       - name: Pen configurator from the keyboard (focus trap, Enter picks a key and an action, Escape cancels learning, then closes)
         run: npm run check:pen-configurator-keyboard || { echo "::warning::pen configurator keyboard check failed once; retrying"; npm run check:pen-configurator-keyboard; }
       - name: Marker seams, width memory and hairline pen widths

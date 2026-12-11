@@ -478,8 +478,10 @@ import { DraftingPanel } from './DraftingPanel'
 import {
   asCompassPose,
   clearThroughPoints,
+  compassArcFill,
   compassCentreMarkSegments,
   compassRadiiNorm,
+  compassTurnSign,
   defaultPoseFor,
   draftingGeometryChanged,
   draftingToolLabel,
@@ -5909,7 +5911,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // paint clears and repairs — never an incremental overdraw that would
     // leave a ghost copy of the writing behind.
     // Predicted samples must not draw a tail past a figure that already snapped.
-    const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) ? predicted : []
+    // Nor on a ruler, set square or compass: predictions are not snapped, and
+    // a tail off the guide would show ink that the stored stroke never has.
+    const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) && !draftingLockRef.current ? predicted : []
     const { layoutWidth: previewLayoutW, layoutHeight: previewLayoutH } = canvasPixelSizeRef.current
     // 14 CSS px on the long page edge. A page-fraction budget is a long line
     // on a tall sheet, which is the spike that flashes and is not stored.
@@ -6043,6 +6047,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       clearShapeDwellTimer()
     } else {
       shapeLastMoveAtRef.current = performance.now()
+    }
+    const compass = compassPoseRef.current
+    if (previous && compass && draftingLockRef.current?.kind === 'compass') {
+      // On the compass: a fast pen sends samples far apart, and the segment
+      // between two of them is a chord inside the circle. Fill it along the arc.
+      const display = { width: Math.max(1, originEl?.offsetWidth ?? 1), height: Math.max(1, originEl?.offsetHeight ?? 1) }
+      const heading = compassTurnSign(compass, stroke.points.at(-2), previous, sourceWidthRef.current, sourceHeightRef.current, display)
+      const between = compassArcFill(compass, previous, point, sourceWidthRef.current, sourceHeightRef.current, display, heading)
+      const lerp = (a: number, b: number, share: number) => a + (b - a) * share
+      for (const step of between) {
+        stroke.points.push({
+          ...point,
+          x: step.x,
+          y: step.y,
+          t: Math.round(lerp(previous.t, point.t, step.share) * 100) / 100,
+          pressure: lerp(previous.pressure, point.pressure, step.share),
+          tiltX: lerp(previous.tiltX, point.tiltX, step.share),
+          tiltY: lerp(previous.tiltY, point.tiltY, step.share),
+        })
+      }
     }
     stroke.points.push(point)
     gestureChangedRef.current = true
@@ -7820,7 +7844,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         strokesRef.current.push(activeStroke)
         committedHasStroke = commitStrokeToCanvas(activeStroke)
         gestureChangedRef.current = true
-        queueBeautify(activeStroke)
+        // A stroke drawn on a drafting tool is exact; the beautifier must not move it off the edge or circle.
+        if (!draftingLockRef.current) queueBeautify(activeStroke)
       }
     }
     activeStrokeRef.current = null
