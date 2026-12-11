@@ -34,6 +34,12 @@ export const SUBSECTION_HEADER_PX = 48
 export const SECTION_BODY_MARGIN_PX = WRITE_MARGIN_X
 /** A body never becomes shorter than this when a header is inserted right above another one. */
 export const SECTION_MIN_BODY_PX = 144
+/**
+ * Shortest body the height bar can be dragged to (sheet px). The insert height above is only where a new body
+ * starts: the user can make it shorter, down to the ink in it, and an empty body down to this, which still leaves
+ * room to grab the bar (16 px tall, drawn just above the edge) below the header.
+ */
+export const SECTION_RESIZE_MIN_BODY_PX = 32
 /** Shortest body kept when a subsection is inserted against the next header. */
 export const SUBSECTION_MIN_BODY_PX = 96
 /** Narrowest band, as a fraction of the sheet (`width` minus `left`). */
@@ -664,9 +670,11 @@ export type ResizePlan<S extends SectionStroke> = {
 }
 
 /**
- * Sheet px a body can shrink to at least: the lowest ink in the body plus the
- * write margin, never below `SECTION_MIN_BODY_PX`, and never above the height
- * the body has now (a body that is already short is not forced taller).
+ * Sheet px a body can shrink to at least: the lowest ink (or picture stand-in)
+ * in the body plus the write margin, never below `SECTION_RESIZE_MIN_BODY_PX`,
+ * and never above the height the body has now (a body that is already short is
+ * not forced taller). Ink that starts in the header and reaches into the body
+ * counts too, so a shrink never runs the next header into it.
  */
 export const minBodyHeightPx = <S extends SectionStroke>(strokes: readonly S[], sections: readonly InkSection<S>[], section: InkSection<S>, sheet: SheetPx) => {
   const next = nextSectionTop(sections, section)
@@ -675,10 +683,10 @@ export const minBodyHeightPx = <S extends SectionStroke>(strokes: readonly S[], 
   let lowest = start
   for (const stroke of strokes) {
     const top = strokeTop(stroke)
-    if (top >= start && top < next) lowest = Math.max(lowest, strokeBottom(stroke))
+    if (top >= section.top.y && top < next) lowest = Math.max(lowest, strokeBottom(stroke))
   }
   const contentPx = lowest > start ? (lowest - start) * sheet.height + SECTION_BODY_MARGIN_PX : 0
-  return Math.min((next - start) * sheet.height, Math.max(contentPx, SECTION_MIN_BODY_PX))
+  return Math.min((next - start) * sheet.height, Math.max(contentPx, SECTION_RESIZE_MIN_BODY_PX))
 }
 
 /**

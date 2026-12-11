@@ -131,6 +131,7 @@
     "check:lasso-paste-drag-electron": "node scripts/check-lasso-paste-drag-electron.mjs",
     "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",
     "check:section-first-stroke-electron": "node scripts/check-section-first-stroke-electron.mjs",
+    "check:section-shrink-drag-electron": "node scripts/check-section-shrink-drag-electron.mjs",
     "check:ink-tools-electron": "node scripts/check-ink-tools-electron.mjs",
     "check:compass-fast-electron": "node scripts/check-compass-fast-electron.mjs",
     "check:ink-stamps-electron": "node scripts/check-ink-stamps-electron.mjs",
