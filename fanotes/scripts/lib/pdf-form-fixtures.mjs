@@ -123,6 +123,12 @@ const newDoc = async (title) => {
   return { doc, fonts }
 }
 
+/** The symbol fonts some pages of the tables fixture use. */
+const addSymbolFonts = async (doc, fonts) => {
+  fonts.dingbats = await doc.embedFont(StandardFonts.ZapfDingbats)
+  fonts.symbol = await doc.embedFont(StandardFonts.Symbol)
+}
+
 const LOREM = 'Ein Bruch beschreibt einen Anteil an einem Ganzen. Der Nenner sagt, in wie viele gleiche Teile das Ganze geteilt wurde, der Zähler, wie viele dieser Teile gemeint sind. Brüche mit gleichem Nenner lassen sich direkt addieren, bei verschiedenen Nennern wird zuerst erweitert.'
 const LOREM2 = 'Die Hauptstadt eines Landes ist meist der Sitz der Regierung. In der Schweiz spricht man von der Bundesstadt. Viele Hauptstädte liegen an einem Fluss oder an der Küste, weil der Handel dort schon früh wichtig war und die Städte deshalb schneller gewachsen sind als andere Orte.'
 
@@ -810,6 +816,15 @@ const drawCheckboxes = (sheet) => {
   }
   // The ballot box glyph: 0.09 to 0.81 em wide, baseline to 0.73 em high.
   ;[0, 1, 2].forEach((index) => sheet.expect('checkbox', 56 + 12 * 0.0898, 182 + index * 20 - 12 * 0.729, 12 * 0.717, 12 * 0.729))
+  // The shadowed square of Zapf Dingbats: pdf.js reads it as the letter "o", a box only because of the font.
+  sheet.text(56, 260, 'Hast du Geschwister?')
+  ;['Ja', 'Nein'].forEach((label, index) => {
+    const x = 56 + index * 80
+    sheet.page.drawText('❏', { x, y: sheet.y(284), size: 12, font: sheet.fonts.dingbats })
+    sheet.text(x + 16, 284, label)
+    // Glyph a74: 0.035 to 0.727 em wide, 0.027 em under the baseline to 0.709 em over it.
+    sheet.expect('checkbox', x + 12 * 0.035, 284 - 12 * 0.709, 12 * 0.692, 12 * 0.736)
+  })
 }
 
 /** Boxes drawn as four separate lines, corners overshooting or open. */
@@ -941,6 +956,8 @@ const drawMultipleChoice = (sheet) => {
 /** What must not turn into table cells: ruled paper, a glossary with every cell filled, a line chart, a contents table. */
 const drawDecoys = (sheet) => {
   sheet.text(56, 70, 'Was keine Tabelle zum Ausfüllen ist', 16, { bold: true })
+  // Greek letters from the Symbol font (θ, ο) are print, never check boxes.
+  sheet.page.drawText('θ = 2πο', { x: 360, y: sheet.y(100), size: 12, font: sheet.fonts.symbol })
   // Ruled paper under a question: one lined answer area, not cells.
   sheet.text(56, 100, '1. Beschreibe deinen Schulweg.')
   const gap = 24
@@ -984,6 +1001,7 @@ export const PDF_FORM_TABLE_CASES = [
  */
 export const buildTablesPdf = async ({ ballotFont = null } = {}) => {
   const { doc, fonts } = await newDoc('Tabellen und offene Felder')
+  await addSymbolFonts(doc, fonts)
   if (ballotFont) {
     const fontkit = (await import('@pdf-lib/fontkit')).default
     doc.registerFontkit(fontkit)

@@ -43,6 +43,8 @@ try {
       page.getTextContent(),
       page.getAnnotations({ intent: 'display' }),
     ])
+    // As the app does (client.ts): the operator list is loaded, so the fonts are known by their real names.
+    const dingbats = vector.pdfFormDingbatFonts(page.commonObjs, text.items.map((item) => item.fontName))
     return {
       page: number,
       quarter,
@@ -51,7 +53,7 @@ try {
       base: Array.from(viewport.transform),
       operators: { fnArray: operators.fnArray, argsArray: operators.argsArray },
       ops,
-      text: text.items.filter((item) => typeof item.str === 'string').map((item) => ({ str: item.str, transform: Array.from(item.transform), width: item.width, height: item.height, fontName: item.fontName })),
+      text: text.items.filter((item) => typeof item.str === 'string').map((item) => ({ str: item.str, transform: Array.from(item.transform), width: item.width, height: item.height, fontName: item.fontName, ...(dingbats.has(item.fontName) ? { dingbats: true } : {}) })),
       annotations: acro.slimPdfFormAnnotations(annotations),
     }
   }
@@ -165,6 +167,20 @@ try {
     const cells = tables.fields.filter((field) => field.page === 1 && field.kind === 'cell')
     const sorted = [...cells].sort((a, b) => a.view.y - b.view.y || a.view.x - b.view.x)
     assert.deepEqual(cells.map((field) => `${field.view.x}:${field.view.y}`), sorted.map((field) => `${field.view.x}:${field.view.y}`), 'open-table cells come row by row')
+  }
+
+  // Private-use codes are check boxes only in a dingbat font: U+F071 is a Wingdings box but θ in Symbol (Word's
+  // Insert Symbol), U+F06F is ο. The font is told by its real name.
+  {
+    const item = (str, dingbats) => ({ str, transform: [12, 0, 0, 12, 100, 200], width: 30, height: 12, fontName: 'f1', ...(dingbats ? { dingbats: true } : {}) })
+    const page = (items) => analyze.analyzePdfFormPage({ page: 1, quarter: 0, width: 595, height: 842, base: [1, 0, 0, -1, 0, 842], operators: null, ops, text: items, annotations: [] }).fields
+    assert.deepEqual(page([item('\uF071 + \uF06F = 1', false)]), [], 'a Symbol-font θ or ο is not a check box')
+    assert.deepEqual(page([item('o q r', false)]), [], 'letters are not check boxes')
+    assert.deepEqual(page([item('\uF071', true)]).map((field) => field.kind), ['checkbox'], 'a Wingdings box is a check box')
+    const fonts = (name) => ({ has: () => true, get: () => ({ name }) })
+    assert.deepEqual([...vector.pdfFormDingbatFonts(fonts('ABCDEF+Symbol'), ['f1'])], [], 'Symbol is not a dingbat font')
+    for (const name of ['ABCDEF+Wingdings-Regular', 'Wingdings2', 'ZapfDingbats', 'Webdings']) assert.deepEqual([...vector.pdfFormDingbatFonts(fonts(name), ['f1'])], ['f1'], `${name} is a dingbat font`)
+    assert.deepEqual([...vector.pdfFormDingbatFonts({ has: () => true, get: () => { throw new Error('not loaded') } }, ['f1'])], [], 'a font that is not loaded counts as text')
   }
 
   // The scan: one JPEG, no text, no vectors. The bitmap reader has to find the fields.

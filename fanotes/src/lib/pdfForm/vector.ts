@@ -22,7 +22,31 @@ export const pdfFormOpCodes = (ops: Record<string, number>): PdfFormOpCodes => {
 }
 
 export type PdfFormOperatorList = { fnArray: ArrayLike<number>; argsArray: ArrayLike<unknown> }
-export type PdfFormTextItem = { str: string; transform: ArrayLike<number>; width: number; height: number; fontName?: string }
+/** `dingbats`: the item is set in a symbol font of boxes and marks (Wingdings, Zapf Dingbats), see pdfFormDingbatFonts. */
+export type PdfFormTextItem = { str: string; transform: ArrayLike<number>; width: number; height: number; fontName?: string; dingbats?: boolean }
+
+/** Fonts whose letters and private-use codes are pictures (check boxes among them). Symbol is not one of them. */
+const DINGBAT_FONT = /wingding|dingbat|webding/iu
+
+/** The page's fonts as pdf.js keeps them once the operator list is loaded (`page.commonObjs`). */
+export type PdfFormFontObjects = { has: (id: string) => boolean; get: (id: string) => unknown }
+
+/** Font ids (the `fontName` of text items) that are dingbat fonts, read from the real font names. */
+export const pdfFormDingbatFonts = (objects: PdfFormFontObjects | null | undefined, ids: Iterable<string | undefined>): Set<string> => {
+  const found = new Set<string>()
+  if (!objects) return found
+  for (const id of new Set(ids)) {
+    if (!id) continue
+    try {
+      if (!objects.has(id)) continue
+      const font = objects.get(id) as { name?: unknown } | null
+      if (typeof font?.name === 'string' && DINGBAT_FONT.test(font.name)) found.add(id)
+    } catch {
+      // A font that is not loaded (yet) is not taken for a dingbat font.
+    }
+  }
+  return found
+}
 
 /** Advance widths (em) of the glyphs a page shows, per font name, so underscores inside a text item can be placed. */
 export type PdfFormGlyphWidths = Record<string, Record<string, number>>
@@ -110,10 +134,13 @@ const fallbackAdvance = (char: string): number => {
 }
 
 /**
- * Empty check boxes typed as characters: ballot box, white squares, the shadowed squares of Zapf Dingbats, and the
- * private-use codes Wingdings boxes come out as (U+F06F, U+F071, U+F0A8). Ticked ones (☑, ☒) are already filled in.
+ * Empty check boxes typed as characters: ballot box, white squares, shadowed squares. Ticked ones (☑, ☒) are
+ * already filled in. In a dingbat font the boxes come out as plain letters or private-use codes (Zapf Dingbats
+ * o, q, r; Wingdings o, q, r, ¨ or U+F06F, U+F071, U+F072, U+F0A8). Only there: in Symbol the same codes are ο, θ
+ * and ♦, and an "o" is a letter everywhere else.
  */
-const BALLOT = new Set(['☐', '□', '▢', '◻', '⬜', '❏', '❐', '❑', '❒', '\uF06F', '\uF071', '\uF0A8'])
+const BALLOT = new Set(['☐', '□', '▢', '◻', '⬜', '❏', '❐', '❑', '❒'])
+const DINGBAT_BALLOT = new Set(['o', 'q', 'r', '\u00A8', '\uF06F', '\uF071', '\uF072', '\uF0A8'])
 
 const PLACEHOLDER = /^\s*(?:\?|…|\.{2,3})\s*$/u
 
@@ -376,7 +403,7 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
       if (to > from) ink.markText(ox + offsets[from], oy - size * 0.72, ox + offsets[to], oy + size * 0.12)
     }
     chars.forEach((char, index) => {
-      if (!BALLOT.has(char) || boxes.length >= 400) return
+      if (!(BALLOT.has(char) || (item.dingbats && DINGBAT_BALLOT.has(char))) || boxes.length >= 400) return
       // The square of a ballot box is about 0.72 em, centred in its advance, standing on the baseline.
       const side = size * 0.72
       const middle = ox + (offsets[index] + offsets[index + 1]) / 2
