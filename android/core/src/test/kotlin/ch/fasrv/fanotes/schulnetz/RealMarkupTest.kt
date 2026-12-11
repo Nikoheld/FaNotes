@@ -58,7 +58,9 @@ class RealMarkupTest {
         assertEquals(25, events.value.size)
         assertEquals("Probenkonzert", events.value.first().text)
         assertEquals(40, terminlisteTotal(html))
-        assertTrue(terminlisteNextUrl(html, AKSA_SCHULNETZ_BASE)!!.contains("sRow=25"))
+        // The paging link (sRow) is not followed: schulNetz keeps table paging as a user preference.
+        assertTrue(html.contains("sRow=25"))
+        assertFalse(webReadAllowed("$AKSA_SCHULNETZ_BASE/index.php?pageid=22108&sRow=25&tblName=tblTerminliste&id=abc123&transid=a1b2c3"))
     }
 
     @Test

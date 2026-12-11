@@ -42,8 +42,6 @@ import ch.fasrv.fanotes.schulnetz.findIcalUrl
 import ch.fasrv.fanotes.schulnetz.keepStoredRead
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.tableCount
-import ch.fasrv.fanotes.schulnetz.terminlisteRow
-import ch.fasrv.fanotes.schulnetz.terminlisteShouldFetch
 import ch.fasrv.fanotes.schulnetz.eventQueryWindow
 import ch.fasrv.fanotes.schulnetz.examSchedulerUrl
 import ch.fasrv.fanotes.schulnetz.findSchedulerUrl
@@ -93,7 +91,6 @@ import ch.fasrv.fanotes.schulnetz.readGradesPage
 import ch.fasrv.fanotes.schulnetz.readTerminliste
 import ch.fasrv.fanotes.schulnetz.refreshTokenForm
 import ch.fasrv.fanotes.schulnetz.schedulerUrl
-import ch.fasrv.fanotes.schulnetz.terminlisteNextUrl
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
 import ch.fasrv.fanotes.schulnetz.WeekSpan
 import ch.fasrv.fanotes.schulnetz.schulnetzCallAllowed
@@ -146,6 +143,8 @@ data class WebBundle(
     val okPages: Int = 0,
     val oauthPage: String? = null,
     val captures: Map<String, String> = emptyMap(),
+    /** The page schulNetz refused in this read (loginto mode 1/6); it is left out of reads for a while. */
+    val forbiddenPage: String? = null,
 )
 
 data class SchulnetzLinkState(
@@ -340,6 +339,8 @@ class SchulnetzClient(
         context: String = "",
         today: java.time.LocalDate = java.time.LocalDate.now(),
         fetchedNow: String = java.time.Instant.now().toString(),
+        /** Pages schulNetz refused (loginto mode 1/6, logged by the school): left out of this read. */
+        skipPages: Set<String> = emptySet(),
     ): WebBundle {
         val root = baseUrl.trimEnd('/')
         var id = session.id
@@ -348,6 +349,8 @@ class SchulnetzClient(
         var debug = ""
         var sawSessionProblem = false
         var oauthPage: String? = null
+        /** The page schulNetz refused in this read (mode 1/6). It is never asked for again in the same read. */
+        var forbiddenPage: String? = null
         var okPages = 0
         var startUnloaded = false
         var planNote = ""
@@ -410,6 +413,10 @@ class SchulnetzClient(
                 if (label == "stundenplan" && planError.isBlank()) planError = classified.problem.name
                 return ""
             }
+            if (classified.problem == SessionProblem.FORBIDDEN) {
+                forbiddenPage = pageId
+                trace("forbidden $label page=$pageName mode=${classified.mode.ifBlank { "-" }} $context")
+            }
             if (classified.problem != SessionProblem.NONE) {
                 sawSessionProblem = true
                 errors += sessionProblemText(classified.problem)
@@ -426,24 +433,22 @@ class SchulnetzClient(
             return page.body
         }
         val pages = linkedMapOf<String, String>()
-        pages["1"] = get(startPageUrl(root, id, transid, signedOut), "start", "1")
+        pages["1"] = if ("1" in skipPages && id.isNotBlank() && transid.isNotBlank()) "" else get(startPageUrl(root, id, transid, signedOut), "start", "1")
+        // The timetable page comes last, right before its weeks: the scheduler only accepts the transid of the page
+        // opened last. The Agenda (21200) was read only for its links, the Terminliste only page by page: both gone.
         val order = listOf(
             "21311" to "noten",
             "21111" to "absenzen",
             "21411" to "konto",
-            "21200" to "agenda",
-            "22202" to "stundenplan",
             "22108" to "termine",
             "21312" to "pruefungen",
-        )
+            "22202" to "stundenplan",
+        ).filter { it.first !in skipPages }
         for ((pageId, label) in order) {
             // Without the start page the others would only run into the same unfinished load.
             if (sawSessionProblem || oauthPage != null || startUnloaded) break
-            val parents = when (pageId) {
-                "22202", "22108", "21312" -> listOf("21200", "1")
-                else -> listOf("1")
-            }
-            val fromLink = parents.firstNotNullOfOrNull { linkedPageUrl(pages[it].orEmpty(), pageId, root, id) }
+            // A link on the page opened last, as a browser follows it; else the URL with the newest ids.
+            val fromLink = pages.keys.reversed().firstNotNullOfOrNull { linkedPageUrl(pages[it].orEmpty(), pageId, root, id) }
             val url = fromLink ?: if (id.isBlank() || transid.isBlank()) "" else pageUrl(root, pageId, id, transid)
             if (url.isBlank()) {
                 trace("stop $label, no session id to build a url")
@@ -452,39 +457,15 @@ class SchulnetzClient(
                 break
             }
             pages[pageId] = get(url, label, pageId)
-            if (pageId == "22108" && pages[pageId].orEmpty().isNotBlank() && !sawSessionProblem && oauthPage == null) {
-                // The whole list in one read, with the transid this page just printed (GET only).
-                pages["22108-all"] = get(pageUrl(root, "22108", id, transid, TERMINLISTE_ALL), "termine-alle", "22108")
-            }
         }
         // The start page contains recent marks, not a complete grade book.
         val grades = readGradesPage(pages["21311"].orEmpty())
         val absences = readAbsenceStatement(pages["21111"].orEmpty())
         val exams = readExamsPage(pages["21312"].orEmpty())
-        val fullList = pages["22108-all"].orEmpty().takeIf { parseTerminliste(it).isNotEmpty() }
-        trace("termine full-list=${fullList != null} rows=${fullList?.let { parseTerminliste(it).size } ?: 0} $context")
-        val terminePages = mutableListOf(fullList ?: pages["22108"].orEmpty())
-        if (fullList == null && oauthPage == null && !sawSessionProblem) {
-            val seenTermine = parseTerminliste(pages["22108"].orEmpty()).map { it.id }.toMutableSet()
-            val seenRows = mutableSetOf<Int>()
-            var currentRow = 0
-            var next = terminlisteNextUrl(pages["22108"].orEmpty(), root, currentRow)
-            var guard = 0
-            while (!next.isNullOrBlank() && guard < 8) {
-                val row = terminlisteRow(next) ?: break
-                if (!terminlisteShouldFetch(next, currentRow, seenRows)) break
-                seenRows += row
-                val body = get(next, "termine", "22108")
-                if (body.isBlank()) break
-                val ids = parseTerminliste(body).map { it.id }
-                if (ids.isEmpty() || ids.all { it in seenTermine }) break
-                seenTermine += ids
-                terminePages += body
-                currentRow = row
-                next = terminlisteNextUrl(body, root, currentRow)
-                guard += 1
-            }
-        }
+        // Only the first Terminliste page: its paging (sRow) and "show all" (numRows) links are saved as the user's
+        // table preferences in schulNetz, so they are never followed.
+        trace("termine rows=${parseTerminliste(pages["22108"].orEmpty()).size} $context")
+        val terminePages = listOf(pages["22108"].orEmpty())
         val termine = readTerminliste(terminePages.joinToString("\n"))
         grades.error?.let { errors += it }
         absences.error?.let { errors += it }
@@ -566,7 +547,10 @@ class SchulnetzClient(
                 trace("scheduler transid page=$pageId source=${if (printed != null) "page-scheduler" else "session"} $context")
                 return printed ?: transid
             }
-            val lessonTransid = if (plan.fetch.isNotEmpty()) reopen("22202", "stundenplan-wochen") else transid
+            // The timetable page was the last page opened, so the transid it printed is still the fresh one.
+            val printed = schedulerTransid(planHtml, "22202")
+            trace("scheduler transid page=22202 source=${if (printed != null) "page-scheduler" else "session"} $context")
+            val lessonTransid = if (plan.fetch.isNotEmpty()) printed ?: reopen("22202", "stundenplan-wochen") else transid
             for (monday in plan.fetch) {
                 if (oauthPage != null || sawSessionProblem || parseFailed) break
                 val max = monday.plusDays(7)
@@ -717,7 +701,8 @@ class SchulnetzClient(
                 grades = grades.value,
                 events = events,
                 exams = examEvents,
-                absences = absences.value.absences,
+                // Only the start page says until when an open absence must be excused.
+                absences = ch.fasrv.fanotes.schulnetz.withExcuseDeadlines(absences.value.absences, ch.fasrv.fanotes.schulnetz.parseStartExcuseDeadlines(pages["1"].orEmpty())),
                 absenceQuota = absences.value.quota,
                 absenceRemaining = absences.value.remaining,
                 absenceParser = if (absences.value.read) ch.fasrv.fanotes.schulnetz.ABSENCE_PARSER_VERSION else 0,
@@ -743,14 +728,16 @@ class SchulnetzClient(
         trace("parsed grades=${snapshot.grades.size} absences=${snapshot.absences.size} exams=${snapshot.exams.size} events=${snapshot.events.size} termine=${termine.value.size} weeks=${if (timetableFailed) 0 else refreshedLessons.size} okPages=$okPages oauth=${oauthPage.orEmpty()} blocked=$blocked timetableFailed=$timetableFailed errors=${errors.size} $context")
         val problem = when {
             oauthPage != null -> SessionProblem.OAUTH_FAILED
+            forbiddenPage != null -> SessionProblem.FORBIDDEN
             errors.any { it == "Bei Schulnetz neu anmelden" } -> SessionProblem.INTERACTIVE
             errors.any { it.contains("IP-Adresse") } -> SessionProblem.IP_REJECTED
+            errors.any { it == sessionProblemText(SessionProblem.REJECTED) } -> SessionProblem.REJECTED
             errors.any { it.contains("abgelaufen") } -> SessionProblem.INACTIVITY
             errors.any { it.contains("Anmeldung") } -> SessionProblem.LOGIN_WALL
             else -> SessionProblem.NONE
         }
         val reported = if (problem == SessionProblem.INTERACTIVE) snapshot.copy(readErrors = listOf("Bei Schulnetz neu anmelden")) else snapshot
-        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured)
+        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage)
     }
 
     private fun startMessages(startHtml: String, previous: SchulnetzSnapshot?, failed: Boolean = false): List<ch.fasrv.fanotes.schulnetz.SchoolMessage> {
@@ -1223,8 +1210,6 @@ class SchulnetzClient(
 
     companion object {
         const val CLIENT_ID = SCHULNETZ_CLIENT_ID
-        /** Terminliste as one table read: every row of the list Schulnetz offers. */
-        const val TERMINLISTE_ALL = "tblName=tblTerminliste&sRow=0&numRows=1000000"
         private val ALERT_SETTING_NAMES = listOf(
             "enabled", "grades", "gradeNew", "gradeChanged", "timetable", "lessonCancelled", "lessonChanged",
             "exams", "examNew", "examMoved", "examCancelled", "examRoom", "absences", "events",

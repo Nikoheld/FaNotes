@@ -78,44 +78,21 @@ fun exitUnclean(token: String): Boolean = token in setOf(
     "signaled",
 )
 
-fun terminlisteRow(url: String): Int? =
-    Regex("""sRow=(\d+)""").find(url)?.groupValues?.get(1)?.toIntOrNull()
-
-/** A later Terminliste page that this refresh has not already requested. */
-fun terminlisteShouldFetch(url: String, currentRow: Int, seenRows: Set<Int>): Boolean {
-    val row = terminlisteRow(url) ?: return false
-    return row > currentRow && row !in seenRows
-}
+/** How long a page schulNetz refused (loginto mode 1/6) is left out of the reads. Same as the server. */
+const val FORBIDDEN_PAGE_MS = 24L * 60 * 60 * 1000
 
 /**
- * How many extra Terminliste pages a refresh would load.
- * The first list entry is the page already in hand. Later entries are the responses, in order.
- * A session change that returns the same rows does not keep walking sRow.
+ * The refused pages still left out at [now], from their stored text (`pageid:epochMillis` joined by commas).
+ * Anything malformed, expired or from the future is dropped.
  */
-fun terminlistePagesFetched(pages: List<String>, baseUrl: String): Int {
-    if (pages.isEmpty()) return 0
-    var fetched = 0
-    var currentRow = 0
-    val seenIds = parseTerminliste(pages[0]).map { it.id }.toMutableSet()
-    val seenRows = mutableSetOf<Int>()
-    var html = pages[0]
-    var guard = 0
-    while (guard < 8) {
-        val next = terminlisteNextUrl(html, baseUrl, currentRow) ?: break
-        if (!terminlisteShouldFetch(next, currentRow, seenRows)) break
-        val row = terminlisteRow(next) ?: break
-        val body = pages.getOrNull(fetched + 1) ?: break
-        fetched += 1
-        seenRows += row
-        val ids = parseTerminliste(body).map { it.id }
-        if (body.isBlank() || ids.isEmpty() || ids.all { it in seenIds }) break
-        seenIds += ids
-        currentRow = row
-        html = body
-        guard += 1
-    }
-    return fetched
-}
+fun forbiddenPagesKept(stored: String, now: Long): Map<String, Long> =
+    stored.split(',').mapNotNull { part ->
+        val page = part.substringBefore(':').trim()
+        val at = part.substringAfter(':', "").trim().toLongOrNull() ?: return@mapNotNull null
+        if (!page.matches(Regex("""\d{1,6}""")) || now - at >= FORBIDDEN_PAGE_MS || at > now + 60_000) null else page to at
+    }.toMap()
+
+fun forbiddenPagesText(pages: Map<String, Long>): String = pages.entries.joinToString(",") { "${it.key}:${it.value}" }
 
 /** Headers are never subjects, even when a permissive fallback found numeric cells below them. */
 fun placeholderCourse(value: String): Boolean {

@@ -26,10 +26,18 @@ private val REST_GET = setOf(
     "/rest/v1/config/lists/absencenoticestatus",
 )
 
-private val READ_PAGE_IDS = setOf(
-    "1", "21311", "21111", "21411", "22202", "22108", "21312", "21200", "22206",
-    "1000", "1001", "1012",
-)
+/**
+ * Pages a read may open (index.php?pageid=…), all from the student-role page map of a real schulNetz 5.14.1 crawl.
+ * The Agenda (21200), the timetable views (22206) and the exports (1000/1001/1012) were allowed but never read; an
+ * export without its form state is an HTTP 500. The server has the same list plus the iCal download (22250).
+ */
+private val READ_PAGE_IDS = setOf("1", "21311", "21111", "21411", "22202", "22108", "21312")
+
+/**
+ * The only query parameters a read sends to index.php. Table links carry more (numRows, sRow, sort, ffN, tblName,
+ * …_active, …_type, vc, export_all): schulNetz saves those as the user's table preferences, so they are never sent.
+ */
+private val READ_PARAMS = setOf("pageid", "id", "transid")
 
 private val BLOCKED_PAGE_IDS = setOf("23118", "23100", "23104", "23102", "23182", "23150", "23156", "9999")
 
@@ -194,10 +202,14 @@ private fun tokenPostAllowed(path: String, body: String?): Boolean {
 
 private fun readPage(query: String): Boolean {
     if (query.contains("action=")) return false
-    val pageId = query.split('&').firstNotNullOfOrNull { part ->
+    val parts = query.split('&').filter { it.isNotEmpty() }
+    val pageId = parts.firstNotNullOfOrNull { part ->
         if (part.startsWith("pageid=")) part.substringAfter('=') else null
     } ?: return false
-    return pageId in READ_PAGE_IDS
+    if (pageId !in READ_PAGE_IDS) return false
+    // Decoded names, as the server reads them ("%73Row" is sRow). PHP keeps the last of repeated names.
+    val names = parts.map { part -> runCatching { java.net.URLDecoder.decode(part.substringBefore('='), "UTF-8") }.getOrNull()?.trim()?.lowercase() }
+    return names.all { it != null && it in READ_PARAMS } && names.count { it == "pageid" } == 1
 }
 
 private fun restPath(path: String): String? {

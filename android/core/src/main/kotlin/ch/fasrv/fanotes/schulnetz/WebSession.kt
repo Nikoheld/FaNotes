@@ -2,9 +2,15 @@ package ch.fasrv.fanotes.schulnetz
 
 import java.net.URI
 
-enum class SessionProblem { NONE, INACTIVITY, IP_REJECTED, LOGIN_WALL, INTERACTIVE, OAUTH_FAILED }
+/**
+ * FORBIDDEN: loginto.php mode 1 or 6 ("Der Zugriff wurde verweigert" / "keine Berechtigung zum Anzeigen dieser Seite",
+ * both "Ihre Aktion wurde aufgezeichnet"); the school logs it and signs the session out, the page is not asked for
+ * again. REJECTED: mode 8 (browser id), 9 (second factor) or 15 (certificate) "vom System zurückgewiesen".
+ */
+enum class SessionProblem { NONE, INACTIVITY, IP_REJECTED, LOGIN_WALL, INTERACTIVE, OAUTH_FAILED, FORBIDDEN, REJECTED }
 
-data class PageClassification(val problem: SessionProblem, val rule: String)
+/** [mode] is the loginto.php mode when the URL or the login page's sentence tells it, else empty. */
+data class PageClassification(val problem: SessionProblem, val rule: String, val mode: String = "")
 
 data class WebSession(
     val baseUrl: String,
@@ -30,6 +36,36 @@ private val INACTIVITY_TEXT = listOf(
 )
 
 /**
+ * What each loginto.php?mode=N means, from the messages a real schulNetz 5.14.1 shows (mode in the final URL, e.g.
+ * loginto.php?&mode=6&lang=de). 2, 4 (a transid it did not accept), 14, 20 and the plain login page (0/3/10/11/12/13/99)
+ * are a session that ended: LOGIN_WALL, renewed silently. Mirrors sessionDetail in fanotes-site/schulnetz-logic.mjs.
+ */
+private val LOGIN_MODES = mapOf(
+    "1" to SessionProblem.FORBIDDEN,
+    "6" to SessionProblem.FORBIDDEN,
+    "5" to SessionProblem.INACTIVITY,
+    "7" to SessionProblem.IP_REJECTED,
+    "8" to SessionProblem.REJECTED,
+    "9" to SessionProblem.REJECTED,
+    "15" to SessionProblem.REJECTED,
+    "17" to SessionProblem.OAUTH_FAILED,
+)
+
+/** The login page's own sentence, most specific first ("Sie wurden abgemeldet" ends several). Only on the login page. */
+private val LOGIN_TEXT = listOf(
+    Triple("der zugriff wurde verweigert", SessionProblem.FORBIDDEN, "1"),
+    Triple("keine berechtigung zum anzeigen dieser seite", SessionProblem.FORBIDDEN, "6"),
+    Triple("ihre browser id wurde vom system zurückgewiesen", SessionProblem.REJECTED, "8"),
+    Triple("ihr 2. faktor wurde vom system zurückgewiesen", SessionProblem.REJECTED, "9"),
+    Triple("kein zertifikat oder haben ein ungültiges zertifikat", SessionProblem.REJECTED, "15"),
+    Triple("vorgängig aufgerufene seite nicht identifizieren", SessionProblem.LOGIN_WALL, "4"),
+    Triple("login-timeout festgestellt", SessionProblem.LOGIN_WALL, "14"),
+    Triple("grafisches bestätigungsfeld falsch eingegeben", SessionProblem.LOGIN_WALL, "11"),
+    Triple("sitzung wurde geschlossen", SessionProblem.LOGIN_WALL, "20"),
+    Triple("sie wurden abgemeldet", SessionProblem.LOGIN_WALL, "2"),
+)
+
+/**
  * Signed-out detection uses the final URL, a missing page id, or the exact
  * inactivity / IP sentences. Menu words and the login form that every
  * schulNetz page carries (Anmelden, Abmelden, loginto.php, mode=5) are not a signal.
@@ -42,20 +78,23 @@ fun classifySchulnetzPage(finalUrl: String, html: String): PageClassification {
     if (Regex("""sErrorCode\\?"?\s*:\s*\\?"?50058""").containsMatchIn(html)) return PageClassification(SessionProblem.INTERACTIVE, "serrorcode-50058")
     if (html.contains("stsErrorCode") && html.contains("50058")) return PageClassification(SessionProblem.INTERACTIVE, "stserrorcode-50058")
     val lowerHtml = html.lowercase()
-    if (IP_REJECTED_TEXT.any { lowerHtml.contains(it) }) return PageClassification(SessionProblem.IP_REJECTED, "ip-reject-message")
-    if (INACTIVITY_TEXT.any { lowerHtml.contains(it) }) return PageClassification(SessionProblem.INACTIVITY, "inactivity-message")
     val uri = runCatching { URI(finalUrl) }.getOrNull()
     val path = uri?.path?.lowercase().orEmpty()
-    if (path.contains("loginto.php") && queryValue(uri?.rawQuery, "mode") == "17") {
-        return PageClassification(SessionProblem.OAUTH_FAILED, "url-mode-17")
+    val loginPath = path.contains("loginto.php")
+    val mode = if (loginPath) queryValue(uri?.rawQuery, "mode")?.trim()?.filter { it.isDigit() }?.take(3).orEmpty() else ""
+    if (IP_REJECTED_TEXT.any { lowerHtml.contains(it) }) return PageClassification(SessionProblem.IP_REJECTED, "ip-reject-message", mode.ifEmpty { "7" })
+    if (INACTIVITY_TEXT.any { lowerHtml.contains(it) }) return PageClassification(SessionProblem.INACTIVITY, "inactivity-message", mode.ifEmpty { "5" })
+    LOGIN_MODES[mode]?.takeIf { loginPath }?.let { return PageClassification(it, "url-mode-$mode", mode) }
+    if (loginPath && lowerHtml.contains("login nicht erfolgreich")) {
+        return PageClassification(SessionProblem.OAUTH_FAILED, "login-nicht-erfolgreich", mode)
     }
-    if (path.contains("loginto.php") && lowerHtml.contains("login nicht erfolgreich")) {
-        return PageClassification(SessionProblem.OAUTH_FAILED, "login-nicht-erfolgreich")
+    // The sentence only counts on the login page itself (no page id anywhere), never inside a message on a real page.
+    if (loginPath || loginPageShape(uri, html)) {
+        LOGIN_TEXT.firstOrNull { lowerHtml.contains(it.first) }?.let { (_, problem, textMode) ->
+            return PageClassification(problem, "message-mode-$textMode", mode.ifEmpty { textMode })
+        }
     }
-    if (path.contains("loginto.php") && queryValue(uri?.rawQuery, "mode") == "5") {
-        return PageClassification(SessionProblem.INACTIVITY, "url-mode-5")
-    }
-    if (path.contains("loginto.php")) return PageClassification(SessionProblem.LOGIN_WALL, "url-loginto")
+    if (loginPath) return PageClassification(SessionProblem.LOGIN_WALL, if (mode.isEmpty()) "url-loginto" else "url-mode-$mode", mode)
     if (missingPageId(uri, html)) return PageClassification(SessionProblem.LOGIN_WALL, "missing-page-id")
     return PageClassification(SessionProblem.NONE, "ok")
 }
@@ -78,6 +117,8 @@ fun sessionProblemText(problem: SessionProblem): String = when (problem) {
     SessionProblem.LOGIN_WALL -> "Schulnetz braucht eine Anmeldung."
     SessionProblem.INTERACTIVE -> "Bei Schulnetz neu anmelden"
     SessionProblem.OAUTH_FAILED -> "OAuth-Handshake fehlgeschlagen."
+    SessionProblem.FORBIDDEN -> "Schulnetz hat eine Seite verweigert."
+    SessionProblem.REJECTED -> "Schulnetz hat die Anmeldung zurückgewiesen."
 }
 
 /** A new Microsoft flow (page 1 without id) is allowed only after a confirmed sign-out, or when no session id exists. */
@@ -221,25 +262,6 @@ fun findSchedulerUrl(html: String, baseUrl: String): String? {
     return absolute
 }
 
-/** Filter, sort, show-all, and action links are not the next page. A session id that contains "ff" is not a filter. */
-internal fun terminlisteHrefSkips(href: String): Boolean =
-    Regex("""(?:^|[?&])ff=""", RegexOption.IGNORE_CASE).containsMatchIn(href) ||
-        href.contains("sort=") || href.contains("action=") || href.contains("numRows=")
-
-/** Next Terminliste page (`sRow`), not a filter, sort, show-all, or the page just loaded. */
-fun terminlisteNextUrl(html: String, baseUrl: String, currentRow: Int = 0): String? {
-    val next = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).findAll(html).map { it.groupValues[1].replace("&amp;", "&") }
-        .mapNotNull { href ->
-            if (!href.contains("pageid=22108") || !href.contains("sRow=")) return@mapNotNull null
-            if (terminlisteHrefSkips(href)) return@mapNotNull null
-            val row = Regex("""sRow=(\d+)""").find(href)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
-            if (row <= currentRow) null else row to href
-        }
-        .minByOrNull { it.first } ?: return null
-    val absolute = absoluteSchoolUrl(baseUrl, next.second)
-    return absolute.takeIf { webReadAllowed(it) }
-}
-
 /** Microsoft hosts whose cookies let a later login skip the password. PHPSESSID is never one of them. */
 val SSO_COOKIE_URLS = listOf(
     "https://login.microsoftonline.com/",
@@ -254,10 +276,11 @@ fun stripPhpSession(cookieHeader: String): String =
 /** Href for [pageId] taken from a page that is already open. Logout links are ignored. */
 fun linkedPageUrl(html: String, pageId: String, baseUrl: String, sessionId: String = ""): String? {
     if (!pageId.matches(Regex("""\d+"""))) return null
-    val links = navigationTargets(html).filter { it.pageId == pageId && (sessionId.isBlank() || it.id.equals(sessionId, true)) }
-    val href = links.lastOrNull()?.href ?: return null
-    val absolute = absoluteSchoolUrl(baseUrl, href)
-    return absolute.takeIf { webReadAllowed(it) }
+    // The last plain link to that page; bookmark, filter or action links next to it are never followed.
+    return navigationTargets(html)
+        .filter { it.pageId == pageId && (sessionId.isBlank() || it.id.equals(sessionId, true)) }
+        .map { absoluteSchoolUrl(baseUrl, it.href) }
+        .lastOrNull { webReadAllowed(it) }
 }
 
 /** Cookie values, OAuth codes, bearer tokens, and session ids are removed before anything is logged. */
@@ -290,6 +313,14 @@ fun cookieNames(header: String): List<String> =
             name
         }
     }
+
+/** An HTML page without any page id in its URL or body: the login page, wherever it was loaded from. */
+private fun loginPageShape(uri: URI?, html: String): Boolean {
+    if (PAGE_ID_QUERY.containsMatchIn(uri?.rawQuery.orEmpty())) return false
+    if (PAGE_ID_HTML.containsMatchIn(html.replace("&amp;", "&"))) return false
+    val lower = html.lowercase()
+    return lower.contains("<html") || lower.contains("<body") || lower.contains("<main")
+}
 
 private fun missingPageId(uri: URI?, html: String): Boolean {
     if (uri == null) return false
