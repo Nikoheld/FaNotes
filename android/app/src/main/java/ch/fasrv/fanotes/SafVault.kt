@@ -13,6 +13,13 @@ import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.holdsSameDataFile
 import ch.fasrv.fanotes.vault.WriteJournal
 import ch.fasrv.fanotes.vault.normalize
+import ch.fasrv.fanotes.vault.StagedDocumentTarget
+import ch.fasrv.fanotes.vault.StagedWrite
+import ch.fasrv.fanotes.vault.stagedDocumentName
+import ch.fasrv.fanotes.vault.writeStaged
+
+/** A sync download into a folder whose provider cannot rename is written in memory (journaled) only up to this size. */
+const val SAF_DOWNLOAD_IN_MEMORY_BYTES = 32L * 1024 * 1024
 
 /** User-selected vault. Paths stay the same forward-slash shape the desktop syncs. */
 class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
@@ -117,6 +124,82 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
             journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))
             writeVerified(file.uri, bytes, path)
             journal.finish(normal)
+        }
+    }
+
+    /**
+     * A sync download (a large PDF or archive): streamed into a hidden staging document beside the target, read back
+     * and checked, then swapped in by renames ([writeStaged]); never held in memory and never left partial. The note
+     * saves above keep the journaled in-place write. A provider that cannot rename gets the journaled write for a file
+     * that fits [SAF_DOWNLOAD_IN_MEMORY_BYTES]; a larger one is refused (it stays on the server, the sync tries later).
+     */
+    override fun writeDownloaded(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+        val normal = normalize(path)
+        recoverWrites()
+        val outcome = synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
+            val name = normal.substringAfterLast('/')
+            val parentPath = normal.substringBeforeLast('/', "")
+            if (parentPath.isNotEmpty()) mkdir(parentPath)
+            val parent = if (parentPath.isEmpty()) root else locate(parentPath, create = false) ?: throw java.io.IOException("Could not create the folder of $path")
+            writeStaged(DocumentStagedTarget(parent, name), open, size, sha256)
+        }
+        if (outcome == StagedWrite.WRITTEN) return
+        if (size > SAF_DOWNLOAD_IN_MEMORY_BYTES) throw java.io.IOException("This folder cannot take $path safely (no rename); it stays on the server.")
+        val bytes = open().use { ch.fasrv.fanotes.vault.readBounded(it, size) }
+        if (bytes.size.toLong() != size || ch.fasrv.fanotes.sync.sha256Hex(bytes) != sha256) throw java.io.IOException("The download of $path did not read back intact")
+        write(normal, bytes)
+    }
+
+    /** [StagedDocumentTarget] over a SAF folder: staging and backup are hidden `.tmp` documents beside the target. */
+    private inner class DocumentStagedTarget(private val parent: DocumentFile, private val name: String) : StagedDocumentTarget {
+        private val stagingName = stagedDocumentName(name, staging = true)
+        private val backupName = stagedDocumentName(name, staging = false)
+        private var staging: DocumentFile? = null
+
+        override fun clearLeftovers() {
+            staging?.let { runCatching { it.delete() } }
+            staging = null
+            parent.findFile(stagingName)?.let { runCatching { it.delete() } }
+            parent.findFile(backupName)?.let { runCatching { it.delete() } }
+        }
+
+        override fun openStaging(): java.io.OutputStream {
+            val made = parent.createFile("application/octet-stream", stagingName) ?: throw java.io.IOException("Could not create a staging file")
+            staging = made
+            // A provider that changed the name must still keep it out of the sync (hidden or `.tmp`).
+            val stored = made.name.orEmpty()
+            if (!stored.startsWith(".") && !stored.endsWith(".tmp", ignoreCase = true)) throw java.io.IOException("The folder renamed the staging file")
+            return context.contentResolver.openOutputStream(made.uri, "w") ?: throw java.io.IOException("Could not write a staging file")
+        }
+
+        override fun readStaging(): java.io.InputStream =
+            staging?.let { context.contentResolver.openInputStream(it.uri) } ?: throw java.io.IOException("The staging file is gone")
+
+        override fun targetExists(): Boolean = parent.findFile(name) != null
+
+        override fun moveTargetToBackup(): Boolean {
+            val file = parent.findFile(name) ?: return false
+            if (!file.isFile) return false
+            if (!runCatching { file.renameTo(backupName) }.getOrDefault(false)) return false
+            if (file.name == backupName) return true
+            // Stored under another name: put the name back and treat the provider as one without rename.
+            runCatching { file.renameTo(name) }
+            return false
+        }
+
+        override fun restoreBackup(): Boolean {
+            val backup = parent.findFile(backupName) ?: return false
+            return runCatching { backup.renameTo(name) }.getOrDefault(false) && backup.name == name
+        }
+
+        override fun promoteStaging(): Boolean {
+            val file = staging ?: return false
+            if (!runCatching { file.renameTo(name) }.getOrDefault(false)) return false
+            if (file.name == name) {
+                staging = null
+                return true
+            }
+            return false
         }
     }
 

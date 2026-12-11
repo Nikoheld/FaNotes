@@ -3533,6 +3533,60 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * Review of #1957: a vault write that failed (the SAF vault ran out of memory) came after the part was deleted,
+     * so every retry downloaded the whole file again. The checked part now stays until the vault holds the file.
+     */
+    @Test
+    fun aFailedVaultWriteIsTriedAgainFromTheKeptDownload() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(600_000, 31)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true; failVerifiedWrites = 2 }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackgroundDownloads(20_000)
+            assertFalse(phone.files.containsKey("Docs/Big.pdf"))
+            assertTrue(directory.listFiles().orEmpty().any { it.name.endsWith(".part") && it.length() == pdf.size + SYNC_ENCRYPTION_OVERHEAD_BYTES })
+            repeat(2) {
+                engine.syncNow("manual")
+                engine.awaitBackgroundDownloads(20_000)
+            }
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+            assertEquals(3, phone.verifiedWrites.get())
+            assertEquals(1, link.streamed.get(), "downloaded once, written from the kept part twice more")
+            assertEquals(pdf.size + SYNC_ENCRYPTION_OVERHEAD_BYTES, link.streamBytes.get())
+            assertTrue(directory.listFiles().orEmpty().isEmpty(), "the part goes once the file is in place")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadPartsOfFilesNoLongerWaitingAreSweptEachCycle() = runBlocking {
+        val server = MemorySyncServer()
+        seedLargeFiles(server, emptyMap())
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val orphan = java.io.File(directory, "ab".repeat(32) + ".7.part").apply { writeBytes(ByteArray(10_000)) }
+        val record = java.io.File(directory, "ab".repeat(32) + ".7.done").apply { writeText("7") }
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.syncNow("timer")
+            assertFalse(orphan.exists())
+            assertFalse(record.exists())
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun aServerWithoutRangesStartsTheLargeDownloadOver() = runBlocking {
         val server = MemorySyncServer()
@@ -3874,6 +3928,19 @@ private class MemoryHost(private val id: String) : SyncHost {
     override suspend fun readSecrets() = secrets
     override suspend fun writeSecrets(json: String?) { secrets = json }
     override fun unfinishedWrite(path: String) = path in unfinished
+
+    /** The next this many large (verified) writes fail like a vault that ran out of memory (SAF before it streamed). */
+    @Volatile var failVerifiedWrites = 0
+    val verifiedWrites = java.util.concurrent.atomic.AtomicInteger()
+
+    override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+        verifiedWrites.incrementAndGet()
+        if (failVerifiedWrites > 0) {
+            failVerifiedWrites -= 1
+            throw OutOfMemoryError("synthetic")
+        }
+        return super.writeVerified(path, open, size, sha256, mtimeMs)
+    }
 }
 
 /**
