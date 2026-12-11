@@ -291,9 +291,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         editor = NoteEditorController(graph, viewModelScope, path, beforeParse = ::releaseListMemory)
         navigate(Page.Editor)
     }
-    fun closeEditor() {
-        val current = editor ?: return
-        viewModelScope.launch {
+    /** Saves and closes the open note; the page leaves only once it is saved. The job ends when that is decided. */
+    fun closeEditor(): kotlinx.coroutines.Job? {
+        val current = editor ?: return null
+        return viewModelScope.launch {
             if (current.close()) { editor = null; editorPath = null; back(); reload() }
         }
     }
