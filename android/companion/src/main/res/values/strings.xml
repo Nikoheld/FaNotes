@@ -1832,4 +1832,14 @@
     <string name="color_orange">Orange</string>
     <string name="notify_absences_body">New and changed absence entries</string>
     <string name="notify_deadlines_body">A reminder before an excuse deadline runs out</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="login_blocked_title">Kanti+ does not open this page here</string>
+    <string name="login_blocked_body">The sign-in wanted to open %1$s. Try again, or open the page in your browser.</string>
+    <string name="login_blank_title">Page stays blank?</string>
+    <string name="login_blank_body">The sign-in page shows nothing. “Try again” reloads it in compatibility mode.</string>
+    <string name="login_app_missing_title">App not found</string>
+    <string name="login_app_missing_body">This step needs an app that is not installed (for example Microsoft Authenticator). Choose another method on the sign-in page, or try again.</string>
+    <string name="login_crashed_title">The sign-in page stopped</string>
+    <string name="login_crashed_body">The page crashed. Try again to reload it.</string>
+    <string name="login_browser_note">Signing in in the browser does not sign in Kanti+: after it, try again here.</string>
 </resources>

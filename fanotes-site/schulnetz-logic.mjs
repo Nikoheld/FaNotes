@@ -3658,39 +3658,74 @@ export const createPollScheduler = ({ listAccounts, pollAccount, readSnapshot, n
     // Only reads that reached Schulnetz are spaced apart; an identity without a link is skipped at once.
     let contacted = false
     for (const accountId of accounts) {
-      const at = now().getTime()
-      const full = due.get(accountId) <= at
-      const gradesOnly = !full && gradeDue.get(accountId) <= at
-      if (!full && !gradesOnly) continue
+      if (!dueKind(accountId)) continue
       if (contacted && spacingMs > 0) await sleep(spacingMs)
+      // Checked again after the pause: a read the user asked for (runNow) may have moved this account on.
+      const kind = dueKind(accountId)
+      if (!kind) continue
       polled += 1
-      let failed = false
-      contacted = false
-      try {
-        const result = await pollAccount(accountId, gradesOnly ? { gradesOnly: true } : {})
-        failed = Boolean(result?.failed)
-        contacted = !result?.skipped
-      } catch (error) {
-        failed = true
-        contacted = true
-        const described = describePollError(error)
-        pollErrors[described.kind] += 1
-        pollErrors.codes.set(described.code, (pollErrors.codes.get(described.code) || 0) + 1)
-        const where = described.stage ? ` stage=${described.stage}` : ''
-        log('warn', `Konto ${accountId.slice(0, 8)} nicht aktualisiert (${described.kind} ${described.code}${where})`)
-        try { onPollError(described) } catch { /* the counter must not hide the failed read */ }
-      }
-      // Grade checks never back off: the 10-minute promise holds through a failing read.
-      gradeDue.set(accountId, now().getTime() + gradeCheckDelayMs(random))
-      if (!full) continue
-      const count = failed ? (failures.get(accountId) || 0) + 1 : 0
-      failures.set(accountId, count)
-      const snapshot = await readSnapshot(accountId).catch(() => null)
-      due.set(accountId, now().getTime() + pollDelayMs({ now: now(), snapshot, failures: count, baseMs, random }))
+      const { contacted: reached } = await run(accountId, kind === 'full')
+      contacted = reached
     }
     return polled
   }
-  return { tick, due, gradeDue, failures, pollErrors }
+
+  const dueKind = (accountId) => {
+    const at = now().getTime()
+    if (due.get(accountId) <= at) return 'full'
+    if (gradeDue.get(accountId) <= at) return 'grades'
+    return ''
+  }
+
+  /** One read and the account's next times. A read that found its data fresh already (result.fresh) moves nothing. */
+  const run = async (accountId, full, extra = {}) => {
+    let failed = false
+    let contacted = false
+    let result = null
+    try {
+      result = await pollAccount(accountId, full ? { ...extra } : { gradesOnly: true, ...extra })
+      failed = Boolean(result?.failed)
+      contacted = !result?.skipped && !result?.fresh
+    } catch (error) {
+      failed = true
+      contacted = true
+      result = { failed: true }
+      const described = describePollError(error)
+      pollErrors[described.kind] += 1
+      pollErrors.codes.set(described.code, (pollErrors.codes.get(described.code) || 0) + 1)
+      const where = described.stage ? ` stage=${described.stage}` : ''
+      log('warn', `Konto ${accountId.slice(0, 8)} nicht aktualisiert (${described.kind} ${described.code}${where})`)
+      try { onPollError(described) } catch { /* the counter must not hide the failed read */ }
+    }
+    if (result?.fresh) return { result, contacted }
+    // Grade checks never back off: the 10-minute promise holds through a failing read.
+    gradeDue.set(accountId, now().getTime() + gradeCheckDelayMs(random))
+    if (!full) return { result, contacted }
+    const count = failed ? (failures.get(accountId) || 0) + 1 : 0
+    failures.set(accountId, count)
+    const snapshot = await readSnapshot(accountId).catch(() => null)
+    due.set(accountId, now().getTime() + pollDelayMs({ now: now(), snapshot, failures: count, baseMs, random }))
+    return { result, contacted }
+  }
+
+  /**
+   * A full read of [accountId] now, outside the round (pull-to-refresh). It takes the place of the
+   * account's next planned read: both next times start from now, so asking never adds load on top of
+   * the schedule. [options] go to pollAccount (freshWithinMs: no read when the last one is that new).
+   */
+  const runNow = async (accountId, options = {}) => {
+    const { result } = await run(accountId, true, options)
+    return result
+  }
+
+  /** The next round reads [accountId] in full (after a new sign-in, so fresh data does not wait for the plan). */
+  const readSoon = (accountId) => {
+    const at = now().getTime()
+    due.set(accountId, at)
+    gradeDue.set(accountId, at)
+  }
+
+  return { tick, runNow, readSoon, due, gradeDue, failures, pollErrors }
 }
 
 /** A web sign-in that ended is tried again with the stored Microsoft cookies at most this often. */
@@ -3702,3 +3737,30 @@ export const signInRetryDue = (lastRetryAt, nowMs) => {
   if (!Number.isFinite(last) || nowMs < last) return true
   return nowMs - last >= SIGN_IN_RETRY_MS
 }
+
+/**
+ * While a web sign-in stays broken, the server asks the phone again to repair it silently (a "heal"
+ * data push, FCM only: the phone reads Schulnetz with its own sign-in and hands over fresh cookies).
+ * The first "reauth" push is ask number zero; the gaps after it grow and stop growing at 12 hours.
+ */
+export const HEAL_ASK_GAPS_MS = [60, 120, 240, 480, 720].map((minutes) => minutes * 60_000)
+/** Asks go out between these Zurich hours only (never at night). */
+export const HEAL_ASK_FIRST_HOUR = 7
+export const HEAL_ASK_LAST_HOUR = 21
+
+/**
+ * True when the phone should be asked again. [askedAt]: ISO time of the last ask (the "reauth" push
+ * or the last "heal"); empty for a link that signed out before asks were counted, which is asked at
+ * once (in the day). [asks]: heal pushes sent since. A clock that went back never blocks an ask.
+ */
+export const healAskDue = ({ askedAt = '', asks = 0, nowMs }) => {
+  const { hour } = zurichParts(new Date(nowMs))
+  if (hour < HEAL_ASK_FIRST_HOUR || hour >= HEAL_ASK_LAST_HOUR) return false
+  const last = Date.parse(String(askedAt || ''))
+  if (!Number.isFinite(last) || nowMs < last) return true
+  const index = Math.min(Math.max(0, Math.floor(Number(asks) || 0)), HEAL_ASK_GAPS_MS.length - 1)
+  return nowMs - last >= HEAL_ASK_GAPS_MS[index]
+}
+
+/** A pull-to-refresh read is skipped when the server's last full read is younger than this (the school-day read gap). */
+export const READ_NOW_FRESH_MS = 2 * 60_000

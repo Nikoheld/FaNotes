@@ -64,6 +64,7 @@ Antwort `503` auf `PUT /link` heisst: der Token-Schlüssel fehlt. Die App speich
 | `FANOTES_FCM_SERVICE_ACCOUNT` | systemd-Credential `fcm-service-account`, sonst `/etc/fanotes/fcm-service-account.json` | Dienstkonto für FCM HTTP v1. Fehlt die Datei, wird FCM übersprungen. |
 | `FANOTES_SCHULNETZ_POLL_MS` | `60000` | Abstand zwischen zwei Lesungen. 60000 hält die Sitzung und liefert Noten/Ausfälle in unter einer Minute. |
 | `FANOTES_SCHULNETZ_POLL` | an | `0` schaltet den Poller im Website-Prozess aus. Dann darf genau der eigene Dienst laufen. |
+| `FANOTES_SCHULNETZ_CAPTURE` | an | `0` schaltet die anonymisierte Seitenform-Aufzeichnung aus (siehe «Seitenformen»). |
 
 Schlüssel erzeugen, einmalig:
 
@@ -90,6 +91,7 @@ Ein verlorener Schlüssel macht gespeicherte Tokens unlesbar. Die App muss Schul
     snapshot.json                     Schnappschuss ohne Geheimnisse
     notified-grades.json              gesehene Noten, damit ein Umzug keine zweite Meldung auslöst
     changes.jsonl                     letzte 200 Änderungen ohne Geheimnisse
+  captures/<hash>-<zeit>.json         anonymisierte Seitenform (0600), höchstens 300 Dateien / 20 MB, 30 Tage
 ```
 
 `link.json` enthält `refresh` und `access` als `{ v, iv, tag, data }` (AES-256-GCM, 12-Byte-IV). Der Klartext steht nicht in der Datei. `snapshot.json` und `changes.jsonl` sind die Daten, die das Telefon anzeigt. Logs schreiben nur Kontopräfix, HTTP-Status und den Host eines fehlgeschlagenen Pushs. `redactSecrets` entfernt Bearer, `refresh_token`, `access_token` und `code_verifier`, falls doch ein Text protokolliert wird.
@@ -108,6 +110,25 @@ Gesperrt, auch wenn ein Client es schickt:
 - Passwort-Grant und jedes andere Verb als GET/HEAD/POST
 
 Der Poller prüft jede URL, bevor er sie aufruft, und folgt keinen Weiterleitungen auf einen anderen Host. Kontoauszug (`pageid=21411`) und Startseite (`pageid=1`) werden nur per GET gelesen. Liefert Schulnetz dafür eine Login-Seite, bleiben die Felder leer. Es wird keine PHP-Sitzung gespeichert und kein Formular abgeschickt.
+
+## Seitenformen (anonymisierte Aufzeichnung)
+
+`schulnetz-capture.mjs` hebt die **Form** von Schulnetz-Seiten auf, an denen eine Lesung scheiterte, damit neue Varianten (Wartung, abgelaufene Sitzung, Microsoft-Seiten, geänderte Noten-, Stundenplan-, Absenzen- oder Startseiten) zu Test-Fixtures werden können. Es beobachtet nur die Antworten, die der Poller ohnehin holt (Web-Lesung und stille Neuanmeldung); es gibt keine zusätzliche Anfrage und keine andere Anfrage.
+
+Auslöser: die Lesung meldet ein Sitzungsproblem (`read-login`, `read-microsoft`, `read-maintenance`, …, die letzte Seite oder Weiterleitung), eine Neuanmeldung endet ohne Sitzung (`signin-<fehler>`), ein Parser wirft (`parse-<stufe>`), oder eine Seite liest sich verdächtig leer, obwohl die letzte Lesung Daten hatte (`grades-empty`, `absences-unread`, `konto-unread`, `timetable-span-missing`), die Startseite ist keine Startseite (`start-unrecognised`) oder der Scheduler antwortet nicht mit XML (`scheduler-unusable`).
+
+Bleibt: Elementbaum, Tag- und Attributnamen, kurze Bezeichner (`id`, `class`, `name`, `type`, … ohne lange Ziffernfolgen), Link-Pfade mit Parameternamen (Werte nur für `pageid`, `mode`, `ansicht`), Host nur bei Schule oder Microsoft-Login, Status, Content-Type, Grösse, Marker wie `ConvergedSignIn` und AADSTS-Codes, sowie eine feste Liste von Oberflächenwörtern («Noten», «Datum», «Wartungsarbeiten», «Sign in», …). Fällt weg: jeder andere Text (Buchstaben → x/X, Ziffern → 9, E-Mail → `[email]`, Datum → `01.01.2000`, Zeit → `08:00`, Note → `4.5`), Skript- und Stilinhalte (nur grobe Grösse und Marker), Kommentare, Formular- und Hidden-Werte, `meta content`, `style`, `on*`, `data-*`, Cookies, Header, Tokens, `transid`, `id`, Mandanten-IDs. Gleiche Formen werden einmal gespeichert (Zähler, erstes/letztes Auftreten); höchstens 60 Seiten pro Stunde werden anonymisiert. Das Log schreibt nur `captured page shape <hash> reason=<grund>`. Fehler der Aufzeichnung ändern nichts an Lesung, Push oder Notenzusage.
+
+Prüfen und übernehmen (auf dem Server als `www-data`):
+
+```bash
+cd /opt/fanotes-site
+sudo -u www-data node scripts/schulnetz-captures.mjs              # Liste
+sudo -u www-data node scripts/schulnetz-captures.mjs show <hash>  # Metadaten und Seite
+sudo -u www-data node scripts/schulnetz-captures.mjs export <hash> /tmp/capture.html
+```
+
+Die exportierte Datei ganz lesen, wo nötig synthetische Werte einsetzen, dann als Fixture nach `android/core/src/test/resources/schulnetz/` legen und einen Parser-Test dazu schreiben. Danach `delete <hash>`.
 
 ## Push
 

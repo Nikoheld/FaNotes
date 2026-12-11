@@ -40,6 +40,29 @@ fun ownReadDue(serverLinked: Boolean, serverFetchedAt: Long, serverNeedsReauth: 
     return lastOwnReadAt <= 0L || now - lastOwnReadAt >= OWN_READ_EVERY_MS || now < lastOwnReadAt
 }
 
+/**
+ * True when a pull-to-refresh should ask the server to read Schulnetz now (POST /refresh) instead of
+ * running the phone's own, slower read inside the spinner: the server is linked, the connection is
+ * Schulnetz and the server's own sign-in works.
+ */
+fun serverReadFirst(serverLinked: Boolean, serverNeedsReauth: Boolean, schulnetz: Boolean): Boolean =
+    serverLinked && schulnetz && !serverNeedsReauth
+
+/**
+ * True when the server snapshot must be fetched: the change feed's revision ([statusRevision]) differs
+ * from the one already pulled ([pulledRevision]), or either is unknown (not > 0).
+ */
+fun serverSnapshotNeeded(statusRevision: Long, pulledRevision: Long): Boolean =
+    !(statusRevision > 0L && pulledRevision > 0L && statusRevision == pulledRevision)
+
+/**
+ * True when the phone's own read has to run inside the spinner: without a server link, with a signed-out
+ * server, or when the server copy is unknown or older than [SERVER_FRESH_MS]. The periodic
+ * [OWN_READ_EVERY_MS] reason alone is not urgent; it may run after the spinner stopped.
+ */
+fun ownReadUrgent(serverLinked: Boolean, serverFetchedAt: Long, serverNeedsReauth: Boolean, now: Long): Boolean =
+    !serverLinked || serverNeedsReauth || serverFetchedAt <= 0L || now - serverFetchedAt >= SERVER_FRESH_MS
+
 /** "Hintergrund-Aktualisierung" in the notification settings. */
 enum class BackgroundMode(val wire: String) {
     NORMAL("normal"),

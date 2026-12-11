@@ -107,6 +107,8 @@ const SCHULNETZ_EXACT = new Map([
   ['Die Microsoft-Cookies fehlen.', 'The Microsoft cookies are missing.'],
   ['Die Cookie-Daten sind zu gross.', 'The cookie data is too large.'],
   ['Schulnetz ist noch nicht verbunden.', 'Schulnetz is not connected yet.'],
+  ['Diese Verbindung liest das Telefon selbst.', 'The phone reads this connection itself.'],
+  ['Der Server liest Schulnetz gerade nicht selbst.', 'The server is not reading Schulnetz itself right now.'],
   ['Der Schnappschuss ist ungültig.', 'The snapshot is invalid.'],
   ['Das Push-Token ist ungültig.', 'The push token is invalid.'],
   ['Dieses Gerät ist für Push nicht registriert.', 'This device is not registered for push.'],

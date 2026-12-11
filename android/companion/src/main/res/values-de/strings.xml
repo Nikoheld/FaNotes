@@ -1832,4 +1832,14 @@
     <string name="color_orange">Orange</string>
     <string name="notify_absences_body">Neue und geänderte Absenzeinträge</string>
     <string name="notify_deadlines_body">Erinnerung, bevor eine Entschuldigungsfrist abläuft</string>
+    <string name="open_in_browser">Im Browser öffnen</string>
+    <string name="login_blocked_title">Diese Seite öffnet Kanti+ hier nicht</string>
+    <string name="login_blocked_body">Die Anmeldung wollte %1$s öffnen. Versuch es erneut oder öffne die Seite im Browser.</string>
+    <string name="login_blank_title">Seite bleibt leer?</string>
+    <string name="login_blank_body">Die Anmeldeseite zeigt nichts an. „Erneut versuchen“ lädt sie im Kompatibilitätsmodus neu.</string>
+    <string name="login_app_missing_title">App nicht gefunden</string>
+    <string name="login_app_missing_body">Für diesen Schritt fehlt eine App (zum Beispiel Microsoft Authenticator). Wähle auf der Anmeldeseite eine andere Methode oder versuch es erneut.</string>
+    <string name="login_crashed_title">Die Anmeldeseite ist abgestürzt</string>
+    <string name="login_crashed_body">Versuch es erneut, um sie neu zu laden.</string>
+    <string name="login_browser_note">Eine Anmeldung im Browser meldet Kanti+ nicht an: Versuch es danach hier erneut.</string>
 </resources>
