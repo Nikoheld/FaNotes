@@ -406,6 +406,75 @@ export const sampleCompassArc = (
   return points
 }
 
+/** Largest gap, in pixels, between a guided pen stroke and the compass circle it runs along. */
+export const COMPASS_FILL_SAGITTA_PX = 0.1
+/** A sample this far off the circle is not on it (the pen came in from outside, or the page grew). */
+const COMPASS_FILL_ON_CIRCLE_MM = 0.25
+
+/**
+ * Points between two pen samples that both lie on the compass circle, along the arc. A fast pen sends
+ * samples far apart, and a straight segment between them is a chord that cuts inside the circle (the
+ * renderer's smoothing pulls it further in). Steps are fine enough that every chord's sagitta stays under
+ * COMPASS_FILL_SAGITTA_PX on the screen and on the source page. The shorter way round is taken, unless
+ * the gap is wide and `heading` (the sign of the previous step) says the pen was going the other way.
+ * Returns the points strictly between `from` and `to`, each with its share of the way for interpolating
+ * pressure and time; nothing when either sample is off the circle.
+ */
+export const compassArcFill = (
+  pose: CompassPose,
+  from: CompassSample,
+  to: CompassSample,
+  sourceWidth: number,
+  sourceHeight: number,
+  display?: DraftingDisplay,
+  heading = 0,
+): Array<CompassSample & { share: number }> => {
+  const { rx, ry } = compassRadiiNorm(pose.radiusMm, sourceWidth, sourceHeight, display)
+  if (!(rx > 1e-9) || !(ry > 1e-9)) return []
+  const offCircle = (point: CompassSample) => (
+    Math.abs(radiusMmBetween(pose.x, pose.y, point.x, point.y, sourceWidth, sourceHeight, display) - pose.radiusMm) > COMPASS_FILL_ON_CIRCLE_MM
+  )
+  if (offCircle(from) || offCircle(to)) return []
+  const fromAngle = compassHeadingOf(pose, from, rx, ry)
+  let delta = shortestAngleDelta(fromAngle, compassHeadingOf(pose, to, rx, ry))
+  if (heading !== 0 && Math.sign(delta) !== Math.sign(heading) && Math.abs(delta) > Math.PI * 2 / 3) {
+    delta += Math.sign(heading) * Math.PI * 2
+  }
+  const { width } = displaySize(sourceWidth, sourceHeight, display)
+  const radiusPx = rx * Math.max(sourceWidth, width)
+  // Sagitta of a step θ is r·(1 − cos θ/2) ≈ r·θ²/8.
+  const stepRad = Math.min(0.05, Math.max(0.002, Math.sqrt(8 * COMPASS_FILL_SAGITTA_PX / Math.max(1e-6, radiusPx))))
+  const steps = Math.ceil(Math.abs(delta) / stepRad)
+  if (steps < 2) return []
+  const points: Array<CompassSample & { share: number }> = []
+  for (let index = 1; index < steps; index += 1) {
+    const share = index / steps
+    const angle = fromAngle + delta * share
+    points.push({ x: pose.x + Math.cos(angle) * rx, y: pose.y + Math.sin(angle) * ry, share })
+  }
+  return points
+}
+
+/** Angle of a sheet point around the compass needle, in the parametrisation of compassRadiiNorm. */
+const compassHeadingOf = (pose: CompassPose, point: CompassSample, rx: number, ry: number) => (
+  Math.atan2((point.y - pose.y) / ry, (point.x - pose.x) / rx)
+)
+
+/** Sign of the turn from `before` to `from` around the needle: the way the pen is going (0 when unknown). */
+export const compassTurnSign = (
+  pose: CompassPose,
+  before: CompassSample | null | undefined,
+  from: CompassSample,
+  sourceWidth: number,
+  sourceHeight: number,
+  display?: DraftingDisplay,
+) => {
+  if (!before) return 0
+  const { rx, ry } = compassRadiiNorm(pose.radiusMm, sourceWidth, sourceHeight, display)
+  if (!(rx > 1e-9) || !(ry > 1e-9)) return 0
+  return Math.sign(shortestAngleDelta(compassHeadingOf(pose, before, rx, ry), compassHeadingOf(pose, from, rx, ry)))
+}
+
 export const sampleCompassCircle = (
   pose: CompassPose,
   sourceWidth: number,
