@@ -3,7 +3,7 @@
 import { readConstructionLayers } from '../lib/constructionLayers'
 import { getConstructionView, setConstructionView } from '../lib/inkConstruction'
 import { readSavedInkStrokes } from '../lib/inkDocument'
-import { deserializeSections, expandSection, type InkSection } from '../lib/inkSections'
+import { deserializeSections, expandSection, sectionPoint, strokeTop, type InkSection } from '../lib/inkSections'
 import { createMarkerCoverage, drawInkStroke, inkStrokeNeedsMarkerCoverage, FILL_BRUSH, type InkPaintStroke } from '../lib/inkStrokePaint'
 import { isMathFigureId, mathFigurePaths } from '../lib/mathFigures'
 import { drawPaperBackground, isPaperStyle } from '../lib/paperStyles'
@@ -39,7 +39,12 @@ export type ViewInk = {
   sections: ViewSectionBand[]
   paperStyle: PaperStyle | null
   pointCount: number
+  /** Where each placed picture sits on the open sheet (top edge in page widths): moved with the ink, folded ones restored. */
+  pictureTops: Record<string, number>
 }
+
+/** A placed picture of the note: `top` and `bottom` edges in page widths, like a worksheet placement. */
+export type ViewPictureSpan = { id: string; top: number; bottom: number }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const finite = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
@@ -68,9 +73,25 @@ const scaleEdges = (sections: InkSection<ViewStroke>[], factor: number) => {
   }
 }
 
-/** Opens every collapsed section (the page shows everything it holds); returns the live strokes and the grown height. */
-const openSections = (strokes: ViewStroke[], sections: InkSection<ViewStroke>[], width: number, height: number) => {
-  let live = strokes
+/**
+ * Opens every collapsed section (the page shows everything it holds); returns the live strokes and the grown height.
+ * Placed pictures ride along like the board's unfold does it (DrawingBoard pictureStandIn): each is a two-point stroke
+ * for the length of the expand, and one folded away in a section (`hidden.pictures`) comes back at its stored place.
+ */
+export const openSections = (
+  strokes: ViewStroke[],
+  sections: InkSection<ViewStroke>[],
+  width: number,
+  height: number,
+  pictures: readonly ViewPictureSpan[] = [],
+) => {
+  const standIn = (id: string, top: number, bottom: number) => ({
+    sheetPictureId: id,
+    points: [sectionPoint(0.5, top), sectionPoint(0.5, Math.max(top, bottom))],
+  }) as unknown as ViewStroke
+  const idOf = (stroke: ViewStroke) => (stroke as { sheetPictureId?: string }).sheetPictureId
+  const known = new Set(pictures.map((picture) => picture.id))
+  let live = [...strokes, ...pictures.map((picture) => standIn(picture.id, picture.top * width / height, picture.bottom * width / height))]
   let sheetHeight = height
   for (let guard = 0; guard < 400; guard += 1) {
     const next = sections.find((section) => section.collapsed && section.hidden)
@@ -82,9 +103,19 @@ const openSections = (strokes: ViewStroke[], sections: InkSection<ViewStroke>[],
     for (const stroke of live) for (const point of stroke.points) point.y *= factor
     scaleEdges(sections, factor)
     sheetHeight = grown
+    const hidden = next.hidden!
+    if (hidden.pictures?.length) {
+      hidden.strokes = [...hidden.strokes, ...hidden.pictures.filter((picture) => known.has(picture.id)).map((picture) => standIn(picture.id, picture.y, picture.y))]
+      delete hidden.pictures
+    }
     live = expandSection(live, sections, next, { width, height: sheetHeight }, (visit) => live.forEach(visit), (stroke, points) => ({ ...stroke, points }))
   }
-  return { strokes: live, height: sheetHeight }
+  const pictureTops: Record<string, number> = {}
+  for (const stroke of live) {
+    const id = idOf(stroke)
+    if (id) pictureTops[id] = strokeTop(stroke) * sheetHeight / width
+  }
+  return { strokes: live.filter((stroke) => !idOf(stroke)), height: sheetHeight, pictureTops }
 }
 
 /**
@@ -103,7 +134,7 @@ export const adoptConstructionLayers = (raw: unknown) => {
 }
 
 /** The page's drawing document -> strokes ready to paint. Never throws: a bad document gives null. */
-export const buildViewInk = (raw: unknown, paperStyle?: unknown): ViewInk | null => {
+export const buildViewInk = (raw: unknown, paperStyle?: unknown, pictures: readonly ViewPictureSpan[] = []): ViewInk | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const doc = raw as Record<string, unknown>
   if (!Array.isArray(doc.strokes)) return null
@@ -118,10 +149,12 @@ export const buildViewInk = (raw: unknown, paperStyle?: unknown): ViewInk | null
   } catch {
     sections = []
   }
+  let pictureTops: Record<string, number> = {}
   if (sections.length) {
-    const opened = openSections(strokes, sections, width, height)
+    const opened = openSections(strokes, sections, width, height, pictures)
     strokes = opened.strokes
     height = opened.height
+    pictureTops = opened.pictureTops
   }
   let pointCount = 0
   for (const stroke of strokes) pointCount += stroke.points.length
@@ -136,7 +169,7 @@ export const buildViewInk = (raw: unknown, paperStyle?: unknown): ViewInk | null
     depth: section.parentId ? 1 : 0,
   }))
   width = Math.max(1, width)
-  return { width, height, strokes, sections: bands, paperStyle: style, pointCount }
+  return { width, height, strokes, sections: bands, paperStyle: style, pointCount, pictureTops }
 }
 
 /** Bitmap size for a canvas shown at `cssWidth` x `cssHeight`, kept inside what browsers can allocate. */
