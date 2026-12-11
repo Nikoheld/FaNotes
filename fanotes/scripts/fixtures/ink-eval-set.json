@@ -1,6 +1,6 @@
 {
  "format": "fanotes-ink-eval-set-v1",
- "note": "Synthetic ink cases for scripts/eval-ink-recognition.mjs. `text` is written with the desktop text-to-handwriting engine; `{^2}` is a raised exponent and `{a/b}` a stacked fraction. `truth` defaults to `text`.",
+ "note": "Synthetic ink cases for scripts/eval-ink-recognition.mjs. `text` is written with the desktop text-to-handwriting engine; `{^2}` is a raised exponent and `{a/b}` a stacked fraction. `truth` defaults to `text`. Category `not-formula` holds ordinary short notes with digits and `/`, `+`, `-` that must keep the language model and never get exponents.",
  "cases": [
   {
    "id": "umlaut-00",
@@ -831,6 +831,50 @@
     "connect": true,
     "variation": 0.5,
     "seed": 515
+   }
+  },
+  {
+   "id": "not-formula-00",
+   "category": "not-formula",
+   "language": "de",
+   "text": "Am 12.3. um 14/15 Uhr",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 522
+   }
+  },
+  {
+   "id": "not-formula-01",
+   "category": "not-formula",
+   "language": "de",
+   "text": "Tag 1/30",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 529
+   }
+  },
+  {
+   "id": "not-formula-02",
+   "category": "not-formula",
+   "language": "de",
+   "text": "Bus 31 + 32",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 536
+   }
+  },
+  {
+   "id": "not-formula-03",
+   "category": "not-formula",
+   "language": "de",
+   "text": "Mo 8-12 / Di 13",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 543
    }
   }
  ]

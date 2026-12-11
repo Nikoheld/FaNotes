@@ -145,6 +145,21 @@ for (const entry of real) {
 }
 const selected = only.size ? cases.filter((entry) => only.has(entry.category.replace(/-before$/u, '')) || only.has(entry.id)) : cases
 
+// Formula decision on fixed readings (the review cases of ordinary notes, and real formula readings).
+for (const text of ['Am 12.3. um 14/15 Uhr', 'Tag 1/30', 'Bus 31 + 32', 'Mo 8-12 / Di 13', 'MO8^12/Di 13', 'Um 07:45 Uhr']) {
+  assert.equal(harness.inkFormulaReading(text), false, `not a formula: ${text}`)
+}
+for (const text of ['x = (5 + 3) / 2', '2xt 3=1', 'E=mcz', '3 + 4 × 5', '100 = 4 = 25']) {
+  assert.equal(harness.inkFormulaReading(text), true, `a formula: ${text}`)
+}
+{
+  // A `1` (a hyphen merged into it) or a digit followed by more digits is never an exponent.
+  const boxes = [0, 0, 10, 20, 10, 0, 20, 20, 20, 0, 30, 20, 30, 0, 40, 8, 40, 0, 50, 20]
+  assert.equal(harness.raisedExponentIndexes(['M', 'o', '8', '1', '2'], boxes).size, 0)
+  assert.equal(harness.raisedExponentIndexes(['a', 'b', 'c', '2', '1'], boxes).size, 0)
+  assert.deepEqual([...harness.raisedExponentIndexes(['a', 'b', 'c', '2', ' '], boxes)], [[3, '²']])
+}
+
 // Warm up the sidecar and the language models outside the timings.
 {
   const warm = harness.synthesizeCase('Warm', {})
@@ -255,6 +270,9 @@ if (!process.env.FANOTES_INK_EVAL_NO_THRESHOLDS && !only.size) {
   }
   if (thresholds.maxInferencesPerLine !== undefined && report.overall.inferencesPerLine > thresholds.maxInferencesPerLine) {
     failures.push(`inferences per line ${report.overall.inferencesPerLine} > ${thresholds.maxInferencesPerLine}`)
+  }
+  for (const row of rows.filter((entry) => entry.category === 'not-formula')) {
+    if (row.text.includes('^')) failures.push(`${row.id}: ordinary note read with an exponent: ${JSON.stringify(row.text)}`)
   }
   if (failures.length) {
     console.error(`Ink recognition regressed:\n  ${failures.join('\n  ')}`)

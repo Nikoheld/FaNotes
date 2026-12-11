@@ -14,6 +14,7 @@ import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from 
 
 export { recognizeInk, setInkPersonalVocabulary, resetInkRecognitionForTests }
 export { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates }
+export { inkFormulaReading, raisedExponentIndexes } from '../../src/lib/inkFormula'
 
 export type InkEvalStyle = {
   /** Joined (cursive) or lifted (print) letters. */
