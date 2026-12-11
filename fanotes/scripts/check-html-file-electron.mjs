@@ -100,11 +100,17 @@ try {
 
   // Remote content only after the user asks, once.
   await page.locator('.html-file-blocked button', { hasText: 'Einmal laden' }).click()
+  // The frame is replaced when the remote content arrives: look it up afresh on every try.
   const reloaded = await until(async () => {
-    const next = await (await page.locator('iframe.html-file-frame').elementHandle()).contentFrame()
-    const src = await next.locator('#remote').getAttribute('src').catch(() => null)
-    return src && src.startsWith('data:image/png') ? next : null
-  }, 'remote picture', 20_000).catch(() => null)
+    try {
+      const handle = await page.locator('iframe.html-file-frame').elementHandle({ timeout: 2000 })
+      const next = await handle?.contentFrame()
+      const src = next ? await next.locator('#remote').getAttribute('src', { timeout: 2000 }) : null
+      return src && src.startsWith('data:image/png') ? next : null
+    } catch {
+      return null
+    }
+  }, 'remote picture', 30_000).catch(() => null)
   ok('"Einmal laden" shows the remote picture', Boolean(reloaded))
   ok('only the picture and the stylesheet were requested', JSON.stringify([...hits].sort()) === JSON.stringify(['/remote.css', '/remote.png']), JSON.stringify(hits))
 
