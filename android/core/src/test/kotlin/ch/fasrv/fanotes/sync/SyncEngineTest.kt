@@ -3511,7 +3511,7 @@ class SyncEngineTest {
     private fun manyLargeFiles(count: Int): Map<String, ByteArray> =
         (0 until count).associate { "Docs/F$it.pdf" to syntheticPdf(2_000 + it, 1_000 + it) }
 
-    private fun MemoryHost.docs() = files.keys.count { it.startsWith("Docs/") }
+    private fun MemoryHost.docs() = synchronized(files) { files.keys.count { it.startsWith("Docs/") } }
 
     /**
      * Hunt before beta.10: a large file waiting for its background download was kept on the skip list, which is trimmed
@@ -3595,44 +3595,90 @@ class SyncEngineTest {
 
     /**
      * A state an older build wrote: its large files on the skip list, which reached its cap of 200 and dropped the rest.
-     * They move to the large-file list, and one pull from the start brings back the dropped ones.
+     * They move to the large-file list, and a large-only rescan from the start brings back the dropped ones. Nothing
+     * else is touched by it (review of #1979):
+     * (a) a tracked note edited here keeps the edit (no overwrite, no conflict copy) and is uploaded as usual;
+     * (b) old tombstones of ids this device no longer tracks never delete an untracked local file at the same path;
+     * (c) files tracked at the server's revision are never downloaded: only the waiting and lost large files are.
      */
     @Test
-    fun largeFilesOnAnOldFullSkipListAreMigratedAndTheDroppedOnesComeBack() = runBlocking {
+    fun largeFilesOnAnOldFullSkipListAreMigratedAndTheRescanTouchesNothingElse() = runBlocking {
         val server = MemorySyncServer()
-        val large = manyLargeFiles(230)
-        seedLargeFiles(server, large, notes = 1)
+        val large = manyLargeFiles(240)
+        val tablet = seedLargeFiles(server, large, notes = 3)
+        val tabletEngine = engine(SyncApi(server), tablet, "Tablet")
         val link = PhoneLink(server, memoryBudget = 1_000_000)
+        val passed = java.util.concurrent.atomic.AtomicInteger()
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        link.beforeStream = { gate.await() }
+        link.beforeStream = { if (passed.incrementAndGet() > 10) gate.await() }
         val phone = MemoryHost("phone").apply { streaming = true }
         val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
         val first = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
         try {
+            tabletEngine.loginAndSettle("ada@example.com", "correct horse")
+            // (b) A note made and deleted before the phone ever saw it, and one the phone had and then lost to a delete.
+            tablet.put("Notes/Gone.md", "made on the tablet\n".encodeToByteArray(), 2_000)
+            tablet.put("Notes/Later.md", "made on the tablet\n".encodeToByteArray(), 2_000)
+            tabletEngine.syncNow()
+            tablet.remove("Notes/Gone.md")
+            tabletEngine.markDeleted("Notes/Gone.md")
+            tabletEngine.syncNow()
             first.loginAndSettle("ada@example.com", "correct horse")
-            assertEquals(230, first.state.value.backgroundDownloads)
+            assertContentEquals("made on the tablet\n".encodeToByteArray(), phone.read("Notes/Later.md"))
+            tablet.remove("Notes/Later.md")
+            tabletEngine.markDeleted("Notes/Later.md")
+            tabletEngine.syncNow()
+            first.syncNow("timer")
+            assertFalse(phone.files.containsKey("Notes/Later.md"), "the delete reached the phone")
+            withTimeout(20_000) { while (phone.docs() < 10) delay(5) }
         } finally {
             first.close()
         }
-        // Rewritten as the old build kept it: the newest 200 on the skip list, no large-file list.
+        val before = phone.docs()
+        // Rewritten as the old build kept it: the newest 200 of the waiting files on the skip list, no large-file list.
         val stored = parseJson(phone.state!!) as JsonValue.Obj
         val waiting = (stored.fields.remove("largeWaiting") as JsonValue.Arr).items
-        assertEquals(230, waiting.size)
+        assertEquals(240 - before, waiting.size)
+        assertTrue(waiting.size > 200)
         stored.fields["skipped"] = JsonValue.Arr(waiting.takeLast(200).toMutableList())
         phone.state = stored.stringify()
+
+        // (a) A local edit of a tracked note, based on the revision the server has; (b) new untracked local files.
+        val edit = "Note 0, edited on the phone\n".encodeToByteArray()
+        phone.put("Notes/n0.md", edit, 9_000)
+        val mine = "the phone's own note\n".encodeToByteArray()
+        phone.put("Notes/Gone.md", mine, 9_000)
+        phone.put("Notes/Later.md", mine, 9_000)
+
         link.beforeStream = null
         gate.complete(Unit)
+        val mark = server.callCount()
         val restarted = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
         try {
             restarted.start()
             restarted.syncNow("timer")
             restarted.awaitBackground()
             for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
+            // (a) and (b): kept, uploaded, no conflict copies.
+            assertContentEquals(edit, phone.read("Notes/n0.md"))
+            assertContentEquals(mine, phone.read("Notes/Gone.md"))
+            assertContentEquals(mine, phone.read("Notes/Later.md"))
+            assertTrue(restarted.state.value.conflicts.isEmpty(), restarted.state.value.conflicts.toString())
+            assertEquals(setOf("Notes/n0.md", "Notes/n1.md", "Notes/n2.md", "Notes/Gone.md", "Notes/Later.md"), phone.files.keys.filter { !it.startsWith("Docs/") }.toSet())
+            // (c) Only the large files still waiting were downloaded, each once; nothing already tracked.
+            val downloads = server.callsSince(mark).filter { it.method == "GET" && it.fileId != null }
+            assertEquals(240 - before, downloads.size, downloads.toString())
+            assertEquals(downloads.size, downloads.map { it.fileId }.toSet().size, "each once")
             val after = parseJson(phone.state!!) as JsonValue.Obj
             assertTrue(after.array("skipped")!!.items.isEmpty(), "nothing stays on the skip list")
             assertTrue(after.array("largeWaiting")!!.items.isEmpty(), "nothing waits any more")
+            assertTrue(after.bool("largeRescan") != true, "the rescan ran once and is done")
+            tabletEngine.syncNow()
+            assertContentEquals(edit, tablet.read("Notes/n0.md"), "the edit went up as usual")
+            assertContentEquals(mine, tablet.read("Notes/Gone.md"))
         } finally {
             restarted.close()
+            tabletEngine.close()
             directory.deleteRecursively()
         }
     }
