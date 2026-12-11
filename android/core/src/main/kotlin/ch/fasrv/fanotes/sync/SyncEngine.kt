@@ -256,6 +256,13 @@ interface SyncHost {
      */
     fun unfinishedWrite(path: String): Boolean = false
 
+    /**
+     * Puts right what a killed process left half done in the vault (`VaultIo.settleInterruptedWrites`), first thing in
+     * every cycle: a file whose replacement was cut off between its renames is back before the cycle looks at it, so
+     * it is never taken for a local delete.
+     */
+    suspend fun settleInterruptedWrites() {}
+
     /** Whether the vault stores a file under exactly this name ([ch.fasrv.fanotes.vault.VaultIo.holdsName]). */
     fun holdsName(path: String): Boolean = true
 
@@ -1109,6 +1116,13 @@ class SyncEngine(
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
             refreshLimits()
+            // A swap it cannot settle stays an unfinished write ([SyncHost.unfinishedWrite]): left alone, not deleted.
+            try {
+                host?.settleInterruptedWrites()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
             var conflicts = pull(manual)
             checkStop()
             val pushed = push()

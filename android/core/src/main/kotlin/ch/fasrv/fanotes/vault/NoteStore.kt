@@ -121,6 +121,12 @@ interface VaultIo {
     fun hasUnfinishedWrite(path: String): Boolean = false
 
     /**
+     * Settles what a killed process left half done ([recoverStaged] for every swap still recorded). The sync calls it
+     * first thing in each cycle; a vault with atomic writes has nothing to settle.
+     */
+    fun settleInterruptedWrites() {}
+
+    /**
      * The children of a directory entry that [list] returned. A provider that addresses documents by
      * id (SAF) uses the entry's [VaultEntry.handle] and skips the path lookup; the default reads the path.
      */

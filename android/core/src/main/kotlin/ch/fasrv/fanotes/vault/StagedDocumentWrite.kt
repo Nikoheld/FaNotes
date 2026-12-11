@@ -1,17 +1,17 @@
 package ch.fasrv.fanotes.vault
 
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 
 /**
  * One target document in a folder of a provider that has no rename-over (the Storage Access Framework), seen by
  * [writeStaged]. The staging and backup documents live beside the target under fixed hidden `.tmp` names derived
- * from it, so the sync never sees them (`isSyncablePath` skips dot and `.tmp` names) and the next write of the same
- * target removes what a killed process left.
+ * from it ([stagedDocumentName]), so the sync never sees them (`isSyncablePath` skips dot and `.tmp` names).
  */
 interface StagedDocumentTarget {
-    /** Removes the staging and backup documents of this target, if there are any. */
-    fun clearLeftovers()
+    /** Removes the staging document of this target, if there is one. */
+    fun deleteStaging()
 
     /** Creates the empty staging document and opens it for writing. */
     fun openStaging(): OutputStream
@@ -21,10 +21,15 @@ interface StagedDocumentTarget {
 
     fun targetExists(): Boolean
 
+    fun backupExists(): Boolean
+
+    /** Removes the backup. Only ever called while the target exists. */
+    fun deleteBackup()
+
     /** Renames the target to its backup name. False when the provider cannot rename (nothing changed then). */
     fun moveTargetToBackup(): Boolean
 
-    /** Renames the backup back to the target name (after a failed swap). */
+    /** Renames the backup back to the target name. */
     fun restoreBackup(): Boolean
 
     /**
@@ -32,6 +37,12 @@ interface StagedDocumentTarget {
      * (the staging document then stays under its own name and is removed by the caller).
      */
     fun promoteStaging(): Boolean
+
+    /** The target is about to be moved to its backup: recorded durably, so a process killed now is put right later. */
+    fun swapStarted() {}
+
+    /** The target is in place again and its backup gone: the record of [swapStarted] can go. */
+    fun swapFinished() {}
 }
 
 /** What [writeStaged] did. */
@@ -47,14 +58,18 @@ enum class StagedWrite {
  * Writes a large file into a folder without rename-over, never holding it in memory and never leaving it partial:
  * the bytes from [open] are streamed into a hidden staging document, read back and checked against [size] and
  * [sha256], and only then swapped in by renames (target to backup, staging to target, backup removed). A failure at
- * any step leaves the previous target (restored from its backup) and removes the staging document. A process killed
- * between the two renames leaves the target missing, never short: the sync then brings it back.
+ * any step leaves the previous target (restored from its backup) and removes the staging document.
+ *
+ * A process killed between the two renames leaves the target missing and its backup beside it. That is put right
+ * before anything else looks at the folder: by [recoverStaged] at the start of the next write of the target, and for
+ * every swap still recorded ([StagedSwapJournal]) first thing in each sync cycle and before the vault is listed. A backup whose target is missing is never
+ * deleted, only renamed back, so the missing file never looks like a delete.
  *
  * For sync downloads only, whose complete bytes stay in the app's download cache until this returns. A note the
  * editor saves keeps the journaled in-place write ([WriteJournal]).
  */
 fun writeStaged(target: StagedDocumentTarget, open: () -> InputStream, size: Long, sha256: String): StagedWrite {
-    target.clearLeftovers()
+    recoverStaged(target)
     try {
         target.openStaging().use { output ->
             val written = open().use { input -> copyBounded(input, output, size) }
@@ -64,22 +79,89 @@ fun writeStaged(target: StagedDocumentTarget, open: () -> InputStream, size: Lon
         val (actual, length) = target.readStaging().use { streamSha256(it) }
         if (actual != sha256 || length != size) throw java.io.IOException("The download did not read back intact")
         val existed = target.targetExists()
-        if (existed && !target.moveTargetToBackup()) {
-            target.clearLeftovers()
-            return StagedWrite.UNSUPPORTED
+        if (existed) {
+            target.swapStarted()
+            if (!target.moveTargetToBackup()) {
+                target.swapFinished()
+                target.deleteStaging()
+                return StagedWrite.UNSUPPORTED
+            }
         }
         if (!target.promoteStaging()) {
-            if (existed && !target.restoreBackup()) throw java.io.IOException("The previous file could not be put back")
-            target.clearLeftovers()
+            if (existed) {
+                if (!target.restoreBackup()) throw java.io.IOException("The previous file could not be put back")
+                target.swapFinished()
+            }
+            target.deleteStaging()
             return StagedWrite.UNSUPPORTED
         }
-        target.clearLeftovers()
+        if (existed) {
+            target.deleteBackup()
+            target.swapFinished()
+        }
         return StagedWrite.WRITTEN
     } catch (error: Throwable) {
-        // The staging document goes; a backup that was made is put back first.
-        runCatching { if (!target.targetExists()) target.restoreBackup() }
-        runCatching { target.clearLeftovers() }
+        // The previous file goes back first; the staging document goes; a backup is removed only beside its target.
+        runCatching { recoverStaged(target) }
         throw error
+    }
+}
+
+/**
+ * Puts a target right after an interrupted [writeStaged]: a missing target gets its backup back (the backup is never
+ * deleted while its target is missing), a backup beside its target is a leftover and goes, and so does a staging
+ * document. Throws when a backup cannot be renamed back (it then stays, and so does its record).
+ */
+fun recoverStaged(target: StagedDocumentTarget) {
+    if (!target.targetExists() && target.backupExists() && !target.restoreBackup()) {
+        throw java.io.IOException("The previous file could not be put back")
+    }
+    target.deleteStaging()
+    if (target.targetExists()) {
+        if (target.backupExists()) target.deleteBackup()
+        target.swapFinished()
+    } else if (!target.backupExists()) {
+        // Neither target nor backup (deleted meanwhile): nothing to put back.
+        target.swapFinished()
+    }
+}
+
+/**
+ * Swaps of [writeStaged] in progress, by vault path, in the app's own storage: one small record per target, written
+ * before its target is renamed away and removed once it is back in place. Every record is settled ([recoverStaged])
+ * first thing in each sync cycle and before the vault is listed; until then its path counts as an unfinished write.
+ */
+class StagedSwapJournal(private val dir: File) {
+    private var known: MutableSet<String>? = null
+
+    @Synchronized
+    fun begin(path: String) {
+        dir.mkdirs()
+        writeFileAtomically(recordOf(path), path.toByteArray(Charsets.UTF_8))
+        loaded().add(path)
+    }
+
+    @Synchronized
+    fun finish(path: String) {
+        recordOf(path).delete()
+        loaded().remove(path)
+    }
+
+    @Synchronized
+    fun pending(): List<String> = loaded().toList()
+
+    /** A swap of [path] is not settled yet: its target may be missing while its backup holds the file. */
+    @Synchronized
+    fun isPending(path: String): Boolean = path in loaded()
+
+    private fun loaded(): MutableSet<String> = known ?: dir.listFiles { file -> file.isFile && file.name.endsWith(".swap") }
+        .orEmpty().mapNotNullTo(mutableSetOf()) { file ->
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }.also { known = it }
+
+    private fun recordOf(path: String): File {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
+        return File(dir, digest.take(16).joinToString("") { "%02x".format(it) } + ".swap")
     }
 }
 

@@ -20,6 +20,7 @@ class StagedDocumentWriteTest {
     @AfterTest
     fun cleanUp() {
         folder.deleteRecursively()
+        File(folder.parentFile, folder.name + "-swaps").deleteRecursively()
     }
 
     /** A provider folder holding one target. [rename] false: a provider without rename. */
@@ -29,10 +30,21 @@ class StagedDocumentWriteTest {
         val target = File(folder, name)
         var largestWrite = 0
 
-        override fun clearLeftovers() {
+        val journal = StagedSwapJournal(File(folder.parentFile, folder.name + "-swaps"))
+
+        override fun deleteStaging() {
             staging.delete()
+        }
+
+        override fun backupExists() = backup.isFile
+
+        override fun deleteBackup() {
+            check(target.isFile) { "a backup whose target is missing was deleted" }
             backup.delete()
         }
+
+        override fun swapStarted() = journal.begin("Docs/$name")
+        override fun swapFinished() = journal.finish("Docs/$name")
 
         override fun openStaging(): OutputStream {
             val out = staging.outputStream()
@@ -137,9 +149,45 @@ class StagedDocumentWriteTest {
         assertEquals(emptyList(), half.leftovers())
     }
 
+    /**
+     * Review of #1963: a process killed between the two renames leaves the target missing and its backup beside it.
+     * The next write (and the scan, through the journal) renames the backup back; it is never deleted while the
+     * target is missing, so the file never looks deleted.
+     */
+    @Test
+    fun aKillBetweenTheRenamesPutsThePreviousFileBack() {
+        val previous = ByteArray(7000) { (it % 13).toByte() }
+        val target = FakeFolder("Skript.pdf")
+        target.target.writeBytes(previous)
+        // Killed after "target -> backup", before "staging -> target".
+        target.journal.begin("Docs/Skript.pdf")
+        assertTrue(target.target.renameTo(File(folder, stagedDocumentName("Skript.pdf", false))))
+        File(folder, stagedDocumentName("Skript.pdf", true)).writeBytes(ByteArray(300))
+        assertEquals(listOf("Docs/Skript.pdf"), target.journal.pending())
+        // The scan's recovery: the previous file is back, byte for byte, and nothing else stays.
+        recoverStaged(target)
+        assertTrue(previous.contentEquals(target.target.readBytes()))
+        assertEquals(emptyList(), target.leftovers())
+        assertEquals(emptyList(), target.journal.pending())
+
+        // The same kill, then the next write fails: the previous file is still put back first.
+        assertTrue(target.target.renameTo(File(folder, stagedDocumentName("Skript.pdf", false))))
+        val size = 100_000L
+        val (sha, _) = hash(size, 9)
+        assertFailsWith<java.io.IOException> { writeStaged(target, { Generated(size, 9, failAt = 10) }, size, sha) }
+        assertTrue(previous.contentEquals(target.target.readBytes()))
+        assertEquals(emptyList(), target.leftovers())
+        // And a write that goes through replaces it as usual.
+        assertTrue(target.target.renameTo(File(folder, stagedDocumentName("Skript.pdf", false))))
+        assertEquals(StagedWrite.WRITTEN, writeStaged(target, { Generated(size, 9) }, size, sha))
+        assertEquals(sha, target.target.inputStream().use { streamSha256(it) }.first)
+        assertEquals(emptyList(), target.leftovers())
+    }
+
     @Test
     fun leftoversOfAKilledWriteAreRemovedByTheNextOne() {
         val target = FakeFolder("Skript.pdf")
+        target.target.writeBytes(ByteArray(50))
         File(folder, stagedDocumentName("Skript.pdf", true)).writeBytes(ByteArray(100))
         File(folder, stagedDocumentName("Skript.pdf", false)).writeBytes(ByteArray(100))
         val size = 200_000L

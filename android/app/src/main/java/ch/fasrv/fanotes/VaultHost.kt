@@ -45,6 +45,8 @@ class IoSyncHost(
 
     override fun unfinishedWrite(path: String): Boolean = io().hasUnfinishedWrite(path)
 
+    override suspend fun settleInterruptedWrites() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { io().settleInterruptedWrites() }
+
     override fun holdsName(path: String): Boolean = io().holdsName(path)
 
     override val streams: Boolean get() = true

@@ -14,6 +14,8 @@ import ch.fasrv.fanotes.vault.holdsSameDataFile
 import ch.fasrv.fanotes.vault.WriteJournal
 import ch.fasrv.fanotes.vault.normalize
 import ch.fasrv.fanotes.vault.StagedDocumentTarget
+import ch.fasrv.fanotes.vault.StagedSwapJournal
+import ch.fasrv.fanotes.vault.recoverStaged
 import ch.fasrv.fanotes.vault.StagedWrite
 import ch.fasrv.fanotes.vault.stagedDocumentName
 import ch.fasrv.fanotes.vault.writeStaged
@@ -109,6 +111,33 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     }
 
     /**
+     * Swaps of large downloads in progress ([writeStaged]): settled first thing in every sync cycle and before every
+     * listing, move or delete.
+     */
+    private val swaps: StagedSwapJournal by lazy {
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest(tree.toString().toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(32)
+        StagedSwapJournal(java.io.File(context.noBackupFilesDir, "vault-swaps/$key"))
+    }
+
+    /**
+     * A process killed between the two renames of a large download left the target missing and its backup beside it:
+     * the backup is renamed back before anything lists the folder, so the missing file never looks like a delete.
+     */
+    private fun recoverSwaps() {
+        for (path in swaps.pending()) {
+            runCatching {
+                synchronized(writeLocks.computeIfAbsent(path) { Any() }) {
+                    val parentPath = path.substringBeforeLast('/', "")
+                    val parent = if (parentPath.isEmpty()) root else locate(parentPath, create = false)
+                    // The folder is gone: there is no backup left to put back.
+                    if (parent == null) swaps.finish(path) else recoverStaged(DocumentStagedTarget(parent, path.substringAfterLast('/'), path))
+                }
+            }
+        }
+    }
+
+    /**
      * Folders and files are made under one lock: the editor and the sync creating the same missing folder at once made
      * the provider name the second one "x (1)", which no other client reads (A-71).
      */
@@ -136,12 +165,13 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     override fun writeDownloaded(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
         val normal = normalize(path)
         recoverWrites()
+        recoverSwaps()
         val outcome = synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
             val name = normal.substringAfterLast('/')
             val parentPath = normal.substringBeforeLast('/', "")
             if (parentPath.isNotEmpty()) mkdir(parentPath)
             val parent = if (parentPath.isEmpty()) root else locate(parentPath, create = false) ?: throw java.io.IOException("Could not create the folder of $path")
-            writeStaged(DocumentStagedTarget(parent, name), open, size, sha256)
+            writeStaged(DocumentStagedTarget(parent, name, normal), open, size, sha256)
         }
         if (outcome == StagedWrite.WRITTEN) return
         if (size > SAF_DOWNLOAD_IN_MEMORY_BYTES) throw java.io.IOException("This folder cannot take $path safely (no rename); it stays on the server.")
@@ -151,17 +181,28 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     }
 
     /** [StagedDocumentTarget] over a SAF folder: staging and backup are hidden `.tmp` documents beside the target. */
-    private inner class DocumentStagedTarget(private val parent: DocumentFile, private val name: String) : StagedDocumentTarget {
+    private inner class DocumentStagedTarget(private val parent: DocumentFile, private val name: String, private val path: String) : StagedDocumentTarget {
         private val stagingName = stagedDocumentName(name, staging = true)
         private val backupName = stagedDocumentName(name, staging = false)
         private var staging: DocumentFile? = null
 
-        override fun clearLeftovers() {
+        override fun deleteStaging() {
             staging?.let { runCatching { it.delete() } }
             staging = null
             parent.findFile(stagingName)?.let { runCatching { it.delete() } }
-            parent.findFile(backupName)?.let { runCatching { it.delete() } }
         }
+
+        override fun backupExists(): Boolean = parent.findFile(backupName) != null
+
+        // Only called while the target is in place (see recoverStaged): a backup whose target is missing is never deleted.
+        override fun deleteBackup() {
+            if (parent.findFile(name) == null) return
+            parent.findFile(backupName)?.delete()
+        }
+
+        override fun swapStarted() = swaps.begin(path)
+
+        override fun swapFinished() = swaps.finish(path)
 
         override fun openStaging(): java.io.OutputStream {
             val made = parent.createFile("application/octet-stream", stagingName) ?: throw java.io.IOException("Could not create a staging file")
@@ -282,13 +323,17 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         )
     }
 
-    override fun hasUnfinishedWrite(path: String): Boolean = journal.isPending(normalize(path))
+    override fun settleInterruptedWrites() = recoverSwaps()
+
+    // A swap not settled yet (its backup could not be renamed back) counts too: the missing file is not a delete.
+    override fun hasUnfinishedWrite(path: String): Boolean = normalize(path).let { journal.isPending(it) || swaps.isPending(it) }
 
     override fun holdsName(path: String): Boolean = ch.fasrv.fanotes.sync.fitsSharedStorageNames(path)
 
     override fun delete(path: String) {
         val normal = normalize(path)
         recoverWrites()
+        recoverSwaps()
         locate(normal, create = false)?.delete()
         // Deleted on purpose: an unfinished write of it (or of a file in the folder) must not bring it back.
         if (locate(normal, create = false) == null) journal.forget(normal)
@@ -296,6 +341,7 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
 
     override fun move(from: String, to: String) {
         recoverWrites()
+        recoverSwaps()
         val source = locate(normalize(from), create = false) ?: return
         val target = normalize(to)
         val targetName = target.substringAfterLast('/')
@@ -346,6 +392,7 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     /** One listing per directory; the root being unreadable is an error, not an empty vault. */
     override fun walkFiles(): List<VaultEntry> {
         recoverWrites()
+        recoverSwaps()
         return documents.walkFiles()
     }
 
