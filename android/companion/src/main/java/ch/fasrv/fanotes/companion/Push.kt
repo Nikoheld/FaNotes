@@ -208,10 +208,16 @@ object CompanionAlerts {
     fun showAll(scope: AlertScope, context: Context, changes: List<SchulnetzChange>, gradeKeysSettled: Boolean = false) {
         val prefs = slotPrefs(context, scope)
         val guess = prefs.getBoolean(CompanionGraph.GUESS_GRADES_PREF, false)
-        val snapshot = CompanionGraph.snapshotFile(context, scope.slot).takeIf { it.isFile }?.readText()?.let { parseNormalizedSnapshot(it) } ?: SchulnetzSnapshot()
+        // The cached school year is read only to hide new grades, and then once for the whole batch (a push arrives
+        // in a freshly started process: parsing the year per notice delayed every notice behind it).
+        val snapshot = lazy { cachedSnapshot(context, scope) }
         if (guess) rememberUnrevealed(context, newGradeTargetIds(changes), scope)
-        prepareGradeNotifications(changes, guess, snapshot).forEach { show(scope, context, it, gradeKeysSettled) }
+        prepareGradeNotifications(changes, guess, if (guess) snapshot.value ?: SchulnetzSnapshot() else SchulnetzSnapshot())
+            .forEach { show(scope, context, it, gradeKeysSettled, snapshot) }
     }
+
+    private fun cachedSnapshot(context: Context, scope: AlertScope): SchulnetzSnapshot? =
+        CompanionGraph.snapshotFile(context, scope.slot).takeIf { it.isFile }?.readText()?.let { parseNormalizedSnapshot(it) }
 
     private fun slotPrefs(context: Context, scope: AlertScope) = SlotPrefs(context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE), scope.slot)
 
@@ -249,7 +255,10 @@ object CompanionAlerts {
 
     fun show(context: Context, change: SchulnetzChange, gradeKeysSettled: Boolean = false) = show(AlertScope.PRIMARY, context, change, gradeKeysSettled)
 
-    fun show(scope: AlertScope, context: Context, change: SchulnetzChange, gradeKeysSettled: Boolean = false) {
+    fun show(scope: AlertScope, context: Context, change: SchulnetzChange, gradeKeysSettled: Boolean = false) =
+        show(scope, context, change, gradeKeysSettled, lazy { cachedSnapshot(context, scope) })
+
+    private fun show(scope: AlertScope, context: Context, change: SchulnetzChange, gradeKeysSettled: Boolean, cached: Lazy<SchulnetzSnapshot?>) {
         if (change.category != "settings" && slotPrefs(context, scope).getBoolean("school-disconnected", false)) return
         if (change.id.isBlank()) return
         if (!notificationsAllowed(context)) return
@@ -279,12 +288,12 @@ object CompanionAlerts {
         }.getOrDefault(emptyList())
         val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
         val guess = slotPrefs(context, scope).getBoolean(CompanionGraph.GUESS_GRADES_PREF, false)
-        val snapshot = CompanionGraph.snapshotFile(context, scope.slot).takeIf { it.isFile }?.readText()?.let { parseNormalizedSnapshot(it) }
+        // Only a new grade with "Noten erraten" on reads the school year ([cached]), to redact it.
         if (changeIsHidden(change, hidden)) return
         var shown = change
         if (guess && change.category == "grade" && !isNotificationProbe(change.id)) {
             rememberUnrevealed(context, change.linkIds(), scope)
-            shown = if (snapshot != null) redactGradeChange(change, snapshot) else change.copy(
+            shown = cached.value?.let { redactGradeChange(change, it) } ?: change.copy(
                 title = hiddenGradeTitle(change, change.courseId.ifBlank { "einem Fach" }),
                 body = hiddenGradeBody(change.body.substringAfter(" · ").substringBefore(" · ").ifBlank { "Tippen zum Aufdecken" }),
             )
@@ -292,7 +301,7 @@ object CompanionAlerts {
                 shown = shown.copy(title = "${shown.linkIds().size} neue Noten – tippen zum Aufdecken", body = "Tippen zum Aufdecken")
             }
         } else if (guess && change.category == "grade") {
-            shown = if (snapshot != null) redactGradeChange(change, snapshot) else change.copy(
+            shown = cached.value?.let { redactGradeChange(change, it) } ?: change.copy(
                 title = hiddenGradeTitle(change, change.body.substringBefore(" · ").ifBlank { "einem Fach" }),
                 body = hiddenGradeBody(change.body.substringAfter(" · ").substringBefore(" · ").ifBlank { "Tippen zum Aufdecken" }),
             )
@@ -360,7 +369,8 @@ object CompanionAlerts {
             manager.notify(id, builder.build())
         }
         post(null)
-        val portrait = guessPortraitUrl(guess, shown, snapshot)
+        // The portrait only exists for a hidden grade (guess on); nothing else needs the school year.
+        val portrait = if (guess && shown.category == "grade") guessPortraitUrl(guess, shown, cached.value) else null
         if (portrait != null) {
             portraitLoader.execute {
                 val picture = runCatching { fetchCelebrityPortrait(portrait, maxEdge = 360) }.getOrNull() ?: return@execute
@@ -784,17 +794,23 @@ class CompanionFcmService : FirebaseMessagingService() {
 
 class WidgetTickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        NextLessonWidget.update(context)
+        // The minute tick also fires while Kanti+ is open: the redraw runs on the widget's own thread, not between frames.
+        val pending: PendingResult? = goAsync()
+        NextLessonWidget.post(context) { pending?.finish() }
     }
 }
 
 class NextLessonWidget : android.appwidget.AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        update(context, manager, ids)
+        val pending: PendingResult? = goAsync()
+        val app = context.applicationContext
+        worker.execute { try { runCatching { update(app, manager, ids) } } finally { pending?.finish() } }
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
-        update(context, manager, intArrayOf(id))
+        val pending: PendingResult? = goAsync()
+        val app = context.applicationContext
+        worker.execute { try { runCatching { update(app, manager, intArrayOf(id)) } } finally { pending?.finish() } }
     }
 
     override fun onDisabled(context: Context) {
@@ -802,11 +818,30 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
     }
 
     companion object {
-        fun update(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, NextLessonWidget::class.java))
-            update(context, manager, ids)
+        /** All drawing runs here, one redraw at a time, never on the main thread. */
+        private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "lesson-widget").apply { isDaemon = true } }
+
+        /** Redraws every placed widget on the widget thread. Callable from any thread; returns at once. */
+        fun update(context: Context) = post(context) {}
+
+        /** Redraws on the widget thread, then runs [done] (also when drawing failed). */
+        internal fun post(context: Context, done: () -> Unit) {
+            val app = context.applicationContext
+            worker.execute {
+                try {
+                    runCatching {
+                        val manager = AppWidgetManager.getInstance(app)
+                        val ids = manager.getAppWidgetIds(ComponentName(app, NextLessonWidget::class.java))
+                        // No widget placed: nothing to read or draw, only a stale tick alarm to drop.
+                        if (ids.isEmpty()) app.getSystemService(AlarmManager::class.java)?.cancel(widgetTickIntent(app))
+                        else update(app, manager, ids)
+                    }
+                } finally { done() }
+            }
         }
+
+        /** Tests: waits until every redraw queued so far has finished. */
+        internal fun awaitIdle() { worker.submit {}.get(30, TimeUnit.SECONDS) }
 
         /** What the widget reads: the shown connection's snapshot, hidden lessons, the compact setting, and when a sign-in was last asked for. */
         internal class WidgetData(
@@ -844,8 +879,20 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             return WidgetData(snapshot, hidden, desk?.widgetCompact == true, if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
         }
 
+        /**
+         * The full year's lessons merged with exams and hiding rules, kept while the snapshot and the hidden lessons are the
+         * same: the minute tick only needs the rows of now, not the merge of every lesson of the year again.
+         */
+        private class Merged(val snapshot: SchulnetzSnapshot, val hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, val zone: ZoneId, val events: List<ch.fasrv.fanotes.schulnetz.AgendaEvent>)
+        @Volatile private var merged: Merged? = null
+
+        private fun mergedFor(snapshot: SchulnetzSnapshot, hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, zone: ZoneId): List<ch.fasrv.fanotes.schulnetz.AgendaEvent> {
+            merged?.takeIf { it.snapshot === snapshot && it.zone == zone && it.hidden == hidden }?.let { return it.events }
+            return ch.fasrv.fanotes.schulnetz.mergedScheduleEvents(snapshot.events, snapshot.exams, hidden, zone).also { merged = Merged(snapshot, hidden, zone, it) }
+        }
+
         internal fun rowsFor(data: WidgetData, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE, now: java.time.Instant = java.time.Instant.now()): List<ch.fasrv.fanotes.schulnetz.WidgetRow> =
-            data.snapshot?.let { ch.fasrv.fanotes.schulnetz.widgetRows(it.events, it.exams, data.hidden, now, zone) }.orEmpty()
+            data.snapshot?.let { ch.fasrv.fanotes.schulnetz.widgetRowsOf(mergedFor(it, data.hidden, zone), now, zone) }.orEmpty()
 
         /** Freshness and the next exam, for the footer. Pure apart from the clock, so tests can drive it. */
         internal fun extrasFor(data: WidgetData, today: java.time.LocalDate, now: java.time.Instant, zone: ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE): LessonExtras {
@@ -855,11 +902,21 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             val reauth = data.reauthAt > 0L && (fetched == null || data.reauthAt > fetched.toEpochMilli())
             val updated = if (!data.demo && fetched != null && now.toEpochMilli() - fetched.toEpochMilli() > WIDGET_STALE_MS)
                 fetched.atZone(zone).format(DateTimeFormatter.ofPattern("EEE HH:mm", java.util.Locale.getDefault())) else ""
-            val exam = ch.fasrv.fanotes.schulnetz.nextWidgetExam(snapshot.events, snapshot.exams, data.hidden, today, zone)
+            val exam = nextExamFor(snapshot, data.hidden, today, zone)
             return LessonExtras(reauth, updated, exam)
         }
 
-        fun update(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        /** The footer's next exam changes with the day, the snapshot or the hidden lessons, not every minute. */
+        private class Exam(val snapshot: SchulnetzSnapshot, val hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, val today: java.time.LocalDate, val zone: ZoneId, val exam: ch.fasrv.fanotes.schulnetz.WidgetExam?)
+        @Volatile private var exam: Exam? = null
+
+        private fun nextExamFor(snapshot: SchulnetzSnapshot, hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, today: java.time.LocalDate, zone: ZoneId): ch.fasrv.fanotes.schulnetz.WidgetExam? {
+            exam?.takeIf { it.snapshot === snapshot && it.today == today && it.zone == zone && it.hidden == hidden }?.let { return it.exam }
+            return ch.fasrv.fanotes.schulnetz.nextWidgetExam(snapshot.events, snapshot.exams, hidden, today, zone).also { exam = Exam(snapshot, hidden, today, zone, it) }
+        }
+
+        /** Draws [ids] now, on the calling thread: only the widget thread calls it. */
+        internal fun update(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val data = loadData(context)
             val snapshot = data.snapshot
             val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
@@ -899,7 +956,7 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
                 alarm.cancel(pending)
                 return
             }
-            val boundary = snapshot?.let { nextLessonBoundary(ch.fasrv.fanotes.schulnetz.mergedScheduleEvents(it.events, it.exams, hidden, zone), now, zone) }
+            val boundary = snapshot?.let { nextLessonBoundary(mergedFor(it, hidden, zone), now, zone) }
             val counting = hero?.takeIf { !it.nextDay }
             val at = ch.fasrv.fanotes.schulnetz.lessonWidgetTickAt(counting?.startsAt, counting?.endsAt, boundary, now)
             if (at == null) {

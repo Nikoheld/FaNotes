@@ -361,6 +361,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val vaultChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Local document search over the Notes library (PDF text, OCR, transcripts). See docs/DOCUMENT_SEARCH.md. */
     val docSearch by lazy { DocSearchService(context, GraphDocIndexHost(context, this), scope) }
+    /** Set once the app asked the document search for its forced library walk in this process (see MainActivity.onStart). */
+    val firstLibraryWalk = java.util.concurrent.atomic.AtomicBoolean(false)
     fun localAccess(): Boolean = prefs.getBoolean("local-access", false)
     fun setLocalAccess(enabled: Boolean) { prefs.edit().putBoolean("local-access", enabled).apply() }
     private val pushLock = Mutex()
@@ -892,7 +894,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         connections.value = loadRegistry()
         scope.launch {
             try {
-                for (session in sessions() + current()) session.loadCache()
+                // The shown connection is one of the registered ones: each cache is read and parsed once, not twice.
+                for (session in (sessions() + current()).distinct()) session.loadCache()
                 val shown = current()
                 snapshot.value = shown.snapshot.value
                 link.value = shown.link.value

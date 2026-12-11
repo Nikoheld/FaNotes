@@ -360,8 +360,23 @@ fun agendaForDays(
     zone: ZoneId = ZoneId.systemDefault(),
 ): Map<LocalDate, List<AgendaEntry>> {
     ch.fasrv.fanotes.schulnetz.DerivedWorkProbe.hit("agendaForDays", days)
-    val schoolByDay = eventsByLocalDay(visibleEvents(snapshot.events + snapshot.exams, hidden, zone), zone)
+    val schoolByDay = schoolEventsByDay(snapshot, hidden, zone)
     return days.associateWith { day -> agendaForDay(day, snapshot, calendar, tasks, hidden, zone, schoolByDay) }
+}
+
+/** The school events of the whole year grouped by day; only the snapshot and the hiding rules change it. */
+private class SchoolDays(val snapshot: SchulnetzSnapshot, val hidden: List<HiddenLesson>, val zone: ZoneId, val byDay: Map<LocalDate, List<AgendaEvent>>)
+
+@Volatile private var schoolDays: SchoolDays? = null
+
+/**
+ * Grouping the year (about 800 lessons) by day was most of every agenda build, also of one more week in the planner. It
+ * is kept for the latest snapshot: a week or day that was not built yet only builds its own days.
+ */
+private fun schoolEventsByDay(snapshot: SchulnetzSnapshot, hidden: List<HiddenLesson>, zone: ZoneId): Map<LocalDate, List<AgendaEvent>> {
+    schoolDays?.takeIf { it.snapshot === snapshot && it.zone == zone && it.hidden == hidden }?.let { return it.byDay }
+    return eventsByLocalDay(visibleEvents(snapshot.events + snapshot.exams, hidden, zone), zone)
+        .also { schoolDays = SchoolDays(snapshot, hidden, zone, it) }
 }
 
 fun agendaForDay(
