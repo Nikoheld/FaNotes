@@ -679,7 +679,7 @@ await check('N1-Y8: a sign-in that expires during a cycle ends signed out, witho
   a.expired = null
 })
 
-await check('N1-Y9: merge bases are deleted on logout and account deletion, also when the writer is still busy', async () => {
+await check('N1-Y9: merge bases stay on logout (the same account resumes with them) and are deleted with the account, also when the writer is still busy', async () => {
   const bases = (device) => [...device.store.state.values()].filter((value) => value.includes('"kind":"merge-base"')).length
   const [a] = await world(['Linux'])
   a.put('Basis.md', '# Basis\n\neins\n')
@@ -690,7 +690,8 @@ await check('N1-Y9: merge bases are deleted on logout and account deletion, also
   await a.engine.syncNow('manual')
   await a.engine.logout()
   await sleep(1200)
-  assert.equal(bases(a), 0, 'no merge base after the logout')
+  // The sign-out keeps the account's sync state and its bases (the secrets go); the writer finished the queued ones first.
+  assert.ok(bases(a) >= 6, `the merge bases stay for the next sign-in to the same account (${bases(a)})`)
   const [c] = await world(['Linux'])
   c.put('Basis.md', '# Basis\n\neins\n')
   await c.sync()

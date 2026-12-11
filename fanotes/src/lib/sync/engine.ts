@@ -238,6 +238,7 @@ export const FANOTE_VIEW_MAX_AGE_MS = 60_000
 /** How often the same bytes from the same base are sent after the server refused them (409) without anything settling it. */
 const MAX_UPLOAD_REFUSALS = 2
 const TOMBSTONE_REFUSED_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.'
+const TOMBSTONE_CORRUPT_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese Fassung ist hier beschädigt oder unvollständig und bleibt nur auf diesem Gerät.'
 const UPLOAD_REFUSED_MESSAGE = 'Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.'
 
 /** The per-file limit when the server has not told another one (`usage.maxFileBytes` of GET /account). */
@@ -470,6 +471,32 @@ const formerAccountOf = (raw: string | null): { accountId: string; label: string
   return null
 }
 
+/** Marks `normal` (and what Electron deletes with it) as deleted on this device, so the push sends the delete. */
+const markPendingDelete = (state: Pick<PersistedState, 'files' | 'pendingDeletes'>, normal: string) => {
+  if (!state.pendingDeletes.includes(normal)) state.pendingDeletes.push(normal)
+  // Electron moves or trashes a note's `.famd` / prose companion together with it. The companion is tracked
+  // under its own path: without its own mark it would count as "vanished" and be downloaded again.
+  for (const companion of noteCompanionPaths(normal)) {
+    if (!state.pendingDeletes.includes(companion)) state.pendingDeletes.push(companion)
+  }
+  // A note stored as `.fanote` is shown and handled under its logical path (`A/X.md`) but tracked under its archive.
+  // The app passes the archive path where it knows it; this covers callers that only know the logical one. A mark on
+  // a file that is still there changes nothing (only missing files are deleted).
+  const archive = archiveOfLogicalPath(normal)
+  if (archive && !state.files[normal] && state.files[archive] && !state.pendingDeletes.includes(archive)) state.pendingDeletes.push(archive)
+}
+
+/** Whether `raw` is a sync state of `accountId` that holds something worth resuming (a sign-out keeps it, see `forgetSession`). */
+const keptSyncState = (raw: string | null, accountId: string): boolean => {
+  if (!raw) return false
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedState>
+    return parsed.version === 1 && parsed.accountId === accountId && Boolean(parsed.files) && typeof parsed.files === 'object' && parsed.foreignVault === undefined
+  } catch {
+    return false
+  }
+}
+
 /** Paths that Electron moves or trashes together with this note (see electron/note-companions.cjs). */
 const noteCompanionPaths = (path: string): string[] => {
   const match = /^(.*)\.(md|markdown|pdf|famd)$/iu.exec(path)
@@ -620,8 +647,8 @@ export class SyncEngine {
     return policy === 'merge' || policy === 'three-way'
   }
 
-  private baseSlot(id: string) {
-    return sha256Hex(new TextEncoder().encode(`fanotes-sync-merge-base\n${this.state?.accountId ?? ''}\n${this.vaultId ?? ''}\n${id}`))
+  private baseSlot(id: string, accountId = this.state?.accountId ?? '') {
+    return sha256Hex(new TextEncoder().encode(`fanotes-sync-merge-base\n${accountId}\n${this.vaultId ?? ''}\n${id}`))
   }
 
   /** Remembers the canonical bytes of revision `revision` (server ciphertext `blob`, or the plain bytes to encrypt). */
@@ -912,7 +939,7 @@ export class SyncEngine {
         if (this.session === session) this.noteFanoteView(view)
         return view
       } catch (error) {
-        if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
+        if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session).catch(() => undefined)
         throw error
       } finally {
         if (this.fanoteViewRequest === request) this.fanoteViewRequest = null
@@ -932,7 +959,7 @@ export class SyncEngine {
       return view
     } catch (error) {
       if (error instanceof SyncApiError) this.noteFanoteView(error.body?.fanote as FanoteFormatView | undefined)
-      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
+      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session).catch(() => undefined)
       throw error
     }
   }
@@ -1782,7 +1809,14 @@ export class SyncEngine {
       await this.stopAndWait()
       this.vaultId ??= this.host ? await this.host.vaultId() : null
       const former = this.host && this.vaultId ? formerAccountOf(await this.host.readState(this.vaultId).catch(() => null)) : null
-      if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
+      const rawState = this.host && this.vaultId ? await this.host.readState(this.vaultId).catch(() => null) : null
+      // A sign-out keeps the sync state of its account (see `forgetSession`): the same account resumes from it, so
+      // edits and deletes made while signed out go up as what they are. Another account starts clean.
+      const resume = Boolean(former && former.accountId === secrets.accountId && keptSyncState(rawState, secrets.accountId))
+      if (!resume && this.host && this.vaultId) {
+        await this.removeBaseSlots(await this.baseSlotsOfStored(rawState, this.vaultId))
+        await this.host.writeState(this.vaultId, null)
+      }
       await this.persistSecrets(secrets)
       await this.adoptSecrets(secrets)
       if (former && former.accountId !== secrets.accountId && await this.vaultHoldsFiles()) {
@@ -1829,14 +1863,47 @@ export class SyncEngine {
         await this.api.logout(session).catch(() => undefined)
         clearTimeout(abort)
       }
-      await this.forgetSession()
+      await this.forgetSession({ keepState: true })
     } finally {
       this.leaving = false
     }
     this.log('info', 'Abgemeldet. Die Notizen bleiben auf diesem Gerät.')
   }
 
-  private async forgetSession() {
+  /**
+   * The merge-base slots a stored state names, for a state that is dropped without a session (another account signs
+   * in over a state a sign-out kept). Slots of the state's own account; best effort.
+   */
+  private async baseSlotsOfStored(raw: string | null, vaultId: string): Promise<string[]> {
+    if (!raw || !this.options?.mergeBases || vaultId !== this.vaultId) return []
+    try {
+      const parsed = JSON.parse(raw) as Partial<PersistedState>
+      if (parsed.version !== 1 || typeof parsed.accountId !== 'string' || !parsed.accountId || !parsed.files || typeof parsed.files !== 'object') return []
+      const accountId = parsed.accountId
+      const ids = new Set<string>()
+      for (const base of Object.values(parsed.files)) if (base && typeof (base as LocalBase).id === 'string') ids.add((base as LocalBase).id)
+      return await Promise.all([...ids].map((id) => this.baseSlot(id, accountId)))
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Ends the session. With `keepState` (a sign-out, an ended session) the sync state of the account stays on disk
+   * (files, bases, cursor, pending deletes and renames, open uploads) and only the session and its secrets go, so
+   * signing in again to the same account carries on instead of treating every offline change as a clash.
+   * Another account never resumes it (`signInWith`). A deleted account keeps nothing.
+   */
+  private async forgetSession(options: { keepState?: boolean } = {}) {
+    // An account that never took these notes over (the hold below was not lifted) keeps nothing: its notes stay with their owner.
+    const keepState = Boolean(options.keepState && this.state && this.session && this.state.foreignVault === undefined)
+    let failure: unknown = null
+    let kept: PersistedState | null = null
+    if (keepState && this.state) {
+      // The bases still queued are written while the session is there to encrypt them.
+      await this.flushMergeBases().catch(() => undefined)
+      kept = this.state
+    }
     // The merge bases of this session are named from its account and vault, so their slots are worked out first.
     const baseSlots = this.sessionBaseSlots()
     // An account that never took these notes over (the hold above was not lifted) leaves them with their owner.
@@ -1861,18 +1928,23 @@ export class SyncEngine {
     this.debounce = null
     // The sign-in leaves the disk first: a restart (or a reload) while the cleanup below runs, or a step of it that
     // fails, must not bring back a session the server refuses, and with it a round of refused requests on every start.
-    let failure: unknown = null
     await this.persistSecrets(null).catch((error: unknown) => { failure = error })
     try {
       // The writer stops after the base in hand (it sees no session); only then are the slots deleted, so a write
       // that lands late cannot bring one back.
       while (this.baseWriter) await this.baseWriter.catch(() => undefined)
-      await this.removeBaseSlots(await baseSlots)
-      // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
-      // does not upload them there without asking.
-      if (this.host && this.vaultId && former) {
-        const marker = { ...emptyState(''), signedOutFrom: former }
-        await this.host.writeState(this.vaultId, JSON.stringify(marker))
+      if (kept && this.host && this.vaultId && former) {
+        // The state stays with the account it belongs to; the marker names it for a sign-in with another account.
+        await this.persistChain.catch(() => undefined)
+        await this.host.writeState(this.vaultId, JSON.stringify({ ...kept, signedOutFrom: former }))
+      } else {
+        await this.removeBaseSlots(await baseSlots)
+        // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
+        // does not upload them there without asking.
+        if (this.host && this.vaultId && former) {
+          const marker = { ...emptyState(''), signedOutFrom: former }
+          await this.host.writeState(this.vaultId, JSON.stringify(marker))
+        }
       }
     } catch (error) {
       failure ??= error
@@ -1900,7 +1972,7 @@ export class SyncEngine {
       this.setState({ info })
       return info
     } catch (error) {
-      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session)
+      if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session).catch(() => undefined)
       throw error
     }
   }
@@ -2046,7 +2118,7 @@ export class SyncEngine {
     // A running cycle takes no further file: the session and the state it works on are gone.
     this.requestStop()
     try {
-      await this.forgetSession()
+      await this.forgetSession({ keepState: true })
     } finally {
       this.setState({ error: reason })
       this.log('warn', reason)
@@ -2076,22 +2148,35 @@ export class SyncEngine {
    * only paths recorded here become tombstones.
    */
   markDeleted(path: string) {
-    if (!this.state) return
     const normal = path.replace(/^\/+|\/+$/gu, '')
     if (!normal || normal.split('/').some((segment) => !segment || segment === '.' || segment === '..')) return
-    if (!this.state.pendingDeletes.includes(normal)) this.state.pendingDeletes.push(normal)
-    // Electron moves or trashes a note's `.famd` / prose companion together with it. The companion is tracked
-    // under its own path: without its own mark it would count as "vanished" and be downloaded again.
-    for (const companion of noteCompanionPaths(normal)) {
-      if (!this.state.pendingDeletes.includes(companion)) this.state.pendingDeletes.push(companion)
+    if (!this.state) {
+      this.markDeletedWhileSignedOut(normal)
+      return
     }
-    // A note stored as `.fanote` is shown and handled under its logical path (`A/X.md`) but tracked under its archive.
-    // The app passes the archive path where it knows it; this covers callers that only know the logical one. A mark on
-    // a file that is still there changes nothing (only missing files are deleted).
-    const archive = archiveOfLogicalPath(normal)
-    if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
+    markPendingDelete(this.state, normal)
     void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
+  }
+
+  /**
+   * A delete while signed out: the sync state a sign-out kept (see `forgetSession`) takes the mark, so signing in
+   * again to the same account sends the delete instead of downloading the note back. Nothing is kept for a vault
+   * without such a state.
+   */
+  private markDeletedWhileSignedOut(normal: string) {
+    const host = this.host
+    const vaultId = this.vaultId
+    if (!host || !vaultId || this.session) return
+    const write = this.persistChain.catch(() => undefined).then(async () => {
+      const raw = await host.readState(vaultId)
+      if (!raw) return
+      const parsed = JSON.parse(raw) as Partial<PersistedState>
+      if (parsed.version !== 1 || !parsed.signedOutFrom || !parsed.files || typeof parsed.files !== 'object' || !Array.isArray(parsed.pendingDeletes)) return
+      markPendingDelete(parsed as PersistedState, normal)
+      await host.writeState(vaultId, JSON.stringify(parsed))
+    }).catch(() => undefined)
+    this.persistChain = write
   }
 
   /** `resume`: go on with an interrupted cycle even when automatic sync is off (it was started on purpose). */
@@ -3271,13 +3356,13 @@ export class SyncEngine {
     if (kind === 'unreadable') {
       this.log('warn', `„${entry.path}“ konnte nicht gelesen werden und wird nicht hochgeladen.`)
       this.failures.set(entry.path, 'Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen.')
-      if (baseEarly && !baseEarly.blank) return this.restoreInstead(entry, baseEarly, raw)
+      if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
     const identityBytes = identitySyncBytes(entry.path, raw)
     if (!identityBytes) {
       this.failures.set(entry.path, 'Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen.')
-      if (baseEarly && !baseEarly.blank) return this.restoreInstead(entry, baseEarly, raw)
+      if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
     const bytes = canonicalSyncBytes(entry.path, raw)
@@ -3523,26 +3608,48 @@ export class SyncEngine {
    * a local change and leaves it as a conflict copy. Until then it is listed as not synced on every cycle, and the same
    * bytes are not sent again until they change (before, every cycle sent it or downloaded the tombstone again).
    */
-  private async keepBesideTombstone(entry: SyncScanEntry, id: string, revision: number, localBytes: Uint8Array): Promise<'skipped'> {
+  private async keepBesideTombstone(entry: SyncScanEntry, id: string, revision: number, localBytes: Uint8Array, corrupt = false): Promise<'skipped'> {
     if (!this.state) return 'skipped'
-    const sha256 = await sha256Hex(canonicalSyncBytes(entry.path, localBytes))
+    const sha256 = await this.refusalHash(entry.path, localBytes)
+    const message = corrupt ? TOMBSTONE_CORRUPT_MESSAGE : TOMBSTONE_REFUSED_MESSAGE
     // No hash of these bytes: the push and the pull take the file for changed here. The deleted note is no common
     // ancestor of anything that comes later under this name, so its merge base goes too.
     this.state.files[entry.path] = { id, revision, sha256: '', size: entry.size, mtimeMs: entry.mtimeMs }
     this.dropBase(id)
-    this.uploadRefusals.set(entry.path, { key: `${id}:${revision}:${sha256}`, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
-    this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
-    this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+    this.uploadRefusals.set(entry.path, { key: `${id}:${revision}:${sha256}`, count: MAX_UPLOAD_REFUSALS, reason: message })
+    this.failures.set(entry.path, message)
+    this.log('warn', corrupt
+      ? `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier beschädigt oder unvollständig. Die Datei bleibt nur auf diesem Gerät.`
+      : `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
     return 'skipped'
   }
 
+  /** The hash the refusal hold names a local file by; a file that cannot be made canonical (corrupt) is hashed as it is. */
+  private async refusalHash(path: string, bytes: Uint8Array) {
+    try { return await sha256Hex(canonicalSyncBytes(path, bytes)) } catch { return sha256Hex(bytes) }
+  }
+
+  /**
+   * A tracked note that cannot be read here. The server copy is written back beside it, unless the note was deleted on
+   * another device: that is reported once and the same bytes are not looked up again (no download per cycle).
+   */
+  private async restoreUnreadable(entry: SyncScanEntry, base: LocalBase, raw: Uint8Array): Promise<'conflict' | 'skipped' | 'held'> {
+    const sha256 = await this.refusalHash(entry.path, raw)
+    const refusals = this.uploadRefusals.get(entry.path)
+    if (refusals && refusals.key === `${base.id}:${base.revision}:${sha256}` && refusals.count >= MAX_UPLOAD_REFUSALS) {
+      this.failures.set(entry.path, refusals.reason ?? TOMBSTONE_CORRUPT_MESSAGE)
+      return 'held'
+    }
+    return this.restoreInstead(entry, base, raw, 'blank', true)
+  }
+
   /** The blank (or, after a guard rejection, collapsed) local file is kept beside the note. The server copy is written back. */
-  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank'): Promise<'conflict' | 'skipped'> {
+  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank', corrupt = false): Promise<'conflict' | 'skipped'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.pathBusy(entry.path)) return 'skipped'
     const download = await this.api.download(this.session, base.id)
-    if ('deleted' in download) return this.keepBesideTombstone(entry, base.id, download.revision, localBytes)
+    if ('deleted' in download) return this.keepBesideTombstone(entry, base.id, download.revision, localBytes, corrupt)
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
