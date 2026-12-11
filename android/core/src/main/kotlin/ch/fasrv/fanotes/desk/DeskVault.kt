@@ -75,16 +75,19 @@ internal fun homeworkExtraFromJson(obj: JsonValue.Obj): Map<String, String> {
     return out
 }
 
+/** A JSON string for the comment block: ">" is written as \u003e so "-->" can never end the container early. */
+private fun jsonSafe(value: String) = json(value).replace(">", "\\u003e")
+
 /** `,"lesson":{...},"futureField":...` for the end of a task object; empty when there is nothing to add. */
 internal fun homeworkTaskTailJson(task: HomeworkTask): String = buildString {
     task.lesson?.let { lesson ->
-        append(""","lesson":{"subject":${json(lesson.subject)},"start":${json(lesson.start)}""")
-        lesson.key?.let { append(""","key":${json(it)}""") }
+        append(""","lesson":{"subject":${jsonSafe(lesson.subject)},"start":${jsonSafe(lesson.start)}""")
+        lesson.key?.let { append(""","key":${jsonSafe(it)}""") }
         append("}")
     }
     for ((key, raw) in task.extra) {
         if (key in HOMEWORK_KNOWN_FIELDS || (key == "lesson" && task.lesson != null)) continue
-        append(",${json(key)}:$raw")
+        append(",${jsonSafe(key)}:$raw")
     }
 }
 

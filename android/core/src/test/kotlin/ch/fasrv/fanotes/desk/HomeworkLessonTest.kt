@@ -81,6 +81,18 @@ class HomeworkLessonTest {
         assertEquals(task.copy(lesson = null), task)
     }
 
+    @Test
+    fun lessonStringsWithCommentEndersNeverBreakTheNote() {
+        val lesson = HomeworkLesson("A --> B >", "2026-12-14T08:00", "x-->y")
+        val task = HomeworkTask("t3", "Titel", lesson = lesson, extra = mapOf("fut-->ure" to "\"a-->b\"".replace(">", "\\u003e")))
+        val saved = serializeHomeworkMarkdown(HomeworkDocument(listOf(task)))
+        val block = saved.substringAfter("<!-- fanotes-homework-v1")
+        assertEquals(1, Regex("-->").findAll(block).count(), saved)
+        val again = (loadHomeworkMarkdown(saved) as NoteMarkdownLoad.Ready).document.tasks.single()
+        assertEquals(lesson, again.lesson)
+        assertEquals(task.extra.keys, again.extra.keys)
+        assertEquals(saved, serializeHomeworkMarkdown(parseHomeworkMarkdown(saved)))
+    }
     private val lessonA = HomeworkLesson("Mathematik", "2026-12-14T08:00", "k1")
     private fun withLesson(updatedAt: String, lesson: HomeworkLesson?, extra: Map<String, String> = emptyMap()) =
         HomeworkTask("t1", "Aufgaben", updatedAt = updatedAt, lesson = lesson, extra = extra)

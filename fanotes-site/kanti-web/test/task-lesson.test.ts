@@ -43,4 +43,14 @@ describe('task lesson round trip', () => {
     expect(loaded.tasks[0].extra).toBeUndefined()
     expect(serializeHomework(loaded)).toContain(plain)
   })
+
+  it('escapes comment enders in lesson strings so the note stays readable', () => {
+    const loaded = loadHomework(note(task(''), ))!
+    const withLesson = { ...loaded, tasks: [{ ...loaded.tasks[0], lesson: { subject: 'A --> B >', start: '2026-12-14T08:00', key: 'x-->y' } }] }
+    const saved = serializeHomework(withLesson)
+    expect(saved.split('-->').length - 1).toBe(1)
+    const again = loadHomework(saved)!.tasks[0]
+    expect(again.lesson).toEqual({ subject: 'A --> B >', start: '2026-12-14T08:00', key: 'x-->y' })
+    expect(serializeHomework(loadHomework(saved)!)).toBe(saved)
+  })
 })
