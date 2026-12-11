@@ -8,24 +8,157 @@ import java.time.LocalDate
  * Pure rules behind the redesigned Planer (Tag and Woche). No Compose, so they are unit-tested on the JVM.
  */
 
-/** One column of the week grid: a lesson slot shared by all days, "07:45" to "08:30". */
-data class WeekSlot(val start: String, val end: String)
-
 private fun lessonsOf(entries: List<AgendaEntry>) = entries.filter { it.kind == AgendaKind.Lesson && it.start.isNotBlank() }
 
-/** The distinct lesson start times of the week in order, each with the latest end seen at that start. */
-fun weekSlots(days: Collection<List<AgendaEntry>>): List<WeekSlot> {
-    val ends = sortedMapOf<String, String>()
-    days.forEach { day -> lessonsOf(day).forEach { ends[it.start] = maxOf(ends[it.start].orEmpty(), it.end) } }
-    return ends.map { (start, end) -> WeekSlot(start, end) }
+/*
+ * The week grid has a real time axis: each day row is a timeline from the week's first lesson start to its last end.
+ * A tile's x follows its start and its width its duration. Time with no lesson on any day of the week is compressed:
+ * short breaks to the plain gap between two tiles, stretches of [LUNCH_MINUTES] or more (lunch) to the divider.
+ * Everything here is in minutes and dp, so it is unit-tested without Compose.
+ */
+
+/** Idle stretches at least this long (no lesson on any day) become the dashed divider. */
+const val LUNCH_MINUTES = 45
+
+/** Start and end of an entry in minutes; a missing or broken end counts as a 45-minute lesson. Null without a start. */
+fun entryMinutes(entry: AgendaEntry): Pair<Int, Int>? {
+    val start = clockMinutes(entry.start) ?: return null
+    val end = clockMinutes(entry.end)?.takeIf { it > start } ?: (start + 45)
+    return start to end
 }
 
-/** Indexes of slots that are followed by a break of 45 minutes or more (the lunch gap), where the grid draws a divider. */
-fun lunchGaps(slots: List<WeekSlot>): Set<Int> = slots.indices.filter { i ->
-    val end = clockMinutes(slots[i].end)
-    val next = slots.getOrNull(i + 1)?.let { clockMinutes(it.start) }
-    end != null && next != null && next - end >= 45
-}.toSet()
+/**
+ * The entries a day row draws as tiles: its timed lessons, and exams with no lesson overlapping them (the school replaced
+ * the lesson by the exam), sorted by start.
+ */
+fun weekTileEntries(entries: List<AgendaEntry>): List<AgendaEntry> {
+    val lessons = lessonsOf(entries).filter { entryMinutes(it) != null }
+    val spans = lessons.mapNotNull { entryMinutes(it) }
+    val exams = entries.filter { e ->
+        e.kind == AgendaKind.Exam && e.start.isNotBlank() && entryMinutes(e)?.let { (s, end) -> spans.none { (ls, le) -> ls < end && s < le } } == true
+    }
+    return (lessons + exams).sortedWith(compareBy({ it.start }, { it.end }))
+}
+
+/** A stretch of the week axis from [from] to [to] (minutes). Busy stretches scale with time; idle ones are a fixed gap, [lunch] ones the divider. */
+data class AxisPiece(val from: Int, val to: Int, val busy: Boolean, val lunch: Boolean = false)
+
+/** The shared time axis of the week grid, and the start times the header labels. Empty when the week has no tiles. */
+data class WeekAxis(val pieces: List<AxisPiece>, val labels: List<Int>) {
+    val start: Int? get() = pieces.firstOrNull()?.from
+    val end: Int? get() = pieces.lastOrNull()?.to
+    val busyMinutes: Int get() = pieces.filter { it.busy }.sumOf { it.to - it.from }
+    val lunches: Int get() = pieces.count { it.lunch }
+    fun isEmpty() = pieces.isEmpty()
+}
+
+/** The axis of a week from the tiles of each day (see [weekTileEntries]). */
+fun weekAxis(days: Collection<List<AgendaEntry>>): WeekAxis {
+    val spans = days.flatMap { day -> day.mapNotNull { entryMinutes(it) } }
+    if (spans.isEmpty()) return WeekAxis(emptyList(), emptyList())
+    // Merge the spans of all days into busy stretches; what lies between them is idle on every day.
+    val merged = mutableListOf<IntArray>()
+    spans.sortedBy { it.first }.forEach { (s, e) ->
+        val last = merged.lastOrNull()
+        if (last != null && s <= last[1]) last[1] = maxOf(last[1], e) else merged += intArrayOf(s, e)
+    }
+    val pieces = mutableListOf<AxisPiece>()
+    merged.forEachIndexed { i, (s, e) ->
+        if (i > 0) { val prev = merged[i - 1][1]; pieces += AxisPiece(prev, s, busy = false, lunch = s - prev >= LUNCH_MINUTES) }
+        pieces += AxisPiece(s, e, busy = true)
+    }
+    return WeekAxis(pieces, axisLabels(days))
+}
+
+/**
+ * The start times the header labels: those of the week's standard periods, used on two or more days. When that leaves
+ * too few (a single school day, or days that share hardly any start), every start is labelled.
+ */
+fun axisLabels(days: Collection<List<AgendaEntry>>): List<Int> {
+    val starts = days.map { day -> day.mapNotNull { entryMinutes(it)?.first }.toSet() }
+    val all = starts.flatten().toSortedSet()
+    val standard = all.filter { m -> starts.count { m in it } >= 2 }
+    return if (standard.size >= minOf(3, all.size)) standard else all.toList()
+}
+
+/**
+ * The axis laid out in [widthDp] (inside the day card's padding): a [label] column for the date, then the track.
+ * [perMinute] is the dp of one busy minute; an idle stretch takes no room (the [gap] every tile leaves around itself
+ * already separates the tiles), lunch takes [separator] plus a gap. [tile] is the width of a 45-minute tile.
+ */
+data class WeekGeometry(val axis: WeekAxis, val perMinute: Float, val label: Float, val gap: Float, val separator: Float) {
+    val lunchWidth: Float get() = separator + gap
+    val tile: Float get() = 45 * perMinute - gap
+
+    /** The x of [minute] on the track (0 is where the track starts, right of the date column). */
+    fun x(minute: Int): Float {
+        var x = 0f
+        for (p in axis.pieces) {
+            val width = if (p.busy) (p.to - p.from) * perMinute else if (p.lunch) lunchWidth else 0f
+            if (minute >= p.to) { x += width; continue }
+            if (minute > p.from) x += width * (minute - p.from) / (p.to - p.from)
+            break
+        }
+        return x
+    }
+
+    /** Left edge and width of a tile from [start] to [end], leaving half a gap on each side. */
+    fun span(start: Int, end: Int): Pair<Float, Float> {
+        val left = x(start)
+        return (left + gap / 2) to (x(end) - left - gap).coerceAtLeast(4f)
+    }
+
+    /** The centre x of each lunch divider. */
+    val dividers: List<Float> get() = axis.pieces.filter { it.lunch }.map { x(it.from) + lunchWidth / 2 }
+}
+
+/**
+ * The header labels that fit: minute and centre x of each, centred over a 45-minute tile starting there. A label of
+ * [textWidth] dp that would overlap the previous one kept (closer than [spacing]) is dropped.
+ */
+fun WeekGeometry.headerLabels(textWidth: Float, spacing: Float = 1f): List<Pair<Int, Float>> {
+    val out = mutableListOf<Pair<Int, Float>>()
+    axis.labels.forEach { minute ->
+        val centre = x(minute) + gap / 2 + tile / 2
+        val prev = out.lastOrNull()?.second
+        if (prev == null || centre - textWidth / 2 >= prev + textWidth / 2 + spacing) out += minute to centre
+    }
+    return out
+}
+
+/** Fits the week of [axis] into [widthDp]; a 45-minute tile never gets narrower than [minTile]. */
+fun weekGeometry(widthDp: Float, axis: WeekAxis, label: Float = 44f, gap: Float = 3f, separator: Float = 8f, minTile: Float = 18f): WeekGeometry {
+    val track = widthDp - label - axis.lunches * (separator + gap)
+    val perMinute = (track / axis.busyMinutes.coerceAtLeast(45)).coerceAtLeast((minTile + gap) / 45)
+    return WeekGeometry(axis, perMinute, label, gap, separator)
+}
+
+/** A tile of one day placed in the row: [lane] of [lanes] when lessons overlap (they share the row height, stacked). */
+data class WeekPlaced(val entry: AgendaEntry, val start: Int, val end: Int, val lane: Int, val lanes: Int)
+
+/** Entries of one day that overlap share the row in lanes; a group of overlapping entries gets as many lanes as it needs at once. */
+fun weekLanes(tiles: List<AgendaEntry>): List<WeekPlaced> {
+    val timed = tiles.mapNotNull { e -> entryMinutes(e)?.let { (s, end) -> Triple(e, s, end) } }.sortedWith(compareBy({ it.second }, { it.third }))
+    val out = mutableListOf<WeekPlaced>()
+    var group = mutableListOf<Triple<AgendaEntry, Int, Int>>()
+    val lanes = mutableListOf<Int>()
+    var groupEnd = -1
+    fun close() {
+        val count = (lanes.maxOrNull() ?: 0) + 1
+        group.forEachIndexed { i, (e, s, end) -> out += WeekPlaced(e, s, end, lanes[i], count) }
+        group = mutableListOf(); lanes.clear()
+    }
+    timed.forEach { t ->
+        if (group.isNotEmpty() && t.second >= groupEnd) close()
+        val used = group.indices.filter { group[it].third > t.second }.map { lanes[it] }.toSet()
+        var lane = 0
+        while (lane in used) lane++
+        group += t; lanes += lane
+        groupEnd = if (group.size == 1) t.third else maxOf(groupEnd, t.third)
+    }
+    if (group.isNotEmpty()) close()
+    return out
+}
 
 /** What the week strip marks under a day: how many entries, a substitution, a cancellation, an exam. */
 data class DayMarks(val entries: Int, val substitution: Boolean, val cancelled: Boolean, val exam: Boolean)
@@ -91,25 +224,13 @@ fun deadlineCount(agenda: Map<LocalDate, List<AgendaEntry>>): Int =
 /** The tasks of a day that already sit inside a lesson row, so the plain "due" row is not shown twice. */
 fun attachedTaskIds(lessonTasks: Map<String, List<HomeworkTask>>): Set<String> = lessonTasks.values.flatten().map { it.id }.toSet()
 
-/** True when a lesson's slot is the one the clock is in; [nowBefore] is the slot the now line stands before (between two slots). */
-data class WeekNow(val inside: Int?, val before: Int?)
+/** Today's row at [clock]: the tiles running now (drawn as current), else the minute where the now line stands, inside the axis only. */
+data class WeekNow(val running: Set<String>, val line: Int?)
 
-fun weekNow(slots: List<WeekSlot>, clock: Int): WeekNow {
-    slots.forEachIndexed { i, slot ->
-        val s = clockMinutes(slot.start) ?: return@forEachIndexed
-        val e = clockMinutes(slot.end) ?: s
-        if (clock in s until e) return WeekNow(i, null)
-        if (clock < s) return if (i == 0) WeekNow(null, null) else WeekNow(null, i)
-    }
-    return WeekNow(null, null)
-}
-
-/** Layout of the week grid: tile width for [slots] in [widthDp] (inside the day card's padding) after the date column and gaps. */
-data class WeekGeometry(val tile: Float, val gap: Float, val label: Float, val separator: Float, val lunch: Set<Int>)
-
-fun weekGeometry(widthDp: Float, slots: List<WeekSlot>, label: Float = 44f, gap: Float = 3f, separator: Float = 8f): WeekGeometry {
-    val lunch = lunchGaps(slots)
-    val n = slots.size.coerceAtLeast(1)
-    val used = label + n * gap + lunch.size * (separator + gap)
-    return WeekGeometry(((widthDp - used) / n).coerceAtLeast(18f), gap, label, separator, lunch)
+fun weekNow(axis: WeekAxis, today: List<AgendaEntry>, clock: Int): WeekNow {
+    val running = today.filter { e -> entryMinutes(e)?.let { (s, end) -> clock in s until end } == true }.map { it.key }.toSet()
+    if (running.isNotEmpty()) return WeekNow(running, null)
+    val start = axis.start ?: return WeekNow(emptySet(), null)
+    val end = axis.end ?: return WeekNow(emptySet(), null)
+    return WeekNow(emptySet(), if (clock in (start + 1) until end) clock else null)
 }

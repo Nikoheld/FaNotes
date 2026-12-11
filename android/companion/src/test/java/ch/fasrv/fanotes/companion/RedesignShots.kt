@@ -45,9 +45,9 @@ abstract class RedesignShotBase(private val suffix: String) {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    /** Renders the app after [setup]; [fontScale] 1.3 checks large text. */
-    protected fun shot(name: String, dark: Boolean, fontScale: Float = 1f, setup: (CompanionModel) -> Unit) {
-        val model = DemoWeek.buildModel(ApplicationProvider.getApplicationContext())
+    /** Renders the app after [setup]; [fontScale] 1.3 checks large text, [odd] uses the demo week with odd times (see [DemoWeek]). */
+    protected fun shot(name: String, dark: Boolean, fontScale: Float = 1f, odd: Boolean = false, setup: (CompanionModel) -> Unit) {
+        val model = DemoWeek.buildModel(ApplicationProvider.getApplicationContext(), odd)
         model.lastSyncOk = System.currentTimeMillis() - 7 * 60_000L
         setup(model)
         rule.mainClock.autoAdvance = false
