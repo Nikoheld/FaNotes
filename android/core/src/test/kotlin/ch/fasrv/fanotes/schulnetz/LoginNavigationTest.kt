@@ -187,4 +187,25 @@ class LoginNavigationTest {
         assertEquals(SCHULNETZ_USER_AGENT, modernLoginUserAgent(""))
         assertEquals(SCHULNETZ_USER_AGENT, modernLoginUserAgent("Chrome/9.0.1"))
     }
+
+    @Test
+    fun aServerRedirectChainThroughMicrosoftReachesTheSchoolIdp() {
+        // The WebView still shows Schulnetz while Schulnetz -> Microsoft -> IdP redirects run.
+        val chain = listOf(msPage)
+        val idp = loginNavigationDecision("https://idp.example-school.ch/login?SAMLRequest=abc", base, schoolPage, emptySet(), true, chain)
+        assertTrue(idp.allowed)
+        assertEquals(LoginNavKind.FEDERATED, idp.kind)
+        assertEquals("idp.example-school.ch", idp.admitsHost)
+        // Without the chain the same hop is refused, as before.
+        assertFalse(loginNavigationDecision("https://idp.example-school.ch/login", base, schoolPage, emptySet(), true).allowed)
+    }
+
+    @Test
+    fun schulnetzStraightToAnUnknownHostStaysBlockedAndSchulnetzRulesAreUnchanged() {
+        val direct = loginNavigationDecision("https://tracker.example/landing", base, schoolPage, emptySet(), true, listOf(schoolPage))
+        assertFalse(direct.allowed)
+        assertEquals("not-identity", direct.reason)
+        assertFalse(loginNavigationDecision("https://idp.example-school.ch/", base, schoolPage, emptySet(), false, listOf(msPage)).allowed)
+        assertFalse(loginNavigationDecision("$base/index.php?pageid=9999", base, msPage, emptySet(), true, listOf(msPage)).allowed)
+    }
 }

@@ -180,7 +180,7 @@ fun recurrenceLabel(recurrence: String): String = when (recurrence) {
     else -> recurrence
 }
 
-fun dueLabel(raw: String?, today: LocalDate = LocalDate.now()): String {
+fun dueLabel(raw: String?, today: LocalDate = schoolToday()): String {
     val day = parseDisplayDate(raw.orEmpty()) ?: return t(R.string.no_due_date)
     return when (day) {
         today -> t(R.string.today)

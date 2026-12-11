@@ -84,6 +84,16 @@ fun rememberNow(): Instant {
     return now
 }
 
+/** "Today" at school: the date in the school's zone, whatever zone the device is set to. */
+internal fun schoolToday(now: Instant = Instant.now(), zone: java.time.ZoneId = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE): LocalDate = now.atZone(zone).toLocalDate()
+
+/** The school date, refreshed with the ticking clock of [rememberNow] (so it moves on at midnight in Zurich). */
+@Composable
+fun rememberSchoolToday(): LocalDate {
+    val now = rememberNow()
+    return remember(now.atZone(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE).toLocalDate()) { schoolToday(now) }
+}
+
 internal fun clockMinutes(raw: String): Int? = runCatching { LocalTime.parse(raw.take(5)).let { it.hour * 60 + it.minute } }.getOrNull()
 
 internal fun entryRoom(entry: AgendaEntry): String = entry.school?.let { cleanSchulnetzText(it.room) } ?: entry.local?.location.orEmpty()
@@ -413,7 +423,7 @@ fun AgendaRow(model: CompanionModel, entry: AgendaEntry, position: RailPosition 
     }
     val dayLabel = if (!showDay) null else {
         val dated = entry.school == null || examHasDate(entry.school.start)
-        if (!dated) "–" else formatSchoolDate(entry.day, if (entry.day.year == LocalDate.now().year) "d MMM" else "d.M.yy")
+        if (!dated) "–" else formatSchoolDate(entry.day, if (entry.day.year == schoolToday().year) "d MMM" else "d.M.yy")
     }
     TimetableRailRow(
         start = entry.start.ifBlank { if (entry.kind == AgendaKind.Task) t(R.string.due) else t(R.string.all_day_short) },
@@ -549,7 +559,7 @@ fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Un
                 PrimaryButton(if (imported) t(R.string.already_in_your_calendar) else t(R.string.add_to_my_calendar), { model.importExam(entry.school); onDismiss() },
                     Modifier.fillMaxWidth().padding(top = 20.dp), enabled = !imported, icon = if (imported) Icons.Outlined.Check else Icons.Outlined.EventAvailable)
             }
-            if (entry.school?.isLesson() == true && entry.kind == AgendaKind.Lesson && entry.school.isCancelled().not() && !entry.day.isBefore(java.time.LocalDate.now())) {
+            if (entry.school?.isLesson() == true && entry.kind == AgendaKind.Lesson && entry.school.isCancelled().not() && !entry.day.isBefore(schoolToday())) {
                 val marked = plannedFor(entry.school, model.plannedAbsences) != null
                 SectionLabel(t(R.string.planned_absence))
                 Text(t(R.string.planned_absence_hint), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
