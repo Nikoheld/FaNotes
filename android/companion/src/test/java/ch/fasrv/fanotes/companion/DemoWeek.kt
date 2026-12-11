@@ -29,6 +29,7 @@ object DemoWeek {
         "Ph" to C("Physik", "310", "T. Baumann"), "Fr" to C("Französisch", "108", "C. Meier"), "Bio" to C("Biologie", "301", "J. Roth"),
         "Sp" to C("Sport", "Halle B", "D. Frey"), "Ch" to C("Chemie", "305", "K. Brunner"), "Gs" to C("Geschichte", "020", "N. Fischer"),
         "Gg" to C("Geografie", "024", "E. Schmid"), "BG" to C("Bildnerisches Gestalten", "A01", "A. Wyss"), "Mu" to C("Musik", "A10", "H. Bühler"),
+        "La" to C("Latein", "022", "B. Vogel"),
     )
     private val week = listOf(
         listOf(0 to "D", 1 to "Ma", 2 to "En", 3 to "En", 4 to "Bio", 5 to "Sp", 6 to "Sp"),
@@ -38,10 +39,25 @@ object DemoWeek {
         listOf(0 to "Ph", 1 to "Ch", 2 to "D", 3 to "Gs", 4 to "Fr", 5 to "Ma"),
     )
 
-    private fun lesson(day: LocalDate, slot: Int, key: String, status: String = "", comment: String = "", sub: String = ""): AgendaEvent {
+    private fun lesson(day: LocalDate, slot: Int, key: String, status: String = "", comment: String = "", sub: String = ""): AgendaEvent =
+        lessonAt(day, slots[slot].first, slots[slot].second, key, "$slot", status, comment, sub)
+
+    private fun lessonAt(day: LocalDate, start: String, end: String, key: String, id: String, status: String = "", comment: String = "", sub: String = ""): AgendaEvent {
         val k = c.getValue(key)
-        return AgendaEvent("demo-$day-$slot", "${day}T${slots[slot].first}:00", "${day}T${slots[slot].second}:00", k.name, comment, k.room,
+        return AgendaEvent("demo-$day-$id", "${day}T$start:00", "${day}T$end:00", k.name, comment, k.room,
             listOf(if (sub.isNotBlank()) sub else k.teacher), "c-$key", k.name, status, "0_stp", "", k.name, substitute = sub)
+    }
+
+    /**
+     * The odd variant of the shown week: Wednesday at a special class's odd times (08:15, 09:00, 10:00, 10:45, 12:15),
+     * Thursday's two BG periods as one 90-minute lesson, and on Friday a Latin lesson beside Physics (two lanes).
+     */
+    private fun oddDay(day: LocalDate): List<AgendaEvent>? = when (day.toString()) {
+        "2026-12-16" -> listOf(lessonAt(day, "08:15", "09:00", "D", "o1"), lessonAt(day, "09:00", "09:45", "Ch", "o2"), lessonAt(day, "10:00", "10:45", "Ma", "o3"),
+            lessonAt(day, "10:45", "11:30", "Gs", "o4"), lessonAt(day, "12:15", "13:00", "Mu", "o5"), lesson(day, 5, "Bio"), lesson(day, 6, "Sp", status = "entfällt", comment = "Halle B gesperrt"))
+        "2026-12-17" -> listOf(lesson(day, 0, "Gg"), lesson(day, 1, "Fr"), lesson(day, 2, "Ma"), lessonAt(day, "10:40", "12:15", "BG", "o34"), lesson(day, 5, "Mu"), lesson(day, 6, "En"))
+        "2026-12-18" -> listOf(lesson(day, 0, "Ph"), lessonAt(day, "07:45", "08:30", "La", "o0"), lesson(day, 1, "Ch"), lesson(day, 2, "D"), lesson(day, 3, "Gs"), lesson(day, 4, "Fr"), lesson(day, 5, "Ma"))
+        else -> null
     }
 
     private fun exam(day: LocalDate, slot: Int, key: String, topic: String): AgendaEvent {
@@ -50,7 +66,7 @@ object DemoWeek {
             listOf(k.teacher), "c-$key", k.name, "", "exam", "", "Prüfung ${k.name}")
     }
 
-    fun snapshot(): SchulnetzSnapshot {
+    fun snapshot(odd: Boolean = false): SchulnetzSnapshot {
         val stamp = "2026-12-15T08:31:00Z"
         val weeks = (-2L..5L).map { monday.plusWeeks(it) }
         val lessons = mutableListOf<AgendaEvent>()
@@ -58,6 +74,8 @@ object DemoWeek {
             if (w >= LocalDate.parse("2026-12-21") && w < LocalDate.parse("2027-01-04")) return@forEach
             week.forEachIndexed { d, entries ->
                 val day = w.plusDays(d.toLong())
+                val special = if (odd) oddDay(day) else null
+                if (special != null) { lessons += special; return@forEachIndexed }
                 entries.forEach { (slot, key) ->
                     lessons += when {
                         day.toString() == "2026-12-15" && slot == 3 -> lesson(day, slot, key, comment = "Vertretung", sub = "S. Huber")
@@ -163,9 +181,9 @@ object DemoWeek {
         return routes to board
     }
 
-    fun buildModel(app: Application): CompanionModel {
+    fun buildModel(app: Application, odd: Boolean = false): CompanionModel {
         check(LocalDate.now().toString() == "2026-12-15") { "run under faketime: today is ${LocalDate.now()}" }
-        slotFile(app, PRIMARY_SLOT, "schulnetz-snapshot.json").writeText(snapshot().toNormalizedJson())
+        slotFile(app, PRIMARY_SLOT, "schulnetz-snapshot.json").writeText(snapshot(odd).toNormalizedJson())
         app.getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE).edit().putBoolean("school-linked", true).commit()
         File(app.filesDir, "mensa.json").writeText(mensaJson())
         val (commuteState, commuteBoard) = commuteFiles()

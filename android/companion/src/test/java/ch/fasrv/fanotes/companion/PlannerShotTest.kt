@@ -15,6 +15,10 @@ abstract class PlannerShotBase(suffix: String) : RedesignShotBase(suffix) {
     @Test fun week() = shot("planer-woche", dark = false) { it.selectNav("planner"); it.planWeek = true }
     @Test fun weekDark() = shot("planer-woche", dark = true) { it.selectNav("planner"); it.planWeek = true }
     @Test fun weekLarge() = shot("planer-woche", dark = false, fontScale = 1.3f) { it.selectNav("planner"); it.planWeek = true }
+    // The week with odd start times on one day, a double lesson and two overlapping lessons, on the time axis.
+    @Test fun weekOdd() = shot("planer-woche-odd", dark = false, odd = true) { it.selectNav("planner"); it.planWeek = true }
+    @Test fun weekOddDark() = shot("planer-woche-odd", dark = true, odd = true) { it.selectNav("planner"); it.planWeek = true }
+    @Test fun weekOddLarge() = shot("planer-woche-odd", dark = false, fontScale = 1.3f, odd = true) { it.selectNav("planner"); it.planWeek = true }
     @Test fun tasks() = shot("planer-aufgaben", dark = false) { it.selectNav("planner"); it.plannerTasks = true }
     @Test fun tasksDark() = shot("planer-aufgaben", dark = true) { it.selectNav("planner"); it.plannerTasks = true }
     @Test fun tasksLarge() = shot("planer-aufgaben", dark = false, fontScale = 1.3f) { it.selectNav("planner"); it.plannerTasks = true }

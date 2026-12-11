@@ -299,17 +299,17 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                 val shownDays = days.filter { model.desk.showWeekend || it.dayOfWeek.value < 6 || agenda[it].orEmpty().isNotEmpty() }
                 val current = plannerWeekIsCurrent(model.day, today)
                 val counts = weekCounts(shownDays.associateWith { weekAll[it].orEmpty() }, today)
-                val slots = weekSlots(shownDays.map { shown[it].orEmpty() }.let { if (lessonsVisible) it else emptyList() })
+                val axis = weekAxis(if (lessonsVisible) shownDays.map { weekTileEntries(shown[it].orEmpty()) } else emptyList())
                 val longest = shownDays.maxOfOrNull { d -> shown[d].orEmpty().maxOfOrNull { if (it.kind == AgendaKind.Lesson) subjectShort(courseAlias(it.title, model.desk.courseAliases)).length else 0 } ?: 0 } ?: 3
-                val geometry = weekGeometry(gridWidth, slots)
+                val geometry = weekGeometry(gridWidth, axis)
                 item(key = "week-hero", contentType = "week-hero") {
                     val label = if (current) t(R.string.plan_week_hero, week) else t(R.string.calendar_week_short, week) + " · " + range
                     Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) { WeekHero(label, counts, current) }
                 }
-                item(key = "week-slots", contentType = "week-slots") { WeekSlotHeader(slots, fitTextSp(geometry.tile, 5, 11f)) }
+                item(key = "week-slots", contentType = "week-slots") { WeekAxisHeader(axis, fitTextSp(geometry.tile, 5, 11f)) }
                 items(shownDays, key = { "wday:$it" }, contentType = { "wday" }) { day ->
                     val unread = lessonsVisible && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
-                    WeekDayCard(model, day, today, clock, shown[day].orEmpty(), slots, lessonsVisible, unread, fitTextSp(geometry.tile, longest.coerceIn(2, 4), 12.5f),
+                    WeekDayCard(model, day, today, clock, shown[day].orEmpty(), axis, lessonsVisible, unread, fitTextSp(geometry.tile, longest.coerceIn(2, 4), 12.5f),
                         onOpen = { selected = it }, onDay = { model.day = it; model.planWeek = false })
                 }
                 val vacation = upcomingVacation(model.snapshot.vacations, days.first())
