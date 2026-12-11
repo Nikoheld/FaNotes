@@ -194,6 +194,56 @@ try {
   const examRows = await page.locator('.kanti-lesson').allInnerTexts()
   ok('Prüfungen lists all upcoming exams and no past one', examRows.length === 2 && /Physik/u.test(examRows[0]) && /Chemie/u.test(examRows[1]), examRows.join(' || '))
 
+  // an exam opens its revision note in the subject folder (audit I2), and the folder choice is stored for Kanti+ (P1)
+  await page.locator('.kanti-lesson.is-exam', { hasText: 'Physik' }).first().click()
+  await pause(2500)
+  const examNotes = fs.existsSync(join(vault, 'Physik')) ? fs.readdirSync(join(vault, 'Physik')).filter((name) => name.startsWith(`Prüfung ${addDays(today, 3)} Physik.`)) : []
+  ok('an exam click creates its revision note in the subject folder', examNotes.length === 1, examNotes.join(','))
+  const examText = examNotes[0]?.endsWith('.md') ? fs.readFileSync(join(vault, 'Physik', examNotes[0]), 'utf8') : ''
+  ok('the revision note has a checklist and a link back to Kanti+', /- \[ \] /u.test(examText) && /schulnetz\.fasrv\.ch\/termine/u.test(examText), examText.slice(0, 160))
+  const subjectsFile = join(vault, '.fanotes', 'schulnetz', 'subjects.json')
+  const storedSubjects = () => (fs.existsSync(subjectsFile) ? JSON.parse(fs.readFileSync(subjectsFile, 'utf8')).subjects : {})
+  ok('the guessed and the new subject folders are stored for Kanti+', storedSubjects().mathematik?.folder === 'Mathe' && storedSubjects().mathematik?.source === 'auto' && storedSubjects().physik?.folder === 'Physik', JSON.stringify(storedSubjects()))
+
+  // Fächer und Ordner: the user picks a folder for a subject; the next lesson note goes there
+  await ribbon.click()
+  await page.getByRole('button', { name: 'Fächer und Ordner' }).click()
+  const deutschSelect = page.getByRole('combobox', { name: 'Ordner für Deutsch' })
+  await deutschSelect.waitFor({ timeout: 10_000 })
+  await deutschSelect.selectOption('Mathe')
+  await pause(800)
+  ok('a chosen folder is written as a user entry', storedSubjects().deutsch?.folder === 'Mathe' && storedSubjects().deutsch?.source === 'user', JSON.stringify(storedSubjects().deutsch))
+  await tab('Heute').click()
+  await page.locator('.kanti-pane section').first().locator('.kanti-lesson', { hasText: 'Deutsch' }).click()
+  await pause(2500)
+  ok('the lesson note follows the chosen folder', fs.readdirSync(join(vault, 'Mathe')).some((name) => name.startsWith(`${today} Deutsch.`)), fs.readdirSync(join(vault, 'Mathe')).join(','))
+  // a folder rename carries the mapping along (main process, like the file colours)
+  await page.evaluate(() => window.fanotes.renameEntry('Mathe', 'Mathe-Hefte'))
+  await pause(800)
+  ok('a folder rename rewrites the subject folders', storedSubjects().deutsch?.folder === 'Mathe-Hefte' && storedSubjects().mathematik?.folder === 'Mathe-Hefte', JSON.stringify(storedSubjects()))
+
+  // keyboard: arrows move between the sections
+  await ribbon.click()
+  await tab('Heute').focus()
+  await page.keyboard.press('ArrowRight')
+  ok('ArrowRight selects the next section', (await tab('Stundenplan').getAttribute('aria-selected')) === 'true')
+  await page.keyboard.press('ArrowLeft')
+  ok('ArrowLeft goes back', (await tab('Heute').getAttribute('aria-selected')) === 'true')
+
+  // an expired Kanti+ sign-in: the cached data stays, a banner says why it does not update (audit S4)
+  writeFake({ ...base, linked: true, needsReauth: true })
+  await refresh()
+  const banner = await page.locator('[data-testid="kanti-status"]').innerText().catch(() => '')
+  ok('an expired sign-in shows the reauth banner and keeps the lessons', /abgelaufen/u.test(banner) && (await page.locator('.kanti-lesson').count()) > 0, banner)
+  writeFake({ ...base, linked: true, lastError: 'timeout', lastPollAt: new Date(Date.now() - 3600_000).toISOString() })
+  await refresh()
+  const trouble = await page.locator('[data-testid="kanti-status"]').innerText().catch(() => '')
+  ok('server trouble reading Schulnetz is shown', /Schulnetz/u.test(trouble), trouble)
+  writeFake({ ...base, linked: true })
+  await refresh()
+  ok('the banner goes away when all is well', (await page.locator('[data-testid="kanti-status"]').count()) === 0)
+  await tab('Prüfungen').click()
+
   // footer: updated, refresh, open in Kanti+, settings gear
   ok('the footer shows the last update', /Aktualisiert\s+\S+/u.test(await page.locator('[data-testid="kanti-updated"]').innerText()) && !/–/u.test(await page.locator('[data-testid="kanti-updated"]').innerText()))
   ok('the footer offers Kanti+ in the browser', (await page.getByRole('button', { name: 'In Kanti+ öffnen' }).count()) === 1)

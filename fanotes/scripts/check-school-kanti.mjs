@@ -434,6 +434,18 @@ try {
   const notesInMathe = fs.readdirSync(join(vault, 'Mathe')).filter((name) => /^\d{4}-\d{2}-\d{2} Mathematik\./u.test(name))
   ok('the lesson note is created in the subject folder', notesInMathe.length === 1, notesInMathe.join(','))
 
+  // an exam's card opens its revision note (not a lesson note) in the subject folder
+  await page.getByRole('button', { name: 'Kalender öffnen' }).click()
+  await page.waitForSelector('.cal-grid', { timeout: 20_000 })
+  await pause(500)
+  if (!(await page.locator('.cal-event.is-exam', { hasText: 'Physik' }).count())) { await page.locator('.cal-toolbar').getByRole('button', { name: 'Nächster Zeitraum' }).click(); await pause(600) }
+  await page.locator('.cal-event.is-exam', { hasText: 'Physik' }).first().click()
+  await page.waitForSelector('.cal-school-card', { timeout: 10_000 })
+  await page.getByRole('button', { name: 'Lernnotiz zur Prüfung' }).click()
+  await pause(2500)
+  const revision = fs.existsSync(join(vault, 'Physik')) ? fs.readdirSync(join(vault, 'Physik')).filter((name) => name.startsWith(`Prüfung ${week(3)} Physik.`)) : []
+  ok('the exam card opens the revision note in the subject folder', revision.length === 1, revision.join(','))
+
   // a notification click opens the calendar on that day (the tagged notification clicks itself, see school-notify.cjs)
   await page.getByRole('button', { name: 'Notizen', exact: true }).first().click()
   await page.waitForSelector('.cal-grid', { state: 'detached', timeout: 10_000 }).catch(() => undefined)

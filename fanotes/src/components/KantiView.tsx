@@ -267,7 +267,7 @@ function StatusBanner({ info, onReauth }: { info: SchoolSyncInfo | undefined, on
     return <p className="kanti-banner" role="status" data-testid="kanti-status"><WifiOff size={14} aria-hidden="true" /><span>{at ? uiFormat('Offline. Gezeigt wird der Stand von {p1}.', 'Offline. Showing the data from {p1}.', { p1: at }) : 'Offline. Gezeigt wird der zuletzt geladene Stand.'}</span></p>
   }
   if (info.status === 'ok' && (info.serverError || age > STALE_MS)) {
-    return <p className="kanti-banner" role="status" data-testid="kanti-status"><AlertTriangle size={14} aria-hidden="true" /><span>{at ? uiFormat('Kanti+ konnte Schulnetz seit {p1} nicht mehr lesen. Die Daten sind womöglich veraltet.', 'Kanti+ has not been able to read Schulnetz since {p1}. The data may be out of date.', { p1: at }) : 'Kanti+ kann Schulnetz gerade nicht lesen. Die Daten sind womöglich veraltet.'}</span></p>
+    return <p className="kanti-banner" role="status" data-testid="kanti-status"><AlertTriangle size={14} aria-hidden="true" /><span>{at ? uiFormat('Kanti+ konnte Schulnetz zuletzt nicht lesen (Stand {p1}). Die Daten sind womöglich veraltet.', 'Kanti+ could not read Schulnetz lately (data from {p1}). It may be out of date.', { p1: at }) : 'Kanti+ kann Schulnetz gerade nicht lesen. Die Daten sind womöglich veraltet.'}</span></p>
   }
   return null
 }
