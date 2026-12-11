@@ -551,9 +551,8 @@ private fun TodayExamRow(model: CompanionModel, entry: AgendaEntry, today: Local
     val room = entryRoom(entry)
     val subtitle = listOf(whenText, room.takeIf { it.isNotBlank() }?.let { t(R.string.room_named, it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
     val title = courseAlias(entry.title, model.desk.courseAliases)
-    val badge = if (dated) urgencyText(entry.day, today) else ""
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen)
-        .clearAndSetSemantics { contentDescription = listOf(entry.kind.uiLabel(), title, subtitle, badge).filter { it.isNotBlank() }.joinToString(", "); role = Role.Button }
+        .semantics(mergeDescendants = true) { role = Role.Button }
         .heightIn(min = 60.dp).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(36.dp).background(s.warningSoft, RoundedCornerShape(11.dp)).drawBehind {
             val r = 7.dp.toPx(); val c = Offset(size.width / 2, size.height / 2)
@@ -562,7 +561,11 @@ private fun TodayExamRow(model: CompanionModel, entry: AgendaEntry, today: Local
         })
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // The kind leads the line: the Schulnetz title is often just the subject ("Chemie").
+            Row {
+                Text(entry.kind.uiLabel(), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = s.warning, maxLines = 1)
+                if (subtitle.isNotBlank()) Text(listOf("", subtitle).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
         }
         if (dated) UrgencyBadge(entry.day, today, exam = true)
     }
