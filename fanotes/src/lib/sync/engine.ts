@@ -3518,20 +3518,19 @@ export class SyncEngine {
 
   /**
    * Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter note on
-   * top of the deleted one (its content stays in the server's history). The file stays here as it is and is not sent
-   * again until it changes; without this every cycle sent it (or downloaded the tombstone) again and got another 409.
+   * top of the deleted one (its content stays in the server's history). The file stays here as it is, but it is not
+   * recorded as synced: it exists only on this device, so a note another device puts under this name later meets it as
+   * a local change and leaves it as a conflict copy. Until then it is listed as not synced on every cycle, and the same
+   * bytes are not sent again until they change (before, every cycle sent it or downloaded the tombstone again).
    */
   private async keepBesideTombstone(entry: SyncScanEntry, id: string, revision: number, localBytes: Uint8Array): Promise<'skipped'> {
     if (!this.state) return 'skipped'
-    const identityBytes = identitySyncBytes(entry.path, localBytes)
-    this.state.files[entry.path] = {
-      id,
-      revision,
-      sha256: await sha256Hex(canonicalSyncBytes(entry.path, localBytes)),
-      size: entry.size,
-      mtimeMs: entry.mtimeMs,
-      ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
-    }
+    const sha256 = await sha256Hex(canonicalSyncBytes(entry.path, localBytes))
+    // No hash of these bytes: the push and the pull take the file for changed here. The deleted note is no common
+    // ancestor of anything that comes later under this name, so its merge base goes too.
+    this.state.files[entry.path] = { id, revision, sha256: '', size: entry.size, mtimeMs: entry.mtimeMs }
+    this.dropBase(id)
+    this.uploadRefusals.set(entry.path, { key: `${id}:${revision}:${sha256}`, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
     this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
     this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
     return 'skipped'
