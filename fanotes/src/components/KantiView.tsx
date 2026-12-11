@@ -1,11 +1,11 @@
 // The Kanti+ tab (left ribbon, after the calendar): today's lessons, the week's timetable, grades and exams of the
 // linked Kanti+ account. It reads the app-wide school store, so it shows exactly what the calendar layer and the
 // notifications know. Everything beyond the snapshot (mensa, commute, absences, free rooms) stays in Kanti+ in the browser.
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronRight, Eye, EyeOff, ExternalLink, FolderTree, GraduationCap, RefreshCw, Settings, WifiOff } from 'lucide-react'
 import { getUiDateLocale, uiFormat, uiText } from '../i18n'
 import { courseSummaries, overallAverage, type CourseSummary } from '../lib/schulnetz/grades'
-import { clock, lessonsOn, mondayOf, addDays, tasksByLesson, upcomingExams, weekBounds, weekGrid, EXAM_LOOKAHEAD_DAYS, type KantiLesson, type LessonTask } from '../lib/schulnetz/kantiView'
+import { clock, lessonsOn, mondayOf, addDays, tasksByLesson, upcomingExams, weekBounds, weekTimeline, EXAM_LOOKAHEAD_DAYS, type KantiLesson, type LessonTask } from '../lib/schulnetz/kantiView'
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown } from '../lib/homeworkStore'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { zurichToday } from '../lib/schulnetz/useSchoolSync'
@@ -125,13 +125,41 @@ function ExamLine({ exam, onOpen }: { exam: KantiLesson, onOpen?: (exam: KantiLe
   )
 }
 
+/** The week's scale: fit the school day into the pane, but never so small that a 45 minute block loses its text. */
+const MIN_PX_PER_MINUTE = 0.9
+const MAX_PX_PER_MINUTE = 1.6
+/** Bottom padding of the week pane (`.kanti-pane`), kept free below the grid. */
+const PANE_BOTTOM = 24
+const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+
 function Timetable({ today, onOpenLesson }: { today: string, onOpenLesson: (lesson: KantiLesson) => void }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const bounds = useMemo(() => weekBounds(school.snapshot, today), [school.snapshot, today])
   const [monday, setMonday] = useState(() => mondayOf(today))
   const shown = monday < bounds.first ? bounds.first : monday > bounds.last ? bounds.last : monday
-  const grid = useMemo(() => weekGrid(school.snapshot, shown), [school.snapshot, shown])
+  const week = useMemo(() => weekTimeline(school.snapshot, shown), [school.snapshot, shown])
   const heading = `${dateOnly(shown)} – ${dateOnly(addDays(shown, 4))}`
+  const span = week.high - week.low
+  const hours = useMemo(() => Array.from({ length: span / 60 + 1 }, (_, hour) => week.low + hour * 60), [span, week.low])
+  const top = (minutes: number) => `${((minutes - week.low) / span) * 100}%`
+  // One continuous scale for the whole week: as many px per minute as make the axis fill the pane, within the bounds above.
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const [perMinute, setPerMinute] = useState(1)
+  const hasLessons = week.count > 0
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    const scroller = body?.closest('.kanti-body')
+    if (!body || !(scroller instanceof HTMLElement)) return undefined
+    const fit = () => {
+      const offset = body.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+      const room = scroller.clientHeight - offset - PANE_BOTTOM
+      setPerMinute(Math.min(MAX_PX_PER_MINUTE, Math.max(MIN_PX_PER_MINUTE, room / span)))
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [span, hasLessons])
   return (
     <div className="kanti-pane kanti-pane--week">
       <div className="kanti-weekbar">
@@ -140,29 +168,39 @@ function Timetable({ today, onOpenLesson }: { today: string, onOpenLesson: (less
         <button type="button" className="cal-icon" aria-label="Nächste Woche" disabled={shown >= bounds.last} onClick={() => setMonday(addDays(shown, 7))}><ChevronRight size={16} /></button>
         <h3 data-testid="kanti-week">{heading}</h3>
       </div>
-      {grid.times.length === 0 ? <p className="kanti-empty">In dieser Woche gibt es keinen Unterricht.</p> : (
-        <div className="kanti-week" style={{ gridTemplateColumns: '48px repeat(5, minmax(0, 1fr))' }}>
-          <span />
-          {grid.days.map((day) => <b key={day} className={day === today ? 'is-today' : ''}>{shortDay(day)} <small>{dateOnly(day)}</small></b>)}
-          {grid.times.map((time) => (
-            <div className="kanti-week__row" key={time}>
-              <span className="kanti-week__time">{time}</span>
-              {grid.days.map((day) => (
-                <div key={day} className={`kanti-week__cell${day === today ? ' is-today' : ''}`}>
-                  {(grid.cells[`${day}|${time}`] ?? []).map((lesson) => {
-                    const label = lesson.state ? stateText(lesson.state) : ''
-                    return (
-                      <button key={lesson.key} type="button" className={`kanti-slot${lesson.state ? ` is-${lesson.state}` : ''}`} title={[lesson.subject, label, lesson.room].filter(Boolean).join(' · ')} onClick={() => onOpenLesson(lesson)}>
-                        <strong>{lesson.subject}</strong>
-                        <small>{[lesson.room, lesson.substitute || lesson.teachers[0]].filter(Boolean).join(' · ')}</small>
-                        {label ? <span className="cal-badge">{label}</span> : null}
-                      </button>
-                    )
-                  })}
-                </div>
-              ))}
+      {!hasLessons ? <p className="kanti-empty">In dieser Woche gibt es keinen Unterricht.</p> : (
+        <div className="kanti-week">
+          <div className="kanti-week__head">
+            <span />
+            {week.days.map((day) => <b key={day} className={day === today ? 'is-today' : ''}>{shortDay(day)} <small>{dateOnly(day)}</small></b>)}
+          </div>
+          <div className="kanti-week__body" ref={bodyRef} data-low={week.low} data-high={week.high} style={{ height: Math.round(span * perMinute) }}>
+            <div className="kanti-week__axis" aria-hidden="true">
+              {hours.map((minutes) => <span key={minutes} style={{ top: top(minutes) }}>{hhmm(minutes)}</span>)}
             </div>
-          ))}
+            {week.days.map((day) => (
+              <div key={day} className={`kanti-week__day${day === today ? ' is-today' : ''}`} data-day={day}>
+                {hours.map((minutes) => <i key={minutes} className="kanti-week__hour" style={{ top: top(minutes) }} />)}
+                {week.placed[day].map(({ lesson, start, end, lane, lanes }) => {
+                  const label = lesson.state ? stateText(lesson.state) : ''
+                  return (
+                    <button
+                      key={lesson.key}
+                      type="button"
+                      data-key={lesson.key}
+                      className={`kanti-slot${lesson.state ? ` is-${lesson.state}` : ''}`}
+                      style={{ top: top(start), height: `calc(${((end - start) / span) * 100}% - 2px)`, left: `calc(${(lane / lanes) * 100}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}
+                      title={[lesson.subject, `${hhmm(start)}–${hhmm(end)}`, label, lesson.room].filter(Boolean).join(' · ')}
+                      onClick={() => onOpenLesson(lesson)}
+                    >
+                      <span className="kanti-slot__title"><strong>{lesson.subject}</strong>{label ? <span className="cal-badge">{label}</span> : null}</span>
+                      <small>{[hhmm(start), lesson.room, lesson.substitute || lesson.teachers[0]].filter(Boolean).join(' · ')}</small>
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

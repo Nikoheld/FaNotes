@@ -83,21 +83,70 @@ export const weekBounds = (snapshot: SchoolSnapshot | null, fallback: string): {
   return { first: first < home ? first : home, last: last > home ? last : home }
 }
 
-export type KantiWeek = { days: string[], times: string[], cells: Record<string, KantiLesson[]> }
+/** Minutes a lesson without a usable end lasts (one Kanti period). */
+export const LESSON_FALLBACK_MINUTES = 45
+/** The week axis is never narrower than 07:00-15:00, like Kanti+ in the browser (kanti-web WeekGrid). */
+const AXIS_LOW = 7 * 60
+const AXIS_HIGH = 15 * 60
 
-/** Mon-Fri of the week starting at `monday`: the distinct start times become the rows, `cells["<day>|<HH:mm>"]` the lessons. */
-export const weekGrid = (snapshot: SchoolSnapshot | null, monday: string): KantiWeek => {
+/** Minutes since midnight of a `YYYY-MM-DDTHH:mm` wall time. */
+export const minutesOf = (wallTime: string) => Number(wallTime.slice(11, 13)) * 60 + Number(wallTime.slice(14, 16))
+
+/** A lesson on the week's time axis: start and end in minutes since midnight, the lane it takes when lessons overlap. */
+export type KantiPlaced = { lesson: KantiLesson, start: number, end: number, lane: number, lanes: number }
+
+/** Start and end in minutes; an end that is missing, not after the start or on another day gives one period (or midnight). */
+const spanOf = (lesson: KantiLesson) => {
+  const start = minutesOf(lesson.start)
+  const sameDay = lesson.end.slice(0, 10) === lesson.start.slice(0, 10)
+  const end = sameDay ? minutesOf(lesson.end) : lesson.end > lesson.start ? 24 * 60 : start
+  return { start, end: end > start ? end : Math.min(24 * 60, start + LESSON_FALLBACK_MINUTES) }
+}
+
+/**
+ * Lessons of one day that overlap share the column side by side: each takes the first lane no running lesson holds, and
+ * every lesson of an overlapping group gets the group's lane count. The same rule as `lanesOf` in kanti-web's WeekGrid.
+ */
+export const lanesOf = (lessons: readonly KantiLesson[]): KantiPlaced[] => {
+  const sorted = lessons.map((lesson) => ({ lesson, ...spanOf(lesson), lane: 0, lanes: 1 })).sort((left, right) => left.start - right.start || byStart(left.lesson, right.lesson))
+  const placed: KantiPlaced[] = []
+  let group: KantiPlaced[] = []
+  let groupEnd = -1
+  const close = () => { const count = Math.max(...group.map((item) => item.lane)) + 1; for (const item of group) item.lanes = count }
+  for (const item of sorted) {
+    if (group.length && item.start >= groupEnd) { close(); group = [] }
+    const used = new Set(group.filter((other) => other.end > item.start).map((other) => other.lane))
+    while (used.has(item.lane)) item.lane += 1
+    group.push(item)
+    placed.push(item)
+    groupEnd = Math.max(groupEnd, item.end)
+  }
+  if (group.length) close()
+  return placed
+}
+
+/** Mon-Fri of the week starting at `monday` on one time axis (`low`-`high`, whole hours): `placed[day]` the lessons of each day. */
+export type KantiWeek = { days: string[], low: number, high: number, placed: Record<string, KantiPlaced[]>, count: number }
+
+/**
+ * The week timetable: each lesson sits at its own start and is as tall as it lasts, so a free period shows as a gap only
+ * on the day it is free. The axis covers the week in whole hours, at least 07:00-15:00.
+ */
+export const weekTimeline = (snapshot: SchoolSnapshot | null, monday: string): KantiWeek => {
   const days = [0, 1, 2, 3, 4].map((offset) => addDays(monday, offset))
-  const cells: Record<string, KantiLesson[]> = {}
-  const times = new Set<string>()
+  const placed: Record<string, KantiPlaced[]> = {}
+  let low = AXIS_LOW
+  let high = AXIS_HIGH
+  let count = 0
   for (const day of days) {
-    for (const lesson of lessonsOn(snapshot, day)) {
-      const time = lesson.start.slice(11, 16)
-      times.add(time)
-      ;(cells[`${day}|${time}`] ||= []).push(lesson)
+    placed[day] = lanesOf(lessonsOn(snapshot, day))
+    for (const item of placed[day]) {
+      low = Math.min(low, Math.floor(item.start / 60) * 60)
+      high = Math.max(high, Math.ceil(item.end / 60) * 60)
+      count += 1
     }
   }
-  return { days, times: [...times].sort(), cells }
+  return { days, low, high, placed, count }
 }
 
 export const clock = (wallTime: string) => wallTime.slice(11, 16)

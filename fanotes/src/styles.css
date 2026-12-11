@@ -6001,18 +6001,32 @@ div.kanti-lesson { cursor: default; }
 .kanti-lesson.is-cancelled .kanti-lesson__main strong, .kanti-slot.is-cancelled strong { text-decoration: line-through; color: var(--text-muted); }
 .kanti-lesson.is-substituted, .kanti-lesson.is-moved, .kanti-lesson.is-changed, .kanti-lesson.is-added { border-color: var(--border-strong); }
 .kanti-weekbar { flex-wrap: wrap; }
-.kanti-week { display: grid; gap: 4px; align-items: start; }
-.kanti-week__row { display: contents; }
-.kanti-week > b { padding: 4px 6px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 650; text-align: center; }
-.kanti-week > b small { color: var(--text-muted); font-weight: 500; }
-.kanti-week > b.is-today { color: var(--accent-readable, var(--accent)); border-bottom-color: var(--accent); }
-.kanti-week__time { padding-top: 6px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.kanti-week__cell { display: grid; gap: 4px; min-width: 0; }
-.kanti-week__cell.is-today { background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 8px; }
-.kanti-slot { display: grid; gap: 1px; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.kanti-slot:hover { background: var(--panel-hover); }
-.kanti-slot strong { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kanti-slot .cal-badge { justify-self: start; }
+/* The week: one time axis (KantiView Timetable); blocks are placed by start and duration, overlapping ones side by side. */
+.kanti-week { --kanti-axis: 44px; container-type: inline-size; min-width: 0; }
+.kanti-week__head, .kanti-week__body { display: grid; grid-template-columns: var(--kanti-axis) repeat(5, minmax(0, 1fr)); }
+.kanti-week__head { position: sticky; top: 0; z-index: 3; background: var(--bg); }
+.kanti-week__head > b { min-width: 0; padding: 4px 6px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 650; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanti-week__head > b small { color: var(--text-muted); font-weight: 500; }
+.kanti-week__head > b.is-today { color: var(--accent-readable, var(--accent)); border-bottom-color: var(--accent); }
+.kanti-week__body { position: relative; margin-top: 6px; }
+.kanti-week__axis { position: relative; }
+.kanti-week__axis > span { position: absolute; right: 8px; transform: translateY(-50%); color: var(--text-muted); font-size: 11.5px; line-height: 1; font-variant-numeric: tabular-nums; }
+.kanti-week__axis > span:first-child { transform: none; }
+.kanti-week__axis > span:last-child { transform: translateY(-100%); }
+.kanti-week__day { position: relative; min-width: 0; border-left: 1px solid var(--border); }
+.kanti-week__day.is-today { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.kanti-week__hour { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); pointer-events: none; }
+.kanti-slot { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: stretch; gap: 1px; min-width: 0; padding: 2px 6px; overflow: hidden; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; line-height: 1.25; text-align: left; cursor: pointer; }
+.kanti-slot:hover { z-index: 2; background: var(--panel-hover); }
+.kanti-slot__title { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; }
+.kanti-slot strong { flex: 0 1 auto; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanti-slot small { flex: none; }
+.kanti-slot .cal-badge { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 520px) {
+  .kanti-week { --kanti-axis: 34px; }
+  .kanti-week__head > b small { display: none; }
+  .kanti-slot { padding: 2px 4px; }
+}
 .kanti-gradebar { justify-content: space-between; font-size: 13px; }
 .kanti-gradebar strong { margin-left: 6px; font-size: 18px; font-variant-numeric: tabular-nums; }
 .kanti-gradebar .cal-today { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }

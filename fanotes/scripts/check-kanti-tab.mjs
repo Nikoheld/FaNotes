@@ -36,11 +36,36 @@ try {
   assert.equal(view.lessonsOn(snapshot, '2026-12-10').length, 0, 'an exam is not a lesson')
   assert.equal(view.mondayOf('2026-12-13'), '2026-12-07', 'a Sunday belongs to the week before')
   assert.deepEqual(view.weekBounds(snapshot, day), { first: '2026-12-07', last: '2026-12-14' })
-  const grid = view.weekGrid(snapshot, '2026-12-07')
-  assert.deepEqual(grid.days, ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'])
-  assert.deepEqual(grid.times, ['08:00', '09:00'])
-  assert.equal(grid.cells['2026-12-09|09:00'][0].subject, 'Deutsch')
-  assert.equal(view.weekGrid(snapshot, '2026-12-14').cells['2026-12-14|08:00'][0].state, 'substituted')
+  // the week timetable: one time axis (whole hours, at least 07:00-15:00 like Kanti+ in the browser), each lesson
+  // placed by its own start and end, never by another day's start times
+  const week = view.weekTimeline(snapshot, '2026-12-07')
+  assert.deepEqual(week.days, ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'])
+  assert.deepEqual([week.low, week.high, week.count], [7 * 60, 15 * 60, 3])
+  assert.deepEqual(week.placed['2026-12-09'].map((p) => [p.lesson.subject, p.start, p.end, p.lane, p.lanes]), [['Mathematik', 480, 525, 0, 1], ['Deutsch', 540, 585, 0, 1]])
+  assert.deepEqual(week.placed['2026-12-08'], [], 'a free day stays empty')
+  assert.equal(view.weekTimeline(snapshot, '2026-12-14').placed['2026-12-14'][0].lesson.state, 'substituted')
+  {
+    // odd start times on one day, a double lesson, a lesson without an end, an early and a late one
+    const d = '2026-12-14', e = '2026-12-15'
+    const odd = view.weekTimeline({ events: [
+      lesson('m1', d, '07:45', '08:30', 'A'), lesson('m2', d, '08:35', '09:20', 'B'),
+      lesson('t1', e, '08:15', '09:00', 'spm'), lesson('t2', e, '09:00', '10:30', 'Doppel'), lesson('t3', e, '16:45', '16:45', 'Ohne Ende'),
+      lesson('t4', e, '17:30', '18:20', 'Spät'),
+    ] }, d)
+    assert.deepEqual([odd.low, odd.high], [7 * 60, 19 * 60], 'the axis widens to whole hours around the week')
+    assert.deepEqual(odd.placed[d].map((p) => [p.start, p.end]), [[465, 510], [515, 560]], "Monday keeps its own times, Tuesday's 08:15 makes no row there")
+    assert.deepEqual(odd.placed[e].map((p) => [p.lesson.subject, p.start, p.end]), [['spm', 495, 540], ['Doppel', 540, 630], ['Ohne Ende', 1005, 1050], ['Spät', 1050, 1100]], 'a lesson without an end gets 45 minutes')
+  }
+  {
+    // parallel lessons share the column side by side; a lesson that starts when another ends reuses its lane
+    const d = '2026-12-18'
+    const lanes = view.lanesOf([
+      view.toLesson(lesson('p1', d, '07:45', '08:30', 'Hdeu_G26D')), view.toLesson(lesson('p2', d, '07:45', '08:30', 'Heng_G26D')),
+      view.toLesson(lesson('p3', d, '08:00', '09:00', 'Drei')), view.toLesson(lesson('p4', d, '08:30', '09:15', 'Vier')),
+      view.toLesson(lesson('p5', d, '10:00', '10:45', 'Allein')),
+    ])
+    assert.deepEqual(lanes.map((p) => [p.lesson.subject, p.lane, p.lanes]), [['Hdeu_G26D', 0, 3], ['Heng_G26D', 1, 3], ['Drei', 2, 3], ['Vier', 0, 3], ['Allein', 0, 1]])
+  }
   // P2: a task's lesson link while the lesson exists; else (no link, or a lesson that is gone) subject + due day
   {
     const lessons = [...view.lessonsOn(snapshot, day), view.toLesson(lesson('a2', day, '13:00', '13:45', 'Deutsch'))]
@@ -99,7 +124,17 @@ const todays = [
 ]
 const weekdays = Array.from({ length: 5 }, (_, d) => addDays(monday, d)).filter((d) => d !== today)
 const weekLessons = weekdays.map((d, i) => lesson(`w${i}`, d, '13:00', '13:45', ['Geschichte', 'Englisch', 'Biologie', 'Chemie', 'Musik'][i], { room: `D${i}0${i}` }))
-const nextWeek = [lesson('n0', nextMonday, '08:00', '08:45', 'Latein', { room: 'E500' })]
+// Next week looks like the owner's screenshot: Kanti periods, odd start times on one day (spm 1.4), the same odd 12:15
+// on two days, two parallel lessons on Friday, a double lesson and a cancelled one.
+const nd = (offset) => addDays(nextMonday, offset)
+const nextWeek = [
+  lesson('n0', nd(0), '07:45', '08:30', 'Latein', { room: 'E500' }), lesson('n1', nd(0), '08:35', '09:20', 'Deutsch'), lesson('n2', nd(0), '09:30', '10:15', 'Englisch'), lesson('n3', nd(0), '10:25', '11:10', 'Biologie'),
+  lesson('n4', nd(1), '08:15', '09:00', 'spm 1.4'), lesson('n5', nd(1), '09:00', '09:45', 'spm 1.4'), lesson('n6', nd(1), '10:25', '11:55', 'Chemie'), lesson('n7', nd(1), '13:15', '14:00', 'Geschichte'),
+  lesson('n8', nd(2), '07:45', '08:30', 'Physik', { marker: 'cancelled' }), lesson('n9', nd(2), '08:35', '09:20', 'Musik'), lesson('n10', nd(2), '12:15', '13:00', 'FRA'), lesson('n11', nd(2), '13:15', '14:00', 'Wirtschaft'),
+  lesson('n12', nd(3), '10:00', '10:45', 'spm 1.4'), lesson('n13', nd(3), '10:45', '11:30', 'spm 1.4'), lesson('n14', nd(3), '12:15', '13:00', 'Heng'), lesson('n15', nd(3), '16:45', '17:30', 'Sport'),
+  lesson('n16', nd(4), '07:45', '08:30', 'Hdeu_G26D'), lesson('n17', nd(4), '07:45', '08:30', 'Heng_G26D'), lesson('n18', nd(4), '08:35', '09:20', 'Informatik'),
+]
+const clockMin = (value) => Number(value.slice(11, 13)) * 60 + Number(value.slice(14, 16))
 fs.writeFileSync(join(vault, 'Hausaufgaben.md'), `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks: homeworkTasks(today) })}\n-->\n`)
 const base = {
   revision: 1, linked: false, fetchedAt: new Date().toISOString(),
@@ -184,12 +219,71 @@ try {
   await page.waitForSelector('.kanti-week', { timeout: 10_000 })
   const slots = await page.locator('.kanti-slot').count()
   ok('the week grid shows the Monday-to-Friday lessons', slots === (weekdays.length === 5 ? 0 : 3) + weekLessons.length, slots)
-  ok('the grid has five day columns', (await page.locator('.kanti-week > b').count()) === 5)
+  ok('the grid has five day columns', (await page.locator('.kanti-week__day').count()) === 5 && (await page.locator('.kanti-week__head > b').count()) === 5)
+  if (weekdays.length === 4) ok("today's column keeps its highlight", (await page.locator(`.kanti-week__day.is-today[data-day="${today}"]`).count()) === 1 && (await page.locator('.kanti-week__head > b.is-today').count()) === 1)
   const before = await page.locator('[data-testid="kanti-week"]').innerText()
   await page.getByRole('button', { name: 'Nächste Woche' }).click()
   await page.waitForSelector('.kanti-slot:has-text("Latein")', { timeout: 10_000 })
-  ok('the next week shows its lessons', (await page.locator('.kanti-slot').count()) === 1 && (await page.locator('[data-testid="kanti-week"]').innerText()) !== before)
+  ok('the next week shows its lessons', (await page.locator('.kanti-slot').count()) === nextWeek.length && (await page.locator('[data-testid="kanti-week"]').innerText()) !== before)
   ok('no week beyond the snapshot', await page.getByRole('button', { name: 'Nächste Woche' }).isDisabled())
+  if (process.env.FANOTES_KANTI_SHOTS) await page.screenshot({ path: join(process.env.FANOTES_KANTI_SHOTS, 'kanti-week.png') })
+  // the time axis: every lesson sits at its own start and is as tall as it lasts, whatever the other days hold
+  const geometry = await page.evaluate(() => {
+    const body = document.querySelector('.kanti-week__body')
+    const box = (element) => { const r = element.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, width: r.width } }
+    const scroller = document.querySelector('.kanti-body')
+    return {
+      body: body ? { ...box(body), low: Number(body.getAttribute('data-low')), high: Number(body.getAttribute('data-high')) } : null,
+      scroller: scroller ? { ...box(scroller), clientHeight: scroller.clientHeight, scrollHeight: scroller.scrollHeight } : null,
+      days: [...document.querySelectorAll('.kanti-week__day')].map((day) => ({ day: day.getAttribute('data-day'), ...box(day) })),
+      slots: [...document.querySelectorAll('.kanti-slot')].map((slot) => ({ key: slot.getAttribute('data-key'), text: slot.textContent, title: slot.getAttribute('title'), cancelled: slot.classList.contains('is-cancelled'), ...box(slot) })),
+    }
+  })
+  const axis = geometry.body
+  ok('the axis spans the week in whole hours (07:00-18:00 for 07:45-17:30)', axis?.low === 7 * 60 && axis?.high === 18 * 60, JSON.stringify(axis))
+  const perMinute = axis ? axis.height / (axis.high - axis.low) : 0
+  ok('the scale stays readable (at least 0.9 px per minute)', perMinute >= 0.9 - 0.005, perMinute.toFixed(3))
+  ok('07:00-18:00 fits the pane at a normal window size, no long scrolling', axis && geometry.scroller && axis.bottom <= geometry.scroller.bottom + 1, `${axis?.bottom} vs ${geometry.scroller?.bottom}`)
+  const placed = nextWeek.map((item) => {
+    const slot = geometry.slots.find((candidate) => candidate.key === `${item.id}|${item.start}`)
+    const column = geometry.days.find((day) => day.day === item.start.slice(0, 10))
+    return { item, slot, column, from: clockMin(item.start), to: clockMin(item.end) }
+  })
+  ok('every lesson has its block in its own day', placed.every((p) => p.slot && p.column && p.slot.left >= p.column.left - 0.5 && p.slot.right <= p.column.right + 0.5), placed.filter((p) => !p.slot).map((p) => p.item.id).join(','))
+  const offTop = placed.filter((p) => p.slot && Math.abs(p.slot.top - (axis.top + (p.from - axis.low) * perMinute)) > 1)
+  ok("a lesson's top is its start on the scale (no row from another day's start time)", offTop.length === 0, offTop.map((p) => `${p.item.id} ${p.slot.top - axis.top} vs ${(p.from - axis.low) * perMinute}`).join(' | '))
+  const offHeight = placed.filter((p) => p.slot && Math.abs(p.slot.height - ((p.to - p.from) * perMinute - 2)) > 1)
+  ok('a block is as tall as the lesson lasts', offHeight.length === 0, offHeight.map((p) => `${p.item.id} ${p.slot.height} vs ${(p.to - p.from) * perMinute - 2}`).join(' | '))
+  const blockOf = (id) => placed.find((p) => p.item.id === id)?.slot
+  ok('a double lesson is twice as tall as a single one', Math.abs((blockOf('n6')?.height ?? 0) + 2 - 2 * ((blockOf('n4')?.height ?? 0) + 2)) <= 1.5, `${blockOf('n6')?.height} / ${blockOf('n4')?.height}`)
+  const mondayGap = (blockOf('n1')?.top ?? 0) - (blockOf('n0')?.bottom ?? 0)
+  ok("Monday has no hole where Tuesday's 08:15 starts: 07:45-08:30 and 08:35 are 5 minutes apart", Math.abs(mondayGap - (5 * perMinute + 2)) <= 1, mondayGap.toFixed(1))
+  const [hdeu, heng] = [blockOf('n16'), blockOf('n17')]
+  ok('parallel lessons sit side by side at the same time and do not overlap', hdeu && heng && Math.abs(hdeu.top - heng.top) < 0.5 && (hdeu.right <= heng.left + 0.5 || heng.right <= hdeu.left + 0.5) && Math.abs(hdeu.width - heng.width) < 1, JSON.stringify([hdeu, heng]))
+  const overlaps = placed.filter((a) => placed.some((b) => a !== b && a.slot && b.slot && a.slot.left < b.slot.right - 0.5 && b.slot.left < a.slot.right - 0.5 && a.slot.top < b.slot.bottom - 0.5 && b.slot.top < a.slot.bottom - 0.5))
+  ok('no two blocks overlap anywhere', overlaps.length === 0, overlaps.map((p) => p.item.id).join(','))
+  const physik = blockOf('n8')
+  ok('a cancelled lesson keeps its style and says Entfällt', physik?.cancelled === true && /Entfällt/u.test(physik.title ?? '') && /Entfällt/u.test(physik.text ?? ''), JSON.stringify(physik))
+  ok('the tooltip names the lesson, its time and room', /^Latein · 07:45–08:30 · E500$/u.test(blockOf('n0')?.title ?? ''), blockOf('n0')?.title)
+  // the smallest window the app allows (body min 940x620) with the sidebar open: the week shrinks into the pane, no
+  // sideways overflow, and the scale keeps its readable minimum (the pane scrolls instead)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 940, height: 620, deviceScaleFactor: 1, mobile: false })
+  await page.waitForFunction(() => window.innerWidth === 940, null, { timeout: 5000 })
+  await page.waitForFunction(() => { const body = document.querySelector('.kanti-week__body'); return Boolean(body) && body.getBoundingClientRect().height < 650 }, null, { timeout: 5000 }).catch(() => undefined)
+  const narrow = await page.evaluate(() => {
+    const week = document.querySelector('.kanti-week')
+    const scroller = document.querySelector('.kanti-body')
+    const body = document.querySelector('.kanti-week__body')
+    const right = Math.max(...[...document.querySelectorAll('.kanti-slot, .kanti-week__head > b')].map((element) => element.getBoundingClientRect().right))
+    return { weekScroll: week.scrollWidth - week.clientWidth, paneScroll: scroller.scrollWidth - scroller.clientWidth, right, edge: Math.min(scroller.getBoundingClientRect().right, window.innerWidth), perMinute: body.getBoundingClientRect().height / (Number(body.dataset.high) - Number(body.dataset.low)) }
+  })
+  ok('a narrow window does not overflow sideways', narrow.weekScroll <= 0 && narrow.paneScroll <= 0 && narrow.right <= narrow.edge + 0.5, JSON.stringify(narrow))
+  ok('a low window keeps the readable minimum scale', Math.abs(narrow.perMinute - 0.9) < 0.01, narrow.perMinute)
+  if (process.env.FANOTES_KANTI_SHOTS) await page.screenshot({ path: join(process.env.FANOTES_KANTI_SHOTS, 'kanti-week-narrow.png') })
+  await cdp.send('Emulation.clearDeviceMetricsOverride')
+  await page.waitForFunction(() => window.innerWidth > 940, null, { timeout: 5000 })
+  await cdp.detach()
   await page.getByRole('button', { name: 'Vorherige Woche' }).click()
   await page.locator('.kanti-slot', { hasText: weekLessons[0] ? weekLessons[0].courseName : 'x' }).first().click()
   await pause(2500)
