@@ -8,7 +8,7 @@ package ch.fasrv.fanotes.desk
 class SheetImageHistory(private val limit: Int = 50) {
     data class Step(val worksheetId: String, val before: SheetImagePlacement, val after: SheetImagePlacement)
 
-    private class Entry(val step: Step, val inkStamp: Long, var inkChanges: Long = 0)
+    private class Entry(var step: Step, val inkStamp: Long, var inkChanges: Long = 0)
 
     private val undo = ArrayDeque<Entry>()
     private val redo = ArrayDeque<Entry>()
@@ -33,6 +33,19 @@ class SheetImageHistory(private val limit: Int = 50) {
     fun purge(worksheetId: String) {
         undo.removeAll { it.step.worksheetId == worksheetId }
         redo.removeAll { it.step.worksheetId == worksheetId }
+    }
+
+    /**
+     * A section edit moved a picture by [dy] paper widths (the ink around it moved the same way): its undo and redo
+     * steps move along, so undoing a drag after a fold goes back relative to the ink, not to the pre-fold y.
+     */
+    fun shift(worksheetId: String, dy: Double) {
+        if (!dy.isFinite() || dy == 0.0) return
+        fun moved(placement: SheetImagePlacement) = clampSheetPlacement(placement.copy(y = placement.y + dy))
+        for (entry in undo + redo) {
+            if (entry.step.worksheetId != worksheetId) continue
+            entry.step = entry.step.copy(before = moved(entry.step.before), after = moved(entry.step.after))
+        }
     }
 
     fun canUndo(inkStamp: Long): Boolean = undo.lastOrNull()?.inkStamp == inkStamp

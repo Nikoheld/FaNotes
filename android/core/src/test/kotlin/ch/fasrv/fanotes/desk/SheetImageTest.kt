@@ -103,4 +103,30 @@ class SheetImageTest {
         assertEquals(0.5, grown.width, 1e-9)
         assertEquals(0.5, grown.x, 1e-9)
     }
+
+    @Test
+    fun aSectionFoldOnASplitNotesPicturesMovesThemLikeInk() {
+        // Sheet 900 x 2400; section "a" body 312-1200 px; p1 inside it, p2 below (the pane's own worksheet records).
+        val base = ch.fasrv.fanotes.ink.newInkDocument("S", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 2400.0)
+        val document = ch.fasrv.fanotes.ink.withSections(
+            base,
+            listOf(ch.fasrv.fanotes.ink.InkSection("a", 0.1, 0.13), ch.fasrv.fanotes.ink.InkSection("b", 0.5, 0.53)),
+        )
+        val sheets = listOf(
+            PlacedSheet("p1", SheetImagePlacement(0.1, 600.0 / 900.0, 0.25), 0.75),
+            PlacedSheet("p2", SheetImagePlacement(0.1, 1500.0 / 900.0, 0.25), null),
+        )
+        val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(document, "a", sectionPictureSpans(sheets))
+        assertEquals(setOf("p1"), edit.hidden)
+        val changes = sectionPictureChanges(sheets, edit.moves)
+        assertEquals(setOf("p2"), changes.keys)
+        assertEquals((1500.0 - 888.0) / 900.0, changes.getValue("p2").y, 1e-9)
+        assertEquals(0.1, changes.getValue("p2").x, 1e-9)
+        // Unfold with the updated placements: both are back where they were.
+        val updated = sheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
+        val back = ch.fasrv.fanotes.ink.toggleSectionWithPictures(edit.document, "a", sectionPictureSpans(updated))
+        val restored = sectionPictureChanges(updated, back.moves)
+        assertEquals(600.0 / 900.0, back.moves.getValue("p1"), 1e-9)
+        assertEquals(1500.0 / 900.0, restored.getValue("p2").y, 1e-9)
+    }
 }
