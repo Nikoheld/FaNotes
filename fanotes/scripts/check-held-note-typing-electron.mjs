@@ -1,7 +1,8 @@
 // Typing right after a tab switch must not lose characters (real Electron under Xvfb, ink note with a heavy picture).
 // A user switches to a note whose picture (lib/tabSnapshot) is shown while the live editor mounts, clicks into the text
 // at once and types at once. Every typed character must end up in the note, whatever the speed of the machine.
-// HELD_ROUNDS sets how many times it is tried (default 5). Needs `vite build`, Xvfb and playwright-core (PLAYWRIGHT_CORE).
+// HELD_ROUNDS sets how many times it is tried (default 5), HELD_KEY_DELAY the ms between keys (default 15), HELD_SHOW_TRACE=1
+// prints every round's key trace. Needs `vite build`, Xvfb and playwright-core (PLAYWRIGHT_CORE).
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -12,7 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { convertFixtureVault } = await import('./lib/fanote-fixture.mjs')
+const { archiveOf, convertFixtureVault, readNoteText, workingCopyOf } = await import('./lib/fanote-fixture.mjs')
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v Xvfb'], { encoding: 'utf8' }).stdout.trim()
 let playwright = null
@@ -45,7 +46,53 @@ const paragraph = (title, n) => `${title} Absatz ${n}: Der schnelle braune Fuchs
 
 
 const require = createRequire(import.meta.url)
-const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
+// What the notes hold on disk: the saved text, not what an editor shows. The app saves into the open note's working copy at
+// once (packed into the .fanote archive after an idle pause); a note without one is read from its archive. A file read in
+// the middle of a save is read again.
+const savedNote = async (vault, userData, relative, entry) => {
+  const working = workingCopyOf(userData, archiveOf(vault, relative))
+  const file = working ? path.join(working, entry) : null
+  return file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ((await readNoteText(vault, relative)) ?? '')
+}
+const savedText = async ({ vault, userData }) => {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return { lang: await savedNote(vault, userData, 'Lang.md', 'note.md'), tinte: parseFamd(await savedNote(vault, userData, 'Tinte.famd', 'note.famd')).markdown }
+    } catch (error) {
+      if (tries >= 20) throw error
+      await sleep(100)
+    }
+  }
+}
+// Saved texts that no longer change (an autosave of an earlier edit is not taken for the starting point).
+const settledText = async (profile) => {
+  let last = await savedText(profile)
+  for (let tries = 0; tries < 40; tries += 1) {
+    await sleep(400)
+    const now = await savedText(profile)
+    if (now.lang === last.lang && now.tinte === last.tinte) return now
+    last = now
+  }
+  return last
+}
+// The text one insertion added to `before` (null when anything else changed: text removed).
+const insertedText = (before, after) => {
+  let head = 0
+  while (head < before.length && head < after.length && before[head] === after[head]) head += 1
+  let tail = 0
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1
+  return before.length - head - tail === 0 ? after.slice(head, after.length - tail) : null
+}
+// When a save does not show on disk: the tabs (a paused or resolving tab saves nothing) and how old the archives are.
+const saveDiagnostics = async (page, vault) => {
+  const tabs = await page.evaluate(() => [...document.querySelectorAll('.note-tab')].map((tab) => `${tab.textContent?.trim().slice(0, 12)}[${tab.className.replace(/\s+/gu, ' ').trim()}]`).join(', '))
+  const ages = ['Lang', 'Tinte'].map((stem) => { try { return `${stem}.fanote ${((Date.now() - fs.statSync(path.join(vault, `${stem}.fanote`)).mtimeMs) / 1000).toFixed(1)} s old` } catch { return `${stem}.fanote missing` } }).join(', ')
+  return `tabs: ${tabs}; ${ages}`
+}
+// The same letters, each as often: an insertion next to equal letters can come out rotated ("chx" after "Fu" in "Fuchs"
+// reads as "xch"), so the letters are compared, not their order.
+const sameLetters = (a, b) => [...a].sort().join('') === [...b].sort().join('')
 const at = '2026-11-01T00:00:00.000Z'
 const strokesOf = (count, from = 0.02, span = 0.95) => Array.from({ length: count }, (_, i) => ({
   color: '#1d4ed8', baseWidth: 3, pressureEnabled: false, brush: 'fineliner',
@@ -151,6 +198,8 @@ const ROUNDS = Number(process.env.HELD_ROUNDS || 5)
 // focus over and types the keys that came in between. Not one character may be lost.
 const MAX_LOST = Number(process.env.HELD_MAX_LOST || 0)
 const TYPED = process.env.HELD_TEXT || 'Zxqvbnmklpoi'
+// A save that has not landed yet (autosave pause, a loaded machine) is waited for; the next round starts from what is saved.
+const SAVE_WAIT_MS = 30_000
 try {
   const profile = await makeProfile('held', (p) => {
     fs.writeFileSync(path.join(p.vault, 'Lang.md'), `# Lang\n\n${Array.from({ length: 400 }, (_, i) => paragraph('Lang', i + 1)).join('\n\n')}\n`)
@@ -195,6 +244,7 @@ try {
     await sleep(1500)
     const clip = await page.evaluate(() => { const r = document.querySelector('.paper-view').getBoundingClientRect(); return { x: r.x, y: r.y } })
     const before = (await page.locator('.cm-content').innerText()).length
+    const savedBefore = await settledText(profile)
     // Switch, click into the text at once, type at once: no waiting for the picture or the editor.
     if (process.env.HELD_TRACE) await page.evaluate(() => {
       const t0 = performance.now(); window.__trace = []
@@ -210,7 +260,7 @@ try {
       window.__handoffT0 = t0
       if (window.__handoffProbe) return
       window.__handoffProbe = true
-      const describe = (event) => { const t = event.target; return `${t?.tagName}.${String(t?.className).slice(0, 12)} sel=${document.getSelection()?.rangeCount}${document.getSelection()?.anchorNode?.parentElement?.closest?.('.cm-content') ? '(in editor)' : '(outside)'} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 12)}` }
+      const describe = (event) => { const t = event.target; return `${t?.tagName}.${String(t?.className).slice(0, 12)} sel=${document.getSelection()?.rangeCount}${document.getSelection()?.anchorNode?.parentElement?.closest?.('.cm-content') ? '(in editor)' : '(outside)'} active=${document.activeElement?.tagName}.${String(document.activeElement?.className).slice(0, 12)} sheet=${document.querySelector('.paper-view[data-camera-restoring]') ? 'hidden' : 'shown'}` }
       window.addEventListener('keydown', (event) => { window.__handoffTrace.push(`${Math.round(performance.now())}ms keydown ${event.key} ${describe(event)} prevented=${event.defaultPrevented}`) }, false)
       window.addEventListener('pointerdown', (event) => { const e = event.target; window.__handoffTrace.push(`${Math.round(performance.now())}ms pointerdown ${event.clientX},${event.clientY} on ${e?.tagName}.${String(e?.className).slice(0, 20)} stack=${document.elementsFromPoint(event.clientX, event.clientY).slice(0, 5).map((n) => `${n.tagName}.${String(n.className).slice(0, 14)}`).join('>')} editor=${(() => { const b = document.querySelector('.cm-editor')?.getBoundingClientRect(); return b ? [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] : null })()} lines=${document.querySelectorAll('.cm-line').length}`) }, true)
       window.addEventListener('beforeinput', (event) => window.__handoffTrace.push(`${Math.round(performance.now())}ms beforeinput ${event.data}`), true)
@@ -227,7 +277,8 @@ try {
     await page.mouse.click(line.x, line.y)
     // Different letters every round (so text typed in an earlier round cannot be mistaken for this one).
     const word = [...TYPED].map((character, index) => String.fromCharCode(97 + ((character.charCodeAt(0) + round * 5 + index * 7) % 26))).join('')
-    await page.keyboard.type(word, { delay: 15 })
+    await page.keyboard.type(word, { delay: Number(process.env.HELD_KEY_DELAY || 15) })
+    const typedAt = Date.now()
     await sleep(4000)
     if (process.env.HELD_TRACE) console.log('TRACE', JSON.stringify(await page.evaluate(() => window.__trace), null, 1))
     const text = await page.locator('.cm-content').innerText()
@@ -244,8 +295,57 @@ try {
     const inPrevious = [...word].reduce((n, _c, i) => (previous.includes(word.slice(0, i + 1)) ? i + 1 : n), 0)
     const inNew = [...word].reduce((n, _c, i) => (text.includes(word.slice(word.length - i - 1)) ? i + 1 : n), 0)
     const lost = Math.max(0, word.length - inPrevious - inNew)
-    if (lost > 0) console.log('HANDOFF TRACE', JSON.stringify(await page.evaluate(() => window.__handoffTrace), null, 1))
-    ok(`typing right after the switch, round ${round}: ${MAX_LOST === 0 ? 'no' : `at most ${MAX_LOST}`} typed character lost`, lost <= MAX_LOST, `${inPrevious} of ${word.length} characters in the previous note, ${inNew} in the new one (${lost} lost${inPrevious + inNew < word.length ? `: "${word.slice(inPrevious, word.length - inNew)}" in neither` : ''})`)
+    const handoff = await page.evaluate(() => window.__handoffTrace)
+    if (lost > 0 || process.env.HELD_SHOW_TRACE) console.log('HANDOFF TRACE', JSON.stringify(handoff, null, 1))
+    // Keys that came in while the new note's sheet was still hidden (where the browser used to drop them).
+    const whileHidden = handoff.filter((entry) => / keydown .*sheet=hidden/u.test(entry)).length
+    ok(`typing right after the switch, round ${round}: ${MAX_LOST === 0 ? 'no' : `at most ${MAX_LOST}`} typed character lost`, lost <= MAX_LOST, `${inPrevious} of ${word.length} characters in the previous note, ${inNew} in the new one (${lost} lost${inPrevious + inNew < word.length ? `: "${word.slice(inPrevious, word.length - inNew)}" in neither` : ''}; ${whileHidden} typed while the sheet was hidden)`)
+    // On disk, after the saves: what the two notes gained together is exactly the typed word, every character once (none
+    // lost, none typed twice), and nothing else changed.
+    let saved = null
+    // When each note's part first showed on disk, counted from the last key.
+    const landed = { previous: null, next: null }
+    const since = (at) => (at === null ? 'not yet' : `${((at - typedAt) / 1000).toFixed(1)} s`)
+    const savedOnce = () => saved && saved.inPrevious !== null && saved.inNew !== null && (MAX_LOST > 0 || sameLetters(saved.inPrevious + saved.inNew, word))
+    await until(async () => {
+      const now = await savedText(profile)
+      saved = { inPrevious: insertedText(savedBefore.lang, now.lang), inNew: insertedText(savedBefore.tinte, now.tinte) }
+      if (landed.previous === null && saved.inPrevious) landed.previous = Date.now()
+      if (landed.next === null && saved.inNew) landed.next = Date.now()
+      return savedOnce()
+    }, SAVE_WAIT_MS)
+    if (!savedOnce()) console.log('SAVE DIAGNOSTICS', await saveDiagnostics(page, profile.vault))
+    ok(`typing right after the switch, round ${round}: saved on disk, every typed character exactly once`, savedOnce(), `typed "${word}"; the previous note gained ${saved?.inPrevious === null ? 'a change that is not one insertion' : `"${saved?.inPrevious}"`} (on disk after ${since(landed.previous)}), the new one ${saved?.inNew === null ? 'a change that is not one insertion' : `"${saved?.inNew}"`} (after ${since(landed.next)})`)
+  }
+  // The rounds above lost a key now and then on CI (1 in about 20): the first key after the new editor mounted, in the frame or
+  // two where the note's sheet is still hidden until its remembered camera has landed (PaperView, data-camera-restoring). It
+  // was `visibility: hidden` then: the editor had the focus and a selection, but Chromium inserts text only at a visible caret
+  // and dropped the key without a beforeinput (and soon takes the focus from an invisible editor). That moment is too short to
+  // hit on purpose: hold the sheet in its hidden state and type. Every character must arrive exactly once.
+  for (const [attempt, hiddenWord] of ['qhwvxs', 'jzkpmb', 'ycutlo'].entries()) {
+    const textLine = await page.evaluate(() => {
+      const view = document.querySelector('.paper-view').getBoundingClientRect()
+      const l = [...document.querySelectorAll('.cm-line')].find((n) => { const b = n.getBoundingClientRect(); return (n.textContent ?? '').length > 40 && b.y > view.y + 20 && b.bottom < view.bottom - 20 })
+      const b = l?.getBoundingClientRect()
+      return b ? { x: b.x + 80, y: b.y + b.height / 2 } : null
+    })
+    assert.ok(textLine, 'a text line of the ink note is on screen')
+    await page.mouse.click(textLine.x, textLine.y)
+    await sleep(300)
+    // The sheet of the editor that has the focus (the one the click went into).
+    const hidden = await page.evaluate(() => { const sheet = document.activeElement?.closest('.paper-view'); if (sheet) { window.__handoffTrace.length = 0; sheet.dataset.cameraRestoring = '1' } return Boolean(sheet) })
+    assert.ok(hidden, 'the click put the focus into the ink note\'s editor')
+    await page.keyboard.type(hiddenWord, { delay: 15 })
+    await page.evaluate(() => { for (const sheet of document.querySelectorAll('.paper-view[data-camera-restoring]')) delete sheet.dataset.cameraRestoring })
+    await sleep(800)
+    const after = await page.locator('.cm-content').innerText()
+    const found = after.split(hiddenWord).length - 1
+    let foundOnDisk = 0
+    const saveStarted = Date.now()
+    await until(async () => { foundOnDisk = (await savedText(profile)).tinte.split(hiddenWord).length - 1; return foundOnDisk === 1 }, SAVE_WAIT_MS)
+    if (foundOnDisk !== 1) console.log('SAVE DIAGNOSTICS', await saveDiagnostics(page, profile.vault))
+    if (found !== 1 || process.env.HELD_SHOW_TRACE) console.log('HIDDEN SHEET TRACE', JSON.stringify(await page.evaluate(() => window.__handoffTrace), null, 1))
+    ok(`typing while the sheet is hidden for its camera restore, attempt ${attempt + 1}: every character arrives exactly once, in the editor and on disk`, found === 1 && foundOnDisk === 1, `"${hiddenWord}" found ${found} times in the editor, ${foundOnDisk} times in the saved note (after ${((Date.now() - saveStarted) / 1000).toFixed(1)} s)`)
   }
   // A switch from a focused text note to a PDF mounts no text editor: single-key shortcuts of the PDF view must not be swallowed.
   await openFromTree(page, 'Buch')

@@ -1520,7 +1520,12 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .paper-view { position: relative; }
 /* A sheet held in the middle of the window does not pan sideways (paperView.ts). */
 .paper-view.unified-note-view[data-page-centred] { overflow-x: hidden; }
-.paper-view[data-camera-restoring] { visibility: hidden; }
+/* Not `visibility: hidden`: Chromium takes the focus away from an editor that becomes invisible and drops keys typed at an
+   invisible caret, so a key typed right after a note switch reached neither note. Fully transparent and click-through
+   (every part of the sheet, as `visibility: hidden` was) looks and hit-tests the same, while the new note's editor keeps
+   the focus and takes every key. */
+.paper-view[data-camera-restoring] { opacity: 0; }
+.paper-view[data-camera-restoring], .paper-view[data-camera-restoring] * { pointer-events: none !important; }
 /* Under CSS zoom a percentage resolves against the scroller *in zoomed units*
    (100% at 200% = half the viewport). With a bare 100% the sheet re-flowed
    narrower on every zoom step: the text column re-wrapped, PDF pages shrank
