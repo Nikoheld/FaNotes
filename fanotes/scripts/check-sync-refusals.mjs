@@ -235,6 +235,7 @@ try {
     const refusedTombstone = puts(mark).filter((request) => request.status === 409).length
     assert.ok(refusedTombstone >= 1 && refusedTombstone <= 2, `the refused upload stops (${refusedTombstone} refusals in 5 cycles)`)
     assert.equal(host.text('Tagebuch.md'), '# Tagebuch\n\nNeu angefangen.\n', 'the new note stays as written')
+    assert.ok(engine.getState().failed.some((item) => item.path === 'Tagebuch.md'), 'the note stays listed as not synced on every cycle')
     // It goes up again once it changes (here: long enough for the server to take it).
     host.put('Tagebuch.md', `# Tagebuch\n\n${'Neu angefangen, viel geschrieben. '.repeat(900)}\n`)
     mark = requests.length
@@ -285,6 +286,34 @@ try {
     mark = requests.length
     for (let cycle = 0; cycle < 3; cycle += 1) { await B.syncNow(); await engine.syncNow() }
     assert.equal(puts(mark).filter((request) => request.status === 409).length, 0, 'no refusal on later cycles')
+
+    // d) Refused over a tombstone (as in a), and then another device creates a note under that name: the note that only
+    //    ever existed here is kept as a conflict copy, never silently replaced.
+    host.put('Protokoll.md', `# Protokoll\n\n${'Alte Sitzung. '.repeat(900)}\n`)
+    await engine.syncNow()
+    await B.syncNow()
+    host.files.delete('Protokoll.md')
+    engine.markDeleted('Protokoll.md')
+    await engine.syncNow()
+    await B.syncNow()
+    assert.equal(hostB.text('Protokoll.md'), null, 'the delete reached the other device')
+    const onlyHere = '# Protokoll\n\nNur auf dem Laptop.\n'
+    host.put('Protokoll.md', onlyHere)
+    mark = requests.length
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await engine.syncNow()
+      assert.ok(engine.getState().failed.some((item) => item.path === 'Protokoll.md'), `the refused note is listed as not synced (cycle ${cycle + 1})`)
+    }
+    assert.ok(puts(mark, '').filter((request) => request.status === 409).length <= 2, 'no upload loop')
+    const fromTablet = `# Protokoll\n\n${'Neue Sitzung vom Tablet. '.repeat(900)}\n`
+    hostB.put('Protokoll.md', fromTablet)
+    await B.syncNow()
+    assert.equal(B.getState().status, 'idle', B.getState().error ?? '')
+    await engine.syncNow()
+    const kept = [...host.files.keys()].filter((path) => path !== 'Protokoll.md' && host.text(path) === onlyHere)
+    assert.equal(kept.length, 1, `the note that existed only here is kept as a conflict copy (${[...host.files.keys()].join(', ')})`)
+    assert.equal(host.text('Protokoll.md'), fromTablet, 'the other device\'s note takes the name')
+    assert.ok(engine.getState().conflicts.some((conflict) => conflict.path === 'Protokoll.md'), 'the conflict is listed')
     await B.logout()
     B.dispose()
     await engine.logout()

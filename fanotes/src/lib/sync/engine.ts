@@ -237,6 +237,7 @@ export const FANOTE_VIEW_MAX_AGE_MS = 60_000
 
 /** How often the same bytes from the same base are sent after the server refused them (409) without anything settling it. */
 const MAX_UPLOAD_REFUSALS = 2
+const TOMBSTONE_REFUSED_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.'
 const UPLOAD_REFUSED_MESSAGE = 'Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.'
 
 /** The per-file limit when the server has not told another one (`usage.maxFileBytes` of GET /account). */
@@ -1991,7 +1992,7 @@ export class SyncEngine {
   /** Legacy notes edited here that another device deleted (converted): kept back from the upload while their archive is here. */
   private readonly keptOverTombstone = new Set<string>()
   /** Uploads the server refused (409), by path: which bytes from which base, and how often. See `MAX_UPLOAD_REFUSALS`. */
-  private readonly uploadRefusals = new Map<string, { key: string; count: number }>()
+  private readonly uploadRefusals = new Map<string, { key: string; count: number; reason?: string }>()
   private formatHeldVanished = new Set<string>()
 
   /**
@@ -3338,7 +3339,7 @@ export class SyncEngine {
     const refusalKey = `${id}:${base?.revision ?? 0}:${sha256}`
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === refusalKey && refusals.count >= MAX_UPLOAD_REFUSALS) {
-      this.failures.set(entry.path, UPLOAD_REFUSED_MESSAGE)
+      this.failures.set(entry.path, refusals.reason ?? UPLOAD_REFUSED_MESSAGE)
       return 'held'
     }
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
@@ -3412,8 +3413,15 @@ export class SyncEngine {
           }
           if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard')
           // A new file here under the name of a note deleted on the server: the server keeps refusing a much shorter
-          // note in place of the deleted one. Kept here and not sent again until it changes (as for a tracked file).
-          if (current?.deleted) return this.keepBesideTombstone(entry, id, current.revision, raw)
+          // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
+          // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
+          // It stays listed as not synced, and the same bytes are not sent again until they change.
+          if (current?.deleted) {
+            this.uploadRefusals.set(entry.path, { key: refusalKey, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
+            this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
+            this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+            return 'skipped'
+          }
           return 'skipped'
         }
         if (current?.deleted) {
@@ -3524,7 +3532,7 @@ export class SyncEngine {
       mtimeMs: entry.mtimeMs,
       ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
     }
-    this.failures.set(entry.path, 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.')
+    this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
     this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
     return 'skipped'
   }
