@@ -63,7 +63,7 @@ fun MensaDishRow(menu: MensaMenu) {
                 }
                 Text(menu.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
             }
-            if (menu.description.isNotBlank()) Text(menu.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            if (menu.description.isNotBlank()) Text(menu.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
         }
         menu.studentPrice?.let { Text(t(R.string.mensa_student_price, mensaPrice(it)), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant) }
     }
@@ -164,8 +164,8 @@ private fun MensaDayCard(slot: MensaWeekSlot, today: LocalDate, lunch: LunchBrea
                 val main = glance.main
                 val price: @Composable () -> Unit = { main.studentPrice?.let { Text(mensaPrice(it), style = HeroAsideStyle, color = scheme.primary, maxLines = 1, softWrap = false) } }
                 val dish: @Composable ColumnScope.() -> Unit = {
-                    Text(main.name, style = MaterialTheme.typography.headlineMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    if (main.description.isNotBlank()) Text(main.description, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    Text(main.name, style = MaterialTheme.typography.headlineMedium)
+                    if (main.description.isNotBlank()) Text(main.description, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                 }
                 if (isLargeText()) Column(Modifier.fillMaxWidth().padding(top = 6.dp)) { dish(); price() }
                 else Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Column(Modifier.weight(1f), content = dish); price() }
@@ -190,9 +190,9 @@ private fun MensaOtherDish(menu: MensaMenu, modifier: Modifier = Modifier) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (menu.label.isNotBlank()) KitChip(menu.label, labelTone(menu.label).takeIf { it == KitTone.Success } ?: KitTone.Neutral, ChipStyle.Soft)
-                Text(menu.name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(menu.name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), modifier = Modifier.weight(1f, fill = false))
             }
-            if (menu.description.isNotBlank()) Text(menu.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (menu.description.isNotBlank()) Text(menu.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         menu.studentPrice?.let { Text(mensaPrice(it), style = TimeStyle.copy(fontSize = 20.sp), maxLines = 1, softWrap = false) }
     }
@@ -213,13 +213,15 @@ private fun MensaRestOfWeek(rest: List<MensaWeekSlot>, today: LocalDate, onSelec
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     DateTile(slot.date.dayOfMonth.toString(), formatSchoolDate(slot.date, "EEE").trimEnd('.'), size = 46.dp)
                     Column(Modifier.weight(1f)) {
-                        Text(glance.main.name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(glance.main.name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp))
                         if (isLargeText()) glance.main.studentPrice?.let { Text(mensaPrice(it), style = TimeStyle.copy(fontSize = 18.sp), maxLines = 1) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val more = if (others.size == 1) t(R.string.mensa_tile_one_more, others[0].name) else if (others.size > 1) tp(R.plurals.mensa_tile_more, others.size, others.size) else ""
-                            glance.vegi?.let { vegi -> if (vegi.label.isNotBlank()) KitChip(vegi.label, KitTone.Success, ChipStyle.Soft) }
-                            Text(listOf(glance.vegi?.name ?: glance.main.description, more).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        }
+                        val vegi = glance.vegi
+                        if (vegi != null) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (vegi.label.isNotBlank()) KitChip(vegi.label, KitTone.Success, ChipStyle.Soft)
+                            Text(mensaDishText(vegi, glance.main), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
+                        } else if (glance.main.description.isNotBlank()) Text(glance.main.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        val more = if (others.size == 1) t(R.string.mensa_tile_one_more, mensaDishText(others[0])) else if (others.size > 1) tp(R.plurals.mensa_tile_more, others.size, others.size) else ""
+                        if (more.isNotBlank()) Text(more, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                     }
                     if (!isLargeText()) glance.main.studentPrice?.let { Text(mensaPrice(it), style = TimeStyle.copy(fontSize = 20.sp), maxLines = 1, softWrap = false) }
                 }

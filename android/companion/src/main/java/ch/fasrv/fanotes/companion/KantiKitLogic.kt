@@ -235,6 +235,23 @@ data class MensaGlance(val main: MensaMenu, val vegi: MensaMenu?, val more: Int)
 private fun MensaMenu.isVegi(): Boolean = label.contains("vegi", true) || label.contains("vegan", true) || label.contains("veget", true)
 private fun MensaMenu.isSide(): Boolean = label.contains("salat", true) || label.contains("salad", true)
 
+/**
+ * The whole dish in one line: name plus description, so a tile shows everything the Mensa lists. A description that
+ * starts lower case continues the name ("Hörnligratin mit Wintergemüse"), otherwise it follows after a comma. The
+ * student price is added when it differs from [main]'s, so a tile that shows one price never hides another.
+ */
+fun mensaDishText(menu: MensaMenu, main: MensaMenu? = null): String {
+    val description = menu.description.trim()
+    val text = when {
+        description.isEmpty() -> menu.name.trim()
+        menu.name.isBlank() -> description
+        description.first().isLowerCase() -> "${menu.name.trim()} $description"
+        else -> "${menu.name.trim()}, $description"
+    }
+    val price = menu.studentPrice
+    return if (main != null && price != null && price != main.studentPrice) "$text · ${ch.fasrv.fanotes.schulnetz.mensaPrice(price)}" else text
+}
+
 fun mensaGlance(menus: List<MensaMenu>): MensaGlance? {
     if (menus.isEmpty()) return null
     val main = menus.firstOrNull { !it.isSide() } ?: menus.first()

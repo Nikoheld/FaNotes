@@ -174,6 +174,17 @@ class KantiKitLogicTest {
         assertNull(mensaGlance(emptyList()))
     }
 
+    @Test fun mensaDishTextShowsTheWholeVegiDish() {
+        val main = MensaMenu("Spaghetti Bolognese", "mit Parmesan", "Daily", 11.5, 8.5)
+        // A lower-case description continues the name, a capitalised one follows after a comma; nothing is cut.
+        assertEquals("Hörnligratin mit Wintergemüse und Käsesauce", mensaDishText(MensaMenu("Hörnligratin", "mit Wintergemüse und Käsesauce", "Vegi", 11.5, 8.5), main))
+        assertEquals("Ungarisches Kartoffelgulasch, Griechischer Joghurt und Menüsalat", mensaDishText(MensaMenu("Ungarisches Kartoffelgulasch", "Griechischer Joghurt und Menüsalat", "Vegi", 11.5, 8.5), main))
+        assertEquals("als Vegivariante", mensaDishText(MensaMenu("als Vegivariante", "", "Vegi", null, null), main))
+        // A different student price is shown, so the tile never hides it.
+        assertEquals("Linsen-Dal, Basmatireis · ${ch.fasrv.fanotes.schulnetz.mensaPrice(7.5)}", mensaDishText(MensaMenu("Linsen-Dal", "Basmatireis", "Vegi", 10.0, 7.5), main))
+        assertEquals("Linsen-Dal, Basmatireis", mensaDishText(MensaMenu("Linsen-Dal", "Basmatireis", "Vegi", 10.0, 7.5)))
+    }
+
     @Test fun weakestCourseNeedsFourAndAHalf() {
         fun m(mark: Double, w: Double) = ch.fasrv.fanotes.schulnetz.WeightedMark(mark, w)
         fun course(id: String, label: String, marks: List<ch.fasrv.fanotes.schulnetz.WeightedMark>): ch.fasrv.fanotes.schulnetz.CourseSummary {
