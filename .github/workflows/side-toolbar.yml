@@ -44,7 +44,12 @@ jobs:
         working-directory: .
       - run: npm ci --no-audit --no-fund --ignore-scripts
       - run: npm install --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
-      - run: npx playwright-core install --with-deps chromium
+      - name: Browser (the runner's Chrome)
+        # The runner's Google Chrome (installed with its libraries) instead of `playwright-core install --with-deps`: that ran
+        # apt-get update, which failed the job whenever a third-party apt source answered 403 (packages.microsoft.com,
+        # 2026-12-11). Playwright's own Chromium (no apt) only where the image has no Chrome.
+        run: |
+          if chrome="$(command -v google-chrome)"; then echo "FANOTES_CHROMIUM=$chrome" >> "$GITHUB_ENV"; else npx playwright-core install chromium; fi
       - run: node scripts/stage-main-i18n.cjs
       - run: npm run check:side-toolbar
         env:

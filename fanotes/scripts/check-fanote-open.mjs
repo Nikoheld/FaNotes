@@ -261,7 +261,7 @@ await test('installer.nsh: "Inhalt anzeigen" verb is written and removed', () =>
 
 await test('Linux packaging: .desktop MimeType, PKGBUILD install, mime XML identical everywhere', () => {
   const desktop = readFileSync(path.join(root, 'packaging', 'fanotes.desktop'), 'utf8')
-  assert.match(desktop, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/html;$/mu)
+  assert.match(desktop, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
   assert.match(desktop, / %U$/mu)
   const xml = readFileSync(path.join(root, 'packaging', 'fanotes-fanote.xml'), 'utf8')
   assert.equal(xml, open.MIME_XML, 'the string the app writes is the packaged file')

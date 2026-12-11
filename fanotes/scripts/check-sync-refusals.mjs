@@ -213,6 +213,17 @@ try {
     const views = await Promise.all([engine.fanoteFormatState(), engine.fanoteFormatState(), engine.fanoteFormatState()])
     assert.equal(formatGets(fresh), 1, 'requests in flight are shared')
     assert.equal(new Set(views.map((item) => item.state)).size, 1)
+    // A cycle that starts, fetches and moves on within one millisecond asks once too (CI 2026-12-11: the pass took its
+    // own answer, 0 ms old, for one from before it and asked again). The clock stands still for this cycle.
+    await sleep(5)
+    const stillMark = requests.length
+    const realNow = Date.now
+    const still = realNow()
+    Date.now = () => still
+    try {
+      await Promise.all([controller.maybeStart(), controller.updateNotePolicy()])
+    } finally { Date.now = realNow }
+    assert.equal(formatGets(stillMark), 1, `one GET /formats/fanote for a cycle within one millisecond (${formatGets(stillMark)})`)
     await engine.logout()
     engine.dispose()
   }

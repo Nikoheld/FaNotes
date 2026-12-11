@@ -3342,6 +3342,7 @@
   "ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.": "Gli ExpressKeys visibili solo al driver Wacom continui a impostarli in Wacom Center.",
   "Externe Fassung laden": "Carica la versione esterna",
   "Externe Inhalte blockiert": "Contenuti esterni bloccati",
+  "Externe Inhalte nicht geladen: {p1}": "Contenuti esterni non caricati: {p1}",
   "Externe Ordner bleiben auf diesem Gerät und werden nicht synchronisiert.": "Le cartelle esterne restano su questo dispositivo e non vengono sincronizzate.",
   "Fach": "Materia",
   "Fach auf oberster Ebene anlegen": "Crea una materia al livello superiore",
