@@ -17,8 +17,16 @@ export type SchoolSubjectEntry = {
 
 export type SchoolSubjectsDoc = { version: 1, subjects: Record<string, SchoolSubjectEntry> }
 
-/** Same rule as school-subjects.cjs subjectKey (and the Kanti+ contract). */
-export const subjectKey = (name: string) => String(name ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/gu, '').replace(/[^a-z0-9]+/gu, ' ').trim()
+/**
+ * The shared key of a subject name (fanotes/docs/KANTI_SUBJECTS.md; same as school-subjects.cjs): trim, Unicode NFKD, strip combining
+ * marks, lower case, collapse whitespace. "Französisch" and "franzosisch" give the same key.
+ */
+export const subjectKey = (name: string) => String(name ?? '').trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
+
+/** A stored folder as a vault-relative path: "/" separators, no leading or trailing slash, no empty parts; '' if none. */
+export const normalizeFolderPath = (value: unknown) => (typeof value === 'string'
+  ? value.replace(/\\/gu, '/').split('/').map((part) => part.trim()).filter(Boolean).join('/')
+  : '')
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -28,13 +36,15 @@ export const emptySubjects = (): SchoolSubjectsDoc => ({ version: 1, subjects: {
 export const parseSubjectsDoc = (raw: unknown): SchoolSubjectsDoc => {
   const doc = emptySubjects()
   if (!isObject(raw) || !isObject(raw.subjects)) return doc
-  for (const [key, value] of Object.entries(raw.subjects)) {
-    if (!isObject(value) || !key) continue
+  for (const [rawKey, value] of Object.entries(raw.subjects)) {
+    const key = subjectKey(rawKey)
+    if (!isObject(value) || !key || key === '__proto__') continue
     doc.subjects[key] = {
       ...value,
       name: typeof value.name === 'string' ? value.name : key,
-      codes: Array.isArray(value.codes) ? value.codes.filter((code): code is string => typeof code === 'string') : [],
-      folder: typeof value.folder === 'string' && value.folder ? value.folder : null,
+      codes: Array.isArray(value.codes) ? value.codes.filter((code): code is string => typeof code === 'string').map((code) => code.trim()).filter(Boolean) : [],
+      // Tolerant on read: "Mathe/", "/Mathe" and "Schule\\Mathe" all name a folder.
+      folder: normalizeFolderPath(value.folder) || null,
       source: value.source === 'user' ? 'user' : 'auto',
       updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
     }

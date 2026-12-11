@@ -69,7 +69,7 @@ const fixture = JSON.parse(readFileSync(join(appRoot, 'scripts', 'fixtures', 'me
 await check('merge vectors: the TypeScript merge gives the shared expected bytes', () => {
   assert.ok(fixture.vectors.length >= 25)
   for (const vector of fixture.vectors) {
-    const out = meta.mergeMetaJson(vector.base === null ? null : encoder.encode(vector.base), encoder.encode(vector.local), encoder.encode(vector.remote), vector.tie)
+    const out = meta.mergeMetaJson(vector.base === null ? null : encoder.encode(vector.base), encoder.encode(vector.local), encoder.encode(vector.remote), vector.tie, vector.path)
     assert.equal(out ? decoder.decode(out) : null, vector.expected, vector.name)
     const canonical = meta.canonicalMetaBytes(encoder.encode(vector.local))
     assert.equal(canonical ? decoder.decode(canonical) : null, vector.canonicalLocal, `${vector.name} (canonical)`)

@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type K
 import { AlertTriangle, ChevronLeft, ChevronRight, Eye, EyeOff, ExternalLink, FolderTree, GraduationCap, RefreshCw, Settings, WifiOff } from 'lucide-react'
 import { getUiDateLocale, uiFormat, uiText } from '../i18n'
 import { courseSummaries, overallAverage, type CourseSummary } from '../lib/schulnetz/grades'
-import { clock, lessonsOn, mondayOf, addDays, upcomingExams, weekBounds, weekGrid, EXAM_LOOKAHEAD_DAYS, type KantiLesson } from '../lib/schulnetz/kantiView'
+import { clock, lessonsOn, mondayOf, addDays, tasksByLesson, upcomingExams, weekBounds, weekGrid, EXAM_LOOKAHEAD_DAYS, type KantiLesson, type LessonTask } from '../lib/schulnetz/kantiView'
+import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown } from '../lib/homeworkStore'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { zurichToday } from '../lib/schulnetz/useSchoolSync'
 import { kantiWebUrl } from '../lib/schulnetz/schoolNotes'
@@ -54,7 +55,7 @@ const shortDay = (day: string) => new Intl.DateTimeFormat(getUiDateLocale(), { w
 const dateOnly = (day: string) => new Intl.DateTimeFormat(getUiDateLocale(), { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(utcNoon(day))
 const round2 = (value: number) => String(Math.round(value * 100) / 100)
 
-function LessonLine({ lesson, onOpen, exam = false }: { lesson: KantiLesson, onOpen?: (lesson: KantiLesson) => void, exam?: boolean }) {
+function LessonLine({ lesson, onOpen, exam = false, tasks = [] }: { lesson: KantiLesson, onOpen?: (lesson: KantiLesson) => void, exam?: boolean, tasks?: LessonTask[] }) {
   const label = lesson.state ? stateText(lesson.state) : ''
   const people = lesson.substitute ? lesson.substitute : lesson.teachers.join(', ')
   return (
@@ -66,20 +67,39 @@ function LessonLine({ lesson, onOpen, exam = false }: { lesson: KantiLesson, onO
           <small>{[lesson.room, people].filter(Boolean).join(' · ')}</small>
         </span>
         {label ? <span className="cal-badge">{label}</span> : null}
+        {tasks.length ? <span className="cal-badge" data-testid="kanti-lesson-tasks" title={tasks.map((task) => task.title).join('\n')}>{uiFormat('Aufgaben: {p1}', 'Tasks: {p1}', { p1: tasks.length })}</span> : null}
       </button>
     </li>
   )
+}
+
+/** Open tasks of Hausaufgaben.md (read once per mount; an unreadable file shows none and is never written here). */
+function useHomeworkTasks(): LessonTask[] {
+  const [tasks, setTasks] = useState<LessonTask[]>([])
+  useEffect(() => {
+    let live = true
+    const api = typeof window === 'undefined' ? undefined : window.fanotes
+    if (!api?.readFile) return undefined
+    api.readFile(HOMEWORK_NOTE_PATH).then((text) => {
+      const loaded = loadHomeworkMarkdown(text)
+      if (live && loaded.ok) setTasks(loaded.document.tasks)
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
+  return tasks
 }
 
 function Today({ today, onOpenLesson, onOpenExam }: { today: string, onOpenLesson: (lesson: KantiLesson) => void, onOpenExam: (exam: KantiLesson) => void }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const lessons = useMemo(() => lessonsOn(school.snapshot, today), [school.snapshot, today])
   const exams = useMemo(() => upcomingExams(school.snapshot, today, EXAM_LOOKAHEAD_DAYS), [school.snapshot, today])
+  const homework = useHomeworkTasks()
+  const tasks = useMemo(() => tasksByLesson(homework, lessons), [homework, lessons])
   return (
     <div className="kanti-pane">
       <section aria-label="Heute">
         <h3>{dayLabel(today)}</h3>
-        {lessons.length ? <ul className="kanti-list">{lessons.map((lesson) => <LessonLine key={lesson.key} lesson={lesson} onOpen={onOpenLesson} />)}</ul> : <p className="kanti-empty">Heute kein Unterricht.</p>}
+        {lessons.length ? <ul className="kanti-list">{lessons.map((lesson) => <LessonLine key={lesson.key} lesson={lesson} onOpen={onOpenLesson} tasks={tasks.get(lesson.key)} />)}</ul> : <p className="kanti-empty">Heute kein Unterricht.</p>}
       </section>
       <section aria-label="Prüfungen in den nächsten 14 Tagen">
         <h3>Prüfungen in den nächsten 14 Tagen</h3>

@@ -17,6 +17,7 @@ const pretty = (value) => `${JSON.stringify(value, null, 2)}\n`
 const compact = (value) => JSON.stringify(value)
 const LATER = { localMtimeMs: 2000, remoteMtimeMs: 1000, localDevice: 'a', remoteDevice: 'b' }
 const EARLIER = { localMtimeMs: 1000, remoteMtimeMs: 2000, localDevice: 'a', remoteDevice: 'b' }
+const SUBJECTS = '.fanotes/schulnetz/subjects.json'
 const SAME_TIME_LOCAL_DEVICE_BIGGER = { localMtimeMs: 1000, remoteMtimeMs: 1000, localDevice: 'z', remoteDevice: 'b' }
 const SAME_TIME_REMOTE_DEVICE_BIGGER = { localMtimeMs: 1000, remoteMtimeMs: 1000, localDevice: 'a', remoteDevice: 'b' }
 
@@ -65,19 +66,24 @@ const cases = [
   ['toolbar: two new profiles, ids and surfaces of a newer version are kept', pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item'] } } } } }), pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item', 'bold'] } } }, pa: { name: 'Mathe' } } }), pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item'] }, future: { order: ['x', 'y'] } } }, pb: { name: 'Sprachen' } } }), LATER],
   ['toolbar: one device turns the automatic subject profiles off, the other edits a built-in subject profile (override) and keeps a future field', pretty({ version: 1 }), pretty({ version: 1, autoSubjects: false }), pretty({ version: 1, futureFlag: { a: 1 }, profiles: { 'builtin:math': { name: 'Mathematik', updatedAt: T3, surfaces: { ink: { more: ['ruler'] } } } }, folders: { Mathe: { profile: 'builtin:math', updatedAt: T3 } } }), LATER],
   ['toolbar: no base (first sync of the second desktop): union of profiles and folders', null, pretty({ version: 1, default: { surfaces: { pdf: { hidden: ['rotate'] } } }, folders: { Mathe: { profile: 'p1' } } }), pretty({ version: 1, profiles: { p1: { name: 'Mathe' } }, folders: { Physik: { profile: 'p1' } } }), LATER],
+  // `.fanotes/schulnetz/subjects.json` (shared with Kanti+): per subject key, the newer updatedAt wins; never a conflict copy.
+  ['subjects: two devices map different subjects', pretty({ version: 1, subjects: { mathematik: { name: 'Mathematik', codes: ['M4a'], folder: null, source: 'auto', updatedAt: T1 } } }), pretty({ version: 1, subjects: { mathematik: { name: 'Mathematik', codes: ['M4a'], folder: 'Mathe', source: 'user', updatedAt: T2 } } }), pretty({ version: 1, subjects: { mathematik: { name: 'Mathematik', codes: ['M4a'], folder: null, source: 'auto', updatedAt: T1 }, deutsch: { name: 'Deutsch', codes: [], folder: 'Deutsch', source: 'user', updatedAt: T3 } } }), LATER, SUBJECTS],
+  ['subjects: both map the same subject, the newer updatedAt wins over the newer file; unknown fields of both stay', pretty({ version: 1, subjects: { physik: { name: 'Physik', codes: [], folder: null, source: 'auto', updatedAt: T1 } } }), pretty({ version: 1, localOnly: true, subjects: { physik: { name: 'Physik', codes: ['PH'], folder: 'Physik', source: 'user', updatedAt: T2, color: '#123456' } } }), pretty({ version: 1, kantiFuture: { a: 1 }, subjects: { physik: { name: 'Physik', codes: [], folder: 'Naturwissenschaften/Physik', source: 'user', updatedAt: T3, kantiIcon: 'atom' } } }), LATER, SUBJECTS],
+  ['subjects: same updatedAt, the usual device rule decides', null, compact({ version: 1, subjects: { bio: { name: 'Bio', folder: 'Bio', source: 'user', updatedAt: T2 } } }), compact({ version: 1, subjects: { bio: { name: 'Bio', folder: 'Biologie', source: 'user', updatedAt: T2 } } }), SAME_TIME_LOCAL_DEVICE_BIGGER, SUBJECTS],
+  ['subjects: a broken local file never becomes a conflict copy', null, '{"version":1,"subjects":', pretty({ version: 1, subjects: { bio: { name: 'Bio', folder: 'Bio', source: 'user', updatedAt: T2 } } }), LATER, SUBJECTS],
 ]
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
-const vectors = cases.map(([name, base, local, remote, tie]) => {
-  const out = mergeMetaJson(base === null ? null : encoder.encode(base), encoder.encode(local), encoder.encode(remote), tie)
+const vectors = cases.map(([name, base, local, remote, tie, path]) => {
+  const out = mergeMetaJson(base === null ? null : encoder.encode(base), encoder.encode(local), encoder.encode(remote), tie, path)
   const canonical = canonicalMetaBytes(encoder.encode(local))
-  return { name, base, local, remote, tie, expected: out ? decoder.decode(out) : null, canonicalLocal: canonical ? decoder.decode(canonical) : null }
+  return { name, ...(path ? { path } : {}), base, local, remote, tie, expected: out ? decoder.decode(out) : null, canonicalLocal: canonical ? decoder.decode(canonical) : null }
 })
 const policyPaths = [
   '.fanotes/folder-colors.json', '.fanotes/file-colors.json', '.fanotes/subject-books.json', '.fanotes/toolbar.json', '.fanotes/recognition-model.json',
   '.fanotes/onenote/imports.json', '.fanotes/stats/device-1.json', '.fanotes/schulnetz/desk.json', '.fanotes/schulnetz/grade-book.json',
-  '.fanotes/schulnetz/hidden-lessons.json', '.fanotes/schulnetz/connections/slot-2/colors.json',
+  '.fanotes/schulnetz/hidden-lessons.json', '.fanotes/schulnetz/subjects.json', '.fanotes/schulnetz/connections/slot-2/colors.json',
   '.fanotes/schulnetz/snapshot.json', '.fanotes/schulnetz/lease.json', '.fanotes/schulnetz/link.json', '.fanotes/schulnetz/connections/slot-2/snapshot.json',
   '.fanotes/page-text/0123456789abcdef0123456789abcdef.json', '.fanotes/pdf-ocr/0123456789abcdef0123456789abcdef.json',
   '.fanotes/assets/ink-1.png', '.fanotes/assets/ink-1.PNG', '.fanotes/assets/ink-1.json', '.fanotes/assets/onenote/bild.png',

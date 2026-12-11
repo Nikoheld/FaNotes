@@ -24,7 +24,7 @@ export type HomeworkTask = {
 
 export type HomeworkLessonLink = { subject: string; start: string; key?: string }
 
-const sanitizeLessonLink = (value: unknown): HomeworkLessonLink | undefined => {
+export const sanitizeLessonLink = (value: unknown): HomeworkLessonLink | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : ''
@@ -285,7 +285,7 @@ const newerTimestamp = (left: string, right: string) => {
 
 export const mergeHomeworkFromRemote = (
   local: HomeworkDocument,
-  remoteTasks: HomeworkTask[],
+  remoteTasks: Array<Omit<HomeworkTask, 'lesson'> & { lesson?: HomeworkLessonLink | null }>,
 ): HomeworkDocument => {
   const published = new Set(sanitizePublishedIds(local.publishedIds) ?? [])
   const localById = new Map(local.tasks.map((task) => [task.id, task]))
@@ -306,9 +306,15 @@ export const mergeHomeworkFromRemote = (
       }
     }
     const current = localById.get(remote.id)
-    const winner = current && newerTimestamp(current.updatedAt, remote.updatedAt) ? current : remote
-    // The published API list does not carry the lesson link (Kanti+ contract P2): a newer server copy keeps the local one.
-    merged.push(!winner.lesson && current?.lesson ? { ...winner, lesson: current.lesson } : winner)
+    if (current && newerTimestamp(current.updatedAt, remote.updatedAt)) {
+      merged.push(current)
+      continue
+    }
+    // The newer server copy wins, its lesson link too (Kanti+ contract P2): a link it carries replaces the local one
+    // and `lesson: null` clears it. Only a copy without the field (today's API list has none) keeps the local link.
+    const { lesson: remoteLesson, ...remoteRest } = remote
+    const lesson = remoteLesson !== undefined ? sanitizeLessonLink(remoteLesson) : current?.lesson
+    merged.push(lesson ? { ...remoteRest, lesson } : remoteRest)
   }
   for (const localTask of local.tasks) {
     if (seen.has(localTask.id)) continue

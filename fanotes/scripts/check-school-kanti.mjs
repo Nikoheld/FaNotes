@@ -174,6 +174,13 @@ try {
     const require = (await import('node:module')).createRequire(import.meta.url)
     const cjs = require(join(root, 'electron', 'school-subjects.cjs'))
     assert.equal(subjects.subjectKey('  Französisch  Grundlagenfach '), 'franzosisch grundlagenfach')
+    assert.equal(subjects.subjectKey('Französisch'), subjects.subjectKey('franzosisch'), 'P1 (a): accents fold away')
+    assert.equal(subjects.subjectKey('Mathematik\u00a0(GF)\t'), 'mathematik (gf)', 'P1 (a): only whitespace collapses; other characters stay')
+    assert.equal(subjects.subjectKey('Ｐhysik'), 'physik', 'P1 (a): NFKD folds compatibility forms')
+    assert.equal(cjs.subjectKey('Französisch\u0301 '), subjects.subjectKey('Französisch'), 'P1 (a): main and renderer fold alike')
+    assert.equal(subjects.parseSubjectsDoc({ subjects: { 'Französisch': { folder: '/Sprachen\\Franz/', codes: [' F2a '] } } }).subjects.franzosisch.folder, 'Sprachen/Franz', 'P1 (b): a folder path is normalised on read')
+    assert.deepEqual(subjects.parseSubjectsDoc({ subjects: { x: { codes: [' F2a ', ''] } } }).subjects.x.codes, ['F2a'], 'P1 (d): codes compare after trim')
+    assert.equal(Object.getPrototypeOf(subjects.parseSubjectsDoc(JSON.parse('{"subjects":{"__proto__":{"folder":"A"}}}')).subjects), Object.prototype)
     assert.equal(cjs.subjectKey('Französisch Grundlagenfach'), subjects.subjectKey('Französisch Grundlagenfach'), 'both sides fold the key alike')
     const doc = subjects.parseSubjectsDoc({ version: 1, subjects: {
       mathematik: { name: 'Mathematik', codes: ['M4a'], folder: 'Schule/Mathe-Hefte', source: 'user', updatedAt: '2026-12-01T00:00:00Z', kantiColor: '#123456' },
@@ -193,7 +200,7 @@ try {
     assert.deepEqual(subjects.snapshotSubjects(base).map((s) => s.name), ['Deutsch', 'Mathe', 'Physik'])
     // main-process side: normalize, rename/move, trash, hostile input
     const parsed = cjs.parseSubjects(JSON.stringify({ subjects: { 'Mathé': { folder: 'Mathe/', codes: ['M', 5, 'M'] }, x: { folder: '../out' }, y: { folder: '.fanotes/schulnetz' }, ['__proto__']: { folder: 'A' } }, extra: 1 }))
-    assert.deepEqual(Object.keys(parsed.subjects), ['mathe', 'x', 'y', 'proto'], 'a `__proto__` key folds to a plain key')
+    assert.deepEqual(Object.keys(parsed.subjects), ['mathe', 'x', 'y'], 'a `__proto__` key is dropped')
     assert.equal(Object.getPrototypeOf(parsed.subjects), Object.prototype)
     assert.equal(parsed.subjects.mathe.folder, 'Mathe')
     assert.deepEqual(parsed.subjects.mathe.codes, ['M'])
@@ -201,6 +208,8 @@ try {
     assert.equal(parsed.subjects.y.folder, null, 'no internal folder')
     assert.equal(parsed.extra, 1, 'unknown top-level fields stay')
     assert.equal(cjs.parseSubjects('{broken').version, 1)
+    assert.deepEqual(['{broken', '[]', '"x"', '', '  ', '{}'].map(cjs.isCorruptSubjectsText), [true, true, true, false, false, false], 'only text that is there and not a JSON object counts as corrupt')
+    assert.equal(cjs.corruptBackupName(new Date('2026-12-11T10:20:30.456Z')), 'subjects.json.corrupt-2026-12-11T10-20-30-456Z')
     const moved = cjs.retargetSubjectFolders({ subjects: { a: { folder: 'Schule/Mathe' }, b: { folder: 'Schule/Mathe/Algebra' }, c: { folder: 'Schule/Mathematik' } } }, 'Schule/Mathe', 'Mathe', new Date('2026-12-11T00:00:00Z'))
     assert.deepEqual(Object.values(moved.subjects).map((e) => e.folder), ['Mathe', 'Mathe/Algebra', 'Schule/Mathematik'], 'a rename moves the folder and below, not a sibling with the same prefix')
     assert.equal(moved.subjects.a.updatedAt, '2026-12-11T00:00:00.000Z', 'a moved entry is newer, so the sync merge takes it')
@@ -283,9 +292,14 @@ try {
     snap = { ...snap, revision: 3, grades: [...snap.grades, grade('c2', 'Latein', 5.5), grade('c3', 'Chemie', 6)], exams: [...base.exams, exam('e9', '2026-12-18', 'Mathe')] }
     await sync.refresh({ force: true })
     assert.equal(notes.length, 2, 'the catch-up sends one notification')
-    assert.equal(notes[1].target, 'kanti:today')
+    assert.equal(notes[1].target, 'kanti:grades', 'new grades: a click opens Noten')
     assert.equal(notes[1].tag, 'catch-up')
-    assert.match(notes[1].body, /^2 (Noten|grades), 1 (Prüfungen|exams)$/u, notes[1].body)
+    assert.match(notes[1].body, /^2 (neue Noten|new grades), 1 (Prüfung|exam)$/u, notes[1].body)
+    const one = messages.catchUpNotification([gradeAlert], { ...prefs, showGrade: true }, 1)
+    assert.ok(one.body.includes(gradeAlert.subject) && !one.body.includes(String(gradeAlert.mark)), `one grade names its subject, never its value: ${one.body}`)
+    const lessonsOnly = messages.catchUpNotification([{ kind: 'lesson-cancelled', key: 'l', subject: 'Mathe', when: '2026-12-08T08:00', detail: '', mark: null }], prefs, 1)
+    assert.match(lessonsOnly.body, /^1 (Stundenplanänderung|timetable change)$/u)
+    assert.equal(lessonsOnly.target, 'kanti:today')
     assert.ok(!JSON.stringify(notes[1]).includes('5.5') && !/Latein|Chemie/u.test(JSON.stringify(notes[1])), 'the summary names no subject and no value')
     assert.equal(messages.catchUpNotification([gradeAlert], { ...prefs, grades: false }, 1), null, 'a muted family is not counted')
     const require = (await import('node:module')).createRequire(import.meta.url)
@@ -295,7 +309,7 @@ try {
     await bridge.schoolNotify(null, { title: 'x', body: '', target: 'kanti:evil', tag: 't' })
     const targets = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line).target)
     fs.rmSync(logFile, { force: true })
-    assert.deepEqual(targets, ['kanti:today', 'calendar'], 'the bridge lets a Kanti+ section through, nothing else')
+    assert.deepEqual(targets, ['kanti:grades', 'calendar'], 'the bridge lets a Kanti+ section through, nothing else')
   }
 
   // P2: a homework task keeps its lesson link through parse, serialize and the merge with the published list
@@ -309,6 +323,10 @@ try {
     const fromServer = homework.mergeHomeworkFromRemote(doc, [serverCopy])
     assert.equal(fromServer.tasks[0].title, 'Aufgabe 3 und 4')
     assert.deepEqual(fromServer.tasks[0].lesson, task.lesson, 'a newer server copy without the link keeps the local link')
+    const moved = { subject: 'Mathe', start: '2026-12-16T10:00' }
+    assert.deepEqual(homework.mergeHomeworkFromRemote(doc, [{ ...serverCopy, lesson: moved }]).tasks[0].lesson, moved, 'a newer server copy with a link replaces the local one')
+    assert.equal(Object.hasOwn(homework.mergeHomeworkFromRemote(doc, [{ ...serverCopy, lesson: null }]).tasks[0], 'lesson'), false, 'a newer server copy can clear the link')
+    assert.deepEqual(homework.mergeHomeworkFromRemote(doc, [{ ...serverCopy, updatedAt: '2026-11-30T00:00:00.000Z', lesson: null }]).tasks[0].lesson, task.lesson, 'an older server copy changes nothing')
   }
 
   // wiring

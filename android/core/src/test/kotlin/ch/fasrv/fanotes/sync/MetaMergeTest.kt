@@ -40,7 +40,7 @@ class MetaMergeTest {
                 tieJson.text("remoteDevice")!!,
             )
             val local = vector.text("local")!!.toByteArray(Charsets.UTF_8)
-            val out = mergeMetaJson(vector.text("base")?.toByteArray(Charsets.UTF_8), local, vector.text("remote")!!.toByteArray(Charsets.UTF_8), tie)
+            val out = mergeMetaJson(vector.text("base")?.toByteArray(Charsets.UTF_8), local, vector.text("remote")!!.toByteArray(Charsets.UTF_8), tie, vector.text("path"))
             assertEquals(vector.text("expected"), out?.toString(Charsets.UTF_8), name)
             assertEquals(vector.text("canonicalLocal"), canonicalMetaBytes(local)?.toString(Charsets.UTF_8), "$name (canonical)")
         }

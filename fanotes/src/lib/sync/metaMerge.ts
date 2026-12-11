@@ -260,7 +260,8 @@ export const serializeMetaJson = (value: MetaJson, layout: { indent: string; new
  * The merge of `local` and `remote` (the base may be null), as the bytes to keep, or null when the files are not
  * both JSON objects or both JSON arrays (the caller then keeps a conflict copy, as before).
  */
-export const mergeMetaJson = (base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, tie: MetaMergeTie): Uint8Array | null => {
+export const mergeMetaJson = (base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, tie: MetaMergeTie, path?: string): Uint8Array | null => {
+  if (path === SCHOOL_SUBJECTS_PATH) return mergeSchoolSubjects(base, local, remote, tie)
   const localDocument = parseDocument(local)
   const remoteDocument = parseDocument(remote)
   if (!localDocument || !remoteDocument) return null
@@ -277,6 +278,68 @@ export const mergeMetaJson = (base: Uint8Array | null, local: Uint8Array, remote
     if (error instanceof Unmergeable) return null
     throw error
   }
+}
+
+/** School subject ↔ note folder, shared with Kanti+ (fanotes/docs/KANTI_SUBJECTS.md). */
+export const SCHOOL_SUBJECTS_PATH = '.fanotes/schulnetz/subjects.json'
+
+/**
+ * `subjects.json` merges per subject key and never fails, so it never becomes a conflict copy. An entry both sides
+ * changed: the newer `updatedAt` wins (a tie: the usual device rule); the loser's fields the winner lacks stay. Other
+ * top-level fields merge like any `.fanotes` file. A side that is not a JSON object loses to one that is.
+ */
+const mergeSchoolSubjects = (base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, tie: MetaMergeTie): Uint8Array => {
+  const localWins = metaLocalWins(tie)
+  const localDocument = parseDocument(local)
+  const remoteDocument = parseDocument(remote)
+  const localValue = localDocument && isObject(localDocument.value) ? localDocument.value : null
+  const remoteValue = remoteDocument && isObject(remoteDocument.value) ? remoteDocument.value : null
+  if (!localValue && !remoteValue) return localWins ? local : remote
+  if (!localValue) return remote
+  if (!remoteValue) return local
+  const baseDocument = base ? parseDocument(base) : null
+  const baseValue = baseDocument && isObject(baseDocument.value) ? baseDocument.value : null
+  const withoutSubjects = (value: { [key: string]: MetaJson }) => {
+    const out: { [key: string]: MetaJson } = {}
+    for (const key of Object.keys(value)) if (key !== 'subjects') setObjectKey(out, key, value[key])
+    return out
+  }
+  let rest: MetaJson | undefined
+  try {
+    rest = mergeValue(baseValue ? withoutSubjects(baseValue) : undefined, withoutSubjects(localValue), withoutSubjects(remoteValue), { hasBase: Boolean(baseValue), localWins, depth: 0 })
+  } catch (error) {
+    if (!(error instanceof Unmergeable)) throw error
+    rest = withoutSubjects(localWins ? localValue : remoteValue)
+  }
+  const ours = isObject(localValue.subjects) ? localValue.subjects : {}
+  const theirs = isObject(remoteValue.subjects) ? remoteValue.subjects : {}
+  const subjects: { [key: string]: MetaJson } = {}
+  for (const key of [...Object.keys(ours), ...Object.keys(theirs).filter((name) => !hasOwn(ours, name))]) {
+    const left = hasOwn(ours, key) ? ours[key] : undefined
+    const right = hasOwn(theirs, key) ? theirs[key] : undefined
+    let entry: MetaJson | undefined
+    if (left === undefined || right === undefined || same(left, right)) entry = left ?? right
+    else if (!isObject(left) || !isObject(right)) entry = isObject(left) ? left : isObject(right) ? right : (localWins ? left : right)
+    else {
+      const leftTime = timeOf(left.updatedAt)
+      const rightTime = timeOf(right.updatedAt)
+      const leftWins = leftTime !== null && rightTime !== null && leftTime !== rightTime ? leftTime > rightTime : leftTime !== null && rightTime === null ? true : leftTime === null && rightTime !== null ? false : localWins
+      const [winner, loser] = leftWins ? [left, right] : [right, left]
+      const combined: { [key: string]: MetaJson } = {}
+      for (const field of Object.keys(winner)) setObjectKey(combined, field, winner[field])
+      for (const field of Object.keys(loser)) if (!hasOwn(combined, field)) setObjectKey(combined, field, loser[field])
+      entry = combined
+    }
+    if (entry !== undefined) setObjectKey(subjects, key, entry)
+  }
+  const restObject = isObject(rest) ? rest : {}
+  const out: { [key: string]: MetaJson } = {}
+  for (const key of [...Object.keys(localValue), ...Object.keys(remoteValue).filter((name) => !hasOwn(localValue, name))]) {
+    if (key === 'subjects') setObjectKey(out, key, subjects)
+    else if (hasOwn(restObject, key)) setObjectKey(out, key, restObject[key])
+  }
+  if (!hasOwn(out, 'subjects')) setObjectKey(out, 'subjects', subjects)
+  return new TextEncoder().encode(serializeMetaJson(out, metaJsonLayout(localDocument!.text)))
 }
 
 /** Same data, whatever the layout or key order: identical canonical text. Null when the bytes are not JSON. */

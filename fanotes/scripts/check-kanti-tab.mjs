@@ -41,6 +41,23 @@ try {
   assert.deepEqual(grid.times, ['08:00', '09:00'])
   assert.equal(grid.cells['2026-12-09|09:00'][0].subject, 'Deutsch')
   assert.equal(view.weekGrid(snapshot, '2026-12-14').cells['2026-12-14|08:00'][0].state, 'substituted')
+  // P2: a task's lesson link while the lesson exists; else (no link, or a lesson that is gone) subject + due day
+  {
+    const lessons = [...view.lessonsOn(snapshot, day), view.toLesson(lesson('a2', day, '13:00', '13:45', 'Deutsch'))]
+    const task = (id, extra) => ({ id, title: id, subject: 'Deutsch', dueDate: day, done: false, ...extra })
+    const by = view.tasksByLesson([
+      task('linked-by-key', { lesson: { subject: 'Deutsch', start: `${day}T13:00`, key: `a2|${day}T13:00:00` } }),
+      task('linked-by-start', { subject: 'Anderes', lesson: { subject: 'Deutsch', start: `${day}T13:00` } }),
+      task('dead-link', { lesson: { subject: 'Deutsch', start: '2026-11-01T08:00', key: 'gone' } }),
+      task('no-link'),
+      task('other-day', { dueDate: '2026-12-10' }),
+      task('done', { done: true }),
+      task('folded', { subject: 'deutsch ' }),
+    ], lessons)
+    assert.deepEqual(by.get(`a2|${day}T13:00:00`)?.map((t) => t.id), ['linked-by-key', 'linked-by-start'], 'a link to an existing lesson wins')
+    assert.deepEqual(by.get(`a|${day}T09:00:00`)?.map((t) => t.id), ['dead-link', 'no-link', 'folded'], 'dead links and unlinked tasks: the first lesson of the subject on the due day')
+    assert.equal([...by.values()].flat().some((t) => t.id === 'done' || t.id === 'other-day'), false)
+  }
   console.log('kanti tab: unit checks passed')
 } finally {
   await server.close()
@@ -61,6 +78,10 @@ const home = join(temporary, 'home'), configHome = join(temporary, 'config'), ru
 const vault = join(home, 'Notizen'), userData = join(configHome, 'FaNotes')
 for (const directory of [home, configHome, runtime, vault, userData, join(vault, 'Mathe')]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
 fs.writeFileSync(join(vault, 'Alpha.md'), '# Alpha\n')
+const homeworkTasks = (todayDay) => [
+  { id: 'hw-linked', title: 'Aufgabe 3', notes: '', subject: 'Mathematik', dueDate: addDays(todayDay, 1), dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', lesson: { subject: 'Mathematik', start: `${todayDay}T08:00`, key: `t0|${todayDay}T08:00:00` } },
+  { id: 'hw-dead', title: 'Lesen', notes: '', subject: 'Physik', dueDate: todayDay, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', lesson: { subject: 'Physik', start: '2026-01-05T08:00', key: 'gone' } },
+]
 fs.writeFileSync(join(userData, 'config.json'), `${JSON.stringify({
   version: 3, vaultPath: vault,
   settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
@@ -79,6 +100,7 @@ const todays = [
 const weekdays = Array.from({ length: 5 }, (_, d) => addDays(monday, d)).filter((d) => d !== today)
 const weekLessons = weekdays.map((d, i) => lesson(`w${i}`, d, '13:00', '13:45', ['Geschichte', 'Englisch', 'Biologie', 'Chemie', 'Musik'][i], { room: `D${i}0${i}` }))
 const nextWeek = [lesson('n0', nextMonday, '08:00', '08:45', 'Latein', { room: 'E500' })]
+fs.writeFileSync(join(vault, 'Hausaufgaben.md'), `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks: homeworkTasks(today) })}\n-->\n`)
 const base = {
   revision: 1, linked: false, fetchedAt: new Date().toISOString(),
   grades: [
@@ -145,6 +167,8 @@ try {
   ok('Heute lists the day in order', todayRows.length === 3 && /08:00/u.test(todayRows[0]) && /Mathematik/u.test(todayRows[0]) && /B101/u.test(todayRows[0]) && /MUE/u.test(todayRows[0]) && /09:00/u.test(todayRows[1]) && /10:15/u.test(todayRows[2]), todayRows.join(' || '))
   ok('Heute shows cancelled and substitute', /Entfällt/u.test(todayRows[1]) && /Vertretung/u.test(todayRows[2]) && /SUB/u.test(todayRows[2]), todayRows.slice(1).join(' || '))
   const nearExams = await page.locator('.kanti-pane section').nth(1).locator('.kanti-lesson').allInnerTexts()
+  const taskBadges = await page.locator('.kanti-pane section').first().locator('.kanti-lesson').evaluateAll((rows) => rows.map((row) => row.querySelector('[data-testid="kanti-lesson-tasks"]')?.textContent ?? ''))
+  ok('a linked task shows on its lesson, a dead link falls back to subject and due day', taskBadges[0] === 'Aufgaben: 1' && taskBadges[1] === '' && taskBadges[2] === 'Aufgaben: 1', JSON.stringify(taskBadges))
   ok('Heute shows only the exams of the next 14 days', nearExams.length === 1 && /Physik/u.test(nearExams[0]), nearExams.join(' || '))
 
   // a lesson click opens its day note in the subject folder
@@ -221,6 +245,13 @@ try {
   await page.evaluate(() => window.fanotes.renameEntry('Mathe', 'Mathe-Hefte'))
   await pause(800)
   ok('a folder rename rewrites the subject folders', storedSubjects().deutsch?.folder === 'Mathe-Hefte' && storedSubjects().mathematik?.folder === 'Mathe-Hefte', JSON.stringify(storedSubjects()))
+  // a subjects.json that does not parse is kept as a backup before the next write replaces it
+  const brokenSubjects = '{"version":1,"subjects":{"mathematik":'
+  fs.writeFileSync(subjectsFile, brokenSubjects)
+  await page.evaluate(() => window.fanotes.writeSchoolSubjects({ chemie: { name: 'Chemie', folder: 'Mathe-Hefte', source: 'user', updatedAt: new Date().toISOString() } }))
+  await pause(300)
+  const backups = fs.readdirSync(join(vault, '.fanotes', 'schulnetz')).filter((name) => name.startsWith('subjects.json.corrupt-'))
+  ok('a corrupt subjects.json is backed up, not overwritten', backups.length === 1 && fs.readFileSync(join(vault, '.fanotes', 'schulnetz', backups[0]), 'utf8') === brokenSubjects && storedSubjects().chemie?.folder === 'Mathe-Hefte', backups.join(','))
 
   // keyboard: arrows move between the sections
   await ribbon.click()

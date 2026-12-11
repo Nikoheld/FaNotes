@@ -207,7 +207,8 @@ fun metaJsonLayout(text: String): MetaJsonLayout =
  * The merge of [local] and [remote] ([base] may be null), as the bytes to keep, or null when the files are not
  * both JSON objects or both JSON arrays (the caller then keeps a conflict copy, as before).
  */
-fun mergeMetaJson(base: ByteArray?, local: ByteArray, remote: ByteArray, tie: MetaMergeTie): ByteArray? {
+fun mergeMetaJson(base: ByteArray?, local: ByteArray, remote: ByteArray, tie: MetaMergeTie, path: String? = null): ByteArray? {
+    if (path == SCHOOL_SUBJECTS_PATH) return mergeSchoolSubjects(base, local, remote, tie)
     val localDocument = parseDocument(local) ?: return null
     val remoteDocument = parseDocument(remote) ?: return null
     val bothObjects = localDocument.value is JsonValue.Obj && remoteDocument.value is JsonValue.Obj
@@ -221,6 +222,71 @@ fun mergeMetaJson(base: ByteArray?, local: ByteArray, remote: ByteArray, tie: Me
     } catch (_: Unmergeable) {
         null
     }
+}
+
+/** School subject ↔ note folder, shared with Kanti+ (fanotes/docs/KANTI_SUBJECTS.md). */
+const val SCHOOL_SUBJECTS_PATH = ".fanotes/schulnetz/subjects.json"
+
+/**
+ * `subjects.json` merges per subject key and never fails, so it never becomes a conflict copy (twin of
+ * mergeSchoolSubjects in metaMerge.ts). An entry both sides changed: the newer `updatedAt` wins (a tie: the usual
+ * device rule); the loser's fields the winner lacks stay. Other top-level fields merge like any `.fanotes` file.
+ */
+fun mergeSchoolSubjects(base: ByteArray?, local: ByteArray, remote: ByteArray, tie: MetaMergeTie): ByteArray {
+    val localWins = metaLocalWins(tie)
+    val localDocument = parseDocument(local)
+    val remoteDocument = parseDocument(remote)
+    val localValue = localDocument?.value as? JsonValue.Obj
+    val remoteValue = remoteDocument?.value as? JsonValue.Obj
+    if (localValue == null && remoteValue == null) return if (localWins) local else remote
+    if (localValue == null) return remote
+    if (remoteValue == null) return local
+    val baseValue = base?.let { parseDocument(it) }?.value as? JsonValue.Obj
+    fun withoutSubjects(value: JsonValue.Obj) = JsonValue.Obj(LinkedHashMap(value.fields.filterKeys { it != "subjects" }))
+    val rest = try {
+        mergeValue(baseValue?.let { withoutSubjects(it) }, withoutSubjects(localValue), withoutSubjects(remoteValue), MergeContext(baseValue != null, localWins, 0))
+    } catch (_: Unmergeable) {
+        withoutSubjects(if (localWins) localValue else remoteValue)
+    }
+    val ours = localValue.fields["subjects"] as? JsonValue.Obj ?: JsonValue.Obj()
+    val theirs = remoteValue.fields["subjects"] as? JsonValue.Obj ?: JsonValue.Obj()
+    val subjects = JsonValue.Obj()
+    for (key in ours.fields.keys.toList() + theirs.fields.keys.filter { !ours.fields.containsKey(it) }) {
+        val left = ours.fields[key]
+        val right = theirs.fields[key]
+        val entry: JsonValue? = when {
+            left == null || right == null || same(left, right) -> left ?: right
+            left !is JsonValue.Obj || right !is JsonValue.Obj -> when {
+                left is JsonValue.Obj -> left
+                right is JsonValue.Obj -> right
+                else -> if (localWins) left else right
+            }
+            else -> {
+                val leftTime = timeOf(left.fields["updatedAt"])
+                val rightTime = timeOf(right.fields["updatedAt"])
+                val leftWins = when {
+                    leftTime != null && rightTime != null && leftTime != rightTime -> leftTime > rightTime
+                    leftTime != null && rightTime == null -> true
+                    leftTime == null && rightTime != null -> false
+                    else -> localWins
+                }
+                val winner = if (leftWins) left else right
+                val loser = if (leftWins) right else left
+                val combined = JsonValue.Obj(LinkedHashMap(winner.fields))
+                for ((field, value) in loser.fields) if (!combined.fields.containsKey(field)) combined.fields[field] = value
+                combined
+            }
+        }
+        if (entry != null) subjects.fields[key] = entry
+    }
+    val restObject = rest as? JsonValue.Obj ?: JsonValue.Obj()
+    val out = JsonValue.Obj()
+    for (key in localValue.fields.keys.toList() + remoteValue.fields.keys.filter { !localValue.fields.containsKey(it) }) {
+        if (key == "subjects") out.fields[key] = subjects
+        else restObject.fields[key]?.let { out.fields[key] = it }
+    }
+    if (!out.fields.containsKey("subjects")) out.fields["subjects"] = subjects
+    return serializeMetaJson(out, metaJsonLayout(localDocument!!.text)).toByteArray(Charsets.UTF_8)
 }
 
 /** Same data, whatever the layout or key order: identical canonical text. Null when the bytes are not JSON. */

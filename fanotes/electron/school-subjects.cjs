@@ -14,8 +14,11 @@ const MAX_FOLDER = 400
 
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** The shared key of a subject name: lower case, accents dropped, runs of anything else one space. */
-const subjectKey = (name) => String(name ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/gu, '').replace(/[^a-z0-9]+/gu, ' ').trim()
+/**
+ * The shared key of a subject name (fanotes/docs/KANTI_SUBJECTS.md): trim, Unicode NFKD, strip combining marks, lower case, collapse
+ * whitespace. "Französisch" and "franzosisch" give the same key.
+ */
+const subjectKey = (name) => String(name ?? '').trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
 
 const cleanText = (value, max = MAX_TEXT) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f]+/gu, ' ').trim().slice(0, max) : '')
 
@@ -60,6 +63,15 @@ const parseSubjects = (text) => {
   try { return normalizeSubjects(JSON.parse(text)) } catch { return normalizeSubjects(null) }
 }
 
+/** Text that is there but is not a JSON object: kept as a backup before the file is written again. */
+const isCorruptSubjectsText = (text) => {
+  if (!String(text ?? '').trim()) return false
+  try { return !isPlainObject(JSON.parse(text)) } catch { return true }
+}
+
+/** `subjects.json.corrupt-<UTC time>`, beside the file. */
+const corruptBackupName = (now = new Date()) => `${'subjects.json'}.corrupt-${now.toISOString().replace(/[:.]/gu, '-')}`
+
 const serializeSubjects = (doc) => `${JSON.stringify(normalizeSubjects(doc), null, 2)}\n`
 
 /**
@@ -79,4 +91,4 @@ const retargetSubjectFolders = (doc, from, to, now = new Date()) => {
   return changed ? current : null
 }
 
-module.exports = { subjectKey, normalizeSubjects, parseSubjects, serializeSubjects, retargetSubjectFolders, SUBJECTS_FILE: 'subjects.json' }
+module.exports = { subjectKey, normalizeSubjects, parseSubjects, serializeSubjects, isCorruptSubjectsText, corruptBackupName, retargetSubjectFolders, SUBJECTS_FILE: 'subjects.json' }

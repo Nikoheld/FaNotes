@@ -1588,30 +1588,38 @@ const schoolSubjects = require('./school-subjects.cjs')
 const MAX_SCHOOL_SUBJECTS_BYTES = 256 * 1024
 const schoolSubjectQueues = createKeyedQueue()
 
-async function readSchoolSubjectsFromVault(root) {
+/** The document and, when the file is there but not a JSON object, its text (to back up before a write). */
+async function readSchoolSubjectsFile(root) {
   const internalDirectory = await ensureInternalVaultDirectory(root)
   const metadataPath = path.join(internalDirectory, 'schulnetz', schoolSubjects.SUBJECTS_FILE)
   try {
     const info = await fsp.lstat(metadataPath)
     if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Die Fächerzuordnung ist ungültig oder zu groß.')
-    return schoolSubjects.parseSubjects((await readRegularFileNoFollow(metadataPath, MAX_SCHOOL_SUBJECTS_BYTES)).toString('utf8'))
+    const text = (await readRegularFileNoFollow(metadataPath, MAX_SCHOOL_SUBJECTS_BYTES)).toString('utf8')
+    return { doc: schoolSubjects.parseSubjects(text), corrupt: schoolSubjects.isCorruptSubjectsText(text) ? text : null }
   } catch (error) {
-    if (error?.code === 'ENOENT') return schoolSubjects.normalizeSubjects(null)
+    if (error?.code === 'ENOENT') return { doc: schoolSubjects.normalizeSubjects(null), corrupt: null }
     throw error
   }
+}
+
+async function readSchoolSubjectsFromVault(root) {
+  return (await readSchoolSubjectsFile(root)).doc
 }
 
 /** `mutation(current)` returns the next document, or null to leave the file as it is. */
 function mutateSchoolSubjects(root, vaultGeneration, mutation) {
   return schoolSubjectQueues.run(`${vaultGeneration}\0${root}`, async () => {
     assertVaultWriteContext(root, vaultGeneration)
-    const current = await readSchoolSubjectsFromVault(root)
+    const { doc: current, corrupt } = await readSchoolSubjectsFile(root)
     const updated = mutation(current)
     if (!updated) return current
     const snapshot = schoolSubjects.serializeSubjects(updated)
     if (Buffer.byteLength(snapshot, 'utf8') > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Zu viele Fächer für diesen Vault.')
     const directory = path.join(await ensureInternalVaultDirectory(root), 'schulnetz')
     await fsp.mkdir(directory, { recursive: true })
+    // A file that does not parse is someone's data: keep it beside the new one instead of overwriting it.
+    if (corrupt !== null) await fsp.writeFile(path.join(directory, schoolSubjects.corruptBackupName()), corrupt, { encoding: 'utf8', flag: 'wx' })
     await writeDataFileIfChanged(path.join(directory, schoolSubjects.SUBJECTS_FILE), snapshot)
     assertVaultWriteContext(root, vaultGeneration)
     return schoolSubjects.normalizeSubjects(updated)

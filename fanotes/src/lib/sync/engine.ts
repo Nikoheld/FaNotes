@@ -2726,7 +2726,7 @@ export class SyncEngine {
     else {
       const baseBytes = await this.loadBase(path, base)
       if (policy === 'three-way' && !baseBytes) return null
-      merged = mergeMetaJson(baseBytes, local.bytes, plain, tie)
+      merged = mergeMetaJson(baseBytes, local.bytes, plain, tie, path)
     }
     if (!merged) return null
     // The download took a while: an editor may have written the file meanwhile.
@@ -2782,7 +2782,7 @@ export class SyncEngine {
         // edit that erased something. Only a copy with nothing new goes: for an ink mirror (`assets/<id>.json`, the
         // note keeps the strokes) one the file covers, for any other per-note record (worksheets) the same data.
         const covered = policy !== 'three-way' || original.startsWith('.fanotes/assets/')
-        next = mergeMetaJson(null, current, covered ? copy : current, tie)
+        next = mergeMetaJson(null, current, covered ? copy : current, tie, original)
         if (next && policy === 'three-way') {
           const before = canonicalMetaBytes(current)
           const after = canonicalMetaBytes(next)

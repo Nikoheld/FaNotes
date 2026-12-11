@@ -1918,7 +1918,7 @@ class SyncEngine(
         } else {
             val baseBytes = metaBaseFor(table, path, base)
             if (policy == MetaSyncPolicy.THREE_WAY && baseBytes == null) return null
-            mergeMetaJson(baseBytes, localBytes, plain, tie) ?: return null
+            mergeMetaJson(baseBytes, localBytes, plain, tie, path) ?: return null
         }
         // An editor may have written the file meanwhile.
         if (pathBusy(path) || changedSince(path, localBytes, currentHost)) return ApplyResult("deferred", path)
@@ -1964,7 +1964,7 @@ class SyncEngine(
             val tie = MetaMergeTie(1L, 0L, "", "")
             val next: ByteArray = when (policy) {
                 MetaSyncPolicy.WHOLE -> current
-                MetaSyncPolicy.MERGE -> mergeMetaJson(null, current, copy, tie) ?: continue
+                MetaSyncPolicy.MERGE -> mergeMetaJson(null, current, copy, tie, original) ?: continue
                 MetaSyncPolicy.THREE_WAY -> {
                     // Without the common version a union could bring back what was erased, and a copy that holds less
                     // may be an edit that erased something. Only a copy with nothing new goes: for an ink mirror

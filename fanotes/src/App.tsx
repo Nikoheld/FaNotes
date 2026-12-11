@@ -5417,7 +5417,8 @@ export default function App({ startupBootstrap }: AppProps) {
         : lessonNoteMarkdown(input.subject, input.when)
       const result = await window.fanotes.createNote(choice.folder, title)
       if (session !== vaultSessionGenerationRef.current) return
-      // Markdown notes get the starter text; a .fanote archive (writeFile takes Markdown only) opens as created.
+      // The starter text: createNote returns the logical .md path for a .fanote note too, and writeFile writes it into
+      // the archive, so every new note opens with it. Only a non-Markdown path (none today) stays as created.
       if (/\.(md|markdown)$/iu.test(result.relativePath)) await window.fanotes.writeFile(result.relativePath, markdown).catch(() => undefined)
       vaultStructureRevisionRef.current += 1
       await refreshTree()
