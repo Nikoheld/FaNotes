@@ -264,3 +264,41 @@ fn a_short_heading_above_a_long_line_stays_its_own_line() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(lines[0].strokes, (0..heading).collect::<Vec<_>>());
 }
+
+fn text_line(top: f64) -> Vec<Vec<(f64, f64)>> {
+    let mut strokes = Vec::new();
+    for column in 0..4 {
+        strokes.extend(word(40.0 + column as f64 * 100.0, top, 80.0, 30.0));
+    }
+    strokes
+}
+
+#[test]
+fn a_far_dot_does_not_stretch_the_line() {
+    let mut strokes = text_line(100.0);
+    strokes.push(vec![(200.0, 530.0), (201.0, 531.0)]);
+    let lines = group_ink_lines(&strokes);
+    let text = lines.iter().find(|line| line.strokes.len() > 1).unwrap();
+    assert!(text.max_y < 200.0, "{lines:?}");
+    assert!(!text.strokes.contains(&(strokes.len() - 1)));
+}
+
+#[test]
+fn a_far_short_stroke_does_not_stretch_the_line() {
+    let mut strokes = text_line(100.0);
+    strokes.push(vec![(150.0, 600.0), (175.0, 601.0), (200.0, 600.0)]);
+    let lines = group_ink_lines(&strokes);
+    let text = lines.iter().find(|line| line.strokes.len() > 1).unwrap();
+    assert!(text.max_y < 200.0, "{lines:?}");
+}
+
+#[test]
+fn a_mark_just_above_or_below_the_line_still_joins_it() {
+    let mut strokes = text_line(100.0);
+    // An exponent-like dot above and a descender-like tick below, both within a text height.
+    strokes.push(vec![(150.0, 82.0), (151.0, 83.0)]);
+    strokes.push(vec![(250.0, 150.0), (251.0, 151.0)]);
+    let lines = group_ink_lines(&strokes);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].strokes.len(), strokes.len());
+}
