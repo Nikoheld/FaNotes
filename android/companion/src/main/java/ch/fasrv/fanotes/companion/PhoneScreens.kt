@@ -5,19 +5,21 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.snap
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -99,10 +101,7 @@ fun CompanionRoot(model: CompanionModel) {
     // Editor and file viewer are full-screen branches outside the page transition; they only get the gesture motion.
     val inlinePage = (route.page == Page.Editor || route.page == Page.File) && model.notesAccount
     val seek = remember(inlinePage) { SeekableTransitionState(route) }
-    LaunchedEffect(route) {
-        if (!inlinePage) seek.animateTo(route)
-        gesture.reset()
-    }
+    RouteTransitionEffect(seek, route, gesture, enabled = !inlinePage)
     // Enabled only while back has something to pop, so at the navigation root the system back-to-home preview runs.
     PredictiveBackNav(
         enabled = route.page == Page.Editor || !model.atNavRoot(),
@@ -112,7 +111,7 @@ fun CompanionRoot(model: CompanionModel) {
         route = { model.route },
         isInline = { (it.page == Page.Editor || it.page == Page.File) && model.notesAccount },
         preview = model::backPreview,
-        pop = { if (model.route.page == Page.Editor) model.closeEditor() else model.back() },
+        pop = { if (model.route.page == Page.Editor) model.closeEditor() else { model.back(); null } },
         onNavMove = { model.navMove = NavMove.Back },
     )
     var create by rememberSaveable { mutableStateOf<String?>(null) }
@@ -125,13 +124,13 @@ fun CompanionRoot(model: CompanionModel) {
     }
     if (route.page == Page.Editor && model.notesAccount) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture) { NoteEditorScreen(model) } }
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { NoteEditorScreen(model) } }
         }
         return
     }
     if (route.page == Page.File && model.notesAccount) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { PredictiveBackBox(gesture) { FileViewerScreen(model) } }
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { FileViewerScreen(model) } }
         }
         return
     }
@@ -152,58 +151,87 @@ fun CompanionRoot(model: CompanionModel) {
         val primary = barVisible
         val shortWindow = maxHeight < 500.dp
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val hasCreation = primary && route.page == null && route.destination != Destination.School
-        val dockCreation = hasCreation && !wide && LocalDensity.current.fontScale >= 1.3f
+        val largeText = LocalDensity.current.fontScale >= 1.3f
+        fun offersCreation(page: CompanionRoute) =
+            showsNavBar(page, model.plannerTasks, barItems) && page.page == null && page.destination != Destination.School
+        val hasCreation = offersCreation(route)
+        val dockCreation = hasCreation && !wide && largeText
         val selectedId = selectedNavId(route, model.plannerTasks, barItems)
-        val title = when {
-            !model.notesAccount && route.page == Page.Connections -> t(R.string.school)
-            else -> selectedId?.let(::navBarLabel) ?: route.page?.uiTitle() ?: route.destination.uiLabel()
-        }
-        val subtitle = if (primary && route.page == null && route.destination == Destination.Today) todaySubtitle(schoolToday()) else ""
-        CompositionLocalProvider(LocalPageBottomPadding provides if (hasCreation && !dockCreation && !imeVisible) 112.dp else 32.dp) {
+        fun bottomPadding(page: CompanionRoute) = if (offersCreation(page) && (wide || !largeText) && !imeVisible) 112.dp else 32.dp
+        CompositionLocalProvider(LocalPageBottomPadding provides bottomPadding(route)) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             contentWindowInsets = WindowInsets.safeDrawing,
-            topBar = {
-                KantiTopBar(
-                    title = title,
-                    subtitle = subtitle,
-                    titleTrailing = if (subtitle.isNotBlank()) ({ TodaySyncStamp(model) }) else null,
-                    root = primary,
-                    compact = shortWindow,
-                    onBack = { model.back() },
-                    onSearch = { model.navigate(Page.Search) },
-                    onSettings = { model.openSettings() },
-                    searchLabel = if (model.notesAccount) t(R.string.search_notes_tasks_and_school) else t(R.string.search_tasks_and_school),
-                )
-            },
             bottomBar = {
-                if (primary && !wide && !imeVisible) {
-                    Column {
-                        if (dockCreation) {
-                            PrimaryButton(creationLabel, ::requestCreation, Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = 8.dp), icon = Icons.Outlined.Add)
+                // The bar follows the route with a short expand or collapse, so a back that lands on a tab does not jump.
+                if (!wide && !imeVisible) {
+                    AnimatedVisibility(primary, enter = expandVertically(motion.spec(), expandFrom = Alignment.Top) + fadeIn(motion.spec()), exit = shrinkVertically(motion.spec(), shrinkTowards = Alignment.Top) + fadeOut(motion.spec(motion.short))) {
+                        Column {
+                            if (dockCreation) {
+                                PrimaryButton(creationLabel, ::requestCreation, Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = 8.dp), icon = Icons.Outlined.Add)
+                            }
+                            KantiNavBar(barItems, selectedId) { model.selectNav(it) }
                         }
-                        KantiNavBar(barItems, selectedId) { model.selectNav(it) }
                     }
                 }
             },
             floatingActionButton = {
-                if (hasCreation && !dockCreation && !imeVisible) {
-                    ExtendedFloatingActionButton(modifier = Modifier.semantics { contentDescription = creationLabel }, onClick = ::requestCreation,
-                        shape = RoundedCornerShape(18.dp),
-                        icon = { Icon(Icons.Outlined.Add, null) }, text = { Text(creationLabel, style = MaterialTheme.typography.labelLarge) }, containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary, elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp, pressedElevation = 6.dp))
+                if (!imeVisible) {
+                    AnimatedVisibility(hasCreation && !dockCreation, enter = scaleIn(motion.spec(), initialScale = 0.6f) + fadeIn(motion.spec()), exit = scaleOut(motion.spec(motion.short), targetScale = 0.6f) + fadeOut(motion.spec(motion.short))) {
+                        ExtendedFloatingActionButton(modifier = Modifier.semantics { contentDescription = creationLabel }, onClick = ::requestCreation,
+                            shape = RoundedCornerShape(18.dp),
+                            icon = { Icon(Icons.Outlined.Add, null) }, text = { Text(creationLabel, style = MaterialTheme.typography.labelLarge) }, containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary, elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp, pressedElevation = 6.dp))
+                    }
                 }
             },
             containerColor = MaterialTheme.colorScheme.background,
         ) { padding ->
             Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-                if (wide && primary) KantiRail(barItems, selectedId, shortWindow) { model.selectNav(it) }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                if (wide) {
+                    AnimatedVisibility(primary, enter = expandHorizontally(motion.spec(), expandFrom = Alignment.Start) + fadeIn(motion.spec()), exit = shrinkHorizontally(motion.spec(), shrinkTowards = Alignment.Start) + fadeOut(motion.spec(motion.short))) {
+                        KantiRail(barItems, selectedId, shortWindow) { model.selectNav(it) }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    rememberTransition(seek, "Screen transition").AnimatedContent(
+                        transitionSpec = {
+                            if (motion.reduced) EnterTransition.None togetherWith ExitTransition.None
+                            // A back gesture keeps both pages still and draws the landing page underneath; it moves them itself.
+                            else if (gesture.predictive) (EnterTransition.None togetherWith ExitTransition.None).apply { targetContentZIndex = -1f }
+                            else when (model.navMove) {
+                                NavMove.Forward -> (slideInHorizontally(tween(240, easing = KantiEase)) { it / 8 } + fadeIn(tween(200, easing = KantiEase))) togetherWith fadeOut(tween(90))
+                                NavMove.Back -> fadeIn(tween(200, delayMillis = 40)) togetherWith (slideOutHorizontally(tween(200, easing = KantiEase)) { it / 8 } + fadeOut(tween(150)))
+                                NavMove.Tab -> fadeIn(tween(170, delayMillis = 50)) togetherWith fadeOut(tween(90))
+                            }.using(SizeTransform(clip = false))
+                        },
+                    ) { current ->
+                    // Each page carries its own top bar and banners, so the page a back gesture peeks at shows its real
+                    // header and nothing above the pages switches when the gesture commits.
+                    val peeked = gesture.predictive && current != route
+                    val pagePrimary = showsNavBar(current, model.plannerTasks, barItems)
+                    val pageTitle = when {
+                        !model.notesAccount && current.page == Page.Connections -> t(R.string.school)
+                        else -> selectedNavId(current, model.plannerTasks, barItems)?.let(::navBarLabel) ?: current.page?.uiTitle() ?: current.destination.uiLabel()
+                    }
+                    val subtitle = if (pagePrimary && current.page == null && current.destination == Destination.Today) todaySubtitle(schoolToday()) else ""
+                    Column(Modifier.fillMaxSize().backPage(gesture, current, MaterialTheme.colorScheme.background)) {
+                        KantiTopBar(
+                            title = pageTitle,
+                            subtitle = subtitle,
+                            titleTrailing = if (subtitle.isNotBlank()) ({ TodaySyncStamp(model) }) else null,
+                            root = pagePrimary,
+                            compact = shortWindow,
+                            onBack = { model.back() },
+                            onSearch = { model.navigate(Page.Search) },
+                            onSettings = { model.openSettings() },
+                            searchLabel = if (model.notesAccount) t(R.string.search_notes_tasks_and_school) else t(R.string.search_tasks_and_school),
+                        )
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Column(Modifier.fillMaxHeight().widthIn(max = 840.dp).fillMaxWidth()) {
                         if (model.busy || sync.status == SyncStatus.SYNCING) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), trackColor = LocalCompanionSemantics.current.sunken)
                         val syncBanner = rememberFaNotesSyncCopy(sync.status, model.notesAccount, model.syncOffline, LocalOnline.current)
-                        val syncCopy = if (route.destination == Destination.Today) null else syncBanner
+                        val syncCopy = if (current.destination == Destination.Today) null else syncBanner
                         if (syncCopy != null) {
                             Box(Modifier.padding(horizontal = Space.page, vertical = 8.dp)) {
                                 InfoBanner(t(syncCopy.first), t(syncCopy.second), t(R.string.account_sync), error = syncCopy.third, tone = if (syncCopy.third) StateTone.Error else StateTone.Offline) { model.navigate(Page.Connections) }
@@ -213,26 +241,7 @@ fun CompanionRoot(model: CompanionModel) {
                             Box(Modifier.padding(horizontal = Space.page, vertical = 8.dp)) { InfoBanner(if (model.notesAccount) t(R.string.library_needs_attention) else t(R.string.tasks_and_calendar_need_attention), shownText(error), t(R.string.try_again), true, onAction = model::reload) }
                         }
                         Box(Modifier.weight(1f)) {
-                            rememberTransition(seek, "Screen transition").AnimatedContent(
-                                transitionSpec = {
-                                    if (motion.reduced) EnterTransition.None togetherWith ExitTransition.None
-                                    else if (gesture.predictive) (EnterTransition.None togetherWith ExitTransition.None).apply { targetContentZIndex = -1f }
-                                    else when (model.navMove) {
-                                        NavMove.Forward -> (slideInHorizontally(tween(240, easing = KantiEase)) { it / 8 } + fadeIn(tween(200, easing = KantiEase))) togetherWith fadeOut(tween(90))
-                                        NavMove.Back -> fadeIn(tween(200, delayMillis = 40)) togetherWith (slideOutHorizontally(tween(200, easing = KantiEase)) { it / 8 } + fadeOut(tween(150)))
-                                        NavMove.Tab -> fadeIn(tween(170, delayMillis = 50)) togetherWith fadeOut(tween(90))
-                                    }.using(SizeTransform(clip = false))
-                                },
-                            ) { current ->
-                            // Progress of this page leaving: 0 while shown, 1 once gone. Only moves for a predictive pop.
-                            val leaving by transition.animateFloat(
-                                transitionSpec = { if (gesture.predictive) tween(BACK_TRANSITION_MS, easing = LinearEasing) else snap() },
-                                label = "Back leave",
-                            ) { if (it == EnterExitState.PostExit) 1f else 0f }
-                            val peeked = gesture.predictive && current != route
-                            val surface = MaterialTheme.colorScheme.background
-                            Box(if (gesture.predictive) Modifier.predictiveBackLayer({ gesture.edge }, { leaving }).drawBehind { drawRect(surface) } else Modifier) {
-                            CompositionLocalProvider(LocalPagePeek provides peeked) {
+                            CompositionLocalProvider(LocalPagePeek provides peeked, LocalPageBottomPadding provides bottomPadding(current)) {
                             savedScreens.SaveableStateProvider("${current.destination}:${current.page}:${if (current.page == Page.Course) model.focusCourseId else ""}") {
                             when (current.page) {
                                 Page.Search -> CompanionSearchScreen(model)
@@ -256,9 +265,10 @@ fun CompanionRoot(model: CompanionModel) {
                             }
                             }
                             }
-                            }
-                            }
                         }
+                    }
+                        }
+                    }
                     }
                 }
             }
