@@ -339,6 +339,10 @@ section('export', async () => {
       await dialog.waitFor({ state: 'hidden', timeout: 5000 })
 
       // Import through the import action; the native file dialog is answered by the test stub.
+      // The tree learns of these imports from the vault watcher (the IPC is called directly, not through App's import
+      // action, which refreshes the tree itself): the change events are recorded for the diagnostics below.
+      await page.evaluate(() => { window.__flowVaultChanges = []; window.fanotes.onVaultChanged((change) => { window.__flowVaultChanges.push({ at: Math.round(performance.now()), added: change.added }) }) })
+      const importedAt = await page.evaluate(() => Math.round(performance.now()))
       profile.answerDialogs({ open: [importSource] })
       const created = await page.evaluate(() => window.fanotes.importPdfNote(''))
       ok('PDF import copies the file into the vault under its own name', created?.relativePath === 'Arbeitsblatt Eins.pdf' && fs.readFileSync(path.join(profile.vault, 'Arbeitsblatt Eins.pdf')).equals(fs.readFileSync(importSource)))
@@ -347,7 +351,18 @@ section('export', async () => {
       ok('importing the same PDF again gets a numbered name instead of overwriting', again?.relativePath !== created?.relativePath && fs.existsSync(path.join(profile.vault, again.relativePath)), again?.relativePath)
       profile.answerDialogs({})
       ok('cancelling the dialog imports nothing', (await page.evaluate(() => window.fanotes.importPdfNote(''))) === null)
-      await page.locator('.file-tree__row', { hasText: 'Arbeitsblatt Eins' }).first().waitFor({ state: 'visible', timeout: 15_000 })
+      await page.locator('.file-tree__row', { hasText: 'Arbeitsblatt Eins' }).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(async (error) => {
+        // CI 2026-12-08..11: the row did not show in some jobs (both attempts, each after a slow app start); never
+        // locally. What the renderer heard and what main lists tell a missing watcher event from a dropped tree.
+        const facts = await page.evaluate(async (since) => ({
+          sinceImportMs: Math.round(performance.now()) - since,
+          vaultChanged: window.__flowVaultChanges,
+          rows: [...document.querySelectorAll('.file-tree__row')].map((row) => row.textContent?.trim()).filter(Boolean),
+          mainTree: (await window.fanotes.getTree()).map((entry) => entry.name),
+        }), importedAt).catch((reason) => String(reason))
+        console.log(`diagnostics: imported PDF not in the tree ${JSON.stringify(facts).slice(0, 1500)}`)
+        throw error
+      })
       await openFile(page, 'Arbeitsblatt Eins')
       await waitPdfRendered(page)
       ok('the imported PDF opens with all three pages', await waitFor(async () => (await page.locator('[data-pdf-page]').count()) === 3, 'three pages', 10_000))

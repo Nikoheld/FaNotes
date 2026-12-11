@@ -104,7 +104,7 @@ jobs:
       - name: Kanti+ web app end-to-end (Playwright, local full stack)
         working-directory: fanotes-site/kanti-web
         run: |
-          # --with-deps goes through apt, whose mirror sometimes fails DNS on the runner; the
-          # ubuntu image already has Chromium's libraries, so fall back to the browser alone.
-          timeout 300 npx playwright install --with-deps chromium || npx playwright install chromium
+          # The browser alone: the ubuntu image already has Chromium's libraries, and --with-deps runs apt-get update,
+          # which fails on a broken apt mirror or a third-party source answering 403 (packages.microsoft.com, 2026-12-11).
+          npx playwright install chromium
           npm run e2e

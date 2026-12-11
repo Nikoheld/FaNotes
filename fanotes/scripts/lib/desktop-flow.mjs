@@ -69,10 +69,14 @@ export const createProfile = (prefix, extraSettings = {}) => {
   return profile
 }
 
-/** `extraArgs` go after the app's own (e.g. a fanotes://share/<id> link, as the desktop entry passes it). */
+/**
+ * `extraArgs` go after the app's own (e.g. a fanotes://share/<id> link, as the desktop entry passes it).
+ * Electron picks a free debugging port itself (--remote-debugging-port=0) and prints it ("DevTools listening on
+ * ws://127.0.0.1:<port>/..."); `app.port` is that port once printed, else null. A port guessed from a fixed range could
+ * be held by an app still shutting down from the previous check (CI 2026-12-11: "Electron did not open a debugging port").
+ */
 export const launch = (profile, extraArgs = []) => {
-  const port = 19_300 + Math.floor(Math.random() * 600)
-  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, `--remote-debugging-port=${port}`, '--no-sandbox', ...extraArgs], {
+  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, '--remote-debugging-port=0', '--no-sandbox', ...extraArgs], {
     env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_EXTERNAL: profile.external, FANOTES_TEST_DIAG: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -80,7 +84,15 @@ export const launch = (profile, extraArgs = []) => {
   let output = ''
   child.stdout.on('data', (chunk) => { output += chunk })
   child.stderr.on('data', (chunk) => { output += chunk })
-  const app = { child, port, output: () => output, exit: null, startedAt: Date.now() }
+  const app = {
+    child,
+    get port() { return Number(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//u.exec(output)?.[1]) || null },
+    output: () => output,
+    exit: null,
+    startedAt: Date.now(),
+    // Set by quit()/stop(): the page closing after that is the planned end, not something to report.
+    ending: false,
+  }
   child.on('exit', (code, signal) => { app.exit = { code, signal, afterMs: Date.now() - app.startedAt } })
   return app
 }
@@ -97,10 +109,11 @@ export const connect = async (app) => {
   let browser = null
   const deadline = Date.now() + 90_000
   while (!browser && Date.now() < deadline) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.port}`) } catch { await sleep(300) }
+    const port = app.port
+    if (port) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(300) } } else await sleep(100)
     if (app.child.exitCode !== null) throw new Error(`Electron exited: ${app.output().slice(-400)}`)
   }
-  if (!browser) throw new Error('Electron did not open a debugging port')
+  if (!browser) throw new Error(`Electron did not open a debugging port: ${describeApp(app)}`)
   // The app opens hidden helper windows next to the main one (the OCR host while PDFs are indexed, the PDF export
   // window). They are visible over CDP and close again on their own, so only the main window counts: the page
   // that loaded the app shell (index.html with the preload API), never the first page in the list.
@@ -120,18 +133,23 @@ export const connect = async (app) => {
   }
   if (!page) throw new Error('no renderer page')
   page.on('pageerror', (error) => console.log('pageerror', String(error).slice(0, 200)))
-  page.on('close', () => console.log(`diagnostics: main page closed (${page.url().slice(0, 80)}) ${describeApp(app)}`))
+  // Only a close outside quit()/stop() is news (a crash, or a kill the check does on purpose). They close the page on
+  // every run, with Chromium's GPU-channel teardown (kTransientFailure) in the output tail; printing that each time put
+  // ~30 such lines in a job and buried the real ones next to every failure.
+  page.on('close', () => { if (!app.ending) console.log(`diagnostics: main page closed outside quit/stop (${page.url().slice(0, 80)}) ${describeApp(app)}`) })
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   return { browser, page }
 }
 
 /** Quits the way a user does (so debounced settings and session writes are flushed), then makes sure the process is gone. */
 export const quit = async (app, page) => {
+  app.ending = true
   await page?.evaluate(() => { void window.fanotes.requestClose?.() }).catch(() => {})
   for (let tries = 0; tries < 60 && app.child.exitCode === null; tries += 1) await sleep(250)
 }
 
 export const stop = async (app, browser) => {
+  app.ending = true
   await browser?.close().catch(() => {})
   try { process.kill(-app.child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(800)

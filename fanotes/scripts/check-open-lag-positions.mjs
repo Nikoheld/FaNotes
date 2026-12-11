@@ -349,7 +349,12 @@ const installSampler = () => {
   requestAnimationFrame(tick)
 }
 
-// Runs in the page: the red ink in a screenshot of the view (PNG data URL), in client px.
+// Runs in the page: the red ink in a screenshot of the view (PNG data URL), in client px. Besides the whole picture, the
+// ink of each page box on its own (`regions`: a PDF page, a blank side page next to it, else the sheet): Blatt.pdf
+// has one stroke on its page and one on its side page, and the extremes of its bounding box come from different
+// strokes. One centroid over both moved 2 px (CI 2026-12-11, 885 vs 883, same box) when one stroke's antialiased
+// edge had ~1 % more pixels, a weight shift between two strokes that stayed put. Per region each stroke's own place
+// is compared, at the same 1.5 px, and a stroke that is missing from its page is caught even when the box stays.
 const inkFromShot = async ({ shot, scale }) => {
   const view = document.querySelector('.paper-view')
   if (!view) return null
@@ -363,13 +368,22 @@ const inkFromShot = async ({ shot, scale }) => {
   context.drawImage(image, 0, 0)
   const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
   const box = view.getBoundingClientRect()
-  let minX = Infinity
-  let maxX = -Infinity
-  let minY = Infinity
-  let maxY = -Infinity
-  let count = 0
-  let sumX = 0
-  let sumY = 0
+  const boxes = [...view.querySelectorAll('[data-pdf-page], [data-pdf-side-page]')].map((node) => ({
+    key: node.hasAttribute('data-pdf-side-page') ? `side ${node.getAttribute('data-pdf-side-page')}` : `page ${node.getAttribute('data-pdf-page')}`,
+    rect: node.getBoundingClientRect(),
+  }))
+  const tally = () => ({ minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, count: 0, sumX: 0, sumY: 0 })
+  const add = (entry, cx, cy) => {
+    entry.count += 1
+    entry.sumX += cx
+    entry.sumY += cy
+    if (cx < entry.minX) entry.minX = cx
+    if (cx > entry.maxX) entry.maxX = cx
+    if (cy < entry.minY) entry.minY = cy
+    if (cy > entry.maxY) entry.maxY = cy
+  }
+  const all = tally()
+  const regions = new Map()
   for (let y = 0; y < canvas.height; y += 1) {
     for (let x = 0; x < canvas.width; x += 1) {
       const at = (y * canvas.width + x) * 4
@@ -380,17 +394,16 @@ const inkFromShot = async ({ shot, scale }) => {
       const cx = x / scale
       const cy = y / scale
       if (cx < box.left || cx > box.right || cy < box.top || cy > box.bottom) continue
-      count += 1
-      sumX += cx
-      sumY += cy
-      if (cx < minX) minX = cx
-      if (cx > maxX) maxX = cx
-      if (cy < minY) minY = cy
-      if (cy > maxY) maxY = cy
+      add(all, cx, cy)
+      const key = boxes.find(({ rect }) => cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom)?.key ?? 'sheet'
+      if (!regions.has(key)) regions.set(key, tally())
+      add(regions.get(key), cx, cy)
     }
   }
-  if (count < 20) return null
-  return { minX: Math.round(minX), maxX: Math.round(maxX), minY: Math.round(minY), maxY: Math.round(maxY), count, cx: Math.round(sumX / count), cy: Math.round(sumY / count) }
+  const summary = (entry) => ({ minX: Math.round(entry.minX), maxX: Math.round(entry.maxX), minY: Math.round(entry.minY), maxY: Math.round(entry.maxY), count: entry.count, cx: Math.round(entry.sumX / entry.count), cy: Math.round(entry.sumY / entry.count) })
+  if (all.count < 20) return null
+  // A few stray pixels (an antialiased fringe of a neighbour's box) are no stroke of their own.
+  return { ...summary(all), regions: Object.fromEntries([...regions].filter(([, entry]) => entry.count >= 20).map(([key, entry]) => [key, summary(entry)])) }
 }
 
 // A busy main process (sync, indexing, a big PDF): every read the renderer asks for answers late, in any order.
@@ -702,11 +715,18 @@ try {
     else if (base.ink) {
       const ink = places.ink
       const b = base.ink
-      const moved = { minX: x(ink.minX), maxX: x(ink.maxX), minY: y(ink.minY), maxY: y(ink.maxY), cx: x(ink.cx), cy: y(ink.cy) }
-      if (!near(moved.minX, b.minX, 1.5) || !near(moved.maxX, b.maxX, 1.5) || !near(moved.minY, b.minY, 1.5) || !near(moved.maxY, b.maxY, 1.5)
-        || !near(moved.cx, b.cx, 1.5) || !near(moved.cy, b.cy, 1.5)) {
-        wrong.push(`ink ${JSON.stringify(moved)} vs ${JSON.stringify(b)}`)
+      const moved = (part) => ({ minX: x(part.minX), maxX: x(part.maxX), minY: y(part.minY), maxY: y(part.maxY), count: part.count, cx: x(part.cx), cy: y(part.cy) })
+      const off = (now, was) => !near(now.minX, was.minX, 1.5) || !near(now.maxX, was.maxX, 1.5) || !near(now.minY, was.minY, 1.5) || !near(now.maxY, was.maxY, 1.5)
+        || !near(now.cx, was.cx, 1.5) || !near(now.cy, was.cy, 1.5)
+      // The whole picture's box, then every page box's ink on its own: its box and its centroid (see inkFromShot).
+      const whole = moved(ink)
+      if (off({ ...whole, cx: b.cx, cy: b.cy }, b)) wrong.push(`ink ${JSON.stringify(whole)} vs ${JSON.stringify({ ...b, regions: undefined })}`)
+      for (const [key, was] of Object.entries(b.regions ?? {})) {
+        const part = ink.regions?.[key]
+        if (!part) { wrong.push(`ink on ${key} missing (${JSON.stringify(was)})`); continue }
+        if (off(moved(part), was)) wrong.push(`ink on ${key} ${JSON.stringify(moved(part))} vs ${JSON.stringify(was)}`)
       }
+      for (const key of Object.keys(ink.regions ?? {})) if (!b.regions?.[key]) wrong.push(`ink on ${key} that the calm open did not show (${JSON.stringify(ink.regions[key])})`)
     }
     report(label, wrong.length === 0, wrong.join('; '))
   }
