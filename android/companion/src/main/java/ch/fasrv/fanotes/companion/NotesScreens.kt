@@ -51,29 +51,50 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
+/** The text preview of a note, loaded off the main thread; null for other kinds and while it loads. */
 @Composable
-fun NoteRow(model: CompanionModel, node: VaultNode, onMore: (() -> Unit)? = null, onClick: () -> Unit) {
-    val preview by produceState<NotePreview?>(null, node.path, node.modifiedAt) { value = if (node.kind.isNote) runCatching { model.loadPreview(node) }.getOrNull() else null }
+fun rememberNotePreview(model: CompanionModel, node: VaultNode): NotePreview? =
+    produceState<NotePreview?>(null, node.path, node.modifiedAt) { value = if (node.kind.isNote) runCatching { model.loadPreview(node) }.getOrNull() else null }.value
+
+/** The paper thumbnail of a library entry: the picture itself, the handwriting, or the icon of its kind. */
+@Composable
+fun NoteThumb(model: CompanionModel, node: VaultNode, preview: NotePreview?, modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = 52.dp, height: androidx.compose.ui.unit.Dp = 64.dp) {
     val density = LocalDensity.current
     val picture by produceState<android.graphics.Bitmap?>(null, node.path, node.modifiedAt, node.kind) {
         value = if (node.kind == NoteKind.IMAGE) decodeFileThumbnail(model.graph.root.resolve(node.path), with(density) { 104.dp.roundToPx() }, with(density) { 128.dp.roundToPx() }) else null
     }
+    Box(modifier.size(width, height).clip(MaterialTheme.shapes.small).background(LocalCompanionSemantics.current.paper)
+        .border(1.dp, LocalCompanionSemantics.current.hairline, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+        val ink = preview?.ink
+        val image = picture
+        if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        else if (ink != null && ink.strokes.isNotEmpty()) InkThumbnail(ink, Modifier.fillMaxSize().padding(5.dp), cacheKey = "${node.path}:${node.modifiedAt}")
+        else Icon(kindIcon(node.kind), null, Modifier.size(24.dp), tint = LocalCompanionSemantics.current.paperInk.copy(alpha = 0.55f))
+    }
+}
+
+/** What a note shows under its title: its text, a hint for big handwriting, or the kind of a file. */
+@Composable
+fun noteExcerpt(node: VaultNode, preview: NotePreview?): String =
+    if (node.kind.isNote) preview?.text.orEmpty().ifBlank { if (preview?.largeInk == true) t(R.string.large_handwriting) else "" } else kindLabel(node.kind)
+
+/** The folder of a library entry, empty at the top level. */
+fun folderOf(node: VaultNode): String = node.path.substringBeforeLast('/', "")
+
+@Composable
+fun NoteRow(model: CompanionModel, node: VaultNode, onMore: (() -> Unit)? = null, showFolder: Boolean = true, onClick: () -> Unit) {
+    val preview = rememberNotePreview(model, node)
     val inset = if (LocalInGroup.current) 16.dp else 0.dp
+    val shownName = if (node.kind.isNote) displayNoteTitle(node.name, t(R.string.untitled_note)) else node.name
+    val ago = editAgoText(node.modifiedAt, System.currentTimeMillis())
+    val meta = if (showFolder) listOf(folderOf(node).substringAfterLast('/').ifBlank { null }, ago).filterNotNull().joinToString("  ·  ") else ago
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(start = inset, end = if (onMore != null) 4.dp else inset, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(52.dp, 64.dp).clip(MaterialTheme.shapes.small).background(LocalCompanionSemantics.current.paper)
-            .border(1.dp, LocalCompanionSemantics.current.hairline, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
-            val ink = preview?.ink
-            val image = picture
-            if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            else if (ink != null && ink.strokes.isNotEmpty()) InkThumbnail(ink, Modifier.fillMaxSize().padding(5.dp), cacheKey = "${node.path}:${node.modifiedAt}")
-            else Icon(kindIcon(node.kind), null, Modifier.size(24.dp), tint = LocalCompanionSemantics.current.paperInk.copy(alpha = 0.55f))
-        }
-        val shownName = if (node.kind.isNote) displayNoteTitle(node.name, t(R.string.untitled_note)) else node.name
+        NoteThumb(model, node, preview)
         Column(Modifier.weight(1f)) {
             Text(shownName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val excerpt = if (node.kind.isNote) preview?.text.orEmpty().ifBlank { if (preview?.largeInk == true) t(R.string.large_handwriting) else "" } else kindLabel(node.kind)
-            if (excerpt.isNotBlank()) Text(excerpt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-            Text(listOf(node.path.substringBeforeLast('/', "").ifBlank { t(R.string.my_notes) }, formatSchoolStamp(Instant.ofEpochMilli(node.modifiedAt).atZone(ZoneId.systemDefault()), "d MMM")).joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            val excerpt = noteExcerpt(node, preview)
+            if (excerpt.isNotBlank()) Text(excerpt.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            Text(meta, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         }
         if (onMore != null) ActionIcon(Icons.Outlined.MoreVert, t(R.string.actions_for, shownName), onClick = onMore)
     }
@@ -133,7 +154,7 @@ fun NotesScreen(model: CompanionModel) {
     var query by rememberSaveable { mutableStateOf("") }
     // Back clears an active search before it leaves the screen.
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
-    var mode by rememberSaveable { mutableStateOf("browse") }
+    var mode by rememberSaveable { mutableStateOf(LIBRARY_BROWSE) }
     var results by remember { mutableStateOf<List<NoteResult>>(emptyList()) }
     var docs by remember { mutableStateOf<List<DocHit>>(emptyList()) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -172,9 +193,20 @@ fun NotesScreen(model: CompanionModel) {
                 }
             }
         }
-        if (query.isBlank()) ChoiceRow(listOf("browse" to t(R.string.library), "recent" to t(R.string.recently_edited)), mode, { mode = it }, Modifier.padding(horizontal = Space.page))
+        if (query.isBlank()) LibraryTabs(listOf(LIBRARY_BROWSE to t(R.string.library), LIBRARY_RECENT to t(R.string.recently_edited), LIBRARY_PDFS to t(R.string.library_tab_pdfs)), mode, { mode = it }, Modifier.padding(horizontal = Space.page))
         if (model.loading) { Box(Modifier.padding(horizontal = Space.page)) { SkeletonRows(4, t(R.string.opening_your_library)) }; return }
-        val nodes = remember(mode, model.notes, model.tree) { if (mode == "browse") model.notes else flattenNotes(model.tree).sortedByDescending { it.modifiedAt } }
+        val nodes = remember(mode, model.notes, model.tree) { if (mode == LIBRARY_BROWSE) model.notes else libraryFlat(mode, model.tree) }
+        val openNode = { node: VaultNode ->
+            if (node.kind == NoteKind.FILE && fileEditFor(node.kind, node.name) != FileEdit.Text && fileEditFor(node.kind, node.name) != FileEdit.Office) openFileInAnotherApp(context, model.graph.root, model.graph.root.resolve(node.path)) else model.openNote(node.path)
+        }
+        // The card and the lesson strip belong to the top of the library only.
+        val leadNote = remember(model.tree) { continueNote(model.tree) }
+        val lessonNote = if (LessonNotes.matcher == null) null else remember(model.tree, model.snapshot) {
+            val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
+            val today = java.time.LocalDate.now(zone)
+            val lesson = nextCommitment(model.cachedAgenda(listOf(today), zone).values.flatten(), java.time.Instant.now(), zone)?.takeIf { it.kind == AgendaKind.Lesson }
+            lesson?.let { LessonNotes.noteFor(it, flattenNotes(model.tree)) }
+        }
         ScreenList {
             if (query.isNotBlank()) {
                 val docKeys = docs.uniqueKeys { "doc:${it.path}:${it.page}:${it.label}" }
@@ -187,8 +219,17 @@ fun NotesScreen(model: CompanionModel) {
                 }
                 if (docs.isNotEmpty() && results.isNotEmpty()) item(key = "doc-gap") { Spacer(Modifier.height(12.dp)) }
                 itemsIndexed(results, key = { _, it -> "result:${it.node.path}" }) { index, result -> GroupItem(index, results.size) { NoteRow(model, result.node, { selected = result.node }) { model.openNote(result.node.path) } } }
+            } else if (mode != LIBRARY_BROWSE) {
+                if (nodes.isEmpty()) item(key = "empty") {
+                    if (mode == LIBRARY_PDFS) EmptyState(Icons.Outlined.PictureAsPdf, t(R.string.library_no_pdfs_title), t(R.string.library_no_pdfs_body))
+                    else EmptyState(Icons.Outlined.AutoStories, t(R.string.a_home_for_your_notes), t(R.string.create_a_note_to_start_writing_everything_saves))
+                }
+                item(key = "top-gap") { Spacer(Modifier.height(8.dp)) }
+                itemsIndexed(nodes, key = { _, it -> "node:${it.path}" }) { index, node ->
+                    GroupItem(index, nodes.size) { NoteRow(model, node, { selected = node }) { openNode(node) } }
+                }
             } else {
-                if (mode == "browse" && model.noteFolder.isNotBlank()) item(key = "crumbs") {
+                if (model.noteFolder.isNotBlank()) item(key = "crumbs") {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { model.openFolder("") }) { Icon(Icons.Outlined.Home, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(t(R.string.my_notes)) }
                         val crumbs = model.noteFolder.split('/')
@@ -199,23 +240,22 @@ fun NotesScreen(model: CompanionModel) {
                     }
                 }
                 if (nodes.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.AutoStories, if (model.noteFolder.isBlank()) t(R.string.a_home_for_your_notes) else t(R.string.this_folder_is_ready), t(R.string.create_a_note_to_start_writing_everything_saves)) }
-                item(key = "top-gap") { Spacer(Modifier.height(8.dp)) }
-                itemsIndexed(nodes, key = { _, it -> "node:${it.path}" }) { index, node ->
-                    GroupItem(index, nodes.size) {
-                        if (node.kind == NoteKind.FOLDER) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = Space.row).clickable(role = Role.Button) { model.openFolder(node.path) }.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                IconTile(Icons.Outlined.Folder, StateTone.Accent, 44.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(flattenNotes(node.children).size.let { tp(R.plurals.note_count, it, it) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                ActionIcon(Icons.Outlined.MoreVert, t(R.string.actions_for, node.name)) { selected = node }
-                            }
-                        } else NoteRow(model, node, { selected = node }) {
-                            if (node.kind == NoteKind.FILE && fileEditFor(node.kind, node.name) != FileEdit.Text && fileEditFor(node.kind, node.name) != FileEdit.Office) openFileInAnotherApp(context, model.graph.root, model.graph.root.resolve(node.path)) else model.openNote(node.path)
-                        }
-                    }
+                if (model.noteFolder.isBlank() && leadNote != null) {
+                    item(key = "continue") { Box(Modifier.padding(top = 12.dp)) { ContinueCard(model, leadNote) { model.openNote(leadNote.path) } } }
+                    if (lessonNote != null) item(key = "lesson-note") { Box(Modifier.padding(top = 8.dp)) { LessonNoteStrip(displayNoteTitle(lessonNote.name, t(R.string.untitled_note))) { model.openNote(lessonNote.path) } } }
                 }
+                val folders = nodes.filter { it.kind == NoteKind.FOLDER }
+                val files = nodes.filter { it.kind != NoteKind.FOLDER }
+                if (folders.isNotEmpty()) {
+                    item(key = "folders-head") { SectionLabel(t(R.string.library_folders), t(R.string.new_folder), count = folders.size, topPadding = 16.dp) { folderDialog = true } }
+                    item(key = "folders") { FolderTiles(model, folders, { model.openFolder(it.path) }, { selected = it }) }
+                }
+                if (files.isNotEmpty()) {
+                    item(key = "notes-head") { SectionLabel(t(R.string.my_notes), count = files.size, topPadding = 16.dp) }
+                    itemsIndexed(files, key = { _, it -> "node:${it.path}" }) { index, node ->
+                        GroupItem(index, files.size) { NoteRow(model, node, { selected = node }, showFolder = false) { openNode(node) } }
+                    }
+                } else if (folders.isNotEmpty()) item(key = "new-folder-gap") { Spacer(Modifier.height(8.dp)) }
             }
         }
     }
