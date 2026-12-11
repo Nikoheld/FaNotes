@@ -14,7 +14,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -115,6 +115,8 @@ const COMMUTE_LIMIT = 240
 const SNAPSHOT_LIMIT = 60
 const PUSH_TEST_LIMIT = 5
 const LIMIT_WINDOW_MS = 60 * 60 * 1000
+/** Pull-to-refresh reads per connection and hour (each also needs READ_NOW_FRESH_MS since the last read). */
+const READ_NOW_LIMIT = 30
 
 const readKeyMaterial = () => {
   const inline = process.env.FANOTES_SCHULNETZ_TOKEN_KEY
@@ -477,6 +479,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       // The phone that repairs a lost sign-in already knows about it: no second "sign in again" push
       // if these cookies do not work on the server either. A working read clears the flag.
       loginPushSent: existing?.needsReauth === true && existing?.loginPushSent === true,
+      // Same for the silent asks: cookies that fail on the server too do not restart them at the shortest gap.
+      ...(existing?.needsReauth === true && existing?.healAskedAt ? { healAskedAt: existing.healAskedAt, healAsks: Math.floor(Number(existing.healAsks) || 0) } : {}),
       settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
       revision: existing?.revision || 0,
     }
@@ -1040,7 +1044,9 @@ export const createSchulnetzRuntime = (options = {}) => {
 
   /** FCM and Web Push go out together, so neither waits for the other. `report.web` gets the browser statuses. */
   const ping = async (accountId, link, event, priority = 'HIGH', changes = [], report = null) => {
-    if (event !== 'sync' && event !== 'reauth' && event !== 'reauth-soon' && event !== 'test' && event !== 'commute') return
+    if (event !== 'sync' && event !== 'reauth' && event !== 'reauth-soon' && event !== 'test' && event !== 'commute' && event !== 'heal') return
+    // A "heal" ask is for the app only: a browser cannot repair a sign-in, and it would show a notice.
+    if (event === 'heal') return pingFcm(accountId, link, event, priority, changes)
     const [fcm, webResults] = await Promise.all([pingFcm(accountId, link, event, priority, changes), pingWeb(accountId, event, priority, changes)])
     if (report) report.web = webResults
     return fcm
@@ -1367,7 +1373,29 @@ export const createSchulnetzRuntime = (options = {}) => {
     return state
   }
 
-  const pollAccount = async (accountId, { gradesOnly = false } = {}) => withAccount(accountId, async () => {
+  /** The "reauth" push starts the clock for asking the phone again (healAskDue). */
+  const startHealAsks = (link) => {
+    link.healAskedAt = now().toISOString()
+    link.healAsks = 0
+  }
+
+  /**
+   * While the server's web sign-in stays broken, the phone that holds a working sign-in is asked again
+   * now and then to hand over fresh cookies (silent "heal" push, FCM only, growing gaps, daytime only).
+   * Without it a phone that is not opened left grade checks off for days.
+   */
+  const askPhoneToHeal = async (accountId, link) => {
+    if (!(link.fcmTokens || []).length) return
+    if (!healAskDue({ askedAt: link.healAskedAt, asks: link.healAsks, nowMs: now().getTime() })) return
+    // An ask counts whether or not FCM took it: a broken token must not turn into an ask every round.
+    link.healAskedAt = now().toISOString()
+    link.healAsks = (Math.floor(Number(link.healAsks) || 0)) + 1
+    await saveLink(accountId, link)
+    const statuses = await ping(accountId, link, 'heal', 'NORMAL')
+    log('info', `Telefon um stille Anmeldung gebeten ${accountId.slice(0, 8)} (${link.healAsks}.) FCM ${(statuses || []).join(',') || 'none'}`)
+  }
+
+  const pollAccount = async (accountId, { gradesOnly = false, freshWithinMs = 0 } = {}) => withAccount(accountId, async () => {
     const pollStarted = now().getTime()
     if (options.pruneOrphans === true && !(await ownerStillExists(accountId))) {
       await unlink(accountId)
@@ -1376,7 +1404,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     const material = await key()
     const link = await readLink(accountId)
     if (!material || !link) return { skipped: true }
+    // A read the user asked for, while another read just finished (or ran while this one waited for the lock).
+    if (freshWithinMs > 0 && !link.needsReauth) {
+      const age = pollStarted - Date.parse(link.lastPollAt || '')
+      if (age >= 0 && age < freshWithinMs) return { fresh: true, revision: link.revision || 0 }
+    }
     if (link.needsReauth) {
+      // The phone can usually repair it with its own sign-in; it is asked again now and then (silently).
+      if (link.mode === 'web') await askPhoneToHeal(accountId, link)
       // A web sign-in that ended is tried again now and then with the stored Microsoft cookies (GET
       // only): Microsoft or Schulnetz may have failed only for a while. No second push.
       if (!(link.mode === 'web' && link.sso && signInRetryDue(link.signInRetryAt, now().getTime()))) return { skipped: true }
@@ -1590,6 +1625,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (link.loginPushSent !== true) {
           await ping(accountId, link, 'reauth')
           link.loginPushSent = true
+          startHealAsks(link)
           await saveLink(accountId, link)
         }
         await recordGradeCheck(accountId, false, now().getTime() - started, kind)
@@ -1612,6 +1648,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         if (link.loginPushSent !== true) {
           await ping(accountId, link, 'reauth')
           link.loginPushSent = true
+          startHealAsks(link)
         }
         await saveLink(accountId, link)
         await recordGradeCheck(accountId, false, now().getTime() - started, kind)
@@ -1632,12 +1669,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     const kontoFresh = kontoStatementRead(kontoHtml)
     const scrapedGrades = scraped.grades || []
     const keptWebGrades = keepLoadedGrades(previous?.grades, scrapedGrades, !failed)
+    // A read that failed (a sign-in wall or an unread page after signing in) keeps the old read times:
+    // it read nothing new, and a fresh time made the app trust stale data and skip its own read.
     const snapshot = {
       revision: (link.revision || 0) + 1,
       // A grade check reads the grades page only; the full read time stays what it was.
-      fetchedAt: gradesOnly ? (previous?.fetchedAt || now().toISOString()) : now().toISOString(),
+      fetchedAt: gradesOnly || failed ? (previous?.fetchedAt || now().toISOString()) : now().toISOString(),
       // A grade check that also read this and next week's lessons (lessonCheckWeeks).
-      lessonsFetchedAt: gradesOnly ? (scraped.lessonsRead && !failed ? now().toISOString() : (previous?.lessonsFetchedAt || '')) : now().toISOString(),
+      lessonsFetchedAt: gradesOnly || failed ? (scraped.lessonsRead && !failed ? now().toISOString() : (previous?.lessonsFetchedAt || '')) : now().toISOString(),
       gradesFetchedAt: scraped.gradesRead && !failed ? now().toISOString() : (previous?.gradesFetchedAt || ''),
       grades: keptWebGrades,
       gradesReadComplete: !failed,
@@ -1667,12 +1706,14 @@ export const createSchulnetzRuntime = (options = {}) => {
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, gradeDiffBase(previous, snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { detectedAt })
     await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, keptWebGrades === scrapedGrades && Boolean(scraped.gradesRead) && trustedGradeRead(snapshot))
     link.revision = snapshot.revision
-    link.lastPollAt = snapshot.fetchedAt
+    if (!failed) link.lastPollAt = snapshot.fetchedAt
     link.lastError = ''
     link.needsReauth = false
     // Signed in again: the next lost sign-in is announced again.
     link.loginPushSent = false
     delete link.signInRetryAt
+    delete link.healAskedAt
+    delete link.healAsks
     await writeJson(resolve(accountDir(accountId), 'snapshot.json'), snapshot)
     await saveLink(accountId, link)
     // A failed school read (sign-in wall, read error) counts for the poller's backoff.
@@ -1719,6 +1760,41 @@ export const createSchulnetzRuntime = (options = {}) => {
 
   let started = false
   let lockHandle = null
+
+  /**
+   * One read of [accountId] for pull-to-refresh. Only the process that polls (holds the poller lock)
+   * reads, so a read never runs beside the poller's own read of the same files. A read that finished
+   * less than READ_NOW_FRESH_MS ago answers at once, and two pulls at the same time share one read:
+   * asking never makes Schulnetz see more than the school-day read rate.
+   */
+  const readingNow = new Map()
+  const pollerActive = () => Boolean(lockHandle) || options.readNow === true
+  const readNow = async (accountId) => {
+    const link = await readLink(accountId)
+    if (!link) fail(404, 'Schulnetz ist noch nicht verbunden.')
+    if (link.mode === 'device') fail(409, 'Diese Verbindung liest das Telefon selbst.')
+    if (!pollerActive()) fail(503, 'Der Server liest Schulnetz gerade nicht selbst.')
+    let result = { skipped: true }
+    if (!link.needsReauth) {
+      let pending = readingNow.get(accountId)
+      if (!pending) {
+        pending = scheduler.runNow(accountId, { freshWithinMs: READ_NOW_FRESH_MS }).finally(() => readingNow.delete(accountId))
+        readingNow.set(accountId, pending)
+      }
+      result = await pending
+    }
+    const after = (await readLink(accountId)) || link
+    const needsReauth = after.needsReauth === true
+    return {
+      // The server copy is fresh now: read just now, or a read finished moments ago.
+      ok: !needsReauth && Boolean(result?.fresh || result?.gradesOk) && !result?.failed,
+      read: !result?.fresh && !result?.skipped,
+      needsReauth,
+      revision: after.revision || 0,
+      lastPollAt: after.lastPollAt || '',
+      lastError: after.lastError || '',
+    }
+  }
   /** Due-time poller: every account on its own schedule (pollDelayMs), checked every [tickMs]. */
   const scheduler = createPollScheduler({
     listAccounts: () => listAccounts(),
@@ -2028,7 +2104,16 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (route === '/reveals' && method === 'PUT') { send(response, 200, await mergeReveals(accountId, await readBody(request))); return true }
       if (route === '/link' && method === 'PUT') {
         accountRate(accountId, 'link', LINK_LIMIT)
-        send(response, 200, await linkAccount(accountId, await readBody(request)))
+        const linked = await linkAccount(accountId, await readBody(request))
+        // New cookies (a sign-in, or the phone repairing the server's): read with them in the next round, not in up to 4 minutes.
+        if (linked?.mode === 'web') scheduler.readSoon(accountId)
+        send(response, 200, linked)
+        return true
+      }
+      // Pull-to-refresh: the server reads this connection now (GET only, a few seconds), in place of its next planned read.
+      if (route === '/refresh' && method === 'POST') {
+        accountRate(accountId, 'refresh', READ_NOW_LIMIT)
+        send(response, 200, await readNow(accountId))
         return true
       }
       if (route === '/link' && method === 'DELETE') { await unlink(accountId); send(response, 200, { linked: false }); return true }
@@ -2188,6 +2273,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     claimPoller: acquireLock,
     queuedAccounts: () => tails.size,
     publicStatusOf: async (accountId) => publicStatus(await readLink(accountId)),
+    readNow,
     commute,
     commutePublish,
     root,
