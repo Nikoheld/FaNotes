@@ -195,8 +195,9 @@ class InkSession(document: InkDocument) {
     /** Sheet height in sheet-width units: a turn converts y with it, so the ink turns as it looks on paper. */
     private fun sheetAspect() = document.sourceHeight / document.sourceWidth.coerceAtLeast(1.0)
 
-    /** The middle of the selection, the pivot of a turn (sheet units), or null without a selection. */
-    fun selectionCenter(): Pair<Double, Double>? = SelectionRotate.center(document.strokes, selection)
+    /** The middle of the selection box (stamps with their drawn size), the pivot of a turn, or null without a selection. */
+    fun selectionCenter(): Pair<Double, Double>? =
+        SelectionRotate.center(document.strokes, selection, document.sourceWidth, document.sourceHeight)
 
     /** The angle of (x, y) about [center] (degrees, clockwise), measured on paper. */
     fun selectionAngleAt(x: Double, y: Double, center: Pair<Double, Double>): Double =

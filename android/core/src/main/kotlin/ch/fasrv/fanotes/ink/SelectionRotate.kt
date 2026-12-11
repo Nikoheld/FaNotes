@@ -44,14 +44,22 @@ object SelectionRotate {
         return cos(radians) to sin(radians)
     }
 
-    /** The middle of the selected points' box, or null for an empty selection. */
-    fun center(strokes: List<InkStroke>, selection: Set<Int>): Pair<Double, Double>? {
+    /**
+     * The pivot of a turn: the middle of the selection box as the desktop draws it (`boundsOfInkIndexes` with the
+     * stamps' drawn extent): the points and every stamp's drawn box, padded by 10 source px a side (at least 0.012
+     * wide and tall). Null for an empty selection.
+     */
+    fun center(strokes: List<InkStroke>, selection: Set<Int>, sheetWidth: Double, sheetHeight: Double): Pair<Double, Double>? {
         var minX = Double.POSITIVE_INFINITY
         var minY = Double.POSITIVE_INFINITY
         var maxX = Double.NEGATIVE_INFINITY
         var maxY = Double.NEGATIVE_INFINITY
         for (index in selection) {
             val stroke = strokes.getOrNull(index) ?: continue
+            StampExtent.extent(stroke, sheetWidth, sheetHeight)?.let { box ->
+                minX = minOf(minX, box[0]); minY = minOf(minY, box[1])
+                maxX = maxOf(maxX, box[2]); maxY = maxOf(maxY, box[3])
+            }
             for (point in stroke.points) {
                 if (point.x < minX) minX = point.x
                 if (point.x > maxX) maxX = point.x
@@ -59,7 +67,12 @@ object SelectionRotate {
                 if (point.y > maxY) maxY = point.y
             }
         }
-        return if (minX > maxX) null else (minX + maxX) / 2.0 to (minY + maxY) / 2.0
+        if (minX > maxX) return null
+        val padX = 10.0 / 900.0
+        val padY = 10.0 / 1273.0
+        val width = maxOf(0.012, maxX - minX + padX * 2)
+        val height = maxOf(0.012, maxY - minY + padY * 2)
+        return (minX - padX) + width / 2.0 to (minY - padY) + height / 2.0
     }
 
     private fun isStamp(stroke: InkStroke) = stroke.symbolId != null || stroke.extras["figureId"] != null

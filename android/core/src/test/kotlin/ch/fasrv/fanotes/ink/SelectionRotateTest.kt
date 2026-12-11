@@ -30,7 +30,7 @@ class SelectionRotateTest {
             line(Triple(0.8, 0.8, 0.5)),
         )
         val selection = setOf(0, 1)
-        val (cx, cy) = assertNotNull(SelectionRotate.center(strokes, selection))
+        val (cx, cy) = assertNotNull(SelectionRotate.center(strokes, selection, 900.0, 1273.0))
         var turned = strokes
         repeat(4) { turned = assertNotNull(SelectionRotate.rotate(turned, selection, cx, cy, 90.0, aspect)) }
         for (index in 0..1) {
@@ -82,6 +82,50 @@ class SelectionRotateTest {
         assertEquals(0.0, turned[2].symbolRotation)
         assertEquals(15.0, SelectionRotate.snap(22.0))
         assertEquals(180.0, SelectionRotate.snap(-176.0))
+    }
+
+    @Test
+    fun aFigureTurnsAboutTheSameBoxAsOnTheDesktop() {
+        // The same case through the desktop code (inkSelect boundsOfInkIndexes with inkStampExtent, planInkRotation,
+        // rotateInkSelection), its numbers pinned in check-select-lasso.mjs too. The figure's drawn box moves the
+        // pivot well away from the middle of the bare points (0.40, 0.33).
+        val extras = JsonValue.Obj().apply { put("figureId", JsonValue.Str("triangle")) }
+        val strokes = listOf(
+            InkStroke(
+                listOf(StrokePoint(0.30, 0.30, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.42, 0.33, 0.0, 0.5, 0.0, 0.0, "pen")),
+                4.0, false, "#000000",
+            ),
+            InkStroke(
+                listOf(StrokePoint(0.5, 0.36, 0.0, 0.5, 0.0, 0.0, "pen")), 120.0, false, "#000000", purpose = "art",
+                symbolRotation = 30.0, figureLineWidth = 3.0,
+                figurePaths = listOf("M4 12a8 8 0 1 0 16 0", "M3 3C6 9 18 9 21 3", "M2 20Q12 14 22 21", "M5 5h4v6H5z"),
+                extras = extras,
+            ),
+        )
+        val extent = assertNotNull(StampExtent.extent(strokes[1], 900.0, 1273.0))
+        val desktopExtent = doubleArrayOf(0.42799858867864227, 0.3105332732362139, 0.5699679368558886, 0.41143059164988194)
+        desktopExtent.forEachIndexed { k, value -> assertEquals(value, extent[k], 1e-12) }
+        val (cx, cy) = assertNotNull(SelectionRotate.center(strokes, setOf(0, 1), 900.0, 1273.0))
+        assertEquals(0.4349839684279443, cx, 1e-12)
+        assertEquals(0.355715295824941, cy, 1e-12)
+        val turned = assertNotNull(SelectionRotate.rotate(strokes, setOf(0, 1), cx, cy, 90.0, aspect))
+        val desktop = listOf(
+            listOf(0.5137901590781109 to 0.2602827965435978, 0.47135682574477744 to 0.34512175962293795),
+            listOf(0.4289234924114442 to 0.40168106834249806),
+        )
+        desktop.forEachIndexed { index, points ->
+            points.forEachIndexed { k, (x, y) ->
+                assertEquals(x, turned[index].points[k].x, 1e-12)
+                assertEquals(y, turned[index].points[k].y, 1e-12)
+            }
+        }
+        assertEquals(120.0, turned[1].symbolRotation, 1e-12)
+        // The session uses the same pivot.
+        val session = InkSession(newInkDocument("Turn", "dots", "2026-12-11T00:00:00Z").copy(strokes = strokes, sourceWidth = 900.0, sourceHeight = 1273.0))
+        session.selectIndices(setOf(0, 1))
+        val pivot = assertNotNull(session.selectionCenter())
+        assertEquals(cx, pivot.first, 1e-12)
+        assertEquals(cy, pivot.second, 1e-12)
     }
 
     @Test

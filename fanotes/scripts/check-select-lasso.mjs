@@ -411,6 +411,24 @@ try {
     assert.equal(select.snapInkAngle(23), 30)
     assert.equal(select.snapInkAngle(-176), 180)
     assert.equal(select.normalizeInkAngle(270), -90)
+    // The board turns about the middle of the box that includes a figure's drawn extent. Android computes the same
+    // pivot and points (SelectionRotateTest.aFigureTurnsAboutTheSameBoxAsOnTheDesktop pins these numbers).
+    const stampModule = await server.ssrLoadModule('/src/lib/inkStamp.ts')
+    const withFigure = [
+      { points: [{ x: 0.30, y: 0.30 }, { x: 0.42, y: 0.33 }], baseWidth: 4 },
+      { points: [{ x: 0.5, y: 0.36 }], baseWidth: 120, symbolRotation: 30, figureLineWidth: 3, figureId: 'triangle',
+        figurePaths: ['M4 12a8 8 0 1 0 16 0', 'M3 3C6 9 18 9 21 3', 'M2 20Q12 14 22 21', 'M5 5h4v6H5z'] },
+    ]
+    const figureBox = select.boundsOfInkIndexes(withFigure, [0, 1], (stroke) => stampModule.inkStampExtent(stroke, { width: 900, height: 1273 }))
+    const pivotX = figureBox.x + figureBox.width / 2
+    const pivotY = figureBox.y + figureBox.height / 2
+    assert.ok(Math.abs(pivotX - 0.4349839684279443) < 1e-12 && Math.abs(pivotY - 0.355715295824941) < 1e-12, `pivot ${pivotX},${pivotY}`)
+    const figureTurned = select.rotateInkSelection(withFigure, withFigure, [0, 1], select.planInkRotation(withFigure, [0, 1], pivotX, pivotY, 90, aspect), aspect)
+    const pinned = [[[0.5137901590781109, 0.2602827965435978], [0.47135682574477744, 0.34512175962293795]], [[0.4289234924114442, 0.40168106834249806]]]
+    pinned.forEach((points, index) => points.forEach(([x, y], k) => {
+      assert.ok(Math.abs(figureTurned[index].points[k].x - x) < 1e-12 && Math.abs(figureTurned[index].points[k].y - y) < 1e-12, 'figure turn matches Android')
+    }))
+    assert.equal(figureTurned[1].symbolRotation, 120)
     assert.ok(near(select.inkAngleAt(0.6, 0.5, 0.5, 0.5, aspect), 0) && near(select.inkAngleAt(0.5, 0.6, 0.5, 0.5, aspect), 90))
   }
 
