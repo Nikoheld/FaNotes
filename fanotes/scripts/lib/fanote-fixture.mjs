@@ -135,7 +135,7 @@ function zipEntrySync(file, wanted) {
 }
 
 /** The working copy of an open archive (`<userData>/fanote-work/<vault>/<session>/`), or null. */
-function workingCopyOf(userData, archive) {
+export function workingCopyOf(userData, archive) {
   const work = path.join(userData, 'fanote-work')
   if (!userData || !fs.existsSync(work)) return null
   for (const vaultKey of fs.readdirSync(work)) {
