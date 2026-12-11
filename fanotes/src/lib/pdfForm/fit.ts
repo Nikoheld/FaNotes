@@ -110,6 +110,36 @@ export const sameFormFit = (left: NoteTextFieldForm, right: NoteTextFieldForm): 
   && Math.abs((left.baseline ?? left.y + left.h) - (right.baseline ?? right.y + right.h)) < 0.006
 )
 
+/**
+ * How well a stored fit lies on a field's current fit: 0 when it does not, else a share (0..1) of the overlap.
+ * A box typed before the detector changed (open tables, dotted grids, snapping up to 4.5 pt) keeps its old
+ * geometry, so the field may sit a few points off; same kind of field (tick or text), most of the width shared,
+ * the first line within a few points of the field's own.
+ */
+export const formFitOverlap = (stored: NoteTextFieldForm, fit: NoteTextFieldForm, page: FormPageSize): number => {
+  if ((stored.kind === 'check') !== (fit.kind === 'check')) return 0
+  const span = (low: number, size: number, other: number, otherSize: number) => Math.max(0, Math.min(low + size, other + otherSize) - Math.max(low, other))
+  const across = span(stored.x, stored.w, fit.x, fit.w) / Math.max(1e-6, Math.min(stored.w, fit.w))
+  const down = span(stored.y, stored.h, fit.y, fit.h) / Math.max(1e-6, Math.min(stored.h, fit.h))
+  if (across < 0.6 || down < 0.5) return 0
+  const first = (form: NoteTextFieldForm) => form.baseline ?? form.y + form.h
+  if (Math.abs(first(stored) - first(fit)) * Math.max(1, page.heightPt) > 6) return 0
+  return Math.min(1, across) * Math.min(1, down)
+}
+
+/** The field fit that best matches a stored box fit: the exact one when there is one, else the best overlap. */
+export const bestFormFitIndex = (fits: readonly NoteTextFieldForm[], stored: NoteTextFieldForm, page: FormPageSize): number => {
+  const exact = fits.findIndex((fit) => sameFormFit(stored, fit))
+  if (exact >= 0) return exact
+  let best = -1
+  let bestScore = 0
+  fits.forEach((fit, index) => {
+    const score = formFitOverlap(stored, fit, page)
+    if (score > bestScore) { best = index; bestScore = score }
+  })
+  return best
+}
+
 /** The field's box as the page shows it at another turn (degrees, clockwise): `rect` is in unrotated page space. */
 const viewAtTurn = (field: PdfFormField, turn: number): { x: number; y: number; w: number; h: number } => {
   const { x, y, w, h } = field.rect
@@ -143,6 +173,10 @@ export const textBoxOfFormField = (boxes: readonly NoteTextField[], field: PdfFo
   const fit = fitFormField(field, page)
   const candidates = boxes.filter((box) => Boolean(box.form) && !box.side && box.page === field.page)
   return candidates.find((box) => sameFormFit(box.form as NoteTextFieldForm, fit))
+    ?? candidates.reduce<{ box: NoteTextField | null; score: number }>((best, box) => {
+      const score = formFitOverlap(box.form as NoteTextFieldForm, fit, page)
+      return score > best.score ? { box, score } : best
+    }, { box: null, score: 0 }).box
     ?? candidates.find((box) => sitsInFieldAtOtherTurn(box.form as NoteTextFieldForm, field))
     ?? null
 }

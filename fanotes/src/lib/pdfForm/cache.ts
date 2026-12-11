@@ -8,12 +8,23 @@ import type { PdfFormField } from './types'
 const DATABASE = 'fanotes-pdf-form-fields'
 const STORE = 'documents'
 /** Bump when the detector changes what it finds, so old results are not served. */
-export const PDF_FORM_CACHE_VERSION = 1
+export const PDF_FORM_CACHE_VERSION = 2
 const KEEP_DOCUMENTS = 24
 const MAX_RECORD_FIELDS = 6000
 
 export type PdfFormCachedPage = { fields: PdfFormField[]; widthPt: number; heightPt: number }
 type CacheRecord = { key: string; version: number; at: number; pages: Record<string, PdfFormCachedPage> }
+
+/** The pages of a stored record, or none when it was written by another detector version or is malformed. */
+export const pdfFormCachePages = (record: unknown): Map<string, PdfFormCachedPage> => {
+  const pages = new Map<string, PdfFormCachedPage>()
+  const entry = record as Partial<CacheRecord> | null | undefined
+  if (!entry || entry.version !== PDF_FORM_CACHE_VERSION || !entry.pages || typeof entry.pages !== 'object') return pages
+  for (const [pageKey, page] of Object.entries(entry.pages)) {
+    if (page && Array.isArray(page.fields) && page.widthPt > 0 && page.heightPt > 0) pages.set(pageKey, page)
+  }
+  return pages
+}
 
 const openDatabase = (): Promise<IDBDatabase | null> => new Promise((resolve) => {
   try {
@@ -36,23 +47,18 @@ const done = <T,>(request: IDBRequest<T>): Promise<T | null> => new Promise((res
 })
 
 export const readPdfFormCache = async (key: string): Promise<Map<string, PdfFormCachedPage>> => {
-  const pages = new Map<string, PdfFormCachedPage>()
-  if (!key) return pages
+  if (!key) return new Map()
   const database = await openDatabase()
-  if (!database) return pages
+  if (!database) return new Map()
   try {
     const record = await done<CacheRecord | undefined>(database.transaction(STORE, 'readonly').objectStore(STORE).get(key))
-    if (record && record.version === PDF_FORM_CACHE_VERSION && record.pages && typeof record.pages === 'object') {
-      for (const [pageKey, page] of Object.entries(record.pages)) {
-        if (page && Array.isArray(page.fields) && page.widthPt > 0 && page.heightPt > 0) pages.set(pageKey, page)
-      }
-    }
+    return pdfFormCachePages(record)
   } catch {
     // Unreadable record: detect again.
+    return new Map()
   } finally {
     database.close()
   }
-  return pages
 }
 
 export const writePdfFormCache = async (key: string, pages: ReadonlyMap<string, PdfFormCachedPage>): Promise<void> => {
