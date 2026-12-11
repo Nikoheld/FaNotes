@@ -3341,6 +3341,7 @@
   "ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.": "Les ExpressKeys que seul le pilote Wacom voit se règlent toujours dans Wacom Center.",
   "Externe Fassung laden": "Charger la version externe",
   "Externe Inhalte blockiert": "Contenu externe bloqué",
+  "Externe Inhalte nicht geladen: {p1}": "Contenus externes non chargés : {p1}",
   "Externe Ordner bleiben auf diesem Gerät und werden nicht synchronisiert.": "Les dossiers externes restent sur cet appareil et ne sont pas synchronisés.",
   "Fach": "Branche",
   "Fach auf oberster Ebene anlegen": "Créer une branche au niveau supérieur",

@@ -111,7 +111,7 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
         {remote && remoteFailed > 0 && (
           <span className="html-file-blocked" role="status">
             <ShieldAlert size={14} aria-hidden="true" />
-            {uiFormat('{p1} externe Inhalte konnten nicht geladen werden', '{p1} external items could not be loaded', { p1: String(remoteFailed) })}
+            {uiFormat('Externe Inhalte nicht geladen: {p1}', 'External items not loaded: {p1}', { p1: String(remoteFailed) })}
           </span>
         )}
         <span className="html-file-spacer" />
