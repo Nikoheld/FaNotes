@@ -215,6 +215,8 @@ jobs:
         run: npm run check:pen-configurator-keyboard || { echo "::warning::pen configurator keyboard check failed once; retrying"; npm run check:pen-configurator-keyboard; }
       - name: Marker seams, width memory and hairline pen widths
         run: npm run check:pen-marker && (npm run check:pen-marker-electron || { echo "::warning::pen marker check failed once; retrying"; npm run check:pen-marker-electron; })
+      - name: Recognized marker and Textmarker figures have clean mitred corners
+        run: npm run check:marker-corners && (npm run check:marker-corners-electron || { echo "::warning::marker corners check failed once; retrying"; npm run check:marker-corners-electron; })
       - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)
         run: npm run check:ui-cleanup-electron || { echo "::warning::ui cleanup check failed once; retrying"; npm run check:ui-cleanup-electron; }
       - name: Note export (PDF and Word through the real dialog)
