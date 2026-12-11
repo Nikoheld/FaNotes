@@ -19,7 +19,9 @@
 //   their stored page fractions.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core
 // (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it. OPEN_LAG_ROUNDS sets the
-// number of lagged rounds (default 3). Synthetic vault and PDF only.
+// number of lagged rounds (default 3); OPEN_LAG_FIRST_ROUND (1-based, default 1)
+// starts at a later round, so CI can run each round (its own CPU throttle and
+// main-process lag) as a parallel job. Synthetic vault and PDF only.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -74,6 +76,7 @@ if (missing) {
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const rounds = Math.max(1, Number(process.env.OPEN_LAG_ROUNDS) || 3)
+const firstRound = Math.max(1, Math.floor(Number(process.env.OPEN_LAG_FIRST_ROUND) || 1)) - 1
 
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-open-lag-'))
 const home = path.join(temporary, 'home')
@@ -736,7 +739,7 @@ try {
     // Tabs, quickly.
     async (next) => { await tabOpen(next.endsWith('.pdf') ? next.replace(/\.pdf$/u, '') : headingOf[next]) },
   ]
-  for (let round = 0; round < rounds; round += 1) {
+  for (let round = firstRound; round < firstRound + rounds; round += 1) {
     const rate = [6, 10, 4][round % 3]
     for (const [index, sequence] of sequences.entries()) {
       for (const file of files) {

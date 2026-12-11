@@ -62,10 +62,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Two parts run in parallel, each check with its own app and temp profile as before:
+  # open: every frame of a note opening (both vaults), drawing while a heavy note restores, the very heavy note save;
+  # zoom: text boxes, zoom registration, pinch, sheet growth under the pen and zoom cost.
   desktop:
+    name: desktop (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [open, zoom]
     defaults:
       run:
         working-directory: fanotes
@@ -92,33 +104,46 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Every frame of a note opening
+        if: matrix.part == 'open'
         run: npm run check:famd-open-stable
       # The same notes as .fanote archives (the vault after the first start with the format on).
       - name: Every frame of a note opening (archive vault)
+        if: matrix.part == 'open'
         run: npm run check:famd-open-stable
         env:
           FANOTES_E2E_ARCHIVES: '1'
       - name: Handwriting complete from the first frame of every open
+        if: matrix.part == 'open'
         run: npm run check:ink-open-flicker
       - name: A stroke drawn while a heavy note restores is kept
+        if: matrix.part == 'open'
         run: npm run check:ink-open-draw
       - name: A very heavy handwriting note saves, or says it cannot
+        if: matrix.part == 'open'
         run: npm run check:ink-big-save
       - name: Text boxes never select text and stay put
+        if: matrix.part == 'zoom'
         run: npm run check:text-field-position
       - name: Text boxes use the document formatting toolbar
+        if: matrix.part == 'zoom'
         run: npm run check:text-field-toolbar
       - name: Text boxes stay visible and in place in every frame of a zoom
+        if: matrix.part == 'zoom'
         run: npm run check:text-field-zoom
       - name: Text boxes continue lists and keep empty lines like the note editor
+        if: matrix.part == 'zoom'
         run: npm run check:text-field-markdown
       - name: Zooming keeps the handwriting on the paper in every frame
+        if: matrix.part == 'zoom'
         run: npm run check:zoom-ink-registration
       - name: A pinch paints the handwriting once, not twice
+        if: matrix.part == 'zoom'
         run: npm run check:ink-double-raster
       - name: Existing ink stays put while the sheet grows under the pen, pen frame budget, no ResizeObserver loop error
+        if: matrix.part == 'zoom'
         run: npm run check:ink-grow-electron || { echo "::warning::ink grow check failed once; retrying"; npm run check:ink-grow-electron; }
       - name: Zooming a note with many sections and handwriting stays light
+        if: matrix.part == 'zoom'
         run: npm run check:zoom-sections-perf
         env:
           FANOTES_ZOOM_PERF_SLACK: '2'
