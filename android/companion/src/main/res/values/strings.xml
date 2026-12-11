@@ -1351,6 +1351,87 @@
     <string name="mensa_setting">Mensa menu on the start page</string>
     <string name="mensa_setting_body">Shows today\'s menu of the Mensa Alte Kanti on Today. Off by default.</string>
     <string name="mensa_title">Mensa</string>
+    <plurals name="grades_hero_label">
+        <item quantity="one">Overall average · %1$d subject</item>
+        <item quantity="other">Overall average · %1$d subjects</item>
+    </plurals>
+    <string name="grades_under_four">below 4</string>
+    <string name="grades_weakest_lead">%1$s %2$s · rounded %3$s</string>
+    <string name="grades_weakest_need">With a %1$s on the next test back to %2$s</string>
+    <string name="grades_weakest_hard">Even a 6 on the next test is not enough for a %1$s</string>
+    <string name="grades_best_line">Best subject: %1$s %2$s</string>
+    <string name="grades_new_tag">new</string>
+    <string name="grades_course_head">%1$s · %2$s</string>
+    <string name="grades_target_title">For a rounded %1$s</string>
+    <string name="grades_target_sub">next test, weight %1$s · then %2$s</string>
+    <string name="grades_target_needed">needed</string>
+    <string name="grades_target_unreachable">Not reachable with one test</string>
+    <string name="grades_newest_first">Newest first</string>
+    <string name="grades_day_weight">%1$s · weight ×%2$s</string>
+    <string name="grades_scenarios_title">Your marks and scenarios</string>
+    <string name="grades_own_sub">Count towards the average</string>
+    <string name="grades_collective_sub">Partial tests as one mark</string>
+    <string name="grades_whatif_sub">Local, your school data stays the same</string>
+    <string name="grades_calc_sub">Another target average or weight</string>
+    <string name="grades_add_short">New</string>
+    <string name="abs_hero_label">Absence points · %1$s</string>
+    <string name="abs_semester">Semester %1$d</string>
+    <string name="abs_left_chip">%1$s left</string>
+    <string name="abs_over_chip">%1$s over</string>
+    <plurals name="abs_hero_of">
+        <item quantity="one">of %1$s point left</item>
+        <item quantity="other">of %1$s points left</item>
+    </plurals>
+    <string name="abs_legend_booked">%1$s booked</string>
+    <string name="abs_legend_estimated">≈%1$s estimated</string>
+    <string name="abs_legend_free">%1$s free</string>
+    <plurals name="abs_deadline_sub">
+        <item quantity="one">%1$s · %2$d lesson open</item>
+        <item quantity="other">%1$s · %2$d lessons open</item>
+    </plurals>
+    <string name="abs_block_rule">One block: %1$d + 1 = %2$s, counted once</string>
+    <string name="abs_lessons_short">%1$d les.</string>
+    <string name="abs_chip_booked">booked</string>
+    <string name="abs_chip_estimated">estimated</string>
+    <string name="abs_chip_open">open</string>
+    <string name="abs_chip_excused">excused</string>
+    <plurals name="abs_points_unit">
+        <item quantity="one">point</item>
+        <item quantity="other">points</item>
+    </plurals>
+    <plurals name="abs_points_approx">
+        <item quantity="one">≈ %1$s point</item>
+        <item quantity="other">≈ %1$s points</item>
+    </plurals>
+    <plurals name="abs_points_exact">
+        <item quantity="one">%1$s point</item>
+        <item quantity="other">%1$s points</item>
+    </plurals>
+    <string name="mensa_header">Updated %1$s · student prices in CHF</string>
+    <string name="mensa_today_title">Today · %1$s</string>
+    <string name="mensa_tomorrow_title">Tomorrow · %1$s</string>
+    <string name="mensa_lunch_break">Your lunch break: %1$s · %2$d min</string>
+    <string name="mensa_rest_of_week">Rest of the week</string>
+    <string name="mensa_no_next_week">No Mensa next week</string>
+    <string name="mensa_vacation_until">%1$s until %2$s</string>
+    <plurals name="mensa_dish_count">
+        <item quantity="one">%1$d dish</item>
+        <item quantity="other">%1$d dishes</item>
+    </plurals>
+    <string name="commute_hero_after">After %1$s · ends %2$s</string>
+    <string name="commute_hero_in_min">in %1$d min</string>
+    <string name="commute_hero_in_hm">in %1$d h %2$d min</string>
+    <string name="commute_hero_min">%1$d min</string>
+    <string name="commute_hero_hm">%1$d h %2$d min</string>
+    <string name="commute_hero_delay">+%1$d min</string>
+    <string name="commute_walk_reserve">%1$d min on foot · %2$d min spare</string>
+    <string name="commute_walk_only">%1$d min on foot</string>
+    <string name="commute_leg_until">to %1$s · %2$s</string>
+    <string name="commute_more_title">More connections</string>
+    <string name="commute_earlier_short">Earlier</string>
+    <string name="commute_later_short">Later</string>
+    <string name="commute_foot">Occupancy is a forecast · timetable data from %1$s</string>
+    <string name="commute_row_on_time">on time</string>
     <string name="teacher_absences_setting">Absent teachers on Today</string>
     <string name="teacher_absences_setting_body">Shows the teachers the school lists as absent or on an excursion today, read from the Schulnetz start page. Off by default.</string>
     <string name="teacher_absences_excursion">On excursion</string>

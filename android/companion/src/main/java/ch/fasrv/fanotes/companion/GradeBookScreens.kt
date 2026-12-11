@@ -27,9 +27,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ch.fasrv.fanotes.schulnetz.*
 import java.time.LocalDate
 import java.util.UUID
+
+/** "11" over "Dez." for a mark's date; a dash when the mark has no readable date. */
+@Composable
+fun MarkDateTile(date: String) {
+    val day = parseGradeDate(date)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    if (day != null) DateTile(day.dayOfMonth.toString(), formatSchoolDate(day, "MMM"), size = 46.dp)
+    else DateTile("–", " ", size = 46.dp)
+}
+
+/** "Freitag · Gewicht ×0,5": the weekday of the mark's date with its weight. */
+@Composable
+fun markWeekdayWeight(date: String, weight: Double): String {
+    val day = parseGradeDate(date)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    return if (day == null) t(R.string.weight, uiMark(weight)) else t(R.string.grades_day_weight, formatSchoolDate(day, "EEEE"), uiMark(weight))
+}
+
+/** A mark with at least one decimal ("3,0", "3,75"), so marks in one column line up. */
+fun markText(value: Double, decimals: Int): String =
+    if (decimals <= 0) uiMark(value, 0) else if (Math.abs(value * 10 - Math.round(value * 10)) < 1e-6) uiAverage(value, 1) else uiAverage(value, decimals.coerceAtMost(3))
 
 @Composable
 fun SchoolMarkRow(
@@ -42,6 +62,7 @@ fun SchoolMarkRow(
     onAdjust: () -> Unit,
     onRestore: () -> Unit,
     onHistory: (() -> Unit)? = null,
+    isNew: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val reveal = {
@@ -54,28 +75,35 @@ fun SchoolMarkRow(
         else -> Modifier.clickable(role = Role.Button, onClick = onAdjust)
     }
     val spoken = "${mark.label.ifBlank { t(R.string.school_mark) }}. ${if (longPressReveal) t(R.string.hidden_hold) else t(R.string.hidden_tap)}"
+    val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).background(if (highlighted) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent).then(gesture).then(if (hidden) Modifier.semantics { contentDescription = spoken } else Modifier).padding(vertical = 12.dp, horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).background(if (highlighted || isNew) scheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent).then(gesture)
+            .then(if (hidden) Modifier.semantics { contentDescription = spoken } else Modifier.semantics(mergeDescendants = true) {})
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        MarkDateTile(mark.date)
         Column(Modifier.weight(1f)) {
-            Text(mark.label.ifBlank { t(R.string.school_mark) }, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(mark.label.ifBlank { t(R.string.school_mark) }, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (isNew) KitChip(t(R.string.grades_new_tag), KitTone.Neutral, ChipStyle.Soft)
+            }
             Text(
                 when {
                     hidden -> if (longPressReveal) t(R.string.hidden_hold) else t(R.string.hidden_tap)
                     mark.excluded -> t(R.string.excluded_school_mark_weight, uiMark(mark.displayMark, decimals), uiMark(mark.displayWeight))
                     mark.adjusted -> t(R.string.adjusted_school_weight, uiMark(mark.displayMark, decimals), uiMark(mark.displayWeight))
-                    else -> t(R.string.weight, uiMark(mark.weight))
+                    else -> markWeekdayWeight(mark.date, mark.weight)
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant,
             )
         }
         if (onHistory != null) GradeHistoryButton(mark.label, onHistory)
         if ((mark.adjusted || mark.excluded) && !hidden) TextButton(onClick = onRestore) { Text(t(R.string.restore)) }
         if (hidden) Box(Modifier.size(40.dp).background(LocalCompanionSemantics.current.sunken, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
-            Text("?", style = TimeStyle.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize), color = MaterialTheme.colorScheme.onSurface)
-        } else Text(uiMark(mark.mark, decimals), style = TimeStyle.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize), color = if (mark.mark < 4.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            Text("?", style = TimeStyle.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize), color = scheme.onSurface)
+        } else Text(markText(mark.mark, decimals), style = TimeStyle.copy(fontSize = 26.sp, lineHeight = 30.sp), color = if (mark.mark < 4.0) scheme.error else scheme.onSurface)
     }
 }
 
