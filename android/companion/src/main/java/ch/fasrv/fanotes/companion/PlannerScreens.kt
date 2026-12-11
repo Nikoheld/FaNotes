@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package ch.fasrv.fanotes.companion
 
 import androidx.activity.compose.BackHandler
@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -103,8 +104,8 @@ fun PlannerScreen(model: CompanionModel) {
         return
     }
     Column(Modifier.fillMaxSize()) {
-        SegmentedTabs(listOf("schedule" to t(R.string.schedule_tab), "tasks" to t(R.string.tasks)), if (model.plannerTasks) "tasks" else "schedule",
-            { model.plannerTasks = it == "tasks" }, Modifier.padding(horizontal = Space.page, vertical = 6.dp))
+        val openTasks = remember(model.tasks) { model.tasks.count { !it.done } }
+        PlannerTabs(if (model.plannerTasks) "tasks" else "schedule", openTasks, { model.plannerTasks = it == "tasks" }, Modifier.padding(horizontal = Space.page, vertical = 6.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (model.plannerTasks) TasksScreen(model) else ScheduleScreen(model, others.available) { showOthers = true }
         }
@@ -121,9 +122,12 @@ fun railPosition(index: Int, count: Int): RailPosition = when {
 
 private sealed interface DayItem {
     data class Entry(val entry: AgendaEntry, val position: RailPosition) : DayItem
-    data class Gap(val key: String, val minutes: Int) : DayItem
+    data class Gap(val key: String, val minutes: Int, val lunch: Boolean) : DayItem
     data class Now(val key: String, val clock: String) : DayItem
 }
+
+/** A break that covers at least half an hour of 12:00 to 13:00 is the lunch break. */
+internal fun lunchBreak(from: Int, to: Int): Boolean = minOf(to, 13 * 60) - maxOf(from, 12 * 60) >= 30
 
 /** Adds free periods of 30 minutes or more and a now marker on today. Only between known lessons. */
 private fun dayItems(entries: List<AgendaEntry>, today: Boolean, clock: Int): List<DayItem> {
@@ -137,11 +141,24 @@ private fun dayItems(entries: List<AgendaEntry>, today: Boolean, clock: Int): Li
         if (!nowPlaced && start != null && start > clock) {
             out += DayItem.Now("now:${entry.key}", "%02d:%02d".format(clock / 60, clock % 60)); nowPlaced = true
         }
-        if (lastEnd != null && start != null && entry.kind == AgendaKind.Lesson && start - lastEnd!! >= 30) out += DayItem.Gap("gap:${entry.key}", start - lastEnd!!)
+        if (lastEnd != null && start != null && entry.kind == AgendaKind.Lesson && start - lastEnd!! >= 30) out += DayItem.Gap("gap:${entry.key}", start - lastEnd!!, lunchBreak(lastEnd!!, start))
         out += DayItem.Entry(entry, railPosition(index, entries.size))
         if (entry.kind == AgendaKind.Lesson) clockMinutes(entry.end)?.let { lastEnd = maxOf(lastEnd ?: 0, it) }
     }
     return out
+}
+
+/** "14.–18. Dez." for the week of [first] to [last]; the first day drops its month when both are in the same one. */
+internal fun weekRangeLabel(first: LocalDate, last: LocalDate): String {
+    val from = if (first.month == last.month) formatSchoolDate(first, "d") else formatSchoolDate(first, "d MMM")
+    return t(R.string.plan_week_range, from, formatSchoolDate(last, "d MMM"))
+}
+
+private fun passesSource(entry: AgendaEntry, source: String): Boolean = when (source) {
+    "school" -> entry.school != null
+    "personal" -> entry.local != null
+    "due" -> entry.kind == AgendaKind.Task || entry.kind == AgendaKind.Exam
+    else -> true
 }
 
 @Composable
@@ -150,6 +167,7 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
     var picker by remember { mutableStateOf(false) }
     var sourceMenu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
+    var openTask by remember { mutableStateOf<HomeworkTask?>(null) }
     val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
     val now = rememberNow()
     val today = now.atZone(zone).toLocalDate()
@@ -162,6 +180,20 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
     }
     // Coverage scans every event; compute it once per snapshot and week, not on each clock tick.
     val coverage = remember(model.snapshot, days, today) { days.associateWith { lessonWeekCoverage(model.snapshot, it, today) } }
+    // Everything per-day is derived once per agenda, not per row and frame: the hour filter, the source filter, strip marks, counts, homework per lesson.
+    val weekAll = remember(agenda, model.desk.dayStartHour, model.desk.dayEndHour) {
+        days.associateWith { day -> agenda[day].orEmpty().filter { it.school == null || !it.school.isLesson() || eventInHours(it.school, model.desk.dayStartHour, model.desk.dayEndHour, zone) } }
+    }
+    val shown = remember(weekAll, source) { weekAll.mapValues { (_, list) -> list.filter { passesSource(it, source) } } }
+    val marks = remember(agenda) { days.associateWith { dayMarks(agenda[it].orEmpty()) } }
+    val deadlines = remember(weekAll) { deadlineCount(weekAll) }
+    val lessonsVisible = source == "all" || source == "school"
+    val dayAll = weekAll[model.day].orEmpty()
+    val dayLessons = remember(dayAll) { dayAll.filter { it.kind == AgendaKind.Lesson } }
+    val lessonTasks = remember(dayLessons, model.tasks, model.desk.courseAliases) {
+        dayLessons.associate { it.key to tasksForLesson(it, model.tasks, dayLessons, model.desk.courseAliases) }.filterValues { it.isNotEmpty() }
+    }
+    val focus = if (model.day == today && !model.planWeek) lessonFocus(dayLessons, clock) else null
     val listState = rememberLazyListState()
     val dayKey = model.day.toString()
     // The last selected day and its scroll position are restored on purpose.
@@ -173,17 +205,32 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
             listState.scrollToItem(0)
         }
     }
-    val sources = listOf("all" to t(R.string.all), "school" to t(R.string.school), "personal" to t(R.string.personal), "due" to t(R.string.deadlines))
+    val sources = listOf("all" to t(R.string.all), "school" to t(R.string.school), "personal" to t(R.string.personal),
+        "due" to (t(R.string.deadlines) + if (deadlines > 0) " $deadlines" else ""))
+    fun step(direction: Int) { model.day = if (model.planWeek) model.day.plusWeeks(direction.toLong()) else model.day.plusDays(direction.toLong()) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compact = maxHeight < 350.dp
+    val gridWidth = maxWidth.value - 2 * Space.page.value - 24f
     Column(Modifier.fillMaxSize()) {
+        val week = model.day.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+        val rangeLast = if (model.desk.showWeekend) days.last() else days[4]
+        val range = weekRangeLabel(days.first(), rangeLast)
+        // Large text on a narrow phone: the title keeps the full width and the controls sit on a second line.
+        val stackedHeader = LocalDensity.current.fontScale > 1.15f
+        val navControls: @Composable RowScope.() -> Unit = {
+            PlannerArrow(Icons.Outlined.ChevronLeft, if (model.planWeek) t(R.string.previous_week) else t(R.string.previous_day)) { step(-1) }
+            MiniSegments(listOf("day" to t(R.string.seg_day), "week" to t(R.string.seg_week)), if (model.planWeek) "week" else "day", { model.planWeek = it == "week" })
+            PlannerArrow(Icons.Outlined.ChevronRight, if (model.planWeek) t(R.string.next_week) else t(R.string.next_day)) { step(1) }
+        }
         Row(Modifier.fillMaxWidth().padding(start = Space.page - 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { picker = true }.padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f, fill = false)) {
-                    Text(formatSchoolDate(model.day, if (compact) "EEE, d MMM" else "MMMM yyyy"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!compact) Text(t(R.string.calendar_week_short, model.day.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClickLabel = t(R.string.go_to_date)) { picker = true }.padding(horizontal = 4.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(formatSchoolDate(model.day, if (compact) "EEE, d MMM" else "MMMM yyyy"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Icon(Icons.Outlined.ExpandMore, null, Modifier.padding(start = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Icon(Icons.Outlined.ExpandMore, t(R.string.go_to_date), Modifier.padding(start = 4.dp).size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!compact) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text(t(R.string.calendar_week_short, week) + " · " + range, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
             }
             if (compact) Box {
                 ActionIcon(Icons.Outlined.FilterList, t(R.string.schedule_sources, source)) { sourceMenu = true }
@@ -193,37 +240,36 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                     }
                 }
             }
-            ActionIcon(Icons.Outlined.ChevronLeft, if (compact) t(R.string.previous_day) else t(R.string.previous_week)) { model.day = if (compact) model.day.minusDays(1) else model.day.minusWeeks(1) }
-            if (model.day != today) TextButton(onClick = { model.day = today; model.planWeek = false }) { Text(t(R.string.today), style = MaterialTheme.typography.labelLarge) }
-            ActionIcon(Icons.Outlined.ChevronRight, if (compact) t(R.string.next_day) else t(R.string.next_week)) { model.day = if (compact) model.day.plusDays(1) else model.day.plusWeeks(1) }
+            if (!stackedHeader) navControls()
         }
+        if (stackedHeader) Row(Modifier.fillMaxWidth().padding(start = Space.page - 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            PlannerArrow(Icons.Outlined.ChevronLeft, if (model.planWeek) t(R.string.previous_week) else t(R.string.previous_day)) { step(-1) }
+            MiniSegments(listOf("day" to t(R.string.seg_day), "week" to t(R.string.seg_week)), if (model.planWeek) "week" else "day", { model.planWeek = it == "week" })
+            PlannerArrow(Icons.Outlined.ChevronRight, if (model.planWeek) t(R.string.next_week) else t(R.string.next_day)) { step(1) }
+        }
+        if (model.day != today) Text(t(R.string.today), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = Space.page - 4.dp).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { model.day = today }.wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 4.dp))
         if (!compact) {
-            WeekStrip(days, model.day, today, agenda, coverage) { model.day = it; model.planWeek = false }
+            val stripDays = remember(days, agenda, model.desk.showWeekend, model.day) { days.filter { it.dayOfWeek.value < 6 || model.desk.showWeekend || agenda[it].orEmpty().isNotEmpty() || it == model.day } }
+            WeekStrip(stripDays, model.day, today, marks, coverage) { model.day = it; model.planWeek = false }
             ChoiceRow(sources, source, { source = it }, Modifier.padding(horizontal = Space.page))
         }
         HorizontalDivider(color = LocalCompanionSemantics.current.hairline)
         // weight keeps the list in the space under the week header. fillMaxSize alone
         // extends past the screen, so the bottom padding never clears "Neuer Termin".
-        RefreshableScreenList(model.syncing, { model.pullRefresh() }, Modifier.weight(1f), listModifier = Modifier.pointerInput(compact, model.day) {
+        RefreshableScreenList(model.syncing, { model.pullRefresh() }, Modifier.weight(1f), listModifier = Modifier.pointerInput(compact, model.day, model.planWeek) {
             var drag = 0f
             detectHorizontalDragGestures(
                 onHorizontalDrag = { _, amount -> drag += amount },
                 onDragEnd = {
                     val threshold = 72.dp.toPx()
-                    if (drag <= -threshold) model.day = if (compact) model.day.plusDays(1) else model.day.plusWeeks(1)
-                    else if (drag >= threshold) model.day = if (compact) model.day.minusDays(1) else model.day.minusWeeks(1)
+                    if (drag <= -threshold) step(1)
+                    else if (drag >= threshold) step(-1)
                     drag = 0f
                 },
                 onDragCancel = { drag = 0f },
             )
         }, listState) {
-            val weekDays = schoolWeek(model.day, true)
-            val weekRange = formatSchoolDate(weekDays.first(), "d MMM") + " – " + formatSchoolDate(weekDays.last(), "d MMM")
-            val heading = when {
-                !model.planWeek -> dateLabel(model.day)
-                plannerWeekIsCurrent(model.day, today) -> t(R.string.this_week)
-                else -> weekRange
-            }
             // Several school connections: switch the one shown here; each keeps syncing on its own.
             if (model.connections.connections.size > 1) item(key = "connection-switch") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,39 +284,60 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                     Text(t(R.string.other_classes_rooms), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 6.dp))
                 }
             }
-            item(key = "heading") { Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(end = 8.dp).semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                SegmentedTabs(listOf("day" to t(R.string.seg_day), "week" to t(R.string.seg_week)), if (model.planWeek) "week" else "day", { model.planWeek = it == "week" }, Modifier.widthIn(min = 132.dp, max = 156.dp))
-            } }
             if (!model.schoolReady) { item(key = "loading") { SkeletonRows(4) }; return@RefreshableScreenList }
-            val shownDays = if (model.planWeek) days.filter { model.desk.showWeekend || it.dayOfWeek.value < 6 || agenda[it].orEmpty().isNotEmpty() } else listOf(model.day)
-            shownDays.forEach { day ->
-                val entries = agenda[day].orEmpty().filter { entry -> when (source) { "school" -> entry.school != null; "personal" -> entry.local != null; "due" -> entry.kind == AgendaKind.Task || entry.kind == AgendaKind.Exam; else -> true } }
-                    .filter { it.school == null || !it.school.isLesson() || eventInHours(it.school, model.desk.dayStartHour, model.desk.dayEndHour, zone) }
-                val unread = (source == "all" || source == "school") && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
-                if (model.planWeek) item(key = "date:$day", contentType = "date") {
-                    Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(dateLabel(day), style = MaterialTheme.typography.titleMedium, color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f).semantics { heading() })
-                        if (day == today) Tag(t(R.string.today))
-                    }
+            if (model.planWeek) {
+                val shownDays = days.filter { model.desk.showWeekend || it.dayOfWeek.value < 6 || agenda[it].orEmpty().isNotEmpty() }
+                val current = plannerWeekIsCurrent(model.day, today)
+                val counts = weekCounts(shownDays.associateWith { weekAll[it].orEmpty() }, today)
+                val slots = weekSlots(shownDays.map { shown[it].orEmpty() }.let { if (lessonsVisible) it else emptyList() })
+                val longest = shownDays.maxOfOrNull { d -> shown[d].orEmpty().maxOfOrNull { if (it.kind == AgendaKind.Lesson) subjectShort(courseAlias(it.title, model.desk.courseAliases)).length else 0 } ?: 0 } ?: 3
+                val geometry = weekGeometry(gridWidth, slots)
+                item(key = "week-hero", contentType = "week-hero") {
+                    val label = if (current) t(R.string.plan_week_hero, week) else t(R.string.calendar_week_short, week) + " · " + range
+                    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) { WeekHero(label, counts, current) }
                 }
+                item(key = "week-slots", contentType = "week-slots") { WeekSlotHeader(slots, fitTextSp(geometry.tile, 5, 11f)) }
+                items(shownDays, key = { "wday:$it" }, contentType = { "wday" }) { day ->
+                    val unread = lessonsVisible && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
+                    WeekDayCard(model, day, today, clock, shown[day].orEmpty(), slots, lessonsVisible, unread, fitTextSp(geometry.tile, longest.coerceIn(2, 4), 12.5f),
+                        onOpen = { selected = it }, onDay = { model.day = it; model.planWeek = false })
+                }
+                val vacation = upcomingVacation(model.snapshot.vacations, days.first())
+                if (vacation != null) item(key = "vacation", contentType = "vacation") {
+                    val start = parseDisplayDate(vacation.start)!!
+                    val end = parseDisplayDate(vacation.end)!!
+                    var back = end.plusDays(1)
+                    while (back.dayOfWeek.value >= 6) back = back.plusDays(1)
+                    VacationBanner(t(R.string.plan_vacation_from, vacation.name, formatSchoolDate(start, "EEEE")),
+                        t(R.string.plan_vacation_span, formatSchoolDate(start, "d MMM"), formatSchoolDate(end, "d MMM"), formatSchoolDate(back, "d MMM")))
+                }
+            } else {
+                val day = model.day
+                val entries = shown[day].orEmpty()
+                val unread = lessonsVisible && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
+                val showHero = !compact && lessonsVisible && dayLessons.isNotEmpty()
+                if (showHero) item(key = "day-hero", contentType = "day-hero") {
+                    Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) { DayHero(model, day, today, dayLessons, dayAll, clock, focus) { selected = it } }
+                } else if (!compact && entries.isNotEmpty()) item(key = "day-heading", contentType = "day-heading") { DayHeading(day) }
                 if (entries.isEmpty()) item(key = "empty:$day", contentType = "empty") {
-                    if (model.planWeek) {
-                        if (unread) StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 12.dp))
-                        else Text(t(R.string.no_commitments), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-                    }
-                    else if (unread) EmptyState(Icons.Outlined.EventBusy, t(R.string.timetable_not_loaded), t(R.string.timetable_not_loaded_body), if (!model.busy) t(R.string.refresh_school_data) else null, StateTone.Warning) { model.refreshSchool() }
+                    if (unread) EmptyState(Icons.Outlined.EventBusy, t(R.string.timetable_not_loaded), t(R.string.timetable_not_loaded_body), if (!model.busy) t(R.string.refresh_school_data) else null, StateTone.Warning) { model.refreshSchool() }
                     else EmptyState(Icons.Outlined.EventAvailable, t(R.string.a_clear_day), if (source == "school" && model.snapshot.fetchedAt.isBlank()) t(R.string.connect_schulnetz_in_settings_to_see_your_lesson) else when (source) { "school" -> t(R.string.no_school_entries_for_date); "personal" -> t(R.string.no_personal_entries_for_date); "due" -> t(R.string.no_deadline_entries_for_date); else -> t(R.string.no_entries_for_date) })
                 } else {
-                    if (unread && model.planWeek.not()) item(key = "partial:$day") { StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 8.dp)) }
-                    val rows = dayItems(entries, day == today && !model.planWeek, clock)
+                    if (unread) item(key = "partial:$day") { StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 8.dp)) }
+                    // Homework shown inside its lesson is not listed a second time.
+                    val attached = if (lessonsVisible) attachedTaskIds(lessonTasks) else emptySet()
+                    val rows = dayItems(if (attached.isEmpty()) entries else entries.filter { it.task?.id !in attached }, day == today, clock)
                     // contentType: a scrolled-out lesson row is reused for the next lesson row, not rebuilt from a gap or a heading.
                     items(rows, key = { row -> when (row) { is DayItem.Entry -> row.entry.key; is DayItem.Gap -> row.key; is DayItem.Now -> row.key } },
                         contentType = { row -> when (row) { is DayItem.Entry -> "entry"; is DayItem.Gap -> "gap"; is DayItem.Now -> "now" } }) { row ->
                         when (row) {
-                            is DayItem.Entry -> AgendaRow(model, row.entry, row.position, now = if (day == today) clock else null) { selected = row.entry }
-                            is DayItem.Gap -> GapRow(row.minutes)
-                            is DayItem.Now -> NowRow(row.clock)
+                            is DayItem.Entry -> {
+                                val end = clockMinutes(row.entry.end)
+                                PlannerEntryRow(model, row.entry, today, focus?.takeIf { it.key == row.entry.key }, past = day == today && end != null && end <= clock,
+                                    tasks = lessonTasks[row.entry.key].orEmpty(), onClick = { selected = row.entry }, onTask = { openTask = it })
+                            }
+                            is DayItem.Gap -> PlannerGap(row.minutes, row.lunch)
+                            is DayItem.Now -> PlannerNow(row.clock)
                         }
                     }
                 }
@@ -284,40 +351,14 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
         DatePickerDialog(onDismissRequest = { picker = false }, confirmButton = { TextButton(onClick = { state.selectedDateMillis?.let { model.day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }; picker = false }) { Text(t(R.string.go_to_date)) } }, dismissButton = { TextButton(onClick = { picker = false }) { Text(t(R.string.cancel)) } }) { DatePicker(state) }
     }
     selected?.let { AgendaDetails(model, it) { selected = null } }
+    openTask?.let { TaskForm(model, it) { openTask = null } }
 }
 
+/** A 40 x 48 dp header arrow (previous or next day or week). */
 @Composable
-private fun WeekStrip(days: List<LocalDate>, chosenDay: LocalDate, today: LocalDate, agenda: Map<LocalDate, List<AgendaEntry>>, coverage: Map<LocalDate, WeekCoverage>, onPick: (LocalDate) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val warning = LocalCompanionSemantics.current.warning
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).selectableGroup()) {
-        days.forEach { day ->
-            val chosen = day == chosenDay
-            val count = agenda[day].orEmpty().size
-            val unread = day.dayOfWeek.value < 6 && coverage[day] == WeekCoverage.UNREAD
-            val label = buildString {
-                append(dateLabel(day))
-                if (day == today) append(", ").append(t(R.string.today))
-                if (unread) append(", ").append(t(R.string.timetable_not_loaded))
-                else if (count > 0) append(", ").append(tp(R.plurals.entries_count, count, count))
-            }
-            Column(Modifier.weight(1f).heightIn(min = 64.dp)
-                .selectable(chosen, onClick = { onPick(day) }, role = Role.Tab)
-                .clearAndSetSemantics { contentDescription = label; this.selected = chosen }
-                .padding(horizontal = 2.dp).clip(MaterialTheme.shapes.medium)
-                .background(if (chosen) scheme.onSurface else Color.Transparent)
-                .then(if (day == today && !chosen) Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.medium) else Modifier)
-                .padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, AppLanguage.formatLocale()).take(2), style = MaterialTheme.typography.labelMedium,
-                    color = if (chosen) scheme.surface else if (day == today) scheme.primary else scheme.onSurfaceVariant)
-                Text(day.dayOfMonth.toString(), style = TimeStyle.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize), color = if (chosen) scheme.surface else if (day == today) scheme.primary else scheme.onSurface)
-                Box(Modifier.padding(top = 3.dp).size(6.dp).then(when {
-                    unread -> Modifier.border(1.5.dp, if (chosen) scheme.surface else warning, CircleShape)
-                    count > 0 -> Modifier.background(if (chosen) scheme.surface else scheme.primary, CircleShape)
-                    else -> Modifier
-                }))
-            }
-        }
+private fun PlannerArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(width = 40.dp, height = 48.dp)) {
+        Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -330,17 +371,6 @@ internal fun GapRow(minutes: Int) {
             drawLine(line, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
         })
         Text(t(R.string.free_period, t(R.string.minutes_short, minutes)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
-    }
-}
-
-@Composable
-private fun NowRow(clock: String) {
-    val accent = MaterialTheme.colorScheme.primary
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { contentDescription = t(R.string.now_marker, clock) }, verticalAlignment = Alignment.CenterVertically) {
-        Text(clock, style = TimeSmallStyle, color = accent, modifier = Modifier.width(52.dp))
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.size(14.dp).background(accent, CircleShape))
-        Box(Modifier.weight(1f).height(2.dp).background(accent))
     }
 }
 
@@ -401,29 +431,27 @@ fun AgendaRow(model: CompanionModel, entry: AgendaEntry, position: RailPosition 
 fun TaskRow(task: HomeworkTask, today: LocalDate, onToggle: () -> Unit, colors: Map<String, String> = emptyMap(), onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val overdue = taskBucket(task, today) == "Overdue"
-    val haptic = LocalHapticFeedback.current
+    val due = parseDisplayDate(task.dueDate.orEmpty())
     val inset = if (LocalInGroup.current) 4.dp else 0.dp
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onOpen).padding(start = inset, end = if (LocalInGroup.current) 12.dp else 0.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).toggleable(task.done, role = Role.Checkbox, onValueChange = {
-            haptic.performHapticFeedback(if (task.done) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
-            onToggle()
-        }).semantics { contentDescription = t(R.string.text, if (task.done) t(R.string.reopen) else t(R.string.complete_action), task.title) }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(22.dp).then(if (task.done) Modifier.background(scheme.primary, CircleShape) else Modifier.border(2.dp, if (overdue) scheme.error else scheme.outline, CircleShape)), contentAlignment = Alignment.Center) {
-                if (task.done) Icon(Icons.Outlined.Check, null, Modifier.size(15.dp), tint = scheme.onPrimary)
-            }
-        }
+        KitCheckbox(task.done, t(R.string.text, if (task.done) t(R.string.reopen) else t(R.string.complete_action), task.title), onToggle, error = overdue)
         Column(Modifier.weight(1f).padding(start = 6.dp, end = 8.dp)) {
             Text(task.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None, color = if (task.done) scheme.onSurfaceVariant else scheme.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            val time = task.dueTime.orEmpty()
+            if (task.subject.isNotBlank() || time.isNotBlank()) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (task.subject.isNotBlank()) {
                     Box(Modifier.size(8.dp).background(paletteColor(subjectColor(task.subject, overrides = colors)), CircleShape))
                     Text(task.subject, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, end = 8.dp).weight(1f, fill = false))
                 }
-                Text(listOf(dueLabel(task.dueDate), task.dueTime.orEmpty()).filter { it.isNotBlank() }.joinToString(" "), style = MaterialTheme.typography.bodySmall, fontWeight = if (overdue) FontWeight.SemiBold else FontWeight.Normal, color = if (overdue) scheme.error else scheme.onSurfaceVariant, maxLines = 1)
+                if (time.isNotBlank()) Text(time, style = TimeSmallStyle, color = scheme.onSurfaceVariant, maxLines = 1)
             }
             if (task.notes.isNotBlank()) Text(plainPreview(task.notes), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
         }
-        if (task.priority == "high") Icon(Icons.Outlined.Flag, t(R.string.important), Modifier.size(20.dp), tint = LocalCompanionSemantics.current.warning)
+        // The due date as a badge: red when overdue, accent today and tomorrow, quiet later. A finished task needs none.
+        if (!task.done) {
+            if (due != null) UrgencyBadge(due, today) else Text(t(R.string.no_due_date), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+        }
+        if (task.priority == "high") Icon(Icons.Outlined.Flag, t(R.string.important), Modifier.padding(start = 6.dp).size(20.dp), tint = LocalCompanionSemantics.current.warning)
     }
 }
 
