@@ -171,6 +171,9 @@ data class SchulnetzLinkState(
     val signInExpiresAt: String = "",
 )
 
+/** The answer of POST /refresh: the server read Schulnetz for this connection now (or its copy was fresh already). */
+data class ServerRead(val ok: Boolean, val read: Boolean, val needsReauth: Boolean, val revision: Long, val lastError: String)
+
 /** A request was started on the main thread (a bug: the caller must switch to Dispatchers.IO). */
 class MainThreadNetworkException(request: String) : IllegalStateException("Network request on the main thread: $request")
 
@@ -263,6 +266,25 @@ class SchulnetzClient(
         if (code == 404) return SchulnetzLinkState(reachable = false)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
+    }
+
+    /**
+     * Asks the server to read Schulnetz for this connection now. null when the server cannot (old server
+     * 404, device link 409, rate limit 429, not polling 503, any other non-2xx) or answers garbage. May take
+     * about 30 s; throws IOException on network trouble, so callers wrap it.
+     */
+    fun serverRead(session: SchoolAuth): ServerRead? {
+        val (code, body) = fanotes("POST", "/refresh", session, "{}")
+        if (code !in 200..299) return null
+        val obj = parseJson(body) as? JsonValue.Obj ?: return null
+        val ok = obj.bool("ok") ?: return null
+        return ServerRead(
+            ok = ok,
+            read = obj.bool("read") == true,
+            needsReauth = obj.bool("needsReauth") == true,
+            revision = obj.double("revision")?.toLong() ?: 0L,
+            lastError = obj.string("lastError").orEmpty(),
+        )
     }
 
     fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String): SchulnetzLinkState {
