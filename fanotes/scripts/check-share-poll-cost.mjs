@@ -4,10 +4,11 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 if (typeof globalThis.window === 'undefined') globalThis.window = { fanotes: {}, localStorage: { getItem: () => null, setItem: () => {} } }
-const vite = await createServer({ root: appRoot, logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
+const vite = await createServer({ root: appRoot, logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true }, plugins: [noFileWatcher()] })
 try {
   const shareEdit = await vite.ssrLoadModule('/src/lib/sync/shareEdit.ts')
   const strokes = Array.from({ length: 1000 }, (_, index) => ({ color: '#000', width: 2, opacity: 1, points: Array.from({ length: 100 }, (_, point) => ({ x: (index * 7 + point) % 900, y: (point * 13 + index) % 1200 })) }))

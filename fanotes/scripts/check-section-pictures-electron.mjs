@@ -172,8 +172,28 @@ try {
   const einsBefore = beforeReopen.headers.find((header) => header.title === 'Eins')
   check('unfolding after reopening brings the picture back beside its own section', Boolean(back.ws1 && einsBack) && near(back.ws1.y - einsBack.y, beforeReopen.ws1.y - einsBefore.y), JSON.stringify({ was: beforeReopen.ws1.y - einsBefore.y, now: back.ws1 && back.ws1.y - einsBack.y }))
 
+  /**
+   * Scrolls a picture to the middle of the view and returns its box once it stays put. After the reopen and the
+   * unfold, ws1's top lay anywhere from 810 to 940 px in the 940 px window (where the view ends after the reopen
+   * varies from run to run). From 905 px on, the middle of the picture was below the window, the press missed it and
+   * "ws1 was dragged" failed (3 of 6 runs on a loaded host). Scrolling does not change a picture's place on the
+   * sheet (the saved placement).
+   */
+  const pictureInView = async (id) => {
+    const picture = page.locator(`.worksheet-layer[data-worksheet-id="${id}"] .sheet-image`)
+    await picture.evaluate((node) => node.scrollIntoView({ block: 'center', inline: 'nearest' }))
+    let last = null
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await sleep(100)
+      const box = await picture.boundingBox()
+      if (box && last && Math.abs(box.x - last.x) < 0.5 && Math.abs(box.y - last.y) < 0.5) return box
+      last = box
+    }
+    return last
+  }
+
   // 5. The picture is still free: drag it 120 px up and left.
-  const frame = await page.locator('.worksheet-layer[data-worksheet-id="ws2"] .sheet-image').boundingBox()
+  const frame = await pictureInView('ws2')
   const was = readSheet('ws2').placement
   await page.mouse.click(frame.x + frame.width / 2, frame.y + frame.height / 2)
   await sleep(300)
@@ -189,7 +209,7 @@ try {
   const readPlacement = () => readSheet('ws1').placement
   const settle = async (was) => { let now = readPlacement(); for (let attempt = 0; attempt < 30; attempt += 1) { await sleep(300); now = readPlacement(); if (Math.abs(now.y - was.y) > 1e-4 || Math.abs(now.x - was.x) > 1e-4) break } return now }
   const beforeDrag = readPlacement()
-  const one = await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').boundingBox()
+  const one = await pictureInView('ws1')
   await page.mouse.click(one.x + one.width / 2, one.y + one.height / 2)
   await sleep(300)
   await page.mouse.move(one.x + one.width / 2, one.y + one.height / 2)
@@ -197,7 +217,7 @@ try {
   for (let k = 1; k <= 8; k += 1) { await page.mouse.move(one.x + one.width / 2 + 8 * k, one.y + one.height / 2 + 6 * k); await sleep(20) }
   await page.mouse.up()
   const dragged = await settle(beforeDrag)
-  check('ws1 was dragged', Math.abs(dragged.y - beforeDrag.y) > 0.02, JSON.stringify({ beforeDrag, dragged }))
+  check('ws1 was dragged', Math.abs(dragged.y - beforeDrag.y) > 0.02, JSON.stringify({ beforeDrag, dragged, box: one }))
   const handles = await page.locator('.lw-ink-section-height').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
   const upper = handles.indexOf(Math.min(...handles))
   await page.locator('.lw-ink-section-height').nth(upper).focus()
@@ -209,7 +229,7 @@ try {
   const shifted = readPlacement()
   const delta = shifted.y - dragged.y
   check('making the section above taller moves ws1 down', delta > 0.02, JSON.stringify({ dragged, shifted }))
-  const now1 = await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').boundingBox()
+  const now1 = await pictureInView('ws1')
   await page.mouse.click(now1.x + now1.width / 2, now1.y + now1.height / 2)
   await sleep(300)
   await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').focus()

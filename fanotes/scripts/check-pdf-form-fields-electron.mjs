@@ -124,6 +124,25 @@ const scrollToPage = async (page, number) => {
   await page.evaluate((pageNumber) => document.querySelector(`[data-pdf-page="${pageNumber}"]`)?.scrollIntoView({ block: 'start' }), number)
   await sleep(700)
 }
+/**
+ * Resolves once the view has stopped moving (page 1 kept its place for 10 frames), e.g. after the smooth scroll of a
+ * link jump. An instant scroll issued while a smooth one is still running does not land where it was sent.
+ */
+const scrollSettled = (page) => page.evaluate(() => new Promise((resolve) => {
+  const deadline = performance.now() + 10_000
+  let last = null
+  let still = 0
+  const tick = () => {
+    const top = document.querySelector('[data-pdf-page="1"]')?.getBoundingClientRect().top ?? null
+    still = top === last ? still + 1 : 0
+    last = top
+    if (still >= 10 || performance.now() > deadline) resolve(still >= 10)
+    else requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+}))
+/** The page under a screen point, or 0 (toolbar, tab bar, nothing): a press there reaches that page. */
+const pageAt = (page, point) => page.evaluate(([x, y]) => Number(document.elementFromPoint(x, y)?.closest('[data-pdf-page]')?.getAttribute('data-pdf-page') ?? 0), [point.x, point.y])
 
 /** Dark pixel rows of a screenshot region: where the printed rule is and where the typed letters end. */
 const inkRows = async (page, clip) => {
@@ -456,11 +475,17 @@ try {
   ok('a link on a field: a click still follows the link', pageThreeNow !== null)
   ok('a link on a field: no box was placed', (await formBoxes(page)).length === 0 && await plainBoxes(page) === 0)
   // A drag that starts on a field is a selection or a pan, never a click on it.
+  // The link jump scrolls smoothly. Scrolling back to page 1 while it still ran left the view in between (page 1 at
+  // -128 px instead of 97 px): the field lay under the tab bar, the drag below passed without touching the page and
+  // the plain click missed it ("a plain click on a field still places a box" failed in 6 of 6 runs on a loaded host).
+  await scrollSettled(page)
   await scrollToPage(page, 1)
+  await scrollSettled(page)
   const dragSheet = await pageRect(page, 1)
   const dragField = (await fieldsOf(page, 1)).filter((field) => field.kind === 'line' && field.width > 120)[1]
   if (dragField) {
     const from = { x: dragField.left + 8, y: dragField.top + dragField.height / 2 }
+    ok('the field to drag over is in view (the presses reach page 1)', await pageAt(page, from) === 1 && await pageAt(page, { x: from.x + 60, y: from.y + 2 }) === 1, `${from.x.toFixed(0)}/${from.y.toFixed(0)}`)
     await page.mouse.move(from.x, from.y)
     await page.mouse.down()
     await page.mouse.move(from.x + 60, from.y + 2, { steps: 6 })

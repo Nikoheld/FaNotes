@@ -72,6 +72,16 @@ on:
       - 'android/core/src/**/vault/StoryFiles*.kt'
       - 'android/core/src/**/sync/**'
       - '.github/workflows/writing-mode.yml'
+  # Runs on main as well, only the Gradle job: it writes the Gradle cache that pull request runs read (they are
+  # read-only; without an entry of their own they fell back to another job's, which lacks the test libraries, and
+  # Maven Central answered the downloads with HTTP 429 on 2026-12-11).
+  push:
+    branches: [main]
+    paths:
+      - 'android/core/**'
+      - 'android/*.kts'
+      - 'android/gradle/**'
+      - '.github/workflows/writing-mode.yml'
   workflow_dispatch:
 
 permissions:
@@ -79,10 +89,12 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a newer push to the same pull request cancels a run; runs on main finish, so their cache gets written.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   web:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -160,6 +172,29 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # As in android-app.yml: pull requests read the cache that the run on main writes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Gradle settings for CI
+        # CI only (release.yml has none of this): the runner's cores and memory, and the build cache, which
+        # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          EOF
       - name: Story and sync tests (JVM core)
         working-directory: android
-        run: ./gradlew :core:test --tests '*StoryFilesTest' --tests '*StorySync*' --tests 'ch.fasrv.fanotes.sync.*' --no-daemon
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
+          for attempt in 1 2 3 4; do
+            if ./gradlew :core:test --tests '*StoryFilesTest' --tests '*StorySync*' --tests 'ch.fasrv.fanotes.sync.*' --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
+            sleep $((attempt * 90))
+          done
