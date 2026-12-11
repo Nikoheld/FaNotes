@@ -44,7 +44,9 @@ private fun homeworkTaskJson(task: HomeworkTask): String = buildString {
     append(""","subject":${homeworkJson(task.subject)},"dueDate":${task.dueDate?.let(::homeworkJson) ?: "null"}""")
     append(""","dueTime":${task.dueTime?.let(::homeworkJson) ?: "null"},"done":${task.done}""")
     append(""","kind":${homeworkJson(task.kind)},"priority":${homeworkJson(task.priority)}""")
-    append(""","createdAt":${homeworkJson(task.createdAt)},"updatedAt":${homeworkJson(task.updatedAt)}}""")
+    append(""","createdAt":${homeworkJson(task.createdAt)},"updatedAt":${homeworkJson(task.updatedAt)}""")
+    append(homeworkTaskTailJson(task))
+    append("}")
 }
 
 /** `JSON.stringify` escaping: a raw tab or other control character made the whole publish body invalid JSON. */
