@@ -67,3 +67,55 @@ export const raisedExponentIndexes = (chars: readonly string[], boxes: ArrayLike
   })
   return out
 }
+
+type FramedChar = { char: string; startFrame: number; endFrame: number }
+
+const NUMBER = /\p{Nd}(?:[\p{Nd}.,:/'-]*\p{Nd})?/gu
+
+/**
+ * Numbers the language model turned into letters, restored from the model's own reading.
+ *
+ * `plain` is the line decoded without language model (`FORMULA_DECODER`) from the same model
+ * output as `read`. Every number of at least two digits in `plain` replaces the characters of
+ * `read` over the same frames when those contain a letter and do not form a known word
+ * (`Um 07:45 Uhr` read as `Um ot:As Uhr`). Returns null when nothing changes.
+ */
+export const restoredNumbers = <T extends FramedChar>(
+  read: readonly T[],
+  plain: readonly T[],
+  known: (word: string) => boolean,
+): T[] | null => {
+  const plainText = plain.map((character) => character.char).join('')
+  const offsets: number[] = []
+  plain.forEach((character, index) => {
+    for (let unit = 0; unit < character.char.length; unit += 1) offsets.push(index)
+  })
+  let out = [...read]
+  let changed = false
+  for (const match of plainText.matchAll(NUMBER)) {
+    const digits = match[0].match(/\p{Nd}/gu)?.length ?? 0
+    if (digits < 2) continue
+    const first = offsets[match.index]
+    const last = offsets[match.index + match[0].length - 1]
+    const start = plain[first].startFrame
+    const end = plain[last].endFrame
+    const overlapping = out
+      .map((character, index) => ({ character, index }))
+      .filter(({ character }) => character.char !== ' ' && character.endFrame > start && character.startFrame < end)
+    if (!overlapping.length) continue
+    const from = overlapping[0].index
+    const to = overlapping[overlapping.length - 1].index
+    const covered = out.slice(from, to + 1).map((character) => character.char).join('')
+    if (!/\p{L}/u.test(covered)) continue
+    // The covered letters together with the rest of their word must not be a known word.
+    let wordStart = from
+    while (wordStart > 0 && /\p{L}/u.test(out[wordStart - 1].char)) wordStart -= 1
+    let wordEnd = to
+    while (wordEnd < out.length - 1 && /\p{L}/u.test(out[wordEnd + 1].char)) wordEnd += 1
+    const word = out.slice(wordStart, wordEnd + 1).map((character) => character.char).join('')
+    if (/^\p{L}+$/u.test(word) && known(word)) continue
+    out = [...out.slice(0, from), ...plain.slice(first, last + 1), ...out.slice(to + 1)]
+    changed = true
+  }
+  return changed ? out : null
+}

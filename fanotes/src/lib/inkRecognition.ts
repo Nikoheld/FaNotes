@@ -25,7 +25,7 @@ import {
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { withWordGapSpaces } from './inkWordGaps'
-import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes } from './inkFormula'
+import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { effectiveOcrThreadCount } from './resourceLimits'
 import {
   INK_RETRY_VARIANTS,
@@ -1415,6 +1415,18 @@ export async function recognizeInk(
       const nextText = textWithWordEdits(decoded.text, [edit])
       if (rewritten && nextText !== decoded.text) {
         decoded = { ...decoded, text: nextText, characters: rewritten }
+        stitched = null
+      }
+    }
+    if (
+      activeImage === image
+      && /\p{Nd}/u.test(decoded.greedyText)
+      && decoded.characters.map((character) => character.char).join('') === decoded.text
+    ) {
+      const plain = decodeLine(engine, run.logits, lineLanguage, { ...decoderForLanguage(engine.manifest.decoder, lineLanguage), ...FORMULA_DECODER })
+      const numbers = restoredNumbers(decoded.characters, plain.characters, (word) => wordIsKnown(lineLanguage, word))
+      if (numbers) {
+        decoded = { ...decoded, characters: numbers, text: numbers.map((character) => character.char).join('') }
         stitched = null
       }
     }

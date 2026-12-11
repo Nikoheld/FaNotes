@@ -1,0 +1,70 @@
+{
+ "note": "Regression gate of scripts/eval-ink-recognition.mjs, set at the level of the 2026-12 recognition overhaul (CER/WER in percent, with a small margin for CPU-dependent float differences). Lower them when recognition improves; never raise them to make a change pass.",
+ "maxInferencesPerLine": 6.5,
+ "categories": {
+  "umlaut": {
+   "maxCer": 4.5,
+   "maxWer": 18.3,
+   "minSearch": 74,
+   "minLineCountOk": 8
+  },
+  "cursive": {
+   "maxCer": 5.7,
+   "maxWer": 26.9,
+   "minSearch": 60,
+   "minLineCountOk": 8
+  },
+  "print": {
+   "maxCer": 4.1,
+   "maxWer": 18.6,
+   "minSearch": 86,
+   "minLineCountOk": 6
+  },
+  "mixed-case": {
+   "maxCer": 3.7,
+   "maxWer": 17.5,
+   "minSearch": 81,
+   "minLineCountOk": 6
+  },
+  "numbers": {
+   "maxCer": 32.7,
+   "maxWer": 73.2,
+   "minSearch": 42,
+   "minLineCountOk": 6
+  },
+  "math": {
+   "maxCer": 50.0,
+   "maxWer": 94.9,
+   "minLineCountOk": 8
+  },
+  "math-2d": {
+   "maxCer": 69.5,
+   "maxWer": 102.2,
+   "minLineCountOk": 5
+  },
+  "paragraph": {
+   "maxCer": 5.9,
+   "maxWer": 26.3,
+   "minSearch": 84,
+   "minLineCountOk": 6
+  },
+  "slant-baseline": {
+   "maxCer": 4.6,
+   "maxWer": 21,
+   "minSearch": 75,
+   "minLineCountOk": 7
+  },
+  "stroke-order": {
+   "maxCer": 5.6,
+   "maxWer": 26.7,
+   "minSearch": 70,
+   "minLineCountOk": 8
+  },
+  "real": {
+   "maxCer": 19.9,
+   "maxWer": 36.9,
+   "minSearch": 71,
+   "minLineCountOk": 8
+  }
+ }
+}
