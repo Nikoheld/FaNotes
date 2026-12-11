@@ -113,12 +113,19 @@ fun PlannerScreen(model: CompanionModel) {
         OtherTimetablesScreen(model.graph, others, TimetableLook(model.colors, model.desk.courseAliases, model.desk.planCompact), model.snapshot) { showOthers = false }
         return
     }
-    Column(Modifier.fillMaxSize()) {
-        val openTasks = remember(model.tasks) { model.tasks.count { !it.done } }
-        PlannerTabs(if (model.plannerTasks) "tasks" else "schedule", openTasks, { model.plannerTasks = it == "tasks" }, Modifier.padding(horizontal = Space.page, vertical = 6.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (model.plannerTasks) TasksScreen(model) else ScheduleScreen(model, others.available) { showOthers = true }
-        }
+    val openTasks = remember(model.tasks) { model.tasks.count { !it.done } }
+    val tabs: @Composable () -> Unit = { PlannerTabs(if (model.plannerTasks) "tasks" else "schedule", openTasks, { model.plannerTasks = it == "tasks" }) }
+    Box(Modifier.fillMaxSize()) {
+        if (model.plannerTasks) TasksScreen(model, tabs) else ScheduleScreen(model, tabs, others.available) { showOthers = true }
+    }
+}
+
+/** The first header row of the Planer: the Stundenplan | Aufgaben tabs and, on the right, [trailing] (the "Heute" jump and the filter of the schedule). Wraps under large text. */
+@Composable
+private fun PlannerTabRow(tabs: @Composable () -> Unit, trailing: @Composable () -> Unit = {}) {
+    FlowRow(Modifier.fillMaxWidth().padding(start = Space.page - 2.dp, end = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        tabs()
+        trailing()
     }
 }
 
@@ -172,10 +179,9 @@ private fun passesSource(entry: AgendaEntry, source: String): Boolean = when (so
 }
 
 @Composable
-private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = false, onOthers: () -> Unit = {}) {
+private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, othersAvailable: Boolean = false, onOthers: () -> Unit = {}) {
     var source by rememberSaveable { mutableStateOf("all") }
     var picker by remember { mutableStateOf(false) }
-    var sourceMenu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
     var openTask by remember { mutableStateOf<HomeworkTask?>(null) }
     val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
@@ -203,6 +209,7 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
     val lessonTasks = remember(dayLessons, model.tasks, model.desk.courseAliases) {
         dayLessons.associate { it.key to tasksForLesson(it, model.tasks, dayLessons, model.desk.courseAliases) }.filterValues { it.isNotEmpty() }
     }
+    // The running or next lesson of today is raised in the list with its countdown (there is no hero card above it).
     val focus = if (model.day == today && !model.planWeek) lessonFocus(dayLessons, clock) else null
     val listState = rememberLazyListState()
     val dayKey = model.day.toString()
@@ -215,11 +222,11 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
             listState.scrollToItem(0)
         }
     }
-    val sources = listOf("all" to t(R.string.all), "school" to t(R.string.school), "personal" to t(R.string.personal),
-        "due" to (t(R.string.deadlines) + if (deadlines > 0) " $deadlines" else ""))
+    val sources = listOf("all" to t(R.string.all_entries), "school" to t(R.string.school), "personal" to t(R.string.personal), "due" to t(R.string.deadlines))
     fun step(direction: Int) { model.day = if (model.planWeek) model.day.plusWeeks(direction.toLong()) else model.day.plusDays(direction.toLong()) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compact = maxHeight < 350.dp
+    val narrow = maxWidth < 400.dp
     val gridWidth = maxWidth.value - 2 * Space.page.value - 24f
     Column(Modifier.fillMaxSize()) {
         val week = model.day.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
@@ -232,37 +239,33 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
             MiniSegments(listOf("day" to t(R.string.seg_day), "week" to t(R.string.seg_week)), if (model.planWeek) "week" else "day", { model.planWeek = it == "week" })
             PlannerArrow(Icons.Outlined.ChevronRight, if (model.planWeek) t(R.string.next_week) else t(R.string.next_day)) { step(1) }
         }
+        // Row 1: Stundenplan | Aufgaben; on the right the jump back to today (when another day is shown) and the source filter.
+        PlannerTabRow(tabs) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (model.day != today) Text(t(R.string.today), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                    modifier = Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { model.day = today }.wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 12.dp))
+                PlannerSourceFilter(sources, source, deadlines) { source = it }
+            }
+        }
+        // Row 2: the date (opens the picker) and the day or week navigation. Narrow phones use the short month.
         Row(Modifier.fillMaxWidth().padding(start = Space.page - 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClickLabel = t(R.string.go_to_date)) { picker = true }.padding(horizontal = 4.dp, vertical = 6.dp)) {
+            Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button, onClickLabel = t(R.string.go_to_date)) { picker = true }.padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatSchoolDate(model.day, if (compact) "EEE, d MMM" else "MMMM yyyy"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(formatSchoolDate(model.day, if (compact) "EEE, d MMM" else if (narrow && !stackedHeader) "MMM yyyy" else "MMMM yyyy"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Icon(Icons.Outlined.ExpandMore, null, Modifier.padding(start = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (!compact) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                    Text(t(R.string.calendar_week_short, week) + " · " + range, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                }
-            }
-            if (compact) Box {
-                ActionIcon(Icons.Outlined.FilterList, t(R.string.schedule_sources, source)) { sourceMenu = true }
-                DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                    listOf("all" to t(R.string.all_entries), "school" to t(R.string.school), "personal" to t(R.string.personal), "due" to t(R.string.deadlines)).forEach { (id, label) ->
-                        DropdownMenuItem(text = { Text(label) }, leadingIcon = { if (source == id) Icon(Icons.Outlined.Check, null) }, onClick = { source = id; sourceMenu = false })
-                    }
-                }
+                if (!compact) Text(t(R.string.calendar_week_short, week) + " · " + range, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
             if (!stackedHeader) navControls()
         }
         if (stackedHeader) Row(Modifier.fillMaxWidth().padding(start = Space.page - 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            PlannerArrow(Icons.Outlined.ChevronLeft, if (model.planWeek) t(R.string.previous_week) else t(R.string.previous_day)) { step(-1) }
-            MiniSegments(listOf("day" to t(R.string.seg_day), "week" to t(R.string.seg_week)), if (model.planWeek) "week" else "day", { model.planWeek = it == "week" })
-            PlannerArrow(Icons.Outlined.ChevronRight, if (model.planWeek) t(R.string.next_week) else t(R.string.next_day)) { step(1) }
+            navControls()
         }
-        if (model.day != today) Text(t(R.string.today), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = Space.page - 4.dp).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { model.day = today }.wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 4.dp))
-        if (!compact) {
+        // Row 3, day view only: the slim week strip. The week grid already shows every day.
+        if (!compact && !model.planWeek) {
             val stripDays = remember(days, agenda, model.desk.showWeekend, model.day) { days.filter { it.dayOfWeek.value < 6 || model.desk.showWeekend || agenda[it].orEmpty().isNotEmpty() || it == model.day } }
             WeekStrip(stripDays, model.day, today, marks, coverage) { model.day = it; model.planWeek = false }
-            ChoiceRow(sources, source, { source = it }, Modifier.padding(horizontal = Space.page))
         }
         HorizontalDivider(color = LocalCompanionSemantics.current.hairline)
         // weight keeps the list in the space under the week header. fillMaxSize alone
@@ -297,15 +300,9 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
             if (!model.schoolReady) { item(key = "loading") { SkeletonRows(4) }; return@RefreshableScreenList }
             if (model.planWeek) {
                 val shownDays = days.filter { model.desk.showWeekend || it.dayOfWeek.value < 6 || agenda[it].orEmpty().isNotEmpty() }
-                val current = plannerWeekIsCurrent(model.day, today)
-                val counts = weekCounts(shownDays.associateWith { weekAll[it].orEmpty() }, today)
                 val axis = weekAxis(if (lessonsVisible) shownDays.map { weekTileEntries(shown[it].orEmpty()) } else emptyList())
                 val longest = shownDays.maxOfOrNull { d -> shown[d].orEmpty().maxOfOrNull { if (it.kind == AgendaKind.Lesson) subjectShort(courseAlias(it.title, model.desk.courseAliases)).length else 0 } ?: 0 } ?: 3
                 val geometry = weekGeometry(gridWidth, axis)
-                item(key = "week-hero", contentType = "week-hero") {
-                    val label = if (current) t(R.string.plan_week_hero, week) else t(R.string.calendar_week_short, week) + " · " + range
-                    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) { WeekHero(label, counts, current) }
-                }
                 item(key = "week-slots", contentType = "week-slots") { WeekAxisHeader(axis, fitTextSp(geometry.tile, 5, 11f)) }
                 items(shownDays, key = { "wday:$it" }, contentType = { "wday" }) { day ->
                     val unread = lessonsVisible && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
@@ -325,10 +322,8 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                 val day = model.day
                 val entries = shown[day].orEmpty()
                 val unread = lessonsVisible && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
-                val showHero = !compact && lessonsVisible && dayLessons.isNotEmpty()
-                if (showHero) item(key = "day-hero", contentType = "day-hero") {
-                    Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) { DayHero(model, day, today, dayLessons, dayAll, clock, focus) { selected = it } }
-                } else if (!compact && entries.isNotEmpty()) item(key = "day-heading", contentType = "day-heading") { DayHeading(day) }
+                // No hero card here: the strip marks the chosen day, and the list starts right under the header.
+                item(key = "day-top", contentType = "day-top") { Spacer(Modifier.height(10.dp)) }
                 if (entries.isEmpty()) item(key = "empty:$day", contentType = "empty") {
                     if (unread) EmptyState(Icons.Outlined.EventBusy, t(R.string.timetable_not_loaded), t(R.string.timetable_not_loaded_body), if (!model.busy) t(R.string.refresh_school_data) else null, StateTone.Warning) { model.refreshSchool() }
                     else EmptyState(Icons.Outlined.EventAvailable, t(R.string.a_clear_day), if (source == "school" && model.snapshot.fetchedAt.isBlank()) t(R.string.connect_schulnetz_in_settings_to_see_your_lesson) else when (source) { "school" -> t(R.string.no_school_entries_for_date); "personal" -> t(R.string.no_personal_entries_for_date); "due" -> t(R.string.no_deadline_entries_for_date); else -> t(R.string.no_entries_for_date) })
@@ -369,6 +364,32 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
 private fun PlannerArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(width = 40.dp, height = 48.dp)) {
         Icon(icon, contentDescription = label, modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * The source filter of the schedule as an icon with a menu: Alle, Schule, Persönlich, Fristen (with the count of deadlines).
+ * A dot on the icon shows that a filter other than "Alle" is on.
+ */
+@Composable
+private fun PlannerSourceFilter(sources: List<Pair<String, String>>, source: String, deadlines: Int, onSource: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val current = sources.firstOrNull { it.first == source }?.second ?: sources.first().second
+    val filtered = source != "all"
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp).semantics { contentDescription = t(R.string.schedule_sources, current) }) {
+            BadgedBox(badge = { if (filtered) Badge(containerColor = scheme.primary) }) {
+                Icon(Icons.Outlined.FilterList, null, Modifier.size(22.dp), tint = if (filtered) scheme.primary else scheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(open, { open = false }) {
+            sources.forEach { (id, label) ->
+                DropdownMenuItem(text = { Text(label) }, leadingIcon = { if (source == id) Icon(Icons.Outlined.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    trailingIcon = if (id == "due" && deadlines > 0) ({ Text(deadlines.toString(), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant) }) else null,
+                    onClick = { onSource(id); open = false })
+            }
+        }
     }
 }
 
@@ -466,7 +487,7 @@ fun TaskRow(task: HomeworkTask, today: LocalDate, onToggle: () -> Unit, colors: 
 }
 
 @Composable
-private fun TasksScreen(model: CompanionModel) {
+private fun TasksScreen(model: CompanionModel, tabs: @Composable () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     // Back clears an active search before it leaves the screen.
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
@@ -474,6 +495,7 @@ private fun TasksScreen(model: CompanionModel) {
     var schoolTask by remember { mutableStateOf<SchoolHomework?>(null) }
     val today = rememberNow().atZone(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE).toLocalDate()
     Column(Modifier.fillMaxSize()) {
+        PlannerTabRow(tabs)
         SearchField(query, { query = it }, t(R.string.find_an_assignment), Modifier.padding(horizontal = Space.page, vertical = 6.dp))
         ChoiceRow(listOf("open" to t(R.string.open), "done" to t(R.string.completed), "school" to t(R.string.from_school)), model.taskSource, { model.taskSource = it }, Modifier.padding(horizontal = Space.page))
         ScreenList(Modifier.weight(1f)) {
