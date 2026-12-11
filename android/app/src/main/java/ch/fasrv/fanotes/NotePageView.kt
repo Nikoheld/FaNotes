@@ -2878,6 +2878,19 @@ class NotePageView(context: Context) : FrameLayout(context) {
                     }
                 })
             }
+            // Quarter turns about the middle of the selection (the round handle above it turns freely); one undo step each.
+            listOf(Triple("rotate-ccw", "-90° drehen", -90.0), Triple("rotate-cw", "90° drehen", 90.0)).forEach { (icon, label, degrees) ->
+                toolButton(icon, icon, label, false, label) {
+                    val session = ink.session ?: return@toolButton
+                    if (session.rotateSelection(degrees, java.time.Instant.now().toString())) {
+                        ink.refresh()
+                        ink.onChanged()
+                        ink.onSelection(session.selection.size)
+                    } else {
+                        ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("info", "Gedreht passt die Auswahl nicht auf die Seite."))
+                    }
+                }
+            }
         }
     }
 

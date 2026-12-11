@@ -521,3 +521,127 @@ export const copyInkSelection = <T extends EditableStroke>(
     indexes: copies.map((_, offset) => start + offset),
   }
 }
+
+/** A turn of the selection: `degrees` clockwise on screen about (centerX, centerY), then the whole selection shifted by (dx, dy). */
+export type InkSelectRotation = {
+  centerX: number
+  centerY: number
+  degrees: number
+  dx: number
+  dy: number
+}
+
+/** Stamps drawn around their first point (symbols, math figures) carry their own turn in `symbolRotation`. */
+type RotatableStroke = EditableStroke & {
+  symbolId?: unknown
+  figureId?: unknown
+  symbolRotation?: number
+}
+
+/** Exact sine and cosine for quarter turns, so four 90 degree turns give back the very same points. */
+const turnOf = (degrees: number) => {
+  const quarter = degrees / 90
+  if (Number.isInteger(quarter)) {
+    const step = ((quarter % 4) + 4) % 4
+    return { cos: [1, 0, -1, 0][step], sin: [0, 1, 0, -1][step] }
+  }
+  const radians = degrees * Math.PI / 180
+  return { cos: Math.cos(radians), sin: Math.sin(radians) }
+}
+
+/** An angle in -180..180 (the range a .famd/.fanote stamp rotation is read in). */
+export const normalizeInkAngle = (degrees: number) => {
+  let angle = degrees % 360
+  if (angle > 180) angle -= 360
+  if (angle <= -180) angle += 360
+  return Object.is(angle, -0) ? 0 : angle
+}
+
+/** Snaps an angle to the nearest multiple of `step` degrees (Shift while turning). */
+export const snapInkAngle = (degrees: number, step = 15) => normalizeInkAngle(Math.round(degrees / step) * step)
+
+/**
+ * Turns a page point about (centerX, centerY). x counts page widths and y page heights, so y is first converted to
+ * page-width units (`pageAspect` = page height / page width): the ink turns as it looks on paper, not squashed.
+ */
+const turnPoint = (x: number, y: number, centerX: number, centerY: number, turn: { cos: number; sin: number }, aspect: number) => {
+  const px = x - centerX
+  const py = (y - centerY) * aspect
+  return {
+    x: centerX + px * turn.cos - py * turn.sin,
+    y: centerY + (px * turn.sin + py * turn.cos) / aspect,
+  }
+}
+
+/**
+ * The turn of the selected strokes of `base` by `degrees` (clockwise on screen) about (centerX, centerY), with the
+ * shift that keeps the turned selection on the page (x 0..1, y 0..8): the whole selection moves, nothing is squashed.
+ * Null when the turned selection is wider or taller than the page and cannot fit at all.
+ */
+export const planInkRotation = (
+  base: readonly EditableStroke[],
+  indexes: readonly number[],
+  centerX: number,
+  centerY: number,
+  degrees: number,
+  pageAspect = DEFAULT_PAGE_ASPECT,
+): InkSelectRotation | null => {
+  const aspect = pageAspect > 0 && Number.isFinite(pageAspect) ? pageAspect : DEFAULT_PAGE_ASPECT
+  const turn = turnOf(degrees)
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const index of indexes) {
+    const stroke = base[index]
+    if (!stroke) continue
+    for (const point of stroke.points) {
+      const turned = turnPoint(point.x, point.y, centerX, centerY, turn, aspect)
+      minX = Math.min(minX, turned.x)
+      minY = Math.min(minY, turned.y)
+      maxX = Math.max(maxX, turned.x)
+      maxY = Math.max(maxY, turned.y)
+    }
+  }
+  if (!Number.isFinite(minX)) return null
+  if (maxX - minX > 1 || maxY - minY > 8) return null
+  const dx = minX < 0 ? -minX : maxX > 1 ? 1 - maxX : 0
+  const dy = minY < 0 ? -minY : maxY > 8 ? 8 - maxY : 0
+  return { centerX, centerY, degrees, dx, dy }
+}
+
+/**
+ * Applies a turn to the selected strokes of `base` (the ink as the gesture found it), so turning back restores it.
+ * The points turn; pen width, pressure, timing and colour stay. A symbol or figure stamp (drawn around its first
+ * point) also adds the angle to its own `symbolRotation`, so it turns with the ink; a function graph keeps its
+ * axes upright (the format reads no turn for it), only its place turns. Unselected strokes stay the same objects.
+ */
+export const rotateInkSelection = <T extends RotatableStroke>(
+  strokes: readonly T[],
+  base: readonly T[],
+  indexes: readonly number[],
+  rotation: InkSelectRotation,
+  pageAspect = DEFAULT_PAGE_ASPECT,
+): T[] => {
+  const aspect = pageAspect > 0 && Number.isFinite(pageAspect) ? pageAspect : DEFAULT_PAGE_ASPECT
+  const selected = new Set(indexes)
+  const turn = turnOf(rotation.degrees)
+  const { centerX, centerY, dx, dy } = rotation
+  return strokes.map((stroke, index) => {
+    const source = base[index]
+    if (!selected.has(index) || !source) return stroke
+    const points = source.points.map((point) => {
+      const turned = turnPoint(point.x, point.y, centerX, centerY, turn, aspect)
+      return movedPoint(point, turned.x + dx, turned.y + dy)
+    })
+    const stamp = Boolean(source.symbolId || source.figureId)
+    return stamp
+      ? { ...source, points, symbolRotation: normalizeInkAngle((source.symbolRotation ?? 0) + rotation.degrees) }
+      : { ...source, points }
+  })
+}
+
+/** The angle (degrees, clockwise on screen) of a page point seen from (centerX, centerY), with y in page heights. */
+export const inkAngleAt = (x: number, y: number, centerX: number, centerY: number, pageAspect = DEFAULT_PAGE_ASPECT) => (
+  Math.atan2((y - centerY) * pageAspect, x - centerX) * 180 / Math.PI
+)

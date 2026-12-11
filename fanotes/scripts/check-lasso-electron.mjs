@@ -3,7 +3,7 @@
 //   lasso with a dashed box, no grips and no dragging). A side grip dragged past the opposite side mirrors the ink
 //   (without Shift too: then only the dragged axis flips and the ink stays upright),
 //   dragging inside the box moves it, arrow keys nudge, each transform is one undo step, and the note on disk keeps
-//   every stroke with its colour and pressure.
+//   every stroke with its colour and pressure. The round handle above the box and the ±90° buttons turn the selection.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -312,6 +312,89 @@ try {
   await sleep(300)
   check('undo mid-drag leaves the ink where it started', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta), JSON.stringify((await ink()).magenta))
   check('undo mid-drag drops the selection box', (await box()) === null)
+
+  // Rotate: the round handle above the box turns the selection about its middle (Shift snaps to 15 degrees) and shows
+  // the angle; the action bar turns it by a quarter turn either way; Ctrl+R / Ctrl+Shift+R too. Each turn is one undo
+  // step. Clockwise, the "L" lies on its upright (now on top) with its foot on the left.
+  const near = (a, b, tolerance = 2) => ['x0', 'y0', 'x1', 'y1'].every((key) => Math.abs(a[key] - b[key]) <= tolerance)
+  const quarterTurned = (ink) => Math.abs(spanX(ink) - spanY(start)) <= 4 && Math.abs(spanY(ink) - spanX(start)) <= 4
+    && ink.magenta.top > ink.magenta.bottom * 2 && ink.magenta.left > ink.magenta.right * 2
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  check('the box has a rotate handle above it', await page.evaluate(() => {
+    const handle = document.querySelector('.lw-selection-rect.is-editable .lw-selection-rotate')?.getBoundingClientRect()
+    const frame = document.querySelector('.lw-selection-rect.is-editable')?.getBoundingClientRect()
+    return Boolean(handle && frame && handle.bottom <= frame.top && Math.abs(handle.left + handle.width / 2 - (frame.left + frame.width / 2)) < 2)
+  }))
+  await page.locator('.lw-selection-actions button[data-rotate-step="90"]').click()
+  await sleep(400)
+  const cw = await ink()
+  await page.screenshot({ path: path.join(shots, 'lasso-rotated.png') })
+  check('the 90° button turns the selection clockwise, aspect-correct', quarterTurned(cw), JSON.stringify({ start: start.magenta, cw: cw.magenta }))
+  check('the turn keeps the middle of the ink', Math.abs((cw.magenta.x0 + cw.magenta.x1) - (start.magenta.x0 + start.magenta.x1)) <= 4 && Math.abs(midY(cw) - midY(start)) <= 2)
+  check('the turn leaves other ink alone', JSON.stringify(cw.cyan) === JSON.stringify(start.cyan))
+  await page.locator('.lw-selection-actions button[data-rotate-step="-90"]').click()
+  await sleep(400)
+  const ccw = await ink()
+  check('the -90° button turns it back', near(ccw.magenta, start.magenta), JSON.stringify({ ccw: ccw.magenta, start: start.magenta }))
+  await press('Control+z')
+  check('undo reverts the -90° turn (one step)', near((await ink()).magenta, cw.magenta, 0))
+  await press('Control+z')
+  check('undo reverts the 90° turn', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+
+  // Drag the handle a quarter circle clockwise with Shift: the angle snaps to 90 and shows while dragging.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const handle = await center('.lw-selection-rotate')
+  const frame = await box()
+  const pivot = { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 }
+  const radius = pivot.y - handle.y
+  const arc = Array.from({ length: 19 }, (_, k) => {
+    const angle = -Math.PI / 2 + (Math.PI / 2 + 0.03) * k / 18
+    return { x: pivot.x + Math.cos(angle) * radius, y: pivot.y + Math.sin(angle) * radius }
+  })
+  let shown = ''
+  let turningBox = ''
+  await drag([handle, ...arc.slice(1)], 'mouse', {
+    shift: true,
+    hold: async () => {
+      shown = await page.evaluate(() => document.querySelector('.lw-selection-angle')?.textContent ?? '')
+      turningBox = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable')?.style.transform ?? '')
+    },
+  })
+  const dragged90 = await ink()
+  check('dragging the handle shows the angle', shown === '90°', shown)
+  check('the box turns with the ink while dragging', /rotate\(90deg\)/.test(turningBox), turningBox)
+  check('dragging the handle with Shift turns by 90 degrees', quarterTurned(dragged90) && near(dragged90.magenta, cw.magenta, 3), JSON.stringify({ dragged90: dragged90.magenta, cw: cw.magenta }))
+  check('the box fits the turned ink after the drag', await page.evaluate(() => {
+    const element = document.querySelector('.lw-selection-rect.is-editable')
+    return Boolean(element) && !element.style.transform && !('turning' in element.dataset)
+  }))
+  const savedTurn = async () => {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const list = parseFamd(fs.readFileSync(notePath, 'utf8')).payload?.ink?.strokes ?? []
+      const magenta = list.filter((stroke) => stroke.color === '#ff00ff')
+      // The upright (pressure 0.3) lies flat after a quarter turn.
+      const upright = magenta.find((stroke) => stroke.points.every((point) => point.pressure === 0.3))
+      if (upright && Math.abs(upright.points[0].y - upright.points.at(-1).y) < 0.005) return list
+      await sleep(500)
+    }
+    return null
+  }
+  const turnedOnDisk = await savedTurn()
+  check('the saved note keeps every stroke, width and pressure after a turn', Boolean(turnedOnDisk) && turnedOnDisk.length === 3
+    && turnedOnDisk.filter((stroke) => stroke.color === '#ff00ff').every((stroke) => stroke.baseWidth === 8 && stroke.points.length === 24))
+  await press('Control+z')
+  check('the handle drag is one undo step', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta), JSON.stringify((await ink()).magenta))
+
+  // Keyboard: Ctrl+R clockwise, Ctrl+Shift+R back.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  await press('Control+r')
+  check('Ctrl+R turns the selection 90 degrees clockwise', near((await ink()).magenta, cw.magenta, 0), JSON.stringify((await ink()).magenta))
+  await press('Control+Shift+R')
+  check('Ctrl+Shift+R turns it back', near((await ink()).magenta, start.magenta))
+  check('the window did not reload', Boolean(await box()))
 } catch (error) {
   check('flow completed', false, error instanceof Error ? error.message : String(error))
 } finally {

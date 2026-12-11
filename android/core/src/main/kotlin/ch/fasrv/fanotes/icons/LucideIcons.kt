@@ -70,6 +70,7 @@ object LucideIcons {
     "chevrons-up-down" to listOf("m7 15 5 5 5-5", "m7 9 5-5 5 5"),
     "square-code" to listOf("m10 9-3 3 3 3", "m14 15 3-3-3-3", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"),
     "rotate-ccw" to listOf("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5"),
+    "rotate-cw" to listOf("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"),
     "sigma" to listOf("M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"),
     )
 

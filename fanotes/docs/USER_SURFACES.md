@@ -92,6 +92,9 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | 500% zoom keep-vs-window | `src/lib/inkWindowPlan.ts` | `export const planInkWindow` |
 | Ink slice in paper layout px (bottom of the sheet at zoom) | `src/lib/inkWindowPlan.ts` | `export const measureVisibleInkLayout` |
 | Slice move copies the bitmap, paints one band | `src/components/DrawingBoard.tsx` | `const shiftInkWindowBitmap` |
+| Lasso rotate handle (drag, Shift 15°) | `src/components/DrawingBoard.tsx` | `data-rotate className="lw-selection-rotate"` |
+| Lasso ±90° buttons, Ctrl+R / Ctrl+Shift+R | `src/components/DrawingBoard.tsx` | `const rotateSelectedInk` |
+| Lasso rotation math (page aspect, clamp) | `src/lib/inkSelect.ts` | `export const planInkRotation` |
 | Slice box + bitmap change in one pass (no jump frame) | `src/components/DrawingBoard.tsx` | `const planInkWindowNow` |
 | Ink window CSS follows the paper | `src/lib/pdfInkHit.ts` | `export const inkWindowLayoutStyle` |
 | Grow then redraw stays on paper | `src/components/DrawingBoard.tsx` | `drawFrameRef.current = null` |
