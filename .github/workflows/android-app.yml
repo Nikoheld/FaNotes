@@ -1,43 +1,17 @@
 name: Android app
 
-# The FaNotes tablet app (android/app, ch.fasrv.fanotes): the core and sync tests, both builds
-# (the GitHub sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks
-# the versionCode unit test and the PDF scrolling guards (core: PdfPageCacheTest, PdfNoteInkPersistenceTest;
-# app: PdfPageStoreTest), the app's start-up and save tests (ViewModelStartupTest) and the cross-client sync test
-# (core: CrossClientSyncTest, the desktop engine and the real sync server against the Kotlin engine; it needs
-# fanotes/node_modules). Release signing and publishing only happen in release.yml.
-# Kanti+ (android/companion) has its own workflow.
+# The FaNotes tablet app (android/app, ch.fasrv.fanotes) and the shared Kotlin core (android/core) of both apps.
+# - core: the core and sync tests on every pull request (both apps build core, and its tests read desktop files:
+#   the merge fixtures, en.json, App.tsx, DrawingBoard.tsx, and the real sync server and desktop sync engine for
+#   CrossClientSyncTest, which needs fanotes/node_modules). Kanti+ (android-companion.yml) does not run them again.
+# - build: only when the tablet app can be affected (the paths in the "changes" job): both builds (the GitHub
+#   sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks, the versionCode unit test,
+#   the PDF scrolling guard (app: PdfPageStoreTest) and the app's start-up and save tests (ViewModelStartupTest).
+# Release signing and publishing only happen in release.yml, which builds from scratch (no Gradle or build cache).
 on:
   pull_request:
-    paths:
-      - 'android/app/**'
-      - 'android/core/**'
-      - 'android/build.gradle.kts'
-      - 'android/settings.gradle.kts'
-      - 'android/gradle.properties'
-      - 'android/gradle/**'
-      - 'fanotes/scripts/android-version-code.mjs'
-      - 'fanotes/scripts/set-version.mjs'
-      - 'fanotes/scripts/check-android-version-code.mjs'
-      - 'fanotes/scripts/check-android-play-bundle.mjs'
-      - 'fanotes/scripts/write-update-manifests.mjs'
-      - 'fanotes/scripts/beta-platform-assets.mjs'
-      - 'fanotes/scripts/verify-published-release.mjs'
-      - 'fanotes/scripts/check-release-publish.mjs'
-      # The cross-client sync test drives the desktop engine and the server module.
-      - 'fanotes/scripts/cross-client-sync-driver.mjs'
-      - 'fanotes/src/lib/sync/**'
-      - 'fanotes/src/lib/famd.ts'
-      # Account statistics: the Kotlin port writes the same bytes as the desktop (AccountStatsTest, CrossClientSyncTest).
-      - 'fanotes/src/lib/accountStats*.ts'
-      # Golden .fanote vectors shared with the TypeScript core (FanoteVectorsTest).
-      - 'fanotes/scripts/fixtures/fanote/**'
-      - 'fanotes/electron/sync.cjs'
-      - 'fanotes-site/sync-api.mjs'
-      - '.github/workflows/android-app.yml'
-      - '.github/workflows/release.yml'
-  # Runs on main as well, only to write the Gradle cache that pull request runs read (Maven Central rate-limits
-  # uncached runners with HTTP 429).
+  # Runs on main as well, only to write the Gradle caches that pull request runs read (Maven Central rate-limits
+  # uncached runners with HTTP 429). The build cache in them holds compiled classes and dex, never test results.
   push:
     branches: [main]
     paths:
@@ -50,14 +24,46 @@ on:
 
 concurrency:
   group: android-app-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a newer push to the same pull request cancels a run; runs on main finish, so their cache gets written.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  # The "changes" job lists the pull request's files.
+  pull-requests: read
 
 jobs:
+  changes:
+    # The tablet app's paths (what the old pull_request paths filter listed, without the sync and fixture files
+    # that only the core tests read: those run on every pull request now). Push and manual runs build everything.
+    name: Tablet app paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.paths.outputs.app }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          PATTERN: '^(android/(app|core|gradle)/|android/[^/]+\.(kts|properties)$|android/gradlew|fanotes/scripts/(android-version-code|set-version|check-android-version-code|check-android-play-bundle|write-update-manifests|beta-platform-assets|verify-published-release|check-release-publish)\.mjs$|\.github/workflows/(android-app|release)\.yml$)'
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # The list stops at 3000 files; a failed or truncated list builds everything.
+          if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename')" || [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ]; then
+            echo "::warning::Could not list the pull request's files; building the tablet app."
+            echo "app=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if printf '%s\n' "$files" | grep -Eq "$PATTERN"; then app=true; else app=false; fi
+          echo "Tablet app affected: $app"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
   scripts:
     name: versionCode and release asset checks
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -75,10 +81,10 @@ jobs:
           node fanotes/scripts/write-update-manifests.mjs --self-test
           node fanotes/scripts/check-release-publish.mjs
 
-  build:
-    name: Test and build both flavors
+  core:
+    name: Core and sync tests (both apps)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -98,6 +104,61 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Gradle settings for CI
+        # CI only (release.yml has none of this): the runner's cores and memory, and the build cache, which
+        # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          EOF
+      - name: Core and sync tests
+        working-directory: android
+        env:
+          # The cross-client sync test fails instead of skipping when node or fanotes/node_modules is missing.
+          FANOTES_CROSS_SYNC: required
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
+          for attempt in 1 2 3 4; do
+            if ./gradlew :core:test --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
+            sleep $((attempt * 90))
+          done
+
+  build:
+    name: Test and build both flavors
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Gradle settings for CI
+        # As in the core job: CI only, never in release.yml, and test results never come from the build cache.
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          EOF
       - name: Install Android SDK
         run: |
           set -euo pipefail
@@ -113,11 +174,8 @@ jobs:
           yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
           "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
-      - name: Core and sync tests, app start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
+      - name: App start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
         working-directory: android
-        env:
-          # The cross-client sync test fails instead of skipping when node or fanotes/node_modules is missing.
-          FANOTES_CROSS_SYNC: required
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -126,8 +184,8 @@ jobs:
           # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
           for attempt in 1 2 3 4; do
             # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request
-            # runners; the release build still runs it.
-            if ./gradlew :core:test :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -x writingBundle -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            # runners; the release build still runs it. The core tests run in the core job.
+            if ./gradlew :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -x writingBundle -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))

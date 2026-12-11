@@ -1,5 +1,8 @@
 name: Android Companion
 
+# Kanti+ (android/companion): its unit tests and debug APK, only when Kanti+ can be affected (the paths in the
+# "changes" job). The shared core's tests (android/core) run once per pull request in android-app.yml's core job.
+# The server and Kanti+ web job (site) runs on every pull request.
 on:
   pull_request:
   # Runs on main only to write the Gradle cache that pull request runs read.
@@ -9,14 +12,45 @@ on:
 
 concurrency:
   group: android-companion-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a newer push to the same pull request cancels a run; runs on main finish, so their cache gets written.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  # The "changes" job lists the pull request's files.
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Kanti+ app paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      companion: ${{ steps.paths.outputs.companion }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          # Kanti+ builds from android/companion and android/core (its tests read android/core's test resources).
+          PATTERN: '^(android/(companion|core|gradle)/|android/[^/]+\.(kts|properties)$|android/gradlew|\.github/workflows/android-companion\.yml$)'
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then echo "companion=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # The list stops at 3000 files; a failed or truncated list builds everything.
+          if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename')" || [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ]; then
+            echo "::warning::Could not list the pull request's files; building Kanti+."
+            echo "companion=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if printf '%s\n' "$files" | grep -Eq "$PATTERN"; then companion=true; else companion=false; fi
+          echo "Kanti+ affected: $companion"
+          echo "companion=$companion" >> "$GITHUB_OUTPUT"
+
   companion:
     name: Test and build
+    needs: changes
+    if: needs.changes.outputs.companion == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -32,6 +66,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Gradle settings for CI
+        # CI only (release.yml has none of this): the runner's cores and memory, and the build cache, which
+        # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          EOF
       - name: Install Android SDK
         run: |
           set -euo pipefail
@@ -56,11 +101,12 @@ jobs:
           if [ -n "${GOOGLE_SERVICES_JSON}" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > companion/google-services.json
           fi
-      - name: Core tests and companion debug APK
+      - name: Kanti+ unit tests and debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :core:test :companion:testDebugUnitTest :companion:assembleDebug --stacktrace
+          # The core tests run in android-app.yml (core job) on every pull request.
+          ./gradlew :companion:testDebugUnitTest :companion:assembleDebug --stacktrace
           cp companion/build/outputs/apk/debug/companion-debug.apk Kanti-Plus-debug.apk
       - uses: actions/upload-artifact@v6
         with:
