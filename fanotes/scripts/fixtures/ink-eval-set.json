@@ -1,0 +1,778 @@
+{
+ "format": "fanotes-ink-eval-set-v1",
+ "note": "Synthetic ink cases for scripts/eval-ink-recognition.mjs. `text` is written with the desktop text-to-handwriting engine; `{^2}` is a raised exponent and `{a/b}` a stacked fraction. `truth` defaults to `text`.",
+ "cases": [
+  {
+   "id": "umlaut-00",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Grüße aus Zürich",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 11
+   }
+  },
+  {
+   "id": "umlaut-01",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Die Bäume blühen schön",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 18
+   }
+  },
+  {
+   "id": "umlaut-02",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Übung macht den Meister",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 25
+   }
+  },
+  {
+   "id": "umlaut-03",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Größe und Gewicht",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 32
+   }
+  },
+  {
+   "id": "umlaut-04",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Wir müssen heute früh gehen",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 39
+   }
+  },
+  {
+   "id": "umlaut-05",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Ölpreis steigt über Nacht",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 46
+   }
+  },
+  {
+   "id": "umlaut-06",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Mädchen spielen Fußball",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 53
+   }
+  },
+  {
+   "id": "umlaut-07",
+   "category": "umlaut",
+   "language": "de",
+   "text": "Hör auf zu lügen",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 60
+   }
+  },
+  {
+   "id": "cursive-00",
+   "category": "cursive",
+   "language": "de",
+   "text": "Heute lernen wir Geschichte",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 67
+   }
+  },
+  {
+   "id": "cursive-01",
+   "category": "cursive",
+   "language": "de",
+   "text": "Die Hausaufgaben sind schwierig",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 74
+   }
+  },
+  {
+   "id": "cursive-02",
+   "category": "cursive",
+   "language": "de",
+   "text": "Mathematik ist mein Lieblingsfach",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 81
+   }
+  },
+  {
+   "id": "cursive-03",
+   "category": "cursive",
+   "language": "de",
+   "text": "Wir schreiben morgen eine Prüfung",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 88
+   }
+  },
+  {
+   "id": "cursive-04",
+   "category": "cursive",
+   "language": "de",
+   "text": "Der Lehrer erklärt die Aufgabe",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 95
+   }
+  },
+  {
+   "id": "cursive-05",
+   "category": "cursive",
+   "language": "de",
+   "text": "Zusammenfassung der Lektion",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 102
+   }
+  },
+  {
+   "id": "cursive-06",
+   "category": "cursive",
+   "language": "de",
+   "text": "Photosynthese in den Blättern",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 109
+   }
+  },
+  {
+   "id": "cursive-07",
+   "category": "cursive",
+   "language": "de",
+   "text": "Die Französische Revolution",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 116
+   }
+  },
+  {
+   "id": "print-00",
+   "category": "print",
+   "language": "de",
+   "text": "Biologie Zelle Kern Membran",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 123
+   }
+  },
+  {
+   "id": "print-01",
+   "category": "print",
+   "language": "de",
+   "text": "Kapitel drei Seite vierzig",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 130
+   }
+  },
+  {
+   "id": "print-02",
+   "category": "print",
+   "language": "de",
+   "text": "Notizen zur Deutschstunde",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 137
+   }
+  },
+  {
+   "id": "print-03",
+   "category": "print",
+   "language": "de",
+   "text": "Bitte das Buch mitbringen",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 144
+   }
+  },
+  {
+   "id": "print-04",
+   "category": "print",
+   "language": "de",
+   "text": "Klassenrat am Donnerstag",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 151
+   }
+  },
+  {
+   "id": "print-05",
+   "category": "print",
+   "language": "de",
+   "text": "Die Energie bleibt erhalten",
+   "style": {
+    "connect": false,
+    "variation": 0.9,
+    "seed": 158
+   }
+  },
+  {
+   "id": "mixed-case-00",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Am Montag hat Anna Geburtstag.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 165
+   }
+  },
+  {
+   "id": "mixed-case-01",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Ist das die richtige Lösung?",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 172
+   }
+  },
+  {
+   "id": "mixed-case-02",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Napoleon verlor bei Waterloo.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 179
+   }
+  },
+  {
+   "id": "mixed-case-03",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Der Rhein fliesst durch Basel.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 186
+   }
+  },
+  {
+   "id": "mixed-case-04",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Wie heisst der Hauptort von Bern?",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 193
+   }
+  },
+  {
+   "id": "mixed-case-05",
+   "category": "mixed-case",
+   "language": "de",
+   "text": "Ich habe das Buch von Max gelesen.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 200
+   }
+  },
+  {
+   "id": "numbers-00",
+   "category": "numbers",
+   "language": "de",
+   "text": "Am 12. März 2025",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 207
+   }
+  },
+  {
+   "id": "numbers-01",
+   "category": "numbers",
+   "language": "de",
+   "text": "Preis: 49.90 Fr.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 214
+   }
+  },
+  {
+   "id": "numbers-02",
+   "category": "numbers",
+   "language": "de",
+   "text": "Seite 117 bis 125",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 221
+   }
+  },
+  {
+   "id": "numbers-03",
+   "category": "numbers",
+   "language": "de",
+   "text": "Telefon 044 123 45 67",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 228
+   }
+  },
+  {
+   "id": "numbers-04",
+   "category": "numbers",
+   "language": "de",
+   "text": "3,14 und 2,71",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 235
+   }
+  },
+  {
+   "id": "numbers-05",
+   "category": "numbers",
+   "language": "de",
+   "text": "Um 07:45 Uhr",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 242
+   }
+  },
+  {
+   "id": "math-00",
+   "category": "math",
+   "language": "de",
+   "text": "2x + 3 = 11",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 249
+   }
+  },
+  {
+   "id": "math-01",
+   "category": "math",
+   "language": "de",
+   "text": "a{^2} + b{^2} = c{^2}",
+   "truth": "a² + b² = c²",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 256
+   }
+  },
+  {
+   "id": "math-02",
+   "category": "math",
+   "language": "de",
+   "text": "f(x) = 3x - 7",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 263
+   }
+  },
+  {
+   "id": "math-03",
+   "category": "math",
+   "language": "de",
+   "text": "12 × 4 = 48",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 270
+   }
+  },
+  {
+   "id": "math-04",
+   "category": "math",
+   "language": "de",
+   "text": "x = (5 + 3) / 2",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 277
+   }
+  },
+  {
+   "id": "math-05",
+   "category": "math",
+   "language": "de",
+   "text": "E = mc{^2}",
+   "truth": "E = mc²",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 284
+   }
+  },
+  {
+   "id": "math-06",
+   "category": "math",
+   "language": "de",
+   "text": "y = 2x{^3} - 1",
+   "truth": "y = 2x³ - 1",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 291
+   }
+  },
+  {
+   "id": "math-07",
+   "category": "math",
+   "language": "de",
+   "text": "100 ÷ 4 = 25",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 298
+   }
+  },
+  {
+   "id": "math-2d-00",
+   "category": "math-2d",
+   "language": "de",
+   "text": "{1/2} + {1/4} = {3/4}",
+   "truth": "1/2 + 1/4 = 3/4",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 305
+   }
+  },
+  {
+   "id": "math-2d-01",
+   "category": "math-2d",
+   "language": "de",
+   "text": "x = ±3",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 312
+   }
+  },
+  {
+   "id": "math-2d-02",
+   "category": "math-2d",
+   "language": "de",
+   "text": "Δx = 5",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 319
+   }
+  },
+  {
+   "id": "math-2d-03",
+   "category": "math-2d",
+   "language": "de",
+   "text": "√16 = 4",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 326
+   }
+  },
+  {
+   "id": "math-2d-04",
+   "category": "math-2d",
+   "language": "de",
+   "text": "2πr",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 333
+   }
+  },
+  {
+   "id": "math-2d-05",
+   "category": "math-2d",
+   "language": "de",
+   "text": "α = 30",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 340
+   }
+  },
+  {
+   "id": "paragraph-00",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Die Zelle ist die kleinste\nEinheit des Lebens. Sie hat\neinen Kern und Organellen.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 347
+   }
+  },
+  {
+   "id": "paragraph-01",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Am Freitag schreiben wir\neinen Test über die\nIndustrialisierung.",
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 354
+   }
+  },
+  {
+   "id": "paragraph-02",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Liebe Grüsse aus Luzern\nund bis bald\ndeine Lea",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 361
+   }
+  },
+  {
+   "id": "paragraph-03",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Wir lesen das Buch\nbis zum nächsten Montag\nund schreiben dazu",
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 368
+   }
+  },
+  {
+   "id": "paragraph-04",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Erste Zeile steigt\nzweite Zeile auch\ndritte Zeile ebenso",
+   "style": {
+    "connect": false,
+    "drift": 0.5,
+    "variation": 0.5,
+    "seed": 375
+   }
+  },
+  {
+   "id": "paragraph-05",
+   "category": "paragraph",
+   "language": "de",
+   "text": "Die Römer bauten Strassen\nund Brücken in ganz\nEuropa",
+   "style": {
+    "connect": true,
+    "slant": 0.25,
+    "wave": 0.08,
+    "variation": 0.6,
+    "lineSpacing": 1.6,
+    "seed": 382
+   }
+  },
+  {
+   "id": "slant-baseline-00",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Schräg geschriebene Wörter",
+   "style": {
+    "connect": true,
+    "slant": 0.4,
+    "seed": 389
+   }
+  },
+  {
+   "id": "slant-baseline-01",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Linksgeneigte Schrift",
+   "style": {
+    "connect": false,
+    "slant": -0.25,
+    "seed": 396
+   }
+  },
+  {
+   "id": "slant-baseline-02",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Die Linie ist wellig",
+   "style": {
+    "connect": false,
+    "wave": 0.18,
+    "waveLength": 7,
+    "seed": 403
+   }
+  },
+  {
+   "id": "slant-baseline-03",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Die Zeile steigt an",
+   "style": {
+    "connect": true,
+    "drift": 0.8,
+    "seed": 410
+   }
+  },
+  {
+   "id": "slant-baseline-04",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Unruhige Handschrift hier",
+   "style": {
+    "connect": true,
+    "slant": 0.3,
+    "wave": 0.12,
+    "variation": 0.9,
+    "seed": 417
+   }
+  },
+  {
+   "id": "slant-baseline-05",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Kleine Schrift im Heft",
+   "style": {
+    "connect": false,
+    "size": 20,
+    "seed": 424
+   }
+  },
+  {
+   "id": "slant-baseline-06",
+   "category": "slant-baseline",
+   "language": "de",
+   "text": "Grosse Schrift an der Tafel",
+   "style": {
+    "connect": true,
+    "size": 60,
+    "seed": 431
+   }
+  },
+  {
+   "id": "stroke-order-00",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Die Kinder spielen mit dem Ball",
+   "style": {
+    "connect": true,
+    "delayedMarks": true,
+    "seed": 438
+   }
+  },
+  {
+   "id": "stroke-order-01",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Tiefkühltruhe öffnen",
+   "style": {
+    "connect": false,
+    "delayedMarks": true,
+    "seed": 445
+   }
+  },
+  {
+   "id": "stroke-order-02",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Mittwoch ist frei",
+   "style": {
+    "connect": true,
+    "delayedMarks": true,
+    "seed": 452
+   }
+  },
+  {
+   "id": "stroke-order-03",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Österreich und Ungarn",
+   "style": {
+    "connect": false,
+    "delayedMarks": true,
+    "seed": 459
+   }
+  },
+  {
+   "id": "stroke-order-04",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Später ergänzt",
+   "style": {
+    "connect": false,
+    "reverseOrder": true,
+    "seed": 466
+   }
+  },
+  {
+   "id": "stroke-order-05",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Wahrscheinlichkeit",
+   "style": {
+    "connect": true,
+    "splitStrokes": true,
+    "seed": 473
+   }
+  },
+  {
+   "id": "stroke-order-06",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Naturwissenschaften sind toll",
+   "style": {
+    "connect": true,
+    "splitStrokes": true,
+    "delayedMarks": true,
+    "seed": 480
+   }
+  },
+  {
+   "id": "stroke-order-07",
+   "category": "stroke-order",
+   "language": "de",
+   "text": "Bitte nicht vergessen",
+   "style": {
+    "connect": true,
+    "reverseOrder": true,
+    "delayedMarks": true,
+    "seed": 487
+   }
+  }
+ ]
+}
