@@ -34,42 +34,20 @@ import java.time.LocalDate
 fun SchoolScreen(model: CompanionModel) {
     val profile = model.snapshot.profile
     val online = LocalOnline.current
-    val courses = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { activeCourses(courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook)).size }
-    val exams = remember(model.snapshot.exams, model.snapshot.events) { (model.snapshot.exams + model.snapshot.events.filter { it.isExamLike() }).distinctBy(::lessonTargetId).size }
-    val openAbsences = model.snapshot.absences.count { it.isOpen() }
-    val absencePoints = remember(model.snapshot) { model.absencePoints() }
-    val updates = model.snapshot.messages.size + model.snapshot.startMessages.size
+    val official = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { activeCourses(courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook)) }
     val fetched = model.snapshot.fetchedAt.isNotBlank()
     RefreshableScreenList(model.syncing, { model.pullRefresh() }) {
         item(key = "identity") {
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                val initials = listOfNotNull(profile?.firstName?.firstOrNull(), profile?.lastName?.firstOrNull()).joinToString("").uppercase()
-                Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                    if (initials.isNotBlank()) Text(initials, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
-                    else Icon(Icons.Outlined.School, null, tint = MaterialTheme.colorScheme.primary)
-                }
-                Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                    Text(profile?.displayName?.ifBlank { t(R.string.your_school_in_one_place) } ?: t(R.string.your_school_in_one_place), style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                    if (!profile?.className.isNullOrBlank()) Text(profile!!.className, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
             val stamp = updatedLabel(model.snapshot.fetchedAt)
-            StatusLine(
-                when {
-                    model.link.needsReauth -> t(R.string.sign_in_again_to_refresh)
-                    !online && fetched -> t(R.string.offline_last_updated, stamp)
-                    model.link.linked -> t(R.string.connected_last_updated, stamp)
-                    fetched -> t(R.string.cached_last_updated, stamp)
-                    else -> t(R.string.not_connected)
-                },
-                when {
-                    model.link.needsReauth -> StateTone.Warning
-                    !online -> StateTone.Offline
-                    model.link.linked -> StateTone.Accent
-                    else -> StateTone.Neutral
-                },
-                Modifier.padding(top = 4.dp, bottom = 8.dp),
-            )
+            val (status, tone) = schoolStatus(model, online, fetched)
+            val detail = when {
+                model.link.needsReauth -> t(R.string.sign_in_again_to_refresh)
+                !online && fetched -> t(R.string.offline_last_updated, stamp)
+                model.link.linked -> t(R.string.connected_last_updated, stamp)
+                fetched -> t(R.string.cached_last_updated, stamp)
+                else -> t(R.string.not_connected)
+            }
+            SchoolProfileRow(profile, status, tone, detail)
         }
         if (!fetched || model.link.needsReauth) item(key = "connect") {
             Box(Modifier.padding(vertical = 8.dp)) {
@@ -77,35 +55,24 @@ fun SchoolScreen(model: CompanionModel) {
                     tone = if (model.link.needsReauth) StateTone.Warning else StateTone.Accent, onAction = { model.navigate(Page.Connections) })
             }
         }
-        item(key = "records-head") { SectionLabel(t(R.string.school_records)) }
-        item(key = "records") {
-            Group {
-                SettingRow(Icons.Outlined.Insights, t(R.string.grades), t(R.string.marks_subject_averages_and_your_own_grades), if (fetched) courses.toString() else "") { model.navigate(Page.Grades) }
-                FineDivider()
-                SettingRow(Icons.AutoMirrored.Outlined.Assignment, t(R.string.exams), t(R.string.prepare_for_what_s_coming), if (fetched) exams.toString() else "") { model.navigate(Page.Exams) }
-                FineDivider()
-                SettingRow(Icons.Outlined.EventBusy, t(R.string.absences), t(R.string.status_excuse_deadlines), if (!fetched) "" else absencePointsLeft(absencePoints) ?: t(R.string.open_2, openAbsences),
-                    tone = if (openAbsences > 0) StateTone.Warning else StateTone.Neutral, trailingColor = if (openAbsences > 0) LocalCompanionSemantics.current.warning else null) { model.navigate(Page.Absences) }
-                FineDivider()
-                SettingRow(Icons.Outlined.Forum, t(R.string.updates), t(R.string.messages_school_events_holidays), if (fetched) updates.toString() else "") { model.navigate(Page.Updates) }
-                FineDivider()
-                SettingRow(Icons.AutoMirrored.Outlined.ReceiptLong, t(R.string.school_account), t(R.string.read_your_available_account_statement)) { model.navigate(Page.Statement) }
-                FineDivider()
-                SettingRow(Icons.Outlined.BarChart, t(R.string.stats_title), t(R.string.stats_subtitle)) { model.navigate(Page.Stats) }
-            }
-        }
+        if (fetched) item(key = "hero") { SchoolHero(model, official) { model.navigate(Page.Grades) } }
+        item(key = "tiles") { Box(Modifier.padding(top = 10.dp)) { SchoolTiles(model, official, fetched) } }
         item(key = "plan-head") { SectionLabel(t(R.string.plan_with_your_school)) }
         item(key = "plan") {
             Group {
-                SettingRow(Icons.Outlined.DateRange, t(R.string.timetable), t(R.string.lessons_alongside_your_own_commitments)) { model.openPlanner() }
+                SettingRow(Icons.Outlined.DateRange, t(R.string.timetable), t(R.string.school_more_timetable_sub)) { model.openPlanner() }
                 FineDivider()
-                SettingRow(Icons.Outlined.Checklist, t(R.string.school_assignments), t(R.string.copy_assignments_into_your_own_task_list), if (model.snapshot.homework.isNotEmpty()) "${model.snapshot.homework.size}" else "") { model.openPlanner(true); model.taskSource = "school" }
+                SettingRow(Icons.Outlined.Checklist, t(R.string.school_assignments), t(R.string.school_more_assignments_sub), if (model.snapshot.homework.isNotEmpty()) "${model.snapshot.homework.size}" else "") { model.openPlanner(true); model.taskSource = "school" }
             }
         }
-        item(key = "connection-head") { SectionLabel(t(R.string.connection)) }
-        item(key = "connection") {
+        item(key = "more-head") { SectionLabel(t(R.string.school_account_and_stats)) }
+        item(key = "more") {
             Group {
-                SettingRow(Icons.Outlined.Link, t(R.string.schulnetz_connection), if (model.link.needsReauth) t(R.string.sign_in_again_to_refresh) else if (model.link.linked || fetched) t(R.string.school_data_cached_on_this_device) else t(R.string.not_connected),
+                SettingRow(Icons.AutoMirrored.Outlined.ReceiptLong, t(R.string.school_account), t(R.string.school_more_account_sub)) { model.navigate(Page.Statement) }
+                FineDivider()
+                SettingRow(Icons.Outlined.BarChart, t(R.string.stats_title), t(R.string.school_more_stats_sub)) { model.navigate(Page.Stats) }
+                FineDivider()
+                SettingRow(Icons.Outlined.Link, t(R.string.schulnetz_connection), if (model.link.needsReauth) t(R.string.sign_in_again_to_refresh) else if (model.link.linked && fetched) t(R.string.connected_last_updated, updatedLabel(model.snapshot.fetchedAt)) else if (model.link.linked || fetched) t(R.string.school_data_cached_on_this_device) else t(R.string.not_connected),
                     tone = if (model.link.needsReauth) StateTone.Warning else StateTone.Neutral) { model.navigate(Page.Connections) }
             }
         }
