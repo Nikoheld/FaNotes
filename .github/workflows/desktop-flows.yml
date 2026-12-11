@@ -179,6 +179,8 @@ jobs:
         run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
       - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
         run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
+      - name: Text in deine Handschrift (dialog, empty state, insert, undo)
+        run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
 
   flows-b:
     runs-on: ubuntu-24.04
@@ -429,5 +431,3 @@ jobs:
         run: |
           npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
           npm run check:zoom-max-migration
-      - name: Text in deine Handschrift (dialog, empty state, insert, undo)
-        run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
