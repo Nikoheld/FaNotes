@@ -167,3 +167,100 @@ fn far_apart_blocks_on_one_row_are_separate_segments() {
     assert_eq!(lines.len(), 2);
     assert!(lines[0].min_x < lines[1].min_x);
 }
+
+/// Strokes of one row, cut into short pieces (a writer who lifts the pen often, or traced ink).
+fn fragmented(strokes: Vec<Vec<(f64, f64)>>) -> Vec<Vec<(f64, f64)>> {
+    strokes
+        .into_iter()
+        .flat_map(|stroke| {
+            if stroke.len() < 4 {
+                return vec![stroke];
+            }
+            // Consecutive pieces share their joint point, as a traced or often-lifted pen path does.
+            (0..stroke.len() - 1)
+                .step_by(3)
+                .map(|start| stroke[start..(start + 4).min(stroke.len())].to_vec())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn a_strongly_drifting_baseline_stays_one_line_per_row() {
+    // Three rows that each rise by almost a full line height from left to right.
+    let mut strokes = Vec::new();
+    let mut truth = Vec::new();
+    for row in 0..3 {
+        for column in 0..6 {
+            let top = 100.0 + row as f64 * 60.0 - column as f64 * 7.0;
+            for stroke in word(40.0 + column as f64 * 100.0, top, 80.0, 22.0) {
+                strokes.push(stroke);
+                truth.push(row);
+            }
+        }
+    }
+    let lines = group_ink_lines(&strokes);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (row, line) in lines.iter().enumerate() {
+        assert!(
+            line.strokes.iter().all(|&index| truth[index] == row),
+            "row {row}"
+        );
+    }
+}
+
+#[test]
+fn words_written_slightly_off_the_line_and_many_pen_lifts_stay_one_line() {
+    let mut strokes = Vec::new();
+    for column in 0..7 {
+        let offset = if column % 2 == 0 { 0.0 } else { 9.0 };
+        strokes.extend(fragmented(word(
+            40.0 + column as f64 * 95.0,
+            100.0 + offset,
+            75.0,
+            24.0,
+        )));
+    }
+    let lines = group_ink_lines(&strokes);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].strokes.len(), strokes.len());
+}
+
+#[test]
+fn dots_written_last_join_their_own_line() {
+    let mut bodies = Vec::new();
+    let mut dots = Vec::new();
+    for row in 0..2 {
+        for column in 0..3 {
+            let mut parts = word(
+                60.0 + column as f64 * 120.0,
+                80.0 + row as f64 * 50.0,
+                90.0,
+                22.0,
+            );
+            dots.push((parts.pop().unwrap(), row));
+            bodies.push((parts.pop().unwrap(), row));
+        }
+    }
+    // All bodies first, then every dot: the order a writer adds i-dots and umlauts after a page.
+    let all: Vec<(Vec<(f64, f64)>, usize)> = bodies.into_iter().chain(dots).collect();
+    let strokes: Vec<Vec<(f64, f64)>> = all.iter().map(|(stroke, _)| stroke.clone()).collect();
+    let lines = group_ink_lines(&strokes);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (row, line) in lines.iter().enumerate() {
+        assert_eq!(line.strokes.len(), 6);
+        assert!(line.strokes.iter().all(|&index| all[index].1 == row));
+    }
+}
+
+#[test]
+fn a_short_heading_above_a_long_line_stays_its_own_line() {
+    let mut strokes = word(200.0, 40.0, 80.0, 22.0);
+    let heading = strokes.len();
+    for column in 0..8 {
+        strokes.extend(word(40.0 + column as f64 * 100.0, 90.0, 85.0, 22.0));
+    }
+    let lines = group_ink_lines(&strokes);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].strokes, (0..heading).collect::<Vec<_>>());
+}

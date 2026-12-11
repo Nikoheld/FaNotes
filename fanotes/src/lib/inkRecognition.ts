@@ -24,6 +24,9 @@ import {
   setInkPersonalWords,
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
+import { withWordGapSpaces } from './inkWordGaps'
+import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
+import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
 import { effectiveOcrThreadCount } from './resourceLimits'
 import {
   INK_RETRY_VARIANTS,
@@ -323,6 +326,8 @@ let enginePromise: Promise<Engine> | null = null
 let personalWords: Partial<Record<InkLanguage, string[]>> = {}
 let personalStyle: InkStyle | null = null
 let personalModelInstalled = false
+/** Class index of the space in the loaded model (alphabet index + 1); 0 until a manifest is read. */
+let spaceClass = 0
 
 /** True when the native sidecar is reachable, i.e. the desktop app. */
 export const inkRecognitionAvailable = () => typeof window.fanotes?.recognizeInkLine === 'function'
@@ -400,6 +405,7 @@ const loadEngine = () => {
     await loadRecogWasm()
     const root = assetRoot()
     const manifest = await readManifest(root)
+    spaceClass = Array.from(manifest.alphabet).indexOf(' ') + 1
     return {
       manifest,
       alphabet: manifest.alphabet,
@@ -538,7 +544,8 @@ const renderLine = (packed: Float64Array, reference: number, style: InkStyle): L
 
 const HEIGHT = 64
 
-const infer = async (image: LineImage, threads: number, personal: boolean) => {
+/** Runs the line model. `gaps` adds word-gap evidence (see inkWordGaps); training losses keep the raw output. */
+const infer = async (image: LineImage, threads: number, personal: boolean, gaps = true) => {
   const result = await requireNative()({
     input: image.image,
     width: image.width,
@@ -554,7 +561,10 @@ const infer = async (image: LineImage, threads: number, personal: boolean) => {
     || !Array.isArray(dims)
     || dims.length !== 3
   ) throw new Error('Die native Stifterkennung hat kein lesbares Ergebnis geliefert.')
-  return { logits, frames: dims[1], classes: dims[2] }
+  const marked = gaps
+    ? withWordGapSpaces(logits, dims[1], dims[2], spaceClass, { pixels: image.image, width: image.width, height: HEIGHT })
+    : logits
+  return { logits: marked, frames: dims[1], classes: dims[2] }
 }
 
 const decodeLine = (engine: Engine, logits: Float32Array, language: InkLanguage, settings: InkDecoderSettings): Decoded => JSON.parse(inkDecode(
@@ -640,6 +650,78 @@ const wordSpan = (
   return Number.isFinite(minX) ? { minX, maxX } : null
 }
 
+/** `decoded` without repeated or edge spaces (a word gap and the model's own space can both appear). */
+const collapseSpaces = (decoded: Decoded): Decoded => {
+  const characters = decoded.characters.filter((character, index, all) => (
+    character.char !== ' ' || (index > 0 && index < all.length - 1 && all[index - 1].char !== ' ')
+  ))
+  if (characters.length === decoded.characters.length) return decoded
+  return { ...decoded, characters, text: characters.map((character) => character.char).join('') }
+}
+
+/** `decoded` with raised digits written as exponents (`mc2` → `mc²`), or null when there are none. */
+const raisedExponents = (decoded: Decoded, image: LineImage, reference: number, style: InkStyle): Decoded | null => {
+  const chars = decoded.characters.map((character) => character.char)
+  if (chars.join('') !== decoded.text) return null
+  const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
+  const boxes = inkSpanBoxes(image.packed, reference, style.penWidth, style.extraShear, style.scale, spans)
+  const raised = raisedExponentIndexes(chars, boxes)
+  if (!raised.size) return null
+  const characters = decoded.characters.map((character, index) => (
+    raised.has(index) ? { ...character, char: raised.get(index)! } : character
+  ))
+  return { ...decoded, characters, text: characters.map((character) => character.char).join('') }
+}
+
+/** Nats of CTC loss a personal word may cost over the reading: the writer has used it before. */
+const PERSONAL_PRIOR = 2.5
+
+/**
+ * `decoded` with unknown words replaced by close words of the personal vocabulary where the line
+ * model's CTC loss of the whole line stays within PERSONAL_PRIOR of the reading. Null when nothing
+ * changes or the characters do not spell the text.
+ */
+const withPersonalWords = (
+  engine: Engine,
+  decoded: Decoded,
+  logits: Float32Array,
+  classes: number,
+  personal: readonly string[],
+  known: (word: string) => boolean,
+): Decoded | null => {
+  if (decoded.characters.map((character) => character.char).join('') !== decoded.text) return null
+  const candidates = personalCandidates(decoded.text, personal, known)
+  if (!candidates.length) return null
+  const lossOf = (text: string) => {
+    const labels = encodeInkLabels(engine.alphabet, text)
+    return labels ? inkCtcLoss(logits, classes, labels) : Number.POSITIVE_INFINITY
+  }
+  const current = lossOf(decoded.text)
+  if (!Number.isFinite(current)) return null
+  const scored = candidates
+    .map((candidate) => ({
+      candidate,
+      loss: lossOf(decoded.text.slice(0, candidate.start) + candidate.to + decoded.text.slice(candidate.end)),
+    }))
+    .filter(({ loss }) => loss <= current + PERSONAL_PRIOR)
+    .sort((a, b) => a.loss - b.loss)
+  const chosen: PersonalCandidateLike[] = []
+  for (const { candidate } of scored) {
+    if (chosen.some((other) => candidate.start < other.end && other.start < candidate.end)) continue
+    chosen.push(candidate)
+  }
+  if (!chosen.length) return null
+  let characters: Decoded['characters'] | null = decoded.characters
+  let text = decoded.text
+  for (const candidate of chosen.sort((a, b) => b.start - a.start)) {
+    characters = characters && replaceCharacterSpan(characters, candidate.start, candidate.end, candidate.to)
+    text = text.slice(0, candidate.start) + candidate.to + text.slice(candidate.end)
+  }
+  return characters ? { ...decoded, characters, text } : null
+}
+
+type PersonalCandidateLike = { start: number; end: number; to: string }
+
 const lineBox = (line: GroupedLine, sourceWidth: number, sourceHeight: number): [number, number, number, number] => [
   Math.max(0, line.minX / sourceWidth),
   Math.max(0, line.minY / sourceHeight),
@@ -704,6 +786,67 @@ export async function recognizeInk(
     }
     const lineDecode = performance.now() - decodeStarted
     decodeMs += lineDecode
+    // Adds the line's result (character boxes measured on the image the text was read from).
+    const pushLine = (
+      read: Decoded,
+      lineImage: LineImage,
+      penWidth: number,
+      shear: number,
+      scale: number,
+      stitchedBoxes: { boxes: Float64Array } | null,
+    ) => {
+      const spans = new Uint32Array(read.characters.flatMap((character) => [character.startFrame, character.endFrame]))
+      const boxes = stitchedBoxes?.boxes ?? inkSpanBoxes(lineImage.packed, reference, penWidth, shear, scale, spans)
+      const unstretch = boxUnstretchFor(lineImage)
+      lines.push({
+        text: read.text,
+        greedyText: read.greedyText,
+        alternatives: read.readings.slice(1).map((reading) => reading.text).filter((text) => text && text !== read.text),
+        confidence: Math.round(read.confidence * 100),
+        bbox: lineBox(line, sourceWidth, sourceHeight),
+        strokeIndexes: line.strokes,
+        characters: read.characters.map((character, index) => {
+          const box = boxes.subarray(index * 4, index * 4 + 4)
+          return {
+            char: character.char,
+            confidence: Math.round(character.confidence * 100),
+            start: character.startFrame / Math.max(1, read.frames),
+            end: character.endFrame / Math.max(1, read.frames),
+            bbox: Number.isFinite(box[0])
+              ? [(box[0] * unstretch) / sourceWidth, box[1] / sourceHeight, ((box[2] - box[0]) * unstretch) / sourceWidth, (box[3] - box[1]) / sourceHeight]
+              : null,
+            alternatives: character.alternatives.map((alternative) => ({
+              char: alternative.char,
+              confidence: Math.round(alternative.confidence * 100),
+            })),
+          }
+        }),
+        words: read.words,
+        knownWords: read.knownWords,
+        language: lineLanguage,
+        ...(options.debug ? {
+          debug: {
+            image: { width: lineImage.width, height: HEIGHT, pixels: lineImage.image.slice() },
+            greedyText: read.greedyText,
+            readings: read.readings,
+            inferenceMs: lineInference,
+            decodeMs: lineDecode,
+            frames: read.frames,
+            secondaryLanguage: secondary,
+          },
+        } : {}),
+      })
+    }
+    // A formula line (digits, operators, single-letter variables) is read without the language
+    // model and the word heuristics: they turn `x = (5 + 3) / 2` into words (`X=Bt 3/2`).
+    if (inkFormulaReading(decoded.greedyText)) {
+      const formulaStarted = performance.now()
+      const formula = decodeLine(engine, run.logits, language, { ...decoderForLanguage(engine.manifest.decoder, language), ...FORMULA_DECODER })
+      decodeMs += performance.now() - formulaStarted
+      const read = raisedExponents(formula, image, reference, style) ?? formula
+      if (read.text.trim()) pushLine(collapseSpaces(read), image, style.penWidth, style.extraShear, style.scale, null)
+      continue
+    }
     // Renders `source` with `variantStyle`, reads it with the model and decodes it in the line's language.
     // Null when the render is empty or the model does not match the manifest.
     const readVariant = async (source: Float64Array, variantStyle: InkStyle) => {
@@ -1325,48 +1468,27 @@ export async function recognizeInk(
         stitched = null
       }
     }
+    if (
+      activeImage === image
+      && /\p{Nd}/u.test(decoded.greedyText)
+      && decoded.characters.map((character) => character.char).join('') === decoded.text
+    ) {
+      const plain = decodeLine(engine, run.logits, lineLanguage, { ...decoderForLanguage(engine.manifest.decoder, lineLanguage), ...FORMULA_DECODER })
+      const numbers = restoredNumbers(decoded.characters, plain.characters, (word) => wordIsKnown(lineLanguage, word))
+      if (numbers) {
+        decoded = { ...decoded, characters: numbers, text: numbers.map((character) => character.char).join('') }
+        stitched = null
+      }
+    }
+    if (activeImage === image && personalWords[lineLanguage]?.length) {
+      const personalRead = withPersonalWords(engine, decoded, run.logits, run.classes, personalWords[lineLanguage] ?? [], (word) => wordIsKnown(lineLanguage, word))
+      if (personalRead) {
+        decoded = personalRead
+        stitched = null
+      }
+    }
     if (!decoded.text.trim()) continue
-    const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
-    const boxes = stitched?.boxes ?? inkSpanBoxes(activeImage.packed, reference, activePenWidth, activeShear, activeScale, spans)
-    const unstretch = boxUnstretchFor(activeImage)
-    lines.push({
-      text: decoded.text,
-      greedyText: decoded.greedyText,
-      alternatives: decoded.readings.slice(1).map((reading) => reading.text).filter((text) => text && text !== decoded.text),
-      confidence: Math.round(decoded.confidence * 100),
-      bbox: lineBox(line, sourceWidth, sourceHeight),
-      strokeIndexes: line.strokes,
-      characters: decoded.characters.map((character, index) => {
-        const box = boxes.subarray(index * 4, index * 4 + 4)
-        return {
-          char: character.char,
-          confidence: Math.round(character.confidence * 100),
-          start: character.startFrame / Math.max(1, decoded.frames),
-          end: character.endFrame / Math.max(1, decoded.frames),
-          bbox: Number.isFinite(box[0])
-            ? [(box[0] * unstretch) / sourceWidth, box[1] / sourceHeight, ((box[2] - box[0]) * unstretch) / sourceWidth, (box[3] - box[1]) / sourceHeight]
-            : null,
-          alternatives: character.alternatives.map((alternative) => ({
-            char: alternative.char,
-            confidence: Math.round(alternative.confidence * 100),
-          })),
-        }
-      }),
-      words: decoded.words,
-      knownWords: decoded.knownWords,
-      language: lineLanguage,
-      ...(options.debug ? {
-        debug: {
-          image: { width: activeImage.width, height: HEIGHT, pixels: activeImage.image.slice() },
-          greedyText: decoded.greedyText,
-          readings: decoded.readings,
-          inferenceMs: lineInference,
-          decodeMs: lineDecode,
-          frames: decoded.frames,
-          secondaryLanguage: secondary,
-        },
-      } : {}),
-    })
+    pushLine(decoded, activeImage, activePenWidth, activeShear, activeScale, stitched)
   }
   const words = lines.reduce((sum, line) => sum + line.words, 0)
   const knownWords = lines.reduce((sum, line) => sum + line.knownWords, 0)
@@ -1404,7 +1526,7 @@ export const inkLineTextLoss = async (
   const packed = packStrokes(strokes, usableStrokeIndexes(strokes), sourceWidth, sourceHeight)
   const image = renderLine(packed, options.referenceHeight ?? 0, options.style ?? DEFAULT_INK_STYLE)
   if (!image) return null
-  const run = await infer(image, effectiveOcrThreadCount(4), Boolean(options.personal) && personalModelInstalled)
+  const run = await infer(image, effectiveOcrThreadCount(4), Boolean(options.personal) && personalModelInstalled, false)
   const labels = encodeInkLabels(engine.alphabet, text)
   if (!labels) return null
   const loss = inkCtcLoss(run.logits, run.classes, labels) / labels.length
@@ -1453,6 +1575,7 @@ export const resetInkRecognitionForTests = () => {
   personalWords = {}
   personalStyle = null
   personalModelInstalled = false
+  spaceClass = 0
   exactWords.de = new Set()
   exactWords.en = new Set()
 }

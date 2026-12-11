@@ -1,0 +1,55 @@
+name: Ink recognition
+
+# Handwriting recognition quality gate: runs the desktop recognition pipeline (recognizeInk with the
+# fanotes-recog wasm and the committed native fanotes-ocr sidecar) over the evaluation ink set and
+# fails when CER, WER, search hits or line segmentation fall below scripts/fixtures/ink-eval-thresholds.json.
+# Also runs the fixture check (rust.yml runs the fanotes-recog tests). Never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'crates/fanotes-recog/**'
+      - 'crates/fanotes-recog-wasm/**'
+      - 'crates/fanotes-ort/**'
+      - 'fanotes/src/lib/ink*.ts'
+      - 'fanotes/src/lib/recog*.ts'
+      - 'fanotes/src/lib/recogWasm/**'
+      - 'fanotes/src/lib/textToHandwriting.ts'
+      - 'fanotes/src/lib/handwritingSynthesisShared.ts'
+      - 'fanotes/native-ocr/**'
+      - 'fanotes/public/ocr/fanotes-ink/**'
+      - 'fanotes/electron/native-ocr.cjs'
+      - 'fanotes/electron/ink-ocr.cjs'
+      - 'fanotes/scripts/eval-ink-recognition.mjs'
+      - 'fanotes/scripts/check-ink-recognition.mjs'
+      - 'fanotes/scripts/fixtures/ink-*'
+      - '.github/workflows/ink-recognition.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - name: Recognition quality (CER, WER, search, segmentation)
+        run: FANOTES_INK_EVAL_OUT="$RUNNER_TEMP/ink-eval.json" npm run eval:ink-recognition
+      - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ink-eval-report
+          path: ${{ runner.temp }}/ink-eval.json
+          if-no-files-found: ignore
