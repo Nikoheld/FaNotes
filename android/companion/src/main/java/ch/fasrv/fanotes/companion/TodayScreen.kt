@@ -560,12 +560,13 @@ private fun TodayExamRow(model: CompanionModel, entry: AgendaEntry, today: Local
             drawPath(path, s.warning, style = Stroke(1.8.dp.toPx()))
         })
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            // The kind leads the line: the Schulnetz title is often just the subject ("Chemie").
-            Row {
-                Text(entry.kind.uiLabel(), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = s.warning, maxLines = 1)
-                if (subtitle.isNotBlank()) Text(listOf("", subtitle).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            // The Schulnetz title is often just the subject ("Chemie"), so the kind follows it, like "Chemie Prüfung".
+            val kind = entry.kind.uiLabel()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), itemVerticalAlignment = Alignment.Bottom) {
+                Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!title.contains(kind, ignoreCase = true)) Text(kind, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), color = s.warning, maxLines = 1)
             }
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (dated) UrgencyBadge(entry.day, today, exam = true)
     }
