@@ -2992,10 +2992,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun insertSection(y: Double): String {
         val before = session.document
-        val next = ch.fasrv.fanotes.ink.insertSection(before, y)
+        val edit = ch.fasrv.fanotes.ink.insertSectionWithPictures(before, y, sectionPictureSpans())
+        val next = edit.document
         val notice = ch.fasrv.fanotes.ink.sectionInsertNotice(before, next)
         if (notice == ch.fasrv.fanotes.ink.SECTION_PLACE_DONE) {
             session.updateDocument(next)
+            applySectionPictures(edit)
             noteChanged()
         }
         placingSection.value = false
@@ -3004,7 +3006,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleInkSection(id: String) {
         val index = ch.fasrv.fanotes.ink.sectionsOf(session.document).sortedBy { it.top }.indexOfFirst { it.id == id }
-        session.updateDocument(ch.fasrv.fanotes.ink.toggleSection(session.document, id))
+        toggleSectionOf(session, id)
         val collapsed = ch.fasrv.fanotes.ink.sectionsOf(session.document).find { it.id == id }?.collapsed == true
         val line = if (index >= 0) ch.fasrv.fanotes.desk.headingLineForSection(markdown.value, index) else null
         if (line != null) {
@@ -3050,8 +3052,112 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (index < 0) return
         val section = ch.fasrv.fanotes.ink.sectionsOf(session.document).sortedBy { it.top }.getOrNull(index) ?: return
         if (!section.collapsed) return
-        session.updateDocument(ch.fasrv.fanotes.ink.toggleSection(session.document, section.id))
+        toggleSectionOf(session, section.id)
         noteChanged()
+    }
+
+    /**
+     * Folds or unfolds one ink section. The placed pictures go along: they move like ink, a fold takes the ones in its
+     * body away (`hidden.pictures`, as on the desktop) and an unfold brings them back. The split pane's note does the
+     * same with its own worksheet records (it shows no pictures, but they must stay with its ink).
+     */
+    private fun toggleSectionOf(target: ch.fasrv.fanotes.ink.InkSession, id: String) {
+        val onOpenNote = target === session
+        val onSplitNote = !onOpenNote && target === splitSession && splitNote?.let { it.path != open.value?.path && it.kind != NoteKind.PDF } == true
+        val sheets = when {
+            onOpenNote -> placedSheets()
+            onSplitNote -> splitSheets
+            else -> emptyList()
+        }
+        val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(target.document, id, ch.fasrv.fanotes.desk.sectionPictureSpans(sheets))
+        target.updateDocument(edit.document)
+        if (onOpenNote) applySectionPictures(edit)
+        if (onSplitNote) applySplitSectionPictures(edit)
+    }
+
+    /** Placed pictures of the open handwriting note on show, with their aspect. */
+    private fun placedSheets(): List<ch.fasrv.fanotes.desk.PlacedSheet> {
+        if (open.value?.kind == NoteKind.PDF) return emptyList()
+        return backdrop.value.mapNotNull { slice ->
+            val placement = slice.placement?.takeIf { slice.worksheetId.isNotEmpty() } ?: return@mapNotNull null
+            ch.fasrv.fanotes.desk.PlacedSheet(slice.worksheetId, placement, sliceAspect(slice))
+        }.distinctBy { it.id }
+    }
+
+    private fun sectionPictureSpans(): List<ch.fasrv.fanotes.ink.SheetPictureSpan> =
+        ch.fasrv.fanotes.desk.sectionPictureSpans(placedSheets())
+
+    private fun sliceAspect(slice: BackdropSlice): Double? =
+        slice.storedAspect ?: slice.bitmap?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
+
+    /**
+     * Stores the places a section edit gave the pictures. The backdrop is patched at once, so a second edit right
+     * after sees them; the worksheet records follow off the main thread. Undo steps of a moved picture move along;
+     * those of a picture a fold now holds are dropped, so an undo cannot write a stale place for it.
+     */
+    private fun applySectionPictures(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
+        val note = open.value ?: return
+        if (note.kind == NoteKind.PDF) return
+        val history = sheetImageHistory()
+        edit.hidden.forEach { history.purge(it) }
+        if (edit.moves.isEmpty()) return
+        val current = backdrop.value
+        val sheets = placedSheets().filter { it.id in note.worksheets }
+        val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
+        if (changes.isEmpty()) return
+        for ((id, next) in changes) sheets.first { it.id == id }.let { history.shift(id, next.y - it.placement.y) }
+        backdrop.value = current.map { slice -> changes[slice.worksheetId]?.let { slice.copy(placement = it) } ?: slice }
+        writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
+    }
+
+    private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                for ((id, next) in changes) {
+                    val path = ".fanotes/worksheets/$id.json"
+                    val root = graph.vault.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: continue
+                    ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
+                    root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
+                    graph.vault.write(path, root.stringify().encodeToByteArray())
+                }
+            }
+            graph.engine.notifyLocalChange()
+        }
+    }
+
+    /** Placed pictures of the split pane's note (read when it loads); the pane draws none, but its ink moves them. */
+    private var splitSheets: List<ch.fasrv.fanotes.desk.PlacedSheet> = emptyList()
+    private var splitSheetsJob: Job? = null
+
+    private fun loadSplitSheets(note: OpenNote?) {
+        splitSheetsJob?.cancel()
+        splitSheets = emptyList()
+        if (note == null || note.kind == NoteKind.PDF || note.worksheets.isEmpty()) return
+        val path = note.path
+        splitSheetsJob = viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) {
+                note.worksheets.mapNotNull { id ->
+                    val json = graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: return@mapNotNull null
+                    val placement = ch.fasrv.fanotes.desk.readSheetPlacement(json) ?: return@mapNotNull null
+                    val aspect = ch.fasrv.fanotes.desk.readSheetAspect(json) ?: json.string("sourceRelativePath")?.let { source ->
+                        val bytes = graph.vault.read(source) ?: return@let null
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth > 0) bounds.outHeight.toDouble() / bounds.outWidth else null
+                    }
+                    ch.fasrv.fanotes.desk.PlacedSheet(id, placement, aspect)
+                }
+            }
+            if (splitPath.value == path || splitNote?.path == path) splitSheets = read
+        }
+    }
+
+    private fun applySplitSectionPictures(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
+        if (edit.moves.isEmpty()) return
+        val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(splitSheets, edit.moves)
+        if (changes.isEmpty()) return
+        splitSheets = splitSheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
+        writeSheetPlacements(changes, splitSheets.associate { it.id to it.aspect })
     }
 
     val noteLinks = MutableStateFlow<List<ch.fasrv.fanotes.desk.NoteLinkMark>>(emptyList())
@@ -5861,6 +5967,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         releaseBackdrop(splitBackdrop.value)
         splitBackdrop.value = emptyList()
         splitSession.fixedSheet = note?.kind == NoteKind.PDF
+        loadSplitSheets(note)
         if (note == null || note.kind != NoteKind.PDF) return
         val path = note.path
         splitBackdropJob = viewModelScope.launch {
@@ -5959,7 +6066,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSplitSection(id: String) {
         val sorted = ch.fasrv.fanotes.ink.sectionsOf(splitSession.document).sortedBy { it.top }
         val index = sorted.indexOfFirst { it.id == id }
-        splitSession.updateDocument(ch.fasrv.fanotes.ink.toggleSection(splitSession.document, id))
+        toggleSectionOf(splitSession, id)
         val collapsed = ch.fasrv.fanotes.ink.sectionsOf(splitSession.document).find { it.id == id }?.collapsed == true
         val line = if (index >= 0) ch.fasrv.fanotes.desk.headingLineForSection(splitMarkdown.value, index) else null
         if (line != null) {
@@ -5996,7 +6103,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (index < 0) return
         val section = ch.fasrv.fanotes.ink.sectionsOf(target.document).sortedBy { it.top }.getOrNull(index) ?: return
         if (section.collapsed == collapse) return
-        target.updateDocument(ch.fasrv.fanotes.ink.toggleSection(target.document, section.id))
+        toggleSectionOf(target, section.id)
     }
 
     /** An edit of the text visible in the split, leaving folded heading bodies in the note. */

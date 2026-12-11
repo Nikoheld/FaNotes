@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.ink.SheetPictureSpan
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonNumber
 import kotlin.math.max
@@ -77,3 +78,25 @@ fun movedSheetPlacement(placement: SheetImagePlacement, dx: Double, dy: Double):
 /** Resizes from the bottom-right corner, keeping the top-left fixed. */
 fun resizedSheetPlacement(placement: SheetImagePlacement, newWidth: Double): SheetImagePlacement =
     clampSheetPlacement(placement.copy(width = newWidth))
+
+/** A placed picture of a handwriting note as a section edit needs it: its placement and aspect (null: not known yet). */
+data class PlacedSheet(val id: String, val placement: SheetImagePlacement, val aspect: Double?)
+
+/** The pictures' top and bottom edges in paper widths, for [ch.fasrv.fanotes.ink.toggleSectionWithPictures] and its insert twin. */
+fun sectionPictureSpans(sheets: List<PlacedSheet>): List<SheetPictureSpan> =
+    sheets.distinctBy { it.id }.map { SheetPictureSpan(it.id, it.placement.y, sheetImageBottom(it.placement, it.aspect)) }
+
+/**
+ * The placements a section edit changes: for each picture in [moves] (new top edge in paper widths) that is among
+ * [sheets], its clamped new placement, left out when the top moved by less than a rounding error.
+ */
+fun sectionPictureChanges(sheets: List<PlacedSheet>, moves: Map<String, Double>): Map<String, SheetImagePlacement> {
+    val changes = LinkedHashMap<String, SheetImagePlacement>()
+    for ((id, top) in moves) {
+        if (!top.isFinite()) continue
+        val before = sheets.firstOrNull { it.id == id }?.placement ?: continue
+        val next = clampSheetPlacement(before.copy(y = top))
+        if (kotlin.math.abs(next.y - before.y) > 1e-6) changes[id] = next
+    }
+    return changes
+}

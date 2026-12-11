@@ -73,6 +73,7 @@ import ch.fasrv.fanotes.ink.InkNotice
 import ch.fasrv.fanotes.ink.SCRIBBLE_ERASE_NOTICE_TEXT
 import ch.fasrv.fanotes.ink.ShapeSnapWatch
 import ch.fasrv.fanotes.ink.detectScribbleEraseOverHandwriting
+import ch.fasrv.fanotes.ink.hiddenSectionPictureIds
 import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.shapeRecognizedNotice
 import ch.fasrv.fanotes.ink.shapeSnapProfile
@@ -145,9 +146,30 @@ class InkSurfaceView @JvmOverloads constructor(
     var inkTool: InkTool = InkTool.PEN
     var style: StrokeStyle = StrokeStyle()
     var fingerDraws: Boolean = false
-    var backdrop: List<BackdropSlice> = emptyList()
+    /** What the host handed over, including pictures folded away in a collapsed section. */
+    var backdropSource: List<BackdropSlice> = emptyList()
+        private set
+    private var shownSource: List<BackdropSlice>? = null
+    private var shownSections: Any? = null
+    private var shownList: List<BackdropSlice> = emptyList()
+
+    /**
+     * The slices on show: a picture a collapsed section holds (`hidden.pictures`, saved by the desktop too) is left
+     * out, so it is neither drawn nor hit. Same list object while neither the slices nor the sections change.
+     */
+    var backdrop: List<BackdropSlice>
+        get() {
+            val source = backdropSource
+            val sections = session?.document?.extras?.get("sections")
+            if (shownSource === source && shownSections === sections) return shownList
+            shownSource = source
+            shownSections = sections
+            val folded = if (sections == null || source.none { it.worksheetId.isNotEmpty() }) emptySet() else session?.document?.let(::hiddenSectionPictureIds).orEmpty()
+            shownList = if (folded.isEmpty()) source else source.filter { it.worksheetId !in folded }
+            return shownList
+        }
         set(value) {
-            field = value
+            backdropSource = value
             sheetPreview = null
             if (selectedSheetId != null && value.none { it.worksheetId == selectedSheetId && it.placement != null }) selectedSheetId = null
             invalidateTiles()

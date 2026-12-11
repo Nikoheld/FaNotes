@@ -64,4 +64,29 @@ class SheetImageHistoryTest {
         history.undo(1); history.undo(1)
         assertNull(history.undo(1))
     }
+
+    @Test
+    fun aSectionMoveShiftsUndoAndRedoStepsOfThatPictureOnly() {
+        val history = SheetImageHistory()
+        history.record(SheetImageHistory.Step("w", a, b), 1)
+        history.record(SheetImageHistory.Step("other", a, b), 1)
+        history.shift("w", -0.05)
+        val other = history.undo(1)!!
+        assertEquals(a, other.before)
+        val shifted = history.undo(1)!!
+        assertEquals(0.05, shifted.before.y, 1e-9)
+        assertEquals(0.15, shifted.after.y, 1e-9)
+        assertEquals(a.x, shifted.before.x, 1e-9)
+        // Redo steps move too; a shift past the top clamps at 0 like any placement.
+        history.shift("w", -1.0)
+        assertEquals(0.0, history.redo()!!.after.y, 1e-9)
+    }
+
+    @Test
+    fun aFoldedPicturesStepsArePurgedSoUndoCannotWriteAStalePlace() {
+        val history = SheetImageHistory()
+        history.record(SheetImageHistory.Step("w", a, b), 1)
+        history.purge("w")
+        assertFalse(history.canUndo(1))
+    }
 }

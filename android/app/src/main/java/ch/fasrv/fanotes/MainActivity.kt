@@ -3212,7 +3212,7 @@ private fun SplitPane(
                     openFollowedLink(view.context, model, target, web, anchor)
                 }
                 if (view.paperImages !== splitImages) view.paperImages = splitImages
-                if (view.backdrop !== splitBackdrop) { view.backdrop = splitBackdrop; view.pageFrames = pdfPageFrames(splitBackdrop); view.invalidate() }
+                if (view.backdropSource !== splitBackdrop) { view.backdrop = splitBackdrop; view.pageFrames = pdfPageFrames(splitBackdrop); view.invalidate() }
                 view.onCamera = camera@{ _, _, _ ->
                     val current = path ?: return@camera
                     val sample = view.cameraSample() ?: return@camera
@@ -3803,7 +3803,7 @@ private fun PageSurface(
                     }
                 }
             }
-            if (page.ink.backdrop !== backdrop) page.ink.backdrop = backdrop
+            if (page.ink.backdropSource !== backdrop) page.ink.backdrop = backdrop
             if (page.ink.paperImages !== paperImages) page.ink.paperImages = paperImages
             page.onTool = {
                 model.tool.value = it
