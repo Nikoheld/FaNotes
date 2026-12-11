@@ -1868,4 +1868,14 @@
     <string name="color_orange">Orange</string>
     <string name="notify_absences_body">Absences nouvelles et modifiées</string>
     <string name="notify_deadlines_body">Rappel avant l’expiration d’un délai d’excuse</string>
+    <string name="open_in_browser">Ouvrir dans le navigateur</string>
+    <string name="login_blocked_title">Kanti+ n’ouvre pas cette page ici</string>
+    <string name="login_blocked_body">La connexion voulait ouvrir %1$s. Réessaie ou ouvre la page dans le navigateur.</string>
+    <string name="login_blank_title">La page reste vide ?</string>
+    <string name="login_blank_body">La page de connexion n’affiche rien. « Réessayer » la recharge en mode compatibilité.</string>
+    <string name="login_app_missing_title">Application introuvable</string>
+    <string name="login_app_missing_body">Cette étape demande une application qui n’est pas installée (par exemple Microsoft Authenticator). Choisis une autre méthode sur la page de connexion ou réessaie.</string>
+    <string name="login_crashed_title">La page de connexion s’est arrêtée</string>
+    <string name="login_crashed_body">Réessaie pour la recharger.</string>
+    <string name="login_browser_note">Se connecter dans le navigateur ne connecte pas Kanti+ : réessaie ensuite ici.</string>
 </resources>

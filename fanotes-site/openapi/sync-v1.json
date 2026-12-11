@@ -260,7 +260,7 @@
     "/files/{fileId}": {
       "get": {
         "operationId": "getFilesFileId",
-        "summary": "Download one ciphertext blob.",
+        "summary": "Download one ciphertext blob. Supports a single Range for resuming.",
         "parameters": [
           {
             "$ref": "#/components/parameters/fileId"
@@ -270,6 +270,12 @@
           },
           {
             "$ref": "#/components/parameters/client"
+          },
+          {
+            "$ref": "#/components/parameters/range"
+          },
+          {
+            "$ref": "#/components/parameters/ifRange"
           }
         ],
         "responses": {
@@ -280,6 +286,34 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested byte range of the ciphertext (Range: bytes=START- or bytes=START-END). X-FaNotes-Sha256 is still the checksum of the whole blob.",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "START is at or past the end of the blob. Content-Range is bytes */<size>. The body is empty.",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -334,11 +368,37 @@
           },
           {
             "$ref": "#/components/parameters/client"
+          },
+          {
+            "$ref": "#/components/parameters/range"
+          },
+          {
+            "$ref": "#/components/parameters/ifRange"
           }
         ],
         "responses": {
           "200": {
             "description": "No body."
+          },
+          "206": {
+            "description": "The requested byte range of the ciphertext (Range: bytes=START- or bytes=START-END). X-FaNotes-Sha256 is still the checksum of the whole blob.",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "START is at or past the end of the blob. Content-Range is bytes */<size>. The body is empty.",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "426": {
             "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
@@ -2142,6 +2202,24 @@
         "in": "header",
         "required": false,
         "description": "1 is the only header that may store an empty or collapsed body over a note.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "range": {
+        "name": "Range",
+        "in": "header",
+        "required": false,
+        "description": "Optional single range, bytes=START- or bytes=START-END, to resume a download. Anything else (several ranges, a suffix range, garbage) is ignored and the full body is sent.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ifRange": {
+        "name": "If-Range",
+        "in": "header",
+        "required": false,
+        "description": "Optional ETag from an earlier response. When it is not the current ETag, Range is ignored and the full body is sent.",
         "schema": {
           "type": "string"
         }

@@ -163,7 +163,7 @@ const runOnce = () => {
   const finishAppendAt = finishSlice.indexOf('appendPointerEvent(native, true)')
   assert.ok(snapAt >= 0 && captureAt > snapAt && finishAppendAt > captureAt, 'pen-up snaps, then commits that figure, then maybe takes a freehand lift')
   assert.ok(finishSlice.includes('shapeSnapAllowsLiveSample(shapeSnappedRef.current) && resolveInkFinishSample(native)'))
-  assert.ok(board.includes('const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) ? predicted : []'))
+  assert.ok(board.includes('const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) && !draftingLockRef.current ? predicted : []'))
 
   const downAt = board.indexOf('shapeSnappedRef.current = false\n    shapeLastMoveAtRef.current = performance.now()')
   const downAppend = board.indexOf('appendPointerEvent(event.nativeEvent)', downAt)

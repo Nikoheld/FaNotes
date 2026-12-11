@@ -288,6 +288,8 @@ class AppGraph(context: Context) {
                     handwritingLearning.changed(written + removed)
                     remoteApplied(written, removed)
                 },
+                // Large files (PDFs, big archives) follow after the notes, streamed here and resumable, never in memory.
+                downloadDirectory = { File(appContext.cacheDir, "sync-downloads") },
             ),
         )
         engine.attach(host())
@@ -456,6 +458,8 @@ class AppGraph(context: Context) {
         }
         if (!engine.startIfNeeded()) return false
         engine.syncNow("background")
+        // Large files download after the cycle; the job gives them time (what is not done is continued next time).
+        engine.awaitBackgroundDownloads(ch.fasrv.fanotes.sync.BACKGROUND_DOWNLOAD_WAIT_MS)
         return true
     }
 

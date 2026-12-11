@@ -35,7 +35,7 @@ const SUMMARY = {
   'PATCH /files/{fileId}/uploads/{uploadId}': 'Append one chunk (at most maxSingleRequestBytes) at the current offset. A chunk sent again with the same bytes is accepted once more.',
   'DELETE /files/{fileId}/uploads/{uploadId}': 'Drop a partial upload. The live note stays.',
   'POST /files/{fileId}/uploads/{uploadId}/complete': 'Store the partial only when its size, checksum, and merge guard accept it.',
-  'GET /files/{fileId}': 'Download one ciphertext blob.',
+  'GET /files/{fileId}': 'Download one ciphertext blob. Supports a single Range for resuming.',
   'HEAD /files/{fileId}': 'Return the blob headers without the body.',
   'PUT /files/{fileId}': 'Store one ciphertext blob when the base revision and the merge guard accept it.',
   'DELETE /files/{fileId}': 'Tombstone one file. The previous blob is archived first.',
@@ -101,6 +101,7 @@ const operationObject = (operation) => {
     parameters.push(parameter('meta'), parameter('sha256'), parameter('blank'), parameter('clear'))
   }
   if (operation.method === 'DELETE' && operation.path === '/files/{fileId}') parameters.push(parameter('confirmDelete'))
+  if (['GET', 'HEAD'].includes(operation.method) && operation.path === '/files/{fileId}') parameters.push(parameter('range'), parameter('ifRange'))
   if (operation.method === 'PATCH') parameters.push(parameter('uploadOffset'), parameter('chunkSha256'))
   const spec = {
     operationId: operation.method.toLowerCase() + operation.path.replace(/\{|\}/gu, '').replace(/\/(.)/gu, (_, letter) => letter.toUpperCase()),
@@ -139,6 +140,15 @@ const operationObject = (operation) => {
   }
   const success = successResponse(operation)
   spec.responses[success.status] = success.body
+  if (['GET', 'HEAD'].includes(operation.method) && operation.path === '/files/{fileId}') {
+    const rangeHeaders = { 'Content-Range': { schema: { type: 'string' } } }
+    spec.responses['206'] = {
+      description: 'The requested byte range of the ciphertext (Range: bytes=START- or bytes=START-END). X-FaNotes-Sha256 is still the checksum of the whole blob.',
+      headers: rangeHeaders,
+      ...(operation.method === 'GET' ? { content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } } : {}),
+    }
+    spec.responses['416'] = { description: 'START is at or past the end of the blob. Content-Range is bytes */<size>. The body is empty.', headers: rangeHeaders }
+  }
   if (operation.path === '/changes' || operation.path.startsWith('/files/')) {
     spec.responses['426'] = {
       description: 'format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.',
@@ -265,6 +275,8 @@ export const buildSyncOpenApi = (operations) => {
         sha256: headerParam('X-FaNotes-Sha256', 'Hex SHA-256 of the ciphertext.', true),
         blank: headerParam('X-FaNotes-Blank', '1 when the client says the note is empty, 0 when it still has content.'),
         clear: headerParam('X-FaNotes-Clear', '1 is the only header that may store an empty or collapsed body over a note.'),
+        range: headerParam('Range', 'Optional single range, bytes=START- or bytes=START-END, to resume a download. Anything else (several ranges, a suffix range, garbage) is ignored and the full body is sent.'),
+        ifRange: headerParam('If-Range', 'Optional ETag from an earlier response. When it is not the current ETag, Range is ignored and the full body is sent.'),
         confirmDelete: headerParam('X-FaNotes-Delete', 'Must be 1. A delete without it does not tombstone the file.', true),
         chunkSha256: headerParam('X-FaNotes-Chunk-Sha256', 'Optional hex SHA-256 of this chunk. A mismatch is refused with 400 (reason chunk-hash) and nothing is stored.'),
         uploadOffset: headerParam('Upload-Offset', 'Must equal the number of bytes already stored for this upload.', true),

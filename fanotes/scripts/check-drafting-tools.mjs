@@ -26,7 +26,10 @@ const {
   SET_SQUARE_SIZE_MM,
   SOURCE_A4_PX,
   attachSetSquareToRuler,
+  compassArcFill,
   compassCentreMarkSegments,
+  compassRadiiNorm,
+  compassTurnSign,
   defaultCompassPose,
   defaultRulerPose,
   defaultSetSquarePose,
@@ -657,6 +660,50 @@ try {
   assert.match(boardSource, /snapToThroughPoints\(/u, 'a stroke end near A or B snaps onto it')
   assert.match(boardSource, /mapDraftingPoints\(pose/u, 'page growth moves the picked points and the reference line')
   assert.match(panelSource, /rulerWidthMm/u, 'the options panel stores the ruler width')
+
+  // A fast pen on the compass: the gap between two samples on the circle is filled along the arc, never as a chord.
+  {
+    const pose = { ...defaultCompassPose(), x: 0.5, y: 0.4, radiusMm: 35 }
+    const display = { width: W, height: H }
+    const { rx, ry } = compassRadiiNorm(pose.radiusMm, W, H, display)
+    const at = (degrees) => ({ x: pose.x + Math.cos(degrees * Math.PI / 180) * rx, y: pose.y + Math.sin(degrees * Math.PI / 180) * ry })
+    const heading = (point) => Math.atan2((point.y - pose.y) / ry, (point.x - pose.x) / rx) * 180 / Math.PI
+    const radiusPx = rx * W
+    const check = (fill, from, to, sweep, label) => {
+      const path = [from, ...fill, to]
+      let total = 0
+      let worst = 0
+      for (let k = 1; k < path.length; k += 1) {
+        let delta = heading(path[k]) - heading(path[k - 1])
+        while (delta > 180) delta -= 360
+        while (delta < -180) delta += 360
+        total += delta
+        worst = Math.max(worst, radiusPx * (1 - Math.cos(Math.abs(delta) * Math.PI / 360)))
+        near(Math.hypot((path[k].x - pose.x) / rx, (path[k].y - pose.y) / ry), 1, 1e-9, `${label}: every filled point is on the circle`)
+      }
+      near(total, sweep, 1e-6, `${label}: the fill sweeps the arc between the samples`)
+      assert.ok(worst < 0.1, `${label}: chord sagitta ${worst} px stays under 0.1 px`)
+      assert.ok(fill.every((point, index) => index === 0 || point.share > fill[index - 1].share), `${label}: shares rise`)
+    }
+    check(compassArcFill(pose, at(10), at(50), W, H, display), at(10), at(50), 40, 'clockwise')
+    check(compassArcFill(pose, at(170), at(-170), W, H, display), at(170), at(-170), 20, 'over the ±180° seam')
+    check(compassArcFill(pose, at(-170), at(170), W, H, display), at(-170), at(170), -20, 'back over the seam')
+    check(compassArcFill(pose, at(350), at(20), W, H, display), at(350), at(20), 30, 'over 0°/360°')
+    // A gap wider than 120° follows the way the pen was going, even when the other way round is shorter.
+    check(compassArcFill(pose, at(0), at(-150), W, H, display, 1), at(0), at(-150), 210, 'wide gap, pen going clockwise')
+    check(compassArcFill(pose, at(0), at(-150), W, H, display), at(0), at(-150), -150, 'wide gap, no heading')
+    assert.equal(compassTurnSign(pose, at(30), at(40), W, H, display), 1, 'clockwise heading')
+    assert.equal(compassTurnSign(pose, at(175), at(-175), W, H, display), 1, 'heading over the seam')
+    assert.equal(compassTurnSign(pose, null, at(40), W, H, display), 0, 'no heading without a sample before')
+    assert.deepEqual(compassArcFill(pose, at(10), at(10.2), W, H, display), [], 'neighbours close together need no fill')
+    const outside = { x: pose.x + rx * 1.2, y: pose.y }
+    assert.deepEqual(compassArcFill(pose, outside, at(40), W, H, display), [], 'a sample off the circle is joined straight')
+    // Zoomed: the fill gets denser so the chords stay under a screen pixel too.
+    const zoomed = { width: W * 3, height: H * 3 }
+    const plain = compassArcFill(pose, at(0), at(90), W, H, display).length
+    const dense = compassArcFill(pose, at(0), at(90), W, H, zoomed).length
+    assert.ok(dense > plain, `a zoomed page fills more densely (${plain} -> ${dense})`)
+  }
 
   console.log(JSON.stringify({
     rulerEdges: rulerEdges.length,

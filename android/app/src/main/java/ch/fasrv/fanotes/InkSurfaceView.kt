@@ -49,7 +49,9 @@ import ch.fasrv.fanotes.ink.angleToPoint
 import ch.fasrv.fanotes.ink.attachSetSquareToRuler
 import ch.fasrv.fanotes.ink.brushOpacity
 import ch.fasrv.fanotes.ink.clampCompassRadius
+import ch.fasrv.fanotes.ink.compassArcFill
 import ch.fasrv.fanotes.ink.compassPencilPoint
+import ch.fasrv.fanotes.ink.compassTurnSign
 import ch.fasrv.fanotes.ink.defaultCompassPose
 import ch.fasrv.fanotes.ink.defaultRulerPose
 import ch.fasrv.fanotes.ink.defaultSetSquarePose
@@ -1810,10 +1812,10 @@ class InkSurfaceView @JvmOverloads constructor(
             }
         } else {
             if (!shapeSnapped) {
-                for (h in 0 until history) addGrownSample(current, penSample(event, index, h))
-                val samplePoint = penSample(event, index)
+                for (h in 0 until history) addPenSample(current, event, index, h)
                 val previous = current.livePoints.lastOrNull()
-                if (addGrownSample(current, samplePoint)) onPenSample(samplePoint.x, samplePoint.y)
+                val (samplePoint, accepted) = addPenSample(current, event, index)
+                if (accepted) onPenSample(samplePoint.x, samplePoint.y)
                 val distance = if (previous == null) 1.0 else {
                     hypot(
                         (samplePoint.x - previous.x) * sessionWidth(),
@@ -2155,7 +2157,9 @@ class InkSurfaceView @JvmOverloads constructor(
             if (motion.pointerCount == 0) return emptyList()
             val raw = pageNorm(motion.x, motion.y)
             val snapped = snapPen(raw.first, raw.second)
-            return listOf(point(motion, 0, snapped.first, snapped.second, predicted = true))
+            val ahead = point(motion, 0, snapped.first, snapped.second, predicted = true)
+            // On the compass the predicted tail follows the arc too, like the stored stroke will.
+            return compassGap(session?.livePoints.orEmpty(), ahead) + ahead
         }
     }
 
@@ -3812,6 +3816,49 @@ class InkSurfaceView @JvmOverloads constructor(
         val raw = pageNorm(sx, sy)
         val snapped = snapPen(raw.first, raw.second)
         return point(event, index, snapped.first, snapped.second, historical)
+    }
+
+    /**
+     * Adds one pen sample. On the compass a fast pen's samples are far apart, and the straight segment
+     * between two of them is a chord inside the circle: the gap is filled along the arc first.
+     * Returns the sample and whether the session took it.
+     */
+    private fun addPenSample(current: InkSession, event: MotionEvent, index: Int, historical: Int = -1): Pair<StrokePoint, Boolean> {
+        var sample = penSample(event, index, historical)
+        val document = current.document
+        for (step in compassGap(current.livePoints, sample)) {
+            addGrownSample(current, step)
+            // The page grew under the arc: the sample is mapped again on the grown page, the rest is not needed.
+            if (current.document !== document) {
+                sample = penSample(event, index, historical)
+                break
+            }
+        }
+        return sample to addGrownSample(current, sample)
+    }
+
+    /** Points along the compass circle between the last live point and [sample], when both lie on it. */
+    private fun compassGap(live: List<StrokePoint>, sample: StrokePoint): List<StrokePoint> {
+        val pose = compassPose ?: return emptyList()
+        val lock = snapLock
+        if (lock != null && lock.kind != DraftingKind.COMPASS) return emptyList()
+        val last = live.lastOrNull() ?: return emptyList()
+        val before = live.getOrNull(live.size - 2)
+        val display = sheetDisplay()
+        val heading = if (before == null) 0 else compassTurnSign(pose, before.x, before.y, last.x, last.y, sessionWidth(), sessionHeight(), display)
+        val steps = compassArcFill(pose, last.x, last.y, sample.x, sample.y, sessionWidth(), sessionHeight(), display, heading)
+        if (steps.isEmpty()) return emptyList()
+        fun lerp(a: Double, b: Double, share: Double) = a + (b - a) * share
+        return steps.map { step ->
+            sample.copy(
+                x = step.x,
+                y = step.y,
+                t = lerp(last.t, sample.t, step.share),
+                pressure = lerp(last.pressure, sample.pressure, step.share),
+                tiltX = lerp(last.tiltX, sample.tiltX, step.share),
+                tiltY = lerp(last.tiltY, sample.tiltY, step.share),
+            )
+        }
     }
 
     private fun snapPen(x: Double, y: Double): Pair<Double, Double> {

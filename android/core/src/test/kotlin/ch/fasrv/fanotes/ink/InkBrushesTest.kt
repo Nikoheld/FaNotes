@@ -1,9 +1,14 @@
 package ch.fasrv.fanotes.ink
 
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class InkBrushesTest {
@@ -135,5 +140,30 @@ class InkBrushesTest {
         assertEquals(1.0, bitmapNibWidth(3.5, 0.1), 1e-9)
         assertEquals(7.0, bitmapNibWidth(3.5, 2.0), 1e-9)
         assertEquals(0.15, strokeDotRadius(0.3, 0.5, false, 1.0), 1e-9)
+    }
+
+    @Test
+    fun recognizedStraightFiguresGetMitredCornersAndCurvesDoNot() {
+        // A recognized rectangle: samples every 10 px along each edge, ending on the first sample.
+        val corners = listOf(100.0 to 100.0, 300.0 to 100.0, 300.0 to 220.0, 100.0 to 220.0, 100.0 to 100.0)
+        val xs = ArrayList<Double>()
+        val ys = ArrayList<Double>()
+        for (side in 0 until 4) {
+            val (ax, ay) = corners[side]
+            val (bx, by) = corners[side + 1]
+            val steps = (hypot(bx - ax, by - ay) / 10.0).roundToInt()
+            for (step in (if (side == 0) 0 else 1)..steps) {
+                xs += ax + (bx - ax) * step / steps
+                ys += ay + (by - ay) * step / steps
+            }
+        }
+        val found = closedPolygonCorners(xs, ys)
+        assertEquals(listOf(100.0 to 100.0, 300.0 to 100.0, 300.0 to 220.0, 100.0 to 220.0), found)
+        // A recognized ellipse turns a little at every sample: it keeps its round path.
+        val ellipse = (0..56).map { 2.0 * Math.PI * it / 56 }
+        assertNull(closedPolygonCorners(ellipse.map { 200.0 + 90.0 * cos(it) }, ellipse.map { 200.0 + 60.0 * sin(it) }))
+        // An open line and a freehand loop that does not end on its first sample are not figures.
+        assertNull(closedPolygonCorners(listOf(0.0, 50.0, 100.0, 150.0), listOf(0.0, 0.0, 0.0, 0.0)))
+        assertNull(closedPolygonCorners(xs.dropLast(1) + (xs[0] + 3.0), ys.dropLast(1) + (ys[0] + 2.0)))
     }
 }

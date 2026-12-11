@@ -193,6 +193,65 @@ class StreamingGcm(private val keys: SyncKeys, private val fileId: String, priva
     }
 }
 
+/** The ciphertext of a download did not authenticate (wrong key, damaged or cut off): nothing of it may be used. */
+class SyncDecryptFailed : java.io.IOException("The encrypted content is damaged.")
+
+/**
+ * [decryptBytes] over a stream: `iv || ciphertext || tag` of [cipherSize] bytes from [input], the plain bytes to
+ * [output] as they are decrypted (CTR), the tag checked at the end over all of it (GHASH). Byte for byte what
+ * `Cipher("AES/GCM/NoPadding")` gives, without holding the file: Android's own GCM buffers the whole input. The
+ * plain bytes are only usable once this returns; on [SyncDecryptFailed] the caller drops what was written. Returns
+ * the SHA-256 (hex) of the plain bytes.
+ */
+fun decryptStreaming(keys: SyncKeys, fileId: String, input: InputStream, cipherSize: Long, output: java.io.OutputStream): String {
+    if (cipherSize < GCM_IV_BYTES + 16) throw SyncDecryptFailed()
+    val iv = ByteArray(GCM_IV_BYTES)
+    readFully(input, iv, GCM_IV_BYTES)
+    val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keys.data) }
+    val aad = fileId.toByteArray(Charsets.UTF_8)
+    val ghash = Ghash(ecb.doFinal(ByteArray(16)))
+    ghash.update(aad)
+    ghash.pad()
+    val counter = iv.copyOf(16).also { it[15] = 2 }
+    val ctr = Cipher.getInstance("AES/CTR/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keys.data, IvParameterSpec(counter)) }
+    val plainDigest = MessageDigest.getInstance("SHA-256")
+    val cipherBytes = cipherSize - GCM_IV_BYTES - 16
+    val buffer = ByteArray(64 * 1024)
+    var left = cipherBytes
+    while (left > 0) {
+        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+        if (read < 0) throw SyncDecryptFailed()
+        if (read == 0) continue
+        ghash.update(buffer, 0, read)
+        val plain = ctr.update(buffer, 0, read)
+        if (plain != null && plain.isNotEmpty()) {
+            output.write(plain)
+            plainDigest.update(plain)
+        }
+        left -= read
+    }
+    ctr.doFinal()?.takeIf { it.isNotEmpty() }?.let { output.write(it); plainDigest.update(it) }
+    val tag = ByteArray(16)
+    readFully(input, tag, 16)
+    if (input.read() >= 0) throw SyncDecryptFailed()
+    ghash.pad()
+    ghash.lengths(aad.size.toLong() * 8, cipherBytes * 8)
+    val mask = ecb.doFinal(iv.copyOf(16).also { it[15] = 1 })
+    val expected = ghash.result().also { for (i in it.indices) it[i] = (it[i].toInt() xor mask[i].toInt()).toByte() }
+    if (!MessageDigest.isEqual(expected, tag)) throw SyncDecryptFailed()
+    output.flush()
+    return toHex(plainDigest.digest())
+}
+
+private fun readFully(input: InputStream, into: ByteArray, count: Int) {
+    var at = 0
+    while (at < count) {
+        val read = input.read(into, at, count - at)
+        if (read < 0) throw SyncDecryptFailed()
+        at += read
+    }
+}
+
 private fun skipFully(input: InputStream, count: Long) {
     var left = count
     val scratch = ByteArray(64 * 1024)
