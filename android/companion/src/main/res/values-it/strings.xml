@@ -1852,6 +1852,10 @@
     <string name="commute_widget_loading_title">Caricamento collegamenti</string>
     <string name="commute_widget_loading_body">Apri Kanti+ per aggiornare.</string>
     <string name="commute_widget_offline">Offline</string>
+    <string name="commute_widget_trips_left">I collegamenti salvati sono partiti · tocca per aggiornare</string>
+    <string name="widget_samsung_sleep_title">I widget non si aggiornano?</string>
+    <string name="widget_samsung_sleep_body">I telefoni Samsung mettono in sospensione le app che non apri da un po’ e i loro widget si fermano. Nelle impostazioni della batteria, sotto i limiti di utilizzo in background, aggiungi Kanti+ alle app mai in sospensione.</string>
+    <string name="widget_samsung_sleep_open">Apri info app</string>
     <string name="widget_preview_l1">Matematica</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Aula 201</string>
     <string name="widget_preview_l2">Biologia</string>
