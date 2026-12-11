@@ -235,9 +235,9 @@ const noteFiles = async () => {
 // before the files are compared, or a position written on open would not be in the archive yet.
 const settlePacks = () => (archivesMode ? sleep(13_000) : Promise.resolve())
 
-const port = 19_300 + Math.floor(Math.random() * 600)
-const inspectPort = port + 1000
-const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, `--inspect=${inspectPort}`, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+// Both ports are picked by Electron (0) and read from what it prints: a port guessed from a fixed range could still be
+// held by the app of the step before (CI 2026-12-11, the archives-mode step: "Electron did not open a debugging port").
+const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, '--inspect=0', root, '--remote-debugging-port=0', '--no-sandbox'], {
   env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: true,
@@ -245,6 +245,9 @@ const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, `--
 let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
+const printedPort = (pattern) => Number(pattern.exec(output)?.[1]) || null
+let port = null
+let inspectPort = null
 // A short description of what an unwanted write changed.
 const whatChanged = (beforeText, afterText) => {
   const { parseFamd } = require('../electron/famd.cjs')
@@ -461,10 +464,12 @@ const report = (label, pass, detail = '') => {
 }
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    port ??= printedPort(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
+    inspectPort ??= printedPort(/Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
+    if (port && inspectPort) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) } } else await sleep(250)
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
-  assert.ok(browser, 'Electron did not open a debugging port')
+  assert.ok(browser, `Electron did not open a debugging port: ${output.slice(-600)}`)
   let page = null
   for (let tries = 0; tries < 120 && !page; tries += 1) {
     page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => !/^devtools|ocr-host|recognition\.html|fanotes-note-export/u.test(candidate.url())) ?? null
