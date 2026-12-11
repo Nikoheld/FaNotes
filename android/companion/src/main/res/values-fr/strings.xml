@@ -335,11 +335,13 @@
     <string name="school_exam_room">%1$s · salle %2$s</string>
     <plurals name="school_points_left_label">
         <item quantity="one">point restant</item>
+        <item quantity="many">points restants</item>
         <item quantity="other">points restants</item>
     </plurals>
     <string name="school_of_quota">sur %1$s</string>
     <plurals name="school_open_reports">
         <item quantity="one">%1$d annonce ouverte</item>
+        <item quantity="many">%1$d annonces ouvertes</item>
         <item quantity="other">%1$d annonces ouvertes</item>
     </plurals>
     <string name="school_excuse_by">excuser jusqu’à %1$s</string>
