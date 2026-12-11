@@ -196,7 +196,13 @@ export const buildSheet = async (ctx: PageContext): Promise<PageItem> => {
   const payload = note.payload
   let ink: ViewInk | null = null
   try {
-    ink = payload?.ink ? buildViewInk(payload.ink, payload.paperStyle) : null
+    // Placed pictures are on the same sheet: opening a folded section moves them like the ink (and brings folded ones back).
+    const spans = [...note.pictures.values()].flatMap((info) => (
+      info.kind === 'image' && info.placement && !info.placement.page
+        ? [{ id: info.id, top: info.placement.y, bottom: info.placement.y + (info.aspect ? info.placement.width * info.aspect : 0) }]
+        : []
+    ))
+    ink = payload?.ink ? buildViewInk(payload.ink, payload.paperStyle, spans) : null
   } catch (error) {
     ctx.problem(error instanceof Error ? error.message : 'Tinte')
   }
@@ -274,7 +280,7 @@ export const buildSheet = async (ctx: PageContext): Promise<PageItem> => {
     overlay.replaceChildren()
     const geometry = { width, height }
     for (const entry of placed) {
-      const node = buildFloatingPicture(entry.info, entry.url, geometry)
+      const node = buildFloatingPicture(entry.info, entry.url, geometry, ink?.pictureTops[entry.info.id])
       if (node) overlay.append(node)
     }
     if (ink) {

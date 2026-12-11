@@ -513,6 +513,7 @@
     "check:live-collab": "node scripts/check-live-channel-gaps.mjs && node scripts/check-live-collab.mjs && node scripts/check-live-collab-editor.mjs && node scripts/check-live-collab-ink.mjs",
     "check:mcp": "node scripts/check-mcp.mjs",
     "check:site-viewer": "node scripts/check-site-viewer.mjs",
+    "check:site-viewer-pictures": "node scripts/check-site-viewer-pictures.mjs",
     "check:web-vault-fixes": "node scripts/check-web-vault-fixes.mjs",
     "check:local-mcp": "node scripts/check-local-mcp.mjs",
     "check:spelling-suggest": "node scripts/check-spelling-suggest.mjs",

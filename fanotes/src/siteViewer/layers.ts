@@ -274,12 +274,12 @@ export const buildPdfMarkLayer = (
   return svg
 }
 
-/** A picture placed on the sheet (a pasted worksheet picture): x and width are fractions of the page width, y is in page widths. */
-export const buildFloatingPicture = (info: PictureInfo, url: string, geometry: PageGeometry): HTMLElement | null => {
+/** A picture placed on the sheet (a pasted worksheet picture): x and width are fractions of the page width, y is in page widths (`top` replaces it when a section unfold moved the picture). */
+export const buildFloatingPicture = (info: PictureInfo, url: string, geometry: PageGeometry, top?: number): HTMLElement | null => {
   const placement = info.placement
   if (!placement) return null
   const width = placement.width * geometry.width
-  const element = box('vw-float', placement.x * geometry.width, placement.y * geometry.width, width)
+  const element = box('vw-float', placement.x * geometry.width, (top ?? placement.y) * geometry.width, width)
   const image = document.createElement('img')
   image.src = url
   image.alt = info.title
