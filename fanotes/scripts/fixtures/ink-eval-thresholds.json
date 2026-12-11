@@ -65,6 +65,12 @@
    "maxWer": 36.9,
    "minSearch": 71,
    "minLineCountOk": 8
+  },
+  "personal": {
+   "maxCer": 11.2,
+   "maxWer": 38.3,
+   "minSearch": 59,
+   "minLineCountOk": 4
   }
  }
 }

@@ -773,6 +773,65 @@
     "delayedMarks": true,
     "seed": 487
    }
+  },
+  {
+   "id": "personal-00",
+   "category": "personal",
+   "language": "de",
+   "text": "Treffpunkt Musegg um acht",
+   "personalVocabulary": [
+    "musegg"
+   ],
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 494
+   }
+  },
+  {
+   "id": "personal-01",
+   "category": "personal",
+   "language": "de",
+   "text": "Frau Brändli erklärt Stöchiometrie",
+   "personalVocabulary": [
+    "brändli",
+    "stöchiometrie"
+   ],
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 501
+   }
+  },
+  {
+   "id": "personal-02",
+   "category": "personal",
+   "language": "de",
+   "text": "Nikolaj schreibt im Alpenquai",
+   "personalVocabulary": [
+    "nikolaj",
+    "alpenquai"
+   ],
+   "style": {
+    "connect": false,
+    "variation": 0.5,
+    "seed": 508
+   }
+  },
+  {
+   "id": "personal-03",
+   "category": "personal",
+   "language": "de",
+   "text": "Rütlischwur und Morgarten",
+   "personalVocabulary": [
+    "rütlischwur",
+    "morgarten"
+   ],
+   "style": {
+    "connect": true,
+    "variation": 0.5,
+    "seed": 515
+   }
   }
  ]
 }

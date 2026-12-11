@@ -120,7 +120,15 @@ const real = JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures'
 const cases = []
 for (const entry of set.cases) {
   const truth = entry.truth ?? entry.text
-  cases.push({ id: entry.id, category: entry.category, language: entry.language, truth, make: () => harness.synthesizeCase(entry.text, entry.style) })
+  const make = () => harness.synthesizeCase(entry.text, entry.style)
+  if (entry.personalVocabulary) {
+    // The same ink before and after its words entered the personal vocabulary (what a corrected
+    // conversion records): measures that corrections are remembered.
+    cases.push({ id: `${entry.id}-before`, category: `${entry.category}-before`, language: entry.language, truth, make })
+    cases.push({ id: entry.id, category: entry.category, language: entry.language, truth, make, vocabulary: entry.personalVocabulary })
+    continue
+  }
+  cases.push({ id: entry.id, category: entry.category, language: entry.language, truth, make })
 }
 for (const entry of real) {
   cases.push({
@@ -135,7 +143,7 @@ for (const entry of real) {
     }),
   })
 }
-const selected = only.size ? cases.filter((entry) => only.has(entry.category) || only.has(entry.id)) : cases
+const selected = only.size ? cases.filter((entry) => only.has(entry.category.replace(/-before$/u, '')) || only.has(entry.id)) : cases
 
 // Warm up the sidecar and the language models outside the timings.
 {
@@ -147,10 +155,12 @@ const selected = only.size ? cases.filter((entry) => only.has(entry.category) ||
 const rows = []
 for (const entry of selected) {
   const ink = entry.make()
+  if (entry.vocabulary) harness.setInkPersonalVocabulary(entry.language, entry.vocabulary)
   const calls = inferenceCalls
   const started = performance.now()
   const result = await harness.recognizeInk(ink.strokes, entry.language, ink.width, ink.height, { debug: Boolean(process.env.FANOTES_INK_EVAL_VERBOSE) })
   const elapsed = performance.now() - started
+  if (entry.vocabulary) harness.setInkPersonalVocabulary(entry.language, [])
   const text = result.text
   const truthLines = entry.truth.split('\n').length
   rows.push({
@@ -218,7 +228,7 @@ const report = {
     rows.filter((row) => row.category === category),
     searchRows.filter((row) => row.category === category),
   )])),
-  overall: summarize(rows.filter((row) => row.category !== 'math-2d'), searchRows.filter((row) => row.category !== 'math-2d')),
+  overall: summarize(rows.filter((row) => !/^math-2d$|-before$/u.test(row.category)), searchRows.filter((row) => !/^math-2d$|-before$/u.test(row.category))),
   rows: rows.map(({ id, category, truth, text, charErrors, lines, truthLines, ms }) => ({ id, category, truth, text, charErrors, lines, truthLines, ms: Math.round(ms) })),
 }
 
@@ -227,7 +237,7 @@ console.log(`${'category'.padEnd(16)}${pad('cases', 6)}${pad('CER%', 8)}${pad('W
 for (const [name, value] of [...Object.entries(report.categories), ['overall*', report.overall]]) {
   console.log(`${name.padEnd(16)}${pad(value.cases, 6)}${pad(value.cer, 8)}${pad(value.wer, 8)}${pad(value.exact, 7)}${pad(value.lineCountOk, 7)}${pad(value.search ?? '-', 9)}${pad(value.msPerLine, 9)}${pad(value.inferencesPerLine, 9)}`)
 }
-console.log('* overall excludes math-2d (glyphs outside the line model alphabet)')
+console.log('* overall excludes math-2d (glyphs outside the line model alphabet) and personal-before (the same ink without the personal vocabulary)')
 if (process.env.FANOTES_INK_EVAL_OUT) fs.writeFileSync(process.env.FANOTES_INK_EVAL_OUT, `${JSON.stringify(report, null, 1)}\n`)
 fs.rmSync(workDir, { recursive: true, force: true })
 

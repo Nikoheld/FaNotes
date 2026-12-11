@@ -26,6 +26,7 @@ import {
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
+import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
 import { effectiveOcrThreadCount } from './resourceLimits'
 import {
   INK_RETRY_VARIANTS,
@@ -671,6 +672,55 @@ const raisedExponents = (decoded: Decoded, image: LineImage, reference: number, 
   ))
   return { ...decoded, characters, text: characters.map((character) => character.char).join('') }
 }
+
+/** Nats of CTC loss a personal word may cost over the reading: the writer has used it before. */
+const PERSONAL_PRIOR = 2.5
+
+/**
+ * `decoded` with unknown words replaced by close words of the personal vocabulary where the line
+ * model's CTC loss of the whole line stays within PERSONAL_PRIOR of the reading. Null when nothing
+ * changes or the characters do not spell the text.
+ */
+const withPersonalWords = (
+  engine: Engine,
+  decoded: Decoded,
+  logits: Float32Array,
+  classes: number,
+  personal: readonly string[],
+  known: (word: string) => boolean,
+): Decoded | null => {
+  if (decoded.characters.map((character) => character.char).join('') !== decoded.text) return null
+  const candidates = personalCandidates(decoded.text, personal, known)
+  if (!candidates.length) return null
+  const lossOf = (text: string) => {
+    const labels = encodeInkLabels(engine.alphabet, text)
+    return labels ? inkCtcLoss(logits, classes, labels) : Number.POSITIVE_INFINITY
+  }
+  const current = lossOf(decoded.text)
+  if (!Number.isFinite(current)) return null
+  const scored = candidates
+    .map((candidate) => ({
+      candidate,
+      loss: lossOf(decoded.text.slice(0, candidate.start) + candidate.to + decoded.text.slice(candidate.end)),
+    }))
+    .filter(({ loss }) => loss <= current + PERSONAL_PRIOR)
+    .sort((a, b) => a.loss - b.loss)
+  const chosen: PersonalCandidateLike[] = []
+  for (const { candidate } of scored) {
+    if (chosen.some((other) => candidate.start < other.end && other.start < candidate.end)) continue
+    chosen.push(candidate)
+  }
+  if (!chosen.length) return null
+  let characters: Decoded['characters'] | null = decoded.characters
+  let text = decoded.text
+  for (const candidate of chosen.sort((a, b) => b.start - a.start)) {
+    characters = characters && replaceCharacterSpan(characters, candidate.start, candidate.end, candidate.to)
+    text = text.slice(0, candidate.start) + candidate.to + text.slice(candidate.end)
+  }
+  return characters ? { ...decoded, characters, text } : null
+}
+
+type PersonalCandidateLike = { start: number; end: number; to: string }
 
 const lineBox = (line: GroupedLine, sourceWidth: number, sourceHeight: number): [number, number, number, number] => [
   Math.max(0, line.minX / sourceWidth),
@@ -1427,6 +1477,13 @@ export async function recognizeInk(
       const numbers = restoredNumbers(decoded.characters, plain.characters, (word) => wordIsKnown(lineLanguage, word))
       if (numbers) {
         decoded = { ...decoded, characters: numbers, text: numbers.map((character) => character.char).join('') }
+        stitched = null
+      }
+    }
+    if (activeImage === image && personalWords[lineLanguage]?.length) {
+      const personalRead = withPersonalWords(engine, decoded, run.logits, run.classes, personalWords[lineLanguage] ?? [], (word) => wordIsKnown(lineLanguage, word))
+      if (personalRead) {
+        decoded = personalRead
         stitched = null
       }
     }
