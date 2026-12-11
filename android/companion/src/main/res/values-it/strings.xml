@@ -1020,10 +1020,12 @@
     <string name="urgency_tomorrow">domani</string>
     <plurals name="urgency_in_days">
         <item quantity="one">tra %1$d giorno</item>
+        <item quantity="many">tra %1$d giorni</item>
         <item quantity="other">tra %1$d giorni</item>
     </plurals>
     <plurals name="urgency_late">
         <item quantity="one">%1$d giorno di ritardo</item>
+        <item quantity="many">%1$d giorni di ritardo</item>
         <item quantity="other">%1$d giorni di ritardo</item>
     </plurals>
     <string name="hero_next_lesson">Prossima lezione</string>
@@ -1033,6 +1035,7 @@
     <string name="hero_school_ends">Fine %1$s</string>
     <plurals name="hero_day_lessons">
         <item quantity="one">%1$s %2$d lezione</item>
+        <item quantity="many">%1$s %2$d lezioni</item>
         <item quantity="other">%1$s %2$d lezioni</item>
     </plurals>
     <string name="task_for_this_lesson">Compito per questa lezione</string>
@@ -1043,6 +1046,7 @@
     <string name="change_free">%1$d min liberi</string>
     <plurals name="teachers_absent">
         <item quantity="one">%1$d docente assente</item>
+        <item quantity="many">%1$d docenti assenti</item>
         <item quantity="other">%1$d docenti assenti</item>
     </plurals>
     <string name="teachers_absent_none">Nessun docente assente</string>
@@ -1052,6 +1056,7 @@
     <string name="mensa_tile_vegi">Vegetariano: %1$s</string>
     <plurals name="mensa_tile_more">
         <item quantity="one">+%1$d altro piatto</item>
+        <item quantity="many">+%1$d altri piatti</item>
         <item quantity="other">+%1$d altri piatti</item>
     </plurals>
     <string name="mensa_tile_one_more">+1 %1$s</string>

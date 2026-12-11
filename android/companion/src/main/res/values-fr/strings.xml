@@ -1020,10 +1020,12 @@
     <string name="urgency_tomorrow">demain</string>
     <plurals name="urgency_in_days">
         <item quantity="one">dans %1$d jour</item>
+        <item quantity="many">dans %1$d jours</item>
         <item quantity="other">dans %1$d jours</item>
     </plurals>
     <plurals name="urgency_late">
         <item quantity="one">%1$d jour de retard</item>
+        <item quantity="many">%1$d jours de retard</item>
         <item quantity="other">%1$d jours de retard</item>
     </plurals>
     <string name="hero_next_lesson">Prochain cours</string>
@@ -1033,6 +1035,7 @@
     <string name="hero_school_ends">Fin %1$s</string>
     <plurals name="hero_day_lessons">
         <item quantity="one">%1$s %2$d cours</item>
+        <item quantity="many">%1$s %2$d cours</item>
         <item quantity="other">%1$s %2$d cours</item>
     </plurals>
     <string name="task_for_this_lesson">Devoir pour ce cours</string>
@@ -1043,6 +1046,7 @@
     <string name="change_free">%1$d min libres</string>
     <plurals name="teachers_absent">
         <item quantity="one">%1$d enseignant absent</item>
+        <item quantity="many">%1$d enseignants absents</item>
         <item quantity="other">%1$d enseignants absents</item>
     </plurals>
     <string name="teachers_absent_none">Aucun enseignant absent</string>
@@ -1052,6 +1056,7 @@
     <string name="mensa_tile_vegi">Végé : %1$s</string>
     <plurals name="mensa_tile_more">
         <item quantity="one">+%1$d autre plat</item>
+        <item quantity="many">+%1$d autres plats</item>
         <item quantity="other">+%1$d autres plats</item>
     </plurals>
     <string name="mensa_tile_one_more">+1 %1$s</string>
