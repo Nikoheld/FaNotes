@@ -3430,9 +3430,18 @@ class SyncEngineTest {
         return tablet
     }
 
-    private suspend fun SyncEngine.awaitBackground() {
-        withTimeout(20_000) { while (state.value.backgroundDownloads > 0) delay(5) }
-        awaitBackgroundDownloads(20_000)
+    private suspend fun SyncEngine.awaitBackground(timeoutMs: Long = 20_000) {
+        withTimeout(timeoutMs) { while (state.value.backgroundDownloads > 0) delay(5) }
+        withTimeout(timeoutMs) { awaitBackgroundDownloads(timeoutMs) }
+    }
+
+    /**
+     * Waits until the background lane asked for download number [held] + 1 and is held at the gate there. The lane runs
+     * one file at a time, so every file before it is written and recorded in the sync state by then: a restart after
+     * this never cuts a write short (a slow CI runner did, between the vault write and the saved state).
+     */
+    private suspend fun awaitLaneHeld(passed: java.util.concurrent.atomic.AtomicInteger, held: Int) {
+        withTimeout(120_000) { while (passed.get() <= held) delay(5) }
     }
 
     /**
@@ -3535,19 +3544,19 @@ class SyncEngineTest {
             first.loginAndSettle("ada@example.com", "correct horse")
             assertEquals(SyncStatus.IDLE, first.state.value.status)
             assertTrue(first.state.value.backgroundDownloads > 200, "every large file waits for the lane: ${first.state.value.backgroundDownloads}")
-            withTimeout(20_000) { while (phone.docs() < 40) delay(5) }
+            awaitLaneHeld(passed, 40)
         } finally {
             // The process dies with 220 files still waiting.
             first.close()
         }
-        assertTrue(phone.docs() in 40..60, "the restart came in the middle: ${phone.docs()}")
+        assertEquals(40, phone.docs(), "the restart came in the middle")
         link.beforeStream = null
         gate.complete(Unit)
         val restarted = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
         try {
             restarted.start()
             restarted.syncNow("timer")
-            restarted.awaitBackground()
+            restarted.awaitBackground(120_000)
             for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
             assertTrue(link.streamed.get() in 260..261, "each file streamed once (plus the one cut off by the restart): ${link.streamed.get()}")
             assertTrue(directory.listFiles().orEmpty().isEmpty(), "no temp files stay behind")
@@ -3578,12 +3587,12 @@ class SyncEngineTest {
             assertEquals(SyncStatus.IDLE, engine.state.value.status)
             assertEquals(25, engine.state.value.backgroundDownloads, "only as many wait as the list holds")
             gate.complete(Unit)
-            engine.awaitBackground()
+            engine.awaitBackground(120_000)
             var rounds = 0
             while (phone.docs() < 60 && rounds < 6) {
                 rounds += 1
                 engine.syncNow("timer")
-                engine.awaitBackground()
+                engine.awaitBackground(120_000)
             }
             for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
             assertEquals(60, link.streamed.get(), "each file downloaded once")
@@ -3630,11 +3639,12 @@ class SyncEngineTest {
             tabletEngine.syncNow()
             first.syncNow("timer")
             assertFalse(phone.files.containsKey("Notes/Later.md"), "the delete reached the phone")
-            withTimeout(20_000) { while (phone.docs() < 10) delay(5) }
+            awaitLaneHeld(passed, 10)
         } finally {
             first.close()
         }
         val before = phone.docs()
+        assertEquals(10, before)
         // Rewritten as the old build kept it: the newest 200 of the waiting files on the skip list, no large-file list.
         val stored = parseJson(phone.state!!) as JsonValue.Obj
         val waiting = (stored.fields.remove("largeWaiting") as JsonValue.Arr).items
@@ -3657,7 +3667,7 @@ class SyncEngineTest {
         try {
             restarted.start()
             restarted.syncNow("timer")
-            restarted.awaitBackground()
+            restarted.awaitBackground(120_000)
             for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
             // (a) and (b): kept, uploaded, no conflict copies.
             assertContentEquals(edit, phone.read("Notes/n0.md"))
