@@ -33,7 +33,7 @@ const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const lib = await server.ssrLoadModule('/src/lib/inkSections.ts')
 await server.close()
-const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, applyBodyResize, minBodyHeightPx, planBodyResize, planSectionDrag, planSectionRaise, sectionPoint, sectionRaiseLimit } = lib
+const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, SECTION_RESIZE_MIN_BODY_PX, applyBodyResize, minBodyHeightPx, planBodyResize, planSectionDrag, planSectionRaise, sectionPoint, sectionRaiseLimit } = lib
 
 const SHEET = { width: 1224, height: 2000 }
 const px = (y) => y / SHEET.height
@@ -62,7 +62,7 @@ const stroke = (y0, y1) => ({ points: [{ x: 0.2, y: px(y0) }, { x: 0.3, y: px(y1
   const sections = [band('a', 228, 300), band('b', 828, 900)]
   const strokes = [stroke(400, 560)]
   const shrink = planBodyResize(strokes, sections, sections[0], px(0), SHEET)
-  const floor = Math.max(SECTION_MIN_BODY_PX, 560 - 300 + SECTION_BODY_MARGIN_PX)
+  const floor = Math.max(SECTION_RESIZE_MIN_BODY_PX, 560 - 300 + SECTION_BODY_MARGIN_PX)
   assert.equal(shrink.deltaPx, Math.round(floor - 528), `a shrink stops at the lowest ink plus the margin (${floor} px body)`)
   // A drag asks once for the floor and passes it on: the same plan, without scanning the strokes again.
   const known = minBodyHeightPx(strokes, sections, sections[0], SHEET)
@@ -75,6 +75,26 @@ const stroke = (y0, y1) => ({ points: [{ x: 0.2, y: px(y0) }, { x: 0.3, y: px(y1
   const collapsed = { ...band('a', 228, 300), collapsed: true }
   assert.equal(planBodyResize([], [collapsed, band('b', 828, 900)], collapsed, px(900), SHEET), null, 'a collapsed section does not resize')
 }
+{
+  // Owner: "New height in sections still can't be moved upwards". The insert height (144 px) was also the floor
+  // of a drag, so a freshly inserted body could not shrink at all and a larger empty one stopped at 144 px.
+  assert.ok(SECTION_RESIZE_MIN_BODY_PX < SECTION_MIN_BODY_PX && SECTION_RESIZE_MIN_BODY_PX >= 16, 'the drag floor is below the insert height and keeps the 16 px bar grabbable')
+  const inserted = [band('a', 228, 300), band('b', 300 + SECTION_MIN_BODY_PX, 372 + SECTION_MIN_BODY_PX)]
+  const up = planBodyResize([], inserted, inserted[0], px(300 + SECTION_MIN_BODY_PX - 100), SHEET)
+  assert.equal(up?.deltaPx, -100, 'an empty body at the insert height shrinks by a 100 px drag up')
+  const empty = [band('a', 228, 300), band('b', 828, 900)]
+  assert.equal(planBodyResize([], empty, empty[0], px(0), SHEET).deltaPx, SECTION_RESIZE_MIN_BODY_PX - 528, 'an empty body shrinks down to the drag floor')
+  const short = [band('a', 228, 300), band('b', 320, 392)]
+  assert.equal(planBodyResize([], short, short[0], px(0), SHEET), null, 'a body already below the floor is not forced taller')
+  // A handwritten title can reach into the body: the next header stops below it.
+  const title = stroke(240, 330)
+  assert.equal(Math.round(minBodyHeightPx([title], empty, empty[0], SHEET)), 330 - 300 + SECTION_BODY_MARGIN_PX, 'ink from the header that reaches into the body counts')
+  assert.equal(minBodyHeightPx([stroke(240, 280)], empty, empty[0], SHEET), SECTION_RESIZE_MIN_BODY_PX, 'ink that stays in the header does not')
+  const sub = { ...band('s', 600, 648), parentId: 'a' }
+  const nested = [band('a', 228, 300), sub, band('b', 828, 900)]
+  assert.equal(planBodyResize([], nested, sub, px(0), SHEET).deltaPx, SECTION_RESIZE_MIN_BODY_PX - 180, 'a subsection shrinks to the drag floor too')
+  assert.equal(planBodyResize([], nested, nested[0], px(0), SHEET).deltaPx, SECTION_RESIZE_MIN_BODY_PX - 300, 'so does a section whose body ends at its subsection')
+}
 console.log('section resize plan: ok')
 {
   const sections = [band('a', 228, 300), band('b', 828, 900)]
@@ -82,7 +102,7 @@ console.log('section resize plan: ok')
   const inB = stroke(1000, 1010)
   const strokes = [inA, inB]
   const limit = sectionRaiseLimit(strokes, sections, sections[1], SHEET)
-  const floor = 300 + Math.max(SECTION_MIN_BODY_PX, 420 - 300 + SECTION_BODY_MARGIN_PX)
+  const floor = 300 + Math.max(SECTION_RESIZE_MIN_BODY_PX, 420 - 300 + SECTION_BODY_MARGIN_PX)
   assert.equal(Math.round(limit * SHEET.height), Math.round(floor), 'a header moves up to the ink of the body above plus the margin')
   assert.equal(sectionRaiseLimit(strokes, sections, sections[0], SHEET), 0, 'the top section can move to the top of an empty page')
   const note = stroke(40, 100)

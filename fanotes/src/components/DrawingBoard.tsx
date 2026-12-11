@@ -6366,21 +6366,30 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // Before, they stayed on their paper pixel while the ink and bands moved, so a fold left a picture on top of the
   // next section and a move or resize slid the ink out from under it.
 
-  /** Picks up the pictures on show as stand-ins, so the section edit that follows moves them with the ink. */
-  const beginSectionPictures = useCallback(() => {
-    pictureStandInsRef.current = []
+  /**
+   * The pictures on show as stand-ins (0–1 of the sheet), and the sheet's layout px per sheet px. Reads only:
+   * `beginSectionPictures` keeps them for an edit, a height drag only asks where its floor is.
+   */
+  const readSectionPictures = useCallback((): { standIns: InkStroke[]; layoutScale: number } => {
     const paper = resolvePaperElement()
-    if (!paper || paper.classList.contains('is-pdf-note')) return
+    if (!paper || paper.classList.contains('is-pdf-note')) return { standIns: [], layoutScale: 0 }
     // The bands are laid out as fractions of this box, so its height is the sheet's height in layout px.
     // Measured even with no picture on show: an unfold may bring folded ones back.
     const overlay = paper.querySelector<HTMLElement>('.lw-ink-sections')
     const layoutHeight = overlay?.offsetHeight ?? 0
-    pictureSheetLayoutRef.current = layoutHeight > 0 ? layoutHeight / Math.max(1, sheetPx().height) : 0
+    const layoutScale = layoutHeight > 0 ? layoutHeight / Math.max(1, sheetPx().height) : 0
     const pictures = readSheetPictures(paper)
     const unit = sheetPictureUnitPx(paper)
-    if (!pictures.length || !(unit > 0) || !(layoutHeight > 0)) return
-    pictureStandInsRef.current = pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight))
+    if (!pictures.length || !(unit > 0) || !(layoutHeight > 0)) return { standIns: [], layoutScale }
+    return { standIns: pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight)), layoutScale }
   }, [resolvePaperElement, sheetPx])
+
+  /** Picks up the pictures on show as stand-ins, so the section edit that follows moves them with the ink. */
+  const beginSectionPictures = useCallback(() => {
+    const { standIns, layoutScale } = readSectionPictures()
+    pictureStandInsRef.current = standIns
+    pictureSheetLayoutRef.current = layoutScale
+  }, [readSectionPictures])
 
   /** The strokes a section plan looks at: the ink plus the pictures on show. */
   const withSectionPictures = useCallback((strokes: InkStroke[]): InkStroke[] => (
@@ -6634,13 +6643,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const grabOffset = grabbed && grabbedEdge !== null ? grabbed.y - grabbedEdge : 0
     // The lowest ink of the body cannot change while the handle is dragged (no pen is down): scan the strokes once,
     // not on every pointermove (a page with thousands of strokes made each move cost several frames).
+    // Pictures count like ink, as in the drop (applySectionShift): the guide stops where the drop will stop.
     let dragMinBodyPx: number | undefined
     const targetFor = (ev: PointerEvent) => {
       const section = sectionsRef.current.find((entry) => entry.id === id)
       const point = pointFromEvent(ev)
       if (!section || !point) return null
       const sheet = sheetPx()
-      dragMinBodyPx ??= minBodyHeightPx(strokesRef.current, sectionsRef.current, section, sheet)
+      if (dragMinBodyPx === undefined) {
+        const { standIns } = readSectionPictures()
+        dragMinBodyPx = minBodyHeightPx(standIns.length ? [...strokesRef.current, ...standIns] : strokesRef.current, sectionsRef.current, section, sheet)
+      }
       const plan = planBodyResize(strokesRef.current, sectionsRef.current, section, point.y - grabOffset, sheet, MAX_SOURCE_HEIGHT - sourceHeightRef.current, dragMinBodyPx)
       const nextTop = nextSectionTop(sectionsRef.current, section)
       return nextTop === null ? null : { deltaPx: plan?.deltaPx ?? 0, y: nextTop + (plan?.deltaPx ?? 0) / sheet.height }
@@ -6662,7 +6675,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     handle.addEventListener('pointermove', onMove)
     handle.addEventListener('pointerup', onUp)
     handle.addEventListener('pointercancel', onUp)
-  }, [pointFromEvent, resizeSectionBody, sheetPx])
+  }, [pointFromEvent, readSectionPictures, resizeSectionBody, sheetPx])
 
   const toggleMergePick = useCallback((id: string) => {
     setMergePickIds((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]))

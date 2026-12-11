@@ -14,6 +14,7 @@ on:
       - 'fanotes/scripts/check-held-note-typing-electron.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
+      - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-html-file-*.mjs'
@@ -313,6 +314,8 @@ jobs:
         run: npm run check:figure-resize-electron || { echo "::warning::figure resize check failed once; retrying"; npm run check:figure-resize-electron; }
       - name: Inserted sections, text boxes, links and pictures stay put at the first stroke near an edge
         run: npm run check:section-first-stroke-electron || { echo "::warning::section first stroke check failed once; retrying"; npm run check:section-first-stroke-electron; }
+      - name: The height bar of a section body drags up (empty, inserted, ink, subsection, picture; undo/redo; both modes)
+        run: npm run check:section-shrink-drag-electron || { echo "::warning::section shrink drag check failed once; retrying"; npm run check:section-shrink-drag-electron; }
       - name: Remote strokes that arrive during an export survive its restore
         run: npm run check:ink-export-remote-electron || { echo "::warning::ink export remote check failed once; retrying"; npm run check:ink-export-remote-electron; }
       - name: Worksheet imported into a note the user switched away from keeps that note's unsaved text
