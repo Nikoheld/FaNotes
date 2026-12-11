@@ -6,7 +6,8 @@
 //     refresh, its automatic start and the new-note policy, the engine's archive gate), and requests in flight are shared.
 //  3. 409: an upload the server refuses is settled (merge or conflict copy) or stops after a bounded number of
 //     attempts; it never repeats on every cycle, and no note is lost (a recreated note under the name of a deleted,
-//     much larger note; a refusal without an entry to settle it; an edit on two devices).
+//     much larger note; a refusal without an entry to settle it; an edit on two devices; a tracked note cut down
+//     here while another device deletes it, which must stay unsynced and become a conflict copy when the name is reused).
 // Real server module (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), in-memory vaults, synthetic notes only.
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
@@ -314,6 +315,35 @@ try {
     assert.equal(kept.length, 1, `the note that existed only here is kept as a conflict copy (${[...host.files.keys()].join(', ')})`)
     assert.equal(host.text('Protokoll.md'), fromTablet, 'the other device\'s note takes the name')
     assert.ok(engine.getState().conflicts.some((conflict) => conflict.path === 'Protokoll.md'), 'the conflict is listed')
+    // e) The same for a tracked note: another device deletes it while this one cuts it down to a few lines. The cut
+    //    note cannot go over the tombstone (guard) and stays here only; it must stay listed, and a note another
+    //    device later puts under that name must leave it as a conflict copy, not replace it.
+    host.put('Bericht.md', `# Bericht\n\n${'Ein ausführlicher Absatz. '.repeat(900)}\n`)
+    await engine.syncNow()
+    await B.syncNow()
+    assert.ok(hostB.text('Bericht.md'), 'the other device has the note')
+    hostB.files.delete('Bericht.md')
+    B.markDeleted('Bericht.md')
+    await B.syncNow()
+    const cut = '# Bericht\n\nNur noch das Fazit.\n'
+    host.put('Bericht.md', cut)
+    mark = requests.length
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await engine.syncNow()
+      assert.equal(host.text('Bericht.md'), cut, `the cut note stays as written (cycle ${cycle + 1})`)
+      assert.ok(engine.getState().failed.some((item) => item.path === 'Bericht.md'), `the cut note is listed as not synced (cycle ${cycle + 1})`)
+    }
+    assert.ok(puts(mark).filter((request) => request.status === 409).length <= 2, 'no upload loop')
+    const recreated = `# Bericht\n\n${'Neu geschrieben auf dem Tablet. '.repeat(900)}\n`
+    hostB.put('Bericht.md', recreated)
+    await B.syncNow()
+    assert.equal(B.getState().status, 'idle', B.getState().error ?? '')
+    await engine.syncNow()
+    const keptCut = [...host.files.keys()].filter((path) => path !== 'Bericht.md' && host.text(path) === cut)
+    assert.equal(keptCut.length, 1, `the cut note is kept as a conflict copy (${[...host.files.keys()].join(', ')})`)
+    assert.equal(host.text('Bericht.md'), recreated, 'the other device\'s note takes the name')
+    assert.ok(engine.getState().conflicts.some((conflict) => conflict.path === 'Bericht.md'), 'the conflict is listed')
+
     await B.logout()
     B.dispose()
     await engine.logout()
