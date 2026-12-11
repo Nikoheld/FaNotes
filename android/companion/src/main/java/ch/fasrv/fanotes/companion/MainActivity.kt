@@ -136,7 +136,10 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         model.graph.inForeground = true
         model.graph.engine.resumeAutomaticSync()
-        if (model.notesAccount) model.graph.docSearch.request()
+        // The first opening in this process walks the whole library for the search index; later returns only ask for a
+        // pass (free when nothing changed): every change since then reached the index through this process's sync and
+        // edit hooks, and opening the search page still walks the library.
+        if (model.notesAccount) model.graph.docSearch.request(force = model.graph.firstLibraryWalk.compareAndSet(false, true))
         // Cold start and every return to the foreground: the cached data is already shown; sync behind it.
         model.onForeground()
         model.resumeAccountStats()

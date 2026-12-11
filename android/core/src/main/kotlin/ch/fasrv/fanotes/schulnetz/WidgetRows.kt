@@ -41,6 +41,7 @@ fun lessonClockText(event: AgendaEvent, zone: ZoneId = SCHOOL_ZONE): String {
 
 /** Lessons and exam-slot entries of the schedule after hiding rules, with replaced lessons removed. */
 fun mergedScheduleEvents(events: List<AgendaEvent>, exams: List<AgendaEvent>, hidden: List<HiddenLesson>, zone: ZoneId = SCHOOL_ZONE): List<AgendaEvent> {
+    DerivedWorkProbe.hit("mergedScheduleEvents")
     val visible = visibleEvents(events, hidden, zone)
     val visibleExams = visibleEvents(exams, hidden, zone)
     val merge = examsInLessonSlots(visible.filter { it.isLesson() }, visibleExams + visible.filter { it.isExamLike() }, zone)
@@ -59,7 +60,14 @@ fun widgetRows(
     zone: ZoneId = SCHOOL_ZONE,
 ): List<WidgetRow> {
     DerivedWorkProbe.hit("widgetRows")
-    val merged = mergedScheduleEvents(events, exams, hidden, zone)
+    return widgetRowsOf(mergedScheduleEvents(events, exams, hidden, zone), now, zone)
+}
+
+/**
+ * [widgetRows] over a schedule [mergedScheduleEvents] already built. The home-screen widget keeps that merge between its
+ * minute ticks: it only changes with the snapshot or the hidden lessons, while the rows change with the clock.
+ */
+fun widgetRowsOf(merged: List<AgendaEvent>, now: Instant, zone: ZoneId = SCHOOL_ZONE): List<WidgetRow> {
     val today = now.atZone(zone).toLocalDate()
     val dated = merged.mapNotNull { event ->
         val start = event.startsAt(zone) ?: return@mapNotNull null

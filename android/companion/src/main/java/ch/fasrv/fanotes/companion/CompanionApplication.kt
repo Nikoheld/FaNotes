@@ -28,17 +28,20 @@ class CompanionApplication : Application() {
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             android.webkit.WebView.setDataDirectorySuffix("schulnetz")
         }
-        android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+        // No CookieManager here: WebView accepts cookies by default, and touching it loads the whole WebView engine on
+        // the main thread at every process start (also for a widget tick, a push or a background job). The sign-in and
+        // the Schulnetz reads load it when they need it.
         graph = CompanionGraph(this)
         graph.restoreDiagnosticTrace()
         installCrashLog()
-        graph.notePreviousExit()
         CompanionAlerts.ensureChannels(this)
-        CompanionAlerts.retireLegacyPush(this)
         prepareFirebase(this)
         graph.startFanoteUpkeep()
         graph.scope.launch {
+            // Only for the log; it asks the system for the last exit and may read its trace, so not before the first frame.
+            runCatching { graph.notePreviousExit() }
             graph.recordOpenToday()
+            // boot() also retires the legacy push channel and jobs (configurePushDelivery).
             graph.boot()
         }
     }
