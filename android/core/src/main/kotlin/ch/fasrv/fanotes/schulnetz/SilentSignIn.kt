@@ -14,6 +14,7 @@ import java.net.URI
  * Microsoft cookies at all, or after several answered failures over at least half an hour. Waiting
  * for the next allowed attempt (the backoff) never counts, and neither does a chain that did not
  * finish (offline, timeout): that says nothing about the sign-in and is simply tried again.
+ * When the server's own sign-in also stopped on a Microsoft prompt, one such phone prompt is enough.
  */
 
 /** How one silent sign-in attempt ended. */
@@ -94,14 +95,21 @@ fun afterSilentAttempt(state: SilentSignInState, outcome: SilentOutcome, now: Lo
 
 /**
  * True when the user has to be asked to sign in again, after an attempt that ended with [outcome]
- * and left [state]. Never for a skipped attempt or a success.
+ * and left [state]. Never for a skipped attempt or a success. [serverConfirmed] (see
+ * [serverConfirmsSignOut]) makes a first [SilentOutcome.INTERACTIVE] enough.
  */
-fun signInAlertDue(state: SilentSignInState, outcome: SilentOutcome, now: Long): Boolean = when (outcome) {
+fun signInAlertDue(state: SilentSignInState, outcome: SilentOutcome, now: Long, serverConfirmed: Boolean = false): Boolean = when (outcome) {
     SilentOutcome.BACKOFF, SilentOutcome.SIGNED_IN, SilentOutcome.UNSETTLED -> false
     SilentOutcome.NO_COOKIES -> true
-    SilentOutcome.INTERACTIVE, SilentOutcome.FAILED -> state.interactiveInRow >= SIGN_IN_INTERACTIVE_CONFIRM ||
+    SilentOutcome.INTERACTIVE -> serverConfirmed || state.interactiveInRow >= SIGN_IN_INTERACTIVE_CONFIRM ||
+        (state.answeredFailures >= SIGN_IN_ALERT_FAILURES && state.firstAnsweredFailureAt > 0L && now - state.firstAnsweredFailureAt >= SIGN_IN_ALERT_SPAN_MS)
+    SilentOutcome.FAILED -> state.interactiveInRow >= SIGN_IN_INTERACTIVE_CONFIRM ||
         (state.answeredFailures >= SIGN_IN_ALERT_FAILURES && state.firstAnsweredFailureAt > 0L && now - state.firstAnsweredFailureAt >= SIGN_IN_ALERT_SPAN_MS)
 }
+
+/** True when the server's own sign-in ended on a Microsoft prompt (password or MFA), as the phone's did. */
+fun serverConfirmsSignOut(serverNeedsReauth: Boolean, serverLastError: String): Boolean =
+    serverNeedsReauth && serverLastError in setOf("microsoft", "password")
 
 /** Shortest gap between two cookie hand-overs to the server after the phone signed in again. */
 const val RELINK_MIN_GAP_MS = 2 * 60_000L
