@@ -69,4 +69,31 @@ class SyncCryptoTest {
         assertEquals(31, SYNC_FORM_FIELD_DP)
         assertEquals(7, SYNC_FORM_FIELD_RADIUS_DP)
     }
+
+    /** The background download decrypts and authenticates a file as a stream, byte for byte what [decryptBytes] gives. */
+    @Test
+    fun streamingDecryptionMatchesGcmAndRefusesDamagedOrCutOffFiles() {
+        val keys = deriveSyncKeys(ByteArray(32) { 5 })
+        val id = "cd".repeat(32)
+        val random = java.util.Random(42)
+        for (size in listOf(0, 1, 15, 16, 17, 4_095, 65_536, 65_537, 300_001)) {
+            val plain = ByteArray(size).also { random.nextBytes(it) }
+            val blob = encryptBytes(keys, id, plain)
+            val out = java.io.ByteArrayOutputStream()
+            val hash = decryptStreaming(keys, id, blob.inputStream(), blob.size.toLong(), out)
+            assertTrue(plain.contentEquals(out.toByteArray()), "size $size")
+            assertEquals(sha256Hex(plain), hash)
+            assertTrue(decryptBytes(keys, id, blob).contentEquals(out.toByteArray()))
+            if (size == 0) continue
+            // One flipped byte anywhere (IV, body, tag) fails the tag.
+            for (at in listOf(0, 12, blob.size / 2, blob.size - 1)) {
+                val damaged = blob.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
+                assertFailsWith<SyncDecryptFailed> { decryptStreaming(keys, id, damaged.inputStream(), damaged.size.toLong(), java.io.ByteArrayOutputStream()) }
+            }
+            // Cut off, or a different file id (the AAD): refused.
+            assertFailsWith<SyncDecryptFailed> { decryptStreaming(keys, id, blob.copyOf(blob.size - 1).inputStream(), blob.size.toLong(), java.io.ByteArrayOutputStream()) }
+            assertFailsWith<SyncDecryptFailed> { decryptStreaming(keys, "ef".repeat(32), blob.inputStream(), blob.size.toLong(), java.io.ByteArrayOutputStream()) }
+        }
+        assertFailsWith<SyncDecryptFailed> { decryptStreaming(keys, id, ByteArray(20).inputStream(), 20, java.io.ByteArrayOutputStream()) }
+    }
 }

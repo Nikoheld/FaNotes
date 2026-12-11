@@ -24,7 +24,13 @@ class OkHttpSyncTransport(
     private val client: OkHttpClient = defaultSyncHttpClient(),
     private val defaultHeaders: () -> Map<String, String> = { emptyMap() },
 ) : SyncTransport {
-    override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse = suspendCancellableCoroutine { continuation ->
+    override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse = run(request, null)
+
+    /** The 2xx body is copied to the stream as it arrives (64 KiB at a time), never held whole. */
+    override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse =
+        run(request, open)
+
+    private suspend fun run(request: SyncHttpRequest, open: ((Int, Map<String, String>) -> java.io.OutputStream?)?): SyncHttpResponse = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(buildSyncRequest(request, defaultHeaders()))
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -37,7 +43,7 @@ class OkHttpSyncTransport(
                 // the memory budget) must not leave the cycle, and with it a logout, waiting for good, and must
                 // never kill OkHttp's callback thread.
                 val result = try {
-                    Result.success(readSyncResponse(response))
+                    Result.success(readSyncResponse(response, open))
                 } catch (error: OutOfMemoryError) {
                     Result.failure(error)
                 } catch (error: Exception) {
@@ -77,10 +83,26 @@ internal fun buildSyncRequest(request: SyncHttpRequest, defaultHeaders: Map<Stri
 }
 
 /** Status, headers and the body read under the sync memory budget ([readSyncResponseBody]). Closes the response. */
-internal fun readSyncResponse(response: Response): SyncHttpResponse = response.use {
+internal fun readSyncResponse(response: Response, open: ((Int, Map<String, String>) -> java.io.OutputStream?)? = null): SyncHttpResponse = response.use {
     val headers = linkedMapOf<String, String>()
     for (index in 0 until it.headers.size) headers[it.headers.name(index)] = it.headers.value(index)
     val body = it.body
+    val sink = if (body != null && it.code in 200..299) open?.invoke(it.code, headers) else null
+    if (sink != null) {
+        // Streamed: each piece is flushed, so a download cut off half way keeps what arrived (it is continued later).
+        sink.use { out ->
+            body!!.byteStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                }
+                out.flush()
+            }
+        }
+        return@use SyncHttpResponse(it.code, headers, ByteArray(0))
+    }
     val bytes = if (body == null) ByteArray(0) else readSyncResponseBody(body.byteStream(), body.contentLength())
     SyncHttpResponse(it.code, headers, bytes)
 }

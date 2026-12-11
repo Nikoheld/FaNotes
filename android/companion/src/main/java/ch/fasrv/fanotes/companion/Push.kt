@@ -786,6 +786,8 @@ class CompanionFcmService : FirebaseMessagingService() {
             // The server lost its own sign-in. The phone repairs it silently with its own (the same
             // Microsoft sign-in); it asks the user only when its own silent sign-in fails too.
             "reauth" -> enqueueSignInHeal(applicationContext, message.data["route"])
+            // The server asks again (silently, FCM only) while its own sign-in stays broken.
+            "heal" -> enqueueSignInHeal(applicationContext, message.data["route"])
             "reauth-soon" -> CompanionAlerts.showReauthSoon(applicationContext, runBlocking { app.graph.alertScopeForRoute(message.data["route"]) })
             "test" -> CompanionAlerts.showTest(applicationContext)
         }

@@ -83,4 +83,35 @@ class RefreshPolicyTest {
         assertFalse(ledger.firstTime("d"))
         assertTrue(NoticeLedger(listOf("x", "y")).ids() == listOf("x", "y"))
     }
+
+    @Test
+    fun serverReadFirstNeedsALinkedWorkingSchulnetzServer() {
+        assertTrue(serverReadFirst(serverLinked = true, serverNeedsReauth = false, schulnetz = true))
+        assertFalse(serverReadFirst(serverLinked = false, serverNeedsReauth = false, schulnetz = true))
+        assertFalse(serverReadFirst(serverLinked = true, serverNeedsReauth = true, schulnetz = true))
+        assertFalse(serverReadFirst(serverLinked = true, serverNeedsReauth = false, schulnetz = false))
+    }
+
+    @Test
+    fun theSnapshotIsSkippedOnlyForAKnownEqualRevision() {
+        assertFalse(serverSnapshotNeeded(7, 7))
+        assertTrue(serverSnapshotNeeded(8, 7))
+        assertTrue(serverSnapshotNeeded(0, 0))
+        assertTrue(serverSnapshotNeeded(7, 0))
+        assertTrue(serverSnapshotNeeded(0, 7))
+    }
+
+    @Test
+    fun onlyTheStaleOrMissingServerReasonsAreUrgent() {
+        val now = 10_000_000_000L
+        val min = 60_000L
+        // Night: the server grade-checked, but its full copy is 12 minutes old.
+        assertTrue(ownReadUrgent(true, now - 12 * min, false, now))
+        // The server copy is fresh and only the app's own read is 40 minutes old: due, not urgent.
+        assertTrue(ownReadDue(true, now - 3 * min, false, now - 40 * min, now))
+        assertFalse(ownReadUrgent(true, now - 3 * min, false, now))
+        assertTrue(ownReadUrgent(false, now - 3 * min, false, now))
+        assertTrue(ownReadUrgent(true, now - 3 * min, true, now))
+        assertTrue(ownReadUrgent(true, 0L, false, now))
+    }
 }

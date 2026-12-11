@@ -137,4 +137,25 @@ class SilentSignInTest {
         assertFalse(unloadedPage("", null))
         assertFalse(unloadedPage("<html></html>", "timeout"))
     }
+
+    @Test
+    fun aServerThatAlsoStoppedOnMicrosoftMakesOnePromptEnough() {
+        val once = afterSilentAttempt(SilentSignInState(), SilentOutcome.INTERACTIVE, now)
+        assertFalse(signInAlertDue(once, SilentOutcome.INTERACTIVE, now))
+        assertTrue(signInAlertDue(once, SilentOutcome.INTERACTIVE, now, serverConfirmed = true))
+        val failed = afterSilentAttempt(SilentSignInState(), SilentOutcome.FAILED, now)
+        assertFalse(signInAlertDue(failed, SilentOutcome.FAILED, now, serverConfirmed = true))
+        assertFalse(signInAlertDue(once, SilentOutcome.UNSETTLED, now, serverConfirmed = true))
+        assertFalse(signInAlertDue(once, SilentOutcome.BACKOFF, now, serverConfirmed = true))
+        assertFalse(signInAlertDue(once, SilentOutcome.SIGNED_IN, now, serverConfirmed = true))
+    }
+
+    @Test
+    fun theServerConfirmsOnlyAMicrosoftOrPasswordStop() {
+        assertTrue(serverConfirmsSignOut(true, "microsoft"))
+        assertTrue(serverConfirmsSignOut(true, "password"))
+        assertFalse(serverConfirmsSignOut(true, "network"))
+        assertFalse(serverConfirmsSignOut(false, "microsoft"))
+        assertFalse(serverConfirmsSignOut(true, ""))
+    }
 }

@@ -1868,4 +1868,14 @@
     <string name="color_orange">Arancione</string>
     <string name="notify_absences_body">Assenze nuove e modificate</string>
     <string name="notify_deadlines_body">Promemoria prima che scada un termine per giustificare</string>
+    <string name="open_in_browser">Apri nel browser</string>
+    <string name="login_blocked_title">Kanti+ non apre questa pagina qui</string>
+    <string name="login_blocked_body">L’accesso voleva aprire %1$s. Riprova o apri la pagina nel browser.</string>
+    <string name="login_blank_title">La pagina resta vuota?</string>
+    <string name="login_blank_body">La pagina di accesso non mostra nulla. «Riprova» la ricarica in modalità compatibilità.</string>
+    <string name="login_app_missing_title">App non trovata</string>
+    <string name="login_app_missing_body">Questo passaggio richiede un’app non installata (per esempio Microsoft Authenticator). Scegli un altro metodo nella pagina di accesso o riprova.</string>
+    <string name="login_crashed_title">La pagina di accesso si è interrotta</string>
+    <string name="login_crashed_body">Riprova per ricaricarla.</string>
+    <string name="login_browser_note">Accedere nel browser non collega Kanti+: poi riprova qui.</string>
 </resources>

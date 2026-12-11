@@ -4,6 +4,10 @@ import ch.fasrv.fanotes.schulnetz.PlannedAbsence
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.unloadedPage
 import ch.fasrv.fanotes.schulnetz.serverRelinkDue
+import ch.fasrv.fanotes.schulnetz.ownReadUrgent
+import ch.fasrv.fanotes.schulnetz.serverConfirmsSignOut
+import ch.fasrv.fanotes.schulnetz.serverReadFirst
+import ch.fasrv.fanotes.schulnetz.serverSnapshotNeeded
 import ch.fasrv.fanotes.schulnetz.signInAlertDue
 import ch.fasrv.fanotes.schulnetz.afterSilentAttempt
 import ch.fasrv.fanotes.schulnetz.silentAttemptAllowed
@@ -224,6 +228,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
         if (!engine.startIfNeeded()) return false
         engine.syncNow("background")
+        // Large files download after the cycle; the job gives them time (what is not done is continued next time).
+        engine.awaitBackgroundDownloads(ch.fasrv.fanotes.sync.BACKGROUND_DOWNLOAD_WAIT_MS)
         return true
     }
 
@@ -439,6 +445,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             },
             onLocalChange = { runCatching { docSearch.onVaultChanged() } },
             onDiagnostic = schulnetzLog::info,
+            // Large files (PDFs, big archives) follow after the notes, streamed here and resumable, never in memory.
+            downloadDirectory = { File(context.cacheDir, "sync-downloads") },
         ),
     )
 
@@ -1239,6 +1247,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             baseVault.write(path, bytes)
             return SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
+        // A large download goes from its checked plain file to a temp file beside the target and is moved over it.
+        override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+            baseVault.writeVerified(path, open, size, sha256)
+            return SyncScanEntry(path, baseVault.size(path).takeIf { it >= 0 } ?: size, baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
         // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
         override val streams: Boolean get() = true
@@ -1312,6 +1325,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val SILENT_PROMPTS = "schulnetz-silent-prompts"
         /** When the phone last handed its Microsoft cookies to the server (PUT /link). */
         const val RELINK_AT = "schulnetz-relink-at"
+        /** The server's own sign-in state from its last status answer (or POST /refresh), and its error token. */
+        const val SERVER_NEEDS_REAUTH_PREF = "server-needs-reauth"
+        const val SERVER_LAST_ERROR_PREF = "server-last-error"
         private const val EXIT_SEEN = "schulnetz-exit-seen"
 
         private fun exitReasonToken(reason: Int): String = when (reason) {
@@ -1346,7 +1362,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** Keys of one connection (namespaced in further slots), removed when its storage is wiped. */
         val SLOT_KEYS = listOf(
             "web-session", "schulnetz-base", "school-linked", "school-disconnected", "push-topic", "push-server",
-            "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
+            "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SERVER_NEEDS_REAUTH_PREF, SERVER_LAST_ERROR_PREF, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
             "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
         )
@@ -1397,6 +1413,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private var loginResult: CompletableDeferred<Boolean>? = null
 
         private var lastRefreshAt = 0L
+
+        /** The revision of the server snapshot this session last took (0 = none yet). */
+        @Volatile private var pulledServerRevision = 0L
 
         private var lastSessionShownAt = 0L
 
@@ -1680,25 +1699,31 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             withContext(Dispatchers.IO) {
                 gate.exclusive("refresh:$caller") {
                     schulnetzLog.info("refresh running caller=$caller lockHeld=true holder=${gate.holder.orEmpty()}")
-                    refreshLocked(caller)
+                    val result = refreshLocked(caller)
                     lastRefreshAt = System.currentTimeMillis()
-                    prefs.edit().putLong("last-check", lastRefreshAt).putLong(OWN_READ_PREF, lastRefreshAt).apply()
+                    // The last check moves only when something was really read; the own-read time only for the phone's own read.
+                    val editor = prefs.edit()
+                    if (result.dataOk) editor.putLong("last-check", lastRefreshAt)
+                    if (result.ownReadOk) editor.putLong(OWN_READ_PREF, lastRefreshAt)
+                    if (!result.dataOk && prefs.getString("last-check-error", "").isNullOrBlank()) editor.putString("last-check-error", "Schulnetz nicht erreichbar")
+                    editor.apply()
                 }
             }
         }
 
-        private suspend fun refreshLocked(caller: String) {
+        private suspend fun refreshLocked(caller: String): RefreshResult {
             awaitBoot()
             // A TAM connection reads on the device only; it has no server identity or push.
-            if (connection.provider == SchoolProvider.TAM) { refreshTam(); return }
+            if (connection.provider == SchoolProvider.TAM) { val ok = refreshTam(); return RefreshResult(ok, ok) }
             val session = runCatching { schoolAuth() }.getOrElse { error ->
                 prefs.edit().putString("last-check-error", error.message ?: "Schulnetz nicht erreichbar").apply()
                 schulnetzLog.error(error)
-                return
+                return RefreshResult(false, false)
             }
             val previous = snapshot.value
-            prefs.edit().putLong("last-check", System.currentTimeMillis()).putString("last-check-error", "").apply()
-            val remote = runCatching { client.status(session) }.getOrElse { error ->
+            prefs.edit().putString("last-check-error", "").apply()
+            var statusOk = false
+            val remote = runCatching { client.status(session).also { statusOk = true } }.getOrElse { error ->
                 if (error is SchulnetzHttpException && error.status == 404) {
                     SchulnetzLinkState(reachable = false, baseUrl = baseUrl(), lastError = error.message.orEmpty())
                 } else if (error is SchulnetzHttpException && error.status == 503) {
@@ -1709,11 +1734,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     link.value.copy(lastError = error.message ?: "Schulnetz nicht erreichbar")
                 }
             }
+            if (statusOk) {
+                prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, remote.linked && remote.needsReauth).putString(SERVER_LAST_ERROR_PREF, remote.lastError).apply()
+            }
             link.value = remote.copy(needsReauth = false)
             if (remote.linked) syncShared(session, remote)
             if (usesWebsiteSession(baseUrl())) {
                 freshSignIn = false
                 val scraped = refreshWebsite(previous)
+                var serverDataOk = false
                 if (scraped != null) {
                     link.value = link.value.copy(needsReauth = false, lastError = "")
                     publishSnapshot(previous, scraped, notifySettings())
@@ -1726,31 +1755,47 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         relinkServer(session, if (freshSignIn) "silent-sign-in" else "server-signed-out")
                     }
                 } else if (remote.linked && !link.value.needsReauth) {
-                    val body = runCatching { client.snapshot(session) }.getOrNull()
-                    // The server copy can be partial; it never empties lessons or grades this app holds.
-                    val next = body?.let { parseNormalizedSnapshot(it) }?.let { ch.fasrv.fanotes.schulnetz.adoptServerSnapshot(previous, it) }
-                    if (next != null) publishSnapshot(previous, next, notifySettings())
+                    if (statusOk && !serverSnapshotNeeded(remote.revision, pulledServerRevision)) {
+                        schulnetzLog.info("snapshot skipped revision unchanged")
+                        serverDataOk = true
+                    } else {
+                        val body = runCatching { client.snapshot(session) }.getOrNull()
+                        val server = body?.let { parseNormalizedSnapshot(it) }
+                        if (server != null && server.revision > 0L) pulledServerRevision = server.revision
+                        // The server copy can be partial; it never empties lessons or grades this app holds.
+                        val next = server?.let { ch.fasrv.fanotes.schulnetz.adoptServerSnapshot(previous, it) }
+                        if (next != null) { publishSnapshot(previous, next, notifySettings()); serverDataOk = true }
+                    }
                 }
                 if (remote.linked) prefs.edit().putBoolean("school-linked", true).remove("push-topic").remove("push-server").apply()
                 configurePushDelivery(context)
                 NextLessonWidget.update(context)
-                return
+                // A signed-out server's copy is old: taking it is not a check.
+                return RefreshResult(dataOk = scraped != null || (serverDataOk && !(remote.linked && remote.needsReauth)), ownReadOk = scraped != null)
             }
             if (remote.linked) {
                 deleteLocalToken()
                 prefs.edit().putBoolean("school-linked", true).remove("push-topic").remove("push-server").apply()
-                val body = client.snapshot(session)
-                val next = parseNormalizedSnapshot(body)?.let { ch.fasrv.fanotes.schulnetz.adoptServerSnapshot(previous, it) } ?: previous
+                var next = previous
+                if (statusOk && !serverSnapshotNeeded(remote.revision, pulledServerRevision)) {
+                    schulnetzLog.info("snapshot skipped revision unchanged")
+                } else {
+                    val body = client.snapshot(session)
+                    val server = parseNormalizedSnapshot(body)
+                    if (server != null && server.revision > 0L) pulledServerRevision = server.revision
+                    next = server?.let { ch.fasrv.fanotes.schulnetz.adoptServerSnapshot(previous, it) } ?: previous
+                }
                 publishSnapshot(previous, next, notifySettings())
                 val changes = runCatching { client.changes(session, prefs.getLong("change-cursor", 0L), probeDeviceKey(fcmToken().orEmpty())) }.getOrNull()
                 if (changes != null) applyServerChanges(changes)
                 configurePushDelivery(context)
                 NextLessonWidget.update(context)
-                return
+                return RefreshResult(dataOk = statusOk, ownReadOk = false)
             }
-            refreshLocally(previous)
+            val localOk = refreshLocally(previous)
             configurePushDelivery(context)
             NextLessonWidget.update(context)
+            return RefreshResult(localOk, localOk)
         }
 
         fun hypothetical(): List<HypotheticalGrade> {
@@ -1863,6 +1908,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         val server = body?.let { parseNormalizedSnapshot(it) }
                         // When the server last read Schulnetz: decides whether the app reads it itself (ownReadDue).
                         server?.fetchedAt?.let { parseSchulnetzInstant(it) }?.let { prefs.edit().putLong(SERVER_FETCHED_PREF, it.toEpochMilli()).apply() }
+                        if (server != null && server.revision > 0L) pulledServerRevision = server.revision
                         // Week by week: an empty, partial or older server week keeps the stored lessons.
                         val next = server?.let { ch.fasrv.fanotes.schulnetz.adoptServerSnapshot(snapshot.value, it) }
                         if (next != null && next.fetchedAt.isNotBlank()) {
@@ -1886,15 +1932,64 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (schoolDisconnected()) return true
             val serverLinked = schoolLinked()
             val pulled = if (serverLinked) pullChangeDelta() else true
+            if (ownRead && serverReadFirst(serverLinked, prefs.getBoolean(SERVER_NEEDS_REAUTH_PREF, false), connection.provider == SchoolProvider.SCHULNETZ)) {
+                // Pull-to-refresh: the server reads Schulnetz (seconds) instead of the phone's own slow read inside the spinner.
+                val started = System.currentTimeMillis()
+                val read = runCatching { withContext(Dispatchers.IO) { client.serverRead(schoolAuth()) } }.getOrElse { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    schulnetzLog.error(error)
+                    null
+                }
+                val took = System.currentTimeMillis() - started
+                if (read == null) {
+                    schulnetzLog.info("pull server-read unavailable ms=$took")
+                } else if (read.needsReauth) {
+                    prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, true).putString(SERVER_LAST_ERROR_PREF, read.lastError).apply()
+                    schulnetzLog.info("pull server-read needsReauth=true error=${read.lastError} ms=$took")
+                } else if (read.ok) {
+                    schulnetzLog.info("pull server-read ok=true read=${read.read} ms=$took")
+                    prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, false).putString(SERVER_LAST_ERROR_PREF, "").apply()
+                    val fresh = pullChangeDelta()
+                    // The phone's own read, when still due, continues after the spinner stopped.
+                    val later = System.currentTimeMillis()
+                    if (ownReadDue(serverLinked, prefs.getLong(SERVER_FETCHED_PREF, 0L), signedOut || prefs.getBoolean(SERVER_NEEDS_REAUTH_PREF, false), prefs.getLong(OWN_READ_PREF, 0L), later)) {
+                        launchOwnRead("$caller-own")
+                    }
+                    return fresh
+                } else {
+                    schulnetzLog.info("pull server-read ok=false read=${read.read} ms=$took")
+                }
+            }
             val now = System.currentTimeMillis()
             // A phone that is waiting to sign in again silently keeps trying on every opening.
-            val due = ownRead || ownReadDue(serverLinked, prefs.getLong(SERVER_FETCHED_PREF, 0L), link.value.needsReauth || signedOut, prefs.getLong(OWN_READ_PREF, 0L), now)
+            val serverNeedsReauth = link.value.needsReauth || signedOut || prefs.getBoolean(SERVER_NEEDS_REAUTH_PREF, false)
+            val fetchedAt = prefs.getLong(SERVER_FETCHED_PREF, 0L)
+            val due = ownRead || ownReadDue(serverLinked, fetchedAt, serverNeedsReauth, prefs.getLong(OWN_READ_PREF, 0L), now)
             if (!due) return pulled
+            if (!ownRead && !ownReadUrgent(serverLinked, fetchedAt, serverNeedsReauth, now)) {
+                // Only the 30-minute own-read rule: do not keep the spinner waiting for it.
+                schulnetzLog.info("open own-read deferred")
+                launchOwnRead(caller)
+                return pulled
+            }
             return runCatching { refreshSchulnetz(caller); true }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 schulnetzLog.error(error)
                 false
             } && pulled
+        }
+
+        /** Runs the phone's own read on the graph scope, so it goes on after the caller returned. */
+        private fun launchOwnRead(caller: String) {
+            scope.launch {
+                try {
+                    refreshSchulnetz(caller)
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    schulnetzLog.error(error)
+                }
+            }
         }
 
         internal suspend fun uploadFcmToken(token: String) {
@@ -2128,8 +2223,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val state = afterSilentAttempt(silentState(), outcome, now)
             if (outcome != SilentOutcome.BACKOFF) saveSilentState(state)
             signedOut = true
-            val alert = signInAlertDue(state, outcome, now)
-            schulnetzLog.info("silent login failed caller=$caller outcome=${outcome.name.lowercase()} failures=${state.failures} answered=${state.answeredFailures} prompts=${state.interactiveInRow} alert=$alert")
+            val serverConfirmed = serverConfirmsSignOut(prefs.getBoolean(SERVER_NEEDS_REAUTH_PREF, false), prefs.getString(SERVER_LAST_ERROR_PREF, "").orEmpty())
+            val alert = signInAlertDue(state, outcome, now, serverConfirmed)
+            schulnetzLog.info("silent login failed caller=$caller outcome=${outcome.name.lowercase()} failures=${state.failures} answered=${state.answeredFailures} prompts=${state.interactiveInRow} serverConfirmed=$serverConfirmed alert=$alert")
             if (alert) markLoginRequired()
         }
 
@@ -2155,6 +2251,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
                 .onSuccess { linked ->
                     link.value = linked.copy(needsReauth = false)
+                    prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, false).apply()
                     schulnetzLog.info("server sign-in renewed reason=$reason serverNeedsReauth=${linked.needsReauth}")
                 }
                 .onFailure { schulnetzLog.error(it) }
@@ -2210,7 +2307,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                                 if (auth != null) {
                                     prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).apply()
                                     runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
-                                        .onSuccess { link.value = it }
+                                        .onSuccess {
+                                            link.value = it
+                                            prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, it.linked && it.needsReauth).apply()
+                                        }
                                         .onFailure { schulnetzLog.error(it) }
                                 }
                                 refreshLocked("after-visible-login")
@@ -2362,7 +2462,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         fun setTamCalendarUrl(url: String): TamLinkResult = storeTamCalendarLink(url, baseUrl()) { secrets.put("tam-ics", it) }
 
         /** One TAM read with this connection's own cookies; nothing leaves the device. */
-        private suspend fun refreshTam() {
+        private suspend fun refreshTam(): Boolean {
             val previous = snapshot.value
             val root = baseUrl()
             val now = System.currentTimeMillis()
@@ -2395,12 +2495,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
             }
             NextLessonWidget.update(context)
+            return read.problem == TamProblem.NONE
         }
 
-        private suspend fun refreshLocally(previous: SchulnetzSnapshot) {
-            val stored = readLocalToken() ?: return
+        private suspend fun refreshLocally(previous: SchulnetzSnapshot): Boolean {
+            val stored = readLocalToken() ?: return false
             val lease = readLease()
-            val claimed = localRefreshLease(serverLinked = false, lease, deviceId(), System.currentTimeMillis()) ?: return
+            val claimed = localRefreshLease(serverLinked = false, lease, deviceId(), System.currentTimeMillis()) ?: return false
             writeLease(claimed)
             val access: SchulnetzTokens = try {
                 if (stored.accessToken.isNotBlank() && stored.accessExpiresAt > System.currentTimeMillis() + 30_000) {
@@ -2410,7 +2511,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
             } catch (_: Exception) {
                 link.value = link.value.copy(needsReauth = true, lastError = "reauth", reachable = false)
-                return
+                return false
             }
             writeLocalToken(stored.copy(refreshToken = access.refreshToken.ifBlank { stored.refreshToken }, accessToken = access.accessToken, accessExpiresAt = System.currentTimeMillis() + ((access.expiresInSeconds ?: 600) - 60) * 1000))
             val raw = client.fetchRaw(stored.baseUrl, access.accessToken, previous)
@@ -2454,6 +2555,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             publishSnapshot(previous, next, notifySettings())
             vault.write(sp(SNAPSHOT_VAULT_PATH), next.toNormalizedJson(withHistory = false).encodeToByteArray())
             engine.notifyLocalChange()
+            return true
         }
 
         /**
@@ -2769,3 +2871,6 @@ class DemoModeException : IllegalStateException("Demo-Modus: keine Verbindung zu
  */
 internal fun linkedOnStart(current: Boolean, tamSignedIn: Boolean, serverConfirmed: Boolean): Boolean =
     current || tamSignedIn || serverConfirmed
+
+/** What one refresh achieved: [dataOk] new or confirmed data arrived; [ownReadOk] the phone's own Schulnetz read returned a snapshot. */
+private class RefreshResult(val dataOk: Boolean, val ownReadOk: Boolean)

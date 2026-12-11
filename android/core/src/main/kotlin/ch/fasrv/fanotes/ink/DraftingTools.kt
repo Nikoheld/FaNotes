@@ -10,6 +10,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -198,6 +199,74 @@ fun sampleCompassArc(
         val angle = fromAngle + delta * (index.toDouble() / steps)
         DraftingSample(pose.x + cos(angle) * rx, pose.y + sin(angle) * ry)
     }
+}
+
+/** Largest gap, in pixels, between a guided pen stroke and the compass circle it runs along. */
+const val COMPASS_FILL_SAGITTA_PX = 0.1
+/** A sample this far off the circle is not on it (the pen came in from outside, or the page grew). */
+private const val COMPASS_FILL_ON_CIRCLE_MM = 0.25
+
+/** A point of [compassArcFill]: on the circle, [share] of the way from the first sample to the second. */
+data class CompassFillPoint(val x: Double, val y: Double, val share: Double)
+
+/**
+ * Points between two pen samples that both lie on the compass circle, along the arc. A fast pen sends
+ * samples far apart, and a straight segment between them is a chord inside the circle. Steps are fine
+ * enough that every chord's sagitta stays under [COMPASS_FILL_SAGITTA_PX] on the screen and on the source
+ * page. The shorter way round is taken, unless the gap is wider than 120° and [heading] (the sign of the
+ * previous step, see [compassTurnSign]) says the pen was going the other way. Returns the points strictly
+ * between the two samples; nothing when either is off the circle. Same rules as the desktop app.
+ */
+fun compassArcFill(
+    pose: DraftingPose,
+    fromX: Double,
+    fromY: Double,
+    toX: Double,
+    toY: Double,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    display: DraftingDisplay? = null,
+    heading: Int = 0,
+): List<CompassFillPoint> {
+    val radius = clampCompassRadius(pose.radiusMm)
+    val (rx, ry) = compassRadiiNorm(radius, sourceWidth, sourceHeight, display)
+    if (!(rx > 1e-9) || !(ry > 1e-9)) return emptyList()
+    fun off(x: Double, y: Double) =
+        abs(radiusMmBetween(pose.x, pose.y, x, y, sourceWidth, sourceHeight, display) - radius) > COMPASS_FILL_ON_CIRCLE_MM
+    if (off(fromX, fromY) || off(toX, toY)) return emptyList()
+    val fromAngle = atan2((fromY - pose.y) / ry, (fromX - pose.x) / rx)
+    var delta = shortestAngleDelta(fromAngle, atan2((toY - pose.y) / ry, (toX - pose.x) / rx))
+    if (heading != 0 && sign(delta).toInt() != heading.coerceIn(-1, 1) && abs(delta) > PI * 2 / 3) {
+        delta += heading.coerceIn(-1, 1) * PI * 2
+    }
+    val radiusPx = rx * max(sourceWidth, displaySize(sourceWidth, sourceHeight, display).width)
+    // Sagitta of a step θ is r·(1 − cos θ/2) ≈ r·θ²/8.
+    val stepRad = min(0.05, max(0.002, sqrt(8 * COMPASS_FILL_SAGITTA_PX / max(1e-6, radiusPx))))
+    val steps = ceil(abs(delta) / stepRad).toInt()
+    if (steps < 2) return emptyList()
+    return (1 until steps).map { index ->
+        val share = index.toDouble() / steps
+        val angle = fromAngle + delta * share
+        CompassFillPoint(pose.x + cos(angle) * rx, pose.y + sin(angle) * ry, share)
+    }
+}
+
+/** Sign of the turn from (beforeX, beforeY) to (fromX, fromY) around the needle: the way the pen is going. */
+fun compassTurnSign(
+    pose: DraftingPose,
+    beforeX: Double,
+    beforeY: Double,
+    fromX: Double,
+    fromY: Double,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    display: DraftingDisplay? = null,
+): Int {
+    val (rx, ry) = compassRadiiNorm(clampCompassRadius(pose.radiusMm), sourceWidth, sourceHeight, display)
+    if (!(rx > 1e-9) || !(ry > 1e-9)) return 0
+    val before = atan2((beforeY - pose.y) / ry, (beforeX - pose.x) / rx)
+    val from = atan2((fromY - pose.y) / ry, (fromX - pose.x) / rx)
+    return sign(shortestAngleDelta(before, from)).toInt()
 }
 
 fun sampleCompassCircle(

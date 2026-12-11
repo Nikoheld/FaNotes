@@ -169,6 +169,25 @@ class FanoteCompanionTest {
         assertTrue(model.graph.fanoteWorkspace.openPaths().isEmpty())
     }
 
+    /** A large background download reaches the phone's vault only whole and checked; a wrong one leaves the old file. */
+    @Test
+    fun theSyncWritesALargeDownloadOnlyWhenItIsIntact() {
+        val old = ByteArray(5_000) { 1 }
+        fixture.writeBytes("Docs/Big.pdf", old)
+        val model = fixture.model()
+        val host = model.graph.host()
+        val pdf = ByteArray(200_000) { (it % 97).toByte() }
+        val sha = ch.fasrv.fanotes.sync.sha256Hex(pdf)
+        val damaged = pdf.copyOf().also { it[100] = 7 }
+        val refused = runCatching { kotlinx.coroutines.runBlocking { host.writeVerified("Docs/Big.pdf", { damaged.inputStream() }, damaged.size.toLong(), sha, 1_000) } }
+        assertTrue(refused.isFailure)
+        assertArrayEquals(old, file("Docs/Big.pdf").readBytes())
+        val stat = kotlinx.coroutines.runBlocking { host.writeVerified("Docs/Big.pdf", { pdf.inputStream() }, pdf.size.toLong(), sha, 1_000) }
+        assertEquals(pdf.size.toLong(), stat.size)
+        assertArrayEquals(pdf, file("Docs/Big.pdf").readBytes())
+        assertTrue("no temp files stay", file("Docs").listFiles().orEmpty().all { it.name == "Big.pdf" })
+    }
+
     /** Desktop re-review 3: switching the flag on records when, so an undo after that is not converted again. */
     @Test
     fun switchingTheFlagOnRecordsWhenForTheUndoRule() {

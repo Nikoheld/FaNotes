@@ -6,11 +6,14 @@ import android.graphics.Path
 import ch.fasrv.fanotes.ink.ConstantStroke
 import ch.fasrv.fanotes.ink.GrainSegment
 import ch.fasrv.fanotes.ink.InkStroke
+import ch.fasrv.fanotes.ink.POLYGON_MITER_LIMIT
 import ch.fasrv.fanotes.ink.StrokeCommand
 import ch.fasrv.fanotes.ink.brushPasses
+import ch.fasrv.fanotes.ink.closedPolygonCorners
 import ch.fasrv.fanotes.ink.constantWidthStroke
 import ch.fasrv.fanotes.ink.pencilGrainSegmentRange
 import ch.fasrv.fanotes.ink.pencilGrainSegments
+import ch.fasrv.fanotes.ink.pressureWidth
 import ch.fasrv.fanotes.ink.strokeDotRadius
 
 /**
@@ -43,6 +46,33 @@ fun drawBrushPasses(
         return
     }
     val butt = stroke.brush == "highlighter" && !stroke.pressureEnabled
+    // A recognized triangle, square or rectangle drawn with the Textmarker: one closed path with mitred corners,
+    // no start/end caps meeting on a corner (as on the desktop).
+    val corners = if (stroke.brush == "highlighter" && stroke.purpose == "art") {
+        closedPolygonCorners(
+            DoubleArray(count) { stroke.x(it) * sourceWidth }.asList(),
+            DoubleArray(count) { stroke.y(it) * sourceHeight }.asList(),
+        )
+    } else {
+        null
+    }
+    if (corners != null) {
+        val path = polygonPath(corners, scale)
+        val lineWidth = pressureWidth(stroke.baseWidth, (stroke.pressure(0) + stroke.pressure(1)) / 2.0, stroke.pressureEnabled)
+        for (pass in brushPasses(stroke.brush)) {
+            val alpha = (baseAlpha * pass.alpha * 255.0).toInt().coerceIn(0, 255)
+            val passWidth = (lineWidth * pass.widthFactor * scale).toFloat()
+            drawStyled(canvas, paint, stroke.colorEffect, pageWidth, pageHeight, passWidth, alpha, Paint.Style.STROKE, Paint.Cap.BUTT) {
+                val previousMiter = paint.strokeMiter
+                paint.strokeJoin = Paint.Join.MITER
+                paint.strokeMiter = POLYGON_MITER_LIMIT.toFloat()
+                paint.strokeWidth = passWidth
+                canvas.drawPath(path, paint)
+                paint.strokeMiter = previousMiter
+            }
+        }
+        return
+    }
     for ((passIndex, pass) in brushPasses(stroke.brush).withIndex()) {
         val alpha = (baseAlpha * pass.alpha * 255.0).toInt().coerceIn(0, 255)
         if (stroke.pressureEnabled) {
@@ -125,7 +155,15 @@ private fun paintSegments(canvas: Canvas, paint: Paint, segments: List<GrainSegm
 /** True when [drawBrushPasses] paints [stroke] one segment at a time, so a slice of it can be painted alone. */
 fun paintsPerSegment(stroke: InkStroke): Boolean =
     stroke.pressureEnabled && stroke.pointCount >= 2 && stroke.symbolId == null && stroke.figurePaths.isEmpty() &&
-        stroke.brush != "spray" && stroke.brush != "marker" && stroke.brush != "calligraphy"
+        stroke.brush != "spray" && stroke.brush != "marker" && stroke.brush != "calligraphy" &&
+        !(stroke.brush == "highlighter" && isClosedPolygon(stroke))
+
+/** A recognized straight-edged figure; the sheet size only scales the closing tolerance. */
+private fun isClosedPolygon(stroke: InkStroke): Boolean =
+    closedPolygonCorners(
+        DoubleArray(stroke.pointCount) { stroke.x(it) * 1000.0 }.asList(),
+        DoubleArray(stroke.pointCount) { stroke.y(it) * 1000.0 }.asList(),
+    ) != null
 
 /**
  * Grain segments [first]..[last] of every pass, as [drawBrushPasses] computes them for a per-segment stroke

@@ -100,4 +100,45 @@ class DraftingToolsTest {
         val padded = keepPoseOnGrownPage(DraftingKind.COMPASS, pose, 900.0, 1273.0, 1100.0, 1273.0, 200.0, 0.0)
         assertEquals(650.0, padded.x * 1100.0, 1e-6)
     }
+
+    /** A fast pen on the compass: the gap between two samples is filled along the arc, never as a chord. */
+    @Test
+    fun fastPenGapsOnTheCompassFollowTheArc() {
+        val w = 900.0
+        val h = 1273.0
+        val display = DraftingDisplay(w, h)
+        val pose = DraftingPose(0.5, 0.4, 0.0, radiusMm = 35.0)
+        val (rx, ry) = compassRadiiNorm(35.0, w, h, display)
+        fun at(degrees: Double) = DraftingSample(pose.x + kotlin.math.cos(Math.toRadians(degrees)) * rx, pose.y + kotlin.math.sin(Math.toRadians(degrees)) * ry)
+        fun heading(x: Double, y: Double) = Math.toDegrees(kotlin.math.atan2((y - pose.y) / ry, (x - pose.x) / rx))
+        val radiusPx = rx * w
+        fun sweep(fromDeg: Double, toDeg: Double, expected: Double, turn: Int = 0) {
+            val from = at(fromDeg)
+            val to = at(toDeg)
+            val fill = compassArcFill(pose, from.x, from.y, to.x, to.y, w, h, display, turn)
+            val path = listOf(from.x to from.y) + fill.map { it.x to it.y } + listOf(to.x to to.y)
+            var total = 0.0
+            for (k in 1 until path.size) {
+                var delta = heading(path[k].first, path[k].second) - heading(path[k - 1].first, path[k - 1].second)
+                while (delta > 180) delta -= 360
+                while (delta < -180) delta += 360
+                total += delta
+                val sagitta = radiusPx * (1 - kotlin.math.cos(Math.toRadians(abs(delta) / 2)))
+                assertTrue(sagitta < 0.1, "chord sagitta $sagitta px from $fromDeg to $toDeg")
+                assertEquals(1.0, kotlin.math.hypot((path[k].first - pose.x) / rx, (path[k].second - pose.y) / ry), 1e-9)
+            }
+            assertEquals(expected, total, 1e-6)
+        }
+        sweep(10.0, 50.0, 40.0)
+        sweep(170.0, -170.0, 20.0)
+        sweep(350.0, 20.0, 30.0)
+        sweep(0.0, -150.0, 210.0, turn = 1)
+        sweep(0.0, -150.0, -150.0)
+        val a = at(30.0)
+        val b = at(40.0)
+        assertEquals(1, compassTurnSign(pose, a.x, a.y, b.x, b.y, w, h, display))
+        val c = at(10.2)
+        assertTrue(compassArcFill(pose, at(10.0).x, at(10.0).y, c.x, c.y, w, h, display).isEmpty())
+        assertTrue(compassArcFill(pose, pose.x + rx * 1.2, pose.y, b.x, b.y, w, h, display).isEmpty())
+    }
 }
