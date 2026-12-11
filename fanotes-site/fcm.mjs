@@ -60,6 +60,8 @@ const COLLAPSE_KEY = {
   reauth: 'kanti-reauth',
   // The reminder shares the sign-in slot: a later "expired" replaces it.
   'reauth-soon': 'kanti-reauth',
+  // The server asks the phone again to repair its sign-in: its own slot, so it never replaces a waiting "reauth" or sync.
+  heal: 'kanti-heal',
   test: 'kanti-test',
   sync: 'kanti-sync',
   // Live commute updates for the widget: their own slot, so they never replace a pending sync push.

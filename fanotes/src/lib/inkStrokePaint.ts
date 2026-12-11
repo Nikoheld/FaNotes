@@ -284,6 +284,60 @@ export const inkInteriorPull = (smoothing: number, legPx: number, nibPx: number)
   return Math.min(wanted, (nibPx * 0.35) / legPx)
 }
 
+/**
+ * Join of a recognized straight-edged figure painted with the marker or the
+ * Textmarker: a mitred corner as a broad nib leaves it. Corners sharper than
+ * about 49° fall back to a bevel, so the tip never reaches past
+ * `INK_POLYGON_MITER_LIMIT / 2` line widths from the vertex.
+ */
+export const INK_POLYGON_MITER_LIMIT = 2.4
+/** A turn at least this sharp is a corner of a recognized figure. */
+const POLYGON_CORNER_MIN_TURN = (25 * Math.PI) / 180
+/** Samples along an edge of a recognized figure turn less than this. */
+const POLYGON_EDGE_MAX_TURN = (2 * Math.PI) / 180
+
+/**
+ * Corners of a closed figure made only of straight edges — the triangle,
+ * square and rectangle that shape recognition stores — in bitmap px, or null.
+ * The figure ends exactly on its first sample and every sample between two
+ * corners is collinear; a freehand stroke, an open line, and a circle or
+ * ellipse (a small turn at every sample) are never matched. Nothing is
+ * stored: old notes with such figures get the clean corners too.
+ */
+export const inkClosedPolygonCorners = (
+  points: ReadonlyArray<{ x: number; y: number }>,
+  width: number,
+  height: number,
+): Array<{ x: number; y: number }> | null => {
+  if (points.length < 4) return null
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (Math.hypot((last.x - first.x) * width, (last.y - first.y) * height) > 0.5) return null
+  const ring: Array<{ x: number; y: number }> = []
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const x = points[index].x * width
+    const y = points[index].y * height
+    const previous = ring[ring.length - 1]
+    if (previous && Math.hypot(x - previous.x, y - previous.y) < 1e-6) continue
+    ring.push({ x, y })
+  }
+  if (ring.length < 3) return null
+  const corners: Array<{ x: number; y: number }> = []
+  for (let index = 0; index < ring.length; index += 1) {
+    const a = ring[(index + ring.length - 1) % ring.length]
+    const b = ring[index]
+    const c = ring[(index + 1) % ring.length]
+    const inX = b.x - a.x
+    const inY = b.y - a.y
+    const outX = c.x - b.x
+    const outY = c.y - b.y
+    const turn = Math.abs(Math.atan2(inX * outY - inY * outX, inX * outX + inY * outY))
+    if (turn >= POLYGON_CORNER_MIN_TURN) corners.push(b)
+    else if (turn > POLYGON_EDGE_MAX_TURN) return null
+  }
+  return corners.length >= 3 && corners.length <= 8 ? corners : null
+}
+
 export const pressureWidth = (stroke: { baseWidth: number; pressureEnabled?: boolean }, pressure: number) => {
   if (!stroke.pressureEnabled) return stroke.baseWidth
   return stroke.baseWidth * (0.4 + Math.max(0.08, pressure) * 1.12)
@@ -361,7 +415,11 @@ export const inkStrokePaintMargin = (
   }
   const widest = inkStrokeBitmapWidth(stroke, 1, scale) * 1.5
   const glow = stroke.colorEffect === 'neon' ? Math.max(4, stroke.baseWidth * scale * .85) * 2 : 0
-  return widest / 2 + glow + 2
+  // A recognized figure's mitred corner reaches past the round nib.
+  const miter = stroke.purpose === 'art' && markerBrush(stroke.brush ?? '')
+    ? inkStrokeBitmapWidth(stroke, 1, scale) * INK_POLYGON_MITER_LIMIT / 2
+    : 0
+  return Math.max(widest / 2, miter) + glow + 2
 }
 
 /** Page-bitmap box, inclusive of the outer painted pixel. */
@@ -839,7 +897,10 @@ export const drawInkStroke = (
   }
   // The stored stroke keeps the lift hook (recognition). A paint of the
   // current end leaves that hook out, once: the shortened view does not trim again.
-  if (trimLiftHook && endSegment >= stroke.points.length && stroke.points.length > 1 && !stroke.symbolPaths?.length) {
+  const polygon = markerBrush(inkBrushOf(stroke)) && !stroke.symbolPaths?.length && startSegment <= 1 && endSegment >= stroke.points.length
+    ? inkClosedPolygonCorners(stroke.points, width, height)
+    : null
+  if (trimLiftHook && !polygon && endSegment >= stroke.points.length && stroke.points.length > 1 && !stroke.symbolPaths?.length) {
     const last = stroke.points[stroke.points.length - 1]
     const nib = inkStrokeBitmapWidth(stroke, last.pressure ?? 0.5, scale)
     const keep = inkQuickTurnKeep(stroke.points, width, height, nib)
@@ -1092,6 +1153,25 @@ export const drawInkStroke = (
   }
 
   /**
+   * A recognized triangle, square or rectangle: one closed path through its
+   * corners with a mitred join. Painted as separate legs, the figure started
+   * and ended on a corner with two caps (a notch on the butt-capped
+   * Textmarker) and every other corner was a round blob or a fillet.
+   */
+  const paintPolygonPath = (target: InkPaintContext, corners: ReadonlyArray<{ x: number; y: number }>, widthFactor: number, alpha: number) => {
+    target.globalAlpha = alpha
+    target.lineWidth = segmentWidth(1, widthFactor)
+    target.lineJoin = 'miter'
+    target.miterLimit = INK_POLYGON_MITER_LIMIT
+    target.beginPath()
+    target.moveTo(corners[0].x, corners[0].y)
+    for (let index = 1; index < corners.length; index += 1) target.lineTo(corners[index].x, corners[index].y)
+    target.closePath()
+    target.stroke()
+    noteInkSegments(stroke.points.length - 1)
+  }
+
+  /**
    * Marker centerline. A quadratic fillet sits inside each corner and the
    * stroke ends on the last sample. The old last-segment control kept going
    * in the previous direction, so a turn ballooned past the nib and then
@@ -1237,6 +1317,8 @@ export const drawInkStroke = (
         for (let index = firstSegment; index < lastSegment; index += 1) {
           calligraphyNib(scratch, stroke.points[index - 1], stroke.points[index])
         }
+      } else if (polygon) {
+        paintPolygonPath(scratch, polygon, pass.widthFactor, 1)
       } else if (brush === 'marker') {
         paintMarkerStroke(scratch, 1)
       } else if (constantWidth) {
@@ -1261,6 +1343,10 @@ export const drawInkStroke = (
       for (let index = firstSegment; index < lastSegment; index += 1) {
         calligraphySegment(stroke.points[index - 1], stroke.points[index])
       }
+      return
+    }
+    if (polygon) {
+      paintPolygonPath(context, polygon, pass.widthFactor, alpha)
       return
     }
     if (brush === 'marker') {

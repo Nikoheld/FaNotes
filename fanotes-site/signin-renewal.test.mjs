@@ -79,11 +79,11 @@ test('a signed-out web link is tried again hourly with its stored cookies, told 
     const before = state.calls.length
     assert.equal((await runtime.pollAccount(guest.accountId)).skipped, true)
     assert.equal(state.calls.length, before)
-    // An hour later it tries again; still failing, nobody is told twice.
+    // An hour later it tries again; still failing, nobody is told twice (the phone is only asked, silently, to repair it).
     state.clock += SIGN_IN_RETRY_MS
     await runtime.pollAccount(guest.accountId)
     assert.ok(state.calls.length > before)
-    assert.deepEqual(state.sent, ['reauth'])
+    assert.deepEqual(state.sent, ['reauth', 'heal'])
     // Microsoft signs in again: the next retry reads, and the next lost sign-in would be told again.
     microsoftOk = true
     state.clock += SIGN_IN_RETRY_MS

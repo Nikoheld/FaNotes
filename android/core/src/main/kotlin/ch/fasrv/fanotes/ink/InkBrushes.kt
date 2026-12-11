@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes.ink
 
+import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -129,6 +131,44 @@ fun markerCenterline(
     }
     commands += MarkerCommand.Line(x[to], y[to])
     return commands
+}
+
+/** Join limit of a recognized straight-edged marker figure, `INK_POLYGON_MITER_LIMIT` in `inkStrokePaint.ts`. */
+const val POLYGON_MITER_LIMIT = 2.4
+private const val POLYGON_CORNER_MIN_TURN = 25.0 * Math.PI / 180.0
+private const val POLYGON_EDGE_MAX_TURN = 2.0 * Math.PI / 180.0
+
+/**
+ * Corners (page pixels) of a closed figure made only of straight edges — the triangle, square and rectangle that
+ * desktop shape recognition stores — or null. Matches `inkClosedPolygonCorners` in `inkStrokePaint.ts`: the figure
+ * ends exactly on its first sample and every sample between two corners is collinear, so freehand ink, lines,
+ * circles and ellipses are never matched. Such a figure is painted as one closed path with mitred corners.
+ */
+fun closedPolygonCorners(x: List<Double>, y: List<Double>): List<Pair<Double, Double>>? {
+    if (x.size < 4 || y.size != x.size) return null
+    if (hypot(x.last() - x[0], y.last() - y[0]) > 0.5) return null
+    val rx = ArrayList<Double>(x.size)
+    val ry = ArrayList<Double>(x.size)
+    for (index in 0 until x.size - 1) {
+        if (rx.isNotEmpty() && hypot(x[index] - rx.last(), y[index] - ry.last()) < 1e-6) continue
+        rx += x[index]
+        ry += y[index]
+    }
+    val n = rx.size
+    if (n < 3) return null
+    val corners = ArrayList<Pair<Double, Double>>()
+    for (index in 0 until n) {
+        val a = (index + n - 1) % n
+        val c = (index + 1) % n
+        val inX = rx[index] - rx[a]
+        val inY = ry[index] - ry[a]
+        val outX = rx[c] - rx[index]
+        val outY = ry[c] - ry[index]
+        val turn = abs(atan2(inX * outY - inY * outX, inX * outX + inY * outY))
+        if (turn >= POLYGON_CORNER_MIN_TURN) corners += rx[index] to ry[index]
+        else if (turn > POLYGON_EDGE_MAX_TURN) return null
+    }
+    return if (corners.size in 3..8) corners else null
 }
 
 /** Slant of the desktop broad nib, −0.22π. */
