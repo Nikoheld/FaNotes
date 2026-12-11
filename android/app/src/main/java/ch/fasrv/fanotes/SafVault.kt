@@ -17,6 +17,8 @@ import ch.fasrv.fanotes.vault.StagedDocumentTarget
 import ch.fasrv.fanotes.vault.StagedSwapJournal
 import ch.fasrv.fanotes.vault.recoverStaged
 import ch.fasrv.fanotes.vault.StagedWrite
+import ch.fasrv.fanotes.vault.StagingDocuments
+import ch.fasrv.fanotes.vault.isStagingDocumentName
 import ch.fasrv.fanotes.vault.stagedDocumentName
 import ch.fasrv.fanotes.vault.writeStaged
 
@@ -166,12 +168,18 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         val normal = normalize(path)
         recoverWrites()
         recoverSwaps()
-        val outcome = synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
-            val name = normal.substringAfterLast('/')
-            val parentPath = normal.substringBeforeLast('/', "")
-            if (parentPath.isNotEmpty()) mkdir(parentPath)
-            val parent = if (parentPath.isEmpty()) root else locate(parentPath, create = false) ?: throw java.io.IOException("Could not create the folder of $path")
-            writeStaged(DocumentStagedTarget(parent, name, normal), open, size, sha256)
+        // Marked as in use before its staging document exists, so a sweep of the folder never removes it mid-write.
+        val inUse = StagingDocuments.begin(tree.toString(), normal.substringBeforeLast('/', ""), normal.substringAfterLast('/'))
+        val outcome = try {
+            synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
+                val name = normal.substringAfterLast('/')
+                val parentPath = normal.substringBeforeLast('/', "")
+                if (parentPath.isNotEmpty()) mkdir(parentPath)
+                val parent = if (parentPath.isEmpty()) root else locate(parentPath, create = false) ?: throw java.io.IOException("Could not create the folder of $path")
+                writeStaged(DocumentStagedTarget(parent, name, normal), open, size, sha256)
+            }
+        } finally {
+            StagingDocuments.end(inUse)
         }
         if (outcome == StagedWrite.WRITTEN) return
         if (size > SAF_DOWNLOAD_IN_MEMORY_BYTES) throw java.io.IOException("This folder cannot take $path safely (no rename); it stays on the server.")
@@ -393,7 +401,24 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     override fun walkFiles(): List<VaultEntry> {
         recoverWrites()
         recoverSwaps()
-        return documents.walkFiles()
+        return sweepStaging(documents.walkFiles())
+    }
+
+    /**
+     * A process killed while a download streamed into its staging document left it behind before any swap was
+     * recorded, so [recoverSwaps] never sees it. Every walk (each sync cycle's scan, the first one after a vault switch)
+     * removes staging documents no write is using ([StagingDocuments]). Backups (`.fanotes-previous-*`) are never
+     * touched here: only [recoverStaged] renames one back, and never deletes one whose target is missing.
+     */
+    private fun sweepStaging(entries: List<VaultEntry>): List<VaultEntry> {
+        val orphans = entries.filter { !it.directory && isStagingDocumentName(it.path.substringAfterLast('/')) }
+        if (orphans.isEmpty()) return entries
+        val removed = StagingDocuments.sweep(tree.toString(), orphans.map { it.path }) { path ->
+            // Looked up by name now, not by the listing's id: a staging document renamed to its target is never hit.
+            val file = locate(path, create = false)
+            file != null && file.isFile && isStagingDocumentName(file.name.orEmpty()) && file.delete()
+        }
+        return if (removed.isEmpty()) entries else entries.filter { it.path !in removed }
     }
 
     private fun locate(path: String, create: Boolean): DocumentFile? =
