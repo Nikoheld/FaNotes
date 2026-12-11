@@ -1,0 +1,30 @@
+package ch.fasrv.fanotes.companion
+
+import android.app.Application
+import org.junit.Test
+import org.robolectric.annotation.Config
+
+/**
+ * Screenshots of the redesigned Planer (Tag, Woche, Aufgaben) on the demo week: light, dark and large text.
+ * Run with android/scripts/redesign-shots.sh <out> --tests '*PlannerShot*'.
+ */
+abstract class PlannerShotBase(suffix: String) : RedesignShotBase(suffix) {
+    @Test fun day() = shot("planer-tag", dark = false) { it.selectNav("planner"); it.planWeek = false }
+    @Test fun dayDark() = shot("planer-tag", dark = true) { it.selectNav("planner"); it.planWeek = false }
+    @Test fun dayLarge() = shot("planer-tag", dark = false, fontScale = 1.3f) { it.selectNav("planner"); it.planWeek = false }
+    @Test fun week() = shot("planer-woche", dark = false) { it.selectNav("planner"); it.planWeek = true }
+    @Test fun weekDark() = shot("planer-woche", dark = true) { it.selectNav("planner"); it.planWeek = true }
+    @Test fun weekLarge() = shot("planer-woche", dark = false, fontScale = 1.3f) { it.selectNav("planner"); it.planWeek = true }
+    @Test fun tasks() = shot("planer-aufgaben", dark = false) { it.selectNav("planner"); it.plannerTasks = true }
+    @Test fun tasksDark() = shot("planer-aufgaben", dark = true) { it.selectNav("planner"); it.plannerTasks = true }
+    @Test fun tasksLarge() = shot("planer-aufgaben", dark = false, fontScale = 1.3f) { it.selectNav("planner"); it.plannerTasks = true }
+}
+
+@Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h879dp-xhdpi")
+class PlannerShotTest : PlannerShotBase("")
+
+@Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h2400dp-xhdpi")
+class PlannerShotFullTest : PlannerShotBase("-full")
+
+@Config(sdk = [34], application = Application::class, qualifiers = "w360dp-h780dp-xhdpi")
+class PlannerShotSmallTest : PlannerShotBase("-small")

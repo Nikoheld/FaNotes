@@ -992,6 +992,53 @@
     <string name="calendar_week_short">Week %1$d</string>
     <string name="seg_day">Day</string>
     <string name="seg_week">Week</string>
+    <string name="plan_hero_today">Today · %1$s</string>
+    <string name="plan_lesson_in">Lesson %1$d in %2$d min</string>
+    <string name="plan_lesson_in_hours">Lesson %1$d in %2$d h</string>
+    <string name="plan_lesson_running">Lesson %1$d · %2$d min left</string>
+    <plurals name="plan_lessons_span">
+        <item quantity="one">%1$d lesson · %2$s</item>
+        <item quantity="other">%1$d lessons · %2$s</item>
+    </plurals>
+    <plurals name="plan_chip_lessons">
+        <item quantity="one">%1$d lesson</item>
+        <item quantity="other">%1$d lessons</item>
+    </plurals>
+    <plurals name="plan_chip_substitutions">
+        <item quantity="one">%1$d substitution</item>
+        <item quantity="other">%1$d substitutions</item>
+    </plurals>
+    <plurals name="plan_chip_cancelled">
+        <item quantity="one">%1$d cancelled</item>
+        <item quantity="other">%1$d cancelled</item>
+    </plurals>
+    <plurals name="plan_chip_changed">
+        <item quantity="one">%1$d change</item>
+        <item quantity="other">%1$d changes</item>
+    </plurals>
+    <plurals name="plan_chip_exams">
+        <item quantity="one">%1$d exam</item>
+        <item quantity="other">%1$d exams</item>
+    </plurals>
+    <plurals name="plan_chip_tasks_due">
+        <item quantity="one">%1$d task due</item>
+        <item quantity="other">%1$d tasks due</item>
+    </plurals>
+    <plurals name="plan_chip_tasks">
+        <item quantity="one">%1$d task</item>
+        <item quantity="other">%1$d tasks</item>
+    </plurals>
+    <string name="plan_week_hero">This week · Week %1$d</string>
+    <plurals name="plan_school_days_left">
+        <item quantity="one">%1$d school day left</item>
+        <item quantity="other">%1$d school days left</item>
+    </plurals>
+    <string name="plan_tasks_tab_open">%1$s, %2$d open</string>
+    <string name="plan_open_day">%1$s, open day</string>
+    <string name="plan_lunch_gap">Lunch · %1$s</string>
+    <string name="plan_vacation_from">%1$s from %2$s</string>
+    <string name="plan_vacation_span">%1$s to %2$s · school resumes %3$s</string>
+    <string name="plan_week_range">%1$s–%2$s</string>
     <string name="free_period">Free · %1$s</string>
     <string name="minutes_short">%1$d min</string>
     <string name="now_marker">Now, %1$s</string>

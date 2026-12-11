@@ -1008,6 +1008,53 @@
     <string name="calendar_week_short">Sett. %1$d</string>
     <string name="seg_day">Giorno</string>
     <string name="seg_week">Settimana</string>
+    <string name="plan_hero_today">Oggi · %1$s</string>
+    <string name="plan_lesson_in">Lezione %1$d tra %2$d min</string>
+    <string name="plan_lesson_in_hours">Lezione %1$d tra %2$d h</string>
+    <string name="plan_lesson_running">Lezione %1$d · ancora %2$d min</string>
+    <plurals name="plan_lessons_span">
+        <item quantity="one">%1$d lezione · %2$s</item>
+        <item quantity="other">%1$d lezioni · %2$s</item>
+    </plurals>
+    <plurals name="plan_chip_lessons">
+        <item quantity="one">%1$d lezione</item>
+        <item quantity="other">%1$d lezioni</item>
+    </plurals>
+    <plurals name="plan_chip_substitutions">
+        <item quantity="one">%1$d supplenza</item>
+        <item quantity="other">%1$d supplenze</item>
+    </plurals>
+    <plurals name="plan_chip_cancelled">
+        <item quantity="one">%1$d annullata</item>
+        <item quantity="other">%1$d annullate</item>
+    </plurals>
+    <plurals name="plan_chip_changed">
+        <item quantity="one">%1$d modifica</item>
+        <item quantity="other">%1$d modifiche</item>
+    </plurals>
+    <plurals name="plan_chip_exams">
+        <item quantity="one">%1$d verifica</item>
+        <item quantity="other">%1$d verifiche</item>
+    </plurals>
+    <plurals name="plan_chip_tasks_due">
+        <item quantity="one">%1$d compito in scadenza</item>
+        <item quantity="other">%1$d compiti in scadenza</item>
+    </plurals>
+    <plurals name="plan_chip_tasks">
+        <item quantity="one">%1$d compito</item>
+        <item quantity="other">%1$d compiti</item>
+    </plurals>
+    <string name="plan_week_hero">Questa settimana · sett. %1$d</string>
+    <plurals name="plan_school_days_left">
+        <item quantity="one">ancora %1$d giorno di scuola</item>
+        <item quantity="other">ancora %1$d giorni di scuola</item>
+    </plurals>
+    <string name="plan_tasks_tab_open">%1$s, %2$d aperti</string>
+    <string name="plan_open_day">%1$s, apri il giorno</string>
+    <string name="plan_lunch_gap">Pausa pranzo · %1$s</string>
+    <string name="plan_vacation_from">%1$s da %2$s</string>
+    <string name="plan_vacation_span">%1$s al %2$s · scuola dal %3$s</string>
+    <string name="plan_week_range">%1$s–%2$s</string>
     <string name="free_period">Libero · %1$s</string>
     <string name="minutes_short">%1$d min</string>
     <string name="now_marker">Ora, %1$s</string>
