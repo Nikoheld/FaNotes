@@ -570,3 +570,430 @@ export const buildLongWorksheetPdf = async (pages = 30) => {
 }
 
 export const PDF_FORM_FIXTURES = ['worksheet', 'negative', 'acroform', 'scan']
+
+// ---- Tables and fields that are not fully enclosed (scripts/fixtures/pdf-form/tables.pdf) ---------------------
+//
+// One page per case (the page-break case has two). Every expected field carries its `case`, so precision and
+// recall are measured per case. Cells are the rectangles of the grid a person sees, open sides closed with the
+// table's extent; for tables without vertical lines the columns are where the header and the aligned text put them
+// (the text sits 6 pt inside its column).
+
+/** Path operators for many short pieces in one path (dots, dashes drawn one by one, broken corners). */
+const pieces = (sheet, list, { width = 0.6, gray = 0.15, round = false } = {}) => {
+  const ops = [op('q'), op('G', gray), op('w', width), ...(round ? [op('J', 1)] : [])]
+  for (const [x0, y0, x1, y1] of list) ops.push(op('m', x0, sheet.y(y0)), op('l', x1, sheet.y(y1)))
+  ops.push(op('S'), op('Q'))
+  sheet.page.pushOperators(...ops)
+}
+/** A dotted rule drawn as dots: zero-length strokes with round caps. */
+const dotted = (sheet, x0, y, x1, pitch = 3) => {
+  const list = []
+  for (let x = x0; x <= x1 + 0.01; x += pitch) list.push([x, y, x, y])
+  pieces(sheet, list, { width: 0.9, gray: 0.25, round: true })
+}
+const dottedVertical = (sheet, x, y0, y1, pitch = 3) => {
+  const list = []
+  for (let y = y0; y <= y1 + 0.01; y += pitch) list.push([x, y, x, y])
+  pieces(sheet, list, { width: 0.9, gray: 0.25, round: true })
+}
+/** A dashed rule drawn as separate segments (not with a dash pattern). */
+const dashed = (sheet, x0, y0, x1, y1, on = 4, off = 3) => {
+  const list = []
+  const length = Math.hypot(x1 - x0, y1 - y0)
+  for (let at = 0; at < length; at += on + off) {
+    const end = Math.min(length, at + on)
+    list.push([x0 + ((x1 - x0) * at) / length, y0 + ((y1 - y0) * at) / length, x0 + ((x1 - x0) * end) / length, y0 + ((y1 - y0) * end) / length])
+  }
+  pieces(sheet, list, { width: 0.6, gray: 0.2 })
+}
+/** A rule drawn with a dash pattern (d operator). */
+const patterned = (sheet, x0, y0, x1, y1, pattern = [3, 2]) => {
+  sheet.page.pushOperators(op('q'), op('G', 0.2), op('w', 0.6), PDFOperator.of('d', [sheet.doc.context.obj(pattern), num(0)]), op('m', x0, sheet.y(y0)), op('l', x1, sheet.y(y1)), op('S'), op('Q'))
+}
+
+const columnStarts = (x, widths) => widths.reduce((list, width) => [...list, list[list.length - 1] + width], [x])
+
+/**
+ * Text in a grid and the empty cells expected. `rows` holds one array of strings per row (null or '' = empty),
+ * `edges` the x positions of the column borders, `tops` the y positions of the row borders.
+ */
+const fillGrid = (sheet, edges, tops, rows, { headRows = 1, size = 10, expectEmpty = true } = {}) => {
+  rows.forEach((row, rowIndex) => {
+    row.forEach((value, col) => {
+      const x = edges[col]; const top = tops[rowIndex]; const w = edges[col + 1] - x; const h = tops[rowIndex + 1] - top
+      if (value) sheet.text(x + 6, top + h / 2 + size * 0.36, value, size, { bold: rowIndex < headRows })
+      else if (expectEmpty) sheet.expect('cell', x, top, w, h)
+    })
+  })
+}
+
+/** Rules only: a measurement table with a rule over and under the head and under every row, no vertical line. */
+const drawRulesOnly = (sheet) => {
+  sheet.text(56, 70, 'Messprotokoll: Fallversuch', 16, { bold: true })
+  sheet.prose(56, 98, 483, 'Lass die Kugel fünfmal aus verschiedenen Höhen fallen und trage die Messwerte ein.')
+  const edges = columnStarts(56, [70, 130, 130, 153])
+  const tops = [130, 154, 180, 206, 232, 258, 284]
+  for (const [index, y] of tops.entries()) sheet.rule(56, y, 539, 'stroke', index === 0 || index === 1 || index === tops.length - 1 ? 1 : 0.4)
+  fillGrid(sheet, edges, tops, [['Nr.', 'Höhe (m)', 'Zeit (s)', 'Bemerkung'], ['1', '0,5', '', ''], ['2', '1,0', '', ''], ['3', '1,5', '', ''], ['4', '', '', ''], ['5', '', '', '']])
+}
+
+/** Open sides: inner borders only, no frame around the table. */
+const drawOpenSides = (sheet) => {
+  sheet.text(56, 70, 'Stundenplan ergänzen', 16, { bold: true })
+  const edges = columnStarts(56, [80, 100, 100, 100, 100])
+  const tops = [110, 134, 160, 186, 212]
+  for (const y of tops.slice(1, -1)) sheet.rule(edges[0], y, edges[edges.length - 1], 'stroke', 0.6)
+  for (const x of edges.slice(1, -1)) sheet.vertical(x, tops[0], tops[tops.length - 1], 0.6)
+  fillGrid(sheet, edges, tops, [['Zeit', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag'], ['08:00', 'Mathematik', '', 'Deutsch', ''], ['09:00', '', 'Englisch', '', ''], ['10:15', 'Sport', '', '', 'Musik']])
+  // A second table that is open on the right and at the bottom only.
+  sheet.text(56, 270, 'Einkaufsliste', 12, { bold: true })
+  const e2 = columnStarts(56, [120, 90, 90])
+  const t2 = [284, 308, 332, 356, 380]
+  for (const y of t2.slice(0, -1)) sheet.rule(e2[0], y, e2[e2.length - 1], 'stroke', 0.6)
+  for (const x of e2.slice(0, -1)) sheet.vertical(x, t2[0], t2[t2.length - 1], 0.6)
+  fillGrid(sheet, e2, t2, [['Artikel', 'Menge', 'Preis'], ['Äpfel', '2 kg', ''], ['Brot', '', ''], ['Milch', '1 l', '']])
+}
+
+/** Head in another line style: thick rule over it, a double rule under it, thin grey body rules, borders only in the body. */
+const drawHeaderStyle = (sheet) => {
+  sheet.text(56, 70, 'Wetterbeobachtung', 16, { bold: true })
+  const edges = columnStarts(56, [90, 120, 120, 153])
+  const tops = [110, 136, 164, 190, 216, 242]
+  sheet.rule(56, tops[0], 539, 'stroke', 1.8, 0.05)
+  sheet.rule(56, tops[1] - 1.2, 539, 'stroke', 0.5, 0.05)
+  sheet.rule(56, tops[1] + 1.2, 539, 'stroke', 0.5, 0.05)
+  for (const y of tops.slice(2, -1)) sheet.rule(56, y, 539, 'stroke', 0.3, 0.55)
+  sheet.rule(56, tops[tops.length - 1], 539, 'stroke', 1.8, 0.05)
+  for (const x of edges.slice(1, -1)) sheet.vertical(x, tops[1] + 1.2, tops[tops.length - 1], 0.3, 0.55)
+  const rows = [['Tag', 'Temperatur', 'Niederschlag', 'Wolken'], ['Montag', '12 °C', '', ''], ['Dienstag', '', '', 'bedeckt'], ['Mittwoch', '', '0 mm', ''], ['Donnerstag', '', '', '']]
+  rows.forEach((row, rowIndex) => row.forEach((value, col) => {
+    const x = edges[col]; const w = edges[col + 1] - x
+    const top = rowIndex === 1 ? tops[1] + 1.2 : tops[rowIndex]; const bottom = rowIndex === 0 ? tops[1] - 1.2 : tops[rowIndex + 1]
+    if (value) sheet.text(x + 6, (top + bottom) / 2 + 3.6, value, 10, { bold: rowIndex === 0 })
+    else sheet.expect('cell', x, top, w, bottom - top)
+  }))
+}
+
+/** Dotted and dashed rules: dots and dashes drawn one by one, and a dash pattern. */
+const drawDotted = (sheet) => {
+  sheet.text(56, 70, 'Gepunktete Tabellen', 16, { bold: true })
+  // A: frame solid, inner rows dotted, inner columns dashed (separate segments).
+  const edges = columnStarts(56, [110, 120, 120])
+  const tops = [100, 124, 150, 176, 202]
+  sheet.box(edges[0], tops[0], edges[edges.length - 1] - edges[0], tops[tops.length - 1] - tops[0], 're', 0.7)
+  for (const y of tops.slice(1, -1)) dotted(sheet, edges[0] + 1.5, y, edges[edges.length - 1] - 1.5)
+  for (const x of edges.slice(1, -1)) dashed(sheet, x, tops[0], x, tops[tops.length - 1])
+  fillGrid(sheet, edges, tops, [['Wort', 'Silben', 'Wortart'], ['Haus', '', ''], ['laufen', '', ''], ['schön', '', '']])
+  // B: everything dotted, columns too.
+  const e2 = columnStarts(56, [140, 140])
+  const t2 = [250, 274, 300, 326]
+  for (const y of t2) dotted(sheet, e2[0], y, e2[e2.length - 1])
+  for (const x of e2) dottedVertical(sheet, x, t2[0], t2[t2.length - 1])
+  fillGrid(sheet, e2, t2, [['Einzahl', 'Mehrzahl'], ['der Baum', ''], ['', 'die Hände']])
+  // C: a dash pattern on every border.
+  const e3 = columnStarts(56, [120, 160])
+  const t3 = [370, 394, 420, 446]
+  for (const y of t3) patterned(sheet, e3[0], y, e3[e3.length - 1], y)
+  for (const x of e3) patterned(sheet, x, t3[0], x, t3[t3.length - 1])
+  fillGrid(sheet, e3, t3, [['Land', 'Hauptstadt'], ['Schweiz', ''], ['Italien', '']])
+}
+
+/** Columns kept apart only by white space: every cell has its own rule under it, with a gap to the next one. */
+const drawWhitespace = (sheet) => {
+  sheet.text(56, 70, 'Verben konjugieren', 16, { bold: true })
+  const columns = [[56, 196], [206, 366], [376, 539]]
+  const tops = [100, 124, 148, 172, 196, 220]
+  const head = ['Person', 'Präsens', 'Präteritum']
+  head.forEach((value, col) => sheet.text(columns[col][0] + 6, tops[0] - 6, value, 10, { bold: true }))
+  for (const y of tops) for (const [x0, x1] of columns) sheet.rule(x0, y, x1, 'stroke', 0.5)
+  const rows = [['ich', 'gehe', ''], ['du', '', ''], ['er/sie/es', '', 'ging'], ['wir', '', ''], ['ihr', '', '']]
+  rows.forEach((row, rowIndex) => row.forEach((value, col) => {
+    const [x0, x1] = columns[col]; const top = tops[rowIndex]; const bottom = tops[rowIndex + 1]
+    if (value) sheet.text(x0 + 6, bottom - 6, value, 10)
+    else sheet.expect('cell', x0, top, x1 - x0, bottom - top)
+  }))
+}
+
+/** Lines that do not quite meet: every border stops 2 to 3 pt short of the ones it should touch. */
+const drawGaps = (sheet) => {
+  sheet.text(56, 70, 'Umrechnen', 16, { bold: true })
+  const edges = columnStarts(56, [120, 120, 120])
+  const tops = [100, 126, 152, 178, 204]
+  const list = []
+  for (const y of tops) list.push([edges[0] + 3, y, edges[edges.length - 1] - 3, y])
+  for (const x of edges) for (let row = 0; row + 1 < tops.length; row += 1) list.push([x, tops[row] + 2.5, x, tops[row + 1] - 2.5])
+  pieces(sheet, list, { width: 0.7 })
+  fillGrid(sheet, edges, tops, [['Meter', 'Zentimeter', 'Millimeter'], ['1 m', '', ''], ['', '250 cm', ''], ['', '', '75 mm']])
+  // One box with open corners.
+  sheet.text(56, 262, 'Rechnung:')
+  pieces(sheet, [[124, 246, 380, 246], [124, 300, 380, 300], [121.5, 248.5, 121.5, 297.5], [382.5, 248.5, 382.5, 297.5]], { width: 0.7 })
+  sheet.expect('box', 121.5, 246, 261, 54)
+}
+
+/** A table that runs over a page break: open at the foot of the first page and at the head of the second. */
+const drawPageBreakA = (sheet) => {
+  sheet.text(56, 70, 'Lesetagebuch', 16, { bold: true })
+  sheet.prose(56, 100, 483, `${LOREM2} ${LOREM} ${LOREM2} ${LOREM}`)
+  const edges = columnStarts(56, [90, 230, 163])
+  const tops = [640, 664, 690, 716, 742, 768, 794]
+  for (const y of tops.slice(0, -1)) sheet.rule(56, y, 539, 'stroke', 0.7)
+  for (const x of edges) sheet.vertical(x, tops[0], tops[tops.length - 1], 0.7)
+  fillGrid(sheet, edges, tops, [['Datum', 'Kapitel', 'Seiten'], ['3. März', '', ''], ['4. März', '', ''], ['5. März', '', ''], ['6. März', '', ''], ['7. März', '', '']])
+}
+const drawPageBreakB = (sheet) => {
+  const edges = columnStarts(56, [90, 230, 163])
+  const tops = [56, 82, 108, 134]
+  for (const y of tops.slice(1)) sheet.rule(56, y, 539, 'stroke', 0.7)
+  for (const x of edges) sheet.vertical(x, tops[0], tops[tops.length - 1], 0.7)
+  fillGrid(sheet, edges, tops, [['8. März', '', ''], ['9. März', '', ''], ['10. März', '', '']], { headRows: 0 })
+  sheet.prose(56, 180, 483, LOREM)
+}
+
+/** Answer lines after a label, drawn as vector strokes: plain, as thin filled bars, with a dash pattern. */
+const drawUnderlines = (sheet) => {
+  sheet.text(56, 70, 'Kopfrechnen', 16, { bold: true })
+  const tasks = ['12 + 19 =', '7 · 8 =', '144 : 12 =', '35 - 17 =', '6 · 9 =', '81 : 9 =']
+  tasks.forEach((task, index) => {
+    const col = index % 2; const row = Math.floor(index / 2)
+    const x = 56 + col * 250; const y = 110 + row * 34
+    const width = sheet.text(x, y, task, 12)
+    const start = x + width + 6
+    const mode = index % 3 === 0 ? 'stroke' : index % 3 === 1 ? 'fill' : 'stroke'
+    if (index % 3 === 2) patterned(sheet, start, y + 2, start + 90, y + 2, [2, 2])
+    else sheet.rule(start, y + 2, start + 90, mode, 0.7)
+    sheet.expectLine(start, y + 2, start + 90)
+  })
+  const label = sheet.text(56, 250, 'Name:')
+  sheet.rule(56 + label + 6, 252, 300, 'stroke', 0.6)
+  sheet.expectLine(56 + label + 6, 252, 300)
+}
+
+/** Underscores typed as text: a form line, several blanks on one line, spaced underscores. */
+const drawUnderscoreText = (sheet) => {
+  const { fonts } = sheet
+  sheet.text(56, 70, 'Steckbrief', 16, { bold: true })
+  const blanks = (baseline, parts, size = 11) => {
+    let x = 56
+    for (const part of parts) {
+      if (typeof part === 'string') { x += fonts.regular.widthOfTextAtSize(part, size); continue }
+      const value = '_'.repeat(part)
+      const width = fonts.regular.widthOfTextAtSize(value, size)
+      sheet.expectLine(x, baseline + size * 0.1, x + width, 13, { source: 'text' })
+      x += width
+    }
+    sheet.text(56, baseline, parts.map((part) => (typeof part === 'string' ? part : '_'.repeat(part))).join(''), size)
+  }
+  blanks(110, ['Vorname: ', 22, '   Nachname: ', 22])
+  blanks(140, ['Geburtstag: ', 14, '   Wohnort: ', 26])
+  blanks(170, ['Lieblingsfach: ', 30])
+  blanks(200, ['Hobbys: ', 50])
+}
+
+/** Check boxes: rectangles, four separate strokes, thin filled bars, and the ballot box character of a font. */
+const drawCheckboxes = (sheet) => {
+  sheet.text(56, 70, 'Umfrage', 16, { bold: true })
+  sheet.text(56, 100, 'Wie kommst du zur Schule?')
+  let x = 56
+  for (const [index, label] of ['zu Fuss', 'Velo', 'Bus', 'Auto'].entries()) {
+    const mode = ['re', 'segments', 'fill', 'path'][index]
+    sheet.box(x, 112, 10, 10, mode, 0.8)
+    sheet.expect('checkbox', x, 112, 10, 10)
+    x += 16 + sheet.text(x + 16, 121, label) + 26
+  }
+  sheet.text(56, 160, 'Was isst du am liebsten?')
+  if (sheet.fonts.ballot) {
+    ;['Pizza', 'Pasta', 'Salat'].forEach((label, index) => {
+      const baseline = 182 + index * 20
+      sheet.page.drawText('☐', { x: 56, y: sheet.y(baseline), size: 12, font: sheet.fonts.ballot })
+      sheet.text(72, baseline, label)
+    })
+  }
+  // The ballot box glyph: 0.09 to 0.81 em wide, baseline to 0.73 em high.
+  ;[0, 1, 2].forEach((index) => sheet.expect('checkbox', 56 + 12 * 0.0898, 182 + index * 20 - 12 * 0.729, 12 * 0.717, 12 * 0.729))
+}
+
+/** Boxes drawn as four separate lines, corners overshooting or open. */
+const drawFourLines = (sheet) => {
+  sheet.text(56, 70, 'Zeichne und begründe', 16, { bold: true })
+  sheet.text(56, 100, '1. Zeichne ein Dreieck.')
+  pieces(sheet, [[54, 112, 541, 112], [54, 262, 541, 262], [56, 110, 56, 264], [539, 110, 539, 264]], { width: 0.8 })
+  sheet.expect('box', 56, 112, 483, 150)
+  sheet.text(56, 300, 'Resultat:')
+  pieces(sheet, [[120, 286, 300, 286], [120, 312, 300, 312], [120, 286, 120, 312], [300, 286, 300, 312]], { width: 0.8 })
+  sheet.expect('box', 120, 286, 180, 26)
+}
+
+/** Everything from thin filled rectangles, as Word writes borders: a table and a box. */
+const drawThinRects = (sheet) => {
+  sheet.text(56, 70, 'Wochenplan', 16, { bold: true })
+  const edges = columnStarts(56, [100, 140, 140])
+  const tops = [100, 124, 150, 176]
+  for (const y of tops) sheet.rule(edges[0], y, edges[edges.length - 1], 'fill', 0.75)
+  for (const x of edges) sheet.filled(x - 0.375, tops[0], 0.75, tops[tops.length - 1] - tops[0], 0.15)
+  fillGrid(sheet, edges, tops, [['Fach', 'Aufgabe', 'Erledigt am'], ['Deutsch', 'Seite 12', ''], ['Mathematik', '', '']])
+  sheet.text(56, 230, 'Notiz:')
+  sheet.box(110, 214, 250, 26, 'fill', 0.75)
+  sheet.expect('box', 110, 214, 250, 26)
+}
+
+/** Swiss worksheet: a Lückentext with blanks as underscores in the text and as drawn rules. */
+const drawLueckentext = (sheet) => {
+  const { fonts } = sheet
+  sheet.text(56, 70, 'Lückentext: Die Schweiz', 16, { bold: true })
+  sheet.text(56, 96, 'Setze die passenden Wörter ein.', 11)
+  // Word bank in a frame: print, not a field.
+  sheet.box(56, 108, 483, 28, 're', 0.6)
+  sheet.text(64, 126, 'Bern · vier · Kantone · Alpen · Rhein · Genf', 11)
+  const size = 11
+  const lines = [
+    ['Die Schweiz hat ', 12, ' Landessprachen und 26 ', 14, '.'],
+    ['Die Bundesstadt heisst ', 14, ', die zweitgrösste Stadt der Romandie ist ', 10, '.'],
+    ['Mehr als die Hälfte des Landes liegt in den ', 14, '.'],
+    ['Der ', 12, ' fliesst bei Basel aus der Schweiz.'],
+  ]
+  lines.forEach((parts, index) => {
+    const baseline = 170 + index * 28
+    let x = 56
+    for (const part of parts) {
+      if (typeof part === 'string') { x += fonts.regular.widthOfTextAtSize(part, size); continue }
+      const width = fonts.regular.widthOfTextAtSize('_'.repeat(part), size)
+      sheet.expectLine(x, baseline + size * 0.1, x + width, 13, { source: 'text' })
+      x += width
+    }
+    sheet.text(56, baseline, parts.map((part) => (typeof part === 'string' ? part : '_'.repeat(part))).join(''), size)
+  })
+  // Blanks as drawn rules inside a sentence.
+  const lead = sheet.text(56, 300, 'Der höchste Berg ist die ')
+  sheet.rule(56 + lead + 2, 302, 56 + lead + 92, 'stroke', 0.6)
+  sheet.expectLine(56 + lead + 2, 302, 56 + lead + 92)
+  sheet.text(56 + lead + 96, 300, 'mit 4634 Metern.')
+}
+
+/** Swiss worksheet: a Wertetabelle (x | y) with no frame, only the rule between the rows and the column borders. */
+const drawWertetabelle = (sheet) => {
+  sheet.text(56, 70, 'Funktionen: Wertetabelle', 16, { bold: true })
+  sheet.text(56, 96, 'Fülle die Wertetabelle für y = 2x + 1 aus.')
+  const edges = columnStarts(56, [44, 52, 52, 52, 52, 52, 52, 52])
+  const tops = [112, 138, 164]
+  sheet.rule(edges[0], tops[1], edges[edges.length - 1], 'stroke', 0.8)
+  for (const [index, x] of edges.slice(1, -1).entries()) sheet.vertical(x, tops[0], tops[2], index === 0 ? 1.2 : 0.6)
+  const xs = ['-3', '-2', '-1', '0', '1', '2', '3']
+  sheet.text(edges[0] + 16, 129, 'x', 11, { bold: true })
+  sheet.text(edges[0] + 16, 155, 'y', 11, { bold: true })
+  xs.forEach((value, index) => {
+    sheet.text(edges[index + 1] + 20, 129, value, 11)
+    if (index === 3) sheet.text(edges[index + 1] + 22, 155, '1', 11)
+    else sheet.expect('cell', edges[index + 1], tops[1], edges[index + 2] - edges[index + 1], tops[2] - tops[1])
+  })
+  // A second one standing upright (two columns), open at the top and bottom.
+  sheet.text(56, 220, 'Und für y = x²:')
+  const e2 = columnStarts(56, [50, 60])
+  const t2 = columnStarts(236, [24, 24, 24, 24, 24])
+  sheet.vertical(e2[1], t2[0], t2[t2.length - 1], 0.8)
+  for (const y of t2.slice(1, -1)) sheet.rule(e2[0], y, e2[2], 'stroke', 0.6)
+  ;[['x', 'y'], ['-1', ''], ['0', '?'], ['1', ''], ['2', '?']].forEach((row, rowIndex) => row.forEach((value, col) => {
+    const top = t2[rowIndex]
+    if (value) sheet.text(e2[col] + 20, top + 16, value, 11, { bold: rowIndex === 0 })
+    // A question mark alone is a placeholder: the cell is still to be filled in.
+    if (!value || value === '?') sheet.expect('cell', e2[col], top, e2[col + 1] - e2[col], 24)
+  }))
+}
+
+/** Swiss worksheet: a Vokabeltabelle with rules under the rows only. */
+const drawVokabeln = (sheet) => {
+  sheet.text(56, 70, 'Vocabulaire: La maison', 16, { bold: true })
+  const edges = columnStarts(56, [180, 180, 123])
+  const tops = [100, 124, 148, 172, 196, 220, 244, 268]
+  for (const [index, y] of tops.entries()) sheet.rule(56, y, 539, 'stroke', index <= 1 ? 0.9 : 0.4)
+  fillGrid(sheet, edges, tops, [
+    ['Deutsch', 'Français', 'Geschlecht'],
+    ['das Haus', '', ''],
+    ['die Küche', '', ''],
+    ['', 'la chambre', ''],
+    ['das Fenster', '', ''],
+    ['', 'la porte', ''],
+    ['der Garten', '', ''],
+  ])
+}
+
+/** Swiss worksheet: multiple choice with a check box before every answer. */
+const drawMultipleChoice = (sheet) => {
+  sheet.text(56, 70, 'Multiple Choice: Gewässer', 16, { bold: true })
+  const questions = [
+    ['1. Welcher See ist der grösste ganz in der Schweiz?', ['Neuenburgersee', 'Zürichsee', 'Vierwaldstättersee']],
+    ['2. In welches Meer fliesst der Rhein?', ['Nordsee', 'Mittelmeer', 'Schwarzes Meer']],
+    ['3. Welcher Fluss entspringt am Rhonegletscher?', ['Aare', 'Rhone', 'Inn']],
+  ]
+  let y = 104
+  for (const [question, answers] of questions) {
+    sheet.text(56, y, question, 11, { bold: true })
+    y += 20
+    for (const answer of answers) {
+      sheet.box(70, y - 9, 9, 9, 're', 0.7)
+      sheet.expect('checkbox', 70, y - 9, 9, 9)
+      sheet.text(86, y, answer)
+      y += 18
+    }
+    y += 14
+  }
+}
+
+/** What must not turn into table cells: ruled paper, a glossary with every cell filled, a line chart, a contents table. */
+const drawDecoys = (sheet) => {
+  sheet.text(56, 70, 'Was keine Tabelle zum Ausfüllen ist', 16, { bold: true })
+  // Ruled paper under a question: one lined answer area, not cells.
+  sheet.text(56, 100, '1. Beschreibe deinen Schulweg.')
+  const gap = 24
+  for (let index = 0; index < 5; index += 1) sheet.rule(56, 130 + index * gap, 539, 'stroke', 0.5, 0.35)
+  sheet.expect('lines', 56, 130 - gap * 0.8, 483, gap * 0.8 + gap * 4, { lineCount: 5, lineGap: gap / sheet.height, baseline: 130 / sheet.height })
+  // A glossary with rules only, every cell filled.
+  const tops = [270, 292, 314, 336, 358]
+  for (const y of tops) sheet.rule(56, y, 539, 'stroke', 0.5)
+  ;[['Begriff', 'Erklärung'], ['Kanton', 'Gliedstaat der Schweiz'], ['Gemeinde', 'Kleinste politische Einheit'], ['Bund', 'Die Eidgenossenschaft als Ganzes']]
+    .forEach((row, rowIndex) => row.forEach((value, col) => sheet.text(62 + col * 160, tops[rowIndex] + 15, value, 10, { bold: rowIndex === 0 })))
+  // A line chart: grid lines across, a slanted curve through every band, labels outside.
+  const cx = 90; const cy = 420; const cw = 400; const ch = 160
+  for (let index = 0; index <= 4; index += 1) {
+    sheet.rule(cx, cy + index * 40, cx + cw, 'stroke', index === 4 ? 0.9 : 0.3, index === 4 ? 0.1 : 0.6)
+    sheet.text(cx - 24, cy + index * 40 + 3, String(40 - index * 10), 9)
+  }
+  const points = [[0, 150], [80, 110], [160, 125], [240, 60], [320, 40], [400, 12]]
+  sheet.page.pushOperators(op('q'), op('G', 0.1), op('w', 1.2), op('m', cx + points[0][0], sheet.y(cy + points[0][1])), ...points.slice(1).map(([x, y]) => op('l', cx + x, sheet.y(cy + y))), op('S'), op('Q'))
+  ;['2019', '2020', '2021', '2022', '2023', '2024'].forEach((value, index) => sheet.text(cx + index * 80 - 10, cy + ch + 16, value, 9))
+  // A contents table with rules, page numbers right.
+  const t2 = [640, 660, 680, 700]
+  for (const y of t2) sheet.rule(56, y, 539, 'stroke', 0.4)
+  ;[['1', 'Die Kantone', '4'], ['2', 'Die Gemeinden', '9'], ['3', 'Der Bund', '15']].forEach((row, rowIndex) => {
+    sheet.text(62, t2[rowIndex] + 15, row[0], 10)
+    sheet.text(90, t2[rowIndex] + 15, row[1], 10)
+    sheet.text(520, t2[rowIndex] + 15, row[2], 10)
+  })
+}
+
+export const PDF_FORM_TABLE_CASES = [
+  ['rules-only', drawRulesOnly], ['open-sides', drawOpenSides], ['header-style', drawHeaderStyle], ['dotted', drawDotted],
+  ['whitespace', drawWhitespace], ['gaps', drawGaps], ['page-break', drawPageBreakA], ['page-break', drawPageBreakB],
+  ['underline', drawUnderlines], ['underscore-text', drawUnderscoreText], ['checkbox', drawCheckboxes], ['four-lines', drawFourLines],
+  ['thin-rects', drawThinRects], ['lueckentext', drawLueckentext], ['wertetabelle', drawWertetabelle], ['vokabeltabelle', drawVokabeln],
+  ['multiple-choice', drawMultipleChoice], ['decoys', drawDecoys],
+]
+
+/**
+ * The table and open-field corpus. `ballotFont` (bytes of a TrueType font with U+2610, e.g. DejaVu Sans) draws
+ * the ballot box characters; without it they are left out of the PDF but still listed (expected only).
+ */
+export const buildTablesPdf = async ({ ballotFont = null } = {}) => {
+  const { doc, fonts } = await newDoc('Tabellen und offene Felder')
+  if (ballotFont) {
+    const fontkit = (await import('@pdf-lib/fontkit')).default
+    doc.registerFontkit(fontkit)
+    fonts.ballot = await doc.embedFont(ballotFont, { subset: true })
+  }
+  const expected = []
+  PDF_FORM_TABLE_CASES.forEach(([name, draw], index) => {
+    const sheet = new Sheet(doc, fonts)
+    draw(sheet)
+    for (const field of sheet.finish()) expected.push({ page: index + 1, case: name, source: 'vector', ...field })
+  })
+  return { bytes: await doc.save({ useObjectStreams: false }), expected }
+}

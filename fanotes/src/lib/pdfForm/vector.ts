@@ -109,6 +109,14 @@ const fallbackAdvance = (char: string): number => {
   return 0.52
 }
 
+/**
+ * Empty check boxes typed as characters: ballot box, white squares, the shadowed squares of Zapf Dingbats, and the
+ * private-use codes Wingdings boxes come out as (U+F06F, U+F071, U+F0A8). Ticked ones (☑, ☒) are already filled in.
+ */
+const BALLOT = new Set(['☐', '□', '▢', '◻', '⬜', '❏', '❐', '❑', '❒', '\uF06F', '\uF071', '\uF0A8'])
+
+const PLACEHOLDER = /^\s*(?:\?|…|\.{2,3})\s*$/u
+
 const LEADER = /_{3,}|(?:_ ){3,}_?|[.…]{4,}|(?:\. ){4,}\.?/gu
 
 export type VectorGeometry = PageGeometry & {
@@ -122,6 +130,7 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   const ink = new Occupancy(width, height)
   const h: HSegment[] = []
   const v: VSegment[] = []
+  const boxes: NonNullable<PageGeometry['boxes']> = []
   let overflow = false
   let scanLike = false
   const base = Array.from(input.base).slice(0, 6) as Matrix
@@ -334,6 +343,8 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   for (const item of input.text) {
     const str = typeof item.str === 'string' ? item.str : ''
     if (!str.trim() || !(item.width > 0)) continue
+    // A lone question mark or ellipsis (a table cell "?") is a placeholder: the place is still blank.
+    if (PLACEHOLDER.test(str)) continue
     const t = item.transform
     const [ox, oy] = applyMatrix(base, Number(t[4]), Number(t[5]))
     const alongLength = Math.hypot(Number(t[0]), Number(t[1])) || 1
@@ -364,6 +375,13 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
       while (to > from && !chars[to - 1].trim()) to -= 1
       if (to > from) ink.markText(ox + offsets[from], oy - size * 0.72, ox + offsets[to], oy + size * 0.12)
     }
+    chars.forEach((char, index) => {
+      if (!BALLOT.has(char) || boxes.length >= 400) return
+      // The square of a ballot box is about 0.72 em, centred in its advance, standing on the baseline.
+      const side = size * 0.72
+      const middle = ox + (offsets[index] + offsets[index + 1]) / 2
+      boxes.push({ x0: middle - side / 2, y0: oy - side, x1: middle + side / 2, y1: oy })
+    })
     let cursor = 0
     LEADER.lastIndex = 0
     for (let match = LEADER.exec(str); match; match = LEADER.exec(str)) {
@@ -387,5 +405,5 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   heights.sort((left, right) => left - right)
   const textHeight = heights.length ? Math.max(6, Math.min(24, heights[Math.floor(heights.length / 2)])) : 11
 
-  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow }
+  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow, boxes }
 }

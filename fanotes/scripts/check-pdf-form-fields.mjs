@@ -143,6 +143,30 @@ try {
   assert.equal(comb.acro.name, 'plz')
   assert.ok(!acroform.fields.some((field) => field.acro?.name === 'kundennummer'), 'a read-only widget is not offered')
 
+  // Tables that are not fully enclosed and other fields that are easy to miss (one page per case, see
+  // PDF_FORM_TABLE_CASES): precision and recall per case. Before the open-table pass (2026-12) recall was 0 % for
+  // rules-only, whitespace, gaps, Wertetabelle and Vokabeltabelle, 20 % dotted, 36 % open-sides, 57 % checkbox,
+  // 67 % header-style, 71 % underline, 75 % page-break; precision 0 % whitespace, 33 % decoys, 83 % underline.
+  const tables = await detect('tables')
+  const caseOfPage = new Map(expected.tables.map((field) => [field.page, field.case]))
+  const tableFloors = {
+    'rules-only': [1, 1], 'open-sides': [1, 1], 'header-style': [1, 1], dotted: [1, 1], whitespace: [1, 1], gaps: [1, 1],
+    'page-break': [1, 1], underline: [1, 1], 'underscore-text': [1, 1], checkbox: [1, 1], 'four-lines': [1, 1], 'thin-rects': [1, 1],
+    lueckentext: [1, 1], wertetabelle: [1, 1], vokabeltabelle: [1, 1], 'multiple-choice': [1, 1], decoys: [1, 1],
+  }
+  for (const [name, [leastPrecision, leastRecall]] of Object.entries(tableFloors)) {
+    const caseScore = score(`tables/${name}`, expected.tables.filter((field) => field.case === name), tables.fields.filter((field) => caseOfPage.get(field.page) === name))
+    if (process.env.PDF_FORM_REPORT_ONLY === '1') continue
+    assert.ok(caseScore.precision >= leastPrecision, `tables/${name}: precision ${caseScore.precision}`)
+    assert.ok(caseScore.recall >= leastRecall, `tables/${name}: recall ${caseScore.recall}`)
+  }
+  // Every cell of an open table reads like the cells of a closed one: in rows, left to right (Tab order).
+  {
+    const cells = tables.fields.filter((field) => field.page === 1 && field.kind === 'cell')
+    const sorted = [...cells].sort((a, b) => a.view.y - b.view.y || a.view.x - b.view.x)
+    assert.deepEqual(cells.map((field) => `${field.view.x}:${field.view.y}`), sorted.map((field) => `${field.view.x}:${field.view.y}`), 'open-table cells come row by row')
+  }
+
   // The scan: one JPEG, no text, no vectors. The bitmap reader has to find the fields.
   const scan = await detect('scan')
   assert.deepEqual(scan.fields, [], 'a scan has no vector fields')
@@ -179,7 +203,7 @@ try {
   const builders = await import(pathToFileURL(join(root, 'scripts/lib/pdf-form-fixtures.mjs')).href)
   const round = (value) => (typeof value === 'number' ? Math.round(value * 1e5) / 1e5 : value)
   const tidy = (list) => JSON.parse(JSON.stringify(list, (_key, value) => round(value)))
-  for (const [name, build] of [['worksheet', builders.buildWorksheetPdf], ['negative', builders.buildNegativePdf], ['acroform', builders.buildAcroFormPdf]]) {
+  for (const [name, build] of [['worksheet', builders.buildWorksheetPdf], ['negative', builders.buildNegativePdf], ['acroform', builders.buildAcroFormPdf], ['tables', builders.buildTablesPdf]]) {
     assert.deepEqual(tidy((await build()).expected), expected[name], `${name}: expected.json is out of date (run scripts/make-pdf-form-fixtures.mjs)`)
   }
 

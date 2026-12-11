@@ -4,7 +4,8 @@
 // screenshot: the typed letters stand on the rule), Tab and Enter walk through the fields, a check box is ticked
 // and unticked, a comb takes one character per box, the pen never loses a press to a field, the text tool snaps
 // to a field, everything is still there after a restart and in the exported PDF, and a 30 page PDF is read in the
-// worker without holding up the window.
+// worker without holding up the window. An open table (rules under the rows only): a cell takes text at its height and
+// Tab walks the cells row by row.
 // Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -53,6 +54,17 @@ const linkedLine = expected.worksheet.find((field) => field.page === 1 && field.
   })
   first.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(link)]))
   fs.writeFileSync(path.join(profile.vault, 'Verlinkt.pdf'), await doc.save({ useObjectStreams: false }))
+}
+
+// An open table: the Vokabeltabelle page of the tables fixture (rules under the rows only, no vertical line).
+const VOCAB_PAGE = expected.tables.find((field) => field.case === 'vokabeltabelle').page
+{
+  const { PDFDocument } = await import('pdf-lib')
+  const source = await PDFDocument.load(fs.readFileSync(path.join(fixtures, 'tables.pdf')))
+  const doc = await PDFDocument.create()
+  const [copied] = await doc.copyPages(source, [VOCAB_PAGE - 1])
+  doc.addPage(copied)
+  fs.writeFileSync(path.join(profile.vault, 'Vokabeln.pdf'), await doc.save({ useObjectStreams: false }))
 }
 
 const toggle = (page) => page.locator('.pdf-note-toolbar button[aria-label="Formularfelder"]')
@@ -384,6 +396,32 @@ try {
       await document.loadingTask.destroy()
     }
   }
+
+  // ---- an open table: cells without vertical lines are fields; type, Tab along the row, then on to the next row ----------
+  await openPdf(page, 'Vokabeln', 1)
+  const vocab = await waitFields(page, 1, 30_000)
+  const wantVocab = expected.tables.filter((field) => field.page === VOCAB_PAGE)
+  ok('open table: every empty cell is offered', vocab.filter((field) => field.kind === 'cell').length === wantVocab.length, `${vocab.length} of ${wantVocab.length}`)
+  const vocabCells = vocab.filter((field) => field.kind === 'cell').sort((a, b) => a.top - b.top || a.left - b.left)
+  const [cellOne, cellTwo, cellThree] = vocabCells
+  await page.mouse.move(centre(cellOne).x, centre(cellOne).y)
+  await until(() => ghost(page), 'ghost over a cell of the open table', 5000)
+  await page.mouse.click(centre(cellOne).x, centre(cellOne).y)
+  const inCell = await until(async () => { const list = await formBoxes(page); return list.length === 1 && list[0].focused ? list[0] : null }, 'a box in the cell', 5000)
+  await page.keyboard.type('la maison')
+  const typedCell = (await formBoxes(page)).find((box) => box.value === 'la maison')
+  ok('open table: the box fills its cell', Math.abs(inCell.left - cellOne.left) < 4 && inCell.width <= cellOne.width + 1 && inCell.width >= cellOne.width * 0.8, `${inCell.left.toFixed(1)}/${inCell.width.toFixed(1)} vs ${cellOne.left.toFixed(1)}/${cellOne.width.toFixed(1)}`)
+  ok('open table: the text fits the cell height', Boolean(typedCell) && typedCell.top >= cellOne.top - 1 && typedCell.top + typedCell.height <= cellOne.top + cellOne.height + 1 && typedCell.fontSize <= cellOne.height * 0.8, `${typedCell?.fontSize.toFixed(1)} px in ${cellOne.height.toFixed(1)} px`)
+  await page.keyboard.press('Tab')
+  const nextCell = await until(async () => (await formBoxes(page)).find((box) => box.focused && box.value === ''), 'Tab to the next cell', 5000)
+  ok('open table: Tab goes to the next cell of the row', Math.abs(nextCell.left - cellTwo.left) < 4 && Math.abs(nextCell.top - inCell.top) < 2, `${nextCell.left.toFixed(1)} vs ${cellTwo.left.toFixed(1)}`)
+  await page.keyboard.type('f')
+  await page.keyboard.press('Tab')
+  const rowTwo = await until(async () => (await formBoxes(page)).find((box) => box.focused && box.value === ''), 'Tab to the next row', 5000)
+  ok('open table: after the last cell of a row Tab goes on in the next row', Math.abs(rowTwo.left - cellThree.left) < 4 && rowTwo.top > inCell.top + cellOne.height * 0.6, `${rowTwo.left.toFixed(1)}/${rowTwo.top.toFixed(1)} vs ${cellThree.left.toFixed(1)}/${cellThree.top.toFixed(1)}`)
+  await page.keyboard.press('Escape')
+  await page.mouse.move(5, 5)
+  await sleep(400)
 
   // ---- a document without writing places offers nothing -------------------------------------------------------------------
   await openPdf(page, 'Skript', 3)
