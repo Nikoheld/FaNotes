@@ -5592,6 +5592,12 @@ export default function App({ startupBootstrap }: AppProps) {
     remapDocInputModes(from, to)
     remapSavedPdfTurns(from, to)
     setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
+    // An open web page (.html) follows its file like a note tab does.
+    setHtmlTabs((current) => current.some((tab) => remapPath(tab.path, from, to) !== null) ? current.map((tab) => {
+      const next = remapPath(tab.path, from, to)
+      return next === null ? tab : { path: next, title: tab.title === fileName(tab.path) ? fileName(next) : tab.title }
+    }) : current)
+    setHtmlActivePath((current) => (current ? remapPath(current, from, to) ?? current : current))
     const nextHistory = remapNoteHistory(noteHistoryRef.current, from, to)
     noteHistoryRef.current = nextHistory
     setNoteHistory(nextHistory)
@@ -5606,6 +5612,10 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const forgetWorkspacePaths = useCallback((path: string) => {
     setSplitPath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
+    // A trashed web page closes its tab.
+    const gone = (entry: string) => entry === path || entry.startsWith(`${path}/`)
+    setHtmlTabs((current) => current.some((tab) => gone(tab.path)) ? current.filter((tab) => !gone(tab.path)) : current)
+    setHtmlActivePath((current) => (current && gone(current) ? null : current))
     const nextHistory = forgetNoteHistory(noteHistoryRef.current, path)
     noteHistoryRef.current = nextHistory
     setNoteHistory(nextHistory)
@@ -9221,11 +9231,13 @@ export default function App({ startupBootstrap }: AppProps) {
     const takeHtmlFiles = (data: DataTransfer | null, event: Event) => {
       const pages = [...(data?.files ?? [])].filter((file) => /\.html?$/iu.test(file.name))
       if (!pages.length || !window.fanotes.htmlFile || !window.fanotes.importDroppedFile) return false
+      // Pictures, PDFs and other files in the same drop carry on to the normal handlers below.
+      const hasOthers = [...(data?.files ?? [])].length > pages.length
       event.preventDefault()
-      event.stopPropagation()
+      if (!hasOthers) event.stopPropagation()
       const active = activePathRef.current
       void importDroppedFilesRef.current(pages, active && active.includes('/') ? active.slice(0, active.lastIndexOf('/')) : '')
-      return true
+      return !hasOthers
     }
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return

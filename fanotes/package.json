@@ -673,9 +673,6 @@
         "AppImage"
       ],
       "category": "Education;Office",
-      "mimeTypes": [
-        "text/html"
-      ],
       "icon": "build/icons",
       "executableName": "fanotes",
       "syncDesktopName": true,
