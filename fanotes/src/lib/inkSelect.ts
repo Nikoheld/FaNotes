@@ -1,4 +1,5 @@
 import { clampProxyShift, proxyBoundsOf } from './inkDragProxy'
+import { resizeInkStamp, type StampBox, type StampLike } from './inkStamp'
 import {
   pixelsOf,
   planInkPieces,
@@ -6,6 +7,10 @@ import {
   type InkPiece,
   type InkPieceStroke,
 } from './inkPieces'
+
+type EditablePoint = { x: number; y: number }
+
+type EditableStroke = { points: EditablePoint[] }
 
 export type InkSelectRect = {
   x: number
@@ -220,9 +225,15 @@ export const takeInkSelection = <T extends InkPieceStroke>(
   return { strokes: next, indexes }
 }
 
-export const boundsOfInkIndexes = <T extends InkPieceStroke>(
+/**
+ * The selection box around the strokes at `indexes`.
+ * `extentOf` gives the drawn box of a stroke that is drawn away from its points (a stamp: a figure or symbol is
+ * one point with a size, see lib/inkStamp); the box covers that drawing, not only the point.
+ */
+export const boundsOfInkIndexes = <T extends EditableStroke>(
   strokes: readonly T[],
   indexes: readonly number[],
+  extentOf?: (stroke: T) => StampBox | null,
 ): InkSelectRect | null => {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
@@ -231,6 +242,13 @@ export const boundsOfInkIndexes = <T extends InkPieceStroke>(
   for (const index of indexes) {
     const stroke = strokes[index]
     if (!stroke) continue
+    const extent = extentOf?.(stroke)
+    if (extent) {
+      minX = Math.min(minX, extent.minX)
+      minY = Math.min(minY, extent.minY)
+      maxX = Math.max(maxX, extent.maxX)
+      maxY = Math.max(maxY, extent.maxY)
+    }
     for (const point of stroke.points) {
       minX = Math.min(minX, point.x)
       minY = Math.min(minY, point.y)
@@ -249,9 +267,6 @@ export const boundsOfInkIndexes = <T extends InkPieceStroke>(
   }
 }
 
-type EditablePoint = { x: number; y: number }
-
-type EditableStroke = { points: EditablePoint[] }
 
 const clampRange = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 
@@ -455,6 +470,8 @@ export const inkSelectHandleCursor = (handle: InkSelectHandle, scaleX = 1, scale
  * Only point positions change: pen width, pressure, timing and colour stay as they were.
  * Width under a one-axis stretch: the pen width stays a fixed size on the page (it is not stretched with the ink),
  * so a stretched word is neither fatter nor thinner and a 2.5x stretch keeps the same line weight.
+ * A stamp (figure, symbol, graph: one point drawn at a size) is the exception: its point moves like any other and
+ * its size and line scale with the factor (lib/inkStamp resizeInkStamp), so the figure grows with the box.
  * The points are mapped at full precision; nothing is resampled, simplified or rounded.
  * Unselected strokes stay the same objects.
  */
@@ -469,7 +486,7 @@ export const resizeInkSelection = <T extends EditableStroke>(
   return strokes.map((stroke, index) => {
     const source = base[index]
     if (!selected.has(index) || !source) return stroke
-    return {
+    const moved: T = {
       ...source,
       points: source.points.map((point) => movedPoint(
         point,
@@ -477,6 +494,7 @@ export const resizeInkSelection = <T extends EditableStroke>(
         anchorY + (point.y - anchorY) * scaleY,
       )),
     }
+    return resizeInkStamp(moved as T & StampLike, scaleX, scaleY)
   })
 }
 

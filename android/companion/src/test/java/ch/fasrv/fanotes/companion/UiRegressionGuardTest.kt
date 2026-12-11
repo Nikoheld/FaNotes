@@ -131,6 +131,13 @@ class UiRegressionGuardTest : UiPerfBase() {
             tapUntilShown(hasClickAction() and hasText(title, substring = true), hasContentDescription(t(R.string.close)))
             click(hasContentDescription(t(R.string.close))); frames(20)
         }
+        // Paging back through past weeks fills the agenda cache; Heute's two weeks must stay cached (built off the main
+        // thread), not be rebuilt on the main thread when the tab comes back.
+        action("e Planer 6 weeks back -> Heute") {
+            repeat(6) { click(hasContentDescription(t(R.string.previous_week))); frames(8) }
+            clickTab(env.todayLabel); frames(22)
+            expect(model.route.destination == Destination.Today, "Today")
+        }
         resetToToday()
     }
 
