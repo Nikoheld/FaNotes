@@ -8,6 +8,8 @@
 //     attempts; it never repeats on every cycle, and no note is lost (a recreated note under the name of a deleted,
 //     much larger note; a refusal without an entry to settle it; an edit on two devices; a tracked note cut down
 //     here while another device deletes it, which must stay unsynced and become a conflict copy when the name is reused).
+//  4. Signing in again to the same account (after a 401 or an explicit sign-out) resumes the kept sync state: offline edits
+//     upload, offline deletes are sent, notes changed elsewhere merge with their base; another account is held as before.
 // Real server module (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), in-memory vaults, synthetic notes only.
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
@@ -92,7 +94,7 @@ const createHost = (id) => {
 }
 const createEngine = (host, name, signedOut = []) => {
   const engine = new SyncEngine(new SyncApi(ORIGIN))
-  engine.attach(host, { platform: 'linux', appVersion: () => '2026.12.1-beta.8', deviceName: () => name, automatic: () => true, vaultSync: () => true, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: (reason) => signedOut.push(reason) })
+  engine.attach(host, { platform: 'linux', appVersion: () => '2026.12.1-beta.8', deviceName: () => name, automatic: () => true, mergeBases: true, vaultSync: () => true, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: (reason) => signedOut.push(reason) })
   return engine
 }
 /** The renderer's .fanote controller as App.tsx attaches it, with a main-process side that converts nothing. */
@@ -344,6 +346,117 @@ try {
     assert.equal(host.text('Bericht.md'), recreated, 'the other device\'s note takes the name')
     assert.ok(engine.getState().conflicts.some((conflict) => conflict.path === 'Bericht.md'), 'the conflict is listed')
 
+    await B.logout()
+    B.dispose()
+    await engine.logout()
+    engine.dispose()
+  }
+
+  // ── 4. Signing in again to the same account carries on: offline edits and deletes are not clashes ───────────
+  {
+    for (const how of ['401', 'logout']) {
+      const email = `resignin-${how}@example.com`
+      const host = createHost(`resignin-${how}`)
+      const engine = createEngine(host, 'Laptop')
+      await engine.start()
+      await engine.register(email, PASSWORD)
+      const other = createHost(`resignin-${how}-b`)
+      const B = createEngine(other, 'Tablet')
+      await B.start()
+      await B.login(email, PASSWORD)
+      const base = (name) => `# ${name}\n\nEins.\n\nZwei.\n\nDrei.\n`
+      for (const name of ['A', 'B', 'C']) host.put(`${name}.famd`, base(name))
+      await engine.syncNow()
+      await B.syncNow()
+      assert.equal(other.text('C.famd'), base('C'), 'the second device has the notes')
+      if (how === '401') {
+        await new SyncApi(ORIGIN).logout(engine.getSession())
+        await engine.fanoteFormatState().catch(() => undefined)
+      } else {
+        await engine.logout()
+      }
+      assert.equal(engine.getState().status, 'signed-out', `${how}: signed out`)
+      assert.equal(host.store.secrets, null, `${how}: the secrets are gone`)
+      // Offline: A is edited, B deleted, C edited at the top here and at the bottom on the other device.
+      const editedA = `${base('A')}\nOffline ergänzt.\n`
+      host.put('A.famd', editedA)
+      host.files.delete('B.famd')
+      engine.markDeleted('B.famd')
+      await sleep(50)
+      host.put('C.famd', base('C').replace('# C', '# C oben'))
+      other.put('C.famd', `${base('C')}\nUnten vom Tablet.\n`)
+      await B.syncNow()
+      const mark = requests.length
+      await engine.login(email, PASSWORD)
+      await engine.syncNow()
+      await engine.syncNow()
+      assert.equal(engine.getState().status, 'idle', engine.getState().error ?? '')
+      assert.equal(host.text('A.famd'), editedA, `${how}: the offline edit stays in the note`)
+      assert.deepEqual([...host.files.keys()].sort(), ['A.famd', 'C.famd'], `${how}: no conflict copy, the deleted note stays deleted (${[...host.files.keys()].join(', ')})`)
+      assert.equal(engine.getState().conflicts.length, 0, `${how}: no conflict listed`)
+      assert.ok(since(mark, (request) => request.method === 'PUT' && request.route.includes('/files/') && request.status === 200).length >= 1, `${how}: the edit went up`)
+      assert.match(host.text('C.famd'), /C oben/u, `${how}: the local edit of C merged`)
+      assert.match(host.text('C.famd'), /Unten vom Tablet/u, `${how}: the other device's edit of C merged`)
+      await B.syncNow()
+      assert.equal(other.text('A.famd'), editedA, `${how}: the other device gets the edit`)
+      assert.equal(other.text('B.famd'), null, `${how}: the delete reached the server and the other device`)
+      await engine.logout()
+      engine.dispose()
+      await B.logout()
+      B.dispose()
+    }
+
+    // Another account keeps the old behaviour: the notes wait for the user, nothing goes up.
+    const host = createHost('resignin-foreign')
+    const engine = createEngine(host, 'Laptop')
+    await engine.start()
+    await engine.register('resignin-one@example.com', PASSWORD)
+    host.put('Mein.md', '# Mein\n')
+    await engine.syncNow()
+    await engine.logout()
+    const second = createEngine(createHost('resignin-two-owner'), 'Desktop')
+    await second.start()
+    await second.register('resignin-two@example.com', PASSWORD)
+    await second.logout()
+    second.dispose()
+    const mark = requests.length
+    await engine.login('resignin-two@example.com', PASSWORD)
+    await engine.syncNow()
+    assert.ok(engine.getState().foreignVault !== null && engine.getState().foreignVault !== undefined, 'the notes of another account are held')
+    assert.equal(since(mark, (request) => request.method === 'PUT').length, 0, 'nothing of the other account goes up')
+    await engine.logout()
+    engine.dispose()
+  }
+
+  // ── 5. A tracked note that is corrupt here while another device deletes it: reported once, no download per cycle ──
+  {
+    const host = createHost('corrupt-a')
+    const engine = createEngine(host, 'Laptop')
+    await engine.start()
+    await engine.register('corrupt@example.com', PASSWORD)
+    const hostB = createHost('corrupt-b')
+    const B = createEngine(hostB, 'Tablet')
+    await B.start()
+    await B.login('corrupt@example.com', PASSWORD)
+    host.put('Defekt.famd', '# Defekt\n\nText.\n')
+    await engine.syncNow()
+    await B.syncNow()
+    assert.ok(hostB.text('Defekt.famd'), 'the other device has the note')
+    hostB.files.delete('Defekt.famd')
+    B.markDeleted('Defekt.famd')
+    await B.syncNow()
+    const broken = encoder.encode('# Defekt\n\n<!-- fanotes-famd:v1 {"ink": [truncated')
+    host.files.set('Defekt.famd', { bytes: broken, mtimeMs: 1_800_000_000_000 })
+    const mark = requests.length
+    for (let cycle = 0; cycle < 4; cycle += 1) {
+      await engine.syncNow()
+      const item = engine.getState().failed.find((entry) => entry.path === 'Defekt.famd')
+      assert.ok(item, `the corrupt note is listed as not synced (cycle ${cycle + 1})`)
+      assert.match(item.reason ?? item.message ?? JSON.stringify(item), /beschädigt/u, 'the reason names the corrupt file')
+    }
+    const downloads = since(mark, (request) => request.method === 'GET' && request.route.startsWith('/files/')).length
+    assert.ok(downloads <= 1, `the deleted note is looked up once, not on every cycle (${downloads} downloads in 4 cycles)`)
+    assert.deepEqual([...host.files.get('Defekt.famd').bytes], [...broken], 'the corrupt file is left as it is')
     await B.logout()
     B.dispose()
     await engine.logout()
