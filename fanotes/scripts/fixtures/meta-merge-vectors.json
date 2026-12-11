@@ -560,6 +560,66 @@
       },
       "expected": "{\n  \"version\": 1,\n  \"default\": {\n    \"surfaces\": {\n      \"pdf\": {\n        \"hidden\": [\n          \"rotate\"\n        ]\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\"\n    },\n    \"Physik\": {\n      \"profile\": \"p1\"\n    }\n  },\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathe\"\n    }\n  }\n}\n",
       "canonicalLocal": "{\"default\":{\"surfaces\":{\"pdf\":{\"hidden\":[\"rotate\"]}}},\"folders\":{\"Mathe\":{\"profile\":\"p1\"}},\"version\":1}"
+    },
+    {
+      "name": "subjects: two devices map different subjects",
+      "path": ".fanotes/schulnetz/subjects.json",
+      "base": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"mathematik\": {\n      \"name\": \"Mathematik\",\n      \"codes\": [\n        \"M4a\"\n      ],\n      \"folder\": null,\n      \"source\": \"auto\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"mathematik\": {\n      \"name\": \"Mathematik\",\n      \"codes\": [\n        \"M4a\"\n      ],\n      \"folder\": \"Mathe\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"mathematik\": {\n      \"name\": \"Mathematik\",\n      \"codes\": [\n        \"M4a\"\n      ],\n      \"folder\": null,\n      \"source\": \"auto\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    },\n    \"deutsch\": {\n      \"name\": \"Deutsch\",\n      \"codes\": [],\n      \"folder\": \"Deutsch\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"mathematik\": {\n      \"name\": \"Mathematik\",\n      \"codes\": [\n        \"M4a\"\n      ],\n      \"folder\": \"Mathe\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    },\n    \"deutsch\": {\n      \"name\": \"Deutsch\",\n      \"codes\": [],\n      \"folder\": \"Deutsch\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"subjects\":{\"mathematik\":{\"codes\":[\"M4a\"],\"folder\":\"Mathe\",\"name\":\"Mathematik\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}},\"version\":1}"
+    },
+    {
+      "name": "subjects: both map the same subject, the newer updatedAt wins over the newer file; unknown fields of both stay",
+      "path": ".fanotes/schulnetz/subjects.json",
+      "base": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"physik\": {\n      \"name\": \"Physik\",\n      \"codes\": [],\n      \"folder\": null,\n      \"source\": \"auto\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"localOnly\": true,\n  \"subjects\": {\n    \"physik\": {\n      \"name\": \"Physik\",\n      \"codes\": [\n        \"PH\"\n      ],\n      \"folder\": \"Physik\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\",\n      \"color\": \"#123456\"\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"kantiFuture\": {\n    \"a\": 1\n  },\n  \"subjects\": {\n    \"physik\": {\n      \"name\": \"Physik\",\n      \"codes\": [],\n      \"folder\": \"Naturwissenschaften/Physik\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"kantiIcon\": \"atom\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"localOnly\": true,\n  \"subjects\": {\n    \"physik\": {\n      \"name\": \"Physik\",\n      \"codes\": [],\n      \"folder\": \"Naturwissenschaften/Physik\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"kantiIcon\": \"atom\",\n      \"color\": \"#123456\"\n    }\n  },\n  \"kantiFuture\": {\n    \"a\": 1\n  }\n}\n",
+      "canonicalLocal": "{\"localOnly\":true,\"subjects\":{\"physik\":{\"codes\":[\"PH\"],\"color\":\"#123456\",\"folder\":\"Physik\",\"name\":\"Physik\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}},\"version\":1}"
+    },
+    {
+      "name": "subjects: same updatedAt, the usual device rule decides",
+      "path": ".fanotes/schulnetz/subjects.json",
+      "base": null,
+      "local": "{\"version\":1,\"subjects\":{\"bio\":{\"name\":\"Bio\",\"folder\":\"Bio\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}}}",
+      "remote": "{\"version\":1,\"subjects\":{\"bio\":{\"name\":\"Bio\",\"folder\":\"Biologie\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}}}",
+      "tie": {
+        "localMtimeMs": 1000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "z",
+        "remoteDevice": "b"
+      },
+      "expected": "{\"version\":1,\"subjects\":{\"bio\":{\"name\":\"Bio\",\"folder\":\"Bio\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}}}",
+      "canonicalLocal": "{\"subjects\":{\"bio\":{\"folder\":\"Bio\",\"name\":\"Bio\",\"source\":\"user\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}},\"version\":1}"
+    },
+    {
+      "name": "subjects: a broken local file never becomes a conflict copy",
+      "path": ".fanotes/schulnetz/subjects.json",
+      "base": null,
+      "local": "{\"version\":1,\"subjects\":",
+      "remote": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"bio\": {\n      \"name\": \"Bio\",\n      \"folder\": \"Bio\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"subjects\": {\n    \"bio\": {\n      \"name\": \"Bio\",\n      \"folder\": \"Bio\",\n      \"source\": \"user\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "canonicalLocal": null
     }
   ],
   "policies": [
@@ -601,6 +661,10 @@
     },
     {
       "path": ".fanotes/schulnetz/hidden-lessons.json",
+      "policy": "merge"
+    },
+    {
+      "path": ".fanotes/schulnetz/subjects.json",
       "policy": "merge"
     },
     {

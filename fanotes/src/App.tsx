@@ -372,7 +372,8 @@ import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH 
 import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBundle } from './lib/sync/recognitionModelBundle'
 import { polishRecognizedText } from './lib/recognitionPolish'
 import { sanitizeAddonStrokes, inkDocumentWithStrokes } from './lib/addonInk'
-import { lessonNotePath } from './lib/schulnetz/calendar'
+import { autoEntryFor, parseSubjectsDoc, resolveSubjectFolder } from './lib/schulnetz/subjects'
+import { earlierLessonNotes, examNoteMarkdown, examNoteTitle, lessonNoteMarkdown, lessonNoteTitle } from './lib/schulnetz/schoolNotes'
 import { useSchoolSync } from './lib/schulnetz/useSchoolSync'
 import { schoolStore } from './lib/schulnetz/schoolStore'
 import type { KantiFocus, KantiSection } from './components/KantiView'
@@ -5429,20 +5430,46 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [createDailyNoteNow])
 
   /** A calendar lesson: opens the note of that day in the subject's folder, creating folder and note when missing. */
-  const openLessonNote = useCallback(async (subject: string, when: string) => {
+  /**
+   * Opens (or creates) the note of a lesson or the revision note of an exam in the subject's folder. The folder comes
+   * from `.fanotes/schulnetz/subjects.json` (shared with Kanti+), else the folder-name guess, else a new folder; a
+   * guessed or new folder is stored there so every device and Kanti+ keep using it.
+   */
+  const openSchoolNote = useCallback(async (input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }) => {
     const session = vaultSessionGenerationRef.current
+    const courseId = input.courseId ?? ''
     try {
-      const folders = treeRef.current.filter((entry) => entry.kind === 'folder').map((entry) => entry.name)
-      const target = lessonNotePath(subject, when, folders)
-      const title = target.path.slice(target.folder.length + 1).replace(/\.md$/u, '')
-      const known = [...filePaths(treeRef.current)].find((candidate) => candidate.startsWith(`${target.folder}/${title}.`))
+      const tree = treeRef.current
+      const topLevel = tree.filter((entry) => entry.kind === 'folder').map((entry) => entry.name)
+      const subjects = parseSubjectsDoc(await window.fanotes.readSchoolSubjects?.().catch(() => null))
+      const choice = resolveSubjectFolder(input.subject, courseId, subjects, [...folderPaths(tree)], topLevel)
+      const title = input.kind === 'exam' ? examNoteTitle(input.subject, input.when) : lessonNoteTitle(input.subject, input.when)
+      const known = [...filePaths(tree)].find((candidate) => candidate.startsWith(`${choice.folder}/${title}.`))
+      const remember = autoEntryFor(input.subject, courseId, choice, subjects)
+      if (remember) void window.fanotes.writeSchoolSubjects?.({ [remember[0]]: remember[1] }).catch(() => undefined)
       if (known) { await openNote(known); return }
-      if (!target.existingFolder) {
-        await window.fanotes.createFolder('', target.folder)
+      if (!choice.existing) {
+        await window.fanotes.createFolder('', choice.folder)
         vaultStructureRevisionRef.current += 1
       }
-      const result = await window.fanotes.createNote(target.folder, title)
+      const folderEntry = (function find(list: typeof tree): (typeof tree)[number] | null {
+        for (const entry of list) {
+          if (entry.kind !== 'folder') continue
+          if (entry.relativePath === choice.folder) return entry
+          const inner = entry.children ? find(entry.children) : null
+          if (inner) return inner
+        }
+        return null
+      })(tree)
+      const siblings = (folderEntry?.children ?? []).filter((entry) => entry.kind === 'file').map((entry) => entry.name)
+      const markdown = input.kind === 'exam'
+        ? examNoteMarkdown({ subject: input.subject, when: input.when, room: input.room ?? '', lessonNotes: earlierLessonNotes(siblings, input.when.slice(0, 10)) })
+        : lessonNoteMarkdown(input.subject, input.when)
+      const result = await window.fanotes.createNote(choice.folder, title)
       if (session !== vaultSessionGenerationRef.current) return
+      // The starter text: createNote returns the logical .md path for a .fanote note too, and writeFile writes it into
+      // the archive, so every new note opens with it. Only a non-Markdown path (none today) stays as created.
+      if (/\.(md|markdown)$/iu.test(result.relativePath)) await window.fanotes.writeFile(result.relativePath, markdown).catch(() => undefined)
       vaultStructureRevisionRef.current += 1
       await refreshTree()
       if (session !== vaultSessionGenerationRef.current) return
@@ -5451,6 +5478,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Die Notiz zur Stunde konnte nicht geöffnet werden.', 'error')
     }
   }, [openNote, refreshTree, toast])
+  const openLessonNote = useCallback((subject: string, when: string, courseId = '') => openSchoolNote({ kind: 'lesson', subject, when, courseId }), [openSchoolNote])
+  /** The folders the Kanti+ tab's subject list offers (all of them) and guesses from (top-level). */
+  const kantiFolders = useMemo(() => (kantiOpen ? { all: [...folderPaths(tree)], top: tree.filter((entry) => entry.kind === 'folder').map((entry) => entry.name) } : { all: [], top: [] }), [kantiOpen, tree])
 
   /** Ctrl+Shift+N: appends a to-do line to the root note "Inbox" (created when missing); an open Inbox tab takes it live. */
   const captureToInbox = useCallback(async (text: string): Promise<boolean> => {
@@ -7336,9 +7366,11 @@ export default function App({ startupBootstrap }: AppProps) {
     setStudyOpen(true)
   }, [closeDrawing, closeMainViews])
 
-  /** A click on a Kanti+ notification: grades open the Kanti+ tab on Noten, timetable and exams open the calendar on that day. */
+  /** A click on a Kanti+ notification: grades open the Kanti+ tab on Noten, `kanti:<section>` (the catch-up summary) that section, timetable and exams the calendar on that day. */
   const openSchoolTarget = useCallback((target: string) => {
     if (target === 'grades') { openKanti('grades'); return }
+    const section = /^kanti:(today|timetable|grades|exams)$/u.exec(target)?.[1] as KantiSection | undefined
+    if (section) { openKanti(section); return }
     const day = /^calendar:(\d{4}-\d{2}-\d{2})$/u.exec(target)?.[1]
     if (day) setCalendarFocus((current) => ({ day, seq: (current?.seq ?? 0) + 1 }))
     openCalendar()
@@ -9924,7 +9956,8 @@ export default function App({ startupBootstrap }: AppProps) {
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
                   onOpenDaily={(date) => createDailyNote(date)}
-                  onOpenLesson={(subject, when) => openLessonNote(subject, when)}
+                  onOpenLesson={(subject, when, courseId) => openLessonNote(subject, when, courseId)}
+                  onOpenExam={(exam) => openSchoolNote({ kind: 'exam', ...exam })}
                   focusDay={calendarFocus}
                 />
               </SafeBoundary>
@@ -9933,9 +9966,12 @@ export default function App({ startupBootstrap }: AppProps) {
                 <KantiView
                   showGrades={settings.schoolNotifyShowGrade === true}
                   focus={kantiFocus}
-                  onOpenLesson={(subject, when) => openLessonNote(subject, when)}
+                  onOpenLesson={(subject, when, courseId) => openLessonNote(subject, when, courseId)}
+                  onOpenExam={(exam) => openSchoolNote({ kind: 'exam', subject: exam.subject, when: exam.start, courseId: exam.courseId, room: exam.room })}
                   onOpenSettings={() => openSettings('sync', 'settings-school')}
-                  onOpenInKanti={() => { void window.fanotes.openExternal('https://schulnetz.fasrv.ch/').catch(() => undefined) }}
+                  onOpenInKanti={(url) => { void window.fanotes.openExternal(url).catch(() => undefined) }}
+                  folders={kantiFolders.all}
+                  topLevelFolders={kantiFolders.top}
                 />
               </SafeBoundary>
             ) : homeworkOpen ? (

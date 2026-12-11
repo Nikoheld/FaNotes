@@ -8,6 +8,8 @@ export const EXAM_LOOKAHEAD_DAYS = 14
 export type KantiLesson = {
   key: string
   subject: string
+  /** Schulnetz course id (may be ''): with the subject it finds the subject's note folder. */
+  courseId: string
   start: string
   end: string
   room: string
@@ -43,6 +45,7 @@ export const toLesson = (event: SchoolEvent): KantiLesson | null => {
   return {
     key: `${event.id}|${event.start}`,
     subject: subjectOf(event) || event.text,
+    courseId: event.courseId ?? '',
     start,
     end: wall(event.end) || start,
     room: event.room ?? '',
@@ -98,3 +101,29 @@ export const weekGrid = (snapshot: SchoolSnapshot | null, monday: string): Kanti
 }
 
 export const clock = (wallTime: string) => wallTime.slice(11, 16)
+
+/** The part of a homework task (Hausaufgaben.md) a lesson needs; `lesson` is the Kanti+ contract P2 link. */
+export type LessonTask = { id: string, title: string, subject: string, dueDate: string | null, done: boolean, lesson?: { subject: string, start: string, key?: string } }
+
+const foldSubject = (name: string) => String(name ?? '').trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
+
+/**
+ * Open tasks of each lesson, by lesson key. A task's `lesson` link counts while that lesson is still in the snapshot
+ * (same `key`, else same start and subject). A link to a lesson that is gone, and a task without a link, fall back to
+ * the subject plus due-day rule: the first lesson of the task's subject on its due day.
+ */
+export const tasksByLesson = (tasks: readonly LessonTask[], lessons: readonly KantiLesson[]): Map<string, LessonTask[]> => {
+  const out = new Map<string, LessonTask[]>()
+  const add = (lesson: KantiLesson, task: LessonTask) => { out.set(lesson.key, [...(out.get(lesson.key) ?? []), task]) }
+  const ordered = [...lessons].sort(byStart)
+  for (const task of tasks) {
+    if (task.done) continue
+    const link = task.lesson
+    const linked = link ? ordered.find((lesson) => (link.key && lesson.key === link.key) || (lesson.start === link.start.slice(0, 16) && foldSubject(lesson.subject) === foldSubject(link.subject))) : undefined
+    if (linked) { add(linked, task); continue }
+    const subject = foldSubject(task.subject)
+    const fallback = subject && task.dueDate ? ordered.find((lesson) => lesson.start.slice(0, 10) === task.dueDate && foldSubject(lesson.subject) === subject) : undefined
+    if (fallback) add(fallback, task)
+  }
+  return out
+}

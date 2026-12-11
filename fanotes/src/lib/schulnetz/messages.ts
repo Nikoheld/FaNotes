@@ -1,11 +1,11 @@
 // Notification texts. German is the source; the catalog has en, fr and it (uiText falls back to English).
-import { getUiDateLocale, uiText } from '../../i18n'
+import { getUiDateLocale, uiFormat, uiText } from '../../i18n'
 import type { SchoolAlert, SchoolAlertKind, SchoolNotifyPrefs } from './types'
 
 export type SchoolNotification = {
   title: string
   body: string
-  /** Where a click goes: 'grades' opens the grade list, 'calendar:YYYY-MM-DD' the calendar on that day. */
+  /** Where a click goes: 'grades' opens the grade list, 'calendar:YYYY-MM-DD' the calendar on that day, 'kanti:<section>' the Kanti+ tab. */
   target: string
   tag: string
 }
@@ -86,4 +86,33 @@ export const notificationsFor = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs
     else for (const alert of list) result.push(single(alert, prefs))
   }
   return result
+}
+
+/**
+ * One notification for everything a catch-up found (the desktop was closed for hours; the phone already showed each
+ * change). Counts per family, never a grade value; a single new grade names its subject. A click opens the Kanti+ tab,
+ * on Noten when there are new grades. Null when nothing is allowed.
+ */
+export const catchUpNotification = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs, sinceMs: number): SchoolNotification | null => {
+  const shown = allowedAlerts(alerts, prefs)
+  if (!shown.length) return null
+  const of = (family: 'grades' | 'timetable' | 'exams') => shown.filter((alert) => prefOf(alert.kind) === family)
+  const grades = of('grades')
+  const timetable = of('timetable').length
+  const exams = of('exams').length
+  const parts = [
+    grades.length === 1
+      ? (grades[0].subject ? fill(uiText('Neue Note in {fach}', 'New grade in {fach}'), { fach: grades[0].subject }) : uiText('1 neue Note', '1 new grade'))
+      : grades.length ? uiFormat('{p1} neue Noten', '{p1} new grades', { p1: grades.length }) : '',
+    timetable === 1 ? uiText('1 Stundenplanänderung', '1 timetable change') : timetable ? uiFormat('{p1} Stundenplanänderungen', '{p1} timetable changes', { p1: timetable }) : '',
+    exams === 1 ? uiText('1 Prüfung', '1 exam') : exams ? uiFormat('{p1} Prüfungen', '{p1} exams', { p1: exams }) : '',
+  ].filter(Boolean)
+  const since = new Date(sinceMs)
+  const label = Number.isNaN(since.getTime()) || sinceMs <= 0 ? '' : new Intl.DateTimeFormat(noticeLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(since)
+  return {
+    title: label ? uiFormat('{p1}: Neues seit {p2}', '{p1}: new since {p2}', { p1: 'Kanti+', p2: label }) : uiFormat('{p1}: Neues', '{p1}: new', { p1: 'Kanti+' }),
+    body: parts.join(', '),
+    target: grades.length ? 'kanti:grades' : 'kanti:today',
+    tag: 'catch-up',
+  }
 }

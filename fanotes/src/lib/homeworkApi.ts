@@ -1,5 +1,7 @@
 import {
+  sanitizeLessonLink,
   type HomeworkDocument,
+  type HomeworkLessonLink,
   type HomeworkTask,
   type HomeworkTaskPatch,
 } from './homeworkStore'
@@ -21,6 +23,8 @@ export type HomeworkApiTask = {
   priority: HomeworkTask['priority']
   createdAt: string
   updatedAt: string
+  /** Only on a fetched task whose server copy carries the field (Kanti+ contract P2); `null` clears the link. */
+  lesson?: HomeworkLessonLink | null
 }
 
 export type HomeworkApiPayload = {
@@ -150,15 +154,14 @@ export const queryHomeworkList = async (input: {
   })
   const body = await readHomeworkJson(response)
   if (!response.ok || !Array.isArray(body.tasks)) return { ok: false, status: response.status, payload: null }
-  return {
-    ok: true,
-    status: response.status,
-    payload: homeworkDocumentToApiPayload({
-      version: 1,
-      // The server is ours, but one malformed entry must not turn the whole list into a TypeError.
-      tasks: body.tasks.filter((entry): entry is HomeworkTask => Boolean(entry) && typeof entry === 'object'),
-    }),
-  }
+  // The server is ours, but one malformed entry must not turn the whole list into a TypeError.
+  const entries = body.tasks.filter((entry): entry is HomeworkTask => Boolean(entry) && typeof entry === 'object')
+  const payload = homeworkDocumentToApiPayload({ version: 1, tasks: entries })
+  // A lesson link the server copy carries (or clears with null) reaches the merge; a missing field stays missing.
+  payload.tasks = payload.tasks.map((task, index) => (Object.hasOwn(entries[index], 'lesson')
+    ? { ...task, lesson: sanitizeLessonLink((entries[index] as { lesson?: unknown }).lesson) ?? null }
+    : task))
+  return { ok: true, status: response.status, payload }
 }
 
 export const createHomeworkApiTask = async (input: {

@@ -18,6 +18,8 @@ export type SchoolCalendarInfo = {
   /** 'cancelled' | 'substituted' | 'moved' | 'added' | 'changed' | '' */
   state: string
   substitute: string
+  /** Schulnetz course id ('' on events cached before it was kept). */
+  courseId: string
 }
 
 const wall = (value: string) => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u.test(value) ? value.slice(0, 16) : '')
@@ -42,6 +44,7 @@ export const schoolInfo = (event: Pick<CalendarEvent, 'id' | 'title' | 'location
       room: event.location,
       state: typeof meta.state === 'string' ? meta.state : '',
       substitute: typeof meta.substitute === 'string' ? meta.substitute : '',
+      courseId: typeof meta.courseId === 'string' ? meta.courseId : '',
     }
   } catch { return null }
 }
@@ -65,7 +68,7 @@ export const schoolCalendarEvents = (snapshot: SchoolSnapshot | null): CalendarE
       end: allDayLike ? end.slice(0, 10) : end,
       allDay: allDayLike,
       location: source.room ?? '',
-      notes: JSON.stringify({ kind: exam ? 'exam' : isLessonEvent(source) ? 'lesson' : 'event', state: stateOf(source), teachers: source.teachers ?? [], substitute: source.substitute ?? '' }),
+      notes: JSON.stringify({ kind: exam ? 'exam' : isLessonEvent(source) ? 'lesson' : 'event', state: stateOf(source), teachers: source.teachers ?? [], substitute: source.substitute ?? '', courseId: source.courseId ?? '' }),
       notePath: '',
       recurrence: 'none',
       recurrenceUntil: null,

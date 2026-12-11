@@ -15,6 +15,23 @@ export type HomeworkTask = {
   priority: HomeworkPriority
   createdAt: string
   updatedAt: string
+  /**
+   * The school lesson the task belongs to (Kanti+ contract P2): `start` is the lesson's wall time `YYYY-MM-DDTHH:mm`
+   * (Zurich), `key` the Schulnetz event's `id|start`. Optional; kept through every read, merge and write.
+   */
+  lesson?: HomeworkLessonLink
+}
+
+export type HomeworkLessonLink = { subject: string; start: string; key?: string }
+
+export const sanitizeLessonLink = (value: unknown): HomeworkLessonLink | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : ''
+  const start = typeof raw.start === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(raw.start) ? raw.start : ''
+  if (!start) return undefined
+  const key = typeof raw.key === 'string' && raw.key.trim() ? raw.key.trim().slice(0, 160) : undefined
+  return { subject, start, ...(key ? { key } : {}) }
 }
 
 export type HomeworkDocument = {
@@ -90,6 +107,7 @@ const sanitizeTask = (raw: unknown): HomeworkTask | null => {
     done: Boolean(candidate.done),
     kind: candidate.kind === 'appointment' ? 'appointment' : 'homework',
     priority: candidate.priority === 'high' ? 'high' : 'normal',
+    ...(sanitizeLessonLink(candidate.lesson) ? { lesson: sanitizeLessonLink(candidate.lesson) } : {}),
     createdAt: typeof candidate.createdAt === 'string' && Date.parse(candidate.createdAt)
       ? candidate.createdAt
       : now,
@@ -267,7 +285,7 @@ const newerTimestamp = (left: string, right: string) => {
 
 export const mergeHomeworkFromRemote = (
   local: HomeworkDocument,
-  remoteTasks: HomeworkTask[],
+  remoteTasks: Array<Omit<HomeworkTask, 'lesson'> & { lesson?: HomeworkLessonLink | null }>,
 ): HomeworkDocument => {
   const published = new Set(sanitizePublishedIds(local.publishedIds) ?? [])
   const localById = new Map(local.tasks.map((task) => [task.id, task]))
@@ -288,7 +306,15 @@ export const mergeHomeworkFromRemote = (
       }
     }
     const current = localById.get(remote.id)
-    merged.push(current && newerTimestamp(current.updatedAt, remote.updatedAt) ? current : remote)
+    if (current && newerTimestamp(current.updatedAt, remote.updatedAt)) {
+      merged.push(current)
+      continue
+    }
+    // The newer server copy wins, its lesson link too (Kanti+ contract P2): a link it carries replaces the local one
+    // and `lesson: null` clears it. Only a copy without the field (today's API list has none) keeps the local link.
+    const { lesson: remoteLesson, ...remoteRest } = remote
+    const lesson = remoteLesson !== undefined ? sanitizeLessonLink(remoteLesson) : current?.lesson
+    merged.push(lesson ? { ...remoteRest, lesson } : remoteRest)
   }
   for (const localTask of local.tasks) {
     if (seen.has(localTask.id)) continue
