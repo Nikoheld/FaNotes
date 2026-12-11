@@ -295,11 +295,7 @@ fun LazyListScope.commuteDetailItems(
     onToggleOthers: () -> Unit = {},
     onRepick: (() -> Unit)? = null,
 ) {
-    item(key = "head") {
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-            PageIntro(routeTitle(route), commuteRouteLine(route).takeIf { route.name.isNotBlank() } ?: "", commuteScheduleText(route.schedule))
-        }
-    }
+    item(key = "head") { CommuteRouteHeader(route) }
     if (board == null) {
         item(key = "empty") { InfoBanner(t(R.string.commute_no_board), t(R.string.commute_no_board_body)) }
     } else if (route.schedule.mode == ScheduleMode.NEXT) {
@@ -307,15 +303,9 @@ fun LazyListScope.commuteDetailItems(
     } else {
         val focus = boardFocus(board)
         val pinned = focus.kind != FocusKind.PLAIN
-        item(key = "target") {
+        if (pinned) item(key = "target") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(commuteTargetText(board.target), style = MaterialTheme.typography.titleMedium)
-                if (!pinned) commuteLessonBanner(board)?.let { (title, body) ->
-                    val last = board.target.lessonChange == LessonChange.LAST_CANCELLED
-                    val sem = LocalCompanionSemantics.current
-                    CommuteNotice(if (last) Icons.Outlined.EventBusy else Icons.Outlined.EventRepeat, title, body,
-                        if (last) sem.successSoft else sem.warningSoft, if (last) sem.success else sem.warning)
-                }
                 if (board.stale) StatusLine(isoClock(board.updatedAt).let { if (it.isBlank()) t(R.string.commute_stale) else t(R.string.commute_stale_since, it) }, StateTone.Offline)
             }
         }
@@ -326,7 +316,8 @@ fun LazyListScope.commuteDetailItems(
             }
             item(key = "others-toggle") { OtherConnectionsToggle(othersOpen, onToggleOthers) }
         }
-        if (!pinned || othersOpen) commuteTripListItems(route, board, focus, pinned, extraTrips, nowMs, loadingMore, moreFailed, onEarlier, onLater)
+        if (!pinned) commutePlainDetailItems(route, board, focus, extraTrips, nowMs, loadingMore, moreFailed, onEarlier, onLater)
+        else if (othersOpen) commuteTripListItems(route, board, focus, pinned, extraTrips, nowMs, loadingMore, moreFailed, onEarlier, onLater)
     }
     commuteDetailFooter(provider, onEdit)
 }
@@ -366,10 +357,8 @@ private fun LazyListScope.commuteTripListItems(
 
 private fun LazyListScope.commuteDetailFooter(provider: Provider, onEdit: () -> Unit) {
     item(key = "note") {
-        Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(t(R.string.commute_occupancy_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (provider.name.isNotBlank()) Text(t(R.string.commute_provider, provider.name), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(if (provider.name.isNotBlank()) t(R.string.commute_foot, provider.name) else t(R.string.commute_occupancy_note), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
     }
     item(key = "edit") {
         SecondaryButton(t(R.string.commute_edit_route), onEdit, Modifier.fillMaxWidth().padding(top = 14.dp), icon = Icons.Outlined.Edit)

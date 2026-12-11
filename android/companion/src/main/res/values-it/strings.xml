@@ -1293,6 +1293,87 @@
     <string name="mensa_setting">Menu della mensa nella pagina iniziale</string>
     <string name="mensa_setting_body">Mostra in Oggi il menu della Mensa Alte Kanti. Disattivato per impostazione predefinita.</string>
     <string name="mensa_title">Mensa</string>
+    <plurals name="grades_hero_label">
+        <item quantity="one">Media generale · %1$d materia</item>
+        <item quantity="other">Media generale · %1$d materie</item>
+    </plurals>
+    <string name="grades_under_four">sotto il 4</string>
+    <string name="grades_weakest_lead">%1$s %2$s · arrotondata %3$s</string>
+    <string name="grades_weakest_need">Con un %1$s nel prossimo test di nuovo %2$s</string>
+    <string name="grades_weakest_hard">Nemmeno un 6 nel prossimo test basta per un %1$s</string>
+    <string name="grades_best_line">Materia migliore: %1$s %2$s</string>
+    <string name="grades_new_tag">nuovo</string>
+    <string name="grades_course_head">%1$s · %2$s</string>
+    <string name="grades_target_title">Per un %1$s arrotondato</string>
+    <string name="grades_target_sub">prossimo test, peso %1$s · poi %2$s</string>
+    <string name="grades_target_needed">serve</string>
+    <string name="grades_target_unreachable">Non raggiungibile con un solo test</string>
+    <string name="grades_newest_first">Più recenti prima</string>
+    <string name="grades_day_weight">%1$s · peso ×%2$s</string>
+    <string name="grades_scenarios_title">I tuoi voti e scenari</string>
+    <string name="grades_own_sub">Contano nella media</string>
+    <string name="grades_collective_sub">Verifiche parziali in un voto</string>
+    <string name="grades_whatif_sub">Locale, i dati scolastici restano invariati</string>
+    <string name="grades_calc_sub">Altra media desiderata o altro peso</string>
+    <string name="grades_add_short">Nuovo</string>
+    <string name="abs_hero_label">Punti d’assenza · %1$s</string>
+    <string name="abs_semester">Semestre %1$d</string>
+    <string name="abs_left_chip">%1$s rimasti</string>
+    <string name="abs_over_chip">%1$s in più</string>
+    <plurals name="abs_hero_of">
+        <item quantity="one">su %1$s punto rimasto</item>
+        <item quantity="other">su %1$s punti rimasti</item>
+    </plurals>
+    <string name="abs_legend_booked">%1$s registrati</string>
+    <string name="abs_legend_estimated">≈%1$s stimati</string>
+    <string name="abs_legend_free">%1$s liberi</string>
+    <plurals name="abs_deadline_sub">
+        <item quantity="one">%1$s · %2$d lezione aperta</item>
+        <item quantity="other">%1$s · %2$d lezioni aperte</item>
+    </plurals>
+    <string name="abs_block_rule">Un blocco: %1$d + 1 = %2$s, contato una volta</string>
+    <string name="abs_lessons_short">%1$d lez.</string>
+    <string name="abs_chip_booked">registrata</string>
+    <string name="abs_chip_estimated">stimata</string>
+    <string name="abs_chip_open">aperta</string>
+    <string name="abs_chip_excused">giustificata</string>
+    <plurals name="abs_points_unit">
+        <item quantity="one">punto</item>
+        <item quantity="other">punti</item>
+    </plurals>
+    <plurals name="abs_points_approx">
+        <item quantity="one">≈ %1$s punto</item>
+        <item quantity="other">≈ %1$s punti</item>
+    </plurals>
+    <plurals name="abs_points_exact">
+        <item quantity="one">%1$s punto</item>
+        <item quantity="other">%1$s punti</item>
+    </plurals>
+    <string name="mensa_header">Aggiornato %1$s · prezzi studenti in CHF</string>
+    <string name="mensa_today_title">Oggi · %1$s</string>
+    <string name="mensa_tomorrow_title">Domani · %1$s</string>
+    <string name="mensa_lunch_break">La tua pausa pranzo: %1$s · %2$d min</string>
+    <string name="mensa_rest_of_week">Resto della settimana</string>
+    <string name="mensa_no_next_week">Nessuna mensa la settimana prossima</string>
+    <string name="mensa_vacation_until">%1$s fino al %2$s</string>
+    <plurals name="mensa_dish_count">
+        <item quantity="one">%1$d menu</item>
+        <item quantity="other">%1$d menu</item>
+    </plurals>
+    <string name="commute_hero_after">Dopo %1$s · fine %2$s</string>
+    <string name="commute_hero_in_min">tra %1$d min</string>
+    <string name="commute_hero_in_hm">tra %1$d h %2$d min</string>
+    <string name="commute_hero_min">%1$d min</string>
+    <string name="commute_hero_hm">%1$d h %2$d min</string>
+    <string name="commute_hero_delay">+%1$d min</string>
+    <string name="commute_walk_reserve">%1$d min a piedi · %2$d min di riserva</string>
+    <string name="commute_walk_only">%1$d min a piedi</string>
+    <string name="commute_leg_until">fino a %1$s · %2$s</string>
+    <string name="commute_more_title">Altre coincidenze</string>
+    <string name="commute_earlier_short">Prima</string>
+    <string name="commute_later_short">Dopo</string>
+    <string name="commute_foot">L’affollamento è una previsione · orari da %1$s</string>
+    <string name="commute_row_on_time">puntuale</string>
     <string name="teacher_absences_setting">Docenti assenti in Oggi</string>
     <string name="teacher_absences_setting_body">Mostra i docenti che secondo la pagina iniziale di Schulnetz oggi sono assenti o in escursione. Disattivato per impostazione predefinita.</string>
     <string name="teacher_absences_excursion">In escursione</string>

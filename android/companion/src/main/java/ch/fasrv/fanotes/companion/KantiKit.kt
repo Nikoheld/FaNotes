@@ -183,7 +183,7 @@ fun UrgencyBadge(day: LocalDate, today: LocalDate, exam: Boolean = false, modifi
 
 /** A white row inside a hero: a task due in this lesson, a note that fits it. */
 @Composable
-fun PrepRow(title: String, subtitle: String, modifier: Modifier = Modifier, done: Boolean = false, onClick: (() -> Unit)? = null, leading: @Composable () -> Unit) {
+fun PrepRow(title: String, subtitle: String, modifier: Modifier = Modifier, done: Boolean = false, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, leading: @Composable () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(scheme.surface)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
@@ -195,6 +195,7 @@ fun PrepRow(title: String, subtitle: String, modifier: Modifier = Modifier, done
                 color = if (done) scheme.onSurfaceVariant else scheme.onSurface, textDecoration = if (done) TextDecoration.LineThrough else null)
             if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        trailing?.invoke()
     }
 }
 
