@@ -1,5 +1,41 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.10
+
+- Fix HTML file hunt findings (#1954 follow-up) (#1974)
+- Viewer: placed pictures follow folded sections like the desktop unfold (#1973)
+- Pre-beta.10: large files beyond 200 arrive, SAF staging sweep, honest Schulnetz read errors, capture masking, refresh cap (#1979)
+- Sync: keep the sync state across sign-out, so a re-sign-in to the same account makes no conflicts (#1976)
+- Serialise openSchoolNote so a double click makes one folder and one note (#1975)
+- Android: placed pictures follow ink sections (fold, unfold, insert) (#1977)
+- Fix PDF form fields: invalidate stale cache, match old typed boxes by overlap (#1972)
+- Fix five pre-beta.10 findings (login blank card, school today, editAgo, Mensa break, IdP chain) (#1978)
+- Recognition: do not attach far-away marks to a text line (#1971)
+- Keep task lesson and unknown task fields (Kanti+, kanti-web, homework API) (#1969)
+- What's new 2026.12.1: lasso rotation, figure resize, recognition, HTML, form fields (#1970)
+- Kanti+ integration (desktop): shared subject folders, exam revision notes, honest sync status, catch-up summary (#1961)
+- Sync: a tracked note cut down over a tombstone stays unsynced, never a synced base (#1968)
+- Kanti+ redesign 4/4: Noten, Fach, Absenzen, Mensa and Pendeln (#1967)
+- Kanti+ redesign 3/4: Notizen and Schule (#1966)
+- Kanti+ redesign 2/4: Planer Tag and Woche (#1965)
+- Kanti+ redesign 1/4: shared kit and Heute (#1964)
+- Handwriting recognition: eval harness + line tracking, word gaps, formula lines, personal vocabulary (#1959)
+- Sync: stream large downloads into SAF folders; keep the part until written (#1963)
+- Pictures on the sheet follow handwriting sections (#1949)
+- Sync: stop polling after a 401, one .fanote state request per cycle, no endless 409 uploads (#1960)
+- Rotate the lasso selection (handle, ±90° buttons, Ctrl+R) (#1955)
+- Desktop: open HTML files in a safe read-only view, "Als Notiz übernehmen" (#1954)
+- Formularfelder: find cells of open tables, dotted grids and ballot boxes (#1953)
+- Kanti+: the Schulnetz sign-in never ends on a dead white page; log every step (#1962)
+- Keep fast pen strokes on the compass circle (desktop and Android) (#1952)
+- Sync: large files no longer block or loop; notes sync first (#1957)
+- Kanti+: pull-to-refresh via a server read, honest last check, faster sign-in alert, no duplicate snapshot (#1958)
+- Server: anonymized shapes of Schulnetz pages that broke a read (#1956)
+- Server: pull-to-refresh reads on the server, heal asks while signed out, failed reads no longer look fresh (#1948)
+- Paint recognized marker figures with clean mitred corners (#1951)
+- Resize library figures with the lasso grips. (#1950)
+- Kanti+: faster start, widget tick off the main thread, lighter pushes, 4 MB smaller APK (#1947)
+
 ## 2026.12.1-beta.9
 
 - Desktop: renaming to a name with a dot works, "Link einfügen" is translated (#1945)
