@@ -197,7 +197,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
 import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
-import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
+import { publishSectionPictures, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetPictureUnitPx } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent } from '../lib/inkStamp'
@@ -374,8 +374,11 @@ import { getDetectedModelId, subscribeDetectedTablet } from '../lib/penBindingsR
 import { nextPenEraserHold, penEraserHeldFor, type PenEraserHold } from '../lib/penEraserHold'
 import {
   keepHiddenSectionInkOnPage,
+  sectionPoint,
+  strokeTop,
   type InkSection,
   type SerializedSection,
+  hiddenSectionPictureIds,
   SECTION_HEADER_PX,
   SECTION_TITLE_MAX,
   SUBSECTION_WIDTH_MIN,
@@ -599,6 +602,21 @@ const SHAPE_DWELL_HINT_MS = 260
 const computeInkPixelSize = (layoutWidth: number, layoutHeight: number, viewZoom: number, inlineMode: boolean) => (
   inkOverlayPixelSize(layoutWidth, layoutHeight, viewZoom, inlineMode, window.devicePixelRatio || 1)
 )
+
+/**
+ * A placed picture stands in as a two-point stroke (its top and bottom edge) while a
+ * section edit runs, so the edit moves, folds and unfolds it exactly like the ink
+ * around it. Stand-ins are never painted, saved or kept in the history.
+ */
+type PictureStandIn = InkStroke & { sheetPictureId: string }
+const pictureIdOf = (stroke: InkStroke) => (stroke as Partial<PictureStandIn>).sheetPictureId
+const pictureStandIn = (id: string, top: number, bottom: number): PictureStandIn => ({
+  sheetPictureId: id,
+  color: '#000000',
+  baseWidth: 0,
+  pressureEnabled: false,
+  points: [sectionPoint(0.5, top), sectionPoint(0.5, Math.max(top, bottom))],
+} as unknown as PictureStandIn)
 
 /** A section resize, or with `header` a move of that section into the free room above it. */
 type SectionShiftStep = { sectionId: string; deltaPx: number; header?: boolean }
@@ -4589,6 +4607,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * remapping the live array alone left those at pre-grow coordinates, so
    * undo after a grow brought them back shifted.
    */
+  /** Stand-ins for placed pictures, only while a section edit runs (`pictureStandIn`). */
+  const pictureStandInsRef = useRef<InkStroke[]>([])
+  /** Layout px of the 0–1 sheet's height while those stand-ins are out (the paper lays the sheet out scaled). */
+  const pictureSheetLayoutRef = useRef(0)
   const forEachTrackedPoint = useCallback((visit: (point: StrokePoint) => void) => {
     const seen = new Set<StrokePoint>()
     // Undo and redo snapshots share stroke objects. Skipping a stroke already
@@ -4609,6 +4631,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     visitStrokes(strokesRef.current)
+    visitStrokes(pictureStandInsRef.current)
     if (activeStrokeRef.current) visitStrokes([activeStrokeRef.current])
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
@@ -4643,6 +4666,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     visitStrokes(strokesRef.current)
+    visitStrokes(pictureStandInsRef.current)
     if (activeStrokeRef.current) visitStrokes([activeStrokeRef.current])
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
@@ -6338,6 +6362,88 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const cloneSectionStroke = useCallback((stroke: InkStroke, points: StrokePoint[]): InkStroke => ({ ...stroke, points }), [])
 
+  // Placed pictures (WorksheetLayer) are on the same sheet as the ink: a section edit moves them like ink.
+  // Before, they stayed on their paper pixel while the ink and bands moved, so a fold left a picture on top of the
+  // next section and a move or resize slid the ink out from under it.
+
+  /** Picks up the pictures on show as stand-ins, so the section edit that follows moves them with the ink. */
+  const beginSectionPictures = useCallback(() => {
+    pictureStandInsRef.current = []
+    const paper = resolvePaperElement()
+    if (!paper || paper.classList.contains('is-pdf-note')) return
+    // The bands are laid out as fractions of this box, so its height is the sheet's height in layout px.
+    // Measured even with no picture on show: an unfold may bring folded ones back.
+    const overlay = paper.querySelector<HTMLElement>('.lw-ink-sections')
+    const layoutHeight = overlay?.offsetHeight ?? 0
+    pictureSheetLayoutRef.current = layoutHeight > 0 ? layoutHeight / Math.max(1, sheetPx().height) : 0
+    const pictures = readSheetPictures(paper)
+    const unit = sheetPictureUnitPx(paper)
+    if (!pictures.length || !(unit > 0) || !(layoutHeight > 0)) return
+    pictureStandInsRef.current = pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight))
+  }, [resolvePaperElement, sheetPx])
+
+  /** The strokes a section plan looks at: the ink plus the pictures on show. */
+  const withSectionPictures = useCallback((strokes: InkStroke[]): InkStroke[] => (
+    pictureStandInsRef.current.length ? [...strokes, ...pictureStandInsRef.current] : strokes
+  ), [])
+
+  /** Pictures folded away in `section` come back as stand-ins in its hidden ink, so the expand puts them back like strokes. */
+  const revealSectionPictures = useCallback((section: InkSection<InkStroke>) => {
+    const hidden = section.hidden
+    if (!hidden?.pictures?.length) return
+    hidden.strokes = [...hidden.strokes, ...hidden.pictures.map((picture) => pictureStandIn(picture.id, picture.y, picture.y))]
+    delete hidden.pictures
+  }, [])
+
+  /**
+   * Ends the edit: stand-ins a fold took into a body become that body's picture places, the others tell their
+   * picture where it went. Returns `live` without stand-ins. Every path through a section edit ends here.
+   */
+  const finishSectionPictures = useCallback((live: InkStroke[]): InkStroke[] => {
+    const before = pictureStandInsRef.current
+    pictureStandInsRef.current = []
+    const settle = (list: readonly InkSection<InkStroke>[]) => {
+      for (const section of list) {
+        const hidden = section.hidden
+        if (!hidden) continue
+        const inside = hidden.strokes.filter((stroke) => pictureIdOf(stroke))
+        if (inside.length) {
+          hidden.strokes = hidden.strokes.filter((stroke) => !pictureIdOf(stroke))
+          const places = new Map((hidden.pictures ?? []).map((picture) => [picture.id, picture]))
+          for (const stroke of inside) places.set(pictureIdOf(stroke)!, { id: pictureIdOf(stroke)!, y: Math.min(1, Math.max(0, strokeTop(stroke))) })
+          hidden.pictures = [...places.values()]
+        }
+        settle(hidden.sections)
+      }
+    }
+    settle(sectionsRef.current)
+    const kept = live.some((stroke) => pictureIdOf(stroke)) ? live.filter((stroke) => !pictureIdOf(stroke)) : live
+    const paper = resolvePaperElement()
+    const hidden = hiddenSectionPictureIds(sectionsRef.current)
+    if (!paper) return kept
+    const moves: Record<string, number> = {}
+    const shown = [...before, ...live.filter((stroke) => pictureIdOf(stroke))]
+    if (shown.length) {
+      const unit = sheetPictureUnitPx(paper)
+      // Same layout scale as at the start: the sheet may have grown or shrunk by the edit, the scale did not.
+      const layoutHeight = sheetPx().height * pictureSheetLayoutRef.current
+      const folded = new Set(hidden)
+      for (const stroke of shown) {
+        const id = pictureIdOf(stroke)!
+        if (!folded.has(id) && unit > 0 && layoutHeight > 0) moves[id] = strokeTop(stroke) * layoutHeight / unit
+      }
+    }
+    publishSectionPictures(paper, { moves, hidden })
+    return kept
+  }, [resolvePaperElement, sheetPx])
+
+  // A loaded or synced note may hold folded pictures: their layers hide them (and show the others).
+  useEffect(() => {
+    const paper = resolvePaperElement()
+    if (!paper || paper.classList.contains('is-pdf-note')) return
+    publishSectionPictures(paper, { moves: {}, hidden: hiddenSectionPictureIds(sections) })
+  }, [resolvePaperElement, sections])
+
   /**
    * Ink moved, so the committed bitmap is repainted and the page saved. Collapse
    * and expand take strokes off the sheet and put them back at other positions;
@@ -6371,55 +6477,68 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const id = `section-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`
     const plan = planInsertSection(sectionsRef.current, y, sheetPx(), id)
     if (!plan) return false
+    beginSectionPictures()
     // Tracked before the grow so the new edges are remapped like every other point.
     sectionsRef.current = [...sectionsRef.current, plan.section]
     const sheet = growSheetBy(plan.growPx)
     insertSection(plan, sectionsRef.current, sheet, forEachTrackedStroke)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections(sectionsRef.current)
     afterSectionChange()
     return true
-  }, [afterSectionChange, commitSections, forEachTrackedStroke, growSheetBy, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, sheetPx])
 
   const insertSubsectionAt = useCallback((y: number) => {
     const id = `section-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`
     const plan = planInsertSection(sectionsRef.current, y, sheetPx(), id, { nested: true })
     if (!plan) return false
+    beginSectionPictures()
     sectionsRef.current = [...sectionsRef.current, plan.section]
     const sheet = growSheetBy(plan.growPx)
     insertSection(plan, sectionsRef.current, sheet, forEachTrackedStroke)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections(sectionsRef.current)
     afterSectionChange()
     return true
-  }, [afterSectionChange, commitSections, forEachTrackedStroke, growSheetBy, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, sheetPx])
 
   const toggleSection = useCallback((id: string) => {
     const section = sectionsRef.current.find((entry) => entry.id === id)
     if (!section || activeStrokeRef.current) return
+    beginSectionPictures()
     if (section.collapsed) {
       const hiddenPx = section.hidden?.heightPx ?? 0
+      revealSectionPictures(section)
       const sheet = growSheetBy(hiddenPx)
       strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, section, sheet, forEachTrackedStroke, cloneSectionStroke)
     } else {
       const sheet = sheetPx()
-      const plan = planCollapse(strokesRef.current, sectionsRef.current, section, sheet)
-      if (!plan) return
-      strokesRef.current = collapseSection(plan, strokesRef.current, sectionsRef.current, sheet, forEachTrackedStroke, cloneSectionStroke)
+      // A picture whose top is in the body folds away with it, and the body reaches down to hold it all.
+      const plan = planCollapse(withSectionPictures(strokesRef.current), sectionsRef.current, section, sheet)
+      if (!plan) {
+        finishSectionPictures(strokesRef.current)
+        return
+      }
+      strokesRef.current = collapseSection(plan, withSectionPictures(strokesRef.current), sectionsRef.current, sheet, forEachTrackedStroke, cloneSectionStroke)
       if (plan.hiddenPx > 0) setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current - plan.hiddenPx), sourceWidthRef.current)
     }
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     commitSections([...sectionsRef.current])
     // Only a section folds a heading. A subsection is not a markdown heading.
     if (section.parentId === null) onSectionFoldRef.current?.(topLevelSectionIndex(sectionsRef.current, id), section.collapsed)
     afterSectionChange({ resetHistory: true })
-  }, [afterSectionChange, cloneSectionStroke, commitSections, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, withSectionPictures])
 
   /** Removes the band; ink stays where it is, a collapsed body comes back first so nothing is lost. */
   const removeSection = useCallback((id: string) => {
     const section = sectionsRef.current.find((entry) => entry.id === id)
     if (!section || activeStrokeRef.current) return
     let resetHistory = false
+    beginSectionPictures()
     const release = (target: InkSection<InkStroke>) => {
       if (!target.collapsed) return
+      revealSectionPictures(target)
       const sheet = growSheetBy(target.hidden?.heightPx ?? 0)
       strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, target, sheet, forEachTrackedStroke, cloneSectionStroke)
       resetHistory = true
@@ -6427,11 +6546,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     release(section)
     const children = () => sectionsRef.current.filter((entry) => entry.parentId === section.id)
     for (const child of children()) release(child)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     if (resetHistory) indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     const drop = new Set([section.id, ...children().map((entry) => entry.id)])
     commitSections(sectionsRef.current.filter((entry) => !drop.has(entry.id)))
     afterSectionChange({ resetHistory })
-  }, [afterSectionChange, cloneSectionStroke, commitSections, forEachTrackedStroke, growSheetBy])
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures])
 
   /**
    * Moves the bottom edge of a section body (the next header) by `deltaPx`, or
@@ -6448,22 +6568,29 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (edge === null) return 0
     const target = edge + deltaPx / sheet.height
     const room = MAX_SOURCE_HEIGHT - sourceHeightRef.current
+    // A picture in the body counts as its content: a body is not made shorter than the pictures in it.
+    beginSectionPictures()
+    const content = withSectionPictures(strokesRef.current)
     const plan = !header
-      ? planBodyResize(strokesRef.current, sectionsRef.current, section, target, sheet, room)
+      ? planBodyResize(content, sectionsRef.current, section, target, sheet, room)
       : deltaPx < 0
-        ? planSectionRaise(strokesRef.current, sectionsRef.current, section, target, sheet)
+        ? planSectionRaise(content, sectionsRef.current, section, target, sheet)
         : Math.min(deltaPx, room) > 0 ? { deltaPx: Math.min(deltaPx, room), next: section } : null
-    if (!plan) return 0
+    if (!plan) {
+      finishSectionPictures(strokesRef.current)
+      return 0
+    }
     if (plan.deltaPx > 0) {
       applyBodyResize(plan, sectionsRef.current, growSheetBy(plan.deltaPx), forEachTrackedStroke)
     } else {
       applyBodyResize(plan, sectionsRef.current, sheet, forEachTrackedStroke)
       setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current + plan.deltaPx), sourceWidthRef.current)
     }
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections([...sectionsRef.current])
     afterSectionChange()
     return plan.deltaPx
-  }, [afterSectionChange, commitSections, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, withSectionPictures])
 
   /** A resize or move by the user: one undo step, shared with the pen history. */
   const shiftSectionAsStep = useCallback((step: SectionShiftStep) => {
@@ -6549,8 +6676,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const commitMerge = useCallback(() => {
     if (activeStrokeRef.current) return
     let resetHistory = false
+    beginSectionPictures()
     const release = (target: InkSection<InkStroke>) => {
       if (!target.collapsed) return
+      revealSectionPictures(target)
       const sheet = growSheetBy(target.hidden?.heightPx ?? 0)
       strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, target, sheet, forEachTrackedStroke, cloneSectionStroke)
       resetHistory = true
@@ -6565,34 +6694,38 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (section) expandTree(section)
     }
     let plan = planMergeSections(sectionsRef.current, chosen())
-    if (!plan) return
-    for (const id of plan.removeIds) {
-      const section = sectionsRef.current.find((entry) => entry.id === id)
-      if (section) expandTree(section)
+    if (plan) {
+      for (const id of plan.removeIds) {
+        const section = sectionsRef.current.find((entry) => entry.id === id)
+        if (section) expandTree(section)
+      }
+      const keeperId = plan.keeperId
+      const keeper = sectionsRef.current.find((entry) => entry.id === keeperId)
+      if (keeper) expandTree(keeper)
+      plan = planMergeSections(sectionsRef.current, chosen())
     }
-    const keeperId = plan.keeperId
-    const keeper = sectionsRef.current.find((entry) => entry.id === keeperId)
-    if (keeper) expandTree(keeper)
-    plan = planMergeSections(sectionsRef.current, chosen())
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     if (!plan) return
     commitSections(sectionsAfterMerge(sectionsRef.current, plan.removeIds))
     if (resetHistory) indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     setMergePicking(false)
     setMergePickIds([])
     afterSectionChange({ resetHistory })
-  }, [afterSectionChange, cloneSectionStroke, commitSections, forEachTrackedStroke, growSheetBy, mergePickIds])
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, mergePickIds, revealSectionPictures])
 
   /** A stroke near the bottom of a body pushes the next header down: writing inside a section never runs out of room. */
   const ensureSectionRoom = useCallback((stroke: InkStroke) => {
     if (!sectionsRef.current.length) return false
     const plan = planBodyRoom(stroke, sectionsRef.current, sheetPx())
     if (!plan) return false
+    beginSectionPictures()
     const sheet = growSheetBy(plan.growPx)
     growBodyRoom(plan, sectionsRef.current, sheet, forEachTrackedStroke)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections([...sectionsRef.current])
     afterSectionChange()
     return true
-  }, [afterSectionChange, commitSections, forEachTrackedStroke, growSheetBy, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, sheetPx])
 
   /** Sections whose header band already holds ink. A typed title hides the placeholder too. */
   const titledSectionIds = useMemo(() => {
@@ -6615,12 +6748,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const moveSectionTo = useCallback((id: string, toIndex: number) => {
     if (activeStrokeRef.current) return false
-    const moved = reorderSection(strokesRef.current, sectionsRef.current, id, toIndex, sheetPx(), forEachTrackedStroke)
+    beginSectionPictures()
+    const moved = reorderSection(withSectionPictures(strokesRef.current), sectionsRef.current, id, toIndex, sheetPx(), forEachTrackedStroke)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     if (!moved) return false
     commitSections([...sectionsRef.current])
     afterSectionChange({ resetHistory: true })
     return true
-  }, [afterSectionChange, commitSections, forEachTrackedStroke, sheetPx])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, sheetPx, withSectionPictures])
 
   const [sectionDropY, setSectionDropY] = useState<number | null>(null)
 
@@ -8804,12 +8939,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
-    // Collapsed bodies come back first so the snapshot below holds every stroke of the page.
+    // Collapsed bodies come back first so the snapshot below holds every stroke of the page (and folded pictures show).
+    beginSectionPictures()
     for (const section of sectionsRef.current) {
       if (!section.collapsed) continue
+      revealSectionPictures(section)
       const sheet = growSheetBy(section.hidden?.heightPx ?? 0)
       strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, section, sheet, forEachTrackedStroke, cloneSectionStroke)
     }
+    strokesRef.current = finishSectionPictures(strokesRef.current)
     sectionsRef.current = []
     setSections([])
     setSectionPlacing(null)
@@ -8825,7 +8963,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [bumpInkRevision, clearRecognitionScope, cloneSectionStroke, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, forEachTrackedStroke, growSheetBy, setDirty, updateHistoryState])
+  }, [beginSectionPictures, bumpInkRevision, clearRecognitionScope, cloneSectionStroke, closeMathCorrectionSession, closeMathSolverSelection, finishSectionPictures, fitPageToInk, forEachTrackedStroke, growSheetBy, revealSectionPictures, setDirty, updateHistoryState])
 
   /** Scrolls the sheet so the rows `top`..`bottom` (0-1 of the sheet) are on screen; a block taller than the view shows its start. */
   const revealInsertedInk = useCallback((top: number, bottom: number) => {

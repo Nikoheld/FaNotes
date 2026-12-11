@@ -55,7 +55,16 @@ export type HiddenSectionInk<S extends SectionStroke> = {
    * not of the sheet, so a resize while the parent is collapsed leaves them alone.
    */
   sections: InkSection<S>[]
+  /**
+   * Pictures placed on the sheet (worksheet ids) whose top edge was inside this
+   * body when it folded: they fold away with it and come back on expand. `y` is
+   * the picture's top edge, 0–1 of `heightPx` from the body top. Only the place
+   * is kept here; the picture itself stays a worksheet of the note.
+   */
+  pictures?: HiddenSectionPicture[]
 }
+
+export type HiddenSectionPicture = { id: string; y: number }
 
 export type InkSection<S extends SectionStroke = SectionStroke> = {
   id: string
@@ -934,7 +943,37 @@ export type SerializedSection = {
   width?: number
   /** Omitted when the band has no typed title, so older drawings stay valid. */
   title?: string
-  hidden: { widthPx: number; heightPx: number; strokes: unknown[]; sections?: SerializedSection[] } | null
+  hidden: { widthPx: number; heightPx: number; strokes: unknown[]; sections?: SerializedSection[]; pictures?: HiddenSectionPicture[] } | null
+}
+
+/** Picture places of a folded body as saved; anything malformed is dropped (the picture then simply shows). */
+export const readHiddenPictures = (value: unknown): HiddenSectionPicture[] => {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const pictures: HiddenSectionPicture[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const { id, y } = entry as { id?: unknown; y?: unknown }
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/u.test(id) || seen.has(id)) continue
+    if (typeof y !== 'number' || !Number.isFinite(y)) continue
+    seen.add(id)
+    pictures.push({ id, y: Math.min(1, Math.max(0, y)) })
+  }
+  return pictures
+}
+
+/** Worksheet ids of every picture folded away in these sections, nested subsections included. */
+export const hiddenSectionPictureIds = <S extends SectionStroke>(sections: readonly InkSection<S>[]): string[] => {
+  const ids: string[] = []
+  const walk = (list: readonly InkSection<S>[]) => {
+    for (const section of list) {
+      if (!section.hidden) continue
+      for (const picture of section.hidden.pictures ?? []) ids.push(picture.id)
+      walk(section.hidden.sections)
+    }
+  }
+  walk(sections)
+  return ids
 }
 
 const serializeOne = <S extends SectionStroke>(section: InkSection<S>): SerializedSection => ({
@@ -951,6 +990,7 @@ const serializeOne = <S extends SectionStroke>(section: InkSection<S>): Serializ
     heightPx: section.hidden.heightPx,
     strokes: section.hidden.strokes,
     ...(section.hidden.sections.length ? { sections: sortSections(section.hidden.sections).map(serializeOne) } : {}),
+    ...(section.hidden.pictures?.length ? { pictures: section.hidden.pictures.map(({ id, y }) => ({ id, y })) } : {}),
   } : null,
 })
 
@@ -978,7 +1018,9 @@ const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: 
       const heightPx = Number(raw.hidden.heightPx)
       if (Number.isFinite(widthPx) && widthPx > 0 && Number.isFinite(heightPx) && heightPx > 0) {
         const nested = allowNested ? readSectionList(raw.hidden.sections, parseStrokes, false) : []
+        const pictures = readHiddenPictures(raw.hidden.pictures)
         hidden = {
+          ...(pictures.length ? { pictures } : {}),
           widthPx,
           heightPx,
           strokes: parseStrokes(raw.hidden.strokes),

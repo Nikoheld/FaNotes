@@ -104,3 +104,45 @@ export const takeFreshSheetImage = (id: string) => {
   }
   return true
 }
+
+/**
+ * Pictures and handwriting sections. A section fold, move or resize moves the ink
+ * on the sheet; a placed picture is on the same sheet, so it moves the same way:
+ * the board treats each picture's top and bottom edge like a stroke for the
+ * length of the edit, then tells the layers where their pictures went
+ * (`moves`, top edge in paper widths) and which pictures a folded body holds
+ * (`hidden`). The hidden list also stays on the paper as `data-section-hidden-pictures`
+ * so a layer that mounts later (a reopened note) knows it at once.
+ */
+export const SHEET_SECTION_PICTURES_EVENT = 'fanotes:sheet-section-pictures'
+export type SheetSectionPicturesDetail = { moves: Record<string, number>; hidden: string[] }
+export type SheetPictureSpan = { id: string; top: number; bottom: number }
+
+/** Floating pictures on this paper that are on show, as top and bottom edges in paper widths. */
+export const readSheetPictures = (paper: HTMLElement): SheetPictureSpan[] => {
+  const spans: SheetPictureSpan[] = []
+  paper.querySelectorAll<HTMLElement>('[data-sheet-picture]').forEach((node) => {
+    try {
+      const value = JSON.parse(node.dataset.sheetPicture ?? '') as Partial<SheetPictureSpan>
+      if (typeof value.id === 'string' && Number.isFinite(value.top) && Number.isFinite(value.bottom)) spans.push({ id: value.id, top: Number(value.top), bottom: Number(value.bottom) })
+    } catch { /* a layer mid-update: skipped */ }
+  })
+  return spans
+}
+
+export const sectionHiddenPictures = (paper: HTMLElement | null): Set<string> => (
+  new Set((paper?.dataset.sectionHiddenPictures ?? '').split(' ').filter(Boolean))
+)
+
+/** Layout px of one paper width (the unit of a placement), at zoom 1 like the ink sheet. */
+export const sheetPictureUnitPx = (paper: HTMLElement) => {
+  const frame = measurePaperFrame(paper)
+  return frame.unit / Math.max(0.01, frame.zoom)
+}
+
+export const publishSectionPictures = (paper: HTMLElement, detail: SheetSectionPicturesDetail) => {
+  const hidden = [...new Set(detail.hidden)].sort().join(' ')
+  if (hidden) paper.dataset.sectionHiddenPictures = hidden
+  else delete paper.dataset.sectionHiddenPictures
+  paper.dispatchEvent(new CustomEvent<SheetSectionPicturesDetail>(SHEET_SECTION_PICTURES_EVENT, { detail }))
+}

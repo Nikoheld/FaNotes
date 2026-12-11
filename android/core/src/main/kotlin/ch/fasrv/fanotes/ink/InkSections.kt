@@ -24,6 +24,12 @@ data class HiddenSectionInk(
     val strokes: List<InkStroke>,
     /** Stored strokes that did not parse. Kept verbatim so a re-save never drops ink we could not read. */
     val rawStrokes: List<JsonValue> = emptyList(),
+    /**
+     * Fields of the stored hidden object this app does not read, written back unchanged: desktop `pictures`
+     * (placed pictures folded away with the body, `{id, y}`) and `sections` (parked subsections). Expanding
+     * drops them with the box, as desktop does after it put them back; a picture then shows where it was saved.
+     */
+    val extra: JsonValue.Obj? = null,
 )
 
 data class InkSection(
@@ -206,10 +212,13 @@ private fun InkSection.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("hidden", hidden?.toJson() ?: rawHidden?.deepCopy())
 }
 
+private val HIDDEN_KNOWN_FIELDS = setOf("widthPx", "heightPx", "strokes")
+
 private fun HiddenSectionInk.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("widthPx", jsonNumber(widthPx))
     obj.put("heightPx", jsonNumber(heightPx))
     obj.put("strokes", JsonValue.Arr((strokes.map { it.toJson() } + rawStrokes.map { it.deepCopy() }).toMutableList()))
+    extra?.fields?.forEach { (key, value) -> if (key !in HIDDEN_KNOWN_FIELDS) obj.put(key, value.deepCopy()) }
 }
 
 private fun parseSections(value: JsonValue): List<InkSection> {
@@ -238,6 +247,9 @@ private fun parseSection(item: JsonValue): InkSection? {
                 height,
                 parsed.filterNotNull(),
                 rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null },
+                extra = hiddenObj.fields.filterKeys { it !in HIDDEN_KNOWN_FIELDS }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, value) -> value.deepCopy() })) },
             )
         } else {
             rawHidden = hiddenObj
