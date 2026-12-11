@@ -108,7 +108,7 @@ const DIALOGUE = [
 ]
 const EMPHASIS = ['niemals', 'genau dort', 'heute', 'alles', 'ein einziges Mal']
 
-const random = (() => { let seed = 0x2f6b1a; return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32 } })()
+let random = () => 0
 const pick = (list) => list[Math.floor(random() * list.length)]
 const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 // Order keys `b` + two base-62 digits: up to 3844 paragraphs per scene, in order.
@@ -116,6 +116,9 @@ const orderKey = (index) => `b${DIGITS[Math.floor(index / 62)]}${DIGITS[index % 
 const id = (prefix, n) => `${prefix}${String(n).padStart(8, '0')}`
 
 const makeNovel = ({ chapters = 32, scenesPerChapter = 3, targetWords = 161_000 } = {}) => {
+  // The same seed for every run, so every run types into the same book.
+  let seed = 0x2f6b1a
+  random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32 }
   const wordsPerScene = targetWords / (chapters * scenesPerChapter)
   const binder = []
   const scenes = []
