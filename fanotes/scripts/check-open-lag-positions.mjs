@@ -651,6 +651,9 @@ try {
     baseline[file] = await settledPlaces(file, `calm ${file}`)
     report(`calm ${file}: ink and every placed item shown`, Boolean(baseline[file]?.ink) && Object.keys(baseline[file].fields).length > 0,
       JSON.stringify(baseline[file]).slice(0, 300))
+    // The per-page ink comparison needs the page boxes to be found: a PDF's ink sits on its pages, a note's on its sheet.
+    const regions = Object.keys(baseline[file]?.ink?.regions ?? {})
+    report(`calm ${file}: ink measured per page box (${regions.join(', ')})`, file.endsWith('.pdf') ? regions.some((key) => key.startsWith('page ')) : regions.length > 0)
   }
   // The heavy note is opened by the lagged sequences even when it is not checked itself: open it calmly once too.
   for (const name of Object.keys(famdNotes)) {
