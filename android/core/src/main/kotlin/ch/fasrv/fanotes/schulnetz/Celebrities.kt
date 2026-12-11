@@ -10,7 +10,9 @@ import java.time.LocalDate
  * that band filled as the years pass. Portraits are Wikimedia Commons
  * file names from Wikidata P18, not bundled bytes and not drawn faces.
  * A name without a free portrait is skipped rather than given another
- * person's picture.
+ * person's picture. File names are Commons' exact names: never respell
+ * them (a Swiss-spelling pass once turned "Fußball" into "Fussball" and
+ * broke two photos; ß is written as \u00df so it survives such a pass).
  */
 val CELEBRITIES: List<Celebrity> = listOf(
     Celebrity("Isabelle Huppert", LocalDate.of(1953, 3, 16), "French actress", "Isabelle Huppert at Berlinale 2026-1.jpg"),
@@ -404,7 +406,7 @@ val CELEBRITIES: List<Celebrity> = listOf(
     Celebrity("Paluten", LocalDate.of(1995, 6, 22), "German YouTuber"),
     Celebrity("Post Malone", LocalDate.of(1995, 7, 4), "US rapper and singer"),
     Celebrity("Ada Hegerberg", LocalDate.of(1995, 7, 10), "Norwegian footballer"),
-    Celebrity("Manuel Akanji", LocalDate.of(1995, 7, 19), "Swiss footballer", "2023-10-04 Fussball, Männer, UEFA Champions League, RB Leipzig - Manchester City FC 1DX 2792 (Manuel Akanji).jpg"),
+    Celebrity("Manuel Akanji", LocalDate.of(1995, 7, 19), "Swiss footballer", "2023-10-04 Fu\u00dfball, Männer, UEFA Champions League, RB Leipzig - Manchester City FC 1DX 2792 (Manuel Akanji).jpg"),
     Celebrity("Vikkstar123", LocalDate.of(1995, 8, 2), "British YouTuber", "Vikkstar123 2022 (cropped).jpg"),
     Celebrity("Dua Lipa", LocalDate.of(1995, 8, 22), "British pop singer"),
     Celebrity("Jimin", LocalDate.of(1995, 10, 13), "South Korean singer, BTS", "Jimin on the way to SBS Radio, 31 March 2023 (2).jpg"),
@@ -491,7 +493,7 @@ val CELEBRITIES: List<Celebrity> = listOf(
     Celebrity("Khaby Lame", LocalDate.of(2000, 3, 9), "Senegalese-Italian TikTok creator", "KhabyLame.jpg"),
     Celebrity("Jadon Sancho", LocalDate.of(2000, 3, 25), "English footballer"),
     Celebrity("FaZe Rug", LocalDate.of(2000, 5, 26), "Canadian YouTuber"),
-    Celebrity("Phil Foden", LocalDate.of(2000, 5, 28), "English footballer", "2023-10-04 Fussball, Männer, UEFA Champions League, RB Leipzig - Manchester City FC 1DX 2613, Phil Foden.jpg"),
+    Celebrity("Phil Foden", LocalDate.of(2000, 5, 28), "English footballer", "2023-10-04 Fu\u00dfball, Männer, UEFA Champions League, RB Leipzig - Manchester City FC 1DX 2613, Phil Foden.jpg"),
     Celebrity("Vinícius Júnior", LocalDate.of(2000, 7, 12), "Brazilian footballer, Real Madrid", "Vinícius Júnior Brazil V Morocco 13 June 2026-207 (cropped).jpg"),
     Celebrity("Erling Haaland", LocalDate.of(2000, 7, 21), "Norwegian footballer, Manchester City", "Erling Haaland France v Norway 26 June 26-008.jpg"),
     Celebrity("Rocco Ritchie", LocalDate.of(2000, 8, 11), "Son of Madonna"),
@@ -541,7 +543,7 @@ val CELEBRITIES: List<Celebrity> = listOf(
     Celebrity("Riola Xhemaili", LocalDate.of(2003, 5, 5), "Swiss footballer"),
     Celebrity("JoJo Siwa", LocalDate.of(2003, 5, 19), "US singer and dancer", "Jojo Siwa on the iHeart Awards 2024 01.jpg"),
     Celebrity("Jude Bellingham", LocalDate.of(2003, 6, 29), "English footballer, Real Madrid", "Jude Bellingham England v Ghana 23 June 2026-061 (cropped).jpg"),
-    Celebrity("Tate McRae", LocalDate.of(2003, 7, 1), "Canadian pop singer", "Tate McRae 2026.jpg"),
+    Celebrity("Tate McRae", LocalDate.of(2003, 7, 1), "Canadian pop singer", "Tate McRae in Manila 01 (cropped) 2.jpg"),
     Celebrity("The Kid Laroi", LocalDate.of(2003, 8, 17), "Australian rapper and singer"),
     Celebrity("Ranboo", LocalDate.of(2003, 11, 2), "US Minecraft streamer", "Ranboo.png"),
     Celebrity("Millie Bobby Brown", LocalDate.of(2004, 2, 19), "British actress (Stranger Things)"),

@@ -101,6 +101,31 @@ fun portraitUrl(file: String): String? {
     return "https://commons.wikimedia.org/wiki/Special:FilePath/$encoded?width=640"
 }
 
+/**
+ * The Commons thumbnail of a stored portrait, [width] px wide, as one direct request (no FilePath redirects). The
+ * path is MediaWiki's: the file name with underscores and an upper-case first letter, filed under the first one and
+ * two hex digits of its MD5. Null for anything that is not a bare file name.
+ */
+fun portraitThumbUrl(file: String, width: Int): String? {
+    val trimmed = file.trim()
+    if (trimmed.isEmpty() || trimmed.contains("..") || !PORTRAIT_FILE.matches(trimmed) || width !in 20..4096) return null
+    val name = trimmed.replace(' ', '_').replaceFirstChar { it.uppercaseChar() }
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(name.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    val encoded = mediaWikiEncode(name)
+    return "https://thumb.wikimedia.org/wikipedia/commons/thumb/${md5[0]}/${md5.substring(0, 2)}/$encoded/${width}px-$encoded"
+}
+
+/** MediaWiki's wfUrlencode: percent-encode UTF-8 except unreserved characters and ;@$!*(),:~ */
+private fun mediaWikiEncode(value: String): String {
+    val keep = ";@$!*(),:~-_."
+    val out = StringBuilder()
+    for (byte in value.toByteArray(Charsets.UTF_8)) {
+        val c = (byte.toInt() and 0xff).toChar()
+        if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in keep) out.append(c) else out.append("%%%02X".format(byte.toInt() and 0xff))
+    }
+    return out.toString()
+}
+
 /** Same stable pick as [pickCelebrity], but only people with a usable portrait. */
 fun pickCelebrityPhoto(age: Int, seed: String, today: LocalDate, catalog: List<Celebrity> = CELEBRITIES): Celebrity? {
     val matches = celebritiesAtAge(age, today, catalog).filter { portraitUrl(it.photoFile) != null }
