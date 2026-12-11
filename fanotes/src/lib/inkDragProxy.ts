@@ -2,6 +2,7 @@
 // transform once on pointerup. Without it every pointermove rebuilt the point arrays and repainted the whole
 // page, which stalled the drag on a page with hundreds of strokes (and worst after a duplicate, which doubles them).
 import type { MarkerCoverage } from './inkStrokePaint'
+import { resizeInkStamp, type StampLike } from './inkStamp'
 
 type ProxyPoint = { x: number; y: number }
 export type ProxyStroke = { points: readonly ProxyPoint[] }
@@ -59,14 +60,15 @@ const clampRange = (value: number, min: number, max: number) => Math.max(min, Ma
 const mapStroke = (stroke: ProxyStroke, transform: ProxyTransform): ProxyStroke => {
   if (transform === IDENTITY) return stroke
   const { anchorX, anchorY, scaleX, scaleY } = transform
-  return {
+  // A stamp's size scales too, as in resizeInkSelection.
+  return resizeInkStamp({
     ...stroke,
     points: stroke.points.map((point) => ({
       ...point,
       x: clampRange(anchorX + (point.x - anchorX) * scaleX, 0, 1),
       y: clampRange(anchorY + (point.y - anchorY) * scaleY, 0, 8),
     })),
-  }
+  } as ProxyStroke & StampLike, scaleX, scaleY)
 }
 
 /**
@@ -97,6 +99,8 @@ export type InkDragProxyOptions = {
   draw: (context: CanvasRenderingContext2D, stroke: never, pageWidth: number, pageHeight: number, layoutWidth: number, coverage: MarkerCoverage | null) => void
   needsCoverage: (stroke: never) => boolean
   createCoverage: (width: number, height: number) => MarkerCoverage
+  /** The drawn box of a stroke painted away from its points (a figure stamp), so the bitmap does not cut it off. */
+  extentOf?: (stroke: never) => ProxyBounds | null
 }
 
 export type InkDragProxy = {
@@ -139,6 +143,7 @@ export const createInkDragProxy = (options: InkDragProxyOptions): InkDragProxy |
   if (!bounds || !(cssWidth > 0) || !(cssHeight > 0)) return null
   const selected = indexes.flatMap((index) => (strokes[index] ? [strokes[index]] : []))
   const anyCoverage = selected.some((stroke) => options.needsCoverage(stroke as never))
+  const stamps = options.extentOf ? selected.filter((stroke) => options.extentOf?.(stroke as never)) : []
   const padX = PROXY_MARGIN_PX / cssWidth
   const padY = PROXY_MARGIN_PX / cssHeight
 
@@ -148,10 +153,19 @@ export const createInkDragProxy = (options: InkDragProxyOptions): InkDragProxy |
     const bx = baked.anchorX + (bounds.maxX - baked.anchorX) * baked.scaleX
     const ay = baked.anchorY + (bounds.minY - baked.anchorY) * baked.scaleY
     const by = baked.anchorY + (bounds.maxY - baked.anchorY) * baked.scaleY
-    const minX = clampRange(Math.min(ax, bx), 0, 1)
-    const maxX = clampRange(Math.max(ax, bx), 0, 1)
-    const minY = clampRange(Math.min(ay, by), 0, 8)
-    const maxY = clampRange(Math.max(ay, by), 0, 8)
+    let minX = clampRange(Math.min(ax, bx), 0, 1)
+    let maxX = clampRange(Math.max(ax, bx), 0, 1)
+    let minY = clampRange(Math.min(ay, by), 0, 8)
+    let maxY = clampRange(Math.max(ay, by), 0, 8)
+    // A stamp is drawn around its point at its (scaled) size: the bitmap has to hold all of it.
+    for (const stroke of stamps) {
+      const extent = options.extentOf?.(mapStroke(stroke, baked) as never)
+      if (!extent) continue
+      minX = Math.min(minX, extent.minX)
+      maxX = Math.max(maxX, extent.maxX)
+      minY = Math.min(minY, extent.minY)
+      maxY = Math.max(maxY, extent.maxY)
+    }
     let scale = Math.max(0.25, options.scale)
     const rawWidth = (maxX - minX + padX * 2) * cssWidth
     const rawHeight = (maxY - minY + padY * 2) * cssHeight

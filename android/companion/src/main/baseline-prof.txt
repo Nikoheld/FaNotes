@@ -22,3 +22,10 @@ HSPLch/fasrv/fanotes/companion/**->**(**)**
 HSPLch/fasrv/fanotes/schulnetz/**->**(**)**
 HSPLch/fasrv/fanotes/desk/**->**(**)**
 HSPLch/fasrv/fanotes/json/**->**(**)**
+HSPLch/fasrv/fanotes/commute/**->**(**)**
+HSPLch/fasrv/fanotes/vault/DirectoryVault;->**(**)**
+HSPLch/fasrv/fanotes/vault/NoteStore;->**(**)**
+HSPLch/fasrv/fanotes/vault/NoteStoreKt;->**(**)**
+HSPLch/fasrv/fanotes/vault/FanoteOverlayIo;->**(**)**
+HSPLch/fasrv/fanotes/sync/SyncEngine;->**(**)**
+HSPLch/fasrv/fanotes/sync/SyncEngine$**->**(**)**
