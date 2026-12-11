@@ -31,6 +31,7 @@ import ch.fasrv.fanotes.desk.noteLinkToSheet
 import ch.fasrv.fanotes.desk.pdfPageSlices
 import ch.fasrv.fanotes.desk.pdfPaperText
 import ch.fasrv.fanotes.ink.InkDocument
+import ch.fasrv.fanotes.ink.hiddenSectionPictureIds
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.brushOpacity
 import ch.fasrv.fanotes.ink.ribbonOutline
@@ -49,7 +50,7 @@ fun writeNotePdf(
     output: OutputStream,
     markdown: String,
     document: InkDocument,
-    backdrops: List<BackdropSlice>,
+    allBackdrops: List<BackdropSlice>,
     boxes: List<AnchoredBox>,
     highlights: List<AnchoredHighlight>,
     links: List<NoteLinkMark>,
@@ -60,6 +61,9 @@ fun writeNotePdf(
     editorTypeface: Typeface = Typeface.create("sans-serif", Typeface.NORMAL),
     showLineNumbers: Boolean = false,
 ) {
+    // A picture folded away in a collapsed section stays out of the print, as on screen.
+    val folded = hiddenSectionPictureIds(document)
+    val backdrops = if (folded.isEmpty()) allBackdrops else allBackdrops.filter { it.worksheetId !in folded }
     val sourceWidth = document.sourceWidth.coerceAtLeast(1.0)
     val sourceHeight = document.sourceHeight.coerceAtLeast(1.0)
     val worksheetPages = backdrops.mapNotNull { slice ->

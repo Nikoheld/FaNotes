@@ -209,4 +209,106 @@ class InkSectionsCorruptInkTest {
         val emptied = withSections(doc, emptyList())
         assertTrue("\"id\":\"s2\"" in emptied.extras.stringify())
     }
+
+    // Sheet 900 x 2400 px. Section "a" header 240-312 px, body to the next header at 1200 px; "b" below it.
+    // Picture p1 lies in a's body (top 600 px), p2 below b's header (top 1500 px). Paper widths = px / 900.
+    private fun pictureDocument(): InkDocument {
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 2400.0)
+        val ink = InkStroke(listOf(StrokePoint(0.3, 450.0 / 2400.0, 0.0, 0.5, 0.0, 0.0, "pen")), 3.0, false, "#202333")
+        val sections = listOf(
+            InkSection("a", 0.1, 0.13),
+            InkSection("b", 0.5, 0.53),
+        )
+        return withSections(base.copy(strokes = listOf(ink)), sections)
+    }
+
+    private val p1 = SheetPictureSpan("p1", 600.0 / 900.0, 600.0 / 900.0 + 0.25 * 0.75)
+    private val p2 = SheetPictureSpan("p2", 1500.0 / 900.0, 1500.0 / 900.0 + 0.25 * 0.75)
+
+    @Test
+    fun foldingMovesThePictureBelowAndHidesTheOneInside() {
+        val folded = toggleSectionWithPictures(pictureDocument(), "a", listOf(p1, p2))
+        // Hidden body 312 -> 1200 px = 888 px, so what lay below moves up by 888 px.
+        assertEquals((1500.0 - 888.0) / 900.0, folded.moves.getValue("p2"), 1e-9)
+        assertEquals(setOf("p1"), folded.hidden)
+        assertTrue("p1" !in folded.moves)
+        assertEquals(setOf("p1"), hiddenSectionPictureIds(folded.document))
+        val places = sectionsOf(folded.document).first { it.id == "a" }.hidden!!.extra!!.array("pictures")!!.items
+        val place = places.single() as ch.fasrv.fanotes.json.JsonValue.Obj
+        assertEquals("p1", place.string("id"))
+        assertEquals((600.0 - 312.0) / 888.0, place.double("y")!!, 1e-9)
+        assertTrue(folded.document.strokes.none { it.color.startsWith("sheet-picture") })
+        assertEquals(1, folded.document.strokes.size)
+        assertTrue(folded.document.extras["sections"]!!.stringify().contains("\"pictures\""))
+    }
+
+    @Test
+    fun unfoldingPutsBothPicturesBackAndDropsTheEntries() {
+        val folded = toggleSectionWithPictures(pictureDocument(), "a", listOf(p1, p2))
+        // The caller stores the move of p2; p1 stays folded away and is not a span any more.
+        val moved = SheetPictureSpan("p2", folded.moves.getValue("p2"), folded.moves.getValue("p2") + 0.1875)
+        val unfolded = toggleSectionWithPictures(folded.document, "a", listOf(p1, moved))
+        assertEquals(600.0 / 900.0, unfolded.moves.getValue("p1"), 1e-9)
+        assertEquals(1500.0 / 900.0, unfolded.moves.getValue("p2"), 1e-9)
+        assertTrue(unfolded.hidden.isEmpty())
+        assertTrue(hiddenSectionPictureIds(unfolded.document).isEmpty())
+        assertEquals(1, unfolded.document.strokes.size)
+        assertEquals(2400.0, unfolded.document.sourceHeight, 1e-6)
+        assertTrue(!unfolded.document.extras["sections"]!!.stringify().contains("pictures"))
+    }
+
+    @Test
+    fun foldingTheLowerSectionLeavesAPictureAboveAlone() {
+        val folded = toggleSectionWithPictures(pictureDocument(), "b", listOf(p1, p2))
+        assertEquals(setOf("p2"), folded.hidden)
+        assertEquals(600.0 / 900.0, folded.moves.getValue("p1"), 1e-9)
+    }
+
+    @Test
+    fun aDesktopFoldIsUnfoldedWithoutLosingThePicture() {
+        // Saved by the desktop: section "a" folded with p1 at 0.25 of its hidden box (888 px).
+        val hiddenBox = ch.fasrv.fanotes.json.parseJson(
+            """{"widthPx":900,"heightPx":888,"strokes":[],"pictures":[{"id":"p1","y":0.25},{"id":"bad id","y":0.5}]}""",
+        ) as ch.fasrv.fanotes.json.JsonValue.Obj
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 1512.0)
+        val section = ch.fasrv.fanotes.json.JsonValue.Obj().also {
+            it.put("id", ch.fasrv.fanotes.json.jsonString("a"))
+            it.put("top", ch.fasrv.fanotes.json.jsonNumber(0.1))
+            it.put("bodyTop", ch.fasrv.fanotes.json.jsonNumber(0.13))
+            it.put("collapsed", ch.fasrv.fanotes.json.jsonBool(true))
+            it.put("hidden", hiddenBox)
+        }
+        val extras = base.extras.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj
+        extras.put("sections", ch.fasrv.fanotes.json.JsonValue.Arr(mutableListOf(section)))
+        val document = base.copy(extras = extras)
+        assertEquals(setOf("p1"), hiddenSectionPictureIds(document))
+        val unfolded = toggleSectionWithPictures(document, "a", emptyList())
+        // Body top 0.13 of 1512 = 196.56 px; hidden y 0.25 of 888 px = 222 px below it, on the regrown sheet of 2400 px.
+        assertEquals((0.13 * 1512.0 + 0.25 * 888.0) / 900.0, unfolded.moves.getValue("p1"), 1e-9)
+        assertTrue(unfolded.hidden.isEmpty())
+        assertTrue(!unfolded.document.extras["sections"]!!.stringify().contains("pictures"))
+    }
+
+    @Test
+    fun insertingASectionMovesPicturesLikeInk() {
+        val document = pictureDocument()
+        val inserted = insertSectionWithPictures(document, 0.8, listOf(p1, p2))
+        // Header 72 px at y = 1920 px; nothing below it, so the page grows to 2472 px and the pictures keep their paper pixel.
+        assertEquals(600.0 / 900.0, inserted.moves.getValue("p1"), 1e-9)
+        assertEquals(1500.0 / 900.0, inserted.moves.getValue("p2"), 1e-9)
+        // A header at 120 px, 120 px above section "a": 72 px header plus 24 px so the new body is not squeezed.
+        val above = insertSectionWithPictures(document, 0.05, listOf(p1, p2))
+        assertEquals((600.0 + 96.0) / 900.0, above.moves.getValue("p1"), 1e-9)
+        assertEquals((1500.0 + 96.0) / 900.0, above.moves.getValue("p2"), 1e-9)
+    }
+
+    @Test
+    fun withoutPicturesTheEditIsTheOldOne() {
+        val document = pictureDocument()
+        val plain = toggleSection(document, "a")
+        val edit = toggleSectionWithPictures(document, "a", emptyList())
+        assertEquals(plain.sourceHeight, edit.document.sourceHeight, 1e-9)
+        assertEquals(plain.strokes.size, edit.document.strokes.size)
+        assertTrue(edit.moves.isEmpty() && edit.hidden.isEmpty())
+    }
 }

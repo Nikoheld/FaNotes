@@ -25,9 +25,10 @@ data class HiddenSectionInk(
     /** Stored strokes that did not parse. Kept verbatim so a re-save never drops ink we could not read. */
     val rawStrokes: List<JsonValue> = emptyList(),
     /**
-     * Fields of the stored hidden object this app does not read, written back unchanged: desktop `pictures`
-     * (placed pictures folded away with the body, `{id, y}`) and `sections` (parked subsections). Expanding
-     * drops them with the box, as desktop does after it put them back; a picture then shows where it was saved.
+     * Fields of the stored hidden object this app does not edit, written back unchanged: desktop `sections`
+     * (parked subsections) and `pictures` (placed pictures folded away with the body, `{id, y}`, y in 0-1 of the
+     * hidden box). [toggleSectionWithPictures] fills and empties `pictures`; plain [toggleSection] leaves a
+     * picture at its saved place, as before.
      */
     val extra: JsonValue.Obj? = null,
 )
@@ -95,6 +96,124 @@ fun insertSection(document: InkDocument, y: Double): InkDocument {
         bodyTop = (yPx + SECTION_HEADER_PX) / newHeight,
     )
     return withSections(shifted, moved + section)
+}
+
+/**
+ * A placed picture (worksheet record) as the section edit sees it: top and bottom edge in paper widths, the unit of
+ * its `placement.y`. One paper width is the sheet width ([InkDocument.sourceWidth]).
+ */
+data class SheetPictureSpan(val id: String, val top: Double, val bottom: Double)
+
+/**
+ * A section edit with pictures: the new [document], the new top edge (paper widths) of every picture that is on show
+ * afterwards and whose place the edit decided ([moves]), and the pictures a folded body now holds ([hidden]).
+ */
+data class SectionPicturesEdit(val document: InkDocument, val moves: Map<String, Double>, val hidden: Set<String>)
+
+private const val PICTURE_MARK = "sheet-picture:"
+private val PICTURE_ID = Regex("^[a-zA-Z0-9_-]{1,96}$")
+
+/** A picture is a two-point stroke (top and bottom edge) while the edit runs, like the desktop stand-in. */
+private fun pictureStandIn(id: String, top: Double, bottom: Double) = InkStroke(
+    listOf(
+        StrokePoint(0.5, top, 0.0, 0.5, 0.0, 0.0, "pen"),
+        StrokePoint(0.5, maxOf(top, bottom), 0.0, 0.5, 0.0, 0.0, "pen"),
+    ),
+    0.0, false, PICTURE_MARK + id,
+)
+
+private fun pictureIdOf(stroke: InkStroke): String? =
+    if (stroke.color.startsWith(PICTURE_MARK)) stroke.color.removePrefix(PICTURE_MARK) else null
+
+/** Picture places of a folded body as saved; malformed entries are dropped (the picture then simply shows). */
+private fun hiddenPicturePlaces(extra: JsonValue.Obj?): List<Pair<String, Double>> {
+    val items = extra?.array("pictures")?.items ?: return emptyList()
+    val seen = HashSet<String>()
+    val places = ArrayList<Pair<String, Double>>()
+    for (item in items) {
+        val entry = item as? JsonValue.Obj ?: continue
+        val id = entry.string("id") ?: continue
+        val y = entry.double("y") ?: continue
+        if (!PICTURE_ID.matches(id) || !y.isFinite() || !seen.add(id)) continue
+        places += id to y.coerceIn(0.0, 1.0)
+    }
+    return places
+}
+
+/** Worksheet ids of every picture folded away in this document's sections. */
+fun hiddenSectionPictureIds(document: InkDocument): Set<String> =
+    sectionsOf(document).flatMapTo(LinkedHashSet()) { section ->
+        if (section.collapsed) hiddenPicturePlaces(section.hidden?.extra).map { it.first } else emptyList()
+    }
+
+private fun withPictureStandIns(document: InkDocument, pictures: List<SheetPictureSpan>): InkDocument {
+    val folded = hiddenSectionPictureIds(document)
+    val unit = document.sourceWidth / document.sourceHeight.coerceAtLeast(1.0)
+    val standIns = pictures.filter { it.id !in folded && PICTURE_ID.matches(it.id) && it.top.isFinite() && it.bottom.isFinite() }
+        .distinctBy { it.id }
+        .map { pictureStandIn(it.id, it.top * unit, it.bottom * unit) }
+    return if (standIns.isEmpty()) document else document.copy(strokes = document.strokes + standIns)
+}
+
+/** Takes the stand-ins out of [edited]: folded ones become the body's `pictures`, the others report where they went. */
+private fun settlePictures(before: InkDocument, edited: InkDocument): SectionPicturesEdit {
+    val sections = sectionsOf(edited).map { section ->
+        val hidden = section.hidden ?: return@map section
+        val inside = hidden.strokes.filter { pictureIdOf(it) != null }
+        if (inside.isEmpty()) return@map section
+        val places = LinkedHashMap<String, Double>()
+        hiddenPicturePlaces(hidden.extra).forEach { places[it.first] = it.second }
+        for (stroke in inside) places[pictureIdOf(stroke)!!] = strokeTop(stroke).coerceIn(0.0, 1.0)
+        val extra = JsonValue.Obj(LinkedHashMap(hidden.extra?.fields.orEmpty()))
+        extra.put("pictures", JsonValue.Arr(places.map { (id, y) ->
+            JsonValue.Obj().also { it.put("id", jsonString(id)); it.put("y", jsonNumber(y)) }
+        }.toMutableList()))
+        section.copy(hidden = hidden.copy(strokes = hidden.strokes.filter { pictureIdOf(it) == null }, extra = extra))
+    }
+    val moves = LinkedHashMap<String, Double>()
+    val kept = ArrayList<InkStroke>(edited.strokes.size)
+    for (stroke in edited.strokes) {
+        val id = pictureIdOf(stroke)
+        if (id == null) kept += stroke else moves[id] = strokeTop(stroke) * edited.sourceHeight / edited.sourceWidth
+    }
+    // The expand appends opaque strokes after every stroke it saw, stand-ins included.
+    val added = edited.opaqueStrokes.drop(before.opaqueStrokes.size)
+    val opaque = before.opaqueStrokes + added.mapIndexed { offset, raw ->
+        raw.copy(index = kept.size + before.opaqueStrokes.size + offset)
+    }
+    val settled = withSections(edited.copy(strokes = kept, opaqueStrokes = opaque), sections)
+    return SectionPicturesEdit(settled, moves, hiddenSectionPictureIds(settled))
+}
+
+/** [insertSection] that moves the placed [pictures] like ink (desktop `planInsertSection` with picture stand-ins). */
+fun insertSectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan>): SectionPicturesEdit {
+    val next = insertSection(withPictureStandIns(document, pictures), y)
+    return settlePictures(document, next)
+}
+
+/**
+ * [toggleSection] for a note with placed [pictures]: they shift by the same amounts as the ink, a fold takes the ones
+ * whose top lies in the body into the section's `hidden.pictures` (and [SectionPicturesEdit.hidden]), an unfold puts
+ * them back at the saved place and drops the entries.
+ */
+fun toggleSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan>): SectionPicturesEdit {
+    val section = sectionsOf(document).find { it.id == id } ?: return SectionPicturesEdit(document, emptyMap(), hiddenSectionPictureIds(document))
+    val standIn = withPictureStandIns(document, pictures)
+    val next = if (section.collapsed) {
+        val hidden = section.hidden
+        val places = hiddenPicturePlaces(hidden?.extra)
+        val prepared = if (hidden == null || places.isEmpty()) section else {
+            val rest = hidden.extra?.fields.orEmpty().filterKeys { it != "pictures" }
+            section.copy(hidden = hidden.copy(
+                strokes = hidden.strokes + places.map { (pictureId, y) -> pictureStandIn(pictureId, y, y) },
+                extra = rest.takeIf { it.isNotEmpty() }?.let { JsonValue.Obj(LinkedHashMap(it)) },
+            ))
+        }
+        expand(standIn, prepared)
+    } else {
+        collapse(standIn, section)
+    }
+    return settlePictures(document, next)
 }
 
 fun toggleSection(document: InkDocument, id: String): InkDocument {
