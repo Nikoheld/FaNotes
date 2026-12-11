@@ -14,7 +14,9 @@ const HANDLER_NAME = 'fanotes-url-handler.desktop'
 const SCHEME_MIME = 'x-scheme-handler/fanotes'
 // .fanote notes (docs/FANOTE_FORMAT.md 12); the shared-mime-info file comes from fanote-open.cjs.
 const FANOTE_MIME = 'application/vnd.fasrv.fanote+zip'
-const MIME_LINE = `MimeType=${SCHEME_MIME};${FANOTE_MIME};`
+// Web pages: listed only, so "Open with" offers FaNotes. FaNotes never makes itself their default (no xdg-mime default below).
+const HTML_MIME = 'text/html'
+const MIME_LINE = `MimeType=${SCHEME_MIME};${FANOTE_MIME};${HTML_MIME};`
 
 /** The share id of one exact deep link, lower case, or ''. Surrounding quotes and spaces are ignored; anything else is not. */
 function parseShareLink(value) {
