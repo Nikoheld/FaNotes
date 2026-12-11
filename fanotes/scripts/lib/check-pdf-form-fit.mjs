@@ -210,6 +210,39 @@ export const checkPdfFormFit = async ({ server, root, worksheet, acroform }) => 
   assert.equal(hit.field, line, 'a point in a field finds it')
   assert.equal(session.pdfFormFieldAt(path, line.page, 0.999, 0.999), null, 'a point in the margin finds nothing')
   assert.equal(session.pdfFormFieldOfBox(path, lineBox).field, line)
+  // ---- boxes typed before the detector changed: the field moved a little ---------------------------
+  {
+    const nudge = (field, dx, dy) => ({ ...field, view: { ...field.view, x: field.view.x + dx, y: field.view.y + dy }, rect: { ...field.rect, x: field.rect.x + dx, y: field.rect.y + dy }, ...(field.baseline === undefined ? {} : { baseline: field.baseline + dy }) })
+    const size = sizeOf(line)
+    const old = fit.formFieldTextBox(line, size, 'old-box', 1_700_000_000_000)
+    const dx = 4.5 / size.widthPt
+    const dy = 4.5 / size.heightPt
+    const moved = nudge(line, dx, dy)
+    assert.equal(fit.sameFormFit(old.form, fit.fitFormField(moved, size)), false, 'the nudge is beyond the exact match')
+    assert.equal(fit.textBoxOfFormField([old], moved, size)?.id, 'old-box', 'a slightly moved field reuses the old box (no second box)')
+    const neighbours = worksheet.filter((field) => field.page === line.page && field !== line)
+    for (const other of neighbours) assert.notEqual(fit.textBoxOfFormField([old], other, sizeOf(other))?.id, 'old-box', 'the old box is not taken for another field')
+    const tabPath = 'Moved.pdf'
+    session.clearPdfFormSession(tabPath)
+    const samePage = worksheet.filter((field) => field.page === line.page)
+    session.setPdfFormSessionPage(tabPath, line.page, { fields: samePage.map((field) => (field === line ? moved : field)), quarter: line.quarter, ...size })
+    assert.equal(session.pdfFormFieldOfBox(tabPath, old)?.field, moved, 'the old box is linked to the moved field')
+    const typed = samePage.filter((field) => field.kind !== 'checkbox')
+    const index = typed.indexOf(line)
+    if (index >= 0 && index < typed.length - 1) assert.equal(session.pdfFormStep(tabPath, old, 1)?.field, typed[index + 1], 'Tab flows through the old box')
+    else if (index > 0) assert.equal(session.pdfFormStep(tabPath, old, -1)?.field, typed[index - 1], 'Shift+Tab flows through the old box')
+    session.clearPdfFormSession(tabPath)
+  }
+
+  // ---- the cache of detected fields -------------------------------------------------------------------
+  {
+    const cache = await server.ssrLoadModule('/src/lib/pdfForm/cache.ts')
+    assert.ok(cache.PDF_FORM_CACHE_VERSION >= 2, 'the cache version was bumped for the new detector')
+    const page = { fields: [line], widthPt: 595, heightPt: 842 }
+    assert.equal(cache.pdfFormCachePages({ key: 'k', version: cache.PDF_FORM_CACHE_VERSION, at: 1, pages: { 1: page } }).size, 1, 'a current record is used')
+    assert.equal(cache.pdfFormCachePages({ key: 'k', version: 1, at: 1, pages: { 1: page } }).size, 0, 'a record of the old detector is ignored')
+  }
+
   session.clearPdfFormSession(path)
   assert.equal(session.pdfFormFieldAt(path, line.page, line.view.x + 0.01, line.view.y + 0.001), null)
 
