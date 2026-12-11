@@ -3,12 +3,14 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { EditorState } from '@codemirror/state'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const server = await createServer({
   appType: 'custom',
   logLevel: 'error',
   optimizeDeps: { noDiscovery: true },
   server: { middlewareMode: true },
+  plugins: [noFileWatcher()],
 })
 
 try {

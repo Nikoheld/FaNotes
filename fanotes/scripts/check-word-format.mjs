@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { markdown, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { history, undo, redo, insertNewlineAndIndent } from '@codemirror/commands'
@@ -46,6 +47,7 @@ const server = await createServer({
   logLevel: 'error',
   cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-word-vite-')),
   server: { host: '127.0.0.1', port: 0, fs: { strict: false }, hmr: false },
+  plugins: [noFileWatcher()],
 })
 await server.listen()
 

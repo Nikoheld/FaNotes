@@ -7,8 +7,9 @@ import { EditorState } from '@codemirror/state'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
-const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false }, plugins: [noFileWatcher()] })
 try {
   const { parseNoteOutline } = await server.ssrLoadModule('/src/lib/noteOutline.ts')
   const { listHeadings, foldKeysForLines, linesForFoldKeys } = await server.ssrLoadModule('/src/lib/headingFolds.ts')

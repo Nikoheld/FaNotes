@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
@@ -19,6 +20,7 @@ const server = await createServer({
   root, appType: 'spa', logLevel: 'error',
   cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-lazyfail-vite-')),
   server: { host: '127.0.0.1', port: 5300 + Math.floor(Math.random() * 90), strictPort: false, fs: { strict: false }, hmr: false },
+  plugins: [noFileWatcher()],
 })
 await server.listen()
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)

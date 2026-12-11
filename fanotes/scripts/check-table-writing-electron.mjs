@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
@@ -24,6 +25,7 @@ const server = await createServer({
   logLevel: 'error',
   cacheDir: mkdtempSync(join(tmpdir(), 'fanotes-table-writing-vite-')),
   server: { host: '127.0.0.1', port: 0, fs: { strict: false } },
+  plugins: [noFileWatcher()],
 })
 await server.listen()
 const errors = []

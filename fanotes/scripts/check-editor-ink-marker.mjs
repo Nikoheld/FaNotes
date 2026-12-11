@@ -14,6 +14,29 @@ import { createServer } from 'vite'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { markdown, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { history, undo, redo, insertNewlineAndIndent, deleteCharBackward, deleteCharForward } from '@codemirror/commands'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
+
+// A stuck step fails within minutes with a message, never sits until CI cancels the job: every check and every
+// cleanup step has a time limit, and a watchdog ends the whole run after printing what it was doing and what still
+// keeps the process alive. A healthy run takes about 10 s; the watchdog (INK_MARKER_WATCHDOG_MS, default 150 s) fires
+// before the CI step limit (3 min, .github/workflows/word-editor.yml) so its message reaches the log.
+const TEST_MS = Number(process.env.INK_MARKER_TEST_MS) || 75_000
+const CLOSE_MS = 20_000
+const WATCHDOG_MS = Number(process.env.INK_MARKER_WATCHDOG_MS) || 150_000
+let phase = 'starting the Vite server'
+const aliveReport = () => process.getActiveResourcesInfo().filter((kind) => kind !== 'TTYWrap').join(', ') || 'nothing'
+const watchdog = setTimeout(() => {
+  console.log(`\nFAIL  watchdog: the check still runs after ${WATCHDOG_MS / 1000} s, stuck in: ${phase}`)
+  console.log(`      still open: ${aliveReport()}`)
+  process.exit(1)
+}, WATCHDOG_MS)
+watchdog.unref()
+/** Resolves like `promise`, or rejects after `ms` with a message that names the step. */
+const bounded = (promise, ms, label) => {
+  let timer
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}: no result after ${ms / 1000} s`)), ms) })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -21,13 +44,17 @@ const server = await createServer({
   appType: 'spa',
   logLevel: 'error',
   cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-inkmarker-vite-')),
-  server: { host: '127.0.0.1', port: 0, fs: { strict: false }, hmr: false },
+  // strictPort off: vite.config.ts pins 5174 strictly, and a second copy of this check must not fail on it.
+  server: { host: '127.0.0.1', port: 0, strictPort: false, fs: { strict: false }, hmr: false },
+  plugins: [noFileWatcher()],
 })
 await server.listen()
 
 let failed = 0
 const test = async (name, body) => {
-  try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 8).join('\n      ')}`) }
+  phase = name
+  try { await bounded(Promise.resolve().then(body), TEST_MS, name); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 8).join('\n      ')}`) }
+  phase = `after the check "${name}"`
 }
 
 const ID = '75289cee-2231-40b9-aa47-57841f94db52'
@@ -298,6 +325,7 @@ try {
     console.log('SKIP  browser part (no chromium / playwright-core)')
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
+    phase = 'launching Chromium'
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
     const shots = process.env.FANOTES_SHOT_DIR
     if (shots) mkdirSync(shots, { recursive: true })
@@ -402,11 +430,21 @@ try {
         await page.close()
       })
     } finally {
-      await browser.close()
+      phase = 'closing the browser'
+      await bounded(browser.close(), CLOSE_MS, 'closing the browser').catch((error) => { failed += 1; console.log(`FAIL  ${error.message}`) })
     }
   }
 } finally {
-  await server.close()
+  phase = 'closing the Vite server'
+  await bounded(server.close(), CLOSE_MS, 'closing the Vite server').catch((error) => { failed += 1; console.log(`FAIL  ${error.message}`) })
 }
-if (failed) { console.log(`\n${failed} check(s) failed`); process.exit(1) }
-console.log('\nAll ink marker checks passed')
+phase = 'exiting'
+if (failed) console.log(`\n${failed} check(s) failed`)
+else console.log('\nAll ink marker checks passed')
+// Everything is closed, so the process should end by itself now. If a handle still keeps it alive (the Vite watcher
+// race in scripts/lib/vite-no-watch.mjs), say what it is and exit with the checks' result instead of hanging.
+setTimeout(() => {
+  console.log(`note: the process did not end by itself after the checks; still open: ${aliveReport()}`)
+  process.exit(failed ? 1 : 0)
+}, 3000).unref()
+process.exitCode = failed ? 1 : 0
