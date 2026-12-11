@@ -640,13 +640,13 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                 val entries = agenda[day].orEmpty().filter { entry -> when (source) { "school" -> entry.school != null; "personal" -> entry.local != null; "due" -> entry.kind == AgendaKind.Task || entry.kind == AgendaKind.Exam; else -> true } }
                     .filter { it.school == null || !it.school.isLesson() || eventInHours(it.school, model.desk.dayStartHour, model.desk.dayEndHour, zone) }
                 val unread = (source == "all" || source == "school") && (coverage[day] ?: lessonWeekCoverage(model.snapshot, day, today)) == WeekCoverage.UNREAD
-                if (model.planWeek) item(key = "date:$day") {
+                if (model.planWeek) item(key = "date:$day", contentType = "date") {
                     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(dateLabel(day), style = MaterialTheme.typography.titleMedium, color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f).semantics { heading() })
                         if (day == today) Tag(t(R.string.today))
                     }
                 }
-                if (entries.isEmpty()) item(key = "empty:$day") {
+                if (entries.isEmpty()) item(key = "empty:$day", contentType = "empty") {
                     if (model.planWeek) {
                         if (unread) StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 12.dp))
                         else Text(t(R.string.no_commitments), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
@@ -656,7 +656,9 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                 } else {
                     if (unread && model.planWeek.not()) item(key = "partial:$day") { StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 8.dp)) }
                     val rows = dayItems(entries, day == today && !model.planWeek, clock)
-                    items(rows, key = { row -> when (row) { is DayItem.Entry -> row.entry.key; is DayItem.Gap -> row.key; is DayItem.Now -> row.key } }) { row ->
+                    // contentType: a scrolled-out lesson row is reused for the next lesson row, not rebuilt from a gap or a heading.
+                    items(rows, key = { row -> when (row) { is DayItem.Entry -> row.entry.key; is DayItem.Gap -> row.key; is DayItem.Now -> row.key } },
+                        contentType = { row -> when (row) { is DayItem.Entry -> "entry"; is DayItem.Gap -> "gap"; is DayItem.Now -> "now" } }) { row ->
                         when (row) {
                             is DayItem.Entry -> AgendaRow(model, row.entry, row.position, now = if (day == today) clock else null) { selected = row.entry }
                             is DayItem.Gap -> GapRow(row.minutes)
@@ -833,7 +835,7 @@ private fun TasksScreen(model: CompanionModel) {
                 item(key = "school-hint") { StatusLine(t(R.string.add_school_assignment_to_your_tasks), StateTone.Neutral, Modifier.padding(vertical = 12.dp)) }
                 val tasks = model.snapshot.homework.filter { "${it.title} ${it.courseName} ${it.description}".contains(query, true) }.let(::sortSchoolHomework)
                 if (tasks.isEmpty()) item(key = "school-empty") { EmptyState(Icons.AutoMirrored.Outlined.Assignment, t(R.string.no_school_assignments), if (query.isNotBlank()) t(R.string.try_another_search) else t(R.string.assignments_appear_after_a_school_refresh_when_y)) }
-                itemsIndexed(tasks, key = { _, it -> "school-task:${it.id}" }) { index, item ->
+                itemsIndexed(tasks, key = { _, it -> "school-task:${it.id}" }, contentType = { _, _ -> "school-task" }) { index, item ->
                     val imported = model.tasks.any { it.title == item.title && it.subject == item.courseName && it.dueDate == parseDisplayDate(item.dueDate)?.toString() }
                     GroupItem(index, tasks.size) {
                         SettingRow(null, item.title, listOf(item.courseName, dueLabel(item.dueDate)).filter { it.isNotBlank() }.joinToString("  ·  "),
@@ -846,8 +848,8 @@ private fun TasksScreen(model: CompanionModel) {
                 listOf("Overdue", "Today", "Upcoming", "No due date", "Completed").forEach { bucket ->
                     val group = tasks.filter { taskBucket(it, today) == bucket }
                     if (group.isNotEmpty()) {
-                        item(key = "bucket:$bucket") { SectionLabel(bucketLabel(bucket), count = group.size, tone = if (bucket == "Overdue") MaterialTheme.colorScheme.error else null) }
-                        itemsIndexed(group, key = { _, it -> "task:${it.id}" }) { index, item -> GroupItem(index, group.size) { TaskRow(item, today, { model.toggleTask(item) }, colors = model.colors) { task = item } } }
+                        item(key = "bucket:$bucket", contentType = "bucket") { SectionLabel(bucketLabel(bucket), count = group.size, tone = if (bucket == "Overdue") MaterialTheme.colorScheme.error else null) }
+                        itemsIndexed(group, key = { _, it -> "task:${it.id}" }, contentType = { _, _ -> "task" }) { index, item -> GroupItem(index, group.size) { TaskRow(item, today, { model.toggleTask(item) }, colors = model.colors) { task = item } } }
                     }
                 }
             }

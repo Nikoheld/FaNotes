@@ -297,7 +297,7 @@ try {
   assert.match(flushMove, /resizeInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, next\)/)
   // A resize ends with the box shrunk back around the ink; one undo step per drag (pushed once above).
   const endDrag = board.slice(board.indexOf('const endInkDrag = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
-  assert.match(endDrag, /boundsOfInkIndexes\(strokesRef\.current, selectedStrokeIndexesRef\.current\)/)
+  assert.match(endDrag, /boundsOfInkIndexes\(strokesRef\.current, selectedStrokeIndexesRef\.current, inkExtentOf\)/)
   assert.doesNotMatch(endDrag, /pushInkUndo(?:Step)?\(/)
   // Regression (2026.12.1-beta.4): the toolbar's Lasso button opened a second, older lasso overlay that drew a
   // dashed box with no grips and could not be dragged. The Lasso button and L must open the one selection tool.
@@ -413,6 +413,93 @@ try {
     assert.equal(select.normalizeInkAngle(270), -90)
     assert.ok(near(select.inkAngleAt(0.6, 0.5, 0.5, 0.5, aspect), 0) && near(select.inkAngleAt(0.5, 0.6, 0.5, 0.5, aspect), 90))
   }
+
+  // Figures from the figure library (and art symbols, graphs) are stamps: ONE point drawn at a size (`baseWidth`
+  // source px, a 24x24 icon box), with a line of `figureLineWidth` page units. Regression (owner, 2026-12-10):
+  // the grips only moved that point, so a figure never got bigger or smaller, and the box hugged its centre point.
+  const stamp = await server.ssrLoadModule('/src/lib/inkStamp.ts')
+  const figures = await server.ssrLoadModule('/src/lib/mathFigures.ts')
+  const page = { width: 900, height: 1273 }
+  const square = {
+    id: 'square-figure',
+    purpose: 'art',
+    points: [{ x: 0.5, y: 0.5, t: 0, pressure: 0.5 }],
+    baseWidth: 72,
+    figureId: 'square',
+    figureLineWidth: 5,
+    figurePaths: figures.mathFigurePaths('square', {}),
+    symbolRotation: 0,
+  }
+  const extentOf = (stroke) => stamp.inkStampExtent(stroke, page)
+  const drawn = extentOf(square)
+  const half = 36 / 900
+  // The square's paths sit 1.7 icon units inside the 24 box; the line pads half its width.
+  assert.ok(drawn.maxX - drawn.minX > half * 1.6 && drawn.maxX - drawn.minX < half * 2.1, `figure width ${drawn.maxX - drawn.minX}`)
+  assert.ok(Math.abs((drawn.minX + drawn.maxX) / 2 - 0.5) < 1e-6 && Math.abs((drawn.minY + drawn.maxY) / 2 - 0.5) < 1e-6)
+  assert.ok(near((drawn.maxY - drawn.minY) * 1273, (drawn.maxX - drawn.minX) * 900), 'a square figure is square on the page')
+  // The selection box covers the figure's drawing, not a few pixels around its point.
+  const figureBox = select.boundsOfInkIndexes([square], [0], extentOf)
+  assert.ok(figureBox.x <= drawn.minX && figureBox.x + figureBox.width >= drawn.maxX, 'box spans the figure width')
+  assert.ok(figureBox.y <= drawn.minY && figureBox.y + figureBox.height >= drawn.maxY, 'box spans the figure height')
+  assert.ok(figureBox.width * 900 > 60, `the box is as wide as the figure (${figureBox.width * 900}px)`)
+  // A turned figure: a square at 45 degrees reaches sqrt(2) further.
+  const turned = extentOf({ ...square, symbolRotation: 45 })
+  assert.ok(Math.abs((turned.maxX - turned.minX) / (drawn.maxX - drawn.minX) - Math.SQRT2) < 0.08, 'rotation widens the box')
+  // A symbol stamp only carries its id: the board passes its catalogue paths; without them the whole icon box counts.
+  const star = { id: 'star', purpose: 'art', points: [{ x: 0.3, y: 0.3 }], baseWidth: 48, symbolId: 'star', symbolRotation: 0 }
+  const starBox = stamp.inkStampExtent(star, page)
+  assert.ok(near((starBox.maxX - starBox.minX) * 900, 48 + 1.75 * 2), 'an unknown symbol counts its whole icon box')
+  const circle = stamp.inkStampExtent(star, page, ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z'])
+  assert.ok(Math.abs((circle.maxX - circle.minX) * 900 - (20 + 1.75) * 2) < 0.05, 'an arc path is walked, not guessed')
+  assert.equal(stamp.inkStampExtent({ id: 'ink', points: [{ x: 0.1, y: 0.1 }], baseWidth: 3 }, page), null)
+
+  // Scaling a figure changes its drawn size: baseWidth and the line scale with the factor around the grip's anchor.
+  const writing = { id: 'writing', purpose: 'handwriting', baseWidth: 3, points: [{ x: 0.4, y: 0.4 }, { x: 0.45, y: 0.46 }] }
+  const mixed = [writing, square]
+  const mixedBefore = JSON.stringify(mixed)
+  const mixedBox = select.boundsOfInkIndexes(mixed, [0, 1], extentOf)
+  const grow = select.resizeInkRect(mixedBox, 'se', mixedBox.width, mixedBox.height * 3)
+  assert.ok(near(grow.scaleX, grow.scaleY) && grow.scaleX > 1.5, `corner grip scales evenly (${grow.scaleX})`)
+  const grown = select.resizeInkSelection(mixed, mixed, [0, 1], grow)
+  const factor = grow.scaleX
+  assert.ok(near(grown[1].baseWidth, 72 * factor), `figure size follows the grip: ${grown[1].baseWidth}`)
+  assert.ok(Math.abs(grown[1].figureLineWidth - 5 * factor) <= 0.125, 'the line grows with the figure')
+  assert.equal(grown[0].baseWidth, 3, 'a handwriting pen width stays put')
+  // Same origin for the whole selection: the figure's centre and the handwriting map around one anchor.
+  for (const [before, after] of [[writing.points[0], grown[0].points[0]], [square.points[0], grown[1].points[0]]]) {
+    assert.ok(near(after.x, grow.anchorX + (before.x - grow.anchorX) * factor))
+    assert.ok(near(after.y, grow.anchorY + (before.y - grow.anchorY) * factor))
+  }
+  // The figure's drawn box grows with the selection box: its edges map like points would.
+  const grownDrawn = extentOf(grown[1])
+  assert.ok(Math.abs(grownDrawn.maxX - (grow.anchorX + (drawn.maxX - grow.anchorX) * factor)) < 0.0015, 'right edge follows')
+  assert.ok(Math.abs(grownDrawn.minX - (grow.anchorX + (drawn.minX - grow.anchorX) * factor)) < 0.0015, 'left edge follows')
+  // Undo: the drag always starts from its base; the base (the undo snapshot) is untouched and a factor of 1 restores it.
+  assert.equal(JSON.stringify(mixed), mixedBefore, 'the base strokes are never mutated')
+  const backToOne = select.resizeInkSelection(grown, mixed, [0, 1], { anchorX: grow.anchorX, anchorY: grow.anchorY, scaleX: 1, scaleY: 1 })
+  assert.equal(JSON.stringify(backToOne), mixedBefore, 'dragging back restores the figure exactly')
+  const undoShot = select.inkEditUndoSnapshot(mixed)
+  const shrunk = select.resizeInkSelection(mixed, mixed, [1], { anchorX: 0.5, anchorY: 0.5, scaleX: 0.5, scaleY: 0.5 })
+  assert.ok(near(shrunk[1].baseWidth, 36) && near(shrunk[1].points[0].x, 0.5))
+  assert.equal(undoShot[1].baseWidth, 72, 'the undo snapshot keeps the old size')
+  // Sizes stay inside the loader's bounds (a figure up to 320, a symbol up to 180).
+  assert.equal(select.resizeInkSelection([square], [square], [0], { anchorX: 0, anchorY: 0, scaleX: 9, scaleY: 9 })[0].baseWidth, 320)
+  assert.equal(select.resizeInkSelection([star], [star], [0], { anchorX: 0, anchorY: 0, scaleX: 9, scaleY: 9 })[0].baseWidth, 180)
+  // Free stretch: a stamp is drawn into a square, so it scales evenly by the mean factor.
+  const stretched = select.resizeInkSelection([square], [square], [0], { anchorX: 0.4, anchorY: 0.4, scaleX: 3, scaleY: 1 })
+  assert.ok(near(stretched[0].baseWidth, 144) && near(stretched[0].points[0].x, 0.7) && near(stretched[0].points[0].y, 0.5))
+  // Mirroring: past the opposite corner is a half turn; one axis flips the angle (no mirror field exists).
+  const tilted = { ...square, symbolRotation: 30 }
+  const through = select.resizeInkSelection([tilted], [tilted], [0], { anchorX: 0.6, anchorY: 0.6, scaleX: -1, scaleY: -1 })[0]
+  assert.equal(through.symbolRotation, -150)
+  assert.ok(near(through.baseWidth, 72) && near(through.points[0].x, 0.7) && near(through.points[0].y, 0.7))
+  assert.equal(select.resizeInkSelection([tilted], [tilted], [0], { anchorX: 0.6, anchorY: 0, scaleX: -1, scaleY: 1 })[0].symbolRotation, -30)
+  assert.equal(select.resizeInkSelection([tilted], [tilted], [0], { anchorX: 0, anchorY: 0.6, scaleX: 1, scaleY: -2 })[0].symbolRotation, 150)
+  const graphStamp = { id: 'graph', purpose: 'art', points: [{ x: 0.5, y: 0.5 }], baseWidth: 100, graphExpression: 'x', graphPaths: ['M2 22L22 2'], symbolRotation: 0, figureLineWidth: 2 }
+  assert.equal(select.resizeInkSelection([graphStamp], [graphStamp], [0], { anchorX: 0.6, anchorY: 0.6, scaleX: -1, scaleY: -1 })[0].symbolRotation, 0, 'a graph keeps its fixed turn')
+  // The board hands the stamp extents to the selection box and the drag bitmap.
+  assert.match(board, /boundsOfInkIndexes\(strokesRef\.current, loopIndexes, inkExtentOf\)/)
+  assert.match(board, /extentOf: \(stroke: InkStroke\) => inkExtentOf\(stroke\)/)
 
   console.log(JSON.stringify({
     indexes,

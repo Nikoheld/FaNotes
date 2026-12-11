@@ -198,8 +198,9 @@ import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepP
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
-import { clampProxyShift, createInkDragProxy, proxyBoundsOf, type InkDragProxy } from '../lib/inkDragProxy'
+import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
+import { inkStampExtent } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
@@ -2193,6 +2194,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   viewPanRef.current = viewPan
   sourceHeightRef.current = sourceHeight
   sourceWidthRef.current = sourceWidth
+  /** The drawn box of a figure, symbol or graph stamp (one point drawn at a size); null for other strokes. */
+  const inkExtentOf = useCallback((stroke: InkStroke) => inkStampExtent(
+    stroke,
+    { width: sourceWidthRef.current, height: sourceHeightRef.current },
+    placedSymbolPaths(stroke),
+  ), [])
   const [revision, setRevision] = useState(0)
   const [transcriptRevision, setTranscriptRevision] = useState(0)
   const [isDirty, setIsDirty] = useState(false)
@@ -7709,7 +7716,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       selectionMovedRef.current = false
       selectedStrokeIndexesRef.current = loopIndexes
       setSelectionMode(false)
-      setSelectionRect(boundsOfInkIndexes(strokesRef.current, loopIndexes))
+      setSelectionRect(boundsOfInkIndexes(strokesRef.current, loopIndexes, inkExtentOf))
       return
     }
     if (selectionStartRef.current) {
@@ -7871,7 +7878,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!roomGrown) fitPageToInk()
     }
     scheduleRedraw()
-  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, flushPaintedLayoutGrow, inkMode, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
+  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
   replayPointerRef.current = { down: handlePointerDown, move: handlePointerMove, up: finishPointer }
 
   const readDraftingDisplay = useCallback((): DraftingDisplay => {
@@ -9809,6 +9816,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Page height in page-width units: a turn converts y with it, so the ink turns as it looks on paper. */
   const inkPageAspect = () => sourceHeightRef.current / Math.max(1, sourceWidthRef.current)
 
+  /** The pivot of a turn: the middle of the selection's drawing (a figure stamp's drawn box included, as the box shows). */
+  const inkTurnPivot = useCallback((indexes: readonly number[]) => {
+    const box = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
+    return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null
+  }, [inkExtentOf])
+
   /**
    * Shows a turn on the selection box while the handle is dragged: the box turns with the ink and the angle reads
    * upright in its middle. Null puts the box back (the caller then fits it around the turned ink).
@@ -9925,6 +9938,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       },
       needsCoverage: (stroke: InkStroke) => inkStrokeNeedsMarkerCoverage(stroke),
       createCoverage: createMarkerCoverage,
+      extentOf: (stroke: InkStroke) => inkExtentOf(stroke),
     })
     if (!proxy) return false
     dragProxyRef.current = proxy
@@ -9933,7 +9947,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     scheduleInkDragProxy()
     return true
-  }, [scheduleInkDragProxy, settings.smoothing])
+  }, [inkExtentOf, scheduleInkDragProxy, settings.smoothing])
 
   const flushInkMove = useCallback(() => {
     if (inkMoveFrameRef.current !== null) {
@@ -10029,10 +10043,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         rect = { ...drag.origin, x: clamp(drag.origin.x + shift.dx), y: clamp(drag.origin.y + shift.dy, 0, 8) }
       } else if (drag.kind === 'rotate' && drag.turn) {
         commitTransformedInk(rotateInkSelection(strokesRef.current, drag.base, indexes, drag.turn, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)), true)
-        rect = boundsOfInkIndexes(strokesRef.current, indexes)
+        rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
       } else if (drag.kind === 'scale' && drag.applied) {
         commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, indexes, drag.applied), true)
-        rect = boundsOfInkIndexes(strokesRef.current, indexes)
+        rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
       } else {
         committedCanvasDirtyRef.current = true
         scheduleRedraw()
@@ -10049,11 +10063,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (drag?.committed) {
       // The drag's frames only painted: save and re-index the finished ink once.
       bumpInkRevision()
-      const bounds = drag.kind !== 'move' ? boundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current) : null
+      const bounds = drag.kind !== 'move' ? boundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current, inkExtentOf) : null
       if (bounds) setSelectionRect(bounds)
     }
     fitPageToInk()
-  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, releaseInkDragProxy, scheduleRedraw, showInkTurn])
+  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, releaseInkDragProxy, scheduleRedraw, showInkTurn])
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -10374,10 +10388,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const rotateSelectedInk = useCallback((degrees: number) => {
     const indexes = actionableSelection()
-    const bounds = indexes.length ? proxyBoundsOf(strokesRef.current, indexes) : null
-    if (!bounds) return
+    const pivot = indexes.length ? inkTurnPivot(indexes) : null
+    if (!pivot) return
     const aspect = sourceHeightRef.current / Math.max(1, sourceWidthRef.current)
-    const turn = planInkRotation(strokesRef.current, indexes, (bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2, degrees, aspect)
+    const turn = planInkRotation(strokesRef.current, indexes, pivot.x, pivot.y, degrees, aspect)
     if (!turn) {
       setNotice({ kind: 'info', text: 'Gedreht passt die Auswahl nicht auf die Seite.' })
       return
@@ -10386,10 +10400,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     selectionOriginRef.current = null
     selectionMovedRef.current = true
     commitTransformedInk(rotateInkSelection(strokesRef.current, strokesRef.current, indexes, turn, aspect), true)
-    const rect = boundsOfInkIndexes(strokesRef.current, indexes)
+    const rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
     if (rect) setSelectionRect(rect)
     fitPageToInk()
-  }, [commitTransformedInk, fitPageToInk, pushInkUndo])
+  }, [commitTransformedInk, fitPageToInk, inkExtentOf, inkTurnPivot, pushInkUndo])
 
   /** After a click in the selection's action bar the board keeps the keys (Ctrl+Z, Ctrl+R, arrows), even if the bar goes. */
   const keepBoardKeys = () => requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
@@ -10398,7 +10412,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const selectAllInk = useCallback(() => {
     // Construction strokes of locked or hidden layers stay out, as with the lasso loop.
     const all = selectableIndexes(strokesRef.current, strokesRef.current.map((_, index) => index), layersRef.current, draftingSettingsRef.current.showConstruction)
-    const bounds = all.length ? boundsOfInkIndexes(strokesRef.current, all) : null
+    const bounds = all.length ? boundsOfInkIndexes(strokesRef.current, all, inkExtentOf) : null
     if (!bounds) return
     selectionOriginRef.current = null
     selectionMovedRef.current = false
@@ -10406,7 +10420,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(false)
     setSelectionPurpose('edit')
     setSelectionRect(bounds)
-  }, [])
+  }, [inkExtentOf])
 
   const beginSelectionRecognition = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
@@ -13094,9 +13108,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 const grip = (event.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle
                 const rotating = Boolean((event.target as HTMLElement).closest('[data-rotate]'))
                 // A turn pivots about the middle of the selected ink.
-                const inkBounds = rotating ? proxyBoundsOf(strokesRef.current, selectedStrokeIndexesRef.current) : null
-                const pivotX = inkBounds ? (inkBounds.minX + inkBounds.maxX) / 2 : selectionRect.x + selectionRect.width / 2
-                const pivotY = inkBounds ? (inkBounds.minY + inkBounds.maxY) / 2 : selectionRect.y + selectionRect.height / 2
+                const inkPivot = rotating ? inkTurnPivot(selectedStrokeIndexesRef.current) : null
+                const pivotX = inkPivot ? inkPivot.x : selectionRect.x + selectionRect.width / 2
+                const pivotY = inkPivot ? inkPivot.y : selectionRect.y + selectionRect.height / 2
                 if (rotating) event.currentTarget.style.cursor = 'grabbing'
                 inkDragRef.current = {
                   kind: rotating ? 'rotate' : isInkSelectHandle(grip) ? 'scale' : 'move',
