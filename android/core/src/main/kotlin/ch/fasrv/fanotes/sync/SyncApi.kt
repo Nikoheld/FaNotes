@@ -252,6 +252,20 @@ data class SyncHttpResponse(val status: Int, val headers: Map<String, String>, v
 
 fun interface SyncTransport {
     suspend fun execute(request: SyncHttpRequest): SyncHttpResponse
+
+    /**
+     * A request whose successful (2xx) body is written to the stream [open] returns for that status and those headers,
+     * as it arrives, instead of being held in memory: a large download goes to a file. The answer's body is then empty.
+     * A null stream (and every non-2xx answer) keeps the body in the answer as [execute] does. The default reads the
+     * body whole first, which suits in-memory transports; the OkHttp transport streams.
+     */
+    suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse {
+        val response = execute(request)
+        if (response.status !in 200..299) return response
+        val sink = open(response.status, response.headers) ?: return response
+        sink.use { it.write(response.body) }
+        return response.copy(body = ByteArray(0))
+    }
 }
 
 class SyncApi(
@@ -413,6 +427,67 @@ class SyncApi(
         )
     }
 
+    /**
+     * `GET /files/<id>` straight into [part], for a file too large to hold in memory. A [part] that already holds the
+     * first bytes of [revision] is continued with `Range` (and `If-Range`, so a newer revision starts over); a server
+     * without ranges answers 200 and the file is written from the start. Never retried here: the caller keeps what
+     * arrived and continues from it next time. [expectedBytes]: the ciphertext size, for the deadline.
+     */
+    suspend fun downloadToFile(session: SyncSession, fileId: String, revision: Long, expectedBytes: Long, part: java.io.File): FileDownload {
+        val have = if (revision > 0 && part.isFile) part.length() else 0L
+        if (have == 0L && part.exists()) part.delete()
+        val headers = if (have > 0L) mapOf("Range" to "bytes=$have-", "If-Range" to "\"$revision\"") else emptyMap()
+        var mode = "none"
+        val response = try {
+            raw("GET", "/files/$fileId", session, headers = headers, retry = false, transferBytes = (expectedBytes - have).coerceAtLeast(0)) { status, answer ->
+                if (status == 206) {
+                    // Only the continuation asked for is appended; any other range starts the file over.
+                    val range = header(answer, "content-range")?.trim().orEmpty()
+                    if (range.startsWith("bytes $have-")) {
+                        mode = "append"
+                        java.io.FileOutputStream(part, true)
+                    } else {
+                        // Read and dropped (never held in memory, never written at the wrong place).
+                        mode = "restart-range"
+                        object : java.io.OutputStream() {
+                            override fun write(b: Int) {}
+                            override fun write(b: ByteArray, off: Int, len: Int) {}
+                        }
+                    }
+                } else if (status == 200) {
+                    mode = "full"
+                    java.io.FileOutputStream(part, false)
+                } else {
+                    null
+                }
+            }
+        } catch (error: SyncApiError) {
+            // 416: the kept part is not a prefix of this revision (it is complete or longer): start over once.
+            if (error.status != 416 || have == 0L) throw error
+            part.delete()
+            return downloadToFile(session, fileId, revision, expectedBytes, part)
+        }
+        val answer = response.headers
+        val serverRevision = header(answer, "x-fanotes-revision")?.toLongOrNull() ?: 0L
+        if (response.status == 204 || header(answer, "x-fanotes-deleted") == "1") {
+            part.delete()
+            return FileDownload.Deleted(serverRevision)
+        }
+        if (mode == "restart-range") {
+            // A range other than the one asked for: nothing was written; the next attempt starts from zero.
+            part.delete()
+            throw SyncApiError(0, "The server sent an unexpected range.", abort = "range")
+        }
+        val total = header(answer, "content-range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
+        return FileDownload.Blob(
+            serverRevision,
+            header(answer, "x-fanotes-meta") ?: "",
+            header(answer, "x-fanotes-sha256") ?: "",
+            resumedFrom = if (mode == "append") have else 0L,
+            size = total ?: part.length(),
+        )
+    }
+
     suspend fun upload(session: SyncSession, fileId: String, baseRevision: Long, meta: String, sha256: String, blob: ByteArray, blank: Boolean = false, clear: Boolean = false): Long {
         val headers = mutableMapOf(
             "Content-Type" to "application/octet-stream",
@@ -541,6 +616,8 @@ class SyncApi(
         retry: Boolean = method == "GET",
         /** Bytes this request is expected to receive; the body it sends is counted on top. */
         transferBytes: Long = 0L,
+        /** Streams a successful body instead of holding it ([SyncTransport.executeTo]); null reads it into memory. */
+        sink: ((Int, Map<String, String>) -> java.io.OutputStream?)? = null,
     ): SyncHttpResponse {
         val all = headers.toMutableMap()
         if (session != null) {
@@ -554,7 +631,7 @@ class SyncApi(
         val attempts = if (retry) 2 else 1
         for (attempt in 0 until attempts) {
             try {
-                val response = exchange(request, timeoutMs)
+                val response = exchange(request, timeoutMs, sink)
                 if (response.status in 200..299) return response
                 throw parseError(response)
             } catch (error: ch.fasrv.fanotes.famd.SyncDocumentLimitException) {
@@ -576,13 +653,13 @@ class SyncApi(
      * then stalls can never hold a cycle, and with it a logout or a vault switch, for good. Neither a timeout nor an
      * abort is retried. Cancelling the call cancels the transport's request (OkHttp `Call.cancel`).
      */
-    private suspend fun exchange(request: SyncHttpRequest, timeoutMs: Long): SyncHttpResponse {
+    private suspend fun exchange(request: SyncHttpRequest, timeoutMs: Long, sink: ((Int, Map<String, String>) -> java.io.OutputStream?)? = null): SyncHttpResponse {
         val gate = CompletableDeferred<Unit>()
         inFlight += gate
         try {
             val response = withTimeoutOrNull(timeoutMs) {
                 coroutineScope {
-                    val call = async { transport.execute(request) }
+                    val call = async { if (sink == null) transport.execute(request) else transport.executeTo(request, sink) }
                     select<SyncHttpResponse?> {
                         call.onAwait { it }
                         gate.onAwait { null }
@@ -710,6 +787,14 @@ internal fun identifierField(who: String): String {
     } else {
         "\"username\":${ch.fasrv.fanotes.json.escapeJson(trimmed)}"
     }
+}
+
+/** What [SyncApi.downloadToFile] left in its file. */
+sealed class FileDownload {
+    data class Deleted(val revision: Long) : FileDownload()
+
+    /** The file holds the whole ciphertext of [revision] ([size] bytes), [resumedFrom] of them from an earlier attempt. */
+    data class Blob(val revision: Long, val meta: String, val sha256: String, val resumedFrom: Long, val size: Long) : FileDownload()
 }
 
 sealed class DownloadResult {

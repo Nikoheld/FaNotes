@@ -1412,7 +1412,7 @@ class SyncEngineTest {
             assertTrue(synchronized(hostB.files) { "Notes/Bad.md" !in hostB.files })
             assertEquals(1, cycle.count { it.method == "PUT" && it.status == 200 })
             assertTrue(badId in skippedIds())
-            assertTrue(engineB.state.value.log.any { it.level == "warn" && it.text.contains("retried") })
+            assertTrue(engineB.state.value.log.any { it.level == "warn" && it.text.contains("tried again later") })
             // A later pull retries it from the skip list; still damaged, it stays there and is not logged again.
             val warnings = engineB.state.value.log.count { it.level == "warn" }
             engineB.syncNow()
@@ -3392,10 +3392,413 @@ class SyncEngineTest {
         assertTrue(info.fanote!!.active)
     }
 
+    // ---- Large files: never in memory, never inside the cycle, never downloaded again on every cycle ----------------
+
+    private fun largeEngine(link: SyncTransport, host: MemoryHost, name: String, directory: java.io.File?, largeBytes: Long = 64 * 1024L): SyncEngine {
+        val engine = SyncEngine(
+            SyncApi(link),
+            SyncEngineOptions(
+                platform = "android-phone", deviceName = { name }, automatic = { false },
+                downloadDirectory = { directory },
+                largeDownloadBytes = largeBytes,
+            ),
+        )
+        engine.attach(host)
+        return engine
+    }
+
+    private fun syntheticPdf(size: Int, seed: Int): ByteArray {
+        val random = java.util.Random(seed.toLong())
+        return ByteArray(size).also { random.nextBytes(it) }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }
+    }
+
+    /** A tablet that put [large] (path to bytes) and a few small notes on the server. */
+    private suspend fun seedLargeFiles(server: MemorySyncServer, large: Map<String, ByteArray>, notes: Int = 5): MemoryHost {
+        val tablet = MemoryHost("tablet").apply { streaming = true }
+        val engine = engine(SyncApi(server), tablet, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 0 until notes) tablet.put("Notes/n$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            for ((path, bytes) in large) tablet.put(path, bytes, 5_000)
+            engine.syncNow()
+            assertEquals(SyncStatus.IDLE, engine.state.value.status, engine.state.value.error.orEmpty())
+        } finally {
+            engine.close()
+        }
+        return tablet
+    }
+
+    private suspend fun SyncEngine.awaitBackground() {
+        withTimeout(20_000) { while (state.value.backgroundDownloads > 0) delay(5) }
+        awaitBackgroundDownloads(20_000)
+    }
+
+    /**
+     * The phone in the server log (2026-12-10): a file larger than the download memory budget was refused when its
+     * headers arrived (SyncDocumentLimitException), put on the skip list, and the skip list was retried on every cycle,
+     * so the same three files were requested (and cut off) every minute and never arrived.
+     */
+    @Test
+    fun aFileOverTheMemoryBudgetIsNotRequestedAgainOnEveryCycle() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(300_000, 1)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        // Without a download directory: the old in-memory path, which refuses the file as before.
+        val engine = largeEngine(link, phone, "Phone", directory = null)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            assertEquals(1, link.refused.get(), "the first cycle tried it once")
+            repeat(5) { engine.syncNow("timer") }
+            assertEquals(1, link.refused.get(), "later cycles wait instead of downloading it again")
+            assertEquals(5, phone.files.keys.count { it.startsWith("Notes/") })
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            // A manual sync tries it at once.
+            engine.syncNow("manual")
+            assertEquals(2, link.refused.get())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun largeFilesArriveInTheBackgroundAfterTheCycleReportsSynced() = runBlocking {
+        val server = MemorySyncServer()
+        val large = mapOf("Docs/A.pdf" to syntheticPdf(400_000, 2), "Docs/B.pdf" to syntheticPdf(150_000, 3), "Docs/C.pdf" to syntheticPdf(900_000, 4))
+        seedLargeFiles(server, large)
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.beforeStream = { gate.await() }
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val applied = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val engine = SyncEngine(
+            SyncApi(link),
+            SyncEngineOptions(platform = "android-phone", deviceName = { "Phone" }, automatic = { false }, downloadDirectory = { directory },
+                largeDownloadBytes = 64 * 1024L, onApplied = { written, _ -> applied += written }),
+        ).also { it.attach(phone) }
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            // Synced: every note is here while the large files are still held on the line.
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertNotNull(engine.state.value.lastSyncAt)
+            assertEquals(5, phone.files.keys.count { it.startsWith("Notes/") })
+            assertTrue(phone.files.keys.none { it.startsWith("Docs/") })
+            assertEquals(3, engine.state.value.backgroundDownloads)
+            assertEquals(0, link.refused.get(), "nothing large goes through memory")
+            // Another cycle meanwhile does not download them (nor wait for them).
+            engine.syncNow("timer")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            gate.complete(Unit)
+            engine.awaitBackground()
+            for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
+            assertEquals(listOf("Docs/B.pdf", "Docs/A.pdf", "Docs/C.pdf"), applied.filter { it.startsWith("Docs/") }, "smallest first")
+            assertEquals(3, link.streamed.get())
+            // Once in place, no cycle requests them again, and nothing is uploaded back.
+            val mark = server.callCount()
+            repeat(3) { engine.syncNow("timer") }
+            assertTrue(server.callsSince(mark).none { it.fileId != null }, server.callsSince(mark).toString())
+            assertTrue(directory.listFiles().orEmpty().isEmpty(), "no temp files stay behind")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anInterruptedLargeDownloadContinuesWhereItStopped() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(700_000, 5)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        link.cutAfter = 300_000
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackgroundDownloads(20_000)
+            assertFalse(phone.files.containsKey("Docs/Big.pdf"), "a cut-off download never reaches the vault")
+            assertTrue(directory.listFiles().orEmpty().any { it.name.endsWith(".part") && it.length() == 300_000L }, "what arrived is kept")
+            link.cutAfter = Long.MAX_VALUE
+            engine.syncNow("manual")
+            engine.awaitBackground()
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+            assertEquals("bytes=300000-", link.ranges.lastOrNull(), "continued with a range")
+            assertEquals(pdf.size + SYNC_ENCRYPTION_OVERHEAD_BYTES, link.streamBytes.get(), "the first 300 kB are not downloaded twice")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aServerWithoutRangesStartsTheLargeDownloadOver() = runBlocking {
+        val server = MemorySyncServer()
+        server.ranges = false
+        val pdf = syntheticPdf(500_000, 6)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        link.cutAfter = 200_000
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackgroundDownloads(20_000)
+            link.cutAfter = Long.MAX_VALUE
+            engine.syncNow("manual")
+            engine.awaitBackground()
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aDamagedLargeDownloadNeverReplacesTheFileAndWaitsBeforeTheNextTry() = runBlocking {
+        val server = MemorySyncServer()
+        val tablet = MemoryHost("tablet").apply { streaming = true }
+        val tabletEngine = engine(SyncApi(server), tablet, "Tablet")
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            tabletEngine.registerAndSettle("ada@example.com", "correct horse")
+            val first = syntheticPdf(200_000, 7)
+            tablet.put("Docs/Big.pdf", first, 1_000)
+            tabletEngine.syncNow()
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            assertContentEquals(first, phone.read("Docs/Big.pdf"))
+            val second = syntheticPdf(260_000, 8)
+            tablet.put("Docs/Big.pdf", second, 2_000)
+            tabletEngine.syncNow()
+            server.damagedIds = server.callsSince(0).mapNotNull { it.fileId }.toSet()
+            engine.syncNow("timer")
+            engine.awaitBackgroundDownloads(20_000)
+            assertContentEquals(first, phone.read("Docs/Big.pdf"), "the damaged download never replaced the good file")
+            val tries = link.streamed.get()
+            repeat(3) { engine.syncNow("timer"); engine.awaitBackgroundDownloads(20_000) }
+            assertEquals(tries, link.streamed.get(), "it waits before it is tried again")
+            server.damagedIds = emptySet()
+            engine.syncNow("manual")
+            engine.awaitBackground()
+            assertContentEquals(second, phone.read("Docs/Big.pdf"))
+        } finally {
+            tabletEngine.close()
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aLargeFileChangedOnBothDevicesKeepsBothCopies() = runBlocking {
+        val server = MemorySyncServer()
+        val tablet = MemoryHost("tablet").apply { streaming = true }
+        val tabletEngine = engine(SyncApi(server), tablet, "Tablet")
+        // The budget fits the file here, so the in-memory path settles the clash as before.
+        val link = PhoneLink(server, memoryBudget = 10_000_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            tabletEngine.registerAndSettle("ada@example.com", "correct horse")
+            tablet.put("Docs/Big.pdf", syntheticPdf(200_000, 9), 1_000)
+            tabletEngine.syncNow()
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            val tabletVersion = syntheticPdf(210_000, 10)
+            tablet.put("Docs/Big.pdf", tabletVersion, 2_000)
+            tabletEngine.syncNow()
+            val phoneVersion = syntheticPdf(220_000, 11)
+            phone.put("Docs/Big.pdf", phoneVersion, 3_000)
+            engine.syncNow("timer")
+            engine.awaitBackgroundDownloads(20_000)
+            engine.syncNow("timer")
+            engine.awaitBackgroundDownloads(20_000)
+            val all = phone.files.filterKeys { it.startsWith("Docs/") }.values.map { it.first }
+            assertTrue(all.any { it.contentEquals(phoneVersion) }, "the phone's version is kept")
+            assertTrue(all.any { it.contentEquals(tabletVersion) }, "the tablet's version arrived")
+        } finally {
+            tabletEngine.close()
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aLargeFileThePhoneHasAlreadyIsAdoptedWithoutADownload() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(300_000, 12)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        phone.put("Docs/Big.pdf", pdf.copyOf(), 4_000)
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            assertEquals(0, link.streamed.get())
+            val mark = server.callCount()
+            engine.syncNow("timer")
+            assertTrue(server.callsSince(mark).none { it.fileId != null }, "not uploaded back, not downloaded")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aLargeFileThatVanishedHereIsRestoredInTheBackground() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(300_000, 13)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            synchronized(phone.files) { phone.files.remove("Docs/Big.pdf") }
+            engine.syncNow("timer")
+            assertEquals(0, link.refused.get(), "the restore does not go through memory")
+            engine.awaitBackground()
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * Before/after of opening the app with three large files on the server (the phone in the server log), scaled
+     * down 100x in size with the link scaled to match: 20 notes, files of 1.45, 4.26 and 1.42 MB (145, 426, 142 MB),
+     * a 1 MB download budget (the phone's heap/4) and a link of 1.25 MB/s with 30 ms per request. An over-budget
+     * download is refused at its headers, but what was in flight (OkHttp's HTTP/2 window, up to 16 MiB, here 160 kB)
+     * still crosses the link. Prints the time to "synced" and the large requests per cycle.
+     */
+    @Test
+    fun openingTheAppWithLargeFilesOnTheServerReachesSyncedQuickly() = runBlocking {
+        val server = MemorySyncServer()
+        val large = mapOf(
+            "Docs/Skript.pdf" to syntheticPdf(1_450_000, 21),
+            "Docs/Aufnahme.pdf" to syntheticPdf(4_260_000, 22),
+            "Docs/Buch.pdf" to syntheticPdf(1_420_000, 23),
+        )
+        seedLargeFiles(server, large, notes = 20)
+        val link = PhoneLink(server, memoryBudget = 1_000_000, bytesPerMs = 1_250.0, latencyMs = 30, window = 160_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory, largeBytes = 80_000)
+        try {
+            val started = System.nanoTime()
+            engine.login("ada@example.com", "correct horse")
+            engine.settleInitialCycle()
+            val firstSynced = (System.nanoTime() - started) / 1_000_000
+            val notesHere = phone.files.keys.count { it.startsWith("Notes/") }
+            val cycles = mutableListOf<Long>()
+            val largeRequests = mutableListOf<Int>()
+            repeat(3) {
+                val before = link.largeRequests.get()
+                val at = System.nanoTime()
+                engine.syncNow("resume")
+                cycles += (System.nanoTime() - at) / 1_000_000
+                largeRequests += link.largeRequests.get() - before
+            }
+            engine.awaitBackground()
+            val allHere = (System.nanoTime() - started) / 1_000_000
+            val arrived = large.count { (path, bytes) -> phone.files[path]?.first?.contentEquals(bytes) == true }
+            println("SYNC-TIMING first-synced-ms=$firstSynced notes=$notesHere resume-cycles-ms=$cycles large-requests-per-cycle=$largeRequests large-arrived=$arrived/${large.size} all-in-place-ms=$allHere")
+            assertEquals(20, notesHere)
+            assertEquals(listOf(0, 0, 0), largeRequests, "no cycle requests a large file")
+            assertEquals(large.size, arrived)
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
     private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)
         return engine
+    }
+}
+
+/**
+ * The phone's line to [server]: a request takes [latencyMs] plus its bytes at [bytesPerMs]. A file download read into
+ * memory that is larger than [memoryBudget] is refused when its headers arrive, like `readSyncResponseBody` on a phone
+ * (heap/4); what was already in flight ([window] bytes at most) still crosses the line. Streamed downloads
+ * ([SyncTransport.executeTo]) have no budget; [cutAfter] cuts one off after that many bytes like a lost connection.
+ */
+private class PhoneLink(
+    private val server: SyncTransport,
+    private val memoryBudget: Long,
+    private val bytesPerMs: Double = 0.0,
+    private val latencyMs: Long = 0,
+    private val window: Long = 16L * 1024 * 1024,
+) : SyncTransport {
+    val refused = java.util.concurrent.atomic.AtomicInteger()
+    val streamed = java.util.concurrent.atomic.AtomicInteger()
+    val largeRequests = java.util.concurrent.atomic.AtomicInteger()
+    val bodyBytes = java.util.concurrent.atomic.AtomicLong()
+    val streamBytes = java.util.concurrent.atomic.AtomicLong()
+    val ranges: MutableList<String?> = java.util.Collections.synchronizedList(mutableListOf())
+    @Volatile var cutAfter: Long = Long.MAX_VALUE
+    @Volatile var beforeStream: (suspend () -> Unit)? = null
+
+    private suspend fun cross(bytes: Long) {
+        bodyBytes.addAndGet(bytes)
+        if (bytesPerMs > 0) delay((bytes / bytesPerMs).toLong())
+    }
+
+    private fun isFileGet(request: SyncHttpRequest) = request.method == "GET" && Regex("/files/[0-9a-f]{64}$").containsMatchIn(request.url)
+
+    override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
+        if (latencyMs > 0) delay(latencyMs)
+        val response = server.execute(request)
+        if (isFileGet(request) && response.body.size > 64 * 1024) largeRequests.incrementAndGet()
+        if (isFileGet(request) && response.status == 200 && response.body.size > memoryBudget) {
+            refused.incrementAndGet()
+            cross(minOf(response.body.size.toLong(), window))
+            throw ch.fasrv.fanotes.famd.SyncDocumentLimitException()
+        }
+        cross(response.body.size.toLong() + (request.body?.size ?: 0))
+        return response
+    }
+
+    override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse {
+        if (latencyMs > 0) delay(latencyMs)
+        beforeStream?.invoke()
+        ranges += request.headers.entries.firstOrNull { it.key.equals("Range", true) }?.value
+        val response = server.execute(request)
+        if (response.status !in 200..299) return response
+        val sink = open(response.status, response.headers) ?: return response
+        streamed.incrementAndGet()
+        sink.use { out ->
+            var at = 0
+            while (at < response.body.size) {
+                val count = minOf(64 * 1024, response.body.size - at)
+                if (at + count > cutAfter) {
+                    val rest = (cutAfter - at).toInt().coerceAtLeast(0)
+                    out.write(response.body, at, rest)
+                    cross(rest.toLong())
+                    streamBytes.addAndGet(rest.toLong())
+                    throw java.io.IOException("synthetic: connection lost")
+                }
+                out.write(response.body, at, count)
+                cross(count.toLong())
+                streamBytes.addAndGet(count.toLong())
+                at += count
+            }
+        }
+        return response.copy(body = ByteArray(0))
     }
 }
 
@@ -3704,7 +4107,7 @@ private class MemorySyncServer : SyncTransport {
                 path == "/limits" && request.method == "GET" -> limitsJson?.let { json(200, it) } ?: json(404, """{"error":"not found"}""")
                 path == "/account" && request.method == "GET" && fanoteFormat != null ->
                     json(200, """{"accountId":"${requireNotNull(account).id}","email":"${account.email}","revision":${account.revision},"usage":{"files":0,"bytes":0,"quotaBytes":0},"devices":[],"formats":{"fanote":{"state":"$fanoteFormat"}}}""")
-                path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"))
+                path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"), request)
                 path.startsWith("/files/") && request.method == "PUT" -> upload(requireNotNull(account), path.removePrefix("/files/"), request)
                 path.startsWith("/files/") && request.method == "DELETE" -> remove(requireNotNull(account), path.removePrefix("/files/"), request)
                 else -> json(404, """{"error":"not found"}""")
@@ -3799,20 +4202,30 @@ private class MemorySyncServer : SyncTransport {
         return json(200, """{"revision":${account.revision},"entries":$body,"more":${entries.size > page.size},"nextSince":$next}""")
     }
 
-    private fun download(account: Account, id: String): SyncHttpResponse {
+    /** False: a server from before `Range` support (every GET answers 200 with the whole blob). */
+    @Volatile var ranges = true
+
+    private fun download(account: Account, id: String, request: SyncHttpRequest): SyncHttpResponse {
         val entry = account.files[id] ?: return json(404, """{"error":"missing"}""")
         if (entry.deleted) {
             return SyncHttpResponse(204, mapOf("x-fanotes-revision" to entry.revision.toString(), "x-fanotes-deleted" to "1"), ByteArray(0))
         }
-        return SyncHttpResponse(
-            200,
-            mapOf(
-                "x-fanotes-revision" to entry.revision.toString(),
-                "x-fanotes-meta" to entry.meta.orEmpty(),
-                "x-fanotes-sha256" to entry.sha256.orEmpty(),
-            ),
-            if (id in damagedIds) entry.blob.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 0x5a).toByte() } else entry.blob,
+        val headers = mapOf(
+            "x-fanotes-revision" to entry.revision.toString(),
+            "x-fanotes-meta" to entry.meta.orEmpty(),
+            "x-fanotes-sha256" to entry.sha256.orEmpty(),
+            "etag" to "\"${entry.revision}\"",
         )
+        val blob = if (id in damagedIds) entry.blob.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 0x5a).toByte() } else entry.blob
+        // `Range: bytes=N-` with a matching `If-Range`, as sync-api.mjs answers it.
+        val range = header(request, "Range")?.let { Regex("""bytes=(\d+)-""").matchEntire(it.trim()) }
+        val ifRange = header(request, "If-Range")
+        if (ranges && range != null && (ifRange == null || ifRange == "\"${entry.revision}\"")) {
+            val start = range.groupValues[1].toLong()
+            if (start >= blob.size) return SyncHttpResponse(416, headers + ("content-range" to "bytes */${blob.size}"), ByteArray(0))
+            return SyncHttpResponse(206, headers + ("content-range" to "bytes $start-${blob.size - 1}/${blob.size}"), blob.copyOfRange(start.toInt(), blob.size))
+        }
+        return SyncHttpResponse(200, headers, blob)
     }
 
     private fun upload(account: Account, id: String, request: SyncHttpRequest): SyncHttpResponse {
