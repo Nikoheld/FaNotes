@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import kotlinx.coroutines.runBlocking
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -3394,13 +3395,14 @@ class SyncEngineTest {
 
     // ---- Large files: never in memory, never inside the cycle, never downloaded again on every cycle ----------------
 
-    private fun largeEngine(link: SyncTransport, host: MemoryHost, name: String, directory: java.io.File?, largeBytes: Long = 64 * 1024L): SyncEngine {
+    private fun largeEngine(link: SyncTransport, host: MemoryHost, name: String, directory: java.io.File?, largeBytes: Long = 64 * 1024L, waitingLimit: Int = LARGE_WAITING_LIMIT): SyncEngine {
         val engine = SyncEngine(
             SyncApi(link),
             SyncEngineOptions(
                 platform = "android-phone", deviceName = { name }, automatic = { false },
                 downloadDirectory = { directory },
                 largeDownloadBytes = largeBytes,
+                largeWaitingLimit = waitingLimit,
             ),
         )
         engine.attach(host)
@@ -3502,6 +3504,135 @@ class SyncEngineTest {
             assertTrue(directory.listFiles().orEmpty().isEmpty(), "no temp files stay behind")
         } finally {
             engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun manyLargeFiles(count: Int): Map<String, ByteArray> =
+        (0 until count).associate { "Docs/F$it.pdf" to syntheticPdf(2_000 + it, 1_000 + it) }
+
+    private fun MemoryHost.docs() = files.keys.count { it.startsWith("Docs/") }
+
+    /**
+     * Hunt before beta.10: a large file waiting for its background download was kept on the skip list, which is trimmed
+     * to 200, while the pull cursor had passed it already; a trimmed one was never pulled again (and the lane dropped it
+     * as no longer wanted). A first sync of a vault with many PDFs lost every one beyond 200. They now have their own
+     * persisted list, and a process killed in the middle loses none.
+     */
+    @Test
+    fun moreThan200LargeFilesAllArriveAndARestartInTheMiddleLosesNone() = runBlocking {
+        val server = MemorySyncServer()
+        val large = manyLargeFiles(260)
+        seedLargeFiles(server, large, notes = 1)
+        val link = PhoneLink(server, memoryBudget = 1_000_000)
+        val passed = java.util.concurrent.atomic.AtomicInteger()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.beforeStream = { if (passed.incrementAndGet() > 40) gate.await() }
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val first = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
+        try {
+            first.loginAndSettle("ada@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, first.state.value.status)
+            assertEquals(260, first.state.value.backgroundDownloads + phone.docs())
+            withTimeout(20_000) { while (phone.docs() < 40) delay(5) }
+        } finally {
+            // The process dies with 220 files still waiting.
+            first.close()
+        }
+        assertEquals(40, phone.docs())
+        link.beforeStream = null
+        gate.complete(Unit)
+        val restarted = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
+        try {
+            restarted.start()
+            restarted.syncNow("timer")
+            restarted.awaitBackground()
+            for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
+            assertTrue(link.streamed.get() in 260..261, "each file streamed once (plus the one cut off by the restart): ${link.streamed.get()}")
+            assertTrue(directory.listFiles().orEmpty().isEmpty(), "no temp files stay behind")
+            // Settled: no later cycle requests any of them again.
+            val mark = server.callCount()
+            repeat(2) { restarted.syncNow("timer") }
+            assertTrue(server.callsSince(mark).none { it.fileId != null }, server.callsSince(mark).toString())
+        } finally {
+            restarted.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /** Beyond the list's limit a large file holds the pull cursor, so the server lists it again: none is forgotten. */
+    @Test
+    fun aFullLargeFileListHoldsTheCursorInsteadOfForgettingFiles() = runBlocking {
+        val server = MemorySyncServer()
+        val large = manyLargeFiles(60)
+        seedLargeFiles(server, large, notes = 1)
+        val link = PhoneLink(server, memoryBudget = 1_000_000)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.beforeStream = { gate.await() }
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L, waitingLimit = 25)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(25, engine.state.value.backgroundDownloads, "only as many wait as the list holds")
+            gate.complete(Unit)
+            engine.awaitBackground()
+            var rounds = 0
+            while (phone.docs() < 60 && rounds < 6) {
+                rounds += 1
+                engine.syncNow("timer")
+                engine.awaitBackground()
+            }
+            for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
+            assertEquals(60, link.streamed.get(), "each file downloaded once")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * A state an older build wrote: its large files on the skip list, which reached its cap of 200 and dropped the rest.
+     * They move to the large-file list, and one pull from the start brings back the dropped ones.
+     */
+    @Test
+    fun largeFilesOnAnOldFullSkipListAreMigratedAndTheDroppedOnesComeBack() = runBlocking {
+        val server = MemorySyncServer()
+        val large = manyLargeFiles(230)
+        seedLargeFiles(server, large, notes = 1)
+        val link = PhoneLink(server, memoryBudget = 1_000_000)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.beforeStream = { gate.await() }
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val first = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
+        try {
+            first.loginAndSettle("ada@example.com", "correct horse")
+            assertEquals(230, first.state.value.backgroundDownloads)
+        } finally {
+            first.close()
+        }
+        // Rewritten as the old build kept it: the newest 200 on the skip list, no large-file list.
+        val stored = parseJson(phone.state!!) as JsonValue.Obj
+        val waiting = (stored.fields.remove("largeWaiting") as JsonValue.Arr).items
+        assertEquals(230, waiting.size)
+        stored.fields["skipped"] = JsonValue.Arr(waiting.takeLast(200).toMutableList())
+        phone.state = stored.stringify()
+        link.beforeStream = null
+        gate.complete(Unit)
+        val restarted = largeEngine(link, phone, "Phone", directory, largeBytes = 1024L)
+        try {
+            restarted.start()
+            restarted.syncNow("timer")
+            restarted.awaitBackground()
+            for ((path, bytes) in large) assertContentEquals(bytes, phone.read(path), path)
+            val after = parseJson(phone.state!!) as JsonValue.Obj
+            assertTrue(after.array("skipped")!!.items.isEmpty(), "nothing stays on the skip list")
+            assertTrue(after.array("largeWaiting")!!.items.isEmpty(), "nothing waits any more")
+        } finally {
+            restarted.close()
             directory.deleteRecursively()
         }
     }
@@ -4011,7 +4142,8 @@ private class MemoryHost(private val id: String) : SyncHost {
     var failWritesWithOom = false
     var failWritesWithIo = false
     private var secrets: String? = null
-    private var state: String? = null
+    /** The stored sync state; a test rewrites it as an older build left it. */
+    var state: String? = null
     val mergeBases = linkedMapOf<String, String>()
 
     override suspend fun readMergeBase(slot: String): String? = synchronized(mergeBases) { mergeBases[slot] }

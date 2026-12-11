@@ -69,6 +69,16 @@ const val MAX_FILE_BYTES = 100L * 1024L * 1024L
  */
 const val LARGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 
+/**
+ * How many large files may wait for their background download on the persisted list ([LARGE_DOWNLOAD_BYTES]). Beyond
+ * it a listed large file holds the pull cursor instead, so the server lists it again once there is room: none is
+ * ever forgotten.
+ */
+const val LARGE_WAITING_LIMIT = 10_000
+
+/** The skip list's cap. Builds before the large-file list kept large files on it, and a full one may have lost some. */
+private const val SKIP_LIST_LIMIT = 200
+
 /** How long a background job (WorkManager, at most 10 minutes) waits for large downloads after its cycle. */
 const val BACKGROUND_DOWNLOAD_WAIT_MS = 8L * 60_000L
 
@@ -377,6 +387,8 @@ class SyncEngineOptions(
     val largeDownloadBytes: Long = LARGE_DOWNLOAD_BYTES,
     /** See [SKIP_RETRY_BACKOFF_MS]; tests shorten it. */
     val skipRetryBackoffMs: List<Long> = SKIP_RETRY_BACKOFF_MS,
+    /** See [LARGE_WAITING_LIMIT]; tests lower it. */
+    val largeWaitingLimit: Int = LARGE_WAITING_LIMIT,
 )
 
 private data class LocalBase(
@@ -415,6 +427,14 @@ private data class EngineState(
     val conversionDeletes: LinkedHashMap<String, String> = linkedMapOf(),
     /** Versions (size, time) of files the server refused as too large, so a restart does not send them again. */
     val tooLarge: LinkedHashMap<String, Pair<Long, Long>> = linkedMapOf(),
+    /**
+     * Large files the cursor has passed whose background download has not put them in place yet, by file id. Their own
+     * list, not the capped skip list: a trimmed entry was never pulled again. Each pull hands the ones not waiting in
+     * this process's lane to the lane again, so they survive a restart.
+     */
+    val largeWaiting: LinkedHashMap<String, SyncRemoteEntry> = linkedMapOf(),
+    /** False for a state an older build wrote (no [largeWaiting]): its large files still sit on the skip list. */
+    var largeMigrated: Boolean = true,
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -571,7 +591,7 @@ class SyncEngine(
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
-            engineState = parseState(current.readState(vaultId!!), active.accountId).also(::adoptTooLarge)
+            engineState = parseState(current.readState(vaultId!!), active.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting)
             publish(state.value.copy(vaultId = vaultId, lastSyncAt = engineState?.lastSyncAt, trackedFiles = engineState?.files?.size ?: 0, conflicts = engineState?.conflicts?.toList() ?: emptyList(), foreignVault = engineState?.foreignVault))
             schedule(0)
         } else {
@@ -1077,6 +1097,22 @@ class SyncEngine(
         refusedTooLarge.putAll(table.tooLarge)
     }
 
+    /**
+     * A state from a build that kept large files on the skip list: they move to [EngineState.largeWaiting] (the next pull
+     * hands them to the background lane, or puts one back on the skip list if it is not a large download after all). A
+     * skip list at its cap may have dropped entries the cursor had passed already: one pull from the start brings them
+     * back (tracked files are at their revision and stay as they are, as for a folder that syncs again).
+     */
+    private fun adoptLargeWaiting(table: EngineState) {
+        if (table.largeMigrated) return
+        table.largeMigrated = true
+        if (table.skipped.size >= SKIP_LIST_LIMIT) table.cursor = 0
+        for (entry in table.skipped) {
+            if (!entry.deleted && entry.size > options.largeDownloadBytes && entry.id.isNotEmpty()) table.largeWaiting[entry.id] = entry
+        }
+        table.skipped.removeAll { it.id in table.largeWaiting }
+    }
+
     /** The server's size rules (`GET /limits`), refreshed with the account; the documented fallbacks until then. */
     @Volatile
     private var limits = SyncLimits()
@@ -1325,9 +1361,11 @@ class SyncEngine(
         // A manual sync tries every file that failed now, also the large ones waiting in the background.
         if (manual) retries.clear()
         val now = options.now()
-        for (entry in table.skipped) {
+        for (entry in table.skipped + table.largeWaiting.values) {
             // A file that failed waits before it is tried again ([SKIP_RETRY_BACKOFF_MS]); a manual sync tries it now.
             if (!manual && !retryDue(entry.id, now)) continue
+            // A large file already waiting in this process's background lane needs no new look.
+            if (backgroundQueue[entry.id]?.revision == entry.revision && table.largeWaiting[entry.id] == entry) continue
             if (seen.add(entry.id)) pending += entry
         }
         if (pending.isEmpty()) return 0
@@ -1354,9 +1392,11 @@ class SyncEngine(
                 rememberSkip(table, entry)
                 retryLater(entry.id)
             }
-            // Kept on the skip list (so the cursor may pass it, and an older build still fetches it) until the
-            // background download has put it in place.
-            else if (result.result == "large") rememberSkip(table, entry)
+            // Kept on the large-file list (so the cursor may pass it) until the background download has put it in place.
+            // A full list holds the cursor instead, so the server lists it again.
+            else if (result.result == "large") {
+                if (!rememberLarge(table, entry)) holdCursor = minOf(holdCursor, entry.revision - 1)
+            }
             else forgetSkip(table, entry.id)
             publish(state.value.copy(progress = SyncProgress("pull", index + 1, pending.size)))
         }
@@ -2768,13 +2808,33 @@ class SyncEngine(
 
     private fun rememberSkip(table: EngineState, entry: SyncRemoteEntry) {
         if (entry.id.isEmpty()) return
+        table.largeWaiting.remove(entry.id)
         table.skipped.removeAll { it.id == entry.id }
         table.skipped += entry
-        while (table.skipped.size > 200) table.skipped.removeAt(0)
+        while (table.skipped.size > SKIP_LIST_LIMIT) table.skipped.removeAt(0)
+    }
+
+    /**
+     * Keeps [entry] on [EngineState.largeWaiting] until its background download put it in place. False when the list is
+     * full ([SyncEngineOptions.largeWaitingLimit]): the caller holds the cursor before it, and the lane lets it go.
+     */
+    private fun rememberLarge(table: EngineState, entry: SyncRemoteEntry): Boolean {
+        if (entry.id.isEmpty()) return true
+        if (entry.id !in table.largeWaiting && table.largeWaiting.size >= options.largeWaitingLimit) {
+            if (backgroundQueue[entry.id]?.revision == entry.revision) {
+                backgroundQueue.remove(entry.id)
+                publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
+            }
+            return false
+        }
+        table.skipped.removeAll { it.id == entry.id }
+        table.largeWaiting[entry.id] = entry
+        return true
     }
 
     private fun forgetSkip(table: EngineState, id: String) {
         table.skipped.removeAll { it.id == id }
+        table.largeWaiting.remove(id)
         retries.remove(id)
         if (backgroundQueue.remove(id) != null) publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
     }
@@ -2848,7 +2908,7 @@ class SyncEngine(
         val restore: Boolean,
     )
 
-    /** By file id. Rebuilt by the pulls after a restart (the entries stay on the skip list until they are in place). */
+    /** By file id. Rebuilt by the pulls after a restart (the entries stay on [EngineState.largeWaiting] until they are in place). */
     private val backgroundQueue = LinkedHashMap<String, BackgroundDownload>()
 
     /** File id -> revision the background lane handed back to the in-memory path (the local copy changed too). */
@@ -2966,7 +3026,7 @@ class SyncEngine(
         return if (item.restore) {
             base != null && base.id == item.id && base.revision == item.revision
         } else {
-            table.skipped.any { it.id == item.id && it.revision == item.revision } &&
+            table.largeWaiting[item.id]?.revision == item.revision &&
                 !(base != null && base.id == item.id && base.revision >= item.revision)
         }
     }
@@ -3054,7 +3114,7 @@ class SyncEngine(
         val blob = when (download) {
             is FileDownload.Deleted -> {
                 // Deleted on the server: the pull of its tombstone settles the local copy.
-                if (!item.restore) cycleLock.withLock { if (engineState === table) table.skipped.removeAll { it.id == item.id && it.revision <= item.revision } }
+                if (!item.restore) cycleLock.withLock { if (engineState === table) forgetLarge(table, item.id, item.revision) }
                 return "dropped"
             }
             is FileDownload.Blob -> download
@@ -3129,7 +3189,7 @@ class SyncEngine(
                 }
                 dropPart()
                 table.files[item.path] = LocalBase(item.id, blob.revision, meta.sha256, stat.size, stat.mtimeMs, identity, false)
-                table.skipped.removeAll { it.id == item.id && it.revision <= blob.revision }
+                forgetLarge(table, item.id, blob.revision)
                 retries.remove(item.id)
                 if (fanote && plain.length() <= MAX_FANOTE_MERGE_BYTES) {
                     // The version both devices now have, for a later merge (as the in-memory path keeps it).
@@ -3149,6 +3209,12 @@ class SyncEngine(
         options.onApplied(listOf(item.path), emptyList())
         log("info", "“${item.path}” was downloaded (${syncByteLabel(item.size)}).")
         return "done"
+    }
+
+    /** The file is in place (or gone on the server) at [revision]: neither list waits for it any more. */
+    private fun forgetLarge(table: EngineState, id: String, revision: Long) {
+        table.skipped.removeAll { it.id == id && it.revision <= revision }
+        if ((table.largeWaiting[id]?.revision ?: Long.MAX_VALUE) <= revision) table.largeWaiting.remove(id)
     }
 
     /** A part the last attempt downloaded completely and checked, with its headers; null when there is none. */
@@ -3332,7 +3398,7 @@ class SyncEngine(
         vaultSecretBase64 = secrets.vaultSecret
         session = SyncSession(secrets.accountId, secrets.deviceId, secrets.token, secrets.expiresAt, secrets.email)
         vaultId = vaultId ?: current.vaultId()
-        engineState = parseState(current.readState(vaultId!!), secrets.accountId).also(::adoptTooLarge)
+        engineState = parseState(current.readState(vaultId!!), secrets.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting)
         publish(
             state.value.copy(
                 status = SyncStatus.IDLE,
@@ -3528,19 +3594,36 @@ private fun encodeState(state: EngineState): String {
         *uploadFields(state),
         *conversionDeleteFields(state),
         *tooLargeFields(state),
-        "skipped" to JsonValue.Arr(state.skipped.map { entry ->
-            jsonObject(
-                "id" to jsonString(entry.id),
-                "revision" to jsonNumber(entry.revision.toDouble()),
-                "deleted" to ch.fasrv.fanotes.json.jsonBool(entry.deleted),
-                "size" to jsonNumber(entry.size.toDouble()),
-                "sha256" to (entry.sha256?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
-                "meta" to (entry.meta?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
-                "updatedAt" to (entry.updatedAt?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
-                "deviceId" to (entry.deviceId?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
-            )
-        }.toMutableList()),
+        "skipped" to JsonValue.Arr(state.skipped.map(::remoteEntryJson).toMutableList()),
+        // Left out until an older state was migrated (adoptLargeWaiting), so the migration is not skipped.
+        *(if (state.largeMigrated) arrayOf("largeWaiting" to JsonValue.Arr(state.largeWaiting.values.map(::remoteEntryJson).toMutableList())) else emptyArray()),
     ).stringify()
+}
+
+private fun remoteEntryJson(entry: SyncRemoteEntry): JsonValue = jsonObject(
+    "id" to jsonString(entry.id),
+    "revision" to jsonNumber(entry.revision.toDouble()),
+    "deleted" to ch.fasrv.fanotes.json.jsonBool(entry.deleted),
+    "size" to jsonNumber(entry.size.toDouble()),
+    "sha256" to (entry.sha256?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
+    "meta" to (entry.meta?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
+    "updatedAt" to (entry.updatedAt?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
+    "deviceId" to (entry.deviceId?.let { jsonString(it) } ?: ch.fasrv.fanotes.json.jsonNull()),
+)
+
+private fun parseRemoteEntry(item: JsonValue): SyncRemoteEntry? {
+    val obj = item as? JsonValue.Obj ?: return null
+    val id = obj.string("id") ?: return null
+    return SyncRemoteEntry(
+        id,
+        obj.double("revision")?.toLong() ?: 0L,
+        obj.bool("deleted") == true,
+        obj.double("size")?.toLong() ?: 0L,
+        obj.string("sha256"),
+        obj.string("meta"),
+        obj.string("updatedAt"),
+        obj.string("deviceId"),
+    )
 }
 
 /** The account a stored sync state belongs to; null when there is none or it does not read. */
@@ -3751,20 +3834,10 @@ private fun parseState(raw: String?, accountId: String): EngineState {
         val pendingDeletes = parsed.array("pendingDeletes")?.items.orEmpty().mapNotNull { item ->
             (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 1024 }
         }.takeLast(500).toMutableList()
-        val skipped = parsed.array("skipped")?.items.orEmpty().mapNotNull { item ->
-            val obj = item as? JsonValue.Obj ?: return@mapNotNull null
-            val id = obj.string("id") ?: return@mapNotNull null
-            SyncRemoteEntry(
-                id,
-                obj.double("revision")?.toLong() ?: 0L,
-                obj.bool("deleted") == true,
-                obj.double("size")?.toLong() ?: 0L,
-                obj.string("sha256"),
-                obj.string("meta"),
-                obj.string("updatedAt"),
-                obj.string("deviceId"),
-            )
-        }.takeLast(200).toMutableList()
+        val skipped = parsed.array("skipped")?.items.orEmpty().mapNotNull(::parseRemoteEntry).takeLast(SKIP_LIST_LIMIT).toMutableList()
+        val largeList = parsed.array("largeWaiting")
+        val largeWaiting = linkedMapOf<String, SyncRemoteEntry>()
+        for (entry in largeList?.items.orEmpty().mapNotNull(::parseRemoteEntry)) if (entry.id.isNotEmpty()) largeWaiting[entry.id] = entry
         val excluded = parsed.array("excluded")?.items?.mapNotNull { item ->
             (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 1024 }
         }?.take(500)
@@ -3783,6 +3856,8 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             parseUploads(parsed.obj("uploads")),
             parseConversionDeletes(parsed.obj("conversionDeletes")),
             parseTooLarge(parsed.obj("tooLarge")),
+            largeWaiting,
+            largeMigrated = largeList != null,
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())
