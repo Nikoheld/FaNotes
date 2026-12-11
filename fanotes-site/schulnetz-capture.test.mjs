@@ -52,7 +52,7 @@ const personalPage = `<!DOCTYPE html>
 <title>${PERSON.first} ${PERSON.last} - Noten</title>
 <style>.x{background:url(https://cdn.example.org/${PERSON.php}.png)}</style>
 <script>var user = "${PERSON.email}"; var transid = "${PERSON.transid}";</script>
-</head><body class="user-page" data-user="${PERSON.email}">
+</head><body class="user-page" data-user="${PERSON.email}" data-${PERSON.first.toLowerCase()}-${PERSON.last.toLowerCase()}="1" ${PERSON.last.toLowerCase()}="x">
 <!-- ${PERSON.first} ${PERSON.last} ${PERSON.ahv} -->
 <div id="header" title="${PERSON.first} ${PERSON.last}">Angemeldet als ${PERSON.first} ${PERSON.last} (${PERSON.email})</div>
 <a href="index.php?pageid=21311&amp;id=${PERSON.sessionId}&amp;transid=${PERSON.transid}" onclick="go('${PERSON.transid}')">Noten</a>

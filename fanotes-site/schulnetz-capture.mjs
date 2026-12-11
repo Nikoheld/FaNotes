@@ -264,9 +264,15 @@ const tagName = (raw) => {
   const name = String(raw || '').toLowerCase()
   return /^[a-z][a-z0-9_:-]{0,30}$/u.test(name) && !/\d{3}/u.test(name) ? name : 'x-tag'
 }
+const OTHER_ATTRS = new Set(['style', 'value', 'checked', 'selected', 'disabled', 'readonly', 'required', 'multiple', 'hidden', 'nowrap', 'content', 'nonce', 'integrity', 'crossorigin', 'async', 'defer', 'novalidate', 'autofocus', 'srcset', 'sizes', 'media', 'accept', 'accept-charset', 'pattern', 'min', 'max', 'step', 'spellcheck', 'translate', 'draggable', 'contenteditable', 'referrerpolicy', 'loading', 'bgcolor', 'color', 'face', 'clear', 'frame', 'rules', 'shape', 'coords', 'usemap', 'ismap', 'datetime', 'dirname', 'wrap', 'xmlns:xlink', 'version', 'encoding'])
+/** Known attribute names stay; data-* loses its suffix; anything else (it could be built from data) becomes x-attr. */
 const attrName = (raw) => {
   const name = String(raw || '').toLowerCase()
-  return /^[a-z][a-z_:.-]{0,39}$/u.test(name) || /^aria-[a-z]+$/u.test(name) ? name : 'x-attr'
+  if (TOKEN_ATTRS.has(name) || NUMBER_ATTRS.has(name) || URL_ATTRS.has(name) || TEXT_ATTRS.has(name) || OTHER_ATTRS.has(name)) return name
+  if (/^on(?:click|dblclick|load|unload|beforeunload|change|submit|reset|focus|blur|input|select|keyup|keydown|keypress|mouseover|mouseout|mousedown|mouseup|mouseenter|mouseleave|error|resize|scroll|contextmenu|touchstart|touchend)$/u.test(name)) return name
+  if (/^aria-(?:hidden|live|label|labelledby|describedby|expanded|controls|current|selected|checked|disabled|haspopup|level|required|invalid|atomic|busy|modal|pressed|readonly|sort|valuenow|valuemin|valuemax|owns|role|roledescription|autocomplete|orientation|multiselectable|posinset|setsize|colcount|rowcount|colindex|rowindex)$/u.test(name)) return name
+  if (name.startsWith('data-')) return 'data-_'
+  return 'x-attr'
 }
 
 // One step inside a start tag: its end (`>` or `/>`), an attribute with an optional value, or a stray `/`.
