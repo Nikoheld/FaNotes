@@ -202,7 +202,10 @@ fn a_strongly_drifting_baseline_stays_one_line_per_row() {
     let lines = group_ink_lines(&strokes);
     assert_eq!(lines.len(), 3, "{lines:?}");
     for (row, line) in lines.iter().enumerate() {
-        assert!(line.strokes.iter().all(|&index| truth[index] == row), "row {row}");
+        assert!(
+            line.strokes.iter().all(|&index| truth[index] == row),
+            "row {row}"
+        );
     }
 }
 
@@ -211,7 +214,12 @@ fn words_written_slightly_off_the_line_and_many_pen_lifts_stay_one_line() {
     let mut strokes = Vec::new();
     for column in 0..7 {
         let offset = if column % 2 == 0 { 0.0 } else { 9.0 };
-        strokes.extend(fragmented(word(40.0 + column as f64 * 95.0, 100.0 + offset, 75.0, 24.0)));
+        strokes.extend(fragmented(word(
+            40.0 + column as f64 * 95.0,
+            100.0 + offset,
+            75.0,
+            24.0,
+        )));
     }
     let lines = group_ink_lines(&strokes);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -224,7 +232,12 @@ fn dots_written_last_join_their_own_line() {
     let mut dots = Vec::new();
     for row in 0..2 {
         for column in 0..3 {
-            let mut parts = word(60.0 + column as f64 * 120.0, 80.0 + row as f64 * 50.0, 90.0, 22.0);
+            let mut parts = word(
+                60.0 + column as f64 * 120.0,
+                80.0 + row as f64 * 50.0,
+                90.0,
+                22.0,
+            );
             dots.push((parts.pop().unwrap(), row));
             bodies.push((parts.pop().unwrap(), row));
         }

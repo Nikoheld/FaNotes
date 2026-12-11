@@ -114,7 +114,8 @@ fn blobs(items: &[Item], unit: f64) -> Vec<Vec<usize>> {
             }
         }
     }
-    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
     for node in 0..items.len() {
         let root = find(&mut parent, node);
         groups.entry(root).or_default().push(node);
@@ -188,7 +189,11 @@ impl Track {
 /// never share most of their height.
 fn merge_parallel_tracks(tracks: &mut Vec<Track>, blob_items: &[Item]) {
     let span = |track: &Track| {
-        let left = track.blobs.iter().map(|&blob| blob_items[blob].min_x).fold(f64::INFINITY, f64::min);
+        let left = track
+            .blobs
+            .iter()
+            .map(|&blob| blob_items[blob].min_x)
+            .fold(f64::INFINITY, f64::min);
         (left, track.right)
     };
     let local = |track: &Track, lo: f64, hi: f64| {
@@ -214,7 +219,10 @@ fn merge_parallel_tracks(tracks: &mut Vec<Track>, blob_items: &[Item]) {
                 if hi <= lo {
                     continue;
                 }
-                let (Some(a), Some(b)) = (local(&tracks[first], lo, hi), local(&tracks[second], lo, hi)) else {
+                let (Some(a), Some(b)) = (
+                    local(&tracks[first], lo, hi),
+                    local(&tracks[second], lo, hi),
+                ) else {
                     continue;
                 };
                 let overlap = a.1.min(b.1) - a.0.max(b.0);
@@ -293,7 +301,10 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
     }
     let stroke_unit = text_unit(&items);
     let groups = blobs(&items, stroke_unit);
-    let blob_items: Vec<Item> = groups.iter().map(|members| bounds(&items, members)).collect();
+    let blob_items: Vec<Item> = groups
+        .iter()
+        .map(|members| bounds(&items, members))
+        .collect();
     // Blob heights include ascenders and descenders of joined words: keep the stroke estimate
     // when it is larger (separately written print letters).
     let unit = text_unit(&blob_items).max(stroke_unit * 0.8);
@@ -337,7 +348,11 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
     if tracks.is_empty() {
         // Only marks: one line per vertical cluster of them.
         let mut order: Vec<usize> = (0..blob_items.len()).collect();
-        order.sort_by(|&a, &b| blob_items[a].center_y().total_cmp(&blob_items[b].center_y()));
+        order.sort_by(|&a, &b| {
+            blob_items[a]
+                .center_y()
+                .total_cmp(&blob_items[b].center_y())
+        });
         let mut bottom = f64::NEG_INFINITY;
         for blob in order {
             let item = blob_items[blob];
@@ -357,7 +372,11 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
         // pieces of traced or often-lifted ink) can start a track of their own. A short track
         // that sits next to a long one joins it, like a mark.
         let extent = |track: &Track| {
-            let left = track.blobs.iter().map(|&blob| blob_items[blob].min_x).fold(f64::INFINITY, f64::min);
+            let left = track
+                .blobs
+                .iter()
+                .map(|&blob| blob_items[blob].min_x)
+                .fold(f64::INFINITY, f64::min);
             track.right - left
         };
         // A track is also short beside a much larger one it lies within horizontally (pieces
@@ -368,11 +387,14 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
             .collect();
         let inside_larger = |index: usize| {
             let (left, right, count) = spans[index];
-            spans.iter().enumerate().any(|(other, &(o_left, o_right, o_count))| {
-                other != index
-                    && o_count >= count * 4
-                    && right.min(o_right) - left.max(o_left) >= (right - left) * 0.5
-            })
+            spans
+                .iter()
+                .enumerate()
+                .any(|(other, &(o_left, o_right, o_count))| {
+                    other != index
+                        && o_count >= count * 4
+                        && right.min(o_right) - left.max(o_left) >= (right - left) * 0.5
+                })
         };
         let mut limits = Vec::new();
         let mut keep_major = Vec::new();
@@ -394,7 +416,10 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
         if major.is_empty() {
             major = minor.into_iter().map(|(track, _)| track).collect();
         } else {
-            let major_boxes: Vec<Vec<Item>> = major.iter().map(|track| boxes_of(track, &blob_items)).collect();
+            let major_boxes: Vec<Vec<Item>> = major
+                .iter()
+                .map(|track| boxes_of(track, &blob_items))
+                .collect();
             let mut kept = Vec::new();
             for (track, limit) in minor {
                 let best = major_boxes
@@ -419,15 +444,18 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
         tracks = major;
         // Marks join the line whose ink next to them is vertically closest.
         let is_body: std::collections::HashSet<usize> = bodies.iter().copied().collect();
-        let track_boxes: Vec<Vec<Item>> = tracks.iter().map(|track| boxes_of(track, &blob_items)).collect();
-        for blob in 0..blob_items.len() {
+        let track_boxes: Vec<Vec<Item>> = tracks
+            .iter()
+            .map(|track| boxes_of(track, &blob_items))
+            .collect();
+        for (blob, mark) in blob_items.iter().enumerate() {
             if is_body.contains(&blob) {
                 continue;
             }
             let best = track_boxes
                 .iter()
                 .enumerate()
-                .map(|(index, boxes)| (index, attach_cost(&blob_items[blob], boxes)))
+                .map(|(index, boxes)| (index, attach_cost(mark, boxes)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((index, _)) = best {
                 tracks[index].blobs.push(blob);
@@ -467,9 +495,17 @@ fn split_row(mut row: Vec<Item>, unit: f64) -> Vec<InkLine> {
     let body = {
         let mut body_heights: Vec<f64> = row.iter().map(Item::height).collect();
         body_heights.sort_by(f64::total_cmp);
-        let top = row.iter().map(|item| item.min_y).fold(f64::INFINITY, f64::min);
-        let bottom = row.iter().map(|item| item.max_y).fold(f64::NEG_INFINITY, f64::max);
-        body_heights[body_heights.len() / 2].max(unit).max((bottom - top) * 0.5)
+        let top = row
+            .iter()
+            .map(|item| item.min_y)
+            .fold(f64::INFINITY, f64::min);
+        let bottom = row
+            .iter()
+            .map(|item| item.max_y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        body_heights[body_heights.len() / 2]
+            .max(unit)
+            .max((bottom - top) * 0.5)
     };
     row.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
     let mut groups: Vec<Vec<Item>> = Vec::new();
