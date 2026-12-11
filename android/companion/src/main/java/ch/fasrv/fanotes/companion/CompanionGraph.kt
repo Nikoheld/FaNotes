@@ -1249,7 +1249,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
         // A large download goes from its checked plain file to a temp file beside the target and is moved over it.
         override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
-            baseVault.writeVerified(path, open, size, sha256)
+            baseVault.writeDownloaded(path, open, size, sha256)
             return SyncScanEntry(path, baseVault.size(path).takeIf { it >= 0 } ?: size, baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         // The real files, never the overlay (which serves an open note's working copy for some paths).

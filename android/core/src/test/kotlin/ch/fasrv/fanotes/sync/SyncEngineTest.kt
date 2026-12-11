@@ -3533,6 +3533,119 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * Review of #1957: a vault write that failed (the SAF vault ran out of memory) came after the part was deleted,
+     * so every retry downloaded the whole file again. The checked part now stays until the vault holds the file.
+     */
+    @Test
+    fun aFailedVaultWriteIsTriedAgainFromTheKeptDownload() = runBlocking {
+        val server = MemorySyncServer()
+        val pdf = syntheticPdf(600_000, 31)
+        seedLargeFiles(server, mapOf("Docs/Big.pdf" to pdf))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true; failVerifiedWrites = 2 }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackgroundDownloads(20_000)
+            assertFalse(phone.files.containsKey("Docs/Big.pdf"))
+            assertTrue(directory.listFiles().orEmpty().any { it.name.endsWith(".part") && it.length() == pdf.size + SYNC_ENCRYPTION_OVERHEAD_BYTES })
+            repeat(2) {
+                engine.syncNow("manual")
+                engine.awaitBackgroundDownloads(20_000)
+            }
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+            assertEquals(3, phone.verifiedWrites.get())
+            assertEquals(1, link.streamed.get(), "downloaded once, written from the kept part twice more")
+            assertEquals(pdf.size + SYNC_ENCRYPTION_OVERHEAD_BYTES, link.streamBytes.get())
+            assertTrue(directory.listFiles().orEmpty().isEmpty(), "the part goes once the file is in place")
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * Review of #1963: the SAF write of a large download killed between its two renames (target -> backup, staging ->
+     * target). The next cycle's scan renames the backup back before the push looks at the folder, so the file is never
+     * taken for a local delete; the download then completes normally.
+     */
+    @Test
+    fun aDownloadKilledBetweenItsRenamesIsPutBackBeforeTheNextScan() = runBlocking {
+        val server = MemorySyncServer()
+        val tablet = MemoryHost("tablet").apply { streaming = true }
+        val tabletEngine = engine(SyncApi(server), tablet, "Tablet")
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val memory = MemoryHost("phone").apply { streaming = true }
+        val swaps = kotlin.io.path.createTempDirectory("sync-swaps").toFile()
+        val phone = StagedHost(memory, swaps)
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = SyncEngine(
+            SyncApi(link),
+            SyncEngineOptions(platform = "android", deviceName = { "Tablet SAF" }, automatic = { false }, downloadDirectory = { directory }, largeDownloadBytes = 64 * 1024L),
+        ).also { it.attach(phone) }
+        try {
+            tabletEngine.registerAndSettle("ada@example.com", "correct horse")
+            val first = syntheticPdf(300_000, 41)
+            tablet.put("Docs/Big.pdf", first, 1_000)
+            tabletEngine.syncNow()
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            assertContentEquals(first, memory.read("Docs/Big.pdf"))
+            val second = syntheticPdf(320_000, 42)
+            tablet.put("Docs/Big.pdf", second, 2_000)
+            tabletEngine.syncNow()
+
+            // The process died between the renames of a write: the target is missing, its backup and a staging document stay.
+            phone.simulateKillBetweenRenames("Docs/Big.pdf", ByteArray(1234))
+            assertFalse(memory.files.containsKey("Docs/Big.pdf"))
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            link.beforeStream = { gate.await() }
+            val mark = server.callCount()
+            engine.syncNow("timer")
+            assertContentEquals(first, memory.read("Docs/Big.pdf"), "the previous file is back, byte for byte")
+            assertTrue(server.callsSince(mark).none { it.method == "DELETE" }, "no delete is pushed: ${server.callsSince(mark)}")
+            assertTrue(server.callsSince(mark).none { it.method == "PUT" || it.method == "POST" }, "nothing is uploaded")
+            assertEquals(listOf("Docs/Big.pdf"), memory.files.keys.filter { it.startsWith("Docs/") }, "no staging or backup stays")
+            assertTrue(phone.swaps.pending().isEmpty())
+            assertTrue(phone.settled > 0, "settled first thing in the cycle, before the pull and the scan")
+
+            gate.complete(Unit)
+            engine.awaitBackground()
+            assertContentEquals(second, memory.read("Docs/Big.pdf"), "the download then completes normally")
+            assertEquals(listOf("Docs/Big.pdf"), memory.files.keys.filter { it.startsWith("Docs/") })
+            tabletEngine.syncNow()
+            assertContentEquals(second, tablet.read("Docs/Big.pdf"), "the server still has the file")
+        } finally {
+            tabletEngine.close()
+            engine.close()
+            directory.deleteRecursively()
+            swaps.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadPartsOfFilesNoLongerWaitingAreSweptEachCycle() = runBlocking {
+        val server = MemorySyncServer()
+        seedLargeFiles(server, emptyMap())
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val orphan = java.io.File(directory, "ab".repeat(32) + ".7.part").apply { writeBytes(ByteArray(10_000)) }
+        val record = java.io.File(directory, "ab".repeat(32) + ".7.done").apply { writeText("7") }
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.syncNow("timer")
+            assertFalse(orphan.exists())
+            assertFalse(record.exists())
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun aServerWithoutRangesStartsTheLargeDownloadOver() = runBlocking {
         val server = MemorySyncServer()
@@ -3802,6 +3915,75 @@ private class PhoneLink(
     }
 }
 
+/**
+ * The SAF vault's write of a large download ([ch.fasrv.fanotes.vault.writeStaged]: staging document, check, then
+ * renames) over [inner]'s files, with its swap journal settled by every scan as `SafVault.walkFiles` does.
+ */
+private class StagedHost(private val inner: MemoryHost, journal: java.io.File) : SyncHost by inner {
+    val swaps = ch.fasrv.fanotes.vault.StagedSwapJournal(journal)
+
+    private inner class Target(private val path: String) : ch.fasrv.fanotes.vault.StagedDocumentTarget {
+        private val folder = path.substringBeforeLast('/', "")
+        private val name = path.substringAfterLast('/')
+        private fun sibling(child: String) = if (folder.isEmpty()) child else "$folder/$child"
+        val stagingPath = sibling(ch.fasrv.fanotes.vault.stagedDocumentName(name, true))
+        val backupPath = sibling(ch.fasrv.fanotes.vault.stagedDocumentName(name, false))
+        private fun has(key: String) = synchronized(inner.files) { key in inner.files }
+        private fun move(from: String, to: String): Boolean = synchronized(inner.files) {
+            val value = inner.files.remove(from) ?: return false
+            inner.files[to] = value
+            true
+        }
+
+        override fun deleteStaging() { synchronized(inner.files) { inner.files.remove(stagingPath) } }
+        override fun openStaging(): java.io.OutputStream = object : java.io.ByteArrayOutputStream() {
+            override fun close() {
+                super.close()
+                inner.put(stagingPath, toByteArray(), 1)
+            }
+        }
+        override fun readStaging(): java.io.InputStream = synchronized(inner.files) { inner.files.getValue(stagingPath).first }.inputStream()
+        override fun targetExists() = has(path)
+        override fun backupExists() = has(backupPath)
+        override fun deleteBackup() {
+            check(has(path)) { "a backup whose target is missing was deleted" }
+            synchronized(inner.files) { inner.files.remove(backupPath) }
+        }
+        override fun moveTargetToBackup() = move(path, backupPath)
+        override fun restoreBackup() = move(backupPath, path)
+        override fun promoteStaging() = move(stagingPath, path)
+        override fun swapStarted() = swaps.begin(path)
+        override fun swapFinished() = swaps.finish(path)
+    }
+
+    fun simulateKillBetweenRenames(path: String, partialStaging: ByteArray) {
+        val target = Target(path)
+        swaps.begin(path)
+        synchronized(inner.files) { inner.files[target.backupPath] = inner.files.remove(path)!! }
+        inner.put(target.stagingPath, partialStaging, 1)
+    }
+
+    override fun unfinishedWrite(path: String): Boolean = swaps.isPending(path) || inner.unfinishedWrite(path)
+
+    var settled = 0
+
+    override suspend fun settleInterruptedWrites() {
+        settled++
+        for (path in swaps.pending()) ch.fasrv.fanotes.vault.recoverStaged(Target(path))
+    }
+
+    override suspend fun scan(): List<SyncScanEntry> {
+        for (path in swaps.pending()) ch.fasrv.fanotes.vault.recoverStaged(Target(path))
+        return inner.scan()
+    }
+
+    override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+        check(ch.fasrv.fanotes.vault.writeStaged(Target(path), open, size, sha256) == ch.fasrv.fanotes.vault.StagedWrite.WRITTEN)
+        val stored = synchronized(inner.files) { inner.files.getValue(path) }
+        return SyncScanEntry(path, stored.first.size.toLong(), stored.second)
+    }
+}
+
 /** A user-picked (SAF) folder: [MemoryHost] that refuses the names the shared storage would rename. */
 private class SafLikeHost : SyncHost {
     private val inner = MemoryHost("saf-files")
@@ -3874,6 +4056,19 @@ private class MemoryHost(private val id: String) : SyncHost {
     override suspend fun readSecrets() = secrets
     override suspend fun writeSecrets(json: String?) { secrets = json }
     override fun unfinishedWrite(path: String) = path in unfinished
+
+    /** The next this many large (verified) writes fail like a vault that ran out of memory (SAF before it streamed). */
+    @Volatile var failVerifiedWrites = 0
+    val verifiedWrites = java.util.concurrent.atomic.AtomicInteger()
+
+    override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+        verifiedWrites.incrementAndGet()
+        if (failVerifiedWrites > 0) {
+            failVerifiedWrites -= 1
+            throw OutOfMemoryError("synthetic")
+        }
+        return super.writeVerified(path, open, size, sha256, mtimeMs)
+    }
 }
 
 /**

@@ -35,7 +35,7 @@ class IoSyncHost(
     /** A large download goes from its checked plain file to a temp file beside the target (streamed where the vault can). */
     override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
         val vault = io()
-        vault.writeVerified(path, open, size, sha256)
+        vault.writeDownloaded(path, open, size, sha256)
         return SyncScanEntry(path, vault.size(path).takeIf { it >= 0 } ?: size, vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
     }
 
@@ -44,6 +44,8 @@ class IoSyncHost(
     }
 
     override fun unfinishedWrite(path: String): Boolean = io().hasUnfinishedWrite(path)
+
+    override suspend fun settleInterruptedWrites() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { io().settleInterruptedWrites() }
 
     override fun holdsName(path: String): Boolean = io().holdsName(path)
 

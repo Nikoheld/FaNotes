@@ -256,6 +256,13 @@ interface SyncHost {
      */
     fun unfinishedWrite(path: String): Boolean = false
 
+    /**
+     * Puts right what a killed process left half done in the vault (`VaultIo.settleInterruptedWrites`), first thing in
+     * every cycle: a file whose replacement was cut off between its renames is back before the cycle looks at it, so
+     * it is never taken for a local delete.
+     */
+    suspend fun settleInterruptedWrites() {}
+
     /** Whether the vault stores a file under exactly this name ([ch.fasrv.fanotes.vault.VaultIo.holdsName]). */
     fun holdsName(path: String): Boolean = true
 
@@ -556,10 +563,11 @@ class SyncEngine(
     suspend fun switchVault() = onEngine {
         val current = host ?: return@onEngine
         stopCycleAndWait()
-        // Large downloads waiting belong to the other vault.
+        // Large downloads waiting belong to the other vault, and so do their parts.
         backgroundQueue.clear()
         declinedBackground.clear()
         retries.clear()
+        runCatching { sweepDownloads() }
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
@@ -1108,6 +1116,13 @@ class SyncEngine(
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
             refreshLimits()
+            // A swap it cannot settle stays an unfinished write ([SyncHost.unfinishedWrite]): left alone, not deleted.
+            try {
+                host?.settleInterruptedWrites()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
             var conflicts = pull(manual)
             checkStop()
             val pushed = push()
@@ -1130,7 +1145,9 @@ class SyncEngine(
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
             schedule(options.autoIntervalMs)
-            // Large files follow in the background: the notes are in and the status says so already.
+            // Large files follow in the background: the notes are in and the status says so already. Parts of files
+            // that no longer wait (settled by this cycle, superseded) go first.
+            runCatching { sweepDownloads() }
             startBackgroundDownloads()
         } catch (_: OutOfMemoryError) {
             memoryFailure()
@@ -2915,12 +2932,16 @@ class SyncEngine(
                     if (isNetworkCause(error)) "retry" else "failed"
                 }
                 when (outcome) {
-                    "done", "dropped" -> backgroundQueue.remove(next.id)
+                    "done", "dropped" -> {
+                        backgroundQueue.remove(next.id)
+                        sweepDownloads()
+                    }
                     "declined" -> {
                         // The local copy changed as well: the cycle's in-memory path settles it (merge or keep both).
                         declinedBackground[next.id] = next.revision
                         backgroundQueue.remove(next.id)
                         retries.remove(next.id)
+                        sweepDownloads()
                     }
                     "busy" -> retries[next.id] = (retries[next.id]?.first ?: 0) to options.now() + LOCAL_DEBOUNCE_MS * 4
                     "failed" -> {
@@ -3011,15 +3032,25 @@ class SyncEngine(
         }
         directory.mkdirs()
         val free = directory.usableSpace
-        if (free in 1 until item.size * 2 + BACKGROUND_SPACE_MARGIN_BYTES) {
+        // Room for the ciphertext (less what a kept part holds already) and the decrypted copy.
+        val already = java.io.File(directory, "${item.id}.${item.revision}.part").length()
+        if (free in 1 until item.size * 2 + BACKGROUND_SPACE_MARGIN_BYTES - already) {
             if (!spaceWarned) log("warn", "Not enough free storage to download “${item.path}”. It is tried again later.")
             spaceWarned = true
             return "retry"
         }
         val part = java.io.File(directory, "${item.id}.${item.revision}.part")
+        // The headers of a complete, checked part: a vault write that failed is tried again from it, without a download.
+        val record = java.io.File(directory, "${item.id}.${item.revision}.done")
         // Leftovers of other revisions of this file are of no use.
-        directory.listFiles()?.filter { it.name.startsWith("${item.id}.") && it.name != part.name }?.forEach { it.delete() }
-        val download = api.downloadToFile(active, item.id, item.revision, item.size, part)
+        directory.listFiles()?.filter { it.name.startsWith("${item.id}.") && it.name != part.name && it.name != record.name }?.forEach { it.delete() }
+        fun dropPart() {
+            part.delete()
+            record.delete()
+        }
+        val kept = readCompletePart(record, part)
+        if (kept == null) record.delete()
+        val download = kept ?: api.downloadToFile(active, item.id, item.revision, item.size, part)
         val blob = when (download) {
             is FileDownload.Deleted -> {
                 // Deleted on the server: the pull of its tombstone settles the local copy.
@@ -3029,17 +3060,17 @@ class SyncEngine(
             is FileDownload.Blob -> download
         }
         if (blob.revision < item.revision) {
-            part.delete()
+            dropPart()
             return "retry"
         }
         val meta = try {
             decryptMeta(syncKeys, item.id, blob.meta)
         } catch (_: Exception) {
-            part.delete()
+            dropPart()
             return "failed"
         }
         if (meta.path != item.path) {
-            part.delete()
+            dropPart()
             return "failed"
         }
         val received = part.length()
@@ -3047,24 +3078,31 @@ class SyncEngine(
         val cipherHash = localFileHash(part)
         val listed = item.cipherSha256?.takeIf { blob.revision == item.revision }
         if (received != blob.size || cipherHash != blob.sha256 || (listed != null && listed != cipherHash)) {
-            part.delete()
+            dropPart()
             return "failed"
         }
+        if (kept == null) writePartRecord(record, blob)
         val plain = java.io.File(directory, "${item.id}.${blob.revision}.plain")
         try {
-            val plainHash = withContext(Dispatchers.IO) {
-                val job = coroutineContext[Job]
-                java.io.FileOutputStream(plain).use { output ->
-                    java.io.BufferedOutputStream(output, 64 * 1024).use { buffered ->
-                        part.inputStream().use { input -> decryptStreaming(syncKeys, item.id, CancellableInput(input, job), received, buffered) }
+            val plainHash = try {
+                withContext(Dispatchers.IO) {
+                    val job = coroutineContext[Job]
+                    java.io.FileOutputStream(plain).use { output ->
+                        java.io.BufferedOutputStream(output, 64 * 1024).use { buffered ->
+                            part.inputStream().use { input -> decryptStreaming(syncKeys, item.id, CancellableInput(input, job), received, buffered) }
+                        }
                     }
                 }
+            } catch (error: SyncDecryptFailed) {
+                // A part that does not authenticate is never tried again: the next attempt downloads anew.
+                dropPart()
+                throw error
             }
             if (plainHash != meta.sha256) {
-                part.delete()
+                dropPart()
                 return "failed"
             }
-            part.delete()
+            // The part stays until the vault holds the file: a failed write (memory, storage) is tried again from it.
             val identity = if (fanote) {
                 val kind = withContext(Dispatchers.IO) {
                     ch.fasrv.fanotes.fanote.ChannelFanoteSource(java.nio.channels.FileChannel.open(plain.toPath(), java.nio.file.StandardOpenOption.READ)).use {
@@ -3072,7 +3110,10 @@ class SyncEngine(
                     }
                 }
                 // An archive that does not read is never written over anything (the in-memory path refuses it too).
-                if (kind == NoteSyncKind.UNREADABLE) return "failed"
+                if (kind == NoteSyncKind.UNREADABLE) {
+                    dropPart()
+                    return "failed"
+                }
                 if (kind == NoteSyncKind.BLANK && local != null) return "declined"
                 fanoteFileIdentity(plain).orEmpty()
             } else {
@@ -3086,6 +3127,7 @@ class SyncEngine(
                 val stat = withContext(Dispatchers.IO) {
                     currentHost.writeVerified(item.path, { plain.inputStream() }, plain.length(), meta.sha256, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
                 }
+                dropPart()
                 table.files[item.path] = LocalBase(item.id, blob.revision, meta.sha256, stat.size, stat.mtimeMs, identity, false)
                 table.skipped.removeAll { it.id == item.id && it.revision <= blob.revision }
                 retries.remove(item.id)
@@ -3107,6 +3149,34 @@ class SyncEngine(
         options.onApplied(listOf(item.path), emptyList())
         log("info", "“${item.path}” was downloaded (${syncByteLabel(item.size)}).")
         return "done"
+    }
+
+    /** A part the last attempt downloaded completely and checked, with its headers; null when there is none. */
+    private fun readCompletePart(record: java.io.File, part: java.io.File): FileDownload.Blob? {
+        if (!record.isFile || !part.isFile) return null
+        val lines = runCatching { record.readLines() }.getOrNull() ?: return null
+        if (lines.size != 4) return null
+        val revision = lines[0].toLongOrNull() ?: return null
+        val size = lines[2].toLongOrNull() ?: return null
+        if (part.length() != size) return null
+        return FileDownload.Blob(revision, lines[3], lines[1], resumedFrom = size, size = size)
+    }
+
+    private fun writePartRecord(record: java.io.File, blob: FileDownload.Blob) {
+        runCatching { ch.fasrv.fanotes.vault.writeFileAtomically(record, "${blob.revision}\n${blob.sha256}\n${blob.size}\n${blob.meta}".toByteArray()) }
+    }
+
+    /**
+     * Removes download files of ids no longer waiting (dropped, declined, settled by the cycle, another vault), so
+     * large parts never pile up in the cache. One directory listing; called once per cycle and on a vault switch.
+     */
+    private fun sweepDownloads() {
+        val directory = options.downloadDirectory() ?: return
+        val files = directory.listFiles() ?: return
+        val waiting = backgroundQueue.keys
+        for (file in files) {
+            if (file.name.substringBefore('.') !in waiting) file.delete()
+        }
     }
 
     private suspend fun localFileHash(file: java.io.File): String = withContext(Dispatchers.IO) {

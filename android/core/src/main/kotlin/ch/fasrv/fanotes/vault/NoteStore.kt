@@ -121,6 +121,12 @@ interface VaultIo {
     fun hasUnfinishedWrite(path: String): Boolean = false
 
     /**
+     * Settles what a killed process left half done ([recoverStaged] for every swap still recorded). The sync calls it
+     * first thing in each cycle; a vault with atomic writes has nothing to settle.
+     */
+    fun settleInterruptedWrites() {}
+
+    /**
      * The children of a directory entry that [list] returned. A provider that addresses documents by
      * id (SAF) uses the entry's [VaultEntry.handle] and skips the path lookup; the default reads the path.
      */
@@ -157,6 +163,13 @@ interface VaultIo {
         val actual = back.use { streamSha256(it) }
         if (actual.first != sha256 || actual.second != size) throw java.io.IOException("$path did not read back intact")
     }
+
+    /**
+     * [writeVerified] for a sync download, whose complete bytes stay in the app's download cache until this returns
+     * (so a failed write is simply tried again from there). A vault that cannot stream its notes' writes (SAF, which
+     * journals the bytes in memory) streams these through a staging document instead ([writeStaged]).
+     */
+    fun writeDownloaded(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) = writeVerified(path, open, size, sha256)
 }
 
 /** SHA-256 (hex) and length of a stream, read in 64 KiB steps. */
