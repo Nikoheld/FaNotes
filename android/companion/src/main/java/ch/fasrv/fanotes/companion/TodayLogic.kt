@@ -31,7 +31,8 @@ fun todayBanner(state: TodayBannerState): TodayBanner? = when {
 }
 
 const val UP_NEXT_LIMIT = 4
-const val TODAY_NOTES_LIMIT = 2
+/** Recent notes in the sideways row on Heute. */
+const val TODAY_NOTES_LIMIT = 6
 
 /** One row of "Up next": an exam or an open task. */
 sealed interface UpNextItem {
@@ -80,6 +81,9 @@ fun upNext(tasks: List<HomeworkTask>, exams: List<AgendaEntry>, today: LocalDate
     if (limit < 1 || nearestExam == null || nearestExam in shown) return shown
     return (shown.dropLast(1) + nearestExam).sortedBy { sorted.indexOf(it) }
 }
+
+/** Exams first (by day), then tasks (overdue first): the order Heute lists them in; [upNext] already chose which ones. */
+fun examsFirst(rows: List<UpNextItem>): List<UpNextItem> = rows.filterIsInstance<UpNextItem.Exam>() + rows.filterIsInstance<UpNextItem.Task>()
 
 enum class GlanceTile { Grades, Points, Absences, Updates }
 

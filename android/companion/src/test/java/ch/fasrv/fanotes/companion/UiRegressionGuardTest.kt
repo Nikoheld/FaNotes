@@ -51,13 +51,9 @@ class UiRegressionGuardTest : UiPerfBase() {
         val mainHits = ConcurrentLinkedQueue<Hit>()
         val workerHits = java.util.concurrent.atomic.AtomicInteger()
         // PROBE-END
-        // Background warm-up: the model's snapshot collector and the Heute lesson strip build off the main thread.
+        // Background warm-up: the model's snapshot collector builds off the main thread.
         repeat(20) { rule.mainClock.advanceTimeByFrame(); idleMain(); Thread.sleep(10) }
         // PROBE-BEGIN
-        val stripBy = System.currentTimeMillis() + 5_000
-        while (model.cachedLessonStrip(java.time.Instant.now().epochSecond / 60) == null && System.currentTimeMillis() < stripBy) {
-            rule.mainClock.advanceTimeByFrame(); idleMain(); Thread.sleep(10)
-        }
         // The model warms its agenda cache in the background; on a JIT-cold JVM that can take seconds, and the first taps
         // would then (legitimately, as at a real app start) build on main. Make sure the cache holds the warmed days first.
         val zone = java.time.ZoneId.systemDefault()

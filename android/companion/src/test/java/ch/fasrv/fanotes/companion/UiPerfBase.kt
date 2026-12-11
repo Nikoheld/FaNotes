@@ -307,7 +307,7 @@ abstract class UiPerfBase {
     protected fun tapExamOnHeute(n: (String) -> String) = action(n("d tap exam row on Heute + close sheet")) {
         // The commute card sits above the rows this action taps, so they start below the fold: swipe like a finger until the
         // exam row (its title and the Exam tag) is on screen well clear of the bottom bar, then tap it.
-        val exam = hasClickAction() and hasText(env.examTitle, substring = true) and hasText(AgendaKind.Exam.uiLabel())
+        val exam = hasClickAction() and hasText(env.examTitle, substring = true) and hasText(AgendaKind.Exam.uiLabel(), substring = true)
         var scrolls = 0
         while (scrolls++ < 8 && rule.onAllNodes(exam).fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.let { it.top > 0f && it.bottom < 1950f } != true) swipe(true, steps = 4)
         // Let the fling die out: a tap during a fling only stops the list.
