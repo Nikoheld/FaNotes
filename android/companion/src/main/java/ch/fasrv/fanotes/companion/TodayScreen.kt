@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.desk.*
 import ch.fasrv.fanotes.schulnetz.*
@@ -112,6 +113,7 @@ fun TodayScreen(model: CompanionModel) {
     val online = LocalOnline.current
     val context = LocalContext.current
     val cards = shownTodayCards(model.desk)
+    val aliases = model.desk.courseAliases
     val agenda = remember(model.snapshot, model.calendar, model.tasks, model.hidden, today) {
         traceAgenda("today") {
             model.cachedAgenda((0L..14L).map { today.plusDays(it) }, zone).values.flatten()
@@ -122,8 +124,16 @@ fun TodayScreen(model: CompanionModel) {
     val unreadAhead = remember(model.snapshot, model.link.linked, today) { timetableMissing(model.snapshot, model.link.linked, today) }
     val lead = todayLead(next, schoolKnown, unreadAhead)
     val clockNow = now.atZone(zone).toLocalTime().let { "%02d:%02d".format(it.hour, it.minute) }
-    val upNextRows = remember(model.tasks, agenda, today, clockNow, next?.key, cards) {
-        upNext(model.tasks, upcomingExams(agenda, today, clockNow, next?.key), today, showTasks = "tasks" in cards, showExams = "exam" in cards)
+    // The lessons of the hero's day, and the homework due in the hero lesson (shown in the hero, so not again in the list).
+    val heroDay = next?.day
+    val heroLessons = remember(agenda, heroDay) { agenda.filter { it.day == heroDay && it.kind == AgendaKind.Lesson && it.start.isNotBlank() }.sortedBy { it.start } }
+    val heroTasks = remember(next?.key, model.tasks, heroLessons, aliases) {
+        next?.takeIf { it.kind == AgendaKind.Lesson }?.let { tasksForLesson(it, model.tasks, heroLessons, aliases) }.orEmpty()
+    }
+    val changes = remember(heroLessons) { dayChanges(heroLessons) }
+    val upNextRows = remember(model.tasks, agenda, today, clockNow, next?.key, cards, heroTasks) {
+        val inHero = heroTasks.map { it.id }.toSet()
+        examsFirst(upNext(model.tasks.filter { it.id !in inHero }, upcomingExams(agenda, today, clockNow, next?.key), today, showTasks = "tasks" in cards, showExams = "exam" in cards))
     }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
     var task by remember { mutableStateOf<HomeworkTask?>(null) }
@@ -145,6 +155,7 @@ fun TodayScreen(model: CompanionModel) {
         connect = model.schoolReady && lead == TodayLead.Next && !model.notesAccount && !model.link.linked && model.snapshot.fetchedAt.isBlank(),
         notifyTip = model.link.linked && !allowed && !model.notifyTipDismissed && Build.VERSION.SDK_INT >= 33,
     ))
+    val commuteTile = remember(model.commute, commuteBoard) { compactCommute(model.commute, commuteBoard) }
     RefreshableScreenList(model.syncing, { model.pullRefresh() }) {
         // One item that is always first, so a banner that appears after the snapshot loads is shown above the card instead of being inserted off-screen.
         item(key = "top") {
@@ -167,15 +178,11 @@ fun TodayScreen(model: CompanionModel) {
                 } else when (lead) {
                     TodayLead.Next -> {
                         val entry = next!!
-                        val dayLessons = agenda.filter { it.day == entry.day && it.kind == AgendaKind.Lesson && it.start.isNotBlank() }
                         val gapUnread = remember(model.snapshot, today, entry.day) { unreadSchoolDayBefore(model.snapshot, today, entry.day, today) }
-                        // Built off the main thread and kept in the model: scrolling this item back in or returning to Heute reuses it.
-                        val minute = now.epochSecond / 60
-                        val strip by androidx.compose.runtime.produceState(model.cachedLessonStrip(minute) ?: emptyList(), model.snapshot, model.hidden, minute) {
-                            value = model.lessonStrip(now, zone)
-                        }
+                        val laterNote = remember(entry.key, model.tree) { LessonNotes.noteFor(entry, flattenNotes(model.tree)) }
                         Box {
-                            NextHero(model, entry, now, zone, dayLessons, strip, onLesson = { selected = entry }, onOpen = { model.openPlanner() })
+                            NextHero(model, entry, now, zone, heroLessons, heroTasks, laterNote,
+                                onLesson = { selected = it }, onOpen = { model.openPlanner() }, onTask = { task = it })
                             if (LocalCompanionSemantics.current.snow && model.snowfall && !LocalKantiMotion.current.reduced) Snowfall(Modifier.matchParentSize().clip(MaterialTheme.shapes.extraLarge))
                         }
                         if (gapUnread) StatusLine(t(R.string.unread_before_next), StateTone.Warning, Modifier.padding(top = Space.sm, start = Space.xs))
@@ -188,11 +195,28 @@ fun TodayScreen(model: CompanionModel) {
                 }
             }
         }
+        // Changes of the hero's day and today's absent teachers, in one strip right under the hero.
+        val absences = model.snapshot.teacherAbsences?.takeIf { model.desk.showTeacherAbsences && it.day == today.toString() }
+        val shownChanges = if (ready && lead == TodayLead.Next) changes else emptyList()
+        if (shownChanges.isNotEmpty() || absences != null) item(key = "changes") {
+            Column(Modifier.fillMaxWidth().padding(top = if ("lessons" in cards) 10.dp else 0.dp)) {
+                ChangeStrip {
+                    shownChanges.forEachIndexed { index, change ->
+                        if (index > 0) FineDivider(0.dp)
+                        LessonChangeRow(model, change, today) { selected = change.entry }
+                    }
+                    if (absences != null) {
+                        if (shownChanges.isNotEmpty()) FineDivider(0.dp)
+                        TeacherAbsenceRow(absences)
+                    }
+                }
+            }
+        }
         if ("tasks" in cards || "exam" in cards) {
             val showEmpty = "tasks" in cards && ready && upNextRows.isEmpty()
             if (upNextRows.isNotEmpty() || showEmpty || ("tasks" in cards && !ready)) item(key = "up-next") {
                 TodaySection {
-                    SectionLabel(t(R.string.up_next), t(R.string.all), topPadding = 0.dp) { model.openPlanner(true) }
+                    SectionLabel(t(R.string.tasks_and_exams), t(R.string.all), topPadding = 0.dp) { model.openPlanner(true) }
                     if (!ready) SkeletonRows(2)
                     else if (upNextRows.isEmpty()) Group {
                         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -201,10 +225,10 @@ fun TodayScreen(model: CompanionModel) {
                         }
                     } else Group {
                         upNextRows.forEachIndexed { index, row ->
-                            if (index > 0) FineDivider()
+                            if (index > 0) FineDivider(0.dp)
                             when (row) {
-                                is UpNextItem.Task -> TaskRow(row.task, today, { model.toggleTask(row.task) }, colors = model.colors) { task = row.task }
-                                is UpNextItem.Exam -> AgendaRow(model, row.entry, RailPosition.Single, showDay = true, modifier = Modifier.padding(horizontal = Space.md)) { selected = row.entry }
+                                is UpNextItem.Task -> TodayTaskRow(row.task, row.day, today, model.colors, { model.toggleTask(row.task) }) { task = row.task }
+                                is UpNextItem.Exam -> TodayExamRow(model, row.entry, today) { selected = row.entry }
                             }
                         }
                     }
@@ -219,20 +243,26 @@ fun TodayScreen(model: CompanionModel) {
         val glance = glanceLayout(gradesShown, pointsShown, absencesShown, updatesShown)
         if (glance.tiles.isNotEmpty() || glance.updatesLink) item(key = "glance") {
             val courses = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { activeCourses(courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook)) }
-            TodaySection { GlanceRow(model, glance, courses, absenceTally, updates) }
+            Column(Modifier.fillMaxWidth().padding(top = Space.md)) { GlanceRow(model, glance, courses, absenceTally, updates) }
         }
-        if (model.desk.showTeacherAbsences) {
-            val absences = model.snapshot.teacherAbsences
-            if (absences != null && absences.day == java.time.LocalDate.now(ZoneId.of("Europe/Zurich")).toString()) item(key = "teacher-absences") {
-                TodaySection { TeacherAbsenceCard(absences, java.time.LocalDate.now(ZoneId.of("Europe/Zurich"))) }
+        // Mensa and the commute share one row of two tiles. A commute that needs attention (a pinned trip, a cancelled
+        // or missed connection, a changed lesson, old data, both directions) keeps its full card below instead.
+        val zurichNow = now.atZone(ZoneId.of("Europe/Zurich")).toLocalDateTime()
+        val mensaShown = if (!model.desk.showMensa) null else model.mensa?.let { feed -> ch.fasrv.fanotes.schulnetz.pickMensaDay(feed.days, zurichNow) }
+        val commuteShown = "commute" in cards && !model.demo
+        val compactCommute = if (commuteShown) commuteTile else null
+        if (mensaShown != null || compactCommute != null) item(key = "tiles") {
+            TodaySection {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (mensaShown != null) MensaTile(mensaShown, zurichNow.toLocalDate(), Modifier.weight(1f).fillMaxHeight()) { model.navigate(Page.Mensa) }
+                    if (compactCommute != null) CommuteTile(compactCommute.first, compactCommute.second, nowMs, Modifier.weight(1f).fillMaxHeight()) {
+                        val (route, trip) = compactCommute
+                        model.openCommuteTrip(route.id, trip)
+                    }
+                }
             }
         }
-        if (model.desk.showMensa) {
-            val zurichNow = now.atZone(ZoneId.of("Europe/Zurich")).toLocalDateTime()
-            val mensaDay = model.mensa?.let { feed -> ch.fasrv.fanotes.schulnetz.pickMensaDay(feed.days, zurichNow) }
-            if (mensaDay != null) item(key = "mensa") { TodaySection { MensaCard(mensaDay, zurichNow.toLocalDate()) { model.navigate(Page.Mensa) } } }
-        }
-        if ("commute" in cards && !model.demo) item(key = "commute") {
+        if (commuteShown && compactCommute == null) item(key = "commute") {
             TodaySection {
                 CommuteCard(model.commute, nowMs, showInvite = model.commute.loaded || !model.link.linked, onOpen = model::openCommuteDetail, onOpenTrip = model::openCommuteTrip,
                     onAdd = { model.editCommuteRoute(null) }, onRepick = { model.editCommuteRoute(it, openPicker = true) })
@@ -242,7 +272,7 @@ fun TodayScreen(model: CompanionModel) {
             TodaySection {
                 SectionLabel(t(R.string.pick_up_a_note), t(R.string.library), topPadding = 0.dp) { model.select(Destination.Notes) }
                 if (recent.isEmpty()) Text(t(R.string.your_notes_will_be_waiting_here_capture_an_idea), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-                else Column { recent.forEachIndexed { index, node -> GroupItem(index, recent.size) { NoteRow(model, node) { model.openNote(node.path) } } } }
+                else SidewaysRow(recent.map { node -> SidewaysItem(node.path, kindIcon(node.kind), noteShownName(node), editAgoText(node.modifiedAt, nowMs)) { model.openNote(node.path) } })
             }
         }
     }
@@ -250,31 +280,29 @@ fun TodayScreen(model: CompanionModel) {
     task?.let { TaskForm(model, it) { task = null } }
 }
 
-/** "At a glance": up to three equal tiles in one row, and school updates as a text link when a fourth entry applies. */
+/** "At a glance": up to three numbers in one slim strip, and school updates as a text link when a fourth entry applies. */
 @Composable
 private fun GlanceRow(model: CompanionModel, layout: GlanceLayout, courses: List<CourseSummary>, tally: AbsenceTally, updates: Int) {
     val s = LocalCompanionSemantics.current
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        if (layout.tiles.isNotEmpty()) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-            layout.tiles.forEach { tile ->
-                val m = Modifier.weight(1f).fillMaxHeight()
-                when (tile) {
-                    GlanceTile.Grades -> GlanceTileCard(Icons.Outlined.Insights, courses.size.toString(), t(R.string.tile_subjects), null,
-                        t(R.string.glance_tile_desc, t(R.string.your_grades), tp(R.plurals.subjects_review, courses.size, courses.size)), m) { model.navigate(Page.Grades) }
-                    GlanceTile.Points -> {
-                        val total = remember(courses) { promotionTotals(courses) }
-                        GlanceTileCard(Icons.Outlined.Balance, uiPlus(total.total), t(R.string.promotion_points_2), if (total.total >= 0) s.success else scheme.error,
-                            t(R.string.glance_tile_desc, t(R.string.promotion_points_2), uiPlus(total.total)), m) { model.navigate(Page.Grades) }
-                    }
-                    GlanceTile.Absences -> GlanceTileCard(Icons.Outlined.EventBusy, uiPoints(tally.remaining ?: 0.0), t(R.string.tile_absence_left),
-                        if ((tally.remaining ?: 0.0) < 0) scheme.error else if (tally.estimated > 0) s.warning else null,
-                        t(R.string.glance_tile_desc, t(R.string.absence_points), absencePointsLeft(tally).orEmpty()), m) { model.navigate(Page.Absences) }
-                    GlanceTile.Updates -> GlanceTileCard(Icons.Outlined.NotificationsNone, updates.toString(), t(R.string.school_updates), null,
-                        t(R.string.glance_tile_desc, t(R.string.school_updates), tp(R.plurals.messages_announcements, updates, updates)), m) { model.navigate(Page.Updates) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val cells = layout.tiles.map { tile ->
+            when (tile) {
+                GlanceTile.Grades -> StatCell(courses.size.toString(), t(R.string.tile_subjects),
+                    t(R.string.glance_tile_desc, t(R.string.your_grades), tp(R.plurals.subjects_review, courses.size, courses.size))) { model.navigate(Page.Grades) }
+                GlanceTile.Points -> {
+                    val total = promotionTotals(courses)
+                    StatCell(uiPlus(total.total), t(R.string.promotion_points_2), t(R.string.glance_tile_desc, t(R.string.promotion_points_2), uiPlus(total.total)),
+                        if (total.total >= 0) s.success else scheme.error) { model.navigate(Page.Grades) }
                 }
+                GlanceTile.Absences -> StatCell(uiPoints(tally.remaining ?: 0.0), t(R.string.tile_absence_left),
+                    t(R.string.glance_tile_desc, t(R.string.absence_points), absencePointsLeft(tally).orEmpty()),
+                    if ((tally.remaining ?: 0.0) < 0) scheme.error else if (tally.estimated > 0) s.warning else null) { model.navigate(Page.Absences) }
+                GlanceTile.Updates -> StatCell(updates.toString(), t(R.string.school_updates),
+                    t(R.string.glance_tile_desc, t(R.string.school_updates), tp(R.plurals.messages_announcements, updates, updates))) { model.navigate(Page.Updates) }
             }
         }
+        StatStrip(cells)
         if (layout.updatesLink) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { model.navigate(Page.Updates) }.padding(horizontal = Space.xs),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
             Icon(Icons.Outlined.NotificationsNone, null, Modifier.size(18.dp), tint = scheme.primary)
@@ -284,35 +312,96 @@ private fun GlanceRow(model: CompanionModel, layout: GlanceLayout, courses: List
     }
 }
 
+/** "morgen", "Mittwoch" or "18. Dez." for a day after [today]; empty for today. */
+private fun dayWord(day: LocalDate, today: LocalDate): String = when {
+    day == today -> ""
+    day == today.plusDays(1) -> t(R.string.urgency_tomorrow)
+    day > today && day <= today.plusDays(6) -> formatSchoolDate(day, "EEEE")
+    else -> formatSchoolDate(day, if (day.year == today.year) "d MMM" else "d MMM yy")
+}
+
+/** Mensa at a glance: the main dish and its price, then the vegetarian one and how many more there are. Opens the week. */
 @Composable
-private fun GlanceTileCard(icon: androidx.compose.ui.graphics.vector.ImageVector, value: String, label: String, valueColor: androidx.compose.ui.graphics.Color?, description: String, modifier: Modifier, onClick: () -> Unit) {
+private fun MensaTile(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate, modifier: Modifier, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(onClick = onClick, color = scheme.surface, shape = MaterialTheme.shapes.large, modifier = modifier.heightIn(min = 48.dp).semantics { contentDescription = description; role = Role.Button }) {
-        Column(Modifier.padding(horizontal = Space.md, vertical = Space.md).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                Icon(icon, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
-                Text(value, style = MaterialTheme.typography.headlineSmall, color = valueColor ?: scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val label = if (day.date == today) t(R.string.mensa_title) else t(R.string.mensa_on_day, dayWord(day.date, today))
+    val glance = if (day.closed) null else mensaGlance(day.menus)
+    val price = glance?.main?.studentPrice?.let { mensaPrice(it) }
+    val detail = listOfNotNull(glance?.main?.description?.takeIf { it.isNotBlank() }, price).joinToString(" · ")
+    val more = when {
+        glance == null || glance.more <= 0 -> null
+        glance.more == 1 -> t(R.string.mensa_tile_one_more, day.menus.last { it !== glance.main && it !== glance.vegi }.name)
+        else -> tp(R.plurals.mensa_tile_more, glance.more, glance.more)
+    }
+    val foot = listOfNotNull(glance?.vegi?.let { t(R.string.mensa_tile_vegi, it.name) }, more).joinToString("\n")
+    val description = listOf(label, glance?.main?.name ?: day.note.ifBlank { t(R.string.mensa_closed) }, detail, foot.replace("\n", ", "), t(R.string.mensa_week_action)).filter { it.isNotBlank() }.joinToString(", ")
+    CompactTile(Icons.Outlined.Restaurant, label, modifier, aside = t(R.string.mensa_week_action), description = description, onClick = onOpen) {
+        if (glance == null) Text(day.note.ifBlank { t(R.string.mensa_closed) }, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+        else {
+            Text(glance.main.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+            if (detail.isNotBlank()) Text(boldParts(detail, price.orEmpty()), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (foot.isNotBlank()) TileFoot(androidx.compose.ui.text.AnnotatedString(foot))
         }
     }
 }
 
-/** Mensa card: every dish of the day in full (name wraps, price and description stay secondary). The whole card and the "Week" action open the week page. */
+/** The commute board when it can be shown as a tile: one plain, usable, fresh connection of a one-way route. */
+private fun compactCommute(ui: CommuteUi, board: ch.fasrv.fanotes.commute.RouteBoard?): Pair<ch.fasrv.fanotes.commute.Route, ch.fasrv.fanotes.commute.Trip>? {
+    board ?: return null
+    val route = ui.routes.firstOrNull { it.id == board.routeId } ?: return null
+    if (route.schedule.mode == ch.fasrv.fanotes.commute.ScheduleMode.NEXT || board.stale) return null
+    val focus = ch.fasrv.fanotes.commute.boardFocus(board)
+    if (focus.kind != ch.fasrv.fanotes.commute.FocusKind.PLAIN) return null
+    if (board.target.lessonChange != ch.fasrv.fanotes.commute.LessonChange.NONE) return null
+    val trip = focus.main?.takeIf { !it.unusable } ?: return null
+    return route to trip
+}
+
+/** Next connection at a glance: departure, delay, lines, platform and arrival. Full details are one tap away. */
 @Composable
-private fun MensaCard(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate, onOpen: () -> Unit) {
+private fun CommuteTile(route: ch.fasrv.fanotes.commute.Route, trip: ch.fasrv.fanotes.commute.Trip, nowMs: Long, modifier: Modifier, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth()) {
-        SectionLabel(t(R.string.mensa_title), t(R.string.mensa_week_action), topPadding = 0.dp, onAction = onOpen)
-        Group {
-            Column(Modifier.clickable(role = Role.Button, onClick = onOpen).padding(horizontal = Space.lg, vertical = Space.md), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                if (day.date != today) Text(mensaDayTitle(day.date), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-                if (day.closed || day.menus.isEmpty()) Text(day.note.ifBlank { t(R.string.mensa_closed) }, style = MaterialTheme.typography.bodyMedium)
-                else {
-                    day.menus.forEach { MensaDishRow(it) }
-                }
+    val s = LocalCompanionSemantics.current
+    val departure = ch.fasrv.fanotes.commute.isoClock(trip.departure.ifBlank { trip.plannedDeparture })
+    val arrival = ch.fasrv.fanotes.commute.isoClock(trip.arrival.ifBlank { trip.plannedArrival })
+    val delay = trip.depDelay ?: 0
+    val minutes = ch.fasrv.fanotes.commute.minutesUntil(trip.departure.ifBlank { trip.plannedDeparture }, nowMs)
+    val rides = trip.legs.filter { !it.walk }
+    val last = rides.lastOrNull()
+    val platform = last?.from?.platform.orEmpty()
+    val lineWord = last?.line?.ifBlank { last.let { stopTypeLabel(it.type) } }.orEmpty()
+    val foot = listOfNotNull(
+        if (platform.isNotBlank() && lineWord.isNotBlank()) t(R.string.commute_tile_platform, lineWord, platform) else null,
+        if (arrival.isNotBlank()) t(R.string.commute_arrival_at, arrival) else null,
+    ).joinToString(" · ")
+    val status = if (delay > 0) t(R.string.commute_delay_minutes, delay) else t(R.string.commute_on_time_short)
+    val soon = minutes?.takeIf { it in 0..59 }?.let { commuteInText(it) }.orEmpty()
+    val description = listOf(ch.fasrv.fanotes.commute.routeTitle(route), departure, status, rides.joinToString(", ") { it.line }, foot, soon).filter { it.isNotBlank() }.joinToString(", ")
+    CompactTile(stopTypeIcon(rides.firstOrNull()?.type ?: route.from.type), ch.fasrv.fanotes.commute.routeTitle(route), modifier, aside = soon, description = description, onClick = onOpen) {
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(departure, style = TileNumberStyle, maxLines = 1, softWrap = false)
+            Text(status, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = if (delay > 0) s.warning else s.success,
+                maxLines = 1, modifier = Modifier.padding(bottom = 5.dp))
+        }
+        if (rides.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            rides.forEachIndexed { index, leg ->
+                if (index > 0) Text("›", style = MaterialTheme.typography.labelMedium, color = scheme.outline)
+                SmallLineChip(leg)
             }
         }
+        if (foot.isNotBlank()) TileFoot(boldParts(foot, arrival))
+    }
+}
+
+@Composable
+private fun SmallLineChip(leg: ch.fasrv.fanotes.commute.Leg) {
+    val scheme = MaterialTheme.colorScheme
+    val (bg, fg) = lineChipColors(leg.bgColor, leg.fgColor, scheme.primaryContainer, scheme.primary)
+    Row(Modifier.background(bg, RoundedCornerShape(6.dp)).padding(start = 4.dp, end = 6.dp, top = 1.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Icon(stopTypeIcon(leg.type), null, Modifier.size(13.dp), tint = fg)
+        Text(leg.line.ifBlank { stopTypeLabel(leg.type) }, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
     }
 }
 
@@ -328,20 +417,26 @@ private fun LeadCard(icon: androidx.compose.ui.graphics.vector.ImageVector, tone
     }
 }
 
-/** The one prominent block on Heute: the next commitment, its countdown and the day band. */
+/** Hero title: a little larger than headlineSmall. */
+private val HeroTitleStyle = KantiTypography.headlineSmall.copy(fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.4).sp)
+
+/** The one prominent block on Heute: the next commitment, its countdown, its homework and the day band. */
 @Composable
-private fun NextHero(model: CompanionModel, entry: AgendaEntry, now: Instant, zone: ZoneId, dayLessons: List<AgendaEntry>, strip: List<WidgetRow>, onLesson: () -> Unit, onOpen: () -> Unit) {
+private fun NextHero(model: CompanionModel, entry: AgendaEntry, now: Instant, zone: ZoneId, dayLessons: List<AgendaEntry>, tasks: List<HomeworkTask>,
+                     note: ch.fasrv.fanotes.vault.VaultNode?, onLesson: (AgendaEntry) -> Unit, onOpen: () -> Unit, onTask: (HomeworkTask) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val s = LocalCompanionSemantics.current
     val today = now.atZone(zone).toLocalDate()
     val clock = now.atZone(zone).toLocalTime().let { it.hour * 60 + it.minute }
     val start = clockMinutes(entry.start)
     val end = clockMinutes(entry.end)
     val running = entry.day == today && start != null && start <= clock && (end == null || clock < end)
+    val tomorrow = entry.day == today.plusDays(1)
+    val lesson = entry.kind == AgendaKind.Lesson
     val label = when {
         running -> t(R.string.now_label)
-        entry.day == today -> t(R.string.up_next)
-        else -> dueLabel(entry.day.toString())
+        entry.day == today -> if (lesson) t(R.string.hero_next_lesson) else t(R.string.up_next)
+        tomorrow -> t(R.string.hero_tomorrow_first)
+        else -> t(R.string.up_next)
     }
     val countdown = when {
         running && end != null -> t(R.string.ends_in_minutes, end - clock)
@@ -351,101 +446,149 @@ private fun NextHero(model: CompanionModel, entry: AgendaEntry, now: Instant, zo
     val room = entryRoom(entry)
     val people = entryPeople(entry)
     val cancelled = entry.school?.isCancelled() == true
-    Surface(onClick = onOpen, color = scheme.primaryContainer, shape = MaterialTheme.shapes.extraLarge,
-        modifier = Modifier.fillMaxWidth().then(if (s.snow) Modifier.border(1.dp, scheme.primary.copy(alpha = 0.16f), MaterialTheme.shapes.extraLarge) else Modifier)) {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp)) {
-            // The lesson itself opens its details; the rest of the card opens the schedule.
-            Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onLesson)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (running) Box(Modifier.size(8.dp).background(scheme.primary, CircleShape))
-                Text(label, style = MaterialTheme.typography.labelLarge, color = scheme.primary, modifier = Modifier.padding(start = if (running) 8.dp else 0.dp).weight(1f))
-                if (countdown.isNotBlank()) Text(countdown, style = MaterialTheme.typography.labelLarge, color = scheme.onSurface)
+    val aliases = model.desk.courseAliases
+    val title = courseAlias(entry.title, aliases)
+    HeroCard(onClick = onOpen) {
+        // The lesson itself opens its details; the rest of the card opens the schedule.
+        Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onLesson(entry) }) {
+            HeroLabel(label, lead = when {
+                entry.day == today -> HeroLead.Live
+                tomorrow -> HeroLead.Glyph(Icons.Outlined.DarkMode)
+                else -> HeroLead.Glyph(Icons.Outlined.Event)
+            }) {
+                if (countdown.isNotBlank()) KitChip(countdown, KitTone.Accent, ChipStyle.Filled)
+                else if (entry.day != today) KitChip(if (tomorrow) formatSchoolDate(entry.day, "EEEE") else dayWord(entry.day, today), style = ChipStyle.Outline)
             }
-            FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.Bottom) {
-                Text(entry.start.ifBlank { t(R.string.all_day) }, style = if (entry.start.isBlank()) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayLarge,
+            FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.Bottom) {
+                Text(entry.start.ifBlank { t(R.string.all_day) }, style = if (entry.start.isBlank()) MaterialTheme.typography.headlineMedium else HeroClockStyle,
                     color = scheme.onSurface, maxLines = 1, softWrap = false, modifier = Modifier.padding(end = 12.dp))
-                if (room.isNotBlank()) RoomPill(room, Modifier.padding(bottom = 8.dp))
+                if (room.isNotBlank()) HeroAside(t(R.string.hero_room), room, Modifier.padding(bottom = 4.dp).semantics { contentDescription = t(R.string.room_named, room) })
             }
-            Text(courseAlias(entry.title, model.desk.courseAliases), style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                textDecoration = if (cancelled) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.padding(top = 2.dp))
-            val meta = listOfNotNull(entry.end.takeIf { it.isNotBlank() && it != entry.start }?.let { t(R.string.until_time, it) }, people.takeIf { it.isNotBlank() }, if (entry.kind != AgendaKind.Lesson) entry.kind.uiLabel() else null)
-            if (meta.isNotEmpty()) Text(meta.joinToString("  ·  "), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-            val heroMark = if (cancelled) null else entry.school?.let { lessonMarkTag(it, s.warning) }
-            if (cancelled || entry.school?.isSubstitution() == true || heroMark != null) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (cancelled) Tag(t(R.string.cancelled), scheme.error) else {
-                    if (entry.school?.isSubstitution() == true) Tag(t(R.string.substitution), s.warning)
-                    heroMark?.let { Tag(it.first, it.second) }
+            Text(title, style = HeroTitleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textDecoration = if (cancelled) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.padding(top = 6.dp))
+            val meta = listOfNotNull(entry.end.takeIf { it.isNotBlank() && it != entry.start }?.let { t(R.string.until_time, it) }, people.takeIf { it.isNotBlank() },
+                if (!lesson) entry.kind.uiLabel() else null, if (cancelled) t(R.string.cancelled) else null)
+            if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+        }
+        tasks.forEachIndexed { index, item ->
+            PrepRow(item.title, listOf(item.subject, t(R.string.task_for_this_lesson)).filter { it.isNotBlank() }.joinToString(" · "),
+                Modifier.padding(top = if (index == 0) 12.dp else 6.dp), done = item.done, onClick = { onTask(item) }) {
+                KitCheckbox(item.done, t(R.string.text, if (item.done) t(R.string.reopen) else t(R.string.complete_action), item.title), { model.toggleTask(item) })
+            }
+        }
+        // "Passt zur nächsten Lektion": hidden until a note can be matched to a lesson (LessonNotes.matcher).
+        if (note != null) PrepRow(noteShownName(note), t(R.string.note_for_next_lesson), Modifier.padding(top = if (tasks.isEmpty()) 12.dp else 6.dp), onClick = { model.openNote(note.path) }) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Icon(kindIcon(note.kind), null, Modifier.size(20.dp), tint = scheme.primary) }
+        }
+        if (dayLessons.size >= 2) {
+            val band = remember(dayLessons, entry.key, if (entry.day == today) clock else -1, aliases) {
+                dayBandModel(dayLessons, if (entry.day == today) clock else -1, entry.key) { courseAlias(it.title, aliases) }
+            }
+            KitDayBand(band, Modifier.padding(top = 14.dp), onSegment = { index -> dayLessons.getOrNull(index)?.let(onLesson) })
+            val left = when {
+                entry.day == today && band.focusIndex >= 0 && lesson -> {
+                    val position = (band.focusIndex + 1).toString()
+                    boldParts(t(R.string.hero_lesson_of, band.focusIndex + 1, band.segments.size), position)
+                }
+                else -> {
+                    val word = if (entry.day == today) t(R.string.today) else dayWord(entry.day, today).replaceFirstChar { it.titlecase() }
+                    boldParts(tp(R.plurals.hero_day_lessons, band.held, word, band.held), band.held.toString())
                 }
             }
-            }
-            if (dayLessons.size >= 2) DayBand(dayLessons, if (entry.day == today) clock else -1, entry.key, Modifier.padding(top = Space.md))
-            val rest = remember(strip, entry) { strip.filter { it.heading || it.event?.id != entry.school?.id } }
-            if (rest.count { !it.heading } >= 1) LessonStrip(rest, today, Modifier.padding(top = Space.md))
+            val right = if (band.end.isBlank()) androidx.compose.ui.text.AnnotatedString("") else boldParts(t(R.string.hero_school_ends, band.end), band.end)
+            BandFooter(left, right)
         }
     }
 }
 
-/** The remaining lessons of today, then the next school day, as one compact sideways row inside the hero. */
+/** One lesson change in the strip: "10:40 Physik · Vertretung durch S. Huber", "11:30 Französisch fällt aus · 45 Min. frei". */
 @Composable
-private fun LessonStrip(rows: List<WidgetRow>, today: LocalDate, modifier: Modifier = Modifier) {
+private fun LessonChangeRow(model: CompanionModel, change: DayChange, today: LocalDate, onOpen: () -> Unit) {
+    val entry = change.entry
+    val name = "${entry.start} ${courseAlias(entry.title, model.desk.courseAliases)}"
+    val day = dayWord(entry.day, today)
+    val substitute = entry.school?.substitute?.let(::cleanSchulnetzText).orEmpty()
+    val (icon, tone, lead, detail) = when (change.change) {
+        SegmentChange.Cancelled -> Quad(Icons.Outlined.Block, KitTone.Danger, t(R.string.change_cancelled, name),
+            change.note.ifBlank { change.minutes?.let { t(R.string.change_free, it) }.orEmpty() })
+        SegmentChange.Substitution -> Quad(Icons.Outlined.SwapHoriz, KitTone.Warning, name,
+            listOf(if (substitute.isNotBlank()) t(R.string.change_substitute_by, substitute) else t(R.string.change_substitute),
+                change.note.takeUnless { it.contains("vertret", true) || it.contains("substitut", true) }.orEmpty()).filter { it.isNotBlank() }.joinToString(", "))
+        else -> Quad(Icons.Outlined.EventRepeat, KitTone.Warning, name,
+            listOf(entry.school?.let { lessonMarkTag(it, Color.Unspecified)?.first }.orEmpty(), change.note).filter { it.isNotBlank() }.joinToString(", "))
+    }
+    val rest = listOf(day, detail).filter { it.isNotBlank() }.joinToString(", ")
+    ChangeRow(icon, tone, lead, rest, description = listOf(lead, rest).filter { it.isNotBlank() }.joinToString(", "), onClick = onOpen)
+}
+
+private data class Quad(val icon: androidx.compose.ui.graphics.vector.ImageVector, val tone: KitTone, val lead: String, val detail: String)
+
+/** Today's absent teachers as one row; a tap shows every name (a busy day can list dozens). */
+@Composable
+private fun TeacherAbsenceRow(absences: TeacherAbsenceDay) {
+    val count = absences.absent.size + absences.excursion.size
+    var expanded by rememberSaveable(absences.day) { mutableStateOf(false) }
+    if (count == 0) {
+        ChangeRow(Icons.Outlined.Groups, KitTone.Neutral, t(R.string.teachers_absent_none), "")
+        return
+    }
+    val lead = tp(R.plurals.teachers_absent, count, count)
+    val names = teacherAbsenceLine(absences) { t(R.string.teacher_absences_excursion_inline, it) }.replace("  ·  ", " · ")
+    ChangeRow(Icons.Outlined.Groups, KitTone.Neutral, lead, names, chevron = true, expanded = expanded,
+        description = "$lead: $names", onClick = { expanded = !expanded })
+}
+
+/** An exam in "Aufgaben und Prüfungen": diamond tile, subject, "Freitag, 08:35 · Raum 305", "in 3 Tagen". */
+@Composable
+private fun TodayExamRow(model: CompanionModel, entry: AgendaEntry, today: LocalDate, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val s = LocalCompanionSemantics.current
-    LazyRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
-        itemsIndexed(rows, key = { index, row -> "strip:$index:${row.day}:${row.event?.id.orEmpty()}" }) { _, row ->
-            if (row.heading) {
-                val heading = if (row.day == today.plusDays(1)) t(R.string.tomorrow) else row.day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault())
-                Text(heading, style = MaterialTheme.typography.labelLarge, color = scheme.primary, maxLines = 1, modifier = Modifier.padding(horizontal = Space.xs))
-            } else {
-                val accent = when { row.cancelled -> scheme.error; row.exam -> s.warning; else -> scheme.onSurfaceVariant }
-                Surface(color = scheme.surface.copy(alpha = 0.55f), shape = MaterialTheme.shapes.medium) {
-                    Row(Modifier.widthIn(max = 200.dp).padding(horizontal = Space.md, vertical = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.clock.substringBefore('–').ifBlank { t(R.string.all_day) }, style = TimeStyle, color = accent, maxLines = 1)
-                        Text(row.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textDecoration = if (row.cancelled) TextDecoration.LineThrough else TextDecoration.None)
-                    }
-                }
-            }
+    val dated = entry.school == null || examHasDate(entry.school.start)
+    val whenText = if (!dated) t(R.string.exam_date_open) else listOf(
+        if (entry.day > today && entry.day <= today.plusDays(6)) formatSchoolDate(entry.day, "EEEE") else if (entry.day == today) t(R.string.today) else formatSchoolDate(entry.day, "EEE d MMM"),
+        entry.start,
+    ).filter { it.isNotBlank() }.joinToString(", ")
+    val room = entryRoom(entry)
+    val subtitle = listOf(whenText, room.takeIf { it.isNotBlank() }?.let { t(R.string.room_named, it) }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+    val title = courseAlias(entry.title, model.desk.courseAliases)
+    val badge = if (dated) urgencyText(entry.day, today) else ""
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen)
+        .clearAndSetSemantics { contentDescription = listOf(entry.kind.uiLabel(), title, subtitle, badge).filter { it.isNotBlank() }.joinToString(", "); role = Role.Button }
+        .heightIn(min = 60.dp).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.size(36.dp).background(s.warningSoft, RoundedCornerShape(11.dp)).drawBehind {
+            val r = 7.dp.toPx(); val c = Offset(size.width / 2, size.height / 2)
+            val path = Path().apply { moveTo(c.x, c.y - r); lineTo(c.x + r, c.y); lineTo(c.x, c.y + r); lineTo(c.x - r, c.y); close() }
+            drawPath(path, s.warning, style = Stroke(1.8.dp.toPx()))
+        })
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        if (dated) UrgencyBadge(entry.day, today, exam = true)
     }
 }
 
+/** A task in "Aufgaben und Prüfungen": checkbox, title, subject, due as a badge ("morgen", "1 Tag zu spät"). */
 @Composable
-fun RoomPill(room: String, modifier: Modifier = Modifier) {
-    Row(modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape).padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.MeetingRoom, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(room, style = TimeStyle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, modifier = Modifier.padding(start = 6.dp).semantics { contentDescription = t(R.string.room_named, room) })
-    }
-}
-
-/** The day as one measured line: one segment per lesson, past ones muted, the current or next one raised. */
-@Composable
-fun DayBand(lessons: List<AgendaEntry>, clock: Int, focusKey: String, modifier: Modifier = Modifier) {
+private fun TodayTaskRow(task: HomeworkTask, due: LocalDate, today: LocalDate, colors: Map<String, String>, onToggle: () -> Unit, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val sorted = lessons.sortedBy { it.start }
-    val past = sorted.count { (clockMinutes(it.end) ?: clockMinutes(it.start) ?: 0) <= clock }
-    val description = tp(R.plurals.day_band, sorted.size, sorted.size, past)
-    Column(modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = description }) {
-        Row(Modifier.fillMaxWidth().height(14.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            sorted.forEach { lesson ->
-                val end = clockMinutes(lesson.end) ?: clockMinutes(lesson.start) ?: 0
-                val start = clockMinutes(lesson.start) ?: 0
-                val done = end <= clock
-                val focus = lesson.key == focusKey || (start <= clock && clock < end)
-                val cancelled = lesson.school?.isCancelled() == true
-                val color = when {
-                    cancelled -> scheme.error.copy(alpha = 0.45f)
-                    focus -> scheme.primary
-                    done -> scheme.onSurface.copy(alpha = 0.22f)
-                    else -> scheme.onSurface.copy(alpha = 0.09f)
-                }
-                Box(Modifier.weight(1f).height(if (focus) 14.dp else 8.dp).background(color, CircleShape))
+    val overdue = due < today && !task.done
+    val badge = urgencyText(due, today) + (task.dueTime?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 60.dp).padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        KitCheckbox(task.done, t(R.string.text, if (task.done) t(R.string.reopen) else t(R.string.complete_action), task.title), onToggle, error = overdue)
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = t(R.string.a11y_task_due, task.title, task.subject, badge) }) {
+            Text(task.title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textDecoration = if (task.done) TextDecoration.LineThrough else null, color = if (task.done) scheme.onSurfaceVariant else scheme.onSurface)
+            if (task.subject.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(7.dp).background(paletteColor(subjectColor(task.subject, overrides = colors)), CircleShape))
+                Text(task.subject, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            Text(sorted.first().start, style = TimeSmallStyle, color = scheme.onSurfaceVariant)
-            Spacer(Modifier.weight(1f))
-            Text(sorted.last().end.ifBlank { sorted.last().start }, style = TimeSmallStyle, color = scheme.onSurfaceVariant)
-        }
+        if (task.priority == "high") Icon(Icons.Outlined.Flag, t(R.string.important), Modifier.size(18.dp), tint = LocalCompanionSemantics.current.warning)
+        KitChip(badge, urgencyTone(urgencyOf(due, today), exam = false), ChipStyle.Soft)
     }
 }
 
+private fun noteShownName(node: ch.fasrv.fanotes.vault.VaultNode): String =
+    if (node.kind.isNote) ch.fasrv.fanotes.vault.displayNoteTitle(node.name, t(R.string.untitled_note)) else node.name

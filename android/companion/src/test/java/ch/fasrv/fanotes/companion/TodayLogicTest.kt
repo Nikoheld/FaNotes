@@ -74,6 +74,12 @@ class TodayLogicTest {
         assertEquals(listOf("running", "later"), upcomingExams(agenda, today, "09:30", "hero").map { it.key })
     }
 
+    @Test fun examsComeFirstThenTasksInTheirOrder() {
+        val today = LocalDate.parse("2026-12-15")
+        val rows = upNext(listOf(task("late", "2026-12-14"), task("soon", "2026-12-16")), listOf(exam("chem", "2026-12-18")), today, showTasks = true, showExams = true)
+        assertEquals(listOf("exam", "late", "soon"), examsFirst(rows).map { if (it is UpNextItem.Exam) "exam" else (it as UpNextItem.Task).task.id })
+    }
+
     @Test fun glanceShowsOnlyEnabledTilesInOrder() {
         assertEquals(GlanceLayout(listOf(GlanceTile.Points, GlanceTile.Updates), false), glanceLayout(false, true, false, true))
         assertEquals(GlanceLayout(emptyList(), false), glanceLayout(false, false, false, false))

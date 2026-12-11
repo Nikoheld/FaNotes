@@ -41,6 +41,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -117,7 +119,7 @@ fun HeroLabel(text: String, lead: HeroLead = HeroLead.None, modifier: Modifier =
             is HeroLead.Glyph -> Icon(lead.icon, null, Modifier.size(16.dp), tint = accent)
             HeroLead.None -> Unit
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = accent, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -361,7 +363,7 @@ fun ChangeRow(icon: ImageVector, tone: KitTone, lead: String, rest: String, modi
             if (rest.isNotBlank()) withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" · "); append(rest) }
         }
         Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 19.sp), modifier = Modifier.weight(1f),
-            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            maxLines = if (expanded) Int.MAX_VALUE else if (chevron) 1 else 2, overflow = TextOverflow.Ellipsis)
         if (chevron) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp).then(if (expanded) Modifier.graphicsRotate(90f) else Modifier), tint = scheme.onSurfaceVariant)
     }
 }
@@ -388,7 +390,8 @@ fun StatStrip(cells: List<StatCell>, modifier: Modifier = Modifier) {
                     .clearAndSetSemantics { contentDescription = cell.description }
                     .heightIn(min = 56.dp).padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)) {
                     Text(cell.value, style = StatValueStyle, color = cell.valueColor ?: scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(cell.label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp), color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    // Long German words ("Absenzpunkte") hyphenate instead of breaking mid-word at large font sizes.
+                    Text(cell.label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph), color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp))
                 }
             }
