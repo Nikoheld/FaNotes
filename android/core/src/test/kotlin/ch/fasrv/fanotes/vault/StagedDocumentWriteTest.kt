@@ -92,6 +92,83 @@ class StagedDocumentWriteTest {
 
     private fun hash(size: Long, seed: Int) = streamSha256(Generated(size, seed))
 
+    /** The vault walk's sweep as SafVault runs it: paths of this folder, removed by name. */
+    private fun sweepFolder(vault: String = "vault-a"): Set<String> =
+        StagingDocuments.sweep(vault, folder.listFiles().orEmpty().map { "Docs/${it.name}" }) { path ->
+            File(folder, path.substringAfterLast('/')).delete()
+        }
+
+    /**
+     * Hunt before beta.10: a process killed while a download streamed into its staging document left it in the user's
+     * folder for good (no swap was recorded yet, so nothing settled it). The walk's sweep removes it, never one a write
+     * is using, and never touches a backup, not even one whose target is missing (#1963).
+     */
+    @Test
+    fun anOrphanedStagingDocumentIsSweptButNeverOneInUseNorABackup() {
+        val killed = FakeFolder("Skript.pdf")
+        // Killed mid-stream: half a staging document, no swap record.
+        File(folder, stagedDocumentName("Skript.pdf", true)).writeBytes(ByteArray(3000) { 1 })
+        // A provider that suffixed a taken name.
+        val suffixed = stagedDocumentName("Alt.pdf", true).removeSuffix(".tmp") + " (1).tmp"
+        File(folder, suffixed).writeBytes(ByteArray(10))
+        // A backup whose target is missing (killed between the renames): only recoverStaged may put it back.
+        val backup = File(folder, stagedDocumentName("Buch.pdf", false)).apply { writeBytes(ByteArray(500) { 5 }) }
+        // A user's own files, also hidden or .tmp ones, are never touched.
+        val own = listOf(".fanotes-download-notes.tmp", "Skript.tmp", ".hidden", "Skript.pdf.fanotes-download-0123456789abcdef.tmp")
+        for (name in own) File(folder, name).writeText("mine")
+
+        // A write of another file in the same folder is streaming now: its staging document stays.
+        val busy = StagingDocuments.begin("vault-a", "Docs", "Gross.pdf")
+        val busyStaging = File(folder, stagedDocumentName("Gross.pdf", true)).apply { writeBytes(ByteArray(100)) }
+        try {
+            val removed = sweepFolder()
+            assertEquals(setOf("Docs/${stagedDocumentName("Skript.pdf", true)}", "Docs/$suffixed"), removed)
+            assertTrue(busyStaging.isFile, "a staging document in use stays")
+            assertTrue(backup.isFile, "a backup whose target is missing is never removed")
+            for (name in own) assertTrue(File(folder, name).isFile, name)
+            // The same folder name in another vault is not the write in use.
+            assertEquals(setOf("Docs/${busyStaging.name}"), sweepFolder(vault = "vault-b").also { busyStaging.writeBytes(ByteArray(100)) })
+        } finally {
+            StagingDocuments.end(busy)
+        }
+        // Once that write returned, a leftover of it is an orphan too.
+        assertEquals(setOf("Docs/${busyStaging.name}"), sweepFolder())
+        // The killed download, tried again, completes normally; the backup is put back by recoverStaged, not the sweep.
+        val size = 200_000L
+        val (sha, _) = hash(size, 9)
+        assertEquals(StagedWrite.WRITTEN, writeStaged(killed, { Generated(size, 9) }, size, sha))
+        assertEquals(sha, killed.target.inputStream().use { streamSha256(it) }.first)
+        recoverStaged(FakeFolder("Buch.pdf"))
+        assertTrue(File(folder, "Buch.pdf").readBytes().contentEquals(ByteArray(500) { 5 }))
+    }
+
+    @Test
+    fun aStagingDocumentIsInUseFromBeforeItExistsUntilTheWriteReturned() {
+        val size = 300_000L
+        val (sha, _) = hash(size, 11)
+        val target = FakeFolder("Lang.pdf")
+        var sweptMidStream: Set<String>? = null
+        val inUse = StagingDocuments.begin("vault-a", "Docs", "Lang.pdf")
+        try {
+            val source = {
+                object : InputStream() {
+                    val inner = Generated(size, 11)
+                    override fun read(): Int = inner.read()
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        // Halfway through, a cycle's walk sweeps the folder.
+                        if (sweptMidStream == null && File(folder, stagedDocumentName("Lang.pdf", true)).length() > 0) sweptMidStream = sweepFolder()
+                        return inner.read(b, off, len)
+                    }
+                }
+            }
+            assertEquals(StagedWrite.WRITTEN, writeStaged(target, source, size, sha))
+        } finally {
+            StagingDocuments.end(inUse)
+        }
+        assertEquals(emptySet(), sweptMidStream, "nothing was removed while it was written")
+        assertEquals(sha, target.target.inputStream().use { streamSha256(it) }.first)
+    }
+
     @Test
     fun aLargeDownloadIsStreamedIntoANewDocumentNeverWholeInMemory() {
         val size = 48L * 1024 * 1024

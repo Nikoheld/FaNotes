@@ -14,7 +14,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -1710,13 +1710,18 @@ export const createSchulnetzRuntime = (options = {}) => {
     await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, keptWebGrades === scrapedGrades && Boolean(scraped.gradesRead) && trustedGradeRead(snapshot))
     link.revision = snapshot.revision
     if (!failed) link.lastPollAt = snapshot.fetchedAt
-    link.lastError = ''
-    link.needsReauth = false
-    // Signed in again: the next lost sign-in is announced again.
-    link.loginPushSent = false
-    delete link.signInRetryAt
-    delete link.healAskedAt
-    delete link.healAsks
+    if (failed) {
+      // A read that failed does not prove the sign-in works: report it (same text as readErrors) and keep the reauth state.
+      link.lastError = `Schulnetz: ${scraped.problem}`
+    } else {
+      link.lastError = ''
+      link.needsReauth = false
+      // Signed in again: the next lost sign-in is announced again.
+      link.loginPushSent = false
+      delete link.signInRetryAt
+      delete link.healAskedAt
+      delete link.healAsks
+    }
     await writeJson(resolve(accountDir(accountId), 'snapshot.json'), snapshot)
     await saveLink(accountId, link)
     // A failed school read (sign-in wall, read error) counts for the poller's backoff.
@@ -1768,9 +1773,11 @@ export const createSchulnetzRuntime = (options = {}) => {
    * One read of [accountId] for pull-to-refresh. Only the process that polls (holds the poller lock)
    * reads, so a read never runs beside the poller's own read of the same files. A read that finished
    * less than READ_NOW_FRESH_MS ago answers at once, and two pulls at the same time share one read:
-   * asking never makes Schulnetz see more than the school-day read rate.
+   * asking never makes Schulnetz see more than the school-day read rate. A global gate caps parallel
+   * on-demand reads; when no slot frees in time the answer is busy (the app then reads itself).
    */
   const readingNow = new Map()
+  const readGate = createReadGate({ limit: options.readNowLimit ?? READ_NOW_CONCURRENCY })
   const pollerActive = () => Boolean(lockHandle) || options.readNow === true
   const readNow = async (accountId) => {
     const link = await readLink(accountId)
@@ -1778,20 +1785,34 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (link.mode === 'device') fail(409, 'Diese Verbindung liest das Telefon selbst.')
     if (!pollerActive()) fail(503, 'Der Server liest Schulnetz gerade nicht selbst.')
     let result = { skipped: true }
+    let busy = false
     if (!link.needsReauth) {
       let pending = readingNow.get(accountId)
       if (!pending) {
-        pending = scheduler.runNow(accountId, { freshWithinMs: READ_NOW_FRESH_MS }).finally(() => readingNow.delete(accountId))
-        readingNow.set(accountId, pending)
+        // A fresh answer needs no slot, so it never waits in the queue (pollAccount applies the same rule).
+        const age = now().getTime() - Date.parse(link.lastPollAt || '')
+        if (age >= 0 && age < READ_NOW_FRESH_MS) {
+          pending = Promise.resolve({ fresh: true, revision: link.revision || 0 })
+        } else {
+          // Global cap for on-demand reads; the scheduled poller never uses it.
+          pending = (async () => {
+            const release = await readGate.enter(options.readNowWaitMs ?? READ_NOW_WAIT_MS)
+            if (!release) return { busy: true }
+            try { return await scheduler.runNow(accountId, { freshWithinMs: READ_NOW_FRESH_MS }) } finally { release() }
+          })().finally(() => readingNow.delete(accountId))
+          readingNow.set(accountId, pending)
+        }
       }
       result = await pending
+      busy = result?.busy === true
     }
     const after = (await readLink(accountId)) || link
     const needsReauth = after.needsReauth === true
     return {
       // The server copy is fresh now: read just now, or a read finished moments ago.
-      ok: !needsReauth && Boolean(result?.fresh || result?.gradesOk) && !result?.failed,
-      read: !result?.fresh && !result?.skipped,
+      ok: !busy && !needsReauth && Boolean(result?.fresh || result?.gradesOk) && !result?.failed,
+      read: !busy && !result?.fresh && !result?.skipped,
+      busy,
       needsReauth,
       revision: after.revision || 0,
       lastPollAt: after.lastPollAt || '',

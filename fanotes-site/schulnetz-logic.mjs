@@ -3764,3 +3764,35 @@ export const healAskDue = ({ askedAt = '', asks = 0, nowMs }) => {
 
 /** A pull-to-refresh read is skipped when the server's last full read is younger than this (the school-day read gap). */
 export const READ_NOW_FRESH_MS = 2 * 60_000
+/** At most this many pull-to-refresh reads run at once on the server; the poller is not counted. */
+export const READ_NOW_CONCURRENCY = 2
+/** A pull waits this long for a free slot before it answers busy. */
+export const READ_NOW_WAIT_MS = 5_000
+
+/** Counting gate: enter(waitMs) resolves to an idempotent release function, or null when no slot freed in time. */
+export const createReadGate = ({ limit = READ_NOW_CONCURRENCY } = {}) => {
+  let active = 0
+  const waiters = []
+  const slot = () => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      // A freed slot goes straight to the next waiter.
+      const next = waiters.shift()
+      if (next) { clearTimeout(next.timer); next.resolve(slot()) } else active -= 1
+    }
+  }
+  const enter = (waitMs) => {
+    if (active < limit) { active += 1; return Promise.resolve(slot()) }
+    return new Promise((resolveEnter) => {
+      const waiter = { resolve: resolveEnter, timer: null }
+      waiter.timer = setTimeout(() => {
+        waiters.splice(waiters.indexOf(waiter), 1)
+        resolveEnter(null)
+      }, Math.max(0, Number(waitMs) || 0))
+      waiters.push(waiter)
+    })
+  }
+  return { enter, get active() { return active }, get waiting() { return waiters.length } }
+}

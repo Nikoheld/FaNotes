@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  INITIAL_GRADE_STAGGER_CAP_MS, POLL_MAX_BACKOFF_MS, POLL_QUIET_MS, POLL_SCHOOL_MAX_MS, POLL_SCHOOL_MIN_MS, POLL_WEEKEND_MS, createPollScheduler, describePollError, pollDelayMs, pollPhase,
+  INITIAL_GRADE_STAGGER_CAP_MS, POLL_MAX_BACKOFF_MS, POLL_QUIET_MS, POLL_SCHOOL_MAX_MS, POLL_SCHOOL_MIN_MS, POLL_WEEKEND_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createPollScheduler, createReadGate, describePollError, pollDelayMs, pollPhase,
 } from './schulnetz-logic.mjs'
 
 // November is CET (UTC+1): 08:00Z is 09:00 in Zurich.
@@ -203,4 +203,32 @@ test('the scheduler counts a thrown read by kind and logs only the token', async
   assert.match(lines[0], /warn Konto dddddddd nicht aktualisiert \(network ENOTFOUND\)/)
   assert.equal(lines[0].includes('secret.example'), false)
   assert.equal(lines[0].includes('fetch failed'), false)
+})
+
+test('read gate: limit, FIFO hand-over, timeout and idempotent release', async () => {
+  assert.equal(READ_NOW_CONCURRENCY, 2)
+  assert.equal(READ_NOW_WAIT_MS, 5000)
+  const gate = createReadGate({ limit: 2 })
+  const a = await gate.enter(10)
+  const b = await gate.enter(10)
+  assert.equal(gate.active, 2)
+  const order = []
+  const c = gate.enter(1000).then((release) => { order.push('c'); return release })
+  const d = gate.enter(1000).then((release) => { order.push('d'); return release })
+  const late = await gate.enter(5)
+  assert.equal(late, null, 'no slot within the wait')
+  assert.equal(gate.waiting, 2)
+  a()
+  a()
+  const rc = await c
+  assert.equal(gate.active, 2, 'the slot went straight to the next waiter')
+  assert.deepEqual(order, ['c'])
+  b()
+  const rd = await d
+  assert.deepEqual(order, ['c', 'd'])
+  rc()
+  rd()
+  assert.equal(gate.active, 0)
+  assert.equal(gate.waiting, 0)
+  assert.ok(await gate.enter(0), 'a free gate answers at once')
 })

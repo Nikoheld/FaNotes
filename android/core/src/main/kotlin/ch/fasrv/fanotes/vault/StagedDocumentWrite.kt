@@ -171,3 +171,53 @@ fun stagedDocumentName(name: String, staging: Boolean): String {
     val key = digest.take(8).joinToString("") { "%02x".format(it) }
     return if (staging) ".fanotes-download-$key.tmp" else ".fanotes-previous-$key.tmp"
 }
+
+private val STAGING_NAME = Regex("""^(\.fanotes-download-[0-9a-f]{16})(?: \(\d{1,4}\))?\.tmp$""")
+
+/**
+ * Whether [name] is a staging document of [writeStaged] (also with the " (1)" a provider adds to a taken name). A backup
+ * (`.fanotes-previous-*`) never is.
+ */
+fun isStagingDocumentName(name: String): Boolean = STAGING_NAME.matches(name)
+
+/**
+ * The staging documents [writeStaged] is writing right now, process-wide, by vault and folder. A process killed while a
+ * download streamed into its staging document left it behind before any swap was recorded ([StagedSwapJournal]), so
+ * nothing settled it. [sweep] removes such orphans found in a listing, never one a write is using. A staging document
+ * is only ever a copy (the download stays in the app's cache until [writeStaged] returns), so removing one loses nothing.
+ */
+object StagingDocuments {
+    private val active = HashMap<String, Int>()
+
+    private fun key(vault: String, folder: String, stem: String) = "$vault\u0000$folder\u0000$stem"
+
+    /** A write of [targetName] in [folder] of [vault] starts; hand the result to [end] once it returned. */
+    @Synchronized
+    fun begin(vault: String, folder: String, targetName: String): String {
+        val key = key(vault, folder, stagedDocumentName(targetName, staging = true).removeSuffix(".tmp"))
+        active[key] = (active[key] ?: 0) + 1
+        return key
+    }
+
+    @Synchronized
+    fun end(key: String) {
+        val left = (active[key] ?: return) - 1
+        if (left <= 0) active.remove(key) else active[key] = left
+    }
+
+    /**
+     * Removes, with [delete], each staging document among [paths] (vault paths of one listing of [vault]) that no write is
+     * using; other names are never passed to [delete]. Holds the lock while it deletes, so no write of it starts
+     * meanwhile. Returns the paths removed.
+     */
+    @Synchronized
+    fun sweep(vault: String, paths: Collection<String>, delete: (String) -> Boolean): Set<String> {
+        val removed = HashSet<String>()
+        for (path in paths) {
+            val stem = STAGING_NAME.matchEntire(path.substringAfterLast('/'))?.groupValues?.get(1) ?: continue
+            if (key(vault, path.substringBeforeLast('/', ""), stem) in active) continue
+            if (runCatching { delete(path) }.getOrDefault(false)) removed += path
+        }
+        return removed
+    }
+}

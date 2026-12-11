@@ -132,6 +132,22 @@ test('a page stuffed with personal data keeps its shape and loses every personal
   assert.match(microsoft, /AADSTS50058: Xxxxxx Xxxxxxxxxxxx is not signed in\./u)
 })
 
+test('surnames that are also words never survive masking', () => {
+  // Typical Swiss surnames that are ordinary German or English words too (synthetic, no real people).
+  const surnames = ['Zimmer', 'Schüler', 'Schueler', 'Grund', 'Keller', 'Müller', 'Mueller', 'Bauer', 'Koch', 'Weber', 'Meier', 'Graf',
+    'Frei', 'Kunz', 'Wolf', 'Fuchs', 'Huber', 'Schmid', 'Brunner', 'Berger', 'Vogel', 'Stark', 'Klein', 'Lang', 'Roth',
+    'Raum', 'Klassen', 'Back', 'Pick', 'More', 'An']
+  for (const name of surnames) {
+    for (const form of [name, name.toLowerCase(), name.toUpperCase()]) {
+      assert.notEqual(maskText(form), form, `"${form}" survived masking`)
+    }
+  }
+  const masked = maskText('Frau Zimmer, Herr Schüler und Frau Grund: Raum 12, Herr Keller, Frau Müller')
+  for (const name of surnames) assert.ok(!masked.toLowerCase().split(/[^\p{L}]+/u).includes(name.toLowerCase()), `${name} in "${masked}"`)
+  // UI labels still stay.
+  assert.equal(maskText('Datum Thema Startseite'), 'Datum Thema Startseite')
+})
+
 test('stored synthetic fixtures lose their text and numbers but keep their structure', () => {
   for (const [name, body] of fixtures()) {
     const { html, signature } = anonymizePage(body)
