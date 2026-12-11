@@ -38,10 +38,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Each lagged round (round 1: CPU x6 and 900 ms main-process lag, round 2: CPU x10 and 400 ms) on each vault runs as
+  # its own parallel job: the same 2 rounds x 5 sequences x 5 notes per vault as one job ran one after the other. Every
+  # job also does the calm baseline, the byte-identity check of every note file and the first-edit basis check.
   desktop:
+    name: desktop (${{ matrix.vault }} vault, round ${{ matrix.round }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        vault: [markdown, archive]
+        round: [1, 2]
     defaults:
       run:
         working-directory: fanotes
@@ -68,12 +81,16 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Opening notes under lag moves nothing, on screen or on disk
+        if: matrix.vault == 'markdown'
         run: npm run check:open-lag-positions
         env:
-          OPEN_LAG_ROUNDS: '2'
+          OPEN_LAG_ROUNDS: '1'
+          OPEN_LAG_FIRST_ROUND: ${{ matrix.round }}
       # The same notes as .fanote archives: positions are read from the archives (and their working copies).
       - name: Opening notes under lag moves nothing (archive vault)
+        if: matrix.vault == 'archive'
         run: npm run check:open-lag-positions
         env:
-          OPEN_LAG_ROUNDS: '2'
+          OPEN_LAG_ROUNDS: '1'
+          OPEN_LAG_FIRST_ROUND: ${{ matrix.round }}
           FANOTES_E2E_ARCHIVES: '1'

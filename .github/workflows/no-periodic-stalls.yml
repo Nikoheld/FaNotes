@@ -40,10 +40,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Three parts run in parallel (each starts its own app with its own temp profile, so nothing is shared between them):
+  # sync: the sync, housekeeping and profiling checks, then typing with autosave in the Markdown vault;
+  # idle: typing into a .fanote note, then the idle/use/heap stall check on the Markdown vault;
+  # convert: the stall check while the big legacy vault converts to .fanote (the longest single check).
   desktop:
+    name: desktop (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sync, idle, convert]
     defaults:
       run:
         working-directory: fanotes
@@ -63,6 +76,7 @@ jobs:
       - name: Renderer
         run: npx vite build
       - name: The note export worker loads and renders without a DOM
+        if: matrix.part == 'sync'
         run: npm run check:note-html-worker
       - name: Xvfb and playwright-core
         run: |
@@ -72,42 +86,53 @@ jobs:
       # The check has its own 6-minute watchdog; one retry absorbs a stuck Electron start on the runner
       # while a real regression still fails twice.
       - name: Share poll cost
+        if: matrix.part == 'sync'
         run: npm run check:share-poll-cost
       - name: A sync cycle does not stall either thread (download, poll, remote apply, upload)
+        if: matrix.part == 'sync'
         timeout-minutes: 10
         run: npm run check:sync-stalls || { echo "::warning::sync stall check failed once; retrying"; npm run check:sync-stalls; }
       - name: The sync engine does not rewrite an unchanged state
+        if: matrix.part == 'sync'
         timeout-minutes: 4
         run: npm run check:sync-state-writes
       - name: Sync state housekeeping keeps usable merge bases
+        if: matrix.part == 'sync'
         run: npm run check:sync-state-gc
       - name: Refused requests (401, 409) and the .fanote state do not turn into polling loops
+        if: matrix.part == 'sync'
         timeout-minutes: 4
         run: npm run check:sync-refusals
       - name: Main-process write load (sync-state housekeeping, coalesced writers, profile switch)
+        if: matrix.part == 'sync'
         run: npm run check:main-write-load
       # 60 s of continuous typing with autosave in a vault of thousands of notes and a signed-in sync state of about 1 MB:
       # the main process loop must not be blocked for more than 50 ms (the "UI stalls every few seconds" report).
       - name: The profiling switch writes a main-process and a window CPU profile
+        if: matrix.part == 'sync'
         timeout-minutes: 4
         run: npm run check:cpu-profile
       - name: Typing with autosave does not stall the main process
+        if: matrix.part == 'sync'
         timeout-minutes: 14
         env:
           FANOTES_AUTOSAVE_STALLS_NOTES: '1500'
         run: npm run check:autosave-main-stalls || { echo "::warning::autosave stall check failed once; retrying"; npm run check:autosave-main-stalls; }
       - name: Typing into a .fanote note (session packs, history snapshots) does not stall the main process
+        if: matrix.part == 'idle'
         timeout-minutes: 10
         env:
           FANOTES_AUTOSAVE_STALLS_NOTES: '1500'
           FANOTES_AUTOSAVE_STALLS_FANOTE: '1'
         run: npm run check:autosave-main-stalls || { echo "::warning::autosave stall check failed once; retrying"; npm run check:autosave-main-stalls; }
       - name: No periodic stalls
+        if: matrix.part == 'idle'
         timeout-minutes: 14
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
       # .fanote on (the beta.5 default): the big legacy vault converts at start. No stall while it converts (idle and
       # in use), then the same idle/use/heap checks on the archive vault (release review: a 33 s stall).
       - name: No stalls while the vault converts to .fanote, none afterwards
+        if: matrix.part == 'convert'
         timeout-minutes: 24
         env:
           FANOTES_STALLS_FANOTE: '1'
