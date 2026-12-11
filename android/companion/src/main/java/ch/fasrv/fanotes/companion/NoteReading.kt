@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -21,6 +22,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontStyle
@@ -64,6 +67,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
         return
     }
     val context = LocalContext.current
+    val density = LocalDensity.current
     var textZoom by remember { mutableFloatStateOf(readerTextZoom(context)) }
     val terms = remember(target?.query) { parseDocQuery(target?.query.orEmpty()).terms }
     val lines by produceState<List<DetailsReadingLine>>(emptyList(), editor.markdown) {
@@ -71,14 +75,55 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
     }
     val boxes = editor.textFields.filter { it.text.isNotBlank() && !it.side }
     val handwriting = editor.document?.takeIf { it.strokes.isNotEmpty() || boxes.isNotEmpty() }
-    Box(Modifier.fillMaxSize().textPinchZoom({ textZoom }, { textZoom = it }) { saveReaderTextZoom(context, textZoom) }) {
+    val listState = rememberLazyListState()
+    val inkState = remember { InkReadState() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // One zoom for the whole read view: text, images and the handwriting grow together.
+        val pagePx = with(density) { Space.page.roundToPx() }
+        val column = (constraints.maxWidth - 2 * pagePx).coerceAtLeast(1)
+        val viewportHeight = constraints.maxHeight
+        val ratio = handwriting?.let { InkReadMath.ratio(it.sourceWidth, it.sourceHeight) }
+        fun blockAt(zoom: Float) = ratio?.let { InkReadMath.block(column, zoom, it) }
+        val block = blockAt(textZoom)
+        val blockNow by rememberUpdatedState(block)
+        // The one-bitmap preview (as before: sharp at 1x, the stand-in while tiles render) and the tiles of the
+        // zoomed block. Keyed by the document object itself (not its contents) and the boxes.
+        val inkKey = handwriting?.let { Triple(it.updatedAt, it.strokes.size, System.identityHashCode(it)) }
+        val tiles = remember(inkKey, boxes) { handwriting?.let { inkReadTiles(it, boxes) } }
+        val base by produceState<Bitmap?>(null, inkKey, column, boxes) { value = handwriting?.let { rasterizeInkPage(it, column.coerceIn(1, 2000), boxes = boxes) } }
+        LaunchedEffect(tiles) { tiles?.run() }
+        val level = if (block != null && tiles != null && ratio != null) InkReadMath.levelWidth(block, column, viewportHeight, tiles.budget, ratio) else 0
+        val tiled = InkReadMath.useTiles(level, base?.width)
+        LaunchedEffect(tiles, level, tiled, inkState.pinching) { if (tiles != null && tiled && !inkState.pinching) tiles.setLevel(level) }
+        fun zoomTo(next: Float, from: Offset, to: Offset, anchor: InkReadState.Anchor?) {
+            inkState.refocus(blockAt(textZoom), blockAt(next), from.x - pagePx, to.x - pagePx, to.y, anchor, listState)
+            textZoom = next
+        }
+        fun zoomAroundCenter(next: Float) {
+            val middle = Offset(constraints.maxWidth / 2f, viewportHeight / 2f)
+            zoomTo(next, middle, middle, inkState.anchorAt(middle.y, listState, blockNow))
+            saveReaderTextZoom(context, next)
+        }
+        Box(Modifier.fillMaxSize().pointerInput(column, pagePx, ratio) {
+            var start = 1f
+            var last = Offset.Zero
+            var anchor: InkReadState.Anchor? = null
+            detectReaderPinch(
+                onStart = { c -> start = textZoom; last = c; inkState.pinching = true; anchor = inkState.anchorAt(c.y, listState, blockNow) },
+                onUpdate = { scale, c -> zoomTo(ReaderZoomMath.clampText(start * scale), last, c, anchor); last = c },
+                onEnd = { inkState.pinching = false; anchor = null; saveReaderTextZoom(context, textZoom) },
+            )
+        }) {
+        val gap = 10.dp * textZoom
+        val spaced = Modifier.padding(bottom = gap)
         SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(Space.page), verticalArrangement = Arrangement.spacedBy(10.dp * textZoom)) {
-            if (target != null) item(key = "hit") { HitBanner(editor, target) }
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(Space.page)) {
+            if (target != null) item(key = "hit") { Box(spaced) { HitBanner(editor, target) } }
             if (plainPreview(editor.markdown).isBlank() && handwriting == null && editor.document?.strokes?.isEmpty() == true) item {
-                EmptyState(androidx.compose.material.icons.Icons.Outlined.EditNote, t(R.string.a_blank_page_a_fresh_thought), t(R.string.switch_to_text_to_write_or_ink_to_draw))
+                Box(spaced) { EmptyState(androidx.compose.material.icons.Icons.Outlined.EditNote, t(R.string.a_blank_page_a_fresh_thought), t(R.string.switch_to_text_to_write_or_ink_to_draw)) }
             }
             itemsIndexed(lines, key = { index, line -> "line:$index:${line.kind}:${line.text.take(48)}" }) { _, line ->
+                Box(spaced) {
                 when (line.kind) {
                     "rule" -> FineDivider()
                     "image" -> {
@@ -89,6 +134,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
                     }
                     else -> ReadingLine(line, terms, textZoom)
                 }
+                }
             }
             items(editor.note?.worksheets.orEmpty(), key = { "worksheet:$it" }) { id ->
                 val relative by produceState<String?>(null, id) {
@@ -98,21 +144,34 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
                         safeWorksheetSource(id, data?.string("sourceRelativePath"))
                     }
                 }
-                LocalNoteImage(relative?.let { model.graph.vaultFile(it) }, t(R.string.worksheet), textZoom) { relative?.takeIf { fileKindOf(it) == ch.fasrv.fanotes.vault.NoteKind.IMAGE }?.let(model::openFile) }
+                Box(spaced) { LocalNoteImage(relative?.let { model.graph.vaultFile(it) }, t(R.string.worksheet), textZoom) { relative?.takeIf { fileKindOf(it) == ch.fasrv.fanotes.vault.NoteKind.IMAGE }?.let(model::openFile) } }
             }
-            handwriting?.let { ink -> item(key = "ink:${ink.updatedAt}") {
-                SectionLabel(t(R.string.handwriting_preview))
-                InkReadPreview(ink, boxes, if (editor.readOnly) null else onInk)
-                if (!editor.readOnly) androidx.compose.material3.TextButton(onClick = onInk) { Text(t(R.string.open_handwriting_canvas)) }
-            } }
+            if (handwriting != null && block != null && tiles != null) inkReadItems(handwriting, block, inkState, base, tiles, tiled, if (editor.readOnly) null else onInk, spaced)
+        }
         }
         }
         ZoomControls(textZoom,
-            onMinus = { textZoom = ReaderZoomMath.step(textZoom, false, ReaderZoomMath.TEXT_MIN, ReaderZoomMath.TEXT_MAX).also { saveReaderTextZoom(context, it) } },
-            onPlus = { textZoom = ReaderZoomMath.step(textZoom, true, ReaderZoomMath.TEXT_MIN, ReaderZoomMath.TEXT_MAX).also { saveReaderTextZoom(context, it) } },
-            onReset = { textZoom = 1f; saveReaderTextZoom(context, 1f) },
+            onMinus = { zoomAroundCenter(ReaderZoomMath.step(textZoom, false, ReaderZoomMath.TEXT_MIN, ReaderZoomMath.TEXT_MAX)) },
+            onPlus = { zoomAroundCenter(ReaderZoomMath.step(textZoom, true, ReaderZoomMath.TEXT_MIN, ReaderZoomMath.TEXT_MAX)) },
+            onReset = { zoomAroundCenter(1f) },
             Modifier.align(Alignment.BottomEnd).padding(12.dp), low = ReaderZoomMath.TEXT_MIN, high = ReaderZoomMath.TEXT_MAX)
     }
+}
+
+/**
+ * The note's handwriting at the reader's zoom: a label, the ink block as [InkReadMath.TILE]-px bands (only the bands
+ * on screen are composed, and only their visible tiles are rendered), and the button that opens the canvas.
+ * Read only: the note is never written here.
+ */
+private fun androidx.compose.foundation.lazy.LazyListScope.inkReadItems(
+    ink: ch.fasrv.fanotes.ink.InkDocument, block: InkReadMath.Block, state: InkReadState, base: Bitmap?, tiles: InkReadTiles, tiled: Boolean,
+    onOpen: (() -> Unit)?, spaced: Modifier,
+) {
+    item(key = "ink:${ink.updatedAt}") { SectionLabel(t(R.string.handwriting_preview)) }
+    items(block.bands, key = { inkBandKey(it) }) { index ->
+        InkBand(index, block, state, base, tiles, tiled, LocalCompanionSemantics.current.paper, t(R.string.handwriting_preview), onOpen)
+    }
+    if (onOpen != null) item(key = "ink:open") { Box(spaced) { androidx.compose.material3.TextButton(onClick = onOpen) { Text(t(R.string.open_handwriting_canvas)) } } }
 }
 
 /** Pinching with two fingers changes the text size; one finger and a long press still scroll and select. */
@@ -179,21 +238,4 @@ private fun LocalNoteImage(file: File?, label: String, zoom: Float = 1f, onOpen:
     }
     if (bitmap != null) Image(bitmap!!.asImageBitmap(), label, Modifier.fillMaxWidth().heightIn(max = 500.dp).clickable(role = Role.Button, onClickLabel = t(R.string.open_image), onClick = onOpen))
     else Text(label, style = MaterialTheme.typography.bodySmall.zoomed(zoom), color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-/**
- * The note's handwriting as one bounded bitmap at the page's true proportions. A live ink view the height of a long
- * page needed a full-size bitmap and could run the phone out of memory. A tap opens the canvas, which zooms.
- */
-@Composable
-private fun InkReadPreview(ink: ch.fasrv.fanotes.ink.InkDocument, boxes: List<ch.fasrv.fanotes.desk.NoteTextField>, onOpen: (() -> Unit)?) {
-    val ratio = (ink.sourceWidth / ink.sourceHeight.coerceAtLeast(1.0)).toFloat().coerceIn(0.0025f, 20f)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val widthPx = constraints.maxWidth.coerceIn(1, 2000)
-        val bitmap by produceState<Bitmap?>(null, ink.updatedAt, ink.strokes.size, widthPx, boxes) { value = rasterizeInkPage(ink, widthPx, boxes = boxes) }
-        Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(LocalCompanionSemantics.current.paper)
-            .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)) {
-            bitmap?.let { Image(it.asImageBitmap(), t(R.string.handwriting_preview), Modifier.fillMaxSize()) }
-        }
-    }
 }

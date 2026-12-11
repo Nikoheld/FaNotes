@@ -112,6 +112,26 @@ class ReaderShotTest {
         shot("text-zoom") { NoteEditorScreen(model) }
     }
 
+    /** A handwritten note with a text box at 1x and 2.5x: the handwriting zooms with the text (reader-ink-1x, reader-ink-2_5x). */
+    @Test fun handwritingNoteAtOneAndTwoAndAHalfTimes() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val fixture = ReaderFixture(app)
+        val box = ch.fasrv.fanotes.desk.NoteTextField("tf-shot", 0, 0.08, 0.56, 0.4, "Mitose: Prophase, Metaphase", 26, color = "#1d4ed8", bold = true)
+        fixture.writeInkNote("Zellteilung", "# Zellteilung\n\nNotizen aus der Biologiestunde.\n", syntheticHandwriting(), listOf(box))
+        val model = fixture.model()
+        fixture.open(model, "Zellteilung.md")
+        val zoomState = androidx.compose.runtime.mutableFloatStateOf(1f)
+        saveReaderTextZoom(app, 1f)
+        rule.setContent {
+            CompanionTheme(themeId = "system", systemDark = false) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { androidx.compose.runtime.key(zoomState.floatValue) { NoteEditorScreen(model) } }
+            }
+        }
+        settle(); save("ink-1x")
+        saveReaderTextZoom(app, 2.5f); zoomState.floatValue = 2.5f
+        settle(); save("ink-2_5x")
+    }
+
     @Test fun pdfNoteWithReadOnlyTabs() {
         val fixture = ReaderFixture()
         fixture.writeBytes("Physik Skript.pdf", "%PDF-1.4\n".toByteArray())
