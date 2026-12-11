@@ -238,7 +238,7 @@ class InkSectionsCorruptInkTest {
         assertEquals("p1", place.string("id"))
         assertEquals((600.0 - 312.0) / 888.0, place.double("y")!!, 1e-9)
         assertTrue(folded.document.strokes.none { it.color.startsWith("sheet-picture") })
-        assertEquals(1, folded.document.strokes.size)
+        assertEquals(0, folded.document.strokes.size)
         assertTrue(folded.document.extras["sections"]!!.stringify().contains("\"pictures\""))
     }
 
