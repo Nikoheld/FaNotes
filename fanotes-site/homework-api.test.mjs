@@ -101,3 +101,24 @@ test('invalid dates and times get 400 and a patch never clears a stored date (N1
   assert.equal((await list(id))[0].dueDate, null, 'null clears on purpose')
   assert.equal((await call(`${id}/tasks`, 'POST', { title: 'Ohne Datum' })).status, 201)
 })
+
+test('lesson and unknown task fields survive publish, patch and read; malformed ones are dropped (synthetic)', async () => {
+  const id = channel(901)
+  const lesson = { subject: 'Mathematik', start: '2026-12-14T08:00', key: 'opaque-1' }
+  const task = { id: 'l1', title: 'Aufgaben', lesson, futureField: { a: [1, 'x'] } }
+  assert.equal((await publish(id, [task, { id: 'l2', title: 'Alt' }, { id: 'l3', title: 'Kaputt', lesson: { subject: 5, start: 'x' } }])).status, 200)
+  let tasks = await list(id)
+  assert.deepEqual(tasks.find((entry) => entry.id === 'l1').lesson, lesson)
+  assert.deepEqual(tasks.find((entry) => entry.id === 'l1').futureField, { a: [1, 'x'] })
+  assert.equal('lesson' in tasks.find((entry) => entry.id === 'l2'), false)
+  assert.equal('lesson' in tasks.find((entry) => entry.id === 'l3'), false)
+  assert.equal((await call(`${id}/tasks/l1`, 'PATCH', { done: true, title: 'Neu' })).status, 200)
+  assert.equal((await call(`${id}/tasks/l1`, 'PATCH', { lesson: 'kaputt' })).status, 200)
+  tasks = await list(id)
+  const kept = tasks.find((entry) => entry.id === 'l1')
+  assert.equal(kept.done, true)
+  assert.deepEqual(kept.lesson, lesson)
+  assert.deepEqual(kept.futureField, { a: [1, 'x'] })
+  assert.equal((await call(`${id}/tasks/l1`, 'PATCH', { lesson: null })).status, 200)
+  assert.equal('lesson' in (await list(id)).find((entry) => entry.id === 'l1'), false)
+})

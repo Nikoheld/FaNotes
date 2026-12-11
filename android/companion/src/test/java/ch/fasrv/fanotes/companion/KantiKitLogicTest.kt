@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.emptyCalendar
 import ch.fasrv.fanotes.schulnetz.AgendaEvent
 import ch.fasrv.fanotes.schulnetz.MensaMenu
 import java.time.LocalDate
@@ -129,6 +130,36 @@ class KantiKitLogicTest {
         assertEquals(EditAgoKind.Yesterday, ago(now.minusDays(1)).kind)
         assertEquals(EditAgoKind.Weekday, ago(now.minusDays(2)).kind)
         assertEquals(EditAgoKind.Date, ago(now.minusDays(9)).kind)
+    }
+
+    @Test fun editAgoUsesElapsedTimeAcrossMidnight() {
+        val zone = ZoneId.of("Europe/Zurich")
+        fun ago(at: ZonedDateTime, now: ZonedDateTime) = editAgo(at.toInstant().toEpochMilli(), now.toInstant().toEpochMilli(), zone)
+        val late = ZonedDateTime.of(2026, 12, 14, 23, 30, 0, 0, zone)
+        // 23:30 -> 00:45 is 75 minutes ago, not "yesterday".
+        assertEquals(EditAgo(EditAgoKind.Hours, 1, late), ago(late, late.plusMinutes(75)))
+        assertEquals(EditAgoKind.Minutes, ago(late, late.plusMinutes(20)).kind)
+        assertEquals(EditAgoKind.Hours, ago(late, late.plusMinutes(5 * 60 + 59)).kind)
+        // Past the hours window the calendar day decides again.
+        assertEquals(EditAgoKind.Yesterday, ago(late, late.plusHours(6)).kind)
+        assertEquals(EditAgoKind.Yesterday, ago(late, late.plusHours(14)).kind)
+        assertEquals(EditAgoKind.TodayAt, ago(late.withHour(8), late.withHour(16)).kind)
+        assertEquals(EditAgoKind.Weekday, ago(late, late.plusDays(2).withHour(10)).kind)
+    }
+
+    @Test fun hiddenLessonsChangeTheLunchBreak() {
+        val zone = ZoneId.of("Europe/Zurich")
+        fun ev(slot: String, end: String) = AgendaEvent("h-$slot", "${day}T$slot:00", "${day}T$end:00", "Fach $slot", "", "", listOf("R. Weber"), "c-$slot", "Fach $slot", "", "0_stp", "", "Fach $slot")
+        val a = ev("08:00", "10:00"); val b = ev("10:05", "12:30"); val c = ev("13:30", "15:00")
+        val snapshot = ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot(events = listOf(a, b, c))
+        fun breakWith(hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>) =
+            lunchBreakOf(agendaForDay(day, snapshot, emptyCalendar(), emptyList(), hidden, zone))
+        val shown = breakWith(emptyList())
+        val hideB = listOf(ch.fasrv.fanotes.schulnetz.HiddenLesson("x", "once", b.id, day.toString(), "", 0, ""))
+        val hiddenBreak = breakWith(hideB)
+        assertEquals(12 * 60 + 30, shown?.start)
+        assertEquals(10 * 60, hiddenBreak?.start)
+        assertTrue(shown != hiddenBreak)
     }
 
     @Test fun mensaGlancePicksMainVegiAndCountsTheRest() {

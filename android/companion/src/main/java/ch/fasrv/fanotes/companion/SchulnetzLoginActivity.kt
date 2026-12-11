@@ -103,6 +103,8 @@ class SchulnetzLoginActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     /** Federated identity-provider hosts this sign-in reached from a Microsoft page. */
     private val federated = mutableSetOf<String>()
+    /** Main-frame targets allowed since the last Schulnetz page: a redirect chain may pass Microsoft before the page commits. */
+    private val navChain = mutableListOf<String>()
     private var serial = 0
     private var compat = false
     private var startUrl = ""
@@ -265,7 +267,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url?.toString().orEmpty()
             val main = request.isForMainFrame
-            val decision = if (tam) tamLoginNavigationDecision(target) else loginNavigationDecision(target, base, view.url, federated, main)
+            val decision = if (tam) tamLoginNavigationDecision(target) else loginNavigationDecision(target, base, view.url, federated, main, navChain.toList())
             if (main || !decision.allowed) {
                 host.log("login nav frame=${if (main) "main" else "sub"} host=${decision.host} path=${decision.path} allowed=${decision.allowed} kind=${decision.kind.name.lowercase()} reason=${decision.reason} redirect=${request.isRedirect} gesture=${request.hasGesture()}")
             }
@@ -277,7 +279,14 @@ class SchulnetzLoginActivity : ComponentActivity() {
                 handOffToApp(target)
                 return true
             }
-            if (decision.allowed) return false
+            if (decision.allowed) {
+                if (main) {
+                    if (decision.kind == LoginNavKind.SCHOOL) navChain.clear()
+                    navChain += target
+                    if (navChain.size > 12) navChain.removeAt(0)
+                }
+                return false
+            }
             // A frame inside the page (SSO probes, widgets) is only dropped; a whole page gets a card.
             if (main) showProblem(LoginProblem.Blocked(decision.host, target.takeIf { browserOpenable(it) && decision.reason != "schulnetz-read-only" }))
             return true
@@ -330,7 +339,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
             back.isEnabled = view.canGoBack()
             host.log("login page finished host=${hostOf(url)} path=${loginLogPath(url)} ms=${SystemClock.elapsedRealtime() - pageStartedAt}")
             val mine = serial
-            handler.postDelayed({ probe(view, mine, "finish") { } }, PROBE_AFTER_FINISH_MS)
+            handler.postDelayed({ probe(view, mine, "finish") { result -> onFinishProbe(view, mine, result) } }, PROBE_AFTER_FINISH_MS)
             view.evaluateJavascript(HTML_JS) { raw ->
                 val html = decodeJsString(raw)
                 val done = if (tam) tamSignedIn(url, html, base) else isLoggedInLanding(url, html)
@@ -369,6 +378,22 @@ class SchulnetzLoginActivity : ComponentActivity() {
             if (result == null || result.blank) showProblem(LoginProblem.Blank((view.url ?: startUrl).takeIf { browserOpenable(it) }))
             else ui.offerBlankHelp = true
         }
+    }
+
+    /**
+     * A page that finished loading and shows readable text is not blank: a "page stays blank" card the
+     * watchdog raised on a slow network goes away (never a blocked, crashed or other card) and a
+     * pending watchdog of this navigation is dropped. A stale navigation (older [mine]) does nothing.
+     */
+    private fun onFinishProbe(view: WebView, mine: Int, result: LoginContentProbe?) {
+        if (webView !== view || mine != serial || isFinishing || isDestroyed) return
+        if (result == null || result.blank) return
+        handler.removeCallbacksAndMessages(WATCHDOG)
+        if (ui.problem is LoginProblem.Blank) {
+            ui.problem = null
+            host.log("login problem cleared kind=blank reason=page-has-text")
+        }
+        ui.offerBlankHelp = true
     }
 
     private fun probe(view: WebView, mine: Int, at: String, then: (LoginContentProbe?) -> Unit) {
@@ -422,7 +447,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
         } catch (_: ActivityNotFoundException) {
             host.log("login app hand-off missing scheme=$scheme package=${intent.`package`?.take(60) ?: "-"} fallback=${fallback != null}")
             val view = webView
-            if (fallback != null && view != null && loginNavigationDecision(fallback, base, view.url, federated).let { it.allowed && it.kind != LoginNavKind.APP_LINK }) {
+            if (fallback != null && view != null && loginNavigationDecision(fallback, base, view.url, federated, true, navChain.toList()).let { it.allowed && it.kind != LoginNavKind.APP_LINK }) {
                 view.loadUrl(fallback)
             } else {
                 showProblem(LoginProblem.AppMissing(view?.url?.takeIf { browserOpenable(it) }))
@@ -448,6 +473,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
             applyMode(view)
         }
         ui.loading = true
+        navChain.clear()
         view.stopLoading()
         view.loadUrl(startUrl)
     }

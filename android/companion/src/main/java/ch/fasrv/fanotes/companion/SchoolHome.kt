@@ -155,7 +155,7 @@ private fun latestGrade(grades: List<SchoolGrade>): SchoolGrade? =
     grades.filter { it.mark != null }.maxWithOrNull(compareBy<SchoolGrade> { parseDisplayDate(it.date) ?: LocalDate.MIN })
 
 /** The next exam that has a date, the same pool the Prüfungen page lists. */
-private fun nextExam(snapshot: SchulnetzSnapshot, today: LocalDate): Pair<AgendaEvent, LocalDate>? =
+internal fun nextExam(snapshot: SchulnetzSnapshot, today: LocalDate): Pair<AgendaEvent, LocalDate>? =
     (snapshot.exams + snapshot.events.filter { it.isExamLike() }).distinctBy(::lessonTargetId)
         .mapNotNull { event -> if (!examHasDate(event.start)) null else parseDisplayDate(event.start)?.takeIf { it >= today }?.let { event to it } }
         .minWithOrNull(compareBy<Pair<AgendaEvent, LocalDate>> { it.second }.thenBy { it.first.start })
@@ -163,7 +163,7 @@ private fun nextExam(snapshot: SchulnetzSnapshot, today: LocalDate): Pair<Agenda
 /** The tiles of the overview, two per row; a tile that has nothing to say is not drawn. */
 @Composable
 fun SchoolTiles(model: CompanionModel, official: List<CourseSummary>, fetched: Boolean) {
-    val today = remember { LocalDate.now() }
+    val today = rememberSchoolToday()
     val snapshot = model.snapshot
     val tiles = mutableListOf<@Composable (Modifier) -> Unit>()
 

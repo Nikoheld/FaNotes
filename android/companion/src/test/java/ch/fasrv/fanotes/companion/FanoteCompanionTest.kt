@@ -70,6 +70,25 @@ class FanoteCompanionTest {
     }
 
     @Test
+    fun editingAndCompletingATaskKeepsItsLessonAndUnknownFields() {
+        val task = HomeworkTask(
+            "t1", "Mathe", updatedAt = now,
+            lesson = ch.fasrv.fanotes.desk.HomeworkLesson("Mathematik", "2026-12-14T08:00", "opaque-key-1"),
+            extra = mapOf("futureField" to """{"a":[1,"x"]}"""),
+        )
+        fixture.writeBytes("Hausaufgaben.fanote", homeworkArchive(task))
+        val model = fixture.model()
+        model.graph.setFanoteEnabled(true)
+        model.graph.saveHomeworkTask(model.graph.homework().tasks.single().copy(title = "Mathe 2"))
+        model.graph.setHomeworkDone("t1", true)
+        val stored = parseHomeworkMarkdown(readManagedNote(model.graph.baseVault, "Hausaufgaben.md")!!.decodeToString()).tasks.single()
+        assertEquals("Mathe 2", stored.title)
+        assertTrue(stored.done)
+        assertEquals(task.lesson, stored.lesson)
+        assertEquals(task.extra, stored.extra)
+    }
+
+    @Test
     fun withTheFlagOffNothingIsWrittenIntoAnArchive() {
         val bytes = homeworkArchive(HomeworkTask("t1", "Mathe", updatedAt = now))
         fixture.writeBytes("Hausaufgaben.fanote", bytes)

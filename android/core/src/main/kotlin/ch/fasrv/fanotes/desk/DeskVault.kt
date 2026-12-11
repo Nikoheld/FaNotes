@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonObject
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.sync.jsStringify
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.ZoneId
@@ -32,7 +33,63 @@ data class HomeworkTask(
     val priority: String = "normal",
     val createdAt: String = "",
     val updatedAt: String = "",
+    /** The lesson this task belongs to (desktop contract), null when absent or malformed. */
+    val lesson: HomeworkLesson? = null,
+    /**
+     * Fields this app does not know (a newer desktop wrote them), key to canonical JSON text, written back after
+     * the known ones so an edit, completion or sync here never drops them. A malformed `lesson` is kept here too.
+     */
+    val extra: Map<String, String> = emptyMap(),
 )
+
+/** `lesson` of a task: [subject], [start] (`YYYY-MM-DDTHH:mm`, Europe/Zurich wall time) and an opaque optional [key]. */
+data class HomeworkLesson(val subject: String, val start: String, val key: String? = null)
+
+private val HOMEWORK_KNOWN_FIELDS = setOf(
+    "id", "title", "notes", "subject", "dueDate", "dueTime", "done", "kind", "priority", "createdAt", "updatedAt",
+)
+private val LESSON_START = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}""")
+
+/** Null for anything that is not an object with a string subject, a valid start and an optional string key. Never throws. */
+internal fun homeworkLessonFromJson(value: JsonValue?): HomeworkLesson? {
+    val obj = value as? JsonValue.Obj ?: return null
+    val subject = obj.string("subject")?.takeIf { it.isNotBlank() && it.length <= 80 } ?: return null
+    val start = obj.string("start")?.takeIf { LESSON_START.matches(it) } ?: return null
+    val keyValue = obj["key"]
+    val key = when (keyValue) {
+        null, JsonValue.Null -> null
+        is JsonValue.Str -> keyValue.value.takeIf { it.length <= 200 } ?: return null
+        else -> return null
+    }
+    return HomeworkLesson(subject, start, key)
+}
+
+/** Everything of [obj] this app does not model, as key to canonical JSON; an unusable `lesson` stays untouched in it. */
+internal fun homeworkExtraFromJson(obj: JsonValue.Obj): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    val lessonOk = homeworkLessonFromJson(obj["lesson"]) != null
+    for ((key, value) in obj.fields) {
+        if (key in HOMEWORK_KNOWN_FIELDS || (key == "lesson" && lessonOk) || key == "__proto__") continue
+        out[key] = jsStringify(value).replace(">", "\\u003e")
+    }
+    return out
+}
+
+/** A JSON string for the comment block: ">" is written as \u003e so "-->" can never end the container early. */
+private fun jsonSafe(value: String) = json(value).replace(">", "\\u003e")
+
+/** `,"lesson":{...},"futureField":...` for the end of a task object; empty when there is nothing to add. */
+internal fun homeworkTaskTailJson(task: HomeworkTask): String = buildString {
+    task.lesson?.let { lesson ->
+        append(""","lesson":{"subject":${jsonSafe(lesson.subject)},"start":${jsonSafe(lesson.start)}""")
+        lesson.key?.let { append(""","key":${jsonSafe(it)}""") }
+        append("}")
+    }
+    for ((key, raw) in task.extra) {
+        if (key in HOMEWORK_KNOWN_FIELDS || (key == "lesson" && task.lesson != null)) continue
+        append(",${jsonSafe(key)}:$raw")
+    }
+}
 
 /**
  * The homework note. [deletedTasks] are the desktop's tombstones (`deletedTasks` in the file): deletes the published
@@ -128,6 +185,8 @@ fun homeworkTaskFromJson(obj: JsonValue.Obj): HomeworkTask? {
         priority = if (obj.string("priority") == "high") "high" else "normal",
         createdAt = obj.string("createdAt").orEmpty(),
         updatedAt = obj.string("updatedAt").orEmpty(),
+        lesson = homeworkLessonFromJson(obj["lesson"]),
+        extra = homeworkExtraFromJson(obj),
     )
 }
 
@@ -143,16 +202,18 @@ fun homeworkTasksFromApiJson(json: String): List<HomeworkTask>? = try {
 fun serializeHomeworkMarkdown(document: HomeworkDocument): String {
     val tasks = document.tasks.joinToString(",\n") { task ->
         buildString {
-            append("""{"id":${json(task.id)},"title":${json(task.title)},"notes":${json(task.notes)}""")
-            append(""","subject":${json(task.subject)},"dueDate":${task.dueDate?.let(::json) ?: "null"}""")
-            append(""","dueTime":${task.dueTime?.let(::json) ?: "null"},"done":${task.done}""")
-            append(""","kind":${json(task.kind)},"priority":${json(task.priority)}""")
-            append(""","createdAt":${json(task.createdAt)},"updatedAt":${json(task.updatedAt)}}""")
+            append("""{"id":${jsonSafe(task.id)},"title":${jsonSafe(task.title)},"notes":${jsonSafe(task.notes)}""")
+            append(""","subject":${jsonSafe(task.subject)},"dueDate":${task.dueDate?.let(::jsonSafe) ?: "null"}""")
+            append(""","dueTime":${task.dueTime?.let(::jsonSafe) ?: "null"},"done":${task.done}""")
+            append(""","kind":${jsonSafe(task.kind)},"priority":${jsonSafe(task.priority)}""")
+            append(""","createdAt":${jsonSafe(task.createdAt)},"updatedAt":${jsonSafe(task.updatedAt)}""")
+            append(homeworkTaskTailJson(task))
+            append("}")
         }
     }
-    val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { json(it) }}]"""
+    val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { jsonSafe(it) }}]"""
     val tombstones = sanitizeHomeworkTombstones(document.deletedTasks)
-    val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${json(it.id)},"deletedAt":${json(it.deletedAt)}}""" }}]"""
+    val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${jsonSafe(it.id)},"deletedAt":${jsonSafe(it.deletedAt)}}""" }}]"""
     return """
         |# Hausaufgaben
         |

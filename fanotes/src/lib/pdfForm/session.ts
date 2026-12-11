@@ -4,7 +4,7 @@
  * Tab steps from one field to the next. Memory only.
  */
 import type { NoteTextField, NoteTextFieldForm } from '../noteTextField'
-import { fitFormField, sameFormFit as sameFit, type FormPageSize } from './fit'
+import { fitFormField, bestFormFitIndex, type FormPageSize } from './fit'
 import type { PdfFormField } from './types'
 
 export type PdfFormSessionPage = { fields: readonly PdfFormField[]; widthPt: number; heightPt: number; quarter: number }
@@ -52,8 +52,8 @@ export const pdfFormFieldOfBox = (path: string, box: Pick<NoteTextField, 'page' 
   const entry = pdfFormSessionPage(path, box.page)
   if (!entry || !box.form) return null
   const page = { widthPt: entry.widthPt, heightPt: entry.heightPt }
-  const field = entry.fields.find((item) => sameFit(fitFormField(item, page), box.form as NoteTextFieldForm))
-  return field ? { field, page } : null
+  const at = bestFormFitIndex(entry.fields.map((item) => fitFormField(item, page)), box.form as NoteTextFieldForm, page)
+  return at >= 0 ? { field: entry.fields[at], page } : null
 }
 
 /**
@@ -67,7 +67,7 @@ export const pdfFormStep = (path: string, box: Pick<NoteTextField, 'page' | 'for
   if (!pages || !entry || !box.form) return null
   const typed = (field: PdfFormField) => field.kind !== 'checkbox' && !(field.kind === 'acro' && (field.acro?.type === 'checkbox' || field.acro?.type === 'radio'))
   const size = { widthPt: entry.widthPt, heightPt: entry.heightPt }
-  const at = entry.fields.findIndex((item) => sameFit(fitFormField(item, size), box.form as NoteTextFieldForm))
+  const at = bestFormFitIndex(entry.fields.map((item) => fitFormField(item, size)), box.form as NoteTextFieldForm, size)
   if (at < 0) return null
   for (let index = at + direction; index >= 0 && index < entry.fields.length; index += direction) {
     if (typed(entry.fields[index])) return { field: entry.fields[index], page: size }

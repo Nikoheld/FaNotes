@@ -80,6 +80,9 @@ fun isIdentityProviderHost(host: String): Boolean {
  * - [sourceUrl]: the page the WebView shows when the navigation starts (`WebView.url`).
  * - [federatedHosts]: hosts admitted earlier in this sign-in because an identity page led there.
  * - [mainFrame]: sub-frames never get an app hand-off and never admit a new host.
+ * - [chainUrls]: the main-frame targets the caller allowed since the chain began (it starts again at every
+ *   Schulnetz page). On a server redirect chain Schulnetz -> Microsoft -> school IdP the WebView still shows
+ *   Schulnetz while the IdP is asked for, so [sourceUrl] alone would miss that Microsoft came before.
  */
 fun loginNavigationDecision(
     url: String,
@@ -87,12 +90,13 @@ fun loginNavigationDecision(
     sourceUrl: String?,
     federatedHosts: Set<String> = emptySet(),
     mainFrame: Boolean = true,
+    chainUrls: List<String> = emptyList(),
 ): LoginNavDecision {
     val parsed = runCatching { URI(url) }.getOrNull()
     val scheme = (parsed?.scheme ?: url.substringBefore(':', "")).lowercase()
     val host = parsed?.host?.lowercase()?.removeSuffix(".").orEmpty()
     val path = loginLogPath(url)
-    val fromIdentity = sourceIsIdentity(sourceUrl, federatedHosts)
+    val fromIdentity = sourceIsIdentity(sourceUrl, federatedHosts) || chainUrls.any { sourceIsIdentity(it, federatedHosts) }
     if (scheme != "https" && scheme != "http") {
         if (scheme.isEmpty() || scheme in NEVER_EXTERNAL_SCHEMES || !scheme.matches(Regex("^[a-z][a-z0-9+.-]{0,30}$"))) {
             return LoginNavDecision(false, LoginNavKind.BLOCKED, "scheme", safeHost(host), path)
