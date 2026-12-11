@@ -79,12 +79,12 @@ fun CompanionSearchScreen(model: CompanionModel) {
                 }
                 if (scope in listOf("all", "tasks") && tasks.isNotEmpty()) {
                     item(key = "tasks-head") { SectionLabel(t(R.string.tasks), count = tasks.size) }
-                    itemsIndexed(tasks, key = { _, it -> "search-task:${it.id}" }) { index, item -> GroupItem(index, tasks.size) { TaskRow(item, LocalDate.now(), { model.toggleTask(item) }, colors = model.colors) { task = item } } }
+                    itemsIndexed(tasks, key = { _, it -> "search-task:${it.id}" }) { index, item -> GroupItem(index, tasks.size) { TaskRow(item, schoolToday(), { model.toggleTask(item) }, colors = model.colors) { task = item } } }
                 }
                 if (scope == "all" && local.isNotEmpty()) {
                     item(key = "calendar-head") { SectionLabel(t(R.string.calendar), count = local.size) }
                     itemsIndexed(local, key = { _, it -> "search-local:${it.id}" }) { index, event ->
-                        val entry = AgendaEntry("local:${event.id}", event.title, AgendaKind.Event, parseDisplayDate(event.start) ?: LocalDate.now(), detail = dueLabel(event.start), local = event)
+                        val entry = AgendaEntry("local:${event.id}", event.title, AgendaKind.Event, parseDisplayDate(event.start) ?: schoolToday(), detail = dueLabel(event.start), local = event)
                         AgendaRow(model, entry, railPosition(index, local.size), showDay = true) { selected = entry }
                     }
                 }
@@ -93,7 +93,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
                     itemsIndexed(courses, key = { _, it -> "search-course:${it.courseId}" }) { index, course -> GroupItem(index, courses.size) { SettingRow(Icons.Outlined.Insights, courseAlias(course.label, model.desk.courseAliases), tp(R.plurals.marks_count, course.marks.size, course.marks.size)) { model.focusCourseId = course.courseId; model.navigate(Page.Course) } } }
                     if (events.isNotEmpty()) item(key = "events-head") { SectionLabel(t(R.string.school_schedule), count = events.size) }
                     itemsIndexed(events, key = { _, it -> "search-event:${lessonTargetId(it)}" }) { index, event ->
-                        val entry = AgendaEntry("school:${lessonTargetId(event)}", preferredEventTitle(event), if (event.isExamLike()) AgendaKind.Exam else if (event.isLesson()) AgendaKind.Lesson else AgendaKind.Event, parseDisplayDate(event.start) ?: LocalDate.now(), eventClock(event), detail = dueLabel(event.start), school = event)
+                        val entry = AgendaEntry("school:${lessonTargetId(event)}", preferredEventTitle(event), if (event.isExamLike()) AgendaKind.Exam else if (event.isLesson()) AgendaKind.Lesson else AgendaKind.Event, parseDisplayDate(event.start) ?: schoolToday(), eventClock(event), detail = dueLabel(event.start), school = event)
                         AgendaRow(model, entry, railPosition(index, events.size), showDay = true) { selected = entry }
                     }
                     if (messages.isNotEmpty()) item(key = "messages-head") { SectionLabel(t(R.string.school_messages), count = messages.size) }

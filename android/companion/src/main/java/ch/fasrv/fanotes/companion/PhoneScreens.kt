@@ -159,7 +159,7 @@ fun CompanionRoot(model: CompanionModel) {
             !model.notesAccount && route.page == Page.Connections -> t(R.string.school)
             else -> selectedId?.let(::navBarLabel) ?: route.page?.uiTitle() ?: route.destination.uiLabel()
         }
-        val subtitle = if (primary && route.page == null && route.destination == Destination.Today) todaySubtitle(LocalDate.now()) else ""
+        val subtitle = if (primary && route.page == null && route.destination == Destination.Today) todaySubtitle(schoolToday()) else ""
         CompositionLocalProvider(LocalPageBottomPadding provides if (hasCreation && !dockCreation && !imeVisible) 112.dp else 32.dp) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },

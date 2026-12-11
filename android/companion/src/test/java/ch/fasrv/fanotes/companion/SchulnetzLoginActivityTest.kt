@@ -171,6 +171,44 @@ class SchulnetzLoginActivityTest {
         }
     }
 
+    @Test fun `a blank card on a slow page goes away when the page finishes with text and does not restart in compat mode`() {
+        launch().use { scenario ->
+            val url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+            onWeb(scenario) { _, web -> shadowOf(web).webViewClient.onPageStarted(web, url, null) }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(SchulnetzLoginActivity.BLANK_AFTER_MS + 4_000))
+            compose.onNodeWithText(t(R.string.login_blank_title)).assertExists()
+            // The slow page finally finishes and shows readable text.
+            onWeb(scenario) { _, web -> shadowOf(web).webViewClient.onPageFinished(web, url) }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(3_000))
+            onWeb(scenario) { _, web ->
+                val shadow = shadowOf(web)
+                assertEquals(ch.fasrv.fanotes.schulnetz.LOGIN_CONTENT_PROBE_JS, shadow.lastEvaluatedJavascript)
+                shadow.lastEvaluatedJavascriptCallback.onReceiveValue("\"complete,214,58,310,412,800\"")
+            }
+            idle()
+            // The bar's "Page stays blank?" help stays offered; the card itself is gone.
+            compose.onNodeWithTag("login-problem").assertDoesNotExist()
+            onWeb(scenario) { activity, web ->
+                assertNull(activity.ui.problem)
+                assertEquals(ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, web.settings.userAgentString)
+                assertEquals(android.view.View.LAYER_TYPE_NONE, web.layerType)
+            }
+            assertFalse(lines.any { it.contains("mode=compat") })
+        }
+    }
+
+    @Test fun `a finished page with text never clears a blocked card`() {
+        launch().use { scenario ->
+            onWeb(scenario) { _, web -> shadowOf(web).webViewClient.shouldOverrideUrlLoading(web, request("https://tracker.example/x")) }
+            idle()
+            onWeb(scenario) { _, web -> shadowOf(web).webViewClient.onPageFinished(web, "https://www.schulnetz-ag.ch/aksa/index.php?pageid=1") }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(3_000))
+            onWeb(scenario) { _, web -> shadowOf(web).lastEvaluatedJavascriptCallback.onReceiveValue("complete,214,58,310,412,800") }
+            idle()
+            compose.onNodeWithText(t(R.string.login_blocked_title)).assertExists()
+        }
+    }
+
     @Test fun `the bar's page stays blank action shows the card for a page that has text but looks white`() {
         launch().use { scenario ->
             onWeb(scenario) { activity, _ ->

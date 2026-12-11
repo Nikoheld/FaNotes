@@ -83,8 +83,9 @@ private const val CHANGES_PAGE = 20
 
 @Composable
 fun SchoolRecordScreen(model: CompanionModel, page: Page) {
+    val today = rememberSchoolToday()
     val tally = remember(model.snapshot) { model.absencePoints() }
-    val provisional = remember(model.snapshot, model.plannedAbsences) { model.provisionalPoints(LocalDate.now()) }
+    val provisional = remember(model.snapshot, model.plannedAbsences, today) { model.provisionalPoints(today) }
     var query by rememberSaveable(page) { mutableStateOf("") }
     // Back clears an active search before it leaves the screen.
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
@@ -93,7 +94,6 @@ fun SchoolRecordScreen(model: CompanionModel, page: Page) {
     var tab by rememberSaveable(page) { mutableStateOf("news") }
     var visibleChanges by rememberSaveable(page) { mutableStateOf(CHANGES_PAGE) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
-    val today = LocalDate.now()
     val online = LocalOnline.current
     val stored = remember(model.snapshot, model.changeTick, model.unrevealedIds, model.settings.guessGrades, page) {
         if (page == Page.Updates) historyForDisplay(model.graph.changeHistory(), model.settings.guessGrades, model.hiddenGradeIds(), model.snapshot) else emptyList()

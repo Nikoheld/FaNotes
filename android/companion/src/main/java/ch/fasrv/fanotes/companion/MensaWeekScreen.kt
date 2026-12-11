@@ -78,7 +78,7 @@ fun MensaWeekScreen(model: CompanionModel) {
     PageLoadEffect { model.refreshMensa() }
     // Ticking page: the shown day switches at 14:00 and midnight, and a due refresh is asked every 10 minutes.
     LaunchedEffect(ch.fasrv.fanotes.schulnetz.mensaTargetDate(now), instant.toEpochMilli() / MENSA_TICK_MS) { model.refreshMensa() }
-    val breakFor = remember(model.snapshot, model.calendar, model.tasks) { { day: LocalDate -> lunchBreakOf(model.cachedAgenda(listOf(day), zone)[day].orEmpty()) } }
+    val breakFor = remember(model.snapshot, model.calendar, model.tasks, model.hidden) { { day: LocalDate -> lunchBreakOf(model.cachedAgenda(listOf(day), zone)[day].orEmpty()) } }
     MensaWeekContent(model.mensa, now, LocalOnline.current, model.mensaRefreshing, { model.refreshMensa(force = true) }, breakFor, model.snapshot.vacations)
 }
 
