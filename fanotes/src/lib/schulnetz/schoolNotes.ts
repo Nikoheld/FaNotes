@@ -1,7 +1,7 @@
 // The notes FaNotes makes for school items, and the Kanti+ (web) links they carry. Path convention shared with Kanti+
 // (audit P3): `<subject folder>/<YYYY-MM-DD> <Subject>` for a lesson, `<subject folder>/Prüfung <YYYY-MM-DD> <Subject>`
 // for an exam's revision note.
-import { uiText } from '../../i18n'
+import { uiFormat, uiText } from '../../i18n'
 import { mondayOf } from './kantiView'
 
 export const KANTI_WEB_ORIGIN = 'https://schulnetz.fasrv.ch'
@@ -34,9 +34,10 @@ export const earlierLessonNotes = (fileNames: readonly string[], day: string, li
 const stem = (fileName: string) => fileName.replace(/\.[^.]+$/u, '')
 
 /** First content of a new lesson note: the title and a way back to the lesson in Kanti+. */
-export const lessonNoteMarkdown = (subject: string, when: string) => (
-  `# ${lessonNoteTitle(subject, when)}\n\n[${uiText('Stunde in Kanti+', 'Lesson in Kanti+')}](${kantiWebUrl('timetable', when.slice(0, 10))})\n\n`
-)
+export const lessonNoteMarkdown = (subject: string, when: string) => {
+  const label = uiFormat('Stunde in {p1}', 'Lesson in {p1}', { p1: 'Kanti+' })
+  return `# ${lessonNoteTitle(subject, when)}\n\n[${label}](${kantiWebUrl('timetable', when.slice(0, 10))})\n\n`
+}
 
 /** First content of an exam's revision note: when and where, a checklist, and links to the latest lesson notes. */
 export const examNoteMarkdown = (input: { subject: string, when: string, room: string, lessonNotes: readonly string[] }) => {
@@ -46,10 +47,11 @@ export const examNoteMarkdown = (input: { subject: string, when: string, room: s
   const links = input.lessonNotes.length
     ? input.lessonNotes.map((name) => `- [[${stem(name)}]]`).join('\n')
     : `- ${uiText('Noch keine Notizen zu den Stunden in diesem Ordner.', 'No lesson notes in this folder yet.')}`
+  const examLabel = uiFormat('Prüfung in {p1}', 'Exam in {p1}', { p1: 'Kanti+' })
   return [
     `# ${examNoteTitle(input.subject, input.when)}`,
     '',
-    `${facts} · [${uiText('Prüfung in Kanti+', 'Exam in Kanti+')}](${kantiWebUrl('exams')})`,
+    `${facts} · [${examLabel}](${kantiWebUrl('exams')})`,
     '',
     `## ${uiText('Stoff', 'Topics')}`,
     '',
