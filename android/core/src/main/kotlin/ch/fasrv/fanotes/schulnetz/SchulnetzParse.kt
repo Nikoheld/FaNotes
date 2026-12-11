@@ -258,6 +258,7 @@ fun SchulnetzSnapshot.toNormalizedJson(withHistory: Boolean = true): String = bu
 }
 
 fun parseNormalizedSnapshot(json: String): SchulnetzSnapshot? {
+    DerivedWorkProbe.hit("parseNormalizedSnapshot")
     val obj = rootObject(json) ?: return null
     return SchulnetzSnapshot(
         revision = obj.double("revision")?.toLong() ?: 0L,

@@ -87,6 +87,9 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Tablet-only data from :core's Java resources (about 4 MB in the APK): Kanti+ has no spell checker and
+            // never loads the tablet's UI catalogs. KantiResourceDietTest fails if Kanti+ starts using either.
+            excludes += listOf("/spell/*.words", "/spell/*.bloom", "/en.json", "/fr.json", "/it.json", "/templates.*.json")
         }
     }
 }

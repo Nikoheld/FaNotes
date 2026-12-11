@@ -1644,7 +1644,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     private fun rememberAgenda(snap: SchulnetzSnapshot, cal: ch.fasrv.fanotes.desk.CalendarDocument, taskList: List<ch.fasrv.fanotes.desk.HomeworkTask>, hiddenList: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, built: Map<java.time.LocalDate, List<AgendaEntry>>) {
         val id = agendaIdentity(snap, cal, taskList, hiddenList)
         val merged = if (agendaCacheId == id) agendaCacheDays + built else built
-        agendaCacheDays = if (merged.size <= 42) merged else built
+        agendaCacheDays = if (merged.size <= 42) merged else {
+            // Full (the planner went through several weeks): keep what Heute and the shown week need, so going back to
+            // Heute does not build its two weeks on the main thread; drop the other weeks.
+            val today = java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE)
+            val keep = (0L..14L).map { today.plusDays(it) }.toSet() + ch.fasrv.fanotes.schulnetz.schoolWeek(today, true) +
+                ch.fasrv.fanotes.schulnetz.schoolWeek(day, true) + built.keys
+            merged.filterKeys { it in keep }
+        }
         agendaCacheId = id
     }
 
