@@ -217,7 +217,8 @@ fun editAgo(modifiedMs: Long, nowMs: Long, zone: ZoneId): EditAgo {
     return when {
         minutes < 1 -> EditAgo(EditAgoKind.JustNow, 0, at)
         minutes < 60 -> EditAgo(EditAgoKind.Minutes, minutes, at)
-        days == 0L && minutes < 6 * 60 -> EditAgo(EditAgoKind.Hours, minutes / 60, at)
+        // Elapsed time decides inside the hours window, so 23:30 -> 00:45 reads "vor 1 Std.", not "gestern".
+        minutes < 6 * 60 -> EditAgo(EditAgoKind.Hours, minutes / 60, at)
         days == 0L -> EditAgo(EditAgoKind.TodayAt, 0, at)
         days == 1L -> EditAgo(EditAgoKind.Yesterday, 1, at)
         days in 2..6 -> EditAgo(EditAgoKind.Weekday, days, at)

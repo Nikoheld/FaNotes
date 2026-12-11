@@ -16,6 +16,40 @@ const TASK_FIELDS = Object.freeze([
   'id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'createdAt', 'updatedAt',
 ])
 
+const LESSON_START_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u
+const EXTRA_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,39}$/u
+const MAX_EXTRA_FIELDS = 16
+const MAX_EXTRA_BYTES = 2_000
+
+/** `{ subject, start, key? }` with string fields, or null when `raw` is anything else. Never throws. */
+export const sanitizeHomeworkLesson = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  if (typeof raw.subject !== 'string' || !raw.subject.trim() || raw.subject.length > 80) return null
+  if (typeof raw.start !== 'string' || !LESSON_START_PATTERN.test(raw.start)) return null
+  const lesson = { subject: raw.subject, start: raw.start }
+  if (raw.key !== undefined && raw.key !== null) {
+    if (typeof raw.key !== 'string' || raw.key.length > 200) return null
+    lesson.key = raw.key
+  }
+  return lesson
+}
+
+/** Fields newer clients add to a task: kept (bounded in count and size), so a publish never strips them. */
+const sanitizeExtraFields = (raw) => {
+  const extra = {}
+  let count = 0
+  for (const key of Object.keys(raw)) {
+    if (TASK_FIELDS.includes(key) || key === 'lesson' || !EXTRA_KEY_PATTERN.test(key)) continue
+    let encoded
+    try { encoded = JSON.stringify(raw[key]) } catch { continue }
+    if (encoded === undefined || Buffer.byteLength(encoded) > MAX_EXTRA_BYTES) continue
+    if (count >= MAX_EXTRA_FIELDS) break
+    extra[key] = raw[key]
+    count += 1
+  }
+  return extra
+}
+
 const rateWindows = new RateWindows()
 // One write at a time per channel: every change reads the record, edits it and writes it back, so two overlapping
 // requests would lose one of the changes (or put an old secret record back).
@@ -106,7 +140,9 @@ export const sanitizeHomeworkApiTask = (raw) => {
   const title = typeof raw.title === 'string' ? raw.title.trim() : ''
   if (!title || title.length > 240) return null
   const now = new Date().toISOString()
+  const lesson = sanitizeHomeworkLesson(raw.lesson)
   return {
+    ...sanitizeExtraFields(raw),
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 80) : createHash('sha256').update(`${title}:${now}`).digest('hex').slice(0, 32),
     title: title.slice(0, 240),
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 4_000) : '',
@@ -118,6 +154,7 @@ export const sanitizeHomeworkApiTask = (raw) => {
     priority: raw.priority === 'high' ? 'high' : 'normal',
     createdAt: typeof raw.createdAt === 'string' && Number.isFinite(Date.parse(raw.createdAt)) ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt)) ? raw.updatedAt : now,
+    ...(lesson ? { lesson } : {}),
   }
 }
 
@@ -162,7 +199,9 @@ export const applyHomeworkTaskPatch = (tasks, taskId, raw) => {
   const current = Array.isArray(tasks) ? tasks : []
   const index = current.findIndex((task) => task.id === taskId)
   if (index < 0) return { status: 404, error: 'Eintrag nicht gefunden.', tasks: current }
-  const patch = raw && typeof raw === 'object' ? raw : {}
+  const patch = raw && typeof raw === 'object' ? { ...raw } : {}
+  // A malformed lesson in a patch is ignored (the stored one stays); an explicit null removes it.
+  if (patch.lesson !== undefined && patch.lesson !== null && !sanitizeHomeworkLesson(patch.lesson)) delete patch.lesson
   const badFields = invalidDateFields(patch)
   if (badFields) return { status: 400, error: badFields, tasks: current }
   const next = sanitizeHomeworkApiTask({

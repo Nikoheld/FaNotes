@@ -457,8 +457,15 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
                 .enumerate()
                 .map(|(index, boxes)| (index, attach_cost(mark, boxes)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((index, _)) = best {
-                tracks[index].blobs.push(blob);
+            // A mark far from every line's ink is not a diacritic or exponent of any of them:
+            // joining would stretch the line box and shrink its rendered image. Keep it apart.
+            match best {
+                Some((index, cost)) if cost <= unit * 1.5 => tracks[index].blobs.push(blob),
+                _ => tracks.push(Track {
+                    blobs: vec![blob],
+                    right: mark.max_x,
+                    recent: vec![(item_x(mark), mark.center_y())],
+                }),
             }
         }
     }
