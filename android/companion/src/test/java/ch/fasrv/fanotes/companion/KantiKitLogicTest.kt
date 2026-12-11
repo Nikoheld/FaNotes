@@ -142,4 +142,22 @@ class KantiKitLogicTest {
         assertEquals(MensaGlance(meat, null, 1), mensaGlance(listOf(salad, meat)))
         assertNull(mensaGlance(emptyList()))
     }
+
+    @Test fun weakestCourseNeedsFourAndAHalf() {
+        fun m(mark: Double, w: Double) = ch.fasrv.fanotes.schulnetz.WeightedMark(mark, w)
+        fun course(id: String, label: String, marks: List<ch.fasrv.fanotes.schulnetz.WeightedMark>): ch.fasrv.fanotes.schulnetz.CourseSummary {
+            val avg = ch.fasrv.fanotes.schulnetz.weightedAverage(marks)
+            return ch.fasrv.fanotes.schulnetz.CourseSummary(id, label, avg, avg?.let { ch.fasrv.fanotes.schulnetz.roundToHalf(it) }, 0.0, true, 1.0, marks)
+        }
+        val math = course("c-Ma", "Mathematik", listOf(m(4.0, 1.0), m(3.0, 1.0), m(3.75, 2.0), m(3.5, 0.5)))
+        val german = course("c-D", "Deutsch", listOf(m(4.5, 1.0)))
+        val sport = course("c-Sp", "Sport", listOf(m(3.0, 1.0)))
+        val outlook = weakestCourse(listOf(german, math, sport))!!
+        assertEquals("c-Ma", outlook.course.courseId)
+        assertEquals(4.5, outlook.needed!!, 1e-9)
+        assertEquals("3,77", fixedMark(outlook.after))
+        assertTrue(outlook.achievable)
+        assertEquals(listOf("c-Ma"), belowFour(listOf(german, math, sport)).map { it.courseId })
+        assertNull(weakestCourse(listOf(german, sport)))
+    }
 }

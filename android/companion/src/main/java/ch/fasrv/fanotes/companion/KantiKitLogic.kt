@@ -1,7 +1,15 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.schulnetz.CourseSummary
 import ch.fasrv.fanotes.schulnetz.MensaMenu
+import ch.fasrv.fanotes.schulnetz.WeightedMark
+import ch.fasrv.fanotes.schulnetz.activeCourses
+import ch.fasrv.fanotes.schulnetz.countingMarks
+import ch.fasrv.fanotes.schulnetz.isSportCourse
+import ch.fasrv.fanotes.schulnetz.roundToHalf
+import ch.fasrv.fanotes.schulnetz.weightedAverage
+import ch.fasrv.fanotes.schulnetz.wunschnote
 import ch.fasrv.fanotes.schulnetz.cleanSchulnetzText
 import ch.fasrv.fanotes.schulnetz.isAddedLesson
 import ch.fasrv.fanotes.schulnetz.isCancelled
@@ -232,3 +240,28 @@ fun mensaGlance(menus: List<MensaMenu>): MensaGlance? {
     val vegi = if (main.isVegi()) null else menus.firstOrNull { it !== main && it.isVegi() }
     return MensaGlance(main, vegi, menus.size - 1 - (if (vegi != null) 1 else 0))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Grades: the weakest subject below a rounded 4 and what the next test needs (Noten and Schule heroes).
+
+/**
+ * [needed] is the mark (in half steps) the next test of [nextWeight] needs so the average rounds to 4 again; [after] is the
+ * average with that mark; [achievable] is false when even a 6 is not enough.
+ */
+data class CourseOutlook(val course: CourseSummary, val needed: Double?, val after: Double?, val achievable: Boolean, val nextWeight: Double)
+
+private const val PASS_MARK = 4.0
+private const val MAX_MARK = 6.0
+
+/** The active, non-sport course with the lowest average whose report mark is below 4; null when there is none. */
+fun weakestCourse(courses: List<CourseSummary>, nextWeight: Double = 1.0): CourseOutlook? {
+    val course = belowFour(courses).minByOrNull { it.average ?: MAX_MARK } ?: return null
+    val counted = countingMarks(course.marks)
+    val wish = wunschnote(counted, 3.75, nextWeight)
+    val after = wish.neededHalf?.let { weightedAverage(counted + WeightedMark(it, nextWeight)) }
+    return CourseOutlook(course, wish.neededHalf, after, wish.achievable, nextWeight)
+}
+
+/** Active, non-sport courses whose report mark (average rounded to a half) is below 4. */
+fun belowFour(courses: List<CourseSummary>): List<CourseSummary> =
+    activeCourses(courses).filter { !isSportCourse(it.label) && (it.zeugnis ?: it.average?.let(::roundToHalf) ?: return@filter false) < PASS_MARK }
