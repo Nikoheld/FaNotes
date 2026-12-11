@@ -89,7 +89,8 @@ assert.match(entry, /^\[Desktop Entry\]$/mu)
 assert.match(entry, /^Type=Application$/mu)
 assert.match(entry, /^Name=FaNotes$/mu)
 assert.match(entry, /^Exec="\/home\/user\/Apps\/FaNotes 2026\.AppImage" --ozone-platform=x11 --ozone-platform-hint=x11 %u$/mu)
-assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/html;$/mu)
+assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
+assert.match(buildUrlHandlerDesktopEntry('/x/F.AppImage', { html: true }), /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/html;$/mu)
 assert.match(entry, /^NoDisplay=true$/mu)
 assert.match(entry, /^Icon=fanotes$/mu)
 assert.throws(() => buildUrlHandlerDesktopEntry('/x/a\nExec=evil'), /invalid/u)
@@ -101,7 +102,7 @@ const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 's
 try {
   const dataHome = path.join(temporary, 'data')
   const target = path.join(dataHome, 'applications', HANDLER_NAME)
-  ok(await registerLinuxUrlHandler({ appImagePath: 'relative/FaNotes.AppImage', dataHome }), false, 'relative AppImage path is refused')
+  ok(await registerLinuxUrlHandler({ appImagePath: 'relative/FaNotes.AppImage', dataHome, queryDefaultFor: () => '' }), false, 'relative AppImage path is refused')
   ok(fs.existsSync(target), false, 'nothing written for a relative path')
   const env = { ...process.env }
   // Keep the real user's MIME defaults untouched: xdg-mime writes to $XDG_CONFIG_HOME.
@@ -109,16 +110,28 @@ try {
   process.env.XDG_DATA_HOME = dataHome
   process.env.HOME = temporary
   try {
-    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), true, 'first registration writes')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, queryDefaultFor: () => '' }), true, 'first registration writes')
     ok(fs.readFileSync(target, 'utf8'), buildUrlHandlerDesktopEntry('/opt/apps/FaNotes.AppImage'), 'written text')
-    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), false, 'same path is not rewritten')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, queryDefaultFor: () => '' }), false, 'same path is not rewritten')
     // FU2: an unchanged entry still re-asserts the xdg default on every start (something else may have reset it).
     const calls = []
-    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, runCommand: async (command, args) => { calls.push([command, ...args].join(' ')) } }), false, 'unchanged entry: not rewritten')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, queryDefaultFor: () => '', runCommand: async (command, args) => { calls.push([command, ...args].join(' ')) } }), false, 'unchanged entry: not rewritten')
     ok(calls.join('|'), `xdg-mime default ${HANDLER_NAME} x-scheme-handler/fanotes|xdg-mime default ${HANDLER_NAME} application/vnd.fasrv.fanote+zip`, 'unchanged entry: xdg-mime default is re-run, no desktop-database refresh')
-    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome }), true, 'moved AppImage rewrites')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => '' }), true, 'moved AppImage rewrites')
     assert.match(fs.readFileSync(target, 'utf8'), /^Exec="\/opt\/new\/FaNotes\.AppImage" /mu)
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: '' }), false, 'no data home: nothing, no throw')
+    // Web pages: an "Open with" candidate only next to another program's default, and never made the default itself.
+    const htmlCalls = []
+    const record = async (command, args) => { htmlCalls.push([command, ...args].join(' ')) }
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => 'firefox.desktop', runCommand: record }), true, 'a browser default: the entry is rewritten with text/html')
+    assert.match(fs.readFileSync(target, 'utf8'), /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/html;$/mu)
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => 'firefox.desktop', runCommand: record }), false, 'and then left alone')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => '', runCommand: record }), true, 'no default for text/html: text/html is taken out again')
+    assert.match(fs.readFileSync(target, 'utf8'), /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => HANDLER_NAME, runCommand: record }), false, 'FaNotes itself is never counted as the other default')
+    ok(htmlCalls.some((call) => call.includes('text/html')), false, 'never xdg-mime default for text/html')
+    ok(fs.existsSync(path.join(temporary, 'config', 'mimeapps.list')) && fs.readFileSync(path.join(temporary, 'config', 'mimeapps.list'), 'utf8').includes('text/html'), false, 'no text/html line in mimeapps.list')
+    passed += 2
   } finally {
     for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'HOME']) {
       if (env[key] === undefined) delete process.env[key]

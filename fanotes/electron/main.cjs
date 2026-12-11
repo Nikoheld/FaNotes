@@ -63,6 +63,7 @@ try {
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
 const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const { decodeHtmlBytes, decodeImportedText } = require('./text-decode.cjs')
+const htmlFile = require('./html-file.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { writeFileAtomicSync } = require('./atomic-file.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
@@ -7483,64 +7484,10 @@ function registerIpcHandlers() {
   // ---- Web pages (.html/.htm) in the vault: read-only view and "Als Notiz übernehmen" (src/components/HtmlFileView.tsx) ----
   // The renderer sanitizes the page and shows it in an iframe without scripts. Main only hands out text and bytes:
   // the page itself, a stylesheet next to it, and (after the user asked once) remote pictures and stylesheets.
-  const HTML_REMOTE_MAX_ITEMS = 64
-  const HTML_REMOTE_MAX_BYTES = 8 * 1024 * 1024
-  const HTML_REMOTE_TOTAL_BYTES = 48 * 1024 * 1024
-  const HTML_REMOTE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon'])
-  const htmlRemoteUrl = (value) => {
-    if (typeof value !== 'string' || value.length > 4096) return null
-    try {
-      const parsed = new URL(value)
-      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null
-      return parsed.href
-    } catch {
-      return null
-    }
-  }
-  const readHtmlRemote = async (rawItems) => {
-    const items = Array.isArray(rawItems) ? rawItems.slice(0, HTML_REMOTE_MAX_ITEMS) : []
-    const results = []
-    let total = 0
-    for (const item of items) {
-      const url = htmlRemoteUrl(item?.url)
-      const kind = item?.kind === 'css' ? 'css' : 'image'
-      if (!url) { results.push({ url: String(item?.url ?? ''), ok: false }); continue }
-      try {
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), 15_000)
-        let bytes
-        let type
-        try {
-          // No cookies, no referrer: the page's author learns no more than the request itself.
-          const response = await net.fetch(url, { method: 'GET', signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          type = String(response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
-          const declared = Number(response.headers.get('content-length') ?? 0)
-          if (declared > HTML_REMOTE_MAX_BYTES) throw new Error('too large')
-          bytes = Buffer.from(await response.arrayBuffer())
-        } finally {
-          clearTimeout(timer)
-        }
-        if (bytes.length > HTML_REMOTE_MAX_BYTES || total + bytes.length > HTML_REMOTE_TOTAL_BYTES) throw new Error('too large')
-        total += bytes.length
-        if (kind === 'css') {
-          if (type && type !== 'text/css' && type !== 'text/plain') throw new Error('not css')
-          results.push({ url, ok: true, css: decodeImportedText(bytes) })
-        } else {
-          if (!HTML_REMOTE_IMAGE_TYPES.has(type)) throw new Error('not a picture')
-          results.push({ url, ok: true, dataUrl: `data:${type};base64,${bytes.toString('base64')}` })
-        }
-      } catch {
-        results.push({ url, ok: false })
-      }
-    }
-    return results
-  }
-
   handle(IPC.readHtmlFile, async (_event, request) => {
     await ensureBootstrap()
     if (!isPlainObject(request)) throw new Error('Ungültige Anfrage.')
-    if (request.op === 'remote') return readHtmlRemote(request.items)
+    if (request.op === 'remote') return htmlFile.fetchHtmlRemote(request.items, { fetch: (url, options) => net.fetch(url, options), decodeText: decodeImportedText })
     if (typeof request.path !== 'string') throw new Error('Ungültiger Dateipfad.')
     const extension = path.extname(request.path).toLocaleLowerCase('en-US')
     if (request.op === 'read') {
@@ -8748,6 +8695,15 @@ async function handleHtmlLaunch(file) {
     deliverNoteOpen()
     return
   }
+  // Checked before anything is asked: a missing file, a link, a FIFO or a device, or a page over the cap is refused.
+  const checked = await htmlFile.inspectLaunchFile(file, MAX_HTML_FILE_BYTES)
+  if (!checked.ok) {
+    await tell('error', [
+      'Die Seite ließ sich nicht in den Tresor übernehmen.',
+      checked.reason === 'too-large' ? 'Die HTML-Datei ist größer als 16 MB.' : checked.reason === 'missing' ? 'Die Datei wurde nicht gefunden.' : 'Die Datei ist keine reguläre Datei.',
+    ])
+    return
+  }
   const language = currentUiLanguage()
   const buttons = ['In Tresor übernehmen', 'Abbrechen']
   const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
@@ -8761,8 +8717,8 @@ async function handleHtmlLaunch(file) {
   })
   if (answer.response !== 0) return
   try {
-    const bytes = await fsp.readFile(file)
-    if (bytes.length > MAX_HTML_FILE_BYTES) throw new Error(localizeText('Die HTML-Datei ist größer als 16 MB.', language))
+    // Read without following a link or blocking on a FIFO; the check before the question is repeated on the open file.
+    const bytes = await htmlFile.readLaunchFile(file, MAX_HTML_FILE_BYTES)
     const target = await fanoteOpen().importIntoDirectory(vault, name, bytes, path.extname(name).toLocaleLowerCase('en-US') === '.htm' ? '.htm' : '.html')
     treeScanCache.bump()
     vaultSearchIndex?.markDirty()

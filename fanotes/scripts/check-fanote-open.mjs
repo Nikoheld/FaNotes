@@ -229,7 +229,7 @@ await test('Linux MIME registration writes once, only when changed, and ignores 
 
 await test('the AppImage / tar.gz handler entry carries the .fanote MIME type', () => {
   const entry = protocol.buildUrlHandlerDesktopEntry('/home/u/FaNotes.AppImage')
-  assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/html;$/mu)
+  assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
   assert.match(entry, /^Exec=.* %u$/mu)
 })
 
