@@ -13,6 +13,7 @@ on:
       - 'fanotes/src/lib/wordEditing.ts'
       - 'fanotes/src/lib/inkMarkers.ts'
       - 'fanotes/scripts/check-editor-ink-marker.mjs'
+      - 'fanotes/scripts/lib/vite-no-watch.mjs'
       - 'fanotes/src/lib/htmlToMarkdown.ts'
       - 'fanotes/src/lib/cmLinkOpening.ts'
       - 'fanotes/src/lib/cmWikiLinkParser.ts'
@@ -50,7 +51,9 @@ concurrency:
 jobs:
   word-editor:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A green run takes about 3 minutes. Each check step has its own limit below, so a check that hangs (2026-12-11:
+    # the ink anchor check sat after its last line until the 30-minute job limit) costs minutes, not half an hour.
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: fanotes
@@ -73,28 +76,42 @@ jobs:
           echo "FANOTES_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
       - run: npx tsc -p tsconfig.app.json --noEmit
       - name: Word-like formatting (state checks, randomized edits, real editor)
+        timeout-minutes: 3
         run: node scripts/check-word-format.mjs
       - name: Randomized edits with more seeds
+        timeout-minutes: 3
         run: |
           for seed in 11 23 99; do WORD_FUZZ_SEED=$seed WORD_FUZZ_ROUNDS=200 FANOTES_SKIP_BROWSER=1 node scripts/check-word-format.mjs; done
       - name: Ink anchor never visible or split, no highlight in pen mode
+        timeout-minutes: 3
         run: node scripts/check-editor-ink-marker.mjs
       - name: Ink anchor randomized edits with more seeds
+        timeout-minutes: 3
         run: |
           for seed in 3 41 77; do INK_FUZZ_SEED=$seed INK_FUZZ_ROUNDS=150 FANOTES_SKIP_BROWSER=1 node scripts/check-editor-ink-marker.mjs; done
       - run: node scripts/check-markdown.mjs
+        timeout-minutes: 3
       - run: node scripts/check-markdown-table.mjs
+        timeout-minutes: 3
       - name: Writing in table cells (arrows, IME, paste, undo, ranges)
+        timeout-minutes: 3
         run: node scripts/check-table-writing-electron.mjs
       - run: node scripts/check-html-paste.mjs
+        timeout-minutes: 3
       - name: Opened web page to Markdown note (Als Notiz übernehmen), launch arguments, page charset
+        timeout-minutes: 3
         run: node scripts/check-html-file-convert.mjs
       - name: Paste into code, Tab on numbered lists, details in code, Docs/Word paste (real editor)
+        timeout-minutes: 3
         run: node scripts/check-editor-text-hunt.mjs
       - run: node scripts/check-heading-agreement.mjs
+        timeout-minutes: 3
       - name: KaTeX or spell checker chunk that cannot load (no unhandled rejection, KaTeX retried)
+        timeout-minutes: 3
         run: node scripts/check-editor-lazy-failures.mjs
       - name: Dead keys and IME composition (list starts, table cell, next to the ink anchor)
+        timeout-minutes: 3
         run: node scripts/check-editor-ime.mjs
       - name: Selection drag auto-scroll stops after every pointer is released
+        timeout-minutes: 3
         run: node scripts/check-editor-drag-scroll.mjs

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -26,7 +27,7 @@ const { XMLSerializer } = require('@xmldom/xmldom')
 Object.defineProperty(proto, 'outerHTML', { configurable: true, get() { return new XMLSerializer().serializeToString(this) } })
 Object.defineProperty(proto, 'children', { configurable: true, get() { return Array.from(this.childNodes).filter((node) => node.nodeType === 1) } })
 
-const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false }, plugins: [noFileWatcher()] })
 let failed = 0
 const test = async (name, body) => {
   try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 6).join('\n      ')}`) }

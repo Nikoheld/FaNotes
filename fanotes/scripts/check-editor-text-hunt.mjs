@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -19,6 +20,7 @@ const server = await createServer({
   logLevel: 'error',
   cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-text-hunt-vite-')),
   server: { host: '127.0.0.1', port: 5300 + Math.floor(Math.random() * 90), strictPort: false, fs: { strict: false }, hmr: false },
+  plugins: [noFileWatcher()],
 })
 await server.listen()
 
