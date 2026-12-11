@@ -10,8 +10,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
-/** POST /refresh of [SchulnetzClient.serverRead] against a fake server (synthetic data). */
+/** POST /refresh of [SchulnetzClient.serverRead] against a fake server (synthetic data). Robolectric: the client sends the app language. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class SchulnetzServerReadTest {
     private val auth = SchoolAuth(token = "t", accountId = "a", guest = false)
 

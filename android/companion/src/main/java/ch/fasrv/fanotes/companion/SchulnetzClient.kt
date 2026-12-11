@@ -276,7 +276,7 @@ class SchulnetzClient(
     fun serverRead(session: SchoolAuth): ServerRead? {
         val (code, body) = fanotes("POST", "/refresh", session, "{}")
         if (code !in 200..299) return null
-        val obj = parseJson(body) as? JsonValue.Obj ?: return null
+        val obj = runCatching { parseJson(body) }.getOrNull() as? JsonValue.Obj ?: return null
         val ok = obj.bool("ok") ?: return null
         return ServerRead(
             ok = ok,
