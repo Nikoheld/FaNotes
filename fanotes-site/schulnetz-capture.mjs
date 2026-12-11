@@ -38,21 +38,24 @@ const FILE_PATTERN = /^([0-9a-f]{16})-([0-9a-z]{1,12})\.json$/u
 // ---------------------------------------------------------------------------------------------------------
 // Anonymizer
 
-/** UI words of Schulnetz and Microsoft pages that parsers and humans need. Never names or data. Lower case. */
+/**
+ * UI words of Schulnetz and Microsoft pages that parsers and humans need. Never names or data. Lower case. A word that
+ * is also a surname or first name (Zimmer, Schüler, Grund, Raum, Klassen, Back, Pick, More, An) is masked instead.
+ */
 const VOCABULARY = new Set(`
 noten note notendurchschnitt durchschnitt notenblatt details zur zum datum von bis thema kurs kurse fach gewicht gewichtung
-bewertung bezeichnung semester schuljahr klasse klassen aktuelle letzten letzte weiter zurück zurueck total anzahl
+bewertung bezeichnung semester schuljahr klasse aktuelle letzten letzte weiter zurück zurueck total anzahl
 absenzen absenz absenzmeldungen absenzmeldung absenzpunkte offene entschuldigt unentschuldigt bestätigt bestaetigt
-bestätigen quittiert erfasst status grund bemerkung lektion lektionen termine termin terminliste agenda prüfungsplan
-pruefungsplan prüfung prüfungen pruefung pruefungen stundenplan zeit raum zimmer start startseite konto kontoauszug saldo
+bestätigen quittiert erfasst status bemerkung lektion lektionen termine termin terminliste agenda prüfungsplan
+pruefungsplan prüfung prüfungen pruefung pruefungen stundenplan zeit start startseite konto kontoauszug saldo
 betrag mitteilung mitteilungen lehrperson lehrpersonen abwesende exkursion vertretung vertretungen ausfall entfällt
 verschoben hausaufgaben ferien wartungsarbeiten wartung wegen maintenance mode temporarily unavailable inaktivitätslimit
 inaktivitaetslimit überschritten ueberschritten ip-adresse system zurückgewiesen zurueckgewiesen login anmelden anmeldung
 angemeldet abmelden logout erfolgreich passwort kennwort benutzername benutzer sitzung abgelaufen fehler error seite
-nicht kein keine bitte später spaeter wieder versuchen der die das den dem des und oder für fuer mit im in an auf zu ist
-sind wurde vom ihre ihr sie haben wird werden ein eine einer schülerinnen schüler schülerplan schuelerinnen schueler
-sign signin password enter email phone next back stay signed yes no account forgot microsoft organization verify
-identity approve request code authenticator more information required help cancel continue use another pick options
+nicht kein keine bitte später spaeter wieder versuchen der die das den dem des und oder für fuer mit im in auf zu ist
+sind wurde vom ihre ihr sie haben wird werden ein eine einer schülerinnen schülerplan schuelerinnen
+sign signin password enter email phone next stay signed yes no account forgot microsoft organization verify
+identity approve request code authenticator information required help cancel continue use another options
 javascript enabled terms privacy cookies redirecting working please wait problem sorry trouble signing you your to the
 of for and or not is are be was we with this ja nein abbrechen bleiben auswählen identität überprüfen
 `.trim().split(/\s+/u))
