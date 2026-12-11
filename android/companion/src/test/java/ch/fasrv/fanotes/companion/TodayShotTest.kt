@@ -78,6 +78,8 @@ abstract class TodayShotBase(private val suffix: String) {
         }
         val graph = CompanionGraph(app)
         graph.commuteRequestsAllowed = false
+        // Heute asks the Mensa store for a refresh; this one only reads the fixture file, so the test never reaches the live feed.
+        graph.mensaStoreOverride = MensaStore(File(app.filesDir, "mensa.json"), fetch = { null })
         val waitStart = System.currentTimeMillis()
         while (!graph.snapshotReady.value && System.currentTimeMillis() - waitStart < 20_000) { idle(); Thread.sleep(10) }
         graph.saveDeskPrefs(DeskPrefs(theme = "system", showMensa = true, showTeacherAbsences = true, showPluspunkte = true))

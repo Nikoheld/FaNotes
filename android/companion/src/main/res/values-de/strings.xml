@@ -520,7 +520,7 @@
     <string name="phrase_unsupported_kdf">Der Server hat nicht unterstützte Schlüsselparameter gesendet.</string>
     <string name="phrase_vault_password">Der Tresorschlüssel lässt sich mit diesem Passwort nicht entschlüsseln.</string>
     <string name="phrase_weight_positive">Das Gewicht der nächsten Prüfung muss grösser als 0 sein.</string>
-    <string name="pick_up_a_note">Eine Notiz aufnehmen</string>
+    <string name="pick_up_a_note">Notiz weiterlesen</string>
     <string name="plan_with_your_school">Mit deiner Schule planen</string>
     <string name="planner">Planer</string>
     <string name="planning_grades">Planung und Noten</string>
@@ -999,6 +999,54 @@
         <item quantity="one">%1$d Lektion, %2$d vorbei</item>
         <item quantity="other">%1$d Lektionen, %2$d vorbei</item>
     </plurals>
+    <string name="urgency_today">heute</string>
+    <string name="urgency_tomorrow">morgen</string>
+    <plurals name="urgency_in_days">
+        <item quantity="one">in %1$d Tag</item>
+        <item quantity="other">in %1$d Tagen</item>
+    </plurals>
+    <plurals name="urgency_late">
+        <item quantity="one">%1$d Tag zu spät</item>
+        <item quantity="other">%1$d Tage zu spät</item>
+    </plurals>
+    <string name="hero_next_lesson">Nächste Lektion</string>
+    <string name="hero_tomorrow_first">Morgen zuerst</string>
+    <string name="hero_room">Raum</string>
+    <string name="hero_lesson_of">Lektion %1$d von %2$d</string>
+    <string name="hero_school_ends">Schluss %1$s</string>
+    <plurals name="hero_day_lessons">
+        <item quantity="one">%1$s %2$d Lektion</item>
+        <item quantity="other">%1$s %2$d Lektionen</item>
+    </plurals>
+    <string name="task_for_this_lesson">Hausaufgabe für diese Lektion</string>
+    <string name="note_for_next_lesson">Passt zur nächsten Lektion</string>
+    <string name="change_substitute_by">Vertretung durch %1$s</string>
+    <string name="change_substitute">Vertretung</string>
+    <string name="change_cancelled">%1$s fällt aus</string>
+    <string name="change_free">%1$d Min. frei</string>
+    <plurals name="teachers_absent">
+        <item quantity="one">%1$d Lehrperson abwesend</item>
+        <item quantity="other">%1$d Lehrpersonen abwesend</item>
+    </plurals>
+    <string name="teachers_absent_none">Keine Lehrperson abwesend</string>
+    <string name="tasks_and_exams">Aufgaben und Prüfungen</string>
+    <string name="exam_date_open">Datum offen</string>
+    <string name="mensa_on_day">Mensa %1$s</string>
+    <string name="mensa_tile_vegi">Vegi: %1$s</string>
+    <plurals name="mensa_tile_more">
+        <item quantity="one">+%1$d weiteres Menü</item>
+        <item quantity="other">+%1$d weitere Menüs</item>
+    </plurals>
+    <string name="mensa_tile_one_more">+1 %1$s</string>
+    <string name="commute_tile_platform">%1$s ab Gleis %2$s</string>
+    <string name="edit_just_now">gerade eben</string>
+    <string name="edit_minutes_ago">vor %1$d Min.</string>
+    <string name="edit_hours_ago">vor %1$d Std.</string>
+    <string name="edit_today_at">heute, %1$s</string>
+    <string name="edit_yesterday">gestern</string>
+    <string name="a11y_now_between">Jetzt, vor %1$s</string>
+    <string name="a11y_show_all_names">Alle Namen zeigen</string>
+    <string name="a11y_task_due">%1$s, %2$s, %3$s</string>
     <plurals name="entries_count">
         <item quantity="one">%1$d Eintrag</item>
         <item quantity="other">%1$d Einträge</item>
