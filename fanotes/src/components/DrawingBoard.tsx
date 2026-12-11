@@ -198,6 +198,7 @@ import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskA
 import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
+import { inkStampExtent } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
@@ -2191,6 +2192,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   viewPanRef.current = viewPan
   sourceHeightRef.current = sourceHeight
   sourceWidthRef.current = sourceWidth
+  /** The drawn box of a figure, symbol or graph stamp (one point drawn at a size); null for other strokes. */
+  const inkExtentOf = useCallback((stroke: InkStroke) => inkStampExtent(
+    stroke,
+    { width: sourceWidthRef.current, height: sourceHeightRef.current },
+    placedSymbolPaths(stroke),
+  ), [])
   const [revision, setRevision] = useState(0)
   const [transcriptRevision, setTranscriptRevision] = useState(0)
   const [isDirty, setIsDirty] = useState(false)
@@ -7702,7 +7709,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       selectionMovedRef.current = false
       selectedStrokeIndexesRef.current = loopIndexes
       setSelectionMode(false)
-      setSelectionRect(boundsOfInkIndexes(strokesRef.current, loopIndexes))
+      setSelectionRect(boundsOfInkIndexes(strokesRef.current, loopIndexes, inkExtentOf))
       return
     }
     if (selectionStartRef.current) {
@@ -7864,7 +7871,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!roomGrown) fitPageToInk()
     }
     scheduleRedraw()
-  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, flushPaintedLayoutGrow, inkMode, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
+  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
   replayPointerRef.current = { down: handlePointerDown, move: handlePointerMove, up: finishPointer }
 
   const readDraftingDisplay = useCallback((): DraftingDisplay => {
@@ -9876,6 +9883,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       },
       needsCoverage: (stroke: InkStroke) => inkStrokeNeedsMarkerCoverage(stroke),
       createCoverage: createMarkerCoverage,
+      extentOf: (stroke: InkStroke) => inkExtentOf(stroke),
     })
     if (!proxy) return false
     dragProxyRef.current = proxy
@@ -9884,7 +9892,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     scheduleInkDragProxy()
     return true
-  }, [scheduleInkDragProxy, settings.smoothing])
+  }, [inkExtentOf, scheduleInkDragProxy, settings.smoothing])
 
   const flushInkMove = useCallback(() => {
     if (inkMoveFrameRef.current !== null) {
@@ -9972,7 +9980,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         rect = { ...drag.origin, x: clamp(drag.origin.x + shift.dx), y: clamp(drag.origin.y + shift.dy, 0, 8) }
       } else if (drag.applied) {
         commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, indexes, drag.applied), true)
-        rect = boundsOfInkIndexes(strokesRef.current, indexes)
+        rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
       } else {
         committedCanvasDirtyRef.current = true
         scheduleRedraw()
@@ -9988,11 +9996,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (drag?.committed) {
       // The drag's frames only painted: save and re-index the finished ink once.
       bumpInkRevision()
-      const bounds = drag.kind === 'scale' ? boundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current) : null
+      const bounds = drag.kind === 'scale' ? boundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current, inkExtentOf) : null
       if (bounds) setSelectionRect(bounds)
     }
     fitPageToInk()
-  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, releaseInkDragProxy, scheduleRedraw])
+  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, releaseInkDragProxy, scheduleRedraw])
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -10311,7 +10319,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const selectAllInk = useCallback(() => {
     // Construction strokes of locked or hidden layers stay out, as with the lasso loop.
     const all = selectableIndexes(strokesRef.current, strokesRef.current.map((_, index) => index), layersRef.current, draftingSettingsRef.current.showConstruction)
-    const bounds = all.length ? boundsOfInkIndexes(strokesRef.current, all) : null
+    const bounds = all.length ? boundsOfInkIndexes(strokesRef.current, all, inkExtentOf) : null
     if (!bounds) return
     selectionOriginRef.current = null
     selectionMovedRef.current = false
@@ -10319,7 +10327,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(false)
     setSelectionPurpose('edit')
     setSelectionRect(bounds)
-  }, [])
+  }, [inkExtentOf])
 
   const beginSelectionRecognition = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
