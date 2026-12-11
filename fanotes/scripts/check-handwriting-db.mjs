@@ -58,13 +58,15 @@ try {
   let stderr = ''
   chromium.stderr.on('data', (chunk) => { stderr += chunk })
   const activePortFile = path.join(profile, 'DevToolsActivePort')
-  for (let attempt = 0; attempt < 100 && !fs.existsSync(activePortFile); attempt += 1) {
+  // A cold Chrome on a fresh CI runner (the first browser of the job) takes more than 5 s to open its debugging port:
+  // wait for the port file for up to 30 s, and stop at once if Chrome exited.
+  for (let attempt = 0; attempt < 600 && !fs.existsSync(activePortFile) && chromium.exitCode === null; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   assert.ok(fs.existsSync(activePortFile), `Chromium-Debugging wurde nicht bereit: ${stderr}`)
   const debugPort = fs.readFileSync(activePortFile, 'utf8').split(/\r?\n/u)[0]
   let page
-  for (let attempt = 0; attempt < 80 && !page; attempt += 1) {
+  for (let attempt = 0; attempt < 400 && !page; attempt += 1) {
     const pages = await fetch(`http://127.0.0.1:${debugPort}/json`).then((response) => response.json()).catch(() => [])
     page = pages.find((entry) => (
       entry.type === 'page'

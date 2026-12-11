@@ -48,6 +48,7 @@ const profile = createProfile('ai-menu-overlap-', { spellcheck: true, aiProvider
 fs.writeFileSync(path.join(profile.vault, 'Menues.md'), NOTE)
 fs.writeFileSync(path.join(profile.vault, 'Bio.md'), '# Bio\n\nText.\n')
 
+const MISSPELLED = 'laeuft'
 const MENUS = '.ai-actions-pill, .ai-actions-menu, .cm-spelling-menu, .cm-table-toolbar, .cm-touch-menu, .math-popover, .cm-tooltip:not(.cm-spelling-menu), .link-popover, .wiki-popover, [class*="popover"], [role="menu"]'
 /** Every visible floating menu/popover (outermost only) with its rect. */
 const recordMenus = (page) => page.evaluate((selector) => {
@@ -102,10 +103,12 @@ try {
   await page.waitForSelector('.cm-content', { timeout: 30_000 })
   await sleep(1500)
   // The dictionaries load a few seconds after the note opens (slow on CI); the spelling scenarios need the red mark on the word.
-  const zeleMarked = () => page.evaluate(() => [...document.querySelectorAll('.cm-spelling-error')].some((mark) => mark.textContent === 'Zele'))
+  // "Zele" was the misspelling here until the dictionaries started accepting it: the wait below then always ran its full
+  // 90 s and the spelling scenarios were skipped. "laeuft" (ae for ä) is marked.
+  const misspelledMarked = () => page.evaluate((word) => [...document.querySelectorAll('.cm-spelling-error')].some((mark) => mark.textContent === word), MISSPELLED)
   let spellingReady = false
-  try { await until(zeleMarked, 'the misspelled word is marked', 90_000, 500); spellingReady = true } catch { /* reported below */ }
-  if (!spellingReady) console.log('SKIP spelling scenarios: the dictionaries did not mark "Zele" within 90 s (the other scenarios still run)')
+  try { await until(misspelledMarked, 'the misspelled word is marked', 90_000, 500); spellingReady = true } catch { /* reported below */ }
+  if (!spellingReady) console.log(`SKIP spelling scenarios: the dictionaries did not mark "${MISSPELLED}" within 90 s (the other scenarios still run)`)
   const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
 
   const closeAll = async () => {
@@ -120,9 +123,9 @@ try {
     ['single click on a word', '.cm-content', 'schnell', 'click'],
     ['double click on a word', '.cm-content', 'schnell', 'dblclick'],
     ['right click on a word', '.cm-content', 'schnell', 'right'],
-    ['single click on a misspelled word', '.cm-content', 'Zele', 'click'],
-    ['double click on a misspelled word', '.cm-content', 'Zele', 'dblclick'],
-    ['right click on a misspelled word', '.cm-content', 'Zele', 'right'],
+    ['single click on a misspelled word', '.cm-content', MISSPELLED, 'click'],
+    ['double click on a misspelled word', '.cm-content', MISSPELLED, 'dblclick'],
+    ['right click on a misspelled word', '.cm-content', MISSPELLED, 'right'],
     ['double click in a table cell', '.cm-table', 'eins', 'dblclick'],
     ['right click in a table cell', '.cm-table', 'drei', 'right'],
     ['double click on a link', '.cm-content', 'Hyperlink', 'dblclick'],
@@ -134,9 +137,9 @@ try {
   ]
   const report = []
   for (const [name, scope, word, gesture] of scenarios) {
-    if (!spellingReady && word === 'Zele') { console.log(`SKIP ${name}: no spelling marks`); continue }
+    if (!spellingReady && word === MISSPELLED) { console.log(`SKIP ${name}: no spelling marks`); continue }
     await closeAll()
-    if (word === 'Zele') await until(zeleMarked, 'Zele is marked', 30_000, 300)
+    if (word === MISSPELLED) await until(misspelledMarked, `${MISSPELLED} is marked`, 30_000, 300)
     const point = await wordPoint(page, scope, word)
     if (!point) { ok(`${name}: word found`, false, word); continue }
     await page.mouse.move(point.x, point.y)
@@ -164,9 +167,9 @@ try {
   }
   // Merged entries: the spelling menu and the page menu hand over to the AI list instead of stacking it.
   const handOver = async (name, scope, word, hostSelector) => {
-    if (!spellingReady && word === 'Zele') { console.log(`SKIP ${name}: no spelling marks`); return }
+    if (!spellingReady && word === MISSPELLED) { console.log(`SKIP ${name}: no spelling marks`); return }
     await closeAll()
-    if (word === 'Zele') await until(zeleMarked, 'Zele is marked', 30_000, 300)
+    if (word === MISSPELLED) await until(misspelledMarked, `${MISSPELLED} is marked`, 30_000, 300)
     const point = await wordPoint(page, scope, word)
     await page.mouse.click(point.x, point.y, { button: 'right' })
     await page.waitForSelector(hostSelector, { timeout: 20_000 })
@@ -183,7 +186,7 @@ try {
     await page.keyboard.press('Escape'); await sleep(300)
     ok(`${name}: Escape closes the AI list`, (await page.locator('.ai-actions-menu').count()) === 0)
   }
-  await handOver('right click on a misspelled word, AI entry', '.cm-content', 'Zele', '.cm-spelling-menu')
+  await handOver('right click on a misspelled word, AI entry', '.cm-content', MISSPELLED, '.cm-spelling-menu')
   await handOver('right click on a word, AI entry', '.cm-content', 'schnell', '.pdf-picture-menu')
   fs.writeFileSync(path.join(shots, 'report.json'), JSON.stringify(report, null, 1))
 } finally {
