@@ -24,6 +24,7 @@ const fakeSchool = (school) => async (url, options = {}) => {
   const target = String(url)
   if ((options.method || 'GET') !== 'GET') throw new Error(`not read-only: ${options.method}`)
   school.calls.push(target)
+  school.methods.push(options.method || 'GET')
   if (school.gate) await school.gate
   const cookie = options.headers?.Cookie || ''
   if (target.endsWith('/index.php?pageid=1') && !cookie.includes('PHPSESSID=server-session')) return response(302, '', { location: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=synthetic' })
@@ -45,12 +46,12 @@ const call = async (runtime, guest, method, path, body) => {
   return { status, body: text ? JSON.parse(text) : null }
 }
 
-const setup = async (name, { readNow = true, microsoftOk = true, clock = '2026-12-09T09:00:00Z' } = {}) => {
+const setup = async (name, { readNow = true, microsoftOk = true, clock = '2026-12-09T09:00:00Z', extra = {} } = {}) => {
   const root = await mkdtemp(join(tmpdir(), name))
-  const school = { microsoftOk, gradesBroken: false, calls: [], gate: null }
+  const school = { microsoftOk, gradesBroken: false, calls: [], methods: [], gate: null }
   const state = { clock: Date.parse(clock), sent: [], web: [], logs: [] }
   const runtime = createSchulnetzRuntime({
-    root, key: randomBytes(32), autostart: false, spacingMs: 0, readNow,
+    root, key: randomBytes(32), autostart: false, spacingMs: 0, readNow, ...extra,
     fetch: fakeSchool(school),
     now: () => new Date(state.clock),
     log: (level, message) => state.logs.push(`${level} ${message}`),
@@ -258,4 +259,139 @@ test('the ask schedule', () => {
   assert.equal(healAskDue({ askedAt: new Date(day - HEAL_ASK_GAPS_MS[0]).toISOString(), asks: 1, nowMs: day }), false)
   assert.equal(healAskDue({ askedAt: new Date(day - 12 * 3_600_000).toISOString(), asks: 40, nowMs: day }), true, 'the gap stops growing at 12 hours')
   assert.equal(healAskDue({ askedAt: new Date(day + 60_000).toISOString(), asks: 3, nowMs: day }), true, 'a clock that went back never blocks it')
+})
+
+test('a failed read after a fine link shows in /status and keeps the last read time', async () => {
+  const { root, runtime, guest, state, school, link, snapshot } = await setup('read-failed-status-')
+  try {
+    assert.equal((await runtime.pollAccount(guest.accountId)).gradesOk, true)
+    const goodAt = (await link()).lastPollAt
+    assert.equal((await link()).lastError, '')
+    state.clock += 10 * 60_000
+    school.gradesBroken = true
+    assert.equal((await runtime.pollAccount(guest.accountId)).failed, true)
+    const status = await call(runtime, guest, 'GET', '/status')
+    assert.match(status.body.lastError, /^Schulnetz: \S+/u)
+    assert.equal(status.body.lastError, (await snapshot()).readErrors[0])
+    assert.equal(status.body.lastPollAt, goodAt)
+    assert.equal((await link()).needsReauth, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a sign-in retry that succeeds but whose read fails keeps the reauth state until a read works', async () => {
+  const { root, runtime, guest, state, school, link, writeLink } = await setup('read-failed-reauth-', { clock: '2026-12-09T06:00:00Z' })
+  try {
+    assert.equal((await runtime.pollAccount(guest.accountId)).gradesOk, true)
+    const stuck = await link()
+    const askedAt = new Date(state.clock).toISOString()
+    Object.assign(stuck, { needsReauth: true, loginPushSent: true, healAskedAt: askedAt, healAsks: 1, signInRetryAt: new Date(state.clock - 3_600_000).toISOString(), serverSession: null, lastError: 'microsoft' })
+    await writeLink(stuck)
+    state.clock += 60_000
+    school.gradesBroken = true
+    assert.equal((await runtime.pollAccount(guest.accountId)).failed, true)
+    const kept = await link()
+    assert.match(kept.lastError, /^Schulnetz: /u)
+    assert.equal(kept.needsReauth, true)
+    assert.equal(kept.loginPushSent, true)
+    assert.equal(kept.healAskedAt, askedAt)
+    assert.equal(kept.healAsks, 1)
+    // The next successful read clears all of it.
+    school.gradesBroken = false
+    state.clock += 3_600_000
+    assert.equal((await runtime.pollAccount(guest.accountId)).gradesOk, true)
+    const healed = await link()
+    assert.equal(healed.lastError, '')
+    assert.equal(healed.needsReauth, false)
+    assert.equal(healed.loginPushSent, false)
+    assert.equal(healed.healAskedAt, undefined)
+    assert.equal(healed.healAsks, undefined)
+    assert.equal(healed.signInRetryAt, undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/** Three linked accounts on one runtime whose fake Schulnetz blocks every request until released. */
+const gatedSetup = async (name, extra) => {
+  const ctx = await setup(name, { extra })
+  const guests = [ctx.guest]
+  for (const address of ['203.0.113.82', '203.0.113.83']) {
+    const guest = await ctx.runtime.createGuest(address)
+    await ctx.runtime.linkAccount(guest.accountId, { mode: 'web', baseUrl: BASE, deviceId: DEVICE, userAgent: 'KantiTest', ssoCookies: { 'login.microsoftonline.com': 'ESTSAUTHPERSISTENT=synthetic-old' } })
+    guests.push(guest)
+  }
+  return { ...ctx, guests }
+}
+const settle = () => new Promise((done) => setTimeout(done, 40))
+const pagesRead = (school) => school.calls.filter((url) => url.includes('pageid=21311')).length
+
+test('pull-to-refresh reads are capped globally: at most the limit in flight, the rest answer busy without a request', async () => {
+  const { root, runtime, guests, school } = await gatedSetup('read-gate-busy-', { readNowLimit: 2, readNowWaitMs: 30 })
+  try {
+    let release
+    school.gate = new Promise((done) => { release = done })
+    const pulls = guests.map((guest) => call(runtime, guest, 'POST', '/refresh', {}))
+    await settle()
+    const callsWhileBlocked = school.calls.length
+    release()
+    school.gate = null
+    const answers = await Promise.all(pulls)
+    const busy = answers.filter((item) => item.body.busy === true)
+    assert.equal(busy.length, 1)
+    assert.equal(busy[0].status, 200)
+    assert.equal(busy[0].body.ok, false)
+    assert.equal(busy[0].body.read, false)
+    const done = answers.filter((item) => item.body.busy === false)
+    assert.equal(done.length, 2)
+    assert.ok(done.every((item) => item.body.ok === true && item.body.read === true))
+    assert.ok(callsWhileBlocked > 0)
+    // Only two accounts reached Schulnetz.
+    assert.equal(pagesRead(school), 2)
+    assert.ok(school.methods.every((method) => method === 'GET'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a pull that waits long enough reads after a slot frees', async () => {
+  const { root, runtime, guests, school } = await gatedSetup('read-gate-wait-', { readNowLimit: 2, readNowWaitMs: 5_000 })
+  try {
+    let release
+    school.gate = new Promise((done) => { release = done })
+    const pulls = guests.map((guest) => call(runtime, guest, 'POST', '/refresh', {}))
+    await settle()
+    release()
+    school.gate = null
+    const answers = await Promise.all(pulls)
+    assert.ok(answers.every((item) => item.body.busy === false && item.body.ok === true && item.body.read === true))
+    assert.equal(pagesRead(school), 3)
+    assert.ok(school.methods.every((method) => method === 'GET'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a fresh account answers at once while every slot is busy', async () => {
+  const { root, runtime, guests, school, state } = await gatedSetup('read-gate-fresh-', { readNowLimit: 1, readNowWaitMs: 5_000 })
+  try {
+    assert.equal((await runtime.pollAccount(guests[2].accountId)).gradesOk, true)
+    state.clock += READ_NOW_FRESH_MS - 1_000
+    let release
+    school.gate = new Promise((done) => { release = done })
+    const slow = call(runtime, guests[0], 'POST', '/refresh', {})
+    await settle()
+    const quiet = school.calls.length
+    const fresh = await call(runtime, guests[2], 'POST', '/refresh', {})
+    assert.equal(fresh.body.ok, true)
+    assert.equal(fresh.body.read, false)
+    assert.equal(fresh.body.busy, false)
+    assert.equal(school.calls.length, quiet, 'no Schulnetz request for the fresh answer')
+    release()
+    school.gate = null
+    assert.equal((await slow).body.read, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
