@@ -260,9 +260,50 @@ export async function htmlFileToMarkdown(
     }
   }))
   markdown = markdown.replace(/@@FANOTESHTMLIMG(\d+)@@/gu, (_, index: string) => replacements[Number(index)] ?? '')
-  // FaNotes shows a picture when it stands on its own line: a picture inside a paragraph gets one.
+  return pullPicturesOntoOwnLines(markdown)
+}
+
+const PICTURE_UNIT = /\[!\[[^\]]*\]\([^)]+\)\]\([^)]*\)|!\[[^\]]*\]\([^)]+\)/gu
+
+// A picture is only safe to move onto its own line when it is not inside link text or emphasis.
+function pictureIsSafeToSplit(before: string): boolean {
+  const text = before.replace(/\\./gu, '')
+  let depth = 0
+  for (const char of text) {
+    if (char === '[') depth += 1
+    else if (char === ']') depth = Math.max(0, depth - 1)
+  }
+  if (depth > 0) return false
+  const pairs = (marker: string) => text.split(marker).length - 1
+  if (pairs('**') % 2 || pairs('__') % 2 || pairs('~~') % 2) return false
+  const singles = text.replace(/\*\*/gu, '').split('*').length - 1
+  return singles % 2 === 0
+}
+
+// FaNotes shows a picture when it stands on its own line: a picture inside a paragraph gets one.
+// A linked picture [![..](..)](..) moves as one unit; pictures inside a link or emphasis stay where they are.
+export function pullPicturesOntoOwnLines(markdown: string): string {
   return markdown.split('\n').flatMap((line) => {
-    if (!/!\[[^\]]*\]\([^)]+\)/u.test(line) || /^\s*(?:[-+*>|]|\d+[.)])/u.test(line) || /^\s*!\[[^\]]*\]\([^)]+\)\s*$/u.test(line)) return [line]
-    return line.split(/(!\[[^\]]*\]\([^)]+\))/u).map((part) => part.trim()).filter(Boolean).flatMap((part, index) => (index ? ['', part] : [part]))
+    if (!/!\[[^\]]*\]\([^)]+\)/u.test(line) || /^\s*(?:[-+*>|]|\d+[.)])/u.test(line)) return [line]
+    const parts: string[] = []
+    let text = ''
+    let last = 0
+    for (const match of line.matchAll(PICTURE_UNIT)) {
+      const start = match.index ?? 0
+      const nextChar = line[start + match[0].length] ?? ''
+      const prefix = line.slice(0, start)
+      const before = prefix.replace(PICTURE_UNIT, '')
+      const glued = /[*_~]/u.test(nextChar) && /[*_~]$/u.test(prefix)
+      text += line.slice(last, start)
+      last = start + match[0].length
+      if (!glued && pictureIsSafeToSplit(before)) {
+        parts.push(text, match[0])
+        text = ''
+      } else text += match[0]
+    }
+    text += line.slice(last)
+    parts.push(text)
+    const pieces = parts.map((part) => part.trim()).filter(Boolean)
+    return pieces.length <= 1 ? [line] : pieces.flatMap((part, index) => (index ? ['', part] : [part]))
   }).join('\n').replace(/\n{3,}/gu, '\n\n').trim()
 }

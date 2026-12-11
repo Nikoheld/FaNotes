@@ -219,9 +219,12 @@ export class FanoteMigrationController {
   /** When the running automatic pass began (0: none), see `maybeStart`. */
   private passSince = 0
 
-  /** How old a known account state may be for a step that must not act on one from before this pass. */
-  private passViewAge() {
-    return this.passSince ? Math.max(0, Date.now() - this.passSince) : 0
+  /**
+   * For a step that must not act on an account state from before this pass: accept one fetched since the pass began
+   * (by moment, not by age: an age of 0 ms, a pass within one millisecond, would ask again). No pass: ask.
+   */
+  private passView() {
+    return this.passSince ? { fetchedSince: this.passSince } : { maxAgeMs: 0 }
   }
 
   async refresh() {
@@ -258,7 +261,7 @@ export class FanoteMigrationController {
         else if (mode === 'synced' && this.engine) {
           // Asked at most once a minute (the engine's archive gate shares the answer); a forced refresh asks again,
           // unless this automatic pass already did.
-          const view = await this.engine.fanoteFormatState({ maxAgeMs: force ? this.passViewAge() : POLICY_MAX_AGE_MS })
+          const view = await this.engine.fanoteFormatState(force ? this.passView() : { maxAgeMs: POLICY_MAX_AGE_MS })
           this.set({ server: view })
           if (view.state !== 'converted') policy = { archives: false, excluded: [] }
           else {
@@ -409,7 +412,7 @@ export class FanoteMigrationController {
   private async convertSynced(host: FanoteConvertHostApi) {
     if (!this.engine) throw new Error('Nicht angemeldet.')
     // An automatic start uses the state its pass fetched (never one from before it); a request of the user asks again.
-    let view = await this.engine.fanoteFormatState({ maxAgeMs: this.explicit ? 0 : this.passViewAge() })
+    let view = await this.engine.fanoteFormatState(this.explicit ? { maxAgeMs: 0 } : this.passView())
     this.set({ server: view })
     if (view.state === 'converted') {
       const converted = await this.stragglers(host)

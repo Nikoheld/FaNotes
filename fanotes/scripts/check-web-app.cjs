@@ -70,11 +70,16 @@ const server = http.createServer((request, response) => {
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
-async function connect(port, child) {
-  const deadline = Date.now() + timeoutMs
+// Chromium picks a free debugging port itself (--remote-debugging-port=0) and writes it to DevToolsActivePort in the
+// profile: no port guessed from a random range that something else may hold (the old way timed out on CI, 2026-12-11).
+// The deadline only bounds a browser that never comes up; its stderr is part of the error then.
+async function connect(child, stderr) {
+  const deadline = Date.now() + 90_000
+  const activePort = path.join(profile, 'DevToolsActivePort')
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Chromium wurde mit Code ${child.exitCode} beendet.`)
+    if (child.exitCode !== null) throw new Error(`Chromium wurde mit Code ${child.exitCode} beendet: ${stderr().slice(-600)}`)
     try {
+      const port = Number(fs.readFileSync(activePort, 'utf8').split('\n')[0])
       const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
       const page = pages.find((candidate) => candidate.type === 'page')
       if (page?.webSocketDebuggerUrl) {
@@ -88,7 +93,7 @@ async function connect(port, child) {
     } catch {}
     await wait(40)
   }
-  throw new Error('Chromium-Debugging wurde nicht rechtzeitig verfügbar.')
+  throw new Error(`Chromium-Debugging wurde nicht rechtzeitig verfügbar: ${stderr().slice(-600)}`)
 }
 
 function createCdp(socket) {
@@ -202,15 +207,17 @@ void (async () => {
   }
   if (!externalUrl) await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const targetUrl = externalUrl || `http://127.0.0.1:${server.address().port}/notes/`
-  const debugPort = 20_000 + Math.floor(Math.random() * 20_000)
+  fs.rmSync(path.join(profile, 'DevToolsActivePort'), { force: true })
   const chromium = spawn(process.env.FANOTES_CHROMIUM || '/usr/bin/chromium', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--lang=de-CH', '--accept-lang=de-CH,de',
-    `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, targetUrl,
-  ], { stdio: ['ignore', 'ignore', 'ignore'] })
+    `--user-data-dir=${profile}`, '--remote-debugging-port=0', targetUrl,
+  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let chromiumStderr = ''
+  chromium.stderr.on('data', (chunk) => { chromiumStderr = (chromiumStderr + chunk).slice(-4000) })
   let socket
   try {
-    socket = await connect(debugPort, chromium)
+    socket = await connect(chromium, () => chromiumStderr)
     const cdp = createCdp(socket)
     const errors = []
     cdp.onEvent((message) => {

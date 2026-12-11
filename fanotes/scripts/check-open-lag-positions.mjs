@@ -235,9 +235,9 @@ const noteFiles = async () => {
 // before the files are compared, or a position written on open would not be in the archive yet.
 const settlePacks = () => (archivesMode ? sleep(13_000) : Promise.resolve())
 
-const port = 19_300 + Math.floor(Math.random() * 600)
-const inspectPort = port + 1000
-const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, `--inspect=${inspectPort}`, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+// Both ports are picked by Electron (0) and read from what it prints: a port guessed from a fixed range could still be
+// held by the app of the step before (CI 2026-12-11, the archives-mode step: "Electron did not open a debugging port").
+const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, '--inspect=0', root, '--remote-debugging-port=0', '--no-sandbox'], {
   env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: true,
@@ -245,6 +245,9 @@ const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, `--
 let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
+const printedPort = (pattern) => Number(pattern.exec(output)?.[1]) || null
+let port = null
+let inspectPort = null
 // A short description of what an unwanted write changed.
 const whatChanged = (beforeText, afterText) => {
   const { parseFamd } = require('../electron/famd.cjs')
@@ -349,7 +352,12 @@ const installSampler = () => {
   requestAnimationFrame(tick)
 }
 
-// Runs in the page: the red ink in a screenshot of the view (PNG data URL), in client px.
+// Runs in the page: the red ink in a screenshot of the view (PNG data URL), in client px. Besides the whole picture, the
+// ink of each page box on its own (`regions`: a PDF page, a blank side page next to it, else the sheet): Blatt.pdf
+// has one stroke on its page and one on its side page, and the extremes of its bounding box come from different
+// strokes. One centroid over both moved 2 px (CI 2026-12-11, 885 vs 883, same box) when one stroke's antialiased
+// edge had ~1 % more pixels, a weight shift between two strokes that stayed put. Per region each stroke's own place
+// is compared, at the same 1.5 px, and a stroke that is missing from its page is caught even when the box stays.
 const inkFromShot = async ({ shot, scale }) => {
   const view = document.querySelector('.paper-view')
   if (!view) return null
@@ -363,13 +371,22 @@ const inkFromShot = async ({ shot, scale }) => {
   context.drawImage(image, 0, 0)
   const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
   const box = view.getBoundingClientRect()
-  let minX = Infinity
-  let maxX = -Infinity
-  let minY = Infinity
-  let maxY = -Infinity
-  let count = 0
-  let sumX = 0
-  let sumY = 0
+  const boxes = [...view.querySelectorAll('[data-pdf-page], [data-pdf-side-page]')].map((node) => ({
+    key: node.hasAttribute('data-pdf-side-page') ? `side ${node.getAttribute('data-pdf-side-page')}` : `page ${node.getAttribute('data-pdf-page')}`,
+    rect: node.getBoundingClientRect(),
+  }))
+  const tally = () => ({ minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, count: 0, sumX: 0, sumY: 0 })
+  const add = (entry, cx, cy) => {
+    entry.count += 1
+    entry.sumX += cx
+    entry.sumY += cy
+    if (cx < entry.minX) entry.minX = cx
+    if (cx > entry.maxX) entry.maxX = cx
+    if (cy < entry.minY) entry.minY = cy
+    if (cy > entry.maxY) entry.maxY = cy
+  }
+  const all = tally()
+  const regions = new Map()
   for (let y = 0; y < canvas.height; y += 1) {
     for (let x = 0; x < canvas.width; x += 1) {
       const at = (y * canvas.width + x) * 4
@@ -380,17 +397,16 @@ const inkFromShot = async ({ shot, scale }) => {
       const cx = x / scale
       const cy = y / scale
       if (cx < box.left || cx > box.right || cy < box.top || cy > box.bottom) continue
-      count += 1
-      sumX += cx
-      sumY += cy
-      if (cx < minX) minX = cx
-      if (cx > maxX) maxX = cx
-      if (cy < minY) minY = cy
-      if (cy > maxY) maxY = cy
+      add(all, cx, cy)
+      const key = boxes.find(({ rect }) => cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom)?.key ?? 'sheet'
+      if (!regions.has(key)) regions.set(key, tally())
+      add(regions.get(key), cx, cy)
     }
   }
-  if (count < 20) return null
-  return { minX: Math.round(minX), maxX: Math.round(maxX), minY: Math.round(minY), maxY: Math.round(maxY), count, cx: Math.round(sumX / count), cy: Math.round(sumY / count) }
+  const summary = (entry) => ({ minX: Math.round(entry.minX), maxX: Math.round(entry.maxX), minY: Math.round(entry.minY), maxY: Math.round(entry.maxY), count: entry.count, cx: Math.round(entry.sumX / entry.count), cy: Math.round(entry.sumY / entry.count) })
+  if (all.count < 20) return null
+  // A few stray pixels (an antialiased fringe of a neighbour's box) are no stroke of their own.
+  return { ...summary(all), regions: Object.fromEntries([...regions].filter(([, entry]) => entry.count >= 20).map(([key, entry]) => [key, summary(entry)])) }
 }
 
 // A busy main process (sync, indexing, a big PDF): every read the renderer asks for answers late, in any order.
@@ -448,10 +464,12 @@ const report = (label, pass, detail = '') => {
 }
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    port ??= printedPort(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
+    inspectPort ??= printedPort(/Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
+    if (port && inspectPort) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) } } else await sleep(250)
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
-  assert.ok(browser, 'Electron did not open a debugging port')
+  assert.ok(browser, `Electron did not open a debugging port: ${output.slice(-600)}`)
   let page = null
   for (let tries = 0; tries < 120 && !page; tries += 1) {
     page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => !/^devtools|ocr-host|recognition\.html|fanotes-note-export/u.test(candidate.url())) ?? null
@@ -638,6 +656,9 @@ try {
     baseline[file] = await settledPlaces(file, `calm ${file}`)
     report(`calm ${file}: ink and every placed item shown`, Boolean(baseline[file]?.ink) && Object.keys(baseline[file].fields).length > 0,
       JSON.stringify(baseline[file]).slice(0, 300))
+    // The per-page ink comparison needs the page boxes to be found: a PDF's ink sits on its pages, a note's on its sheet.
+    const regions = Object.keys(baseline[file]?.ink?.regions ?? {})
+    report(`calm ${file}: ink measured per page box (${regions.join(', ')})`, file.endsWith('.pdf') ? regions.some((key) => key.startsWith('page ')) : regions.length > 0)
   }
   // The heavy note is opened by the lagged sequences even when it is not checked itself: open it calmly once too.
   for (const name of Object.keys(famdNotes)) {
@@ -702,11 +723,18 @@ try {
     else if (base.ink) {
       const ink = places.ink
       const b = base.ink
-      const moved = { minX: x(ink.minX), maxX: x(ink.maxX), minY: y(ink.minY), maxY: y(ink.maxY), cx: x(ink.cx), cy: y(ink.cy) }
-      if (!near(moved.minX, b.minX, 1.5) || !near(moved.maxX, b.maxX, 1.5) || !near(moved.minY, b.minY, 1.5) || !near(moved.maxY, b.maxY, 1.5)
-        || !near(moved.cx, b.cx, 1.5) || !near(moved.cy, b.cy, 1.5)) {
-        wrong.push(`ink ${JSON.stringify(moved)} vs ${JSON.stringify(b)}`)
+      const moved = (part) => ({ minX: x(part.minX), maxX: x(part.maxX), minY: y(part.minY), maxY: y(part.maxY), count: part.count, cx: x(part.cx), cy: y(part.cy) })
+      const off = (now, was) => !near(now.minX, was.minX, 1.5) || !near(now.maxX, was.maxX, 1.5) || !near(now.minY, was.minY, 1.5) || !near(now.maxY, was.maxY, 1.5)
+        || !near(now.cx, was.cx, 1.5) || !near(now.cy, was.cy, 1.5)
+      // The whole picture's box, then every page box's ink on its own: its box and its centroid (see inkFromShot).
+      const whole = moved(ink)
+      if (off({ ...whole, cx: b.cx, cy: b.cy }, b)) wrong.push(`ink ${JSON.stringify(whole)} vs ${JSON.stringify({ ...b, regions: undefined })}`)
+      for (const [key, was] of Object.entries(b.regions ?? {})) {
+        const part = ink.regions?.[key]
+        if (!part) { wrong.push(`ink on ${key} missing (${JSON.stringify(was)})`); continue }
+        if (off(moved(part), was)) wrong.push(`ink on ${key} ${JSON.stringify(moved(part))} vs ${JSON.stringify(was)}`)
       }
+      for (const key of Object.keys(ink.regions ?? {})) if (!b.regions?.[key]) wrong.push(`ink on ${key} that the calm open did not show (${JSON.stringify(ink.regions[key])})`)
     }
     report(label, wrong.length === 0, wrong.join('; '))
   }

@@ -52,6 +52,8 @@ const isFanoteName = (value) => typeof value === 'string' && value.toLowerCase()
 function pathFromArgument(argument, cwd, accepts = isFanoteName) {
   if (typeof argument !== 'string' || argument.length === 0 || argument.length > 4096 || argument.includes('\0')) return ''
   let value = argument.trim().replace(/^(["'])(.*)\1$/u, '$2')
+  // A URL (https://x/a.html, fanotes://...) is not a file; only file:// is turned into a path.
+  if (/^[a-z][a-z0-9+.-]+:\/\//iu.test(value) && !/^file:\/\//iu.test(value)) return ''
   if (/^file:\/\//iu.test(value)) {
     try { value = fileURLToPath(value) } catch { return '' }
   }

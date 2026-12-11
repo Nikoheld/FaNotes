@@ -3342,6 +3342,7 @@
   "ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.": "ExpressKeys that only the Wacom driver sees are still set in Wacom Center.",
   "Externe Fassung laden": "Load the external version",
   "Externe Inhalte blockiert": "External content blocked",
+  "Externe Inhalte nicht geladen: {p1}": "External items not loaded: {p1}",
   "Externe Ordner bleiben auf diesem Gerät und werden nicht synchronisiert.": "External folders stay on this device and are not synchronized.",
   "Fach": "Subject",
   "Fach auf oberster Ebene anlegen": "Create a subject at the top level",

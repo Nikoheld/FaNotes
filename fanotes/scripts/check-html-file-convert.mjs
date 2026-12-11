@@ -112,7 +112,18 @@ try {
   await test('launch arguments: .html/.htm paths (plain, file://, relative), options and other files ignored', () => {
     const open = require('../electron/fanote-open.cjs')
     assert.deepEqual(open.parseHtmlLaunchArguments(['/opt/fanotes', '--ozone-platform=x11', 'a b.html', 'file:///tmp/x%20y.HTM', 'n.fanote', 'x.md', '/t/.html'], { cwd: '/home/u' }), ['/home/u/a b.html', '/tmp/x y.HTM'])
+    assert.deepEqual(open.parseHtmlLaunchArguments(['https://x/a.html', 'http://x/b.htm', 'ftp://x/c.html', '/t/ok.html'], { cwd: '/home/u' }), ['/t/ok.html'], 'URLs are not files')
     assert.deepEqual(open.parseLaunchArguments(['a.html']).open, [], 'a page is never taken for a .fanote note')
+  })
+
+  await test('pictures inside a link or emphasis are never cut apart; a linked picture moves as one unit', async () => {
+    const api = { storeImage: async () => ({ relativePath: 'a.png' }) }
+    const convert = (html) => htmlFileToMarkdown(html, 'Kurs.html', api, null)
+    assert.equal(await convert('<p><a href="https://x/"><img src="a.png" alt="Logo"/></a></p>'), '[![Logo](/a.png)](https://x/)')
+    assert.equal(await convert('<p>Vor <a href="https://x/"><img src="a.png" alt="Logo"/></a> nach</p>'), 'Vor\n\n[![Logo](/a.png)](https://x/)\n\nnach')
+    assert.equal(await convert('<p>Hello <b><img src="a.png" alt="x"/></b> world</p>'), 'Hello **![x](/a.png)** world')
+    assert.equal(await convert('<p><a href="https://x/">Text <img src="a.png" alt="x"/> mehr</a></p>'), '[Text ![x](/a.png) mehr](https://x/)')
+    assert.equal(await convert('<p>Vor <img src="a.png" alt="x"/> nach</p>'), 'Vor\n\n![x](/a.png)\n\nnach')
   })
 
   await test('page bytes: the declared charset is honoured, UTF-8 and BOMs as for text files', () => {

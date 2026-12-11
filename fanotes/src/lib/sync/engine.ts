@@ -924,13 +924,16 @@ export class SyncEngine {
    * The account's migration state. Goes through this engine's API, so it carries the capability header. Callers that
    * ask often (the new-note policy, the archive gate, the sweeps) pass `maxAgeMs` and get the last answer while it is
    * that young; everyone shares the request in flight, so one sync cycle asks the server once, not once per caller.
-   * A 401 signs out (see `sessionRejected`).
+   * A 401 signs out (see `sessionRejected`). `fetchedSince` (a Date.now() value) accepts the last answer when it arrived
+   * at or after that moment: a pass that began, fetched and moved on within one millisecond must not ask again.
    */
-  async fanoteFormatState(options: { maxAgeMs?: number } = {}): Promise<FanoteFormatView> {
+  async fanoteFormatState(options: { maxAgeMs?: number; fetchedSince?: number } = {}): Promise<FanoteFormatView> {
     const session = this.session
     if (!session) throw new Error('Nicht angemeldet.')
     const maxAgeMs = options.maxAgeMs ?? 0
     if (maxAgeMs > 0 && this.fanoteView && Date.now() - this.fanoteViewAt <= maxAgeMs) return this.fanoteView
+    const since = options.fetchedSince ?? 0
+    if (since > 0 && this.fanoteView && this.fanoteViewAt >= since) return this.fanoteView
     if (this.fanoteViewRequest?.session === session) return this.fanoteViewRequest.promise
     const request = { session, promise: null as unknown as Promise<FanoteFormatView> }
     request.promise = (async () => {
