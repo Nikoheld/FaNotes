@@ -115,7 +115,7 @@ try {
   ok('"Einmal laden" shows the remote picture', Boolean(reloaded))
   ok('only the picture and the stylesheet were requested', JSON.stringify([...hits].sort()) === JSON.stringify(['/missing.png', '/remote.css', '/remote.png']), JSON.stringify(hits))
 
-  ok('an item that failed to load leaves a notice with the count', await page.locator('.html-file-blocked', { hasText: '1 externe Inhalte konnten nicht geladen werden' }).isVisible())
+  ok('an item that failed to load leaves a notice with the count', await page.locator('.html-file-blocked', { hasText: 'Externe Inhalte nicht geladen: 1' }).isVisible())
 
   // "Als Notiz übernehmen": a Markdown note next to the page, never over Seite.md.
   await page.locator('.html-file-action', { hasText: 'Als Notiz übernehmen' }).click()
