@@ -232,9 +232,52 @@ export const parseDeskSettings = (text: string | null): DeskSettings => {
 const HOMEWORK_START = '<!-- fanotes-homework-v1'
 const MARKER_END = '-->'
 
+/** `lesson` of a task (desktop contract): start is `YYYY-MM-DDTHH:mm` in Europe/Zurich wall time, key is opaque. */
+export interface HomeworkLesson { subject: string; start: string; key?: string }
 export interface HomeworkTask {
   id: string; title: string; notes: string; subject: string; dueDate: string | null; dueTime: string | null
   done: boolean; kind: 'homework' | 'appointment'; priority: 'normal' | 'high'; createdAt: string; updatedAt: string
+  /** Null or absent when the task has no (usable) lesson. */
+  lesson?: HomeworkLesson | null
+  /** Fields this app does not know (written by a newer client), kept and written back after the known ones. */
+  extra?: Record<string, unknown>
+}
+
+const HOMEWORK_KNOWN_FIELDS = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'createdAt', 'updatedAt'])
+
+/** The lesson of a task object, or null when it is not an object with a string subject, a valid start and an optional string key. */
+export const parseLesson = (value: unknown): HomeworkLesson | null => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (typeof raw.subject !== 'string' || !raw.subject.trim() || raw.subject.length > 80) return null
+  if (typeof raw.start !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(raw.start)) return null
+  if (raw.key === undefined || raw.key === null) return { subject: raw.subject, start: raw.start }
+  if (typeof raw.key !== 'string' || raw.key.length > 200) return null
+  return { subject: raw.subject, start: raw.start, key: raw.key }
+}
+
+/** Everything of a task object the app does not model; a malformed `lesson` stays in it untouched. */
+const extraFields = (item: Record<string, Json>, lesson: HomeworkLesson | null): Record<string, unknown> => {
+  const extra: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(item)) {
+    if (HOMEWORK_KNOWN_FIELDS.has(key) || (key === 'lesson' && lesson) || key === '__proto__') continue
+    extra[key] = value
+  }
+  return extra
+}
+
+/** JSON for the comment block: ">" can only occur inside a string, so \u003e keeps "-->" out of the file. */
+const kjson = (value: unknown): string => (JSON.stringify(value) ?? 'null').replace(/>/gu, '\\u003e')
+
+/** The fields after `updatedAt` of a task object: lesson (contract order) and the unknown fields. */
+const taskTail = (task: HomeworkTask): string => {
+  let out = ''
+  if (task.lesson) out += `,"lesson":{"subject":${kq(task.lesson.subject)},"start":${kq(task.lesson.start)}${task.lesson.key === undefined ? '' : `,"key":${kq(task.lesson.key)}`}}`
+  for (const [key, value] of Object.entries(task.extra ?? {})) {
+    if (HOMEWORK_KNOWN_FIELDS.has(key) || (key === 'lesson' && task.lesson)) continue
+    out += `,${kq(key)}:${kjson(value)}`
+  }
+  return out
 }
 export interface HomeworkDocument { tasks: HomeworkTask[]; publishedIds: string[] }
 
@@ -263,6 +306,8 @@ export const loadHomework = (markdown: string | null): HomeworkDocument | null =
     if (!title) return []
     const dueDate = str(item.dueDate)
     const dueTime = str(item.dueTime)
+    const lesson = parseLesson(item.lesson)
+    const extra = extraFields(item, lesson)
     return [{
       id: (str(item.id) ?? '').trim().slice(0, 80) || newId(),
       title: title.slice(0, 240),
@@ -275,6 +320,8 @@ export const loadHomework = (markdown: string | null): HomeworkDocument | null =
       priority: item.priority === 'high' ? 'high' : 'normal',
       createdAt: str(item.createdAt) ?? '',
       updatedAt: str(item.updatedAt) ?? '',
+      ...(lesson ? { lesson } : {}),
+      ...(Object.keys(extra).length ? { extra } : {}),
     }]
   })
   return { tasks, publishedIds: list(root.publishedIds).filter((item): item is string => typeof item === 'string') }
@@ -294,7 +341,7 @@ export const kq = (value: string) => `"${value.replace(/[\\">\u0000-\u001f\u2028
 })}"`
 
 export const serializeHomework = (document: HomeworkDocument): string => {
-  const tasks = document.tasks.map((task) => `{"id":${kq(task.id)},"title":${kq(task.title)},"notes":${kq(task.notes)},"subject":${kq(task.subject)},"dueDate":${task.dueDate ? kq(task.dueDate) : 'null'},"dueTime":${task.dueTime ? kq(task.dueTime) : 'null'},"done":${task.done},"kind":${kq(task.kind)},"priority":${kq(task.priority)},"createdAt":${kq(task.createdAt)},"updatedAt":${kq(task.updatedAt)}}`).join(',\n')
+  const tasks = document.tasks.map((task) => `{"id":${kq(task.id)},"title":${kq(task.title)},"notes":${kq(task.notes)},"subject":${kq(task.subject)},"dueDate":${task.dueDate ? kq(task.dueDate) : 'null'},"dueTime":${task.dueTime ? kq(task.dueTime) : 'null'},"done":${task.done},"kind":${kq(task.kind)},"priority":${kq(task.priority)},"createdAt":${kq(task.createdAt)},"updatedAt":${kq(task.updatedAt)}${taskTail(task)}}`).join(',\n')
   const published = document.publishedIds.length ? `,"publishedIds":[${document.publishedIds.map(kq).join(',')}]` : ''
   return `# Hausaufgaben
 
