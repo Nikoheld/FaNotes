@@ -5,7 +5,7 @@ import type { SchoolAlert, SchoolAlertKind, SchoolNotifyPrefs } from './types'
 export type SchoolNotification = {
   title: string
   body: string
-  /** Where a click goes: 'grades' opens the grade list, 'calendar:YYYY-MM-DD' the calendar on that day. */
+  /** Where a click goes: 'grades' opens the grade list, 'calendar:YYYY-MM-DD' the calendar on that day, 'kanti:<section>' the Kanti+ tab. */
   target: string
   tag: string
 }
@@ -86,4 +86,27 @@ export const notificationsFor = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs
     else for (const alert of list) result.push(single(alert, prefs))
   }
   return result
+}
+
+/**
+ * One notification for everything a catch-up found (the desktop was closed for hours; the phone already showed each
+ * change). Counts per family, no subject and no grade value; a click opens the Kanti+ tab. Null when nothing is allowed.
+ */
+export const catchUpNotification = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs, sinceMs: number): SchoolNotification | null => {
+  const shown = allowedAlerts(alerts, prefs)
+  if (!shown.length) return null
+  const count = (family: 'grades' | 'timetable' | 'exams') => shown.filter((alert) => prefOf(alert.kind) === family).length
+  const parts = [
+    count('grades') ? fill(uiText('{n} Noten', '{n} grades'), { n: String(count('grades')) }) : '',
+    count('timetable') ? fill(uiText('{n} Stundenplanänderungen', '{n} timetable changes'), { n: String(count('timetable')) }) : '',
+    count('exams') ? fill(uiText('{n} Prüfungen', '{n} exams'), { n: String(count('exams')) }) : '',
+  ].filter(Boolean)
+  const since = new Date(sinceMs)
+  const label = Number.isNaN(since.getTime()) || sinceMs <= 0 ? '' : new Intl.DateTimeFormat(noticeLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(since)
+  return {
+    title: label ? fill(uiText('Kanti+: Neues seit {wann}', 'Kanti+: new since {wann}'), { wann: label }) : uiText('Kanti+: Neues', 'Kanti+: new'),
+    body: parts.join(', '),
+    target: 'kanti:today',
+    tag: 'catch-up',
+  }
 }

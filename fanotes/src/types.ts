@@ -989,6 +989,10 @@ export type FaNotesApi = {
   /** `.fanotes/toolbar.json`: toolbar profiles and folder assignments (desktop only; see src/lib/toolbar/profiles.ts). */
   readToolbarProfiles?: () => Promise<unknown>
   writeToolbarProfiles?: (document: unknown) => Promise<unknown>
+  /** `.fanotes/schulnetz/subjects.json`: school subject ↔ note folder, shared with Kanti+ (desktop only; src/lib/schulnetz/subjects.ts). */
+  readSchoolSubjects?: () => Promise<unknown>
+  /** Writes the given entries (by subject key); the file's other entries stay. */
+  writeSchoolSubjects?: (entries: Record<string, unknown>) => Promise<unknown>
   importSubjectBook?: (subjectPath: string) => Promise<CreateResult | null>
   openSubjectBookPopout?: (relativePath: string) => Promise<{ open: boolean; bookPath?: string }>
   closeSubjectBookPopout?: () => Promise<{ open: boolean }>

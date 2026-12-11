@@ -4,17 +4,23 @@
 //  - Quiet: the first state of an account is only stored; later differences go to `notify` if the prefs allow.
 //  - Private: grade values are never stored (only a hash-like signature), never logged.
 import { diffSchool } from './diff'
-import { notificationsFor, type SchoolNotification } from './messages'
+import { catchUpNotification, notificationsFor, type SchoolNotification } from './messages'
 import type { SchoolStorage } from './source'
-import type { SchoolDataSource, SchoolEvent, SchoolNotifyPrefs, SchoolSnapshot, SchoolState } from './types'
+import type { SchoolDataSource, SchoolEvent, SchoolNotifyPrefs, SchoolSnapshot, SchoolState, SchoolSyncInfo } from './types'
 
 export const SCHOOL_STORAGE_KEY = 'fanotes.school.v1'
 /** Refreshes closer together than this are skipped unless forced. */
 export const MIN_REFRESH_MS = 5 * 60_000
 /** Lessons older than this many days are not kept in the cache. */
 const KEEP_PAST_DAYS = 14
+/**
+ * A compare after a gap this long (the laptop was closed overnight, the app was not running) is a catch-up: the phone
+ * already announced those changes one by one, so the desktop sends one summary instead of repeating each of them.
+ */
+export const CATCH_UP_MS = 6 * 60 * 60_000
 
-type Stored = { account: string, revision: number, fetchedAt: number, state: SchoolState | null, events: SchoolEvent[], exams: SchoolEvent[] }
+/** `fetchedAt`: this device's last answer from the server (ms); `serverAt`: when the server last read Schulnetz (ISO, optional). */
+type Stored = { account: string, revision: number, fetchedAt: number, serverAt?: string, state: SchoolState | null, events: SchoolEvent[], exams: SchoolEvent[] }
 
 export type SchoolSyncOptions = {
   source: SchoolDataSource
@@ -24,7 +30,7 @@ export type SchoolSyncOptions = {
   /** `YYYY-MM-DD` in the school's zone. */
   today: () => string
   now?: () => number
-  onChange: (snapshot: SchoolSnapshot | null, linked: boolean) => void
+  onChange: (snapshot: SchoolSnapshot | null, linked: boolean, info?: SchoolSyncInfo) => void
 }
 
 export type SchoolSync = {
@@ -61,11 +67,13 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
 
   const asSnapshot = (stored: Stored): SchoolSnapshot => ({
     revision: stored.revision,
-    fetchedAt: new Date(stored.fetchedAt).toISOString(),
+    // The server's read of Schulnetz when known: that is how fresh the data is, not when this device last asked.
+    fetchedAt: stored.serverAt || new Date(stored.fetchedAt).toISOString(),
     grades: memory && memory.revision === stored.revision ? memory.grades : [],
     events: stored.events,
     exams: stored.exams,
   })
+  const infoOf = (status: SchoolSyncInfo['status'], serverAt = '', serverError = false): SchoolSyncInfo => ({ status, serverAt, serverError })
 
   const run = async (force: boolean) => {
     const { source, storage } = options
@@ -74,7 +82,9 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
     const link = await source.linked()
     if (!link.reachable) {
       const offline = read(storage)
-      if (offline) options.onChange(asSnapshot(offline), true)
+      const status = link.reauth ? 'reauth' : 'offline'
+      if (offline) options.onChange(asSnapshot(offline), true, infoOf(status, offline.serverAt || link.lastPollAt || ''))
+      else if (link.reauth) options.onChange(null, true, infoOf('reauth', link.lastPollAt || ''))
       return
     }
     if (!link.linked) {
@@ -84,33 +94,42 @@ export const createSchoolSync = (options: SchoolSyncOptions): SchoolSync => {
       options.onChange(null, false)
       return
     }
+    const serverError = Boolean(link.lastError)
     let stored = read(storage)
     if (stored && stored.account !== link.account) { storage?.removeItem(SCHOOL_STORAGE_KEY); stored = null; memory = null }
     // Same revision: nothing to compare. After a restart the grades are not in the cache, so the first run fetches once.
     if (stored && link.revision !== undefined && link.revision === stored.revision && memory?.revision === stored.revision) {
-      const touched = { ...stored, fetchedAt: now() }
+      const touched = { ...stored, fetchedAt: now(), serverAt: link.lastPollAt || stored.serverAt }
       write(storage, touched)
-      options.onChange(asSnapshot(touched), true)
+      options.onChange(asSnapshot(touched), true, infoOf('ok', touched.serverAt || '', serverError))
       return
     }
     const snapshot = await source.snapshot()
-    if (!snapshot) { if (stored) options.onChange(asSnapshot(stored), true); return }
+    if (!snapshot) { if (stored) options.onChange(asSnapshot(stored), true, infoOf('offline', stored.serverAt || '')); return }
     const today = options.today()
     const { alerts, next } = diffSchool(stored?.state ?? null, snapshot, today)
     const cutoff = dayBefore(today, KEEP_PAST_DAYS)
     const keep = (event: SchoolEvent) => event.start.slice(0, 10) >= cutoff
     const revision = link.revision ?? snapshot.revision
-    const saved: Stored = { account: link.account, revision, fetchedAt: now(), state: next, events: snapshot.events.filter(keep), exams: snapshot.exams.filter(keep) }
+    const serverAt = link.lastPollAt || snapshot.fetchedAt || ''
+    const saved: Stored = { account: link.account, revision, fetchedAt: now(), serverAt, state: next, events: snapshot.events.filter(keep), exams: snapshot.exams.filter(keep) }
     write(storage, saved)
     memory = { revision, grades: snapshot.grades, events: [], exams: [] }
-    options.onChange(asSnapshot(saved), true)
-    for (const notification of notificationsFor(alerts, options.prefs())) options.notify(notification)
+    options.onChange(asSnapshot(saved), true, infoOf('ok', serverAt, serverError))
+    const catchUp = stored !== null && stored.state !== null && now() - stored.fetchedAt > CATCH_UP_MS
+    const prefs = options.prefs()
+    if (catchUp) {
+      const summary = catchUpNotification(alerts, prefs, stored?.fetchedAt ?? 0)
+      if (summary) options.notify(summary)
+      return
+    }
+    for (const notification of notificationsFor(alerts, prefs)) options.notify(notification)
   }
 
   return {
     restore: () => {
       const stored = read(options.storage)
-      if (stored) options.onChange(asSnapshot(stored), true)
+      if (stored) options.onChange(asSnapshot(stored), true, infoOf('loading', stored.serverAt || ''))
     },
     refresh: (refreshOptions = {}) => {
       if (running) return running

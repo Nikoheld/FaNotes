@@ -167,6 +167,150 @@ try {
     assert.equal(notices.length, 1, 'after the sign-in the grade that arrived meanwhile is announced')
   }
 
+  // ---- Kanti+ integration round (audit 2026-12-11) ----
+  // P1: subject ↔ folder (`.fanotes/schulnetz/subjects.json`): mapping, course code, guess, new folder; stale entries skipped
+  {
+    const subjects = await server.ssrLoadModule('/src/lib/schulnetz/subjects.ts')
+    const require = (await import('node:module')).createRequire(import.meta.url)
+    const cjs = require(join(root, 'electron', 'school-subjects.cjs'))
+    assert.equal(subjects.subjectKey('  Französisch  Grundlagenfach '), 'franzosisch grundlagenfach')
+    assert.equal(cjs.subjectKey('Französisch Grundlagenfach'), subjects.subjectKey('Französisch Grundlagenfach'), 'both sides fold the key alike')
+    const doc = subjects.parseSubjectsDoc({ version: 1, subjects: {
+      mathematik: { name: 'Mathematik', codes: ['M4a'], folder: 'Schule/Mathe-Hefte', source: 'user', updatedAt: '2026-12-01T00:00:00Z', kantiColor: '#123456' },
+      physik: { name: 'Physik', codes: ['PH'], folder: 'Gelöscht', source: 'auto', updatedAt: '2026-12-01T00:00:00Z' },
+    } })
+    const all = ['Mathe', 'Physik', 'Schule', 'Schule/Mathe-Hefte', 'Deutsch']
+    const top = ['Mathe', 'Physik', 'Schule', 'Deutsch']
+    assert.deepEqual(subjects.resolveSubjectFolder('Mathematik', '', doc, all, top), { folder: 'Schule/Mathe-Hefte', existing: true, via: 'mapped' }, 'the stored folder wins over the name guess')
+    assert.deepEqual(subjects.resolveSubjectFolder('Mathe Schwerpunkt', 'M4a', doc, all, top).folder, 'Schule/Mathe-Hefte', 'the course code finds the entry under another name')
+    assert.deepEqual(subjects.resolveSubjectFolder('Physik', 'PH', doc, all, top), { folder: 'Physik', existing: true, via: 'guess' }, 'a folder that no longer exists is skipped')
+    assert.deepEqual(subjects.resolveSubjectFolder('Chemie', '', doc, all, top), { folder: 'Chemie', existing: false, via: 'new' })
+    assert.equal(subjects.autoEntryFor('Mathematik', 'M4a', { folder: 'Mathe', existing: true, via: 'guess' }, doc), null, 'an auto entry never replaces the user choice')
+    const [autoKey, auto] = subjects.autoEntryFor('Chemie', 'CH2', { folder: 'Chemie', existing: false, via: 'new' }, doc)
+    assert.deepEqual([autoKey, auto.folder, auto.source, auto.codes], ['chemie', 'Chemie', 'auto', ['CH2']])
+    const [userKey, user] = subjects.userEntryFor({ key: 'mathematik', name: 'Mathematik', codes: ['M4b'] }, null, doc)
+    assert.deepEqual([userKey, user.folder, user.source, user.codes, user.kantiColor], ['mathematik', null, 'user', ['M4a', 'M4b'], '#123456'], 'clearing keeps the key (no union resurrection) and unknown fields')
+    assert.deepEqual(subjects.snapshotSubjects(base).map((s) => s.name), ['Deutsch', 'Mathe', 'Physik'])
+    // main-process side: normalize, rename/move, trash, hostile input
+    const parsed = cjs.parseSubjects(JSON.stringify({ subjects: { 'Mathé': { folder: 'Mathe/', codes: ['M', 5, 'M'] }, x: { folder: '../out' }, y: { folder: '.fanotes/schulnetz' }, ['__proto__']: { folder: 'A' } }, extra: 1 }))
+    assert.deepEqual(Object.keys(parsed.subjects), ['mathe', 'x', 'y', 'proto'], 'a `__proto__` key folds to a plain key')
+    assert.equal(Object.getPrototypeOf(parsed.subjects), Object.prototype)
+    assert.equal(parsed.subjects.mathe.folder, 'Mathe')
+    assert.deepEqual(parsed.subjects.mathe.codes, ['M'])
+    assert.equal(parsed.subjects.x.folder, null, 'no path outside the vault')
+    assert.equal(parsed.subjects.y.folder, null, 'no internal folder')
+    assert.equal(parsed.extra, 1, 'unknown top-level fields stay')
+    assert.equal(cjs.parseSubjects('{broken').version, 1)
+    const moved = cjs.retargetSubjectFolders({ subjects: { a: { folder: 'Schule/Mathe' }, b: { folder: 'Schule/Mathe/Algebra' }, c: { folder: 'Schule/Mathematik' } } }, 'Schule/Mathe', 'Mathe', new Date('2026-12-11T00:00:00Z'))
+    assert.deepEqual(Object.values(moved.subjects).map((e) => e.folder), ['Mathe', 'Mathe/Algebra', 'Schule/Mathematik'], 'a rename moves the folder and below, not a sibling with the same prefix')
+    assert.equal(moved.subjects.a.updatedAt, '2026-12-11T00:00:00.000Z', 'a moved entry is newer, so the sync merge takes it')
+    assert.equal(cjs.retargetSubjectFolders({ subjects: { a: { folder: 'Mathe' } } }, 'Mathe', null).subjects.a.folder, null, 'a trashed folder clears the entry')
+    assert.equal(cjs.retargetSubjectFolders({ subjects: { a: { folder: 'Deutsch' } } }, 'Mathe', 'M'), null, 'nothing to change: no write')
+    const merged = (await server.ssrLoadModule('/src/lib/sync/metaMerge.ts')).metaSyncPolicy('.fanotes/schulnetz/subjects.json')
+    assert.equal(merged, 'merge', 'subjects.json syncs with the semantic merge')
+  }
+
+  // P3: notes for exams and lessons, Kanti+ web links
+  {
+    const notes = await server.ssrLoadModule('/src/lib/schulnetz/schoolNotes.ts')
+    assert.equal(notes.kantiWebUrl('timetable', '2026-12-10'), 'https://schulnetz.fasrv.ch/stundenplan?woche=2026-12-07')
+    assert.equal(notes.kantiWebUrl('grades'), 'https://schulnetz.fasrv.ch/noten')
+    assert.equal(notes.kantiWebUrl('exams'), 'https://schulnetz.fasrv.ch/termine')
+    assert.equal(notes.examNoteTitle('Physik', '2026-12-15T10:00'), 'Prüfung 2026-12-15 Physik')
+    assert.equal(notes.lessonNoteTitle('Physik', '2026-12-15T10:00'), '2026-12-15 Physik')
+    const earlier = notes.earlierLessonNotes(['2026-12-01 Physik.md', 'Prüfung 2026-11-01 Physik.md', '2026-12-10 Physik.fanote', '2026-12-20 Physik.md', 'Notizen.md', '2026-11-20 Physik.md'], '2026-12-15', 2)
+    assert.deepEqual(earlier, ['2026-12-10 Physik.fanote', '2026-12-01 Physik.md'], 'the latest lesson notes before the exam, newest first; no exam note, no later note')
+    const markdown = notes.examNoteMarkdown({ subject: 'Physik', when: '2026-12-15T10:00', room: 'A1', lessonNotes: earlier })
+    assert.match(markdown, /^# Prüfung 2026-12-15 Physik\n/u)
+    assert.match(markdown, /2026-12-15, 10:00 · (Zimmer|Room) A1/u)
+    assert.match(markdown, /- \[\[2026-12-10 Physik\]\]\n- \[\[2026-12-01 Physik\]\]/u)
+    assert.match(markdown, /- \[ \] /u, 'a checklist to fill')
+    assert.match(markdown, /https:\/\/schulnetz\.fasrv\.ch\/termine/u)
+    assert.match(notes.lessonNoteMarkdown('Mathe', '2026-12-10T08:00'), /stundenplan\?woche=2026-12-07/u)
+    const examEvent = calendar.schoolCalendarEvents({ ...base, events: [], exams: [exam('e7', '2026-12-15', 'Physik', { courseId: 'PH-3' })] })[0]
+    assert.equal(calendar.schoolInfo(examEvent).courseId, 'PH-3', 'the calendar card knows the course for the folder lookup')
+  }
+
+  // S1/S4/U1: status info (loading, reauth without a cache, offline, server trouble) and the server's freshness
+  {
+    const source = await server.ssrLoadModule('/src/lib/schulnetz/source.ts')
+    const cache = new Map()
+    const memoryStore = { getItem: (key) => cache.get(key) ?? null, setItem: (key, value) => { cache.set(key, value) }, removeItem: (key) => { cache.delete(key) } }
+    let status = { linked: true, needsReauth: true, revision: 1, lastPollAt: '2026-12-07T06:00:00.000Z' }
+    const infos = []
+    const sync = controller.createSchoolSync({
+      source: source.serverSchoolSource(() => ({ Authorization: 'Bearer x' }), () => 'acc', async (route) => (route === '/status' ? status : { ...base, fetchedAt: '2026-12-07T05:59:00.000Z' })),
+      storage: memoryStore, prefs: () => ({ ...prefs }), notify: () => undefined, today: () => today,
+      onChange: (snap, isLinked, info) => infos.push([isLinked, snap ? snap.fetchedAt : null, info?.status, info?.serverError]),
+    })
+    await sync.refresh({ force: true })
+    assert.deepEqual(infos.at(-1), [true, null, 'reauth', false], 'an expired sign-in without a cache still shows the tab, with the reason')
+    status = { linked: true, needsReauth: false, revision: 1, lastPollAt: '2026-12-07T06:00:00.000Z', lastError: 'timeout' }
+    await sync.refresh({ force: true })
+    assert.deepEqual(infos.at(-1), [true, '2026-12-07T06:00:00.000Z', 'ok', true], 'the shown time is the server read of Schulnetz, and its trouble is passed on')
+    status = { linked: true, needsReauth: false, revision: 1, lastPollAt: '2026-12-07T06:10:00.000Z' }
+    await sync.refresh({ force: true })
+    assert.deepEqual(infos.at(-1), [true, '2026-12-07T06:10:00.000Z', 'ok', false], 'a same-revision check moves the server time, not the device time')
+    const restored = []
+    controller.createSchoolSync({ source: { linked: async () => ({}), snapshot: async () => null }, storage: memoryStore, prefs: () => prefs, notify: () => undefined, today: () => today, onChange: (snap, l, info) => restored.push(info?.status) }).restore()
+    assert.deepEqual(restored, ['loading'], 'a restored cache is shown as loading until the server answered')
+    const offline = []
+    const sync2 = controller.createSchoolSync({ source: { linked: async () => ({ linked: false, account: 'acc', reachable: false }), snapshot: async () => null }, storage: memoryStore, prefs: () => prefs, notify: () => undefined, today: () => today, onChange: (snap, l, info) => offline.push([info?.status, snap?.fetchedAt]) })
+    await sync2.refresh({ force: true })
+    assert.deepEqual(offline.at(-1), ['offline', '2026-12-07T06:10:00.000Z'], 'offline keeps the cache and says from when it is')
+  }
+
+  // S2/N1: a catch-up after hours away is one summary (the phone already showed each change), opening the Kanti+ tab
+  {
+    const cache = new Map()
+    const memoryStore = { getItem: (key) => cache.get(key) ?? null, setItem: (key, value) => { cache.set(key, value) }, removeItem: (key) => { cache.delete(key) } }
+    let clockMs = Date.parse('2026-12-07T07:00:00Z')
+    let revision = 1
+    let snap = base
+    const notes = []
+    const sync = controller.createSchoolSync({
+      source: { linked: async () => ({ linked: true, account: 'acc', reachable: true, revision }), snapshot: async () => snap },
+      storage: memoryStore, prefs: () => ({ ...prefs }), notify: (n) => notes.push(n), today: () => today, now: () => clockMs, onChange: () => undefined,
+    })
+    await sync.refresh({ force: true })
+    clockMs += 30 * 60_000
+    revision = 2
+    snap = { ...base, revision: 2, grades: [...base.grades, grade('c1', 'Deutsch', 4)] }
+    await sync.refresh({ force: true })
+    assert.deepEqual(notes.map((n) => n.tag), ['grade:c1'], 'a change within the hour is announced on its own')
+    clockMs += controller.CATCH_UP_MS + 60_000
+    revision = 3
+    snap = { ...snap, revision: 3, grades: [...snap.grades, grade('c2', 'Latein', 5.5), grade('c3', 'Chemie', 6)], exams: [...base.exams, exam('e9', '2026-12-18', 'Mathe')] }
+    await sync.refresh({ force: true })
+    assert.equal(notes.length, 2, 'the catch-up sends one notification')
+    assert.equal(notes[1].target, 'kanti:today')
+    assert.equal(notes[1].tag, 'catch-up')
+    assert.match(notes[1].body, /^2 (Noten|grades), 1 (Prüfungen|exams)$/u, notes[1].body)
+    assert.ok(!JSON.stringify(notes[1]).includes('5.5') && !/Latein|Chemie/u.test(JSON.stringify(notes[1])), 'the summary names no subject and no value')
+    assert.equal(messages.catchUpNotification([gradeAlert], { ...prefs, grades: false }, 1), null, 'a muted family is not counted')
+    const require = (await import('node:module')).createRequire(import.meta.url)
+    const logFile = join(os.tmpdir(), `school-target-${process.pid}.log`)
+    const bridge = require(join(root, 'electron', 'school-notify.cjs')).createSchoolBridge({ Notification: null, getWindow: () => null, env: { FANOTES_SCHOOL_NOTIFY_LOG: logFile }, packaged: false })
+    await bridge.schoolNotify(null, notes[1])
+    await bridge.schoolNotify(null, { title: 'x', body: '', target: 'kanti:evil', tag: 't' })
+    const targets = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line).target)
+    fs.rmSync(logFile, { force: true })
+    assert.deepEqual(targets, ['kanti:today', 'calendar'], 'the bridge lets a Kanti+ section through, nothing else')
+  }
+
+  // P2: a homework task keeps its lesson link through parse, serialize and the merge with the published list
+  {
+    const homework = await server.ssrLoadModule('/src/lib/homeworkStore.ts')
+    const task = { id: 't1', title: 'Aufgabe 3', notes: '', subject: 'Mathe', dueDate: '2026-12-15', dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', lesson: { subject: 'Mathe', start: '2026-12-15T08:00', key: 'l1|2026-12-15T08:00:00' } }
+    const doc = homework.parseHomeworkMarkdown(homework.serializeHomeworkMarkdown({ version: 1, tasks: [task] }))
+    assert.deepEqual(doc.tasks[0].lesson, task.lesson, 'the lesson link survives a write and a read')
+    assert.equal(homework.parseHomeworkMarkdown(homework.serializeHomeworkMarkdown({ version: 1, tasks: [{ ...task, lesson: { start: 'soon' } }] })).tasks[0].lesson, undefined, 'a broken link is dropped, the task stays')
+    const { lesson: _dropped, ...serverCopy } = { ...task, title: 'Aufgabe 3 und 4', updatedAt: '2026-12-02T00:00:00.000Z' }
+    const fromServer = homework.mergeHomeworkFromRemote(doc, [serverCopy])
+    assert.equal(fromServer.tasks[0].title, 'Aufgabe 3 und 4')
+    assert.deepEqual(fromServer.tasks[0].lesson, task.lesson, 'a newer server copy without the link keeps the local link')
+  }
+
   // wiring
   const read = (file) => readFileSync(join(root, file), 'utf8')
   assert.match(read('src/App.tsx'), /useSchoolSync\(\{ settingsRef, accountId/u)

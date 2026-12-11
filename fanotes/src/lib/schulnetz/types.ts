@@ -45,7 +45,8 @@ export type SchoolSnapshot = {
 export type SchoolDataSource = {
   /** True when the signed-in FaNotes account is linked with Kanti+ (and does not need to sign in again). */
   /** `reachable` false: the server could not be asked (offline); the cache stays as it is. */
-  linked: () => Promise<{ linked: boolean, account: string, reachable: boolean, revision?: number }>
+  /** `reauth`: linked, but the Kanti+ sign-in expired (the server's needsReauth); `lastPollAt`/`lastError`: the server's own read of Schulnetz. */
+  linked: () => Promise<{ linked: boolean, account: string, reachable: boolean, revision?: number, reauth?: boolean, lastPollAt?: string, lastError?: string }>
   snapshot: () => Promise<SchoolSnapshot | null>
 }
 
@@ -87,4 +88,15 @@ export type SchoolState = {
   grades: Record<string, { subject: string, sig: string }>
   lessons: Record<string, { subject: string, start: string, marker: string, room: string, substitute: string }>
   exams: Record<string, { subject: string, start: string, room: string, cancelled: boolean }>
+}
+
+/** How fresh the shown school data is. 'loading': the first refresh of this window has not answered yet. */
+export type SchoolSyncStatus = 'loading' | 'ok' | 'offline' | 'reauth'
+
+export type SchoolSyncInfo = {
+  status: SchoolSyncStatus
+  /** When the server last read Schulnetz (ISO), '' when unknown. */
+  serverAt: string
+  /** The server could not read Schulnetz on its last try. */
+  serverError: boolean
 }

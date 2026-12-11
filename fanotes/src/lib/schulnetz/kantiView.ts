@@ -8,6 +8,8 @@ export const EXAM_LOOKAHEAD_DAYS = 14
 export type KantiLesson = {
   key: string
   subject: string
+  /** Schulnetz course id (may be ''): with the subject it finds the subject's note folder. */
+  courseId: string
   start: string
   end: string
   room: string
@@ -43,6 +45,7 @@ export const toLesson = (event: SchoolEvent): KantiLesson | null => {
   return {
     key: `${event.id}|${event.start}`,
     subject: subjectOf(event) || event.text,
+    courseId: event.courseId ?? '',
     start,
     end: wall(event.end) || start,
     room: event.room ?? '',

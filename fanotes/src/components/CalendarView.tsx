@@ -79,7 +79,9 @@ export type CalendarViewProps = {
   onOpenNote?: (path: string) => void | Promise<unknown>
   onOpenDaily?: (date: Date) => void | Promise<unknown>
   /** A Kanti+ lesson was clicked: open (or create) the note of that day in the subject's folder. `when` is `YYYY-MM-DDTHH:mm`. */
-  onOpenLesson?: (subject: string, when: string) => void | Promise<unknown>
+  onOpenLesson?: (subject: string, when: string, courseId?: string) => void | Promise<unknown>
+  /** An exam's card opens its revision note (subject folder) instead of a lesson note. */
+  onOpenExam?: (exam: { subject: string, when: string, courseId: string, room: string }) => void | Promise<unknown>
   /** Shows this day in the day view (a Kanti+ notification asked for it). */
   focusDay?: { day: string, seq: number } | null
 }
@@ -108,6 +110,7 @@ const COPY = {
     added: 'Zusätzlich',
     changed: 'Geändert',
     openLessonNote: 'Notiz zur Stunde',
+    openExamNote: 'Lernnotiz zur Prüfung',
     teacher: 'Lehrperson',
     room: 'Zimmer',
     newCalendar: 'Neuer Kalender',
@@ -178,6 +181,7 @@ const COPY = {
     added: 'Extra',
     changed: 'Changed',
     openLessonNote: 'Note for this lesson',
+    openExamNote: 'Revision note for this exam',
     teacher: 'Teacher',
     room: 'Room',
     newCalendar: 'New calendar',
@@ -254,7 +258,7 @@ const minutesFromPointer = (column: HTMLElement, clientY: number) => {
 // Wall-clock minutes: on a day the clocks change, 90 minutes after midnight is still 01:30 on the clock.
 const atMinutes = (day: Date, minutes: number) => addWallMinutes(startOfDay(day), minutes)
 
-export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily, onOpenLesson, focusDay = null }: CalendarViewProps) {
+export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily, onOpenLesson, onOpenExam, focusDay = null }: CalendarViewProps) {
   const copy = text()
   const [document, setDocument] = useState<CalendarDocument>(emptyCalendarDocument)
   const [loading, setLoading] = useState(true)
@@ -951,7 +955,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}>{copy.newEvent}</button></p>}
         <p className="cal-status">{saving ? copy.saving : copy.saved}{undoCount > 0 && <button type="button" className="cal-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} />{copy.undo}</button>}</p>
       </div>
-      {schoolCard && <SchoolCard copy={copy} occurrence={schoolCard} onClose={() => setSchoolCard(null)} onOpenLesson={onOpenLesson} />}
+      {schoolCard && <SchoolCard copy={copy} occurrence={schoolCard} onClose={() => setSchoolCard(null)} onOpenLesson={onOpenLesson} onOpenExam={onOpenExam} />}
       {editor && (
         <Editor
           copy={copy}
@@ -1201,7 +1205,7 @@ function SchoolBadge({ copy, event }: { copy: Copy, event: CalendarEvent }) {
 }
 
 /** What a Kanti+ lesson, exam or school event shows when clicked. Read-only; lessons link to the subject's note. */
-function SchoolCard({ copy, occurrence, onClose, onOpenLesson }: { copy: Copy, occurrence: CalendarOccurrence, onClose: () => void, onOpenLesson?: (subject: string, when: string) => void | Promise<unknown> }) {
+function SchoolCard({ copy, occurrence, onClose, onOpenLesson, onOpenExam }: { copy: Copy, occurrence: CalendarOccurrence, onClose: () => void, onOpenLesson?: (subject: string, when: string, courseId?: string) => void | Promise<unknown>, onOpenExam?: CalendarViewProps['onOpenExam'] }) {
   const info = schoolInfo(occurrence.event)
   if (!info) return null
   const label = info.state ? stateLabel(copy, info.state) : ''
@@ -1222,8 +1226,10 @@ function SchoolCard({ copy, occurrence, onClose, onOpenLesson }: { copy: Copy, o
         {(info.teachers.length > 0 || info.substitute) && (
           <p><GraduationCap size={13} /> {copy.teacher}: {info.substitute ? `${info.substitute} (${copy.substituted})` : info.teachers.join(', ')}</p>
         )}
-        {info.kind !== 'event' && onOpenLesson && (
-          <button type="button" className="cal-primary" autoFocus onClick={() => { onClose(); void onOpenLesson(info.subject, wallKey(occurrence.start)) }}><BookOpen size={14} />{copy.openLessonNote}</button>
+        {info.kind === 'exam' && onOpenExam ? (
+          <button type="button" className="cal-primary" autoFocus onClick={() => { onClose(); void onOpenExam({ subject: info.subject, when: wallKey(occurrence.start), courseId: info.courseId, room: info.room }) }}><BookOpen size={14} />{copy.openExamNote}</button>
+        ) : info.kind !== 'event' && onOpenLesson && (
+          <button type="button" className="cal-primary" autoFocus onClick={() => { onClose(); void onOpenLesson(info.subject, wallKey(occurrence.start), info.courseId) }}><BookOpen size={14} />{copy.openLessonNote}</button>
         )}
       </div>
     </div>

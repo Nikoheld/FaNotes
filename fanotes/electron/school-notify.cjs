@@ -17,7 +17,7 @@ const ALLOWED_HEADERS = new Set(['authorization', 'x-fanotes-account', 'x-kanti-
 const TIMEOUT_MS = 20_000
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const MAX_TEXT = 300
-const TARGET = /^(grades|calendar(:\d{4}-\d{2}-\d{2})?)$/u
+const TARGET = /^(grades|calendar(:\d{4}-\d{2}-\d{2})?|kanti:(today|timetable|grades|exams))$/u
 
 const cleanText = (value) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f]+/gu, ' ').trim().slice(0, MAX_TEXT) : '')
 
@@ -47,7 +47,7 @@ const createSchoolBridge = (deps) => {
     if (testing && env.FANOTES_SCHOOL_FAKE) {
       const fake = readFake(env)
       if (!fake) return null
-      if (route === '/status') return { fake: true, linked: fake.linked !== false, needsReauth: false, revision: Number(fake.revision) || 0 }
+      if (route === '/status') return { fake: true, linked: fake.linked !== false, needsReauth: fake.needsReauth === true, revision: Number(fake.revision) || 0, lastPollAt: typeof fake.lastPollAt === 'string' ? fake.lastPollAt : '', lastError: typeof fake.lastError === 'string' ? fake.lastError : '' }
       return fake
     }
     const sent = {}

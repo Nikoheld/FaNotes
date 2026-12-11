@@ -1,13 +1,16 @@
 // The Kanti+ tab (left ribbon, after the calendar): today's lessons, the week's timetable, grades and exams of the
 // linked Kanti+ account. It reads the app-wide school store, so it shows exactly what the calendar layer and the
 // notifications know. Everything beyond the snapshot (mensa, commute, absences, free rooms) stays in Kanti+ in the browser.
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ChevronLeft, ChevronRight, Eye, EyeOff, ExternalLink, GraduationCap, RefreshCw, Settings } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { AlertTriangle, ChevronLeft, ChevronRight, Eye, EyeOff, ExternalLink, FolderTree, GraduationCap, RefreshCw, Settings, WifiOff } from 'lucide-react'
 import { getUiDateLocale, uiFormat, uiText } from '../i18n'
 import { courseSummaries, overallAverage, type CourseSummary } from '../lib/schulnetz/grades'
 import { clock, lessonsOn, mondayOf, addDays, upcomingExams, weekBounds, weekGrid, EXAM_LOOKAHEAD_DAYS, type KantiLesson } from '../lib/schulnetz/kantiView'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { zurichToday } from '../lib/schulnetz/useSchoolSync'
+import { kantiWebUrl } from '../lib/schulnetz/schoolNotes'
+import { parseSubjectsDoc, resolveSubjectFolder, snapshotSubjects, userEntryFor, type SchoolSubjectsDoc } from '../lib/schulnetz/subjects'
+import type { SchoolSyncInfo } from '../lib/schulnetz/types'
 
 export type KantiSection = 'today' | 'timetable' | 'grades' | 'exams'
 export type KantiFocus = { section: KantiSection, seq: number } | null
@@ -16,10 +19,19 @@ type KantiViewProps = {
   /** The privacy preference of the notifications: marks stay hidden until revealed unless the user allows them in the open. */
   showGrades: boolean
   focus?: KantiFocus
-  onOpenLesson: (subject: string, when: string) => void | Promise<unknown>
+  onOpenLesson: (subject: string, when: string, courseId: string) => void | Promise<unknown>
+  /** Opens or creates the exam's revision note in the subject folder. */
+  onOpenExam: (exam: KantiLesson) => void | Promise<unknown>
   onOpenSettings: () => void
-  onOpenInKanti: () => void
+  /** Opens a Kanti+ web page (the section's own route). */
+  onOpenInKanti: (url: string) => void
+  /** All vault folder paths, and the top-level ones (the folder guess picks among those). */
+  folders: string[]
+  topLevelFolders: string[]
 }
+
+/** How old (ms) the server's last read of Schulnetz may be before the tab calls the data stale. */
+const STALE_MS = 12 * 60 * 60_000
 
 const SECTIONS: Array<{ id: KantiSection, label: string }> = [
   { id: 'today', label: 'Heute' },
@@ -59,7 +71,7 @@ function LessonLine({ lesson, onOpen, exam = false }: { lesson: KantiLesson, onO
   )
 }
 
-function Today({ today, onOpenLesson }: { today: string, onOpenLesson: (lesson: KantiLesson) => void }) {
+function Today({ today, onOpenLesson, onOpenExam }: { today: string, onOpenLesson: (lesson: KantiLesson) => void, onOpenExam: (exam: KantiLesson) => void }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const lessons = useMemo(() => lessonsOn(school.snapshot, today), [school.snapshot, today])
   const exams = useMemo(() => upcomingExams(school.snapshot, today, EXAM_LOOKAHEAD_DAYS), [school.snapshot, today])
@@ -71,24 +83,24 @@ function Today({ today, onOpenLesson }: { today: string, onOpenLesson: (lesson: 
       </section>
       <section aria-label="Prüfungen in den nächsten 14 Tagen">
         <h3>Prüfungen in den nächsten 14 Tagen</h3>
-        {exams.length ? <ul className="kanti-list">{exams.map((exam) => <ExamLine key={exam.key} exam={exam} />)}</ul> : <p className="kanti-empty">Keine Prüfung in den nächsten 14 Tagen.</p>}
+        {exams.length ? <ul className="kanti-list">{exams.map((exam) => <ExamLine key={exam.key} exam={exam} onOpen={onOpenExam} />)}</ul> : <p className="kanti-empty">Keine Prüfung in den nächsten 14 Tagen.</p>}
       </section>
     </div>
   )
 }
 
-function ExamLine({ exam }: { exam: KantiLesson }) {
+function ExamLine({ exam, onOpen }: { exam: KantiLesson, onOpen?: (exam: KantiLesson) => void }) {
   const label = exam.state ? stateText(exam.state) : ''
   return (
     <li>
-      <div className={`kanti-lesson is-exam${exam.state ? ` is-${exam.state}` : ''}`}>
+      <button type="button" className={`kanti-lesson is-exam${exam.state ? ` is-${exam.state}` : ''}`} onClick={() => onOpen?.(exam)} disabled={!onOpen} title={onOpen ? uiText('Lernnotiz zur Prüfung öffnen', 'Open the revision note for this exam') : undefined}>
         <time>{dateOnly(exam.start.slice(0, 10))}<small>{clock(exam.start)}</small></time>
         <span className="kanti-lesson__main">
           <strong>{exam.subject}</strong>
           <small>{[shortDay(exam.start.slice(0, 10)), exam.room, exam.teachers.join(', ')].filter(Boolean).join(' · ')}</small>
         </span>
         {label ? <span className="cal-badge">{label}</span> : null}
-      </div>
+      </button>
     </li>
   )
 }
@@ -137,12 +149,16 @@ function Timetable({ today, onOpenLesson }: { today: string, onOpenLesson: (less
   )
 }
 
-function Grades({ revealed, onToggle }: { revealed: boolean, onToggle: () => void }) {
+function Grades({ revealed, onToggle, status }: { revealed: boolean, onToggle: () => void, status: SchoolSyncInfo['status'] }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const courses = useMemo<CourseSummary[]>(() => courseSummaries(school.snapshot?.grades ?? []), [school.snapshot])
   const overall = useMemo(() => overallAverage(courses), [courses])
   const value = (mark: number | null, digits?: boolean) => (mark == null ? '–' : revealed ? (digits ? mark.toFixed(2) : round2(mark)) : '•••')
-  if (!courses.length) return <div className="kanti-pane"><p className="kanti-empty">Noten erscheinen, sobald Kanti+ erreichbar ist. Sie werden nie auf diesem Gerät gespeichert.</p></div>
+  if (!courses.length) {
+    // Grades live in memory only: before the first answer (or offline) there are none yet; after it, none exist.
+    const text = status === 'ok' ? 'Noch keine Noten in Kanti+.' : status === 'loading' ? 'Noten werden geladen …' : 'Noten erscheinen, sobald Kanti+ erreichbar ist. Sie werden nie auf diesem Gerät gespeichert.'
+    return <div className="kanti-pane"><p className="kanti-empty" data-testid="kanti-grades-empty">{text}</p></div>
+  }
   return (
     <div className="kanti-pane">
       <div className="kanti-gradebar">
@@ -173,51 +189,142 @@ function Grades({ revealed, onToggle }: { revealed: boolean, onToggle: () => voi
   )
 }
 
-function Exams({ today }: { today: string }) {
+function Exams({ today, onOpenExam }: { today: string, onOpenExam: (exam: KantiLesson) => void }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const exams = useMemo(() => upcomingExams(school.snapshot, today), [school.snapshot, today])
   return (
     <div className="kanti-pane">
-      {exams.length ? <ul className="kanti-list">{exams.map((exam) => <ExamLine key={exam.key} exam={exam} />)}</ul> : <p className="kanti-empty">Keine bevorstehenden Prüfungen.</p>}
+      {exams.length ? <ul className="kanti-list">{exams.map((exam) => <ExamLine key={exam.key} exam={exam} onOpen={onOpenExam} />)}</ul> : <p className="kanti-empty">Keine bevorstehenden Prüfungen.</p>}
     </div>
   )
 }
 
-export function KantiView({ showGrades, focus = null, onOpenLesson, onOpenSettings, onOpenInKanti }: KantiViewProps) {
+/** Fächer: which note folder each school subject uses (`.fanotes/schulnetz/subjects.json`, shared with Kanti+). */
+function Subjects({ folders, topLevelFolders }: { folders: string[], topLevelFolders: string[] }) {
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
-  const [section, setSection] = useState<KantiSection>('today')
+  const subjects = useMemo(() => snapshotSubjects(school.snapshot), [school.snapshot])
+  const [doc, setDoc] = useState<SchoolSubjectsDoc | null>(null)
+  const [failed, setFailed] = useState(false)
+  const api = typeof window === 'undefined' ? undefined : window.fanotes
+  useEffect(() => {
+    let live = true
+    if (!api?.readSchoolSubjects) { setDoc(parseSubjectsDoc(null)); return undefined }
+    api.readSchoolSubjects().then((raw) => { if (live) setDoc(parseSubjectsDoc(raw)) }).catch(() => { if (live) { setDoc(parseSubjectsDoc(null)); setFailed(true) } })
+    return () => { live = false }
+  }, [api])
+  const sortedFolders = useMemo(() => [...folders].sort((left, right) => left.localeCompare(right, 'de', { sensitivity: 'base' })), [folders])
+  const choose = async (subject: (typeof subjects)[number], folder: string | null) => {
+    if (!doc || !api?.writeSchoolSubjects) return
+    const [key, entry] = userEntryFor(subject, folder, doc)
+    const next = { ...doc, subjects: { ...doc.subjects, [key]: entry } }
+    setDoc(next)
+    try { setDoc(parseSubjectsDoc(await api.writeSchoolSubjects({ [key]: entry }))); setFailed(false) } catch { setFailed(true) }
+  }
+  if (!subjects.length) return <div className="kanti-pane"><p className="kanti-empty">Sobald Kanti+ den Stundenplan geladen hat, erscheinen hier die Fächer.</p></div>
+  return (
+    <div className="kanti-pane">
+      <p className="kanti-hint">Notizen zu Stunden und Prüfungen landen im Ordner des Fachs. Kanti+ nutzt dieselbe Zuordnung.</p>
+      {failed ? <p className="kanti-banner is-error" role="alert"><AlertTriangle size={14} aria-hidden="true" />Die Fächerzuordnung konnte nicht gespeichert werden.</p> : null}
+      <ul className="kanti-subjects">
+        {subjects.map((subject) => {
+          const entry = doc?.subjects[subject.key]
+          const mapped = entry?.source === 'user' && entry.folder && folders.includes(entry.folder) ? entry.folder : ''
+          const auto = doc ? resolveSubjectFolder(subject.name, subject.codes[0] ?? '', { ...doc, subjects: Object.fromEntries(Object.entries(doc.subjects).filter(([key]) => key !== subject.key || entry?.source !== 'user')) }, folders, topLevelFolders) : null
+          const autoLabel = auto ? (auto.existing ? uiFormat('Automatisch ({p1})', 'Automatic ({p1})', { p1: auto.folder }) : uiFormat('Automatisch (neuer Ordner {p1})', 'Automatic (new folder {p1})', { p1: auto.folder })) : uiText('Automatisch', 'Automatic')
+          return (
+            <li key={subject.key}>
+              <label>
+                <span>{subject.name}{subject.codes.length ? <small> · {subject.codes.join(', ')}</small> : null}</span>
+                <select value={mapped} disabled={!doc || !api?.writeSchoolSubjects} aria-label={uiFormat('Ordner für {p1}', 'Folder for {p1}', { p1: subject.name })} onChange={(event) => { void choose(subject, event.target.value || null) }}>
+                  <option value="">{autoLabel}</option>
+                  {sortedFolders.map((folder) => <option key={folder} value={folder}>{folder}</option>)}
+                </select>
+              </label>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+/** The slim status line above the content: only when something is off (offline, sign-in expired, server trouble, stale). */
+function StatusBanner({ info, onReauth }: { info: SchoolSyncInfo | undefined, onReauth: () => void }) {
+  if (!info) return null
+  const serverAt = info.serverAt ? new Date(info.serverAt) : null
+  const age = serverAt && !Number.isNaN(serverAt.getTime()) ? Date.now() - serverAt.getTime() : 0
+  const at = serverAt && !Number.isNaN(serverAt.getTime()) ? new Intl.DateTimeFormat(getUiDateLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(serverAt) : ''
+  if (info.status === 'reauth') {
+    return (
+      <p className="kanti-banner is-error" role="alert" data-testid="kanti-status">
+        <AlertTriangle size={14} aria-hidden="true" />
+        <span>Die Kanti+-Anmeldung ist abgelaufen. Melde dich in Kanti+ neu an, damit Noten und Stundenplan aktuell bleiben.</span>
+        <button type="button" className="cal-today" onClick={onReauth}>In Kanti+ anmelden</button>
+      </p>
+    )
+  }
+  if (info.status === 'offline') {
+    return <p className="kanti-banner" role="status" data-testid="kanti-status"><WifiOff size={14} aria-hidden="true" /><span>{at ? uiFormat('Offline. Gezeigt wird der Stand von {p1}.', 'Offline. Showing the data from {p1}.', { p1: at }) : 'Offline. Gezeigt wird der zuletzt geladene Stand.'}</span></p>
+  }
+  if (info.status === 'ok' && (info.serverError || age > STALE_MS)) {
+    return <p className="kanti-banner" role="status" data-testid="kanti-status"><AlertTriangle size={14} aria-hidden="true" /><span>{at ? uiFormat('Kanti+ konnte Schulnetz seit {p1} nicht mehr lesen. Die Daten sind womöglich veraltet.', 'Kanti+ has not been able to read Schulnetz since {p1}. The data may be out of date.', { p1: at }) : 'Kanti+ kann Schulnetz gerade nicht lesen. Die Daten sind womöglich veraltet.'}</span></p>
+  }
+  return null
+}
+
+const TAB_ORDER: KantiSection[] = ['today', 'timetable', 'grades', 'exams']
+
+export function KantiView({ showGrades, focus = null, onOpenLesson, onOpenExam, onOpenSettings, onOpenInKanti, folders, topLevelFolders }: KantiViewProps) {
+  const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
+  const [section, setSection] = useState<KantiSection | 'subjects'>('today')
   const [revealed, setRevealed] = useState(showGrades)
   const [today, setToday] = useState(() => zurichToday())
   useEffect(() => { if (focus) setSection(focus.section) }, [focus])
   useEffect(() => { const timer = window.setInterval(() => setToday(zurichToday()), 60_000); return () => window.clearInterval(timer) }, [])
-  const open = (lesson: KantiLesson) => { void onOpenLesson(lesson.subject, lesson.start) }
+  const open = (lesson: KantiLesson) => { void onOpenLesson(lesson.subject, lesson.start, lesson.courseId) }
+  const openExam = (exam: KantiLesson) => { void onOpenExam(exam) }
   const fetched = school.snapshot?.fetchedAt ? new Date(school.snapshot.fetchedAt) : null
   const updated = fetched && !Number.isNaN(fetched.getTime()) ? new Intl.DateTimeFormat(getUiDateLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(fetched) : '–'
+  const status = school.info?.status ?? (school.snapshot ? 'ok' : 'loading')
+  const webSection = section === 'subjects' ? 'today' : section
+  // Left/Right (and Home/End) move between the sections, as in any tab list.
+  const onTabKey = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    const at = TAB_ORDER.indexOf(section as KantiSection)
+    const next = event.key === 'ArrowRight' ? (at + 1) % TAB_ORDER.length : event.key === 'ArrowLeft' ? (at - 1 + TAB_ORDER.length) % TAB_ORDER.length : event.key === 'Home' ? 0 : event.key === 'End' ? TAB_ORDER.length - 1 : -1
+    if (next < 0) return
+    event.preventDefault()
+    setSection(TAB_ORDER[next])
+    const target = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]
+    target?.focus()
+  }, [section])
   return (
     <section className="kanti-view" aria-label="Kanti+" data-hand-gesture-root="">
       <header className="kanti-head">
         <GraduationCap size={16} aria-hidden="true" />
         <strong>Kanti+</strong>
-        <div className="cal-views" role="tablist" aria-label="Kanti+">
+        <div className="cal-views" role="tablist" aria-label="Kanti+" onKeyDown={onTabKey}>
           {SECTIONS.map((item) => (
-            <button key={item.id} type="button" role="tab" aria-selected={section === item.id} className={section === item.id ? 'is-active' : ''} onClick={() => setSection(item.id)}>{item.label}</button>
+            <button key={item.id} type="button" role="tab" aria-selected={section === item.id} tabIndex={section === item.id || (section === 'subjects' && item.id === 'today') ? 0 : -1} className={section === item.id ? 'is-active' : ''} onClick={() => setSection(item.id)}>{item.label}</button>
           ))}
         </div>
         <span className="kanti-spacer" />
+        <button type="button" className={`cal-icon${section === 'subjects' ? ' is-active' : ''}`} aria-pressed={section === 'subjects'} aria-label="Fächer und Ordner" title="Fächer und Ordner" onClick={() => setSection((current) => (current === 'subjects' ? 'today' : 'subjects'))}><FolderTree size={14} /></button>
         <button type="button" className="cal-icon" aria-label="Kanti+ Benachrichtigungen einstellen" title="Kanti+ Benachrichtigungen einstellen" onClick={onOpenSettings}><Settings size={14} /></button>
       </header>
+      <StatusBanner info={school.info} onReauth={() => onOpenInKanti(kantiWebUrl('today'))} />
       <div className="kanti-body" role="tabpanel">
-        {section === 'today' && <Today today={today} onOpenLesson={open} />}
+        {section === 'today' && <Today today={today} onOpenLesson={open} onOpenExam={openExam} />}
         {section === 'timetable' && <Timetable today={today} onOpenLesson={open} />}
-        {section === 'grades' && <Grades revealed={revealed} onToggle={() => setRevealed((value) => !value)} />}
-        {section === 'exams' && <Exams today={today} />}
+        {section === 'grades' && <Grades revealed={revealed} status={status} onToggle={() => setRevealed((value) => !value)} />}
+        {section === 'exams' && <Exams today={today} onOpenExam={openExam} />}
+        {section === 'subjects' && <Subjects folders={folders} topLevelFolders={topLevelFolders} />}
       </div>
       <footer className="kanti-foot">
-        <span data-testid="kanti-updated">{uiFormat('Aktualisiert {p1}', 'Updated {p1}', { p1: updated })}</span>
+        <span data-testid="kanti-updated" title="Wann Kanti+ zuletzt Schulnetz gelesen hat">{status === 'loading' ? uiFormat('Aktualisiert {p1} · wird geladen …', 'Updated {p1} · loading …', { p1: updated }) : uiFormat('Aktualisiert {p1}', 'Updated {p1}', { p1: updated })}</span>
         <button type="button" className="cal-icon" aria-label="Kanti+ jetzt aktualisieren" title="Kanti+ jetzt aktualisieren" onClick={() => window.dispatchEvent(new Event('fanotes:school-refresh'))}><RefreshCw size={13} /></button>
         <span className="kanti-spacer" />
         <small>Mensa, Heimweg, Absenzen und freie Räume</small>
-        <button type="button" className="cal-today" onClick={onOpenInKanti}><ExternalLink size={13} /> In Kanti+ öffnen</button>
+        <button type="button" className="cal-today" onClick={() => onOpenInKanti(kantiWebUrl(webSection, today))}><ExternalLink size={13} /> In Kanti+ öffnen</button>
       </footer>
     </section>
   )

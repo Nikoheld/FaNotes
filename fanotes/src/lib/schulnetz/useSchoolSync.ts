@@ -45,7 +45,7 @@ export function useSchoolSync(options: { settingsRef: { current: AppSettings }, 
       prefs: () => schoolPrefs(settingsRef.current),
       notify: (notification) => { void notify(notification).catch(() => false) },
       today: () => zurichToday(),
-      onChange: (snapshot, linked) => schoolStore.set({ linked, snapshot }),
+      onChange: (snapshot, linked, info) => schoolStore.set({ linked, snapshot, info }),
     })
     syncRef.current = sync
     let first = 0
@@ -65,6 +65,8 @@ export function useSchoolSync(options: { settingsRef: { current: AppSettings }, 
     const onVisible = () => { if (!document.hidden) void sync.refresh() }
     const onRefresh = () => { void sync.refresh({ force: true }) }
     document.addEventListener('visibilitychange', onVisible)
+    // Back online (school Wi-Fi joined, laptop woke up): ask now instead of up to ten minutes later.
+    window.addEventListener('online', onRefresh)
     // The calendar's refresh button (and the real-app check) ask for a refresh right now.
     window.addEventListener('fanotes:school-refresh', onRefresh)
     const stopOpen = host.onSchoolOpen?.((target) => onOpenRef.current(target))
@@ -74,6 +76,7 @@ export function useSchoolSync(options: { settingsRef: { current: AppSettings }, 
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('fanotes:school-refresh', onRefresh)
+      window.removeEventListener('online', onRefresh)
       stopOpen?.()
       syncRef.current = null
     }

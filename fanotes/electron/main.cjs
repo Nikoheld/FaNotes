@@ -417,6 +417,8 @@ const IPC = Object.freeze({
   readSubjectBooks: 'fanotes:read-subject-books',
   writeSubjectBooks: 'fanotes:write-subject-books',
   readToolbarProfiles: 'fanotes:read-toolbar-profiles',
+  readSchoolSubjects: 'fanotes:read-school-subjects',
+  writeSchoolSubjects: 'fanotes:write-school-subjects',
   writeToolbarProfiles: 'fanotes:write-toolbar-profiles',
   importSubjectBook: 'fanotes:import-subject-book',
   openSubjectBookPopout: 'fanotes:open-subject-book-popout',
@@ -1577,6 +1579,42 @@ function mutateToolbarProfiles(root, vaultGeneration, mutation) {
     await writeDataFileIfChanged(path.join(internalDirectory, 'toolbar.json'), snapshot)
     assertVaultWriteContext(root, vaultGeneration)
     return updated
+  })
+}
+
+// School subjects ↔ note folders: `.fanotes/schulnetz/subjects.json` (school-subjects.cjs), shared with Kanti+.
+// Folder renames, moves and deletes rewrite it, like the toolbar profiles.
+const schoolSubjects = require('./school-subjects.cjs')
+const MAX_SCHOOL_SUBJECTS_BYTES = 256 * 1024
+const schoolSubjectQueues = createKeyedQueue()
+
+async function readSchoolSubjectsFromVault(root) {
+  const internalDirectory = await ensureInternalVaultDirectory(root)
+  const metadataPath = path.join(internalDirectory, 'schulnetz', schoolSubjects.SUBJECTS_FILE)
+  try {
+    const info = await fsp.lstat(metadataPath)
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Die Fächerzuordnung ist ungültig oder zu groß.')
+    return schoolSubjects.parseSubjects((await readRegularFileNoFollow(metadataPath, MAX_SCHOOL_SUBJECTS_BYTES)).toString('utf8'))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return schoolSubjects.normalizeSubjects(null)
+    throw error
+  }
+}
+
+/** `mutation(current)` returns the next document, or null to leave the file as it is. */
+function mutateSchoolSubjects(root, vaultGeneration, mutation) {
+  return schoolSubjectQueues.run(`${vaultGeneration}\0${root}`, async () => {
+    assertVaultWriteContext(root, vaultGeneration)
+    const current = await readSchoolSubjectsFromVault(root)
+    const updated = mutation(current)
+    if (!updated) return current
+    const snapshot = schoolSubjects.serializeSubjects(updated)
+    if (Buffer.byteLength(snapshot, 'utf8') > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Zu viele Fächer für diesen Vault.')
+    const directory = path.join(await ensureInternalVaultDirectory(root), 'schulnetz')
+    await fsp.mkdir(directory, { recursive: true })
+    await writeDataFileIfChanged(path.join(directory, schoolSubjects.SUBJECTS_FILE), snapshot)
+    assertVaultWriteContext(root, vaultGeneration)
+    return schoolSubjects.normalizeSubjects(updated)
   })
 }
 
@@ -5559,6 +5597,9 @@ function registerIpcHandlers() {
         await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
         })
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Fächerzuordnung konnte nach dem Umbenennen nicht nachgeführt werden:', error?.message ?? error)
+        })
       }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit umbenannt werden:', error?.message ?? error)
@@ -5730,6 +5771,9 @@ function registerIpcHandlers() {
         await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
         })
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Fächerzuordnung konnte nach dem Verschieben nicht nachgeführt werden:', error?.message ?? error)
+        })
       }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit verschoben werden:', error?.message ?? error)
@@ -5828,6 +5872,9 @@ function registerIpcHandlers() {
       } catch (error) {
         console.warn('Dokumentfarben konnten nach dem Löschen nicht bereinigt werden:', error?.message ?? error)
       }
+      await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)).catch((error) => {
+        console.warn('Fächerzuordnung konnte nach dem Löschen nicht nachgeführt werden:', error?.message ?? error)
+      })
       await rewritePdfOcrSidecars(root, trashedRelativePath, null).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht gelöscht werden:', error?.message ?? error)
       })
@@ -6472,6 +6519,27 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     const document = { ...rawDocument, version: 1 }
     return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
+  })
+
+  handle(IPC.readSchoolSubjects, async () => {
+    await ensureBootstrap({ allowOnboarding: true })
+    if (currentOnboardingRequired) return schoolSubjects.normalizeSubjects(null)
+    return readSchoolSubjectsFromVault(await assertCurrentVaultRoot())
+  })
+
+  // The renderer sends the entries it changed; the file's other entries (other devices, Kanti+) stay as they are.
+  handle(IPC.writeSchoolSubjects, async (_event, rawEntries) => {
+    await ensureBootstrap()
+    if (typeof rawEntries !== 'object' || rawEntries === null || Array.isArray(rawEntries)) throw new Error('Ungültige Fächerzuordnung.')
+    const requestedVaultGeneration = currentVaultGeneration
+    const root = await assertCurrentVaultRoot()
+    const incoming = schoolSubjects.normalizeSubjects({ subjects: rawEntries }).subjects
+    return mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
+      if (!Object.keys(incoming).length) return null
+      const subjects = { ...doc.subjects }
+      for (const [key, entry] of Object.entries(incoming)) subjects[key] = { ...(subjects[key] || {}), ...entry }
+      return { ...doc, subjects }
+    })
   })
 
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {
