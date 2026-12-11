@@ -166,6 +166,35 @@ class InkSectionsCorruptInkTest {
     }
 
     @Test
+    fun foldedPicturePlacesSurviveSectionEdits() {
+        // Desktop keeps the place of a picture folded away with the body in hidden.pictures (and parked subsections
+        // in hidden.sections). Android does not read them, but no edit may drop them.
+        val doc = documentWith(
+            """[{"id":"s1","top":0.1,"bodyTop":0.2,"collapsed":true,"hidden":{"widthPx":900,"heightPx":300,"strokes":[$goodStroke],""" +
+                """"pictures":[{"id":"ws1","y":0.25}],"sections":[{"id":"c1","top":0.5,"bodyTop":0.6,"collapsed":false,"hidden":null}]}},""" +
+                """{"id":"s2","top":0.6,"bodyTop":0.65,"collapsed":false,"hidden":null}]""",
+        )
+        val pictures = """"pictures":[{"id":"ws1","y":0.25}]"""
+        // A plain re-save.
+        val resaved = withSections(doc, sectionsOf(doc))
+        assertTrue(pictures in resaved.extras.stringify(), resaved.extras.stringify())
+        assertTrue(""""id":"c1"""" in resaved.extras.stringify())
+        // Another section folds and unfolds.
+        val folded = toggleSection(toggleSection(resaved, "s2"), "s2")
+        assertTrue(pictures in folded.extras.stringify(), folded.extras.stringify())
+        // A new header and a left-pad grow rewrite every section.
+        val inserted = insertSection(folded, 0.9)
+        assertTrue(pictures in inserted.extras.stringify(), inserted.extras.stringify())
+        val padded = keepHiddenSectionInkOnPage(inserted, 120.0)
+        assertTrue(pictures in padded.extras.stringify(), padded.extras.stringify())
+        assertEquals(1020.0, sectionsOf(padded).first { it.id == "s1" }.hidden!!.widthPx)
+        // Unfolding the section that holds it brings the ink back; the box and its extra fields go with it.
+        val expanded = toggleSection(padded, "s1")
+        assertTrue(sectionsOf(expanded).first { it.id == "s1" }.hidden == null)
+        assertEquals(1, expanded.strokes.size)
+    }
+
+    @Test
     fun aSectionWithAnUnreadableHiddenBoxOrBodyIsKept() {
         val doc = documentWith(
             """[{"id":"s1","top":0.1,"bodyTop":0.2,"collapsed":true,"hidden":{"heightPx":300,"strokes":[$goodStroke]}},""" +

@@ -11,6 +11,7 @@
 //   4. a folded picture stays folded after reopening the note; the saved section holds its place; unfolding then
 //      brings it back beside its own ink. Nothing is lost: both worksheets and every stroke are still there.
 //   5. the picture still moves freely afterwards (drag)
+//   6. a section shift moves the picture's own undo steps along (Ctrl+Z after a resize above it)
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -183,6 +184,40 @@ try {
   let now = was
   for (let attempt = 0; attempt < 30; attempt += 1) { await sleep(300); now = readSheet('ws2').placement; if (Math.abs(now.y - was.y) > 0.05) break }
   check('the picture still drags freely after the section edits', Math.abs(now.y - was.y) > 0.05 && Math.abs(now.x - was.x) > 0.05, JSON.stringify({ was, now }))
+
+  // 6. A section shift moves the picture's own undo steps along: drag ws1, make "Zwei" (above it) taller, undo.
+  const readPlacement = () => readSheet('ws1').placement
+  const settle = async (was) => { let now = readPlacement(); for (let attempt = 0; attempt < 30; attempt += 1) { await sleep(300); now = readPlacement(); if (Math.abs(now.y - was.y) > 1e-4 || Math.abs(now.x - was.x) > 1e-4) break } return now }
+  const beforeDrag = readPlacement()
+  const one = await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').boundingBox()
+  await page.mouse.click(one.x + one.width / 2, one.y + one.height / 2)
+  await sleep(300)
+  await page.mouse.move(one.x + one.width / 2, one.y + one.height / 2)
+  await page.mouse.down()
+  for (let k = 1; k <= 8; k += 1) { await page.mouse.move(one.x + one.width / 2 + 8 * k, one.y + one.height / 2 + 6 * k); await sleep(20) }
+  await page.mouse.up()
+  const dragged = await settle(beforeDrag)
+  check('ws1 was dragged', Math.abs(dragged.y - beforeDrag.y) > 0.02, JSON.stringify({ beforeDrag, dragged }))
+  const handles = await page.locator('.lw-ink-section-height').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
+  const upper = handles.indexOf(Math.min(...handles))
+  await page.locator('.lw-ink-section-height').nth(upper).focus()
+  await page.keyboard.press('Alt+ArrowDown')
+  await sleep(800)
+  await page.keyboard.press('Alt+ArrowDown')
+  await settle(dragged)
+  await sleep(2500)
+  const shifted = readPlacement()
+  const delta = shifted.y - dragged.y
+  check('making the section above taller moves ws1 down', delta > 0.02, JSON.stringify({ dragged, shifted }))
+  const now1 = await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').boundingBox()
+  await page.mouse.click(now1.x + now1.width / 2, now1.y + now1.height / 2)
+  await sleep(300)
+  await page.locator('.worksheet-layer[data-worksheet-id="ws1"] .sheet-image').focus()
+  await page.keyboard.press('Control+z')
+  await settle(shifted)
+  await sleep(2500)
+  const undone = readPlacement()
+  check('Ctrl+Z on the picture undoes the drag relative to the ink, not to its old absolute y', Math.abs(undone.y - (beforeDrag.y + delta)) < 0.01 && Math.abs(undone.x - beforeDrag.x) < 0.01, JSON.stringify({ beforeDrag, delta, undone }))
 
   // Nothing lost.
   await sleep(2500)

@@ -798,7 +798,16 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
       const current = documentRef.current.placement
       if (top === undefined || !Number.isFinite(top) || !current || isPagePlacement(current)) return
       const moved = clampSheetPlacement({ ...current, y: top })
-      if (Math.abs(moved.y - current.y) > 1e-6) applyPlacement({ ...current, y: moved.y })
+      const delta = moved.y - current.y
+      if (Math.abs(delta) <= 1e-6) return
+      // Its own undo steps move along, so Ctrl+Z on the picture steps back relative to the ink, not to the old y.
+      const shift = (entry: WorksheetPlacement | undefined) => (
+        entry && !isPagePlacement(entry) ? { ...entry, y: clampSheetPlacement({ ...entry, y: entry.y + delta }).y } : entry
+      )
+      const history = historyRef.current
+      history.undo = history.undo.map(shift)
+      history.redo = history.redo.map(shift)
+      applyPlacement({ ...current, y: moved.y })
     }
     paper.addEventListener(SHEET_SECTION_PICTURES_EVENT, onSections)
     return () => paper.removeEventListener(SHEET_SECTION_PICTURES_EVENT, onSections)
