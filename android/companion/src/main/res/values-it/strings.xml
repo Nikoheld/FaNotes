@@ -1295,6 +1295,7 @@
     <string name="mensa_title">Mensa</string>
     <plurals name="grades_hero_label">
         <item quantity="one">Media generale · %1$d materia</item>
+        <item quantity="many">Media generale · %1$d materie</item>
         <item quantity="other">Media generale · %1$d materie</item>
     </plurals>
     <string name="grades_under_four">sotto il 4</string>
@@ -1322,6 +1323,7 @@
     <string name="abs_over_chip">%1$s in più</string>
     <plurals name="abs_hero_of">
         <item quantity="one">su %1$s punto rimasto</item>
+        <item quantity="many">su %1$s punti rimasti</item>
         <item quantity="other">su %1$s punti rimasti</item>
     </plurals>
     <string name="abs_legend_booked">%1$s registrati</string>
@@ -1329,6 +1331,7 @@
     <string name="abs_legend_free">%1$s liberi</string>
     <plurals name="abs_deadline_sub">
         <item quantity="one">%1$s · %2$d lezione aperta</item>
+        <item quantity="many">%1$s · %2$d lezioni aperte</item>
         <item quantity="other">%1$s · %2$d lezioni aperte</item>
     </plurals>
     <string name="abs_block_rule">Un blocco: %1$d + 1 = %2$s, contato una volta</string>
@@ -1339,14 +1342,17 @@
     <string name="abs_chip_excused">giustificata</string>
     <plurals name="abs_points_unit">
         <item quantity="one">punto</item>
+        <item quantity="many">punti</item>
         <item quantity="other">punti</item>
     </plurals>
     <plurals name="abs_points_approx">
         <item quantity="one">≈ %1$s punto</item>
+        <item quantity="many">≈ %1$s punti</item>
         <item quantity="other">≈ %1$s punti</item>
     </plurals>
     <plurals name="abs_points_exact">
         <item quantity="one">%1$s punto</item>
+        <item quantity="many">%1$s punti</item>
         <item quantity="other">%1$s punti</item>
     </plurals>
     <string name="mensa_header">Aggiornato %1$s · prezzi studenti in CHF</string>
@@ -1358,6 +1364,7 @@
     <string name="mensa_vacation_until">%1$s fino al %2$s</string>
     <plurals name="mensa_dish_count">
         <item quantity="one">%1$d menu</item>
+        <item quantity="many">%1$d menu</item>
         <item quantity="other">%1$d menu</item>
     </plurals>
     <string name="commute_hero_after">Dopo %1$s · fine %2$s</string>
