@@ -5435,7 +5435,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * from `.fanotes/schulnetz/subjects.json` (shared with Kanti+), else the folder-name guess, else a new folder; a
    * guessed or new folder is stored there so every device and Kanti+ keep using it.
    */
-  const openSchoolNote = useCallback(async (input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }) => {
+  const openSchoolNoteNow = useCallback(async (input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }) => {
     const session = vaultSessionGenerationRef.current
     const courseId = input.courseId ?? ''
     try {
@@ -5446,7 +5446,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const title = input.kind === 'exam' ? examNoteTitle(input.subject, input.when) : lessonNoteTitle(input.subject, input.when)
       const known = [...filePaths(tree)].find((candidate) => candidate.startsWith(`${choice.folder}/${title}.`))
       const remember = autoEntryFor(input.subject, courseId, choice, subjects)
-      if (remember) void window.fanotes.writeSchoolSubjects?.({ [remember[0]]: remember[1] }).catch(() => undefined)
+      if (remember) await window.fanotes.writeSchoolSubjects?.({ [remember[0]]: remember[1] }).catch(() => undefined)
       if (known) { await openNote(known); return }
       if (!choice.existing) {
         await window.fanotes.createFolder('', choice.folder)
@@ -5478,6 +5478,14 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Die Notiz zur Stunde konnte nicht geöffnet werden.', 'error')
     }
   }, [openNote, refreshTree, toast])
+  // Clicks run one after the other, and each reads the newest tree: a double click opens the note (and folder) the first
+  // click created instead of making "Mathe 2" and a second note.
+  const schoolNoteQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const openSchoolNote = useCallback((input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }): Promise<void> => {
+    const run = schoolNoteQueueRef.current.then(() => openSchoolNoteNow(input))
+    schoolNoteQueueRef.current = run.catch(() => undefined)
+    return run
+  }, [openSchoolNoteNow])
   const openLessonNote = useCallback((subject: string, when: string, courseId = '') => openSchoolNote({ kind: 'lesson', subject, when, courseId }), [openSchoolNote])
   /** The folders the Kanti+ tab's subject list offers (all of them) and guesses from (top-level). */
   const kantiFolders = useMemo(() => (kantiOpen ? { all: [...folderPaths(tree)], top: tree.filter((entry) => entry.kind === 'folder').map((entry) => entry.name) } : { all: [], top: [] }), [kantiOpen, tree])

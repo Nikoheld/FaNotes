@@ -229,6 +229,16 @@ try {
   const storedSubjects = () => (fs.existsSync(subjectsFile) ? JSON.parse(fs.readFileSync(subjectsFile, 'utf8')).subjects : {})
   ok('the guessed and the new subject folders are stored for Kanti+', storedSubjects().mathematik?.folder === 'Mathe' && storedSubjects().mathematik?.source === 'auto' && storedSubjects().physik?.folder === 'Physik', JSON.stringify(storedSubjects()))
 
+  // two quick clicks on the same exam (before the first tree refresh ends): one folder, one note, no "Chemie 2"
+  await ribbon.click()
+  await tab('Prüfungen').click()
+  await page.locator('.kanti-lesson.is-exam', { hasText: 'Chemie' }).first().evaluate((element) => { element.click(); element.click() })
+  await pause(3500)
+  const chemieFolders = fs.readdirSync(vault).filter((name) => /^Chemie/u.test(name))
+  const chemieNotes = fs.existsSync(join(vault, 'Chemie')) ? fs.readdirSync(join(vault, 'Chemie')) : []
+  ok('a double click on an exam makes one folder and one note', chemieFolders.join(',') === 'Chemie' && chemieNotes.length === 1 && chemieNotes[0].startsWith(`Prüfung ${addDays(today, 30)} Chemie.`), `${chemieFolders.join(',')} / ${chemieNotes.join(',')}`)
+  ok('the double click leaves the note open', (await page.locator('.kanti-view').count()) === 0)
+
   // Fächer und Ordner: the user picks a folder for a subject; the next lesson note goes there
   await ribbon.click()
   await page.getByRole('button', { name: 'Fächer und Ordner' }).click()
