@@ -419,7 +419,7 @@ export const splitScene = (state: EditorState, options: { chapter?: boolean; tit
   if (notes.go) newScene.footnotes = notes.go as Scene['footnotes']
   if (remarks.go) newScene.comments = remarks.go as Scene['comments']
   scenes.set(oldScene.id, keptScene)
-  const next = makeDoc({ ...doc.manifest, binder }, scenes)
+  const next = makeDoc({ ...doc.manifest, binder }, scenes, doc)
   return { doc: next, selection: caret({ block: paragraphKey(moved[0].id), offset: 0 }), storedMarks: null }
 }
 
