@@ -1964,6 +1964,7 @@
   "Der Sync-Server hat einen internen Fehler.": "Le serveur de synchronisation a rencontré une erreur interne.",
   "Der Sync-Server ist nicht erreichbar.": "Le serveur de synchronisation est inaccessible.",
   "Der Sync-Server lässt die Umwandlung noch nicht zu.": "Le serveur de synchronisation n’autorise pas encore la conversion.",
+  "Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.": "Le serveur de synchronisation refuse cette version à plusieurs reprises (conflit avec la version du serveur). Elle reste sur cet appareil et ne sera renvoyée qu'après la prochaine modification ou une nouvelle version du serveur.",
   "Der Sync-Server meldete keinen Stand des Uploads.": "Le serveur de synchronisation n’a pas indiqué l’état du téléversement.",
   "Der Sync-Zustand ist ungültig.": "L’état de synchronisation n’est pas valide.",
   "Der Term behält denselben Wert.": "Le terme garde la même valeur.",

@@ -1964,6 +1964,7 @@
   "Der Sync-Server hat einen internen Fehler.": "The sync server hit an internal error.",
   "Der Sync-Server ist nicht erreichbar.": "The sync server cannot be reached.",
   "Der Sync-Server lässt die Umwandlung noch nicht zu.": "The sync server does not allow the conversion yet.",
+  "Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.": "The sync server keeps refusing this version (conflict with the version on the server). It stays on this device and is sent again only after the next change or a new version from the server.",
   "Der Sync-Server meldete keinen Stand des Uploads.": "The sync server did not report the state of the upload.",
   "Der Sync-Zustand ist ungültig.": "The sync state is invalid.",
   "Der Term behält denselben Wert.": "The term keeps the same value.",

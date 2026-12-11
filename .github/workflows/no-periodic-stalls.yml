@@ -19,6 +19,8 @@ on:
       - 'fanotes/electron/cpu-profile.cjs'
       - 'fanotes/scripts/check-cpu-profile.mjs'
       - 'fanotes/scripts/check-sync-state-writes.mjs'
+      - 'fanotes/scripts/check-sync-refusals.mjs'
+      - 'fanotes/src/lib/sync/userShares.ts'
       - 'fanotes/electron/page-stats-local.cjs'
       - 'fanotes/src/components/MarkdownEditor.tsx'
       - 'fanotes/src/styles.css'
@@ -79,6 +81,9 @@ jobs:
         run: npm run check:sync-state-writes
       - name: Sync state housekeeping keeps usable merge bases
         run: npm run check:sync-state-gc
+      - name: Refused requests (401, 409) and the .fanote state do not turn into polling loops
+        timeout-minutes: 4
+        run: npm run check:sync-refusals
       - name: Main-process write load (sync-state housekeeping, coalesced writers, profile switch)
         run: npm run check:main-write-load
       # 60 s of continuous typing with autosave in a vault of thousands of notes and a signed-in sync state of about 1 MB:

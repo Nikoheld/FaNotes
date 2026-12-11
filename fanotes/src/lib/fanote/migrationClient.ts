@@ -199,13 +199,29 @@ export class FanoteMigrationController {
     if (!this.engine || this.engine.getState().status === 'unavailable') return
     // A failed attempt is not repeated in a loop; the user can press "Erneut prüfen" or restart the app.
     if (!this.explicit && Date.now() - this.lastFailureAt < FAILURE_PAUSE_MS) return
-    await this.refresh()
-    // An undo that did not finish: nothing converts again by itself (the user finishes the undo or asks).
-    if (!this.explicit && this.state.status?.revertPending) {
-      this.set({ phase: 'idle', message: 'Das Rückgängigmachen ist nicht abgeschlossen. Die Umwandlung startet nicht von selbst.' })
-      return
+    // The account's state is fetched once for this pass: its policy refresh, the start and the refresh after it use
+    // the answer fetched since the pass began (before, each asked the server again within the same moment).
+    const pass = Date.now()
+    this.passSince = pass
+    try {
+      await this.refresh()
+      // An undo that did not finish: nothing converts again by itself (the user finishes the undo or asks).
+      if (!this.explicit && this.state.status?.revertPending) {
+        this.set({ phase: 'idle', message: 'Das Rückgängigmachen ist nicht abgeschlossen. Die Umwandlung startet nicht von selbst.' })
+        return
+      }
+      await this.start()
+    } finally {
+      if (this.passSince === pass) this.passSince = 0
     }
-    await this.start()
+  }
+
+  /** When the running automatic pass began (0: none), see `maybeStart`. */
+  private passSince = 0
+
+  /** How old a known account state may be for a step that must not act on one from before this pass. */
+  private passViewAge() {
+    return this.passSince ? Math.max(0, Date.now() - this.passSince) : 0
   }
 
   async refresh() {
@@ -240,7 +256,9 @@ export class FanoteMigrationController {
         const mode = await this.mode()
         if (mode === 'local') policy = { archives: true, excluded: [] }
         else if (mode === 'synced' && this.engine) {
-          const view = await this.engine.fanoteFormatState()
+          // Asked at most once a minute (the engine's archive gate shares the answer); a forced refresh asks again,
+          // unless this automatic pass already did.
+          const view = await this.engine.fanoteFormatState({ maxAgeMs: force ? this.passViewAge() : POLICY_MAX_AGE_MS })
           this.set({ server: view })
           if (view.state !== 'converted') policy = { archives: false, excluded: [] }
           else {
@@ -390,7 +408,8 @@ export class FanoteMigrationController {
 
   private async convertSynced(host: FanoteConvertHostApi) {
     if (!this.engine) throw new Error('Nicht angemeldet.')
-    let view = await this.engine.fanoteFormatState()
+    // An automatic start uses the state its pass fetched (never one from before it); a request of the user asks again.
+    let view = await this.engine.fanoteFormatState({ maxAgeMs: this.explicit ? 0 : this.passViewAge() })
     this.set({ server: view })
     if (view.state === 'converted') {
       const converted = await this.stragglers(host)
