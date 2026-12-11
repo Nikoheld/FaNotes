@@ -423,9 +423,9 @@ fun CompactTile(icon: ImageVector, label: String, modifier: Modifier = Modifier,
 
 /** Muted last line of a tile, pushed to the bottom. */
 @Composable
-fun ColumnScope.TileFoot(text: AnnotatedString) {
+fun ColumnScope.TileFoot(text: AnnotatedString, maxLines: Int = 3) {
     Spacer(Modifier.weight(1f).heightIn(min = 8.dp))
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 data class SidewaysItem(val key: String, val icon: ImageVector, val title: String, val subtitle: String, val onClick: () -> Unit)

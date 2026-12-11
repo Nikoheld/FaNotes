@@ -330,17 +330,17 @@ private fun MensaTile(day: ch.fasrv.fanotes.schulnetz.MensaDay, today: LocalDate
     val detail = listOfNotNull(glance?.main?.description?.takeIf { it.isNotBlank() }, price).joinToString(" · ")
     val more = when {
         glance == null || glance.more <= 0 -> null
-        glance.more == 1 -> t(R.string.mensa_tile_one_more, day.menus.last { it !== glance.main && it !== glance.vegi }.name)
+        glance.more == 1 -> t(R.string.mensa_tile_one_more, mensaDishText(day.menus.last { it !== glance.main && it !== glance.vegi }))
         else -> tp(R.plurals.mensa_tile_more, glance.more, glance.more)
     }
-    val foot = listOfNotNull(glance?.vegi?.let { t(R.string.mensa_tile_vegi, it.name) }, more).joinToString("\n")
+    val foot = listOfNotNull(glance?.vegi?.let { t(R.string.mensa_tile_vegi, mensaDishText(it, glance.main)) }, more).joinToString("\n")
     val description = listOf(label, glance?.main?.name ?: day.note.ifBlank { t(R.string.mensa_closed) }, detail, foot.replace("\n", ", "), t(R.string.mensa_week_action)).filter { it.isNotBlank() }.joinToString(", ")
     CompactTile(Icons.Outlined.Restaurant, label, modifier, aside = t(R.string.mensa_week_action), description = description, onClick = onOpen) {
         if (glance == null) Text(day.note.ifBlank { t(R.string.mensa_closed) }, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         else {
-            Text(glance.main.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-            if (detail.isNotBlank()) Text(boldParts(detail, price.orEmpty()), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (foot.isNotBlank()) TileFoot(androidx.compose.ui.text.AnnotatedString(foot))
+            Text(glance.main.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            if (detail.isNotBlank()) Text(boldParts(detail, price.orEmpty()), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            if (foot.isNotBlank()) TileFoot(androidx.compose.ui.text.AnnotatedString(foot), maxLines = Int.MAX_VALUE)
         }
     }
 }

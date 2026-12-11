@@ -244,13 +244,13 @@ fun SchoolTiles(model: CompanionModel, official: List<CourseSummary>, fetched: B
         if (glance != null) tiles += { m ->
             val main = glance.main
             val price = (main.studentPrice ?: main.price)?.let { mensaPrice(it) }
-            val foot = listOfNotNull(glance.vegi?.let { t(R.string.mensa_tile_vegi, it.name) }, glance.more.takeIf { it > 0 }?.let { tp(R.plurals.mensa_tile_more, it, it) }).joinToString("\n")
+            val foot = listOfNotNull(glance.vegi?.let { t(R.string.mensa_tile_vegi, mensaDishText(it, main)) }, glance.more.takeIf { it > 0 }?.let { tp(R.plurals.mensa_tile_more, it, it) }).joinToString("\n")
             val desc = listOfNotNull(t(R.string.mensa_title), main.name, price?.let { "CHF $it" }, foot.ifBlank { null }).joinToString(", ")
             CompactTile(Icons.Outlined.Restaurant, t(R.string.mensa_title), m, aside = t(R.string.mensa_week_action), description = desc, onClick = { model.navigate(Page.Mensa) }) {
-                TileTitle(main.name)
+                Text(main.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
                 val detail = listOfNotNull(main.description.takeIf { it.isNotBlank() }, price).joinToString(" · ")
-                if (detail.isNotBlank()) TileLine(detail)
-                if (foot.isNotBlank()) TileFoot(AnnotatedString(foot))
+                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                if (foot.isNotBlank()) TileFoot(AnnotatedString(foot), maxLines = Int.MAX_VALUE)
             }
         }
     }
