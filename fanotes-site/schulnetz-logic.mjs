@@ -27,7 +27,14 @@ export const REST_GET = new Set([
   '/rest/v1/config/lists/absencenoticestatus',
 ])
 
-const READ_PAGES = new Set(['1', '21311', '21111', '21411', '22202', '22108', '21312', '21200', '22206', '1000', '1001', '1012'])
+// The pages a reader may open (index.php?pageid=…), all from the student-role page map of a real schulNetz 5.14.1
+// crawl. 22250 is the timetable page's iCal download (only with sicht=s). The Agenda (21200), the timetable views
+// (22206) and the exports (1000/1001/1012) were allowed but never read; an export without its form state is an HTTP 500.
+// Android has the same list (SchulnetzReadOnly.kt) without 22250.
+const READ_PAGES = new Set(['1', '21311', '21111', '21411', '22202', '22108', '21312', '22250'])
+// The only query parameters a read sends to index.php. Table links carry more (numRows, sRow, sort, ffN, tblName,
+// …_active, …_type, vc, export_all): schulNetz saves those as the user's table preferences, so they are never sent.
+const READ_PARAMS = new Set(['pageid', 'id', 'transid'])
 const BLOCKED_PAGES = ['23118', '23100', '23104', '23102', '23182', '23150', '23156', '9999']
 
 export const numKey = (value) => {
@@ -371,9 +378,12 @@ const teacherSection = (html, label, other) => {
   if (stops.length) rest = rest.slice(0, Math.min(...stops))
   const entries = []
   for (const piece of rest.replace(/<br\s*\/?>|<\/?(?:p|li|div)\b[^>]*>/gi, '\n').split('\n')) {
-    const entry = teacherText(piece).slice(0, TEACHER_ABSENCE_MAX_CHARS).trim()
-    if (entry) entries.push(entry)
-    if (entries.length >= TEACHER_ABSENCE_MAX_ENTRIES) break
+    const entry = teacherText(piece).trim()
+    if (!entry) continue
+    // Schulnetz writes a teacher's note on the next line of the same paragraph: "Name<br>(ab 10.15 Uhr: …)".
+    // It belongs to that teacher and is not another one.
+    if (entry.startsWith('(') && entries.length) entries[entries.length - 1] = `${entries.at(-1)} ${entry}`.slice(0, TEACHER_ABSENCE_MAX_CHARS).trim()
+    else if (entries.length < TEACHER_ABSENCE_MAX_ENTRIES) entries.push(entry.slice(0, TEACHER_ABSENCE_MAX_CHARS).trim())
   }
   return entries
 }
@@ -1922,8 +1932,11 @@ export const schulnetzCallAllowed = (method, url, body = '') => {
   if (restIndex >= 0) return REST_GET.has(path.slice(restIndex).replace(/\/+$/, ''))
   if (path.endsWith('/index.php')) {
     if (query.includes('action=')) return false
-    const pageId = new URLSearchParams(query).get('pageid')
-    return READ_PAGES.has(pageId || '')
+    const pageId = params.get('pageid') || ''
+    if (!READ_PAGES.has(pageId)) return false
+    // The iCal download is the student view only (sicht=s), the way the timetable page links it.
+    if (pageId === '22250' && params.get('sicht') !== 's') return false
+    return [...params.keys()].every((key) => READ_PARAMS.has(key) || (pageId === '22250' && key === 'sicht'))
   }
   if (path.endsWith('/scheduler_processor.php')) {
     return !query.includes('action=') && (query.includes('pageid=22202') || query.includes('pageid=21312') || query.includes('ansicht=schueleransicht') || query.includes('ansicht=klassenuebersicht'))
@@ -1997,33 +2010,109 @@ const INACTIVITY_TEXT = [
 
 const schoolHost = (host) => schoolHostAllowed(host)
 
-/** Final URL, a missing page id, or the exact inactivity / IP sentence. Menu logout links are not a signal. */
-export const sessionProblem = (url, html) => {
+/**
+ * What each loginto.php?mode=N means, from the messages a real schulNetz 5.14.1 shows (the mode is in the final URL,
+ * e.g. loginto.php?&mode=6&lang=de, and the sentence in the page):
+ * - 1 "Der Zugriff wurde verweigert", 6 "keine Berechtigung zum Anzeigen dieser Seite" (both "Ihre Aktion wurde
+ *   aufgezeichnet"): forbidden. The school logs it and signs the session out; the page is not asked for again.
+ * - 5 "Inaktivitätslimit überschritten": inactivity, renewed silently.
+ * - 7 IP address, 8 browser id, 9 second factor, 15 certificate "vom System zurückgewiesen": the school refused this
+ *   client (ip for 7, rejected for the rest).
+ * - 17 / "Login nicht erfolgreich": the OAuth handshake failed.
+ * - 2 "Sie wurden abgemeldet", 4 "kann die vorgängig aufgerufene Seite nicht identifizieren" (a transid it did not
+ *   accept), 14 "Login-Timeout", 20 "Sitzung wurde geschlossen", 0/3/10/11/12/13/99 (plain login page): the session
+ *   ended. A fresh one is opened silently.
+ */
+const LOGIN_MODES = new Map([['1', 'forbidden'], ['6', 'forbidden'], ['5', 'inactivity'], ['7', 'ip'], ['8', 'rejected'], ['9', 'rejected'], ['15', 'rejected'], ['17', 'oauth']])
+/** The login page's own sentence when the final URL is not known. Most specific first ("Sie wurden abgemeldet" ends several). */
+const LOGIN_TEXT = [
+  ['der zugriff wurde verweigert', 'forbidden', '1'],
+  ['keine berechtigung zum anzeigen dieser seite', 'forbidden', '6'],
+  ['ihre browser id wurde vom system zurückgewiesen', 'rejected', '8'],
+  ['ihr 2. faktor wurde vom system zurückgewiesen', 'rejected', '9'],
+  ['kein zertifikat oder haben ein ungültiges zertifikat', 'rejected', '15'],
+  ['vorgängig aufgerufene seite nicht identifizieren', 'login', '4'],
+  ['login-timeout festgestellt', 'login', '14'],
+  ['grafisches bestätigungsfeld falsch eingegeben', 'login', '11'],
+  ['sitzung wurde geschlossen', 'login', '20'],
+  ['sie wurden abgemeldet', 'login', '2'],
+]
+
+/** Session problems a fresh session can repair. forbidden, maintenance and read-failed are not among them. */
+export const SESSION_LOST = new Set(['login', 'inactivity', 'ip', 'rejected', 'microsoft', 'oauth'])
+
+/**
+ * The session problem of a page and why: `{ problem, mode, rule }`. problem is '' for a normal page, else microsoft,
+ * ip, maintenance, inactivity, oauth, forbidden, rejected or login. mode is the loginto.php mode ('' when unknown).
+ * Final URL, a missing page id, or the exact login-page sentence. Menu logout links are not a signal.
+ */
+export const sessionDetail = (url, html) => {
   const text = String(html || '')
   let parsed = null
   try { parsed = new URL(String(url || 'https://invalid.local')) } catch { parsed = null }
   const host = parsed?.hostname?.toLowerCase() || ''
-  if (microsoftLoginHost(host)) return 'microsoft'
-  if (text.includes('ConvergedSignIn')) return 'microsoft'
-  if (text.includes('AADSTS50058')) return 'microsoft'
-  if (/"sErrorCode"\s*:\s*"50058"/.test(text) || /sErrorCode\\?"?\s*:\s*\\?"?50058/.test(text)) return 'microsoft'
-  if (text.includes('stsErrorCode') && text.includes('50058')) return 'microsoft'
+  const found = (problem, rule, mode = '') => ({ problem, mode, rule })
+  if (microsoftLoginHost(host)) return found('microsoft', 'microsoft-host')
+  if (text.includes('ConvergedSignIn')) return found('microsoft', 'converged-sign-in')
+  if (text.includes('AADSTS50058')) return found('microsoft', 'aadsts50058')
+  if (/"sErrorCode"\s*:\s*"50058"/.test(text) || /sErrorCode\\?"?\s*:\s*\\?"?50058/.test(text)) return found('microsoft', 'serrorcode-50058')
+  if (text.includes('stsErrorCode') && text.includes('50058')) return found('microsoft', 'stserrorcode-50058')
   const lower = text.toLowerCase()
-  if (IP_REJECTED_TEXT.some((phrase) => lower.includes(phrase))) return 'ip'
-  if (maintenancePage(text) && !/pageid=\d+/iu.test(`${parsed?.search || ''} ${text}`)) return 'maintenance'
-  if (INACTIVITY_TEXT.some((phrase) => lower.includes(phrase))) return 'inactivity'
   const path = (parsed?.pathname || '').toLowerCase()
-  if (path.includes('loginto.php') && parsed?.searchParams.get('mode') === '17') return 'oauth'
-  if (path.includes('loginto.php') && text.toLowerCase().includes('login nicht erfolgreich')) return 'oauth'
-  if (path.includes('loginto.php') && parsed?.searchParams.get('mode') === '5') return 'inactivity'
-  if (path.includes('loginto.php')) return 'login'
-  if (parsed && schoolHost(host)) {
-    const query = parsed.search || ''
-    const body = text.replace(/&amp;/g, '&')
-    const htmlPage = /<html|<body|<main/i.test(text)
-    if (!/(?:^|[?&])pageid=\d+/i.test(query) && !/pageid=\d+/i.test(body) && htmlPage) return 'login'
+  const loginPath = path.includes('loginto.php')
+  const mode = loginPath ? (parsed?.searchParams.get('mode') || '').trim() : ''
+  if (IP_REJECTED_TEXT.some((phrase) => lower.includes(phrase))) return found('ip', 'ip-reject-message', mode || '7')
+  if (maintenancePage(text) && !/pageid=\d+/iu.test(`${parsed?.search || ''} ${text}`)) return found('maintenance', 'maintenance')
+  if (INACTIVITY_TEXT.some((phrase) => lower.includes(phrase))) return found('inactivity', 'inactivity-message', mode || '5')
+  if (loginPath && LOGIN_MODES.has(mode)) return found(LOGIN_MODES.get(mode), `url-mode-${mode}`, mode)
+  if (loginPath && lower.includes('login nicht erfolgreich')) return found('oauth', 'login-nicht-erfolgreich', mode)
+  const body = text.replace(/&amp;/g, '&')
+  const htmlPage = /<html|<body|<main/i.test(text)
+  const noPageId = !/(?:^|[?&])pageid=\d+/i.test(parsed?.search || '') && !/pageid=\d+/i.test(body)
+  // The sentence only counts on the login page itself (no page id anywhere), never inside a message on a real page.
+  if (loginPath || (htmlPage && noPageId)) {
+    const sentence = LOGIN_TEXT.find(([phrase]) => lower.includes(phrase))
+    if (sentence) return found(sentence[1], `message-mode-${sentence[2]}`, mode || sentence[2])
   }
-  return ''
+  if (loginPath) return found('login', mode ? `url-mode-${mode.replace(/[^0-9]/gu, '').slice(0, 3) || 'x'}` : 'url-loginto', mode.replace(/[^0-9]/gu, '').slice(0, 3))
+  if (parsed && schoolHost(host) && noPageId && htmlPage) return found('login', 'missing-page-id')
+  return found('', 'ok')
+}
+
+/** Final URL, a missing page id, or the exact login-page sentence (see sessionDetail). */
+export const sessionProblem = (url, html) => sessionDetail(url, html).problem
+
+/** Why a web read failed, for the log: the problem, the loginto mode and the page id. Tokens only, never page text. */
+export const readFailure = (scraped) => {
+  const token = (value, pattern) => (pattern.test(String(value || '')) ? String(value) : '')
+  const problem = token(scraped?.problem, /^[a-z-]{1,20}$/u) || 'unbekannt'
+  const mode = token(scraped?.problemMode, /^\d{1,3}$/u)
+  const page = token(scraped?.problemPage, /^(?:\d{1,6}|scheduler)$/u)
+  return `${problem}${mode ? ` mode=${mode}` : ''}${page ? ` seite=${page}` : ''}`
+}
+
+/** How long a page schulNetz refused (loginto mode 1/6) is left out of the reads. */
+export const FORBIDDEN_PAGE_MS = 24 * 60 * 60 * 1000
+
+/** The refused pages ({ pageid: ISO time }) that are still left out at [nowMs]. Anything malformed is dropped. */
+export const forbiddenPagesKept = (stored, nowMs) => {
+  const kept = {}
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return kept
+  for (const [page, at] of Object.entries(stored)) {
+    const time = Date.parse(String(at || ''))
+    if (/^\d{1,6}$/u.test(page) && Number.isFinite(time) && nowMs - time < FORBIDDEN_PAGE_MS && time <= nowMs + 60_000) kept[page] = String(at)
+  }
+  return kept
+}
+
+export const forbiddenPagesNow = (stored, nowMs) => Object.keys(forbiddenPagesKept(stored, nowMs))
+
+/** The iCal shape is captured at most this often (a full download of the timetable, about 300 KB). */
+export const ICAL_SHAPE_MS = 7 * 24 * 60 * 60 * 1000
+
+export const icalShapeDue = (lastAt, nowMs) => {
+  const last = Date.parse(String(lastAt || ''))
+  return !Number.isFinite(last) || nowMs < last || nowMs - last >= ICAL_SHAPE_MS
 }
 
 export const microsoftLoginRequired = (url, html) => sessionProblem(url, html) === 'microsoft'
@@ -3105,6 +3194,14 @@ const absClock = (raw, index = 0) => {
   const match = [...String(raw || '').matchAll(ABS_CLOCK)][index]
   return match ? `${match[1].padStart(2, '0')}:${match[2]}` : ''
 }
+const BOOKED_LESSON = /^(\d{1,2})\.(\d{1,2})\.(\d{4}),?\s*von\s+(\d{1,2}:\d{2})\s+bis\s+(\d{1,2}:\d{2})(?:\s*,\s*(.+))?$/iu
+/** One line of a booked absence's tooltip: "03.11.2026, von 08:00 bis 08:45, mat 2.1". */
+const bookedLesson = (line) => {
+  const match = BOOKED_LESSON.exec(absText(line))
+  if (!match) return null
+  const from = absClock(match[4])
+  return { order: `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')} ${from.padStart(5, '0')}`, from, to: absClock(match[5]), course: absText(match[6] || '') }
+}
 const absPoints = (raw) => {
   const match = ABS_POINTS.exec(absText(raw).replace(/ /gu, ''))
   if (!match) return null
@@ -3117,9 +3214,24 @@ const absenceTables = (html) => {
   const tables = []
   const stack = []
   const BLOCK = /^<\/?(div|p|li|ul|ol|h\d|section)\b/iu
+  // A hidden .mdl-tooltip after a value (the booked lessons behind the points) is kept apart in cell.tip, one entry per line.
+  let tipDepth = 0
   for (const token of String(html || '').matchAll(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>|<[^>]+>|[^<]+/giu)) {
     const part = token[0]
     if (part.startsWith('<!--') || /^<(script|style)\b/iu.test(part)) continue
+    const div = /^<(\/)?div\b/iu.exec(part)
+    if (tipDepth > 0) {
+      const tipCell = stack.at(-1)?.cell
+      if (div) tipDepth += div[1] ? -1 : 1
+      else if (/^<br\b/iu.test(part)) tipCell?.tip.push('')
+      else if (!part.startsWith('<') && tipCell) tipCell.tip[tipCell.tip.length - 1] += absEntity(part)
+      continue
+    }
+    if (div && !div[1] && /\bclass\s*=\s*["'][^"']*\bmdl-tooltip\b/iu.test(part)) {
+      tipDepth = 1
+      stack.at(-1)?.cell?.tip.push('')
+      continue
+    }
     const tag = /^<(\/)?(table|caption|tr|td|th|br)\b/iu.exec(part)
     const table = stack.at(-1)
     if (tag) {
@@ -3146,7 +3258,7 @@ const absenceTables = (html) => {
       } else if (close) table.cell = null
       else if (table.row) {
         const span = Number(/\bcolspan\s*=\s*["']?(\d+)/iu.exec(part)?.[1] || 1)
-        table.cell = { header: name === 'th', span: Math.min(20, Math.max(1, span || 1)), text: '', lines: [''], hasTable: false }
+        table.cell = { header: name === 'th', span: Math.min(20, Math.max(1, span || 1)), text: '', lines: [''], tip: [], hasTable: false }
         table.row.cells.push(table.cell)
       }
       continue
@@ -3258,10 +3370,15 @@ export const parseAbsenceStatement = (html) => {
         reason = covered.map((cell) => absText(cell.text)).filter(Boolean).join(' · ')
       }
       const toText = absText(cells[1]?.text || '')
+      const lessons = cells.flatMap((cell) => cell.tip).map(bookedLesson).filter(Boolean).sort((a, b) => a.order.localeCompare(b.order))
       booked.push({
         id: stableId('abs', firstText, toText, reason),
-        dateFrom: day, dateTo: swissDayOf(toText) || day, hourFrom: absClock(firstText), hourTo: absClock(toText),
-        subject: '', reason, excused: false, acknowledged: true, status: 'gebucht', excuseUntil: '', points,
+        dateFrom: day,
+        dateTo: swissDayOf(toText) || day,
+        hourFrom: absClock(firstText) || lessons[0]?.from || '',
+        hourTo: absClock(toText) || lessons.at(-1)?.to || '',
+        subject: [...new Set(lessons.map((lesson) => lesson.course).filter(Boolean))].join(', '),
+        reason, excused: false, acknowledged: true, status: 'gebucht', excuseUntil: '', points,
       })
     }
     // The footer (a nested table): "Kontingent:<br>Verbleibendes Kontingent:" next to "30<br>30".
@@ -3283,6 +3400,44 @@ export const parseAbsenceStatement = (html) => {
   }
   if (!read) return null
   return { absences: [...distinctAbsenceIds(booked), ...distinctAbsenceIds(open)], quota, remaining, read: true }
+}
+
+/**
+ * The start page (pageid 1) lists the absences still to be excused: "Abwesend von | Abwesend bis | Entschuldigen bis".
+ * The Absenzen page has no deadline column, so this is the only place Schulnetz shows it. `[{dateFrom, dateTo, until}]`.
+ */
+export const parseStartExcuseDeadlines = (html) => {
+  if (!html) return []
+  const found = []
+  for (const table of absenceTables(html)) {
+    const headerRow = table.rows.find((row) => row.cells.some((cell) => cell.header))
+    if (!headerRow) continue
+    const labels = headerRow.cells.map((cell) => absFold(cell.text))
+    const fromAt = labels.indexOf('abwesend von')
+    const toAt = labels.indexOf('abwesend bis')
+    const untilAt = labels.findIndex((label) => label.startsWith('entschuldigen bis'))
+    if (fromAt < 0 || untilAt < 0) continue
+    for (const row of table.rows.slice(table.rows.indexOf(headerRow) + 1)) {
+      const cells = row.cells.map((cell) => absText(cell.text))
+      const dateFrom = swissDayOf(cells[fromAt])
+      const until = swissDayOf(cells[untilAt])
+      if (!dateFrom || !until) continue
+      found.push({ dateFrom, dateTo: swissDayOf(cells[toAt]) || dateFrom, until })
+    }
+  }
+  return found
+}
+
+/** [absences] with the start page's excuse deadline on every unexcused absence of the same days that has none yet. */
+export const withExcuseDeadlines = (absences, deadlines) => {
+  if (!deadlines?.length) return absences
+  return (absences || []).map((absence) => {
+    if (absence.excused || absence.excuseUntil) return absence
+    const from = swissDayOf(absence.dateFrom)
+    const to = swissDayOf(absence.dateTo) || from
+    const match = deadlines.find((deadline) => deadline.dateFrom === from && deadline.dateTo === to)
+    return match ? { ...absence, excuseUntil: match.until } : absence
+  })
 }
 
 /** The Absenzen page: `{absences, quota, remaining, read}`; `read` is false when it showed neither table. */
