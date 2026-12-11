@@ -228,6 +228,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
         if (!engine.startIfNeeded()) return false
         engine.syncNow("background")
+        // Large files download after the cycle; the job gives them time (what is not done is continued next time).
+        engine.awaitBackgroundDownloads(ch.fasrv.fanotes.sync.BACKGROUND_DOWNLOAD_WAIT_MS)
         return true
     }
 
@@ -443,6 +445,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             },
             onLocalChange = { runCatching { docSearch.onVaultChanged() } },
             onDiagnostic = schulnetzLog::info,
+            // Large files (PDFs, big archives) follow after the notes, streamed here and resumable, never in memory.
+            downloadDirectory = { File(context.cacheDir, "sync-downloads") },
         ),
     )
 
@@ -1242,6 +1246,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
             baseVault.write(path, bytes)
             return SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+        // A large download goes from its checked plain file to a temp file beside the target and is moved over it.
+        override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
+            baseVault.writeVerified(path, open, size, sha256)
+            return SyncScanEntry(path, baseVault.size(path).takeIf { it >= 0 } ?: size, baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
