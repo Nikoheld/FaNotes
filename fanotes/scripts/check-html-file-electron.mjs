@@ -129,9 +129,36 @@ try {
   ok('the loaded remote picture was copied too', /!\[Fern\]\(\/\.fanotes\/assets\/html\/[0-9a-f]{24}\.png\)/u.test(markdown))
   ok('the note opens', await page.locator('.note-tab.active', { hasText: created?.replace(/\.md$/u, '') ?? '?' }).first().waitFor({ timeout: 10_000 }).then(() => true, () => false))
 
+  // A drop with a page and a picture: one copy of the page, the picture goes the normal way (nothing is imported twice).
+  const countFiles = (pattern) => { let total = 0; const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { if (entry.isDirectory()) walk(path.join(dir, entry.name)); else if (pattern.test(entry.name)) total += 1 } }; walk(profile.vault); return total }
+  const pngBefore = countFiles(/\.png$/iu)
+  await page.evaluate(async (png) => {
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['<html><body><h2>Gemischt</h2></body></html>'], 'Gemischt.html', { type: 'text/html' }))
+    transfer.items.add(new File([bytes], 'Gemischt.png', { type: 'image/png' }))
+    document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }))
+  }, PNG.toString('base64'))
+  await until(() => countFiles(/^Gemischt.*\.html$/u) > 0 && countFiles(/\.png$/iu) > pngBefore, 'mixed drop', 15_000).catch(() => false)
+  await sleep(1500)
+  ok('a mixed drop imports the page exactly once', countFiles(/^Gemischt.*\.html$/u) === 1, String(countFiles(/^Gemischt.*\.html$/u)))
+  ok('a mixed drop still imports the picture, once', countFiles(/\.png$/iu) === pngBefore + 1, `${pngBefore} -> ${countFiles(/\.png$/iu)}`)
+
   // From the tree again.
   await page.locator('.file-tree__row', { hasText: 'Seite.html' }).first().click()
   ok('the tree opens the page', await page.locator('.html-file-view[data-html-file="Web/Seite.html"]').waitFor({ timeout: 10_000 }).then(() => true, () => false))
+
+  // The open page's tab follows a rename and closes when the page is trashed.
+  await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Seite.html' }).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+  const renameInput = page.locator('.file-tree__rename-input')
+  await renameInput.fill('Neu.html')
+  await renameInput.press('Enter')
+  ok('renaming the open page retargets its tab', await page.locator('[data-html-tab="Web/Neu.html"]').waitFor({ timeout: 10_000 }).then(() => true, () => false) && await page.locator('[data-html-tab="Web/Seite.html"]').count() === 0)
+  await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Neu.html' }).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button, [role=menuitem]', { hasText: 'In Papierkorb' }).first().click()
+  await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+  ok('trashing the open page closes its tab', await until(async () => (await page.locator('[data-html-tab="Web/Neu.html"]').count()) === 0, 'tab closed', 10_000).then(() => true, () => false))
 
   // Importieren: a copy in the vault, never over an existing file; opened in the HTML view.
   profile.answerDialogs({ open: [external] })
