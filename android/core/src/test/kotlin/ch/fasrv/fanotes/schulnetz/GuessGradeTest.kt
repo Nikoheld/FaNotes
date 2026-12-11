@@ -158,6 +158,18 @@ class GuessGradeTest {
         assertNull(portraitUrl("../other.jpg"))
         assertNull(portraitUrl("https://example.test/a.jpg"))
         assertNull(portraitUrl("notes.gif"))
+        // Direct thumbnails use MediaWiki's MD5 path; values checked against Commons' own redirects.
+        assertEquals(
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e6/Gary_Oldman_by_Gage_Skidmore.jpg/960px-Gary_Oldman_by_Gage_Skidmore.jpg",
+            portraitThumbUrl("Gary Oldman by Gage Skidmore.jpg", 960),
+        )
+        assertEquals(
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/77/Isabelle_Huppert_at_Berlinale_2026-1.jpg/500px-Isabelle_Huppert_at_Berlinale_2026-1.jpg",
+            portraitThumbUrl("Isabelle Huppert at Berlinale 2026-1.jpg", 500),
+        )
+        assertTrue(portraitThumbUrl("Monica Bellucci at \"Ketticè\" photocall (cropped).jpg", 960)!!.contains("Monica_Bellucci_at_%22Kettic%C3%A8%22_photocall_(cropped).jpg/960px-"))
+        assertNull(portraitThumbUrl("../other.jpg", 960))
+        assertNull(portraitThumbUrl("notes.gif", 960))
         assertEquals(40, parseAgeGuess("40"))
         assertEquals(null, parseAgeGuess("4.5"))
         assertEquals(null, parseAgeGuess("0"))
