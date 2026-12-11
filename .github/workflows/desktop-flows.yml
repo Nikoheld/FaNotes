@@ -15,6 +15,8 @@ on:
       - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
+      - 'fanotes/scripts/check-section-pictures-electron.mjs'
+      - 'fanotes/scripts/check-sync-stop-desktop.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-html-file-*.mjs'
@@ -272,6 +274,8 @@ jobs:
         run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }
       - name: Tap stamps (figure, function graph, pictogram) place one stroke each and leave no pointer session
         run: npm run check:ink-stamps-electron || { echo "::warning::ink stamps check failed once; retrying"; npm run check:ink-stamps-electron; }
+      - name: A picture keeps its place among the ink when sections fold, unfold and move (reopen, drag, undo after a section shift)
+        run: npm run check:section-pictures-electron || { echo "::warning::section pictures check failed once; retrying"; npm run check:section-pictures-electron; }
 
   flows-c:
     runs-on: ubuntu-24.04
@@ -434,3 +438,5 @@ jobs:
         run: |
           npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
           npm run check:zoom-max-migration
+      - name: Logout and switching sync off stop after the files in flight; switching on again uploads every file once (local fanotes-site)
+        run: npm run check:sync-stop-desktop || { echo "::warning::sync stop desktop check failed once; retrying"; npm run check:sync-stop-desktop; }

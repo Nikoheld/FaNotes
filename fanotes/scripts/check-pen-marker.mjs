@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -16,7 +17,8 @@ const server = await createServer({
   root,
   logLevel: 'error',
   optimizeDeps: { noDiscovery: true },
-  server: { host: '127.0.0.1', port: Number(process.env.PEN_MARKER_PORT) || 5352, strictPort: false, hmr: false, watch: null },
+  server: { host: '127.0.0.1', port: Number(process.env.PEN_MARKER_PORT) || 5352, strictPort: false, hmr: false },
+  plugins: [noFileWatcher()],
 })
 // A stuck browser must never hold a CI job: give the whole script a deadline.
 const deadline = setTimeout(() => { console.error('pen marker: timed out'); process.exit(1) }, 150_000)
