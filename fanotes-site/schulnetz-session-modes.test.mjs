@@ -10,7 +10,7 @@ import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { createSchulnetzRuntime } from './schulnetz-api.mjs'
-import { FORBIDDEN_PAGE_MS, GRADE_SLA_MS, ICAL_SHAPE_MS, WEEK_BATCH, WEEK_PROBE, forbiddenPagesKept, forbiddenPagesNow, icalShapeDue, readFailure, schulnetzCallAllowed, sessionDetail, sessionProblem } from './schulnetz-logic.mjs'
+import { FORBIDDEN_PAGE_MS, GRADE_PAGE_PAUSE_MS, GRADE_SLA_MS, ICAL_SHAPE_MS, WEEK_BATCH, WEEK_PROBE, forbiddenPagesKept, forbiddenPagesNow, icalShapeDue, pageRefusalsKept, pageRefused, readFailure, schulnetzCallAllowed, sessionDetail, sessionProblem } from './schulnetz-logic.mjs'
 import { SCHOOL_QUICK_GAP_MS, SCHOOL_REQUEST_GAP_MS, establishWebSession, findIcalPageLink, scrapeWithSession } from './schulnetz-web.mjs'
 import { createPageCapture, describeCalendar } from './schulnetz-capture.mjs'
 
@@ -102,8 +102,10 @@ test('failure reasons, forbidden-page memory and the iCal schedule are tokens an
   assert.equal(readFailure({ problem: 'login', problemMode: '', problemPage: 'scheduler' }), 'login seite=scheduler')
   assert.equal(readFailure({ problem: '<b>x</b>', problemMode: 'abc', problemPage: '../x' }), 'unbekannt')
   const at = Date.parse('2026-12-07T08:00:00Z')
-  const stored = { 21311: '2026-12-07T07:00:00.000Z', 21111: '2026-12-05T07:00:00.000Z', '../x': '2026-12-07T07:00:00.000Z', 1: 'later' }
-  assert.deepEqual(forbiddenPagesNow(stored, at), ['21311'])
+  const stored = { 21411: '2026-12-07T07:00:00.000Z', 21111: '2026-12-05T07:00:00.000Z', '../x': '2026-12-07T07:00:00.000Z', 1: 'later' }
+  assert.deepEqual(forbiddenPagesNow(stored, at), ['21411'])
+  // The start and grades pages pause for an hour only.
+  assert.deepEqual(forbiddenPagesNow({ 1: '2026-12-07T07:00:00.000Z', 21311: '2026-12-07T07:00:01.000Z' }, at), ['21311'])
   assert.deepEqual(forbiddenPagesKept(stored, at + FORBIDDEN_PAGE_MS), {})
   assert.deepEqual(forbiddenPagesNow(null, at), [])
   assert.equal(icalShapeDue('', at), true)
@@ -137,7 +139,8 @@ const ICS = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Beispiel//Plan//DE', '
   'LOCATION:Turm 3', 'DESCRIPTION:Lehrperson: Quirin Tannenberg', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n')
 
 /**
- * [rules]: { forbidden: Set of pageids answered with mode 6, transient: true for a sign-in that answers 503, broken:
+ * [rules]: { forbidden: Set of pageids answered with mode 6 (forbidOnce: one time each), signInRefused:
+ * the sign-in itself lands on mode 6, transient: true for a sign-in that answers 503, broken:
  * 'session' (every page answers 500 until a new sign-in) or 'school' (also after one), ical: the 22250 answer,
  * extra(pageId): more markup }.
  */
@@ -148,7 +151,9 @@ const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
   if ((options.method || 'GET') !== 'GET') throw new Error(`not read-only: ${options.method}`)
   const cookie = options.headers?.Cookie || ''
   if (target.includes('login.microsoftonline.com')) return response(302, '', { location: `${BASE}/?code=synthetic-code` })
+  if (target.includes('loginto.php')) return response(200, loginPage(MODES.find(([mode]) => mode === '6')[1]))
   if (target.includes('/aksa/?code=')) {
+    if (rules.signInRefused) return response(302, '', { location: `${BASE}/loginto.php?&mode=6&lang=de` })
     state.sessions += 1
     state.transid += 1
     if (rules.broken === 'session') rules.broken = ''
@@ -163,6 +168,7 @@ const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
   const pageId = /[?&]pageid=(\d+)/u.exec(target)?.[1] || ''
   if (target.includes('scheduler_processor')) return response(200, "<?xml version='1.0' encoding='utf-8' ?><data></data>")
   if (rules.forbidden?.has(pageId)) {
+    if (rules.forbidOnce) rules.forbidden.delete(pageId)
     state.dead = true
     return response(302, '', { location: 'loginto.php?&mode=6&lang=de' })
   }
@@ -387,6 +393,135 @@ test('a stored session that only answers HTTP 500 is replaced by the second fail
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('one refusal of the start or grades page is followed by a normal read; the grade arrives inside the SLA', async () => {
+  for (const page of ['1', '21311']) {
+    let marks = [['20.10.2026', 'Kesselprobe', '5']]
+    const rules = { forbidOnce: true, forbidden: new Set(), extra: (pageId) => (pageId === '21311' ? gradesTable(marks) : '') }
+    const { root, runtime, guest, state, link } = await setup('session-refused-once-', rules)
+    try {
+      const runFor = async (ms) => { const stop = state.clock + ms; while (state.clock < stop) { await runtime.scheduler.tick(); state.clock += 15_000 } }
+      await runFor(10 * 60_000)
+      rules.forbidden.add(page)
+      marks = [...marks, ['07.12.2026', 'Besenflug', '6']]
+      const appeared = state.clock
+      const arrived = async () => JSON.stringify((await snapshotOf(root, guest.accountId)).grades).includes('Besenflug')
+      while (!(await arrived()) && state.clock < appeared + 60 * 60_000) { await runtime.scheduler.tick(); state.clock += 15_000 }
+      assert.ok(await arrived(), state.logs.slice(-8).join('\n'))
+      assert.equal(rules.forbidden.size, 0, 'the page was refused once')
+      assert.ok(state.clock - appeared <= GRADE_SLA_MS, `${page}: ${(state.clock - appeared) / 1000} s`)
+      assert.equal(state.sessions, 2, 'exactly one new sign-in')
+      const stored = await link()
+      assert.deepEqual(stored.forbiddenPages, {})
+      assert.deepEqual(stored.pageRefusals, {}, 'the read cleared the count')
+      assert.equal(stored.needsReauth, false)
+      assert.ok(!state.sent.includes('reauth'))
+      assert.ok(!state.logs.some((line) => line.startsWith('warn Schulnetz verweigert')), state.logs.join('\n'))
+      assert.equal((await runtime.health()).status, 'ok')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a start or grades page refused again on the fresh session pauses for an hour: warned, overdue in health, then read again', async () => {
+  for (const page of ['1', '21311']) {
+    const rules = { forbidden: new Set() }
+    const { root, runtime, guest, state, link } = await setup('session-refused-twice-', rules)
+    const poll = async () => { state.clock += 4 * 60_000; return runtime.pollAccount(guest.accountId, { gradesOnly: true }) }
+    const asked = () => state.calls.filter((url) => new RegExp(`[?&]pageid=${page}(&|$)`, 'u').test(url)).length
+    const warned = () => state.logs.filter((line) => new RegExp(`^warn Schulnetz verweigert Seite ${page} [a-f0-9]{8} mode=6: 1 h nicht mehr gelesen$`, 'u').test(line)).length
+    try {
+      await runtime.pollAccount(guest.accountId)
+      rules.forbidden.add(page)
+      assert.equal((await poll()).failed, true)
+      let stored = await link()
+      assert.deepEqual(stored.pageRefusals, { [page]: 1 })
+      assert.deepEqual(stored.forbiddenPages, {}, 'not left out after one refusal')
+      assert.equal(stored.serverSession, null)
+      assert.equal(warned(), 0)
+      assert.equal((await poll()).failed, true)
+      stored = await link()
+      assert.deepEqual(Object.keys(stored.forbiddenPages), [page])
+      assert.equal(stored.needsReauth, false, 'nobody is asked to sign in')
+      assert.deepEqual(state.sent, [])
+      assert.equal(warned(), 1)
+      // Late for certain: degraded at once, not only when the last good check is ten minutes old.
+      let health = await runtime.health()
+      assert.equal(health.status, 'degraded')
+      assert.equal(health.reason, 'overdue')
+      assert.equal(health.gradeChecks.overdue, 1)
+      // In the pause the page is not opened; a check without it, short or full, is never a good one.
+      const before = asked()
+      const snapshot = await snapshotOf(root, guest.accountId)
+      state.calls.length = 0
+      for (let index = 0; index < 10; index += 1) assert.notEqual((await poll()).gradesOk, true)
+      assert.notEqual((await runtime.pollAccount(guest.accountId)).gradesOk, true)
+      if (page === '1') assert.equal(state.calls.length, 0, 'no sign-in either: it opens the start page')
+      else assert.equal(asked(), 0)
+      assert.ok(before > 0)
+      const later = await snapshotOf(root, guest.accountId)
+      assert.equal(later.gradesFetchedAt, snapshot.gradesFetchedAt)
+      assert.equal(later.fetchedAt, snapshot.fetchedAt, 'a read without the grades page is not a fresh one')
+      health = await runtime.health()
+      assert.equal(health.gradeChecks.overdue, 1)
+      assert.ok(health.gradeChecks.maxAgeSeconds > 40 * 60)
+      // After the hour it is tried once; refused again, it pauses again at once.
+      state.clock += GRADE_PAGE_PAUSE_MS
+      assert.notEqual((await poll()).gradesOk, true)
+      assert.equal(warned(), 2)
+      assert.equal((await runtime.health()).status, 'degraded')
+      // The school answers normally after the next pause: all good, and the count starts over.
+      rules.forbidden.clear()
+      state.clock += GRADE_PAGE_PAUSE_MS
+      assert.equal((await poll()).gradesOk, true)
+      stored = await link()
+      assert.deepEqual(stored.forbiddenPages, {})
+      assert.deepEqual(stored.pageRefusals, {})
+      assert.equal((await runtime.health()).status, 'ok')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('a sign-in that lands on a refused start page follows the same rule and asks nobody to sign in', async () => {
+  const rules = { signInRefused: true }
+  const { root, runtime, guest, state, link } = await setup('session-refused-sign-in-', rules)
+  const poll = async () => { state.clock += 4 * 60_000; return runtime.pollAccount(guest.accountId, { gradesOnly: true }) }
+  try {
+    assert.equal((await poll()).failed, true)
+    assert.deepEqual((await link()).pageRefusals, { 1: 1 })
+    assert.equal((await poll()).failed, true)
+    const stored = await link()
+    assert.deepEqual(Object.keys(stored.forbiddenPages), ['1'])
+    assert.equal(stored.needsReauth, false)
+    assert.deepEqual(state.sent, [])
+    assert.equal((await runtime.health()).status, 'degraded')
+    state.calls.length = 0
+    assert.equal((await poll()).failed, true)
+    assert.equal(state.calls.length, 0)
+    rules.signInRefused = false
+    state.clock += GRADE_PAGE_PAUSE_MS
+    assert.equal((await poll()).failed, false)
+    assert.deepEqual((await link()).pageRefusals, {})
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('refusal counts: only for the start and grades pages, cleared by a read, capped, and junk is dropped', () => {
+  const at = Date.parse('2026-12-07T08:00:00Z')
+  const iso = new Date(at).toISOString()
+  assert.deepEqual(pageRefused({}, '21311', at), { forbiddenPages: {}, pageRefusals: { 21311: 1 }, pauseMs: 0 })
+  assert.deepEqual(pageRefused({ pageRefusals: { 21311: 1 } }, '21311', at), { forbiddenPages: { 21311: iso }, pageRefusals: { 21311: 2 }, pauseMs: GRADE_PAGE_PAUSE_MS })
+  assert.deepEqual(pageRefused({ pageRefusals: { 1: 1 } }, '21411', at), { forbiddenPages: { 21411: iso }, pageRefusals: { 1: 1 }, pauseMs: FORBIDDEN_PAGE_MS })
+  assert.deepEqual(pageRefused({}, 'scheduler', at), { forbiddenPages: {}, pageRefusals: {}, pauseMs: 0 })
+  assert.equal(pageRefused({ pageRefusals: { 1: 99 } }, '1', at).pageRefusals[1], 99)
+  assert.deepEqual(pageRefusalsKept({ 1: 2, 21311: 1, 21411: 5, x: 1 }, ['1', '21111']), { 21311: 1 })
+  assert.deepEqual(pageRefusalsKept({ 1: '2', 21311: -1 }), {})
+  assert.deepEqual(pageRefusalsKept(null, ['1']), {})
 })
 
 test('one failed read keeps the session; an outage of the whole school signs in every second poll at most and asks nobody', async () => {

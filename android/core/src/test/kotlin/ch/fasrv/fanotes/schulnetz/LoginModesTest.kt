@@ -93,9 +93,35 @@ class LoginModesTest {
     @Test
     fun refusedPagesAreKeptForADayAndNothingMalformedSurvives() {
         val now = 1_800_000_000_000L
-        val stored = "21311:${now - 1000},21111:${now - FORBIDDEN_PAGE_MS},../x:${now},1:later,22202:${now + 3_600_000}"
-        assertEquals(mapOf("21311" to now - 1000), forbiddenPagesKept(stored, now))
-        assertEquals("21311:${now - 1000}", forbiddenPagesText(forbiddenPagesKept(stored, now)))
+        val stored = "21411:${now - 1000},21111:${now - FORBIDDEN_PAGE_MS},../x:${now},1:later,22202:${now + 3_600_000}"
+        assertEquals(mapOf("21411" to now - 1000), forbiddenPagesKept(stored, now))
+        assertEquals("21411:${now - 1000}", forbiddenPagesText(forbiddenPagesKept(stored, now)))
         assertEquals(emptyMap(), forbiddenPagesKept("", now))
+        // The start and grades pages pause for an hour only.
+        assertEquals(mapOf("21411" to now - GRADE_PAGE_PAUSE_MS), forbiddenPagesKept("1:${now - GRADE_PAGE_PAUSE_MS},21311:${now - GRADE_PAGE_PAUSE_MS},21411:${now - GRADE_PAGE_PAUSE_MS}", now))
+    }
+
+    @Test
+    fun oneRefusalNeverLeavesOutTheStartOrGradesPage() {
+        val now = 1_800_000_000_000L
+        for (page in listOf("1", "21311")) {
+            val first = pageRefused("", "", page, now)
+            assertEquals(PageRefusal(emptyMap(), mapOf(page to 1), 0), first)
+            // Refused again on the fresh session: an hour, then one more try; refused again, another hour.
+            val counts = pageRefusalsText(first.counts)
+            val second = pageRefused(forbiddenPagesText(first.forbidden), counts, page, now + 1000)
+            assertEquals(PageRefusal(mapOf(page to now + 1000), mapOf(page to 2), GRADE_PAGE_PAUSE_MS), second)
+            val paused = forbiddenPagesText(second.forbidden)
+            assertEquals(setOf(page), forbiddenPagesKept(paused, now + 1000 + GRADE_PAGE_PAUSE_MS - 1).keys)
+            val later = now + 1000 + GRADE_PAGE_PAUSE_MS
+            assertEquals(emptyMap(), forbiddenPagesKept(paused, later))
+            assertEquals(GRADE_PAGE_PAUSE_MS, pageRefused(paused, pageRefusalsText(second.counts), page, later).pauseMs)
+            // A successful read clears the count, so the next refusal is a first one again.
+            assertEquals(emptyMap(), pageRefusalsKept(counts, setOf(page)))
+            assertEquals(mapOf(page to 1), pageRefusalsKept(counts, setOf("21111")))
+        }
+        // Every other page is left out for a day at once; a page without an id is never stored.
+        assertEquals(PageRefusal(mapOf("21411" to now), mapOf("1" to 1), FORBIDDEN_PAGE_MS), pageRefused("", "1:1", "21411", now))
+        assertEquals(PageRefusal(emptyMap(), emptyMap(), 0), pageRefused("", "1:-3,21411:2,x", "scheduler", now))
     }
 }

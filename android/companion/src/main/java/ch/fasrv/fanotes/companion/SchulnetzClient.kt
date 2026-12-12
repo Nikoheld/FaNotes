@@ -145,6 +145,8 @@ data class WebBundle(
     val captures: Map<String, String> = emptyMap(),
     /** The page schulNetz refused in this read (loginto mode 1/6); it is left out of reads for a while. */
     val forbiddenPage: String? = null,
+    /** The pages this read opened, also when a later one failed. */
+    val pagesRead: Set<String> = emptySet(),
 )
 
 data class SchulnetzLinkState(
@@ -737,7 +739,7 @@ class SchulnetzClient(
             else -> SessionProblem.NONE
         }
         val reported = if (problem == SessionProblem.INTERACTIVE) snapshot.copy(readErrors = listOf("Bei Schulnetz neu anmelden")) else snapshot
-        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage)
+        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, pages.filterValues { it.isNotBlank() }.keys.toSet())
     }
 
     private fun startMessages(startHtml: String, previous: SchulnetzSnapshot?, failed: Boolean = false): List<ch.fasrv.fanotes.schulnetz.SchoolMessage> {

@@ -56,6 +56,9 @@ import {
   readFailure,
   forbiddenPagesNow,
   forbiddenPagesKept,
+  GRADE_PAGES,
+  pageRefusalsKept,
+  pageRefused,
   icalShapeDue,
   parseStartExcuseDeadlines,
   withExcuseDeadlines,
@@ -1347,7 +1350,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       const okAt = Date.parse(monitor.gradeCheckOkAt || '')
       const age = Number.isFinite(okAt) ? Math.max(0, nowMs - okAt) : Number.POSITIVE_INFINITY
       maxAge = Math.max(maxAge, age)
-      if (age > GRADE_SLA_MS) overdue += 1
+      // A refused start or grades page pauses the checks: late for certain, so it is never "ok" meanwhile.
+      if (age > GRADE_SLA_MS || forbiddenPagesNow(link.forbiddenPages, nowMs).some((page) => GRADE_PAGES.has(page))) overdue += 1
       for (const push of monitor.pushes || []) if (nowMs - Date.parse(push.at) <= 86_400_000) latencies.push(push.latencyMs)
     }
     latencies.sort((a, b) => a - b)
@@ -1643,6 +1647,14 @@ export const createSchulnetzRuntime = (options = {}) => {
         now: now().toISOString(),
       }))
     }
+    if (!serverSession && skipPages.includes('1')) {
+      // Every sign-in opens the start page, and the school refused it twice in a row: nothing is asked until the
+      // pause ends. The account counts as overdue meanwhile (health).
+      link.lastError = 'Schulnetz: forbidden'
+      await saveLink(accountId, link)
+      await recordGradeCheck(accountId, false, now().getTime() - started, kind, 'forbidden seite=1 pause')
+      return { failed: true }
+    }
     let scraped = serverSession ? await scrape(serverSession) : { problem: 'login', problemMode: '', problemPage: '', noSession: true }
     // A lost session is renewed at once. A failed page or maintenance keeps it for one more poll, then it is
     // replaced too: a session the school answers with errors must never stay. A forbidden page never renews here.
@@ -1667,7 +1679,9 @@ export const createSchulnetzRuntime = (options = {}) => {
         await recordGradeCheck(accountId, false, now().getTime() - started, kind, `${established.error || 'unavailable'} nach ${lost}`)
         return { failed: true }
       }
-      if (established.needsInteraction) {
+      // A start page refused during the sign-in is a refused page (below), not a lost sign-in: nobody is asked.
+      const refusedSignIn = established.needsInteraction === true && established.error === 'forbidden'
+      if (established.needsInteraction && !refusedSignIn) {
         // Shape only (host kind, path, status, markers, error codes): why Microsoft did not sign in silently.
         log('info', `Anmeldung nicht erneuert ${accountId.slice(0, 8)} error=${established.error || '-'}${established.mode ? ` mode=${established.mode}` : ''} ${established.shape || ''} (${lost})`.trim())
         link.needsReauth = true
@@ -1684,40 +1698,50 @@ export const createSchulnetzRuntime = (options = {}) => {
         await recordGradeCheck(accountId, false, now().getTime() - started, kind, `anmeldung:${established.error || 'reauth'}`)
         return { needsReauth: true }
       }
-      // A fresh session replaced the stored one: say why, so a lost session (mode 4, 5, 20, …) shows in the log.
-      log('info', `Sitzung erneuert ${accountId.slice(0, 8)} grund=${lost}`)
-      link.serverSession = sealToken(material, JSON.stringify({ php: established.php, id: established.id, transid: established.transid }))
-      // Microsoft renews its sign-in cookies when they are used. Keeping the renewed ones lets the sign-in last.
-      const renewed = renewedSsoCookies(cookies, established.jar)
-      if (renewed) {
-        link.sso = sealToken(material, JSON.stringify(renewed))
-        cookies = renewed
-      }
-      await saveLink(accountId, link)
-      scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent })
-      if (scraped.problem === 'microsoft') {
-        link.needsReauth = true
-        link.lastError = 'microsoft'
-        link.serverSession = null
-        link.signInRetryAt = now().toISOString()
-        if (link.loginPushSent !== true) {
-          await ping(accountId, link, 'reauth')
-          link.loginPushSent = true
-          startHealAsks(link)
+      if (refusedSignIn) scraped = { problem: 'forbidden', problemMode: established.mode || '', problemPage: '1' }
+      else {
+        // A fresh session replaced the stored one: say why, so a lost session (mode 4, 5, 20, …) shows in the log.
+        log('info', `Sitzung erneuert ${accountId.slice(0, 8)} grund=${lost}`)
+        link.serverSession = sealToken(material, JSON.stringify({ php: established.php, id: established.id, transid: established.transid }))
+        // Microsoft renews its sign-in cookies when they are used. Keeping the renewed ones lets the sign-in last.
+        const renewed = renewedSsoCookies(cookies, established.jar)
+        if (renewed) {
+          link.sso = sealToken(material, JSON.stringify(renewed))
+          cookies = renewed
         }
         await saveLink(accountId, link)
-        await recordGradeCheck(accountId, false, now().getTime() - started, kind, 'microsoft nach neuer Sitzung')
-        return { needsReauth: true }
+        scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent })
+        if (scraped.problem === 'microsoft') {
+          link.needsReauth = true
+          link.lastError = 'microsoft'
+          link.serverSession = null
+          link.signInRetryAt = now().toISOString()
+          if (link.loginPushSent !== true) {
+            await ping(accountId, link, 'reauth')
+            link.loginPushSent = true
+            startHealAsks(link)
+          }
+          await saveLink(accountId, link)
+          await recordGradeCheck(accountId, false, now().getTime() - started, kind, 'microsoft nach neuer Sitzung')
+          return { needsReauth: true }
+        }
+        serverSession = { php: established.php, id: established.id, transid: established.transid }
       }
-      serverSession = { php: established.php, id: established.id, transid: established.transid }
     }
+    // A page that was read is not refused any more.
+    link.pageRefusals = pageRefusalsKept(link.pageRefusals, scraped.pagesRead)
     if (scraped.problem === 'forbidden') {
       // schulNetz refused a page this read only opens because it is allowed (mode 1/6, "Ihre Aktion wurde
       // aufgezeichnet") and signed the session out. That page is skipped for a day; the others keep being read.
+      // The start and grades pages carry the grade promise: the next poll tries them again with a fresh session,
+      // and only a second refusal in a row pauses them, for an hour (pageRefused).
       const page = scraped.problemPage || '-'
-      link.forbiddenPages = { ...forbiddenPagesKept(link.forbiddenPages, nowMs), ...(/^\d{1,6}$/u.test(page) ? { [page]: now().toISOString() } : {}) }
+      const refused = pageRefused(link, page, now().getTime())
+      link.forbiddenPages = refused.forbiddenPages
+      link.pageRefusals = refused.pageRefusals
       link.serverSession = null
-      log('warn', `Schulnetz verweigert Seite ${page} ${accountId.slice(0, 8)} mode=${scraped.problemMode || '-'}: 24 h nicht mehr gelesen`)
+      if (refused.pauseMs) log('warn', `Schulnetz verweigert Seite ${page} ${accountId.slice(0, 8)} mode=${scraped.problemMode || '-'}: ${refused.pauseMs / 3_600_000} h nicht mehr gelesen`)
+      else log('info', `Schulnetz verweigert Seite ${page} ${accountId.slice(0, 8)} mode=${scraped.problemMode || '-'}: nächster Versuch mit neuer Sitzung`)
     }
     // A fresh session that fails again starts a new count, so an outage costs a sign-in every second poll at most.
     if (doubts && !renew) link.readFailures = doubts
@@ -1725,6 +1749,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (scraped.icalShapeRead) link.icalShapeAt = now().toISOString()
     const previous = await readSnapshotFile(accountId)
     const failed = Boolean(scraped.problem)
+    // A read that left the refused grades page out is neither a complete grade read nor a fresh full one.
+    const gradesTaken = !failed && Boolean(scraped.gradesRead)
     // The Absenzen page with points, quota and open reports. An unread page keeps the stored statement.
     const statement = failed ? null : readAbsenceStatement(scraped.absencesHtml || '')
     const absencePart = statement?.read
@@ -1742,13 +1768,13 @@ export const createSchulnetzRuntime = (options = {}) => {
     const snapshot = {
       revision: (link.revision || 0) + 1,
       // A grade check reads the grades page only; the full read time stays what it was.
-      fetchedAt: gradesOnly || failed ? (previous?.fetchedAt || now().toISOString()) : now().toISOString(),
+      fetchedAt: gradesOnly || !gradesTaken ? (previous?.fetchedAt || now().toISOString()) : now().toISOString(),
       // A grade check that also read this and next week's lessons (lessonCheckWeeks).
       lessonsFetchedAt: gradesOnly || failed ? (scraped.lessonsRead && !failed ? now().toISOString() : (previous?.lessonsFetchedAt || '')) : now().toISOString(),
       gradesFetchedAt: scraped.gradesRead && !failed ? now().toISOString() : (previous?.gradesFetchedAt || ''),
       grades: keptWebGrades,
-      gradesReadComplete: !failed,
-      gradeParser: failed ? (Number(previous?.gradeParser) || 0) : (scraped.gradeParser || 0),
+      gradesReadComplete: gradesTaken,
+      gradeParser: !gradesTaken ? (Number(previous?.gradeParser) || 0) : (scraped.gradeParser || 0),
       events: failed ? (previous?.events || []) : (scraped.events || []),
       exams: failed ? (previous?.exams || []) : (scraped.exams || previous?.exams || []),
       // The personal timetable had no lessons, so the exam list could not be narrowed to the student's courses.

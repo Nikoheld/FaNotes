@@ -441,6 +441,8 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     grades: atStage('grades', () => parseGradesHtml(pages['21311'] || '')),
     gradeParser: GRADE_PARSER_VERSION,
     gradesRead: !pages.problem && Boolean(pages['21311']),
+    // The pages this read opened, also when a later one failed: they are not refused (any more).
+    pagesRead: Object.keys(pages).filter((key) => /^\d+$/u.test(key) && pages[key]),
     events,
     exams: own.exams,
     examsUnfiltered: own.unfiltered,
