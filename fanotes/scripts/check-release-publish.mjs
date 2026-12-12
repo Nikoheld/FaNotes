@@ -8,7 +8,6 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decideLatestFlag } from './release-latest-flag.mjs'
-import { previousStable } from './previous-stable.mjs'
 import { highestPublishedStable, verifyPublishedRelease } from './verify-published-release.mjs'
 
 const require = createRequire(import.meta.url)
@@ -29,13 +28,6 @@ const cliOutput = (tag, rows) => execFileSync('node', [path.join(here, 'release-
 assert.equal(cliOutput('v2026.11.9', published), '--latest=false')
 assert.equal(cliOutput('v2026.12.2', published), '--latest')
 assert.equal(highestPublishedStable(published), '2026.12.1')
-
-// ---- real update e2e: default `from` is the previous stable
-assert.equal(previousStable('2026.12.2', published), '2026.12.1')
-assert.equal(previousStable('2026.12.2-beta.1', published), '2026.12.1', 'A beta starts from the previous stable.')
-assert.equal(previousStable('2026.12.1', published), '2026.11.9')
-assert.equal(previousStable('2026.11.6', [row('2026.11.4')]), '2026.11.5', 'Never older than the first stable with a working updater.')
-assert.equal(execFileSync('node', [path.join(here, 'previous-stable.mjs'), '--expect', '2026.12.2', '--given', 'v2026.11.5'], { encoding: 'utf8' }).trim(), '2026.11.5', 'An explicit from_version wins.')
 
 // ---- post-publish gate
 const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')

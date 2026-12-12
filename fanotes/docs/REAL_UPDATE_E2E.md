@@ -15,12 +15,16 @@ detached helper (fixed in 2026.11.5, #1477).
 | a beta | `gh workflow run real-update-e2e.yml -f channel=beta -f expect_version=<beta>` |
 | a stable | `gh workflow run real-update-e2e.yml -f channel=stable -f expect_version=<stable>` |
 
+`scripts/release/finish-beta.mjs` starts it after every beta.
+
 `from_version` is the build installed first. Left empty it is the previous
-stable (the highest published stable below `expect_version`, never older than
-`2026.11.5`, the first stable with a working Windows updater). Run it after the release assets and
-the signed `FaNotes-update-*.json` manifests are on GitHub, and before telling
-users. For `channel=stable` the target must be the newest stable; a stable
-profile never sees a beta.
+release a user of that channel could have: for beta the previous beta (or a
+newer stable), for stable the previous stable, never older than `2026.11.5`, the
+first stable with a working Windows updater. The run first waits (up to 20
+minutes) until the update feed on fanotes.fasrv.ch lists the release. A platform
+whose unchanged packages a beta reused is skipped: it offers no update there.
+Run it before telling users. For `channel=stable` the target must be the newest
+stable; a stable profile never sees a beta.
 
 ## What it does
 
