@@ -1031,47 +1031,6 @@
     <string name="calendar_week_short">KW %1$d</string>
     <string name="seg_day">Tag</string>
     <string name="seg_week">Woche</string>
-    <string name="plan_hero_today">Heute · %1$s</string>
-    <string name="plan_lesson_in">Lektion %1$d in %2$d Min.</string>
-    <string name="plan_lesson_in_hours">Lektion %1$d in %2$d Std.</string>
-    <string name="plan_lesson_running">Lektion %1$d · noch %2$d Min.</string>
-    <plurals name="plan_lessons_span">
-        <item quantity="one">%1$d Lektion · %2$s</item>
-        <item quantity="other">%1$d Lektionen · %2$s</item>
-    </plurals>
-    <plurals name="plan_chip_lessons">
-        <item quantity="one">%1$d Lektion</item>
-        <item quantity="other">%1$d Lektionen</item>
-    </plurals>
-    <plurals name="plan_chip_substitutions">
-        <item quantity="one">%1$d Vertretung</item>
-        <item quantity="other">%1$d Vertretungen</item>
-    </plurals>
-    <plurals name="plan_chip_cancelled">
-        <item quantity="one">%1$d fällt aus</item>
-        <item quantity="other">%1$d fallen aus</item>
-    </plurals>
-    <plurals name="plan_chip_changed">
-        <item quantity="one">%1$d Änderung</item>
-        <item quantity="other">%1$d Änderungen</item>
-    </plurals>
-    <plurals name="plan_chip_exams">
-        <item quantity="one">%1$d Prüfung</item>
-        <item quantity="other">%1$d Prüfungen</item>
-    </plurals>
-    <plurals name="plan_chip_tasks_due">
-        <item quantity="one">%1$d Aufgabe fällig</item>
-        <item quantity="other">%1$d Aufgaben fällig</item>
-    </plurals>
-    <plurals name="plan_chip_tasks">
-        <item quantity="one">%1$d Aufgabe</item>
-        <item quantity="other">%1$d Aufgaben</item>
-    </plurals>
-    <string name="plan_week_hero">Diese Woche · KW %1$d</string>
-    <plurals name="plan_school_days_left">
-        <item quantity="one">noch %1$d Schultag</item>
-        <item quantity="other">noch %1$d Schultage</item>
-    </plurals>
     <string name="plan_tasks_tab_open">%1$s, %2$d offen</string>
     <string name="plan_open_day">%1$s, Tag öffnen</string>
     <string name="plan_lunch_gap">Mittag · %1$s</string>
@@ -1801,6 +1760,10 @@
     <string name="commute_widget_loading_title">Verbindungen laden</string>
     <string name="commute_widget_loading_body">Öffne Kanti+ zum Aktualisieren.</string>
     <string name="commute_widget_offline">Offline</string>
+    <string name="commute_widget_trips_left">Gespeicherte Verbindungen sind abgefahren · tippen zum Aktualisieren</string>
+    <string name="widget_samsung_sleep_title">Widgets werden nicht aktualisiert?</string>
+    <string name="widget_samsung_sleep_body">Samsung-Handys schicken Apps, die länger nicht geöffnet wurden, in den Schlafmodus – dann bleiben ihre Widgets stehen. Füge Kanti+ in den Akku-Einstellungen unter den Einschränkungen der Hintergrundnutzung zu den Apps hinzu, die nie schlafen.</string>
+    <string name="widget_samsung_sleep_open">App-Info öffnen</string>
     <string name="widget_preview_l1">Mathematik</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Raum 201</string>
     <string name="widget_preview_l2">Biologie</string>

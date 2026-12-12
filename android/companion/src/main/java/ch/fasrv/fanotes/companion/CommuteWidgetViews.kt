@@ -21,8 +21,11 @@ internal sealed interface CommuteWidgetContent {
     /** The routes (or the first board of a route) have not been read yet. */
     data class Loading(val route: Route? = null) : CommuteWidgetContent
     data object NoRoute : CommuteWidgetContent
-    /** The board is there but offers no trip. */
-    data class NoConnection(val route: Route, val stale: String) : CommuteWidgetContent
+    /**
+     * The board offers no trip. [departed]: it had trips and all of them have left (the saved answer ran out, the widget asks the
+     * server for the next ones), rather than the server finding none; [stale] then always says how old it is.
+     */
+    data class NoConnection(val route: Route, val stale: String, val departed: Boolean = false) : CommuteWidgetContent
     data class Trips(
         val route: Route,
         val board: RouteBoard,
@@ -79,11 +82,11 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
     if (route == null || board == null) return CommuteWidgetContent.Loading(route ?: ui.routes.firstOrNull())
     val stale = board.stale || ui.boardAt == 0L || now - ui.boardAt > 15 * 60_000L
     val staleNote = if (!stale) "" else if (ui.boardAt > 0) t(R.string.commute_stale_since, clockOf(ui.boardAt)) else t(R.string.commute_widget_offline)
-    if (route.schedule.mode == ScheduleMode.NEXT) bothWaysContent(route, board, now, staleNote)?.let { return it }
+    if (route.schedule.mode == ScheduleMode.NEXT) bothWaysContent(ui, route, board, now, staleNote)?.let { return it }
     // Trips that already left are dropped here, at render time; countdowns are redrawn at each minute while they show.
     // By departure, so an alternative stands right after the trip it replaces, before the later trips.
     val rows = upcomingCommuteRows(commuteRows(board, limit = 64), now).sortedBy { it.departMs ?: Long.MAX_VALUE }.take(COMMUTE_LIST_ROWS)
-    if (rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
+    if (rows.isEmpty()) return noConnection(ui, route, staleNote, departed = commuteRows(board, limit = 64).isNotEmpty())
     val focus = boardFocus(board)
     // A pinned route says what is wrong with its connection; the rows show the pinned trip only.
     val pinNote = when (focus.kind) {
@@ -98,14 +101,20 @@ internal fun commuteContent(ui: CommuteUi, route: Route?, board: RouteBoard?, no
     return content.copy(shown = shown)
 }
 
+/** No trip to show. When the saved trips have all left, the note says how old they are even while that is under the stale limit. */
+private fun noConnection(ui: CommuteUi, route: Route, staleNote: String, departed: Boolean): CommuteWidgetContent.NoConnection {
+    val note = if (departed && staleNote.isBlank() && ui.boardAt > 0) t(R.string.commute_stale_since, clockOf(ui.boardAt)) else staleNote
+    return CommuteWidgetContent.NoConnection(route, note, departed)
+}
+
 /**
  * A both-ways route: the next trips of each direction (up to three, so a tall widget fills), each row naming where it goes;
  * as many as fit, outbound first (one row: the outbound one). Null without a way back (an older server), so the plain list shows.
  */
-private fun bothWaysContent(route: Route, board: RouteBoard, now: Long, staleNote: String): CommuteWidgetContent? {
+private fun bothWaysContent(ui: CommuteUi, route: Route, board: RouteBoard, now: Long, staleNote: String): CommuteWidgetContent? {
     val sides = bothWaysRowSides(route, board, now, count = COMMUTE_PER_DIRECTION) ?: return null
     val rows = bothWaysRows(sides.first, sides.second, COMMUTE_MAX_ROWS)
-    if (rows.isEmpty()) return CommuteWidgetContent.NoConnection(route, staleNote)
+    if (rows.isEmpty()) return noConnection(ui, route, staleNote, departed = board.trips.isNotEmpty() || board.back?.trips?.isNotEmpty() == true)
     val stale = staleNote.ifBlank { if (board.back?.stale == true) t(R.string.commute_widget_offline) else "" }
     // A tap on the header opens the route with both lists; a row opens its own trip.
     return CommuteWidgetContent.Trips(route, board, rows, "", stale, t(R.string.commute_schedule_next_summary), null, sides, now)
@@ -297,7 +306,11 @@ internal fun commuteWidgetViews(
             title = content.route?.let(::routeTitle) ?: t(R.string.commute_widget_loading_title)
             body = t(R.string.commute_widget_loading_body)
         }
-        is CommuteWidgetContent.NoConnection -> { title = routeTitle(content.route); body = t(R.string.commute_no_connection); stale = content.stale }
+        is CommuteWidgetContent.NoConnection -> {
+            title = routeTitle(content.route)
+            body = t(if (content.departed) R.string.commute_widget_trips_left else R.string.commute_no_connection)
+            stale = content.stale
+        }
         is CommuteWidgetContent.Trips -> { title = routeTitle(content.route); body = ""; stale = content.stale }
     }
     val trips = content as? CommuteWidgetContent.Trips

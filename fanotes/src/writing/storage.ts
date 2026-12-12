@@ -47,7 +47,8 @@ export type LoadedProject = StoryProject & {
   files: string[]
 }
 
-export const loadProject = async (host: StoryHost, path: string, labels: { recovered: string }): Promise<LoadedProject> => {
+/** `onManifest` runs as soon as story.json is read, before the scenes (the editor starts loading the story's hyphenation patterns there). */
+export const loadProject = async (host: StoryHost, path: string, labels: { recovered: string }, onManifest?: (manifest: StoryManifest) => void): Promise<LoadedProject> => {
   const raw = await host.read(manifestPath(path))
   if (raw === null) throw new Error(L('Diese Geschichte ist (noch) nicht vollständig auf diesem Gerät: story.json fehlt.', 'This story is not (yet) complete on this device: story.json is missing.'))
   let parsed: unknown
@@ -58,6 +59,7 @@ export const loadProject = async (host: StoryHost, path: string, labels: { recov
   }
   let manifest = sanitizeManifest(parsed)
   if (!manifest) throw new Error(L('story.json ist keine FaNotes-Geschichte.', 'story.json is not a FaNotes story.'))
+  onManifest?.(manifest)
   const files = await host.list(path)
   const sceneFiles = files.filter((file) => /^scenes\/[0-9a-z]{6,40}\.json$/u.test(file))
   const scenes = new Map<string, Scene>()

@@ -40,7 +40,7 @@ import ch.fasrv.fanotes.schulnetz.*
 import java.time.LocalDate
 
 /*
- * Planer, Woche: the week as one hero and one compact row per day (the lessons on a shared time axis, the changes as chips below).
+ * Planer, Woche: one compact row per day (the lessons on a shared time axis, the changes as chips below).
  * Spec: docs/redesign-2026-12/tabs/sheet-planer-woche.png.
  */
 
@@ -48,28 +48,6 @@ private val DayShape = RoundedCornerShape(18.dp)
 private val TileHeight = 44.dp
 /** Space between two stacked lanes of a row, in dp. */
 private const val LaneGap = 2f
-
-/** "Diese Woche · KW 51" with the school days left, and the counts of the week as soft chips. */
-@Composable
-internal fun WeekHero(label: String, counts: WeekCounts, showDaysLeft: Boolean) {
-    val stacked = LocalDensity.current.fontScale > 1.15f
-    val left = if (showDaysLeft && counts.schoolDaysLeft > 0) tp(R.plurals.plan_school_days_left, counts.schoolDaysLeft, counts.schoolDaysLeft) else null
-    val chips = remember(counts) {
-        buildList {
-            if (counts.lessons > 0) add(tp(R.plurals.plan_chip_lessons, counts.lessons, counts.lessons) to KitTone.Neutral)
-            if (counts.cancelled > 0) add(tp(R.plurals.plan_chip_cancelled, counts.cancelled, counts.cancelled) to KitTone.Danger)
-            if (counts.substitutions > 0) add(tp(R.plurals.plan_chip_substitutions, counts.substitutions, counts.substitutions) to KitTone.Warning)
-            if (counts.changed > 0) add(tp(R.plurals.plan_chip_changed, counts.changed, counts.changed) to KitTone.Warning)
-            if (counts.exams > 0) add(tp(R.plurals.plan_chip_exams, counts.exams, counts.exams) to KitTone.Warning)
-            if (counts.tasks > 0) add(tp(R.plurals.plan_chip_tasks, counts.tasks, counts.tasks) to KitTone.Accent)
-        }
-    }
-    HeroCard {
-        HeroLabel(label, modifier = Modifier.semantics { heading() }, trailing = if (left != null && !stacked) ({ KitChip(left, KitTone.Accent, ChipStyle.Outline) }) else null)
-        if (left != null && stacked) KitChip(left, KitTone.Accent, ChipStyle.Outline, Modifier.padding(top = 4.dp))
-        SummaryChips(chips)
-    }
-}
 
 /** The start times of the week's standard periods, written once above all days at their place on the time axis. */
 @Composable

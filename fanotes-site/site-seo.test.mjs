@@ -14,6 +14,8 @@ const PAGES = [
   { file: 'kantiplus/konto-loeschen/index.html', url: `${ORIGIN}/kantiplus/konto-loeschen/` },
   { file: 'privacy/index.html', url: `${ORIGIN}/privacy/` },
   { file: 'delete-account/index.html', url: `${ORIGIN}/delete-account/` },
+  // The developer reference is written in English for developers everywhere.
+  { file: 'developers/fanote-format/index.html', url: `${ORIGIN}/developers/fanote-format/`, lang: 'en', locale: 'en_US' },
 ]
 const meta = (html, attr, name) => {
   const m = new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"\\s*/?>`, 'u').exec(html)
@@ -26,9 +28,9 @@ const fileForUrl = (url) => {
 
 test('public pages carry complete SEO metadata', () => {
   const titles = new Set()
-  for (const { file, url } of PAGES) {
+  for (const { file, url, lang = 'de', locale = 'de_CH' } of PAGES) {
     const html = read(file)
-    assert.match(html, /<html lang="de"/u, file)
+    assert.ok(html.includes(`<html lang="${lang}"`), `${file} lang ${lang}`)
     const title = /<title>([^<]+)<\/title>/u.exec(html)?.[1]
     assert.ok(title, `${file} title`)
     assert.ok(!titles.has(title), `${file} title is unique`)
@@ -39,7 +41,7 @@ test('public pages carry complete SEO metadata', () => {
     for (const key of ['og:type', 'og:site_name', 'og:locale', 'og:title', 'og:description', 'og:url', 'og:image', 'og:image:width', 'og:image:height', 'og:image:alt']) {
       assert.ok(meta(html, 'property', key), `${file} ${key}`)
     }
-    assert.equal(meta(html, 'property', 'og:locale'), 'de_CH')
+    assert.equal(meta(html, 'property', 'og:locale'), locale, file)
     assert.equal(meta(html, 'property', 'og:url'), url)
     assert.equal(meta(html, 'name', 'twitter:card'), 'summary_large_image')
     for (const key of ['twitter:title', 'twitter:description', 'twitter:image']) assert.ok(meta(html, 'name', key), `${file} ${key}`)

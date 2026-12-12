@@ -1,0 +1,72 @@
+name: Writing mode performance
+
+# Typing benchmark of the writing mode in the desktop app (Electron under Xvfb, temp profile, a generated
+# ~600-page novel): input-to-paint per keystroke at the start, middle and end, Enter, Backspace, typing deep in
+# the book and paste, plus open time and scroll frames. Fails only on a clear regression: a scenario's p95 (median
+# of 3 runs) above twice the baseline measured on these runners (scripts/fixtures/writing-perf-baseline.json).
+# The 16 ms budget in docs/WRITING_MODE.md is checked on a desktop, not here: shared runners are slower and noisier.
+# Before it, the pagination check (check-writing-pagination-stable-electron.mjs) opens the same novel under CPU throttling.
+# Runs on pull requests that touch the writing mode or the checks; never builds a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/writing/**'
+      - 'fanotes/src/motion.css'
+      - 'fanotes/scripts/check-writing-mode-perf-electron.mjs'
+      - 'fanotes/scripts/check-writing-pagination-stable-electron.mjs'
+      - 'fanotes/scripts/lib/writing-novel.mjs'
+      - 'fanotes/scripts/lib/desktop-flow.mjs'
+      - 'fanotes/scripts/fixtures/writing-perf-baseline.json'
+      - '.github/workflows/writing-mode-perf.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      # The novel opened without and with CPU throttling (×4, ×6) in fresh apps: the same pages and line breaks every
+      # time, whether the fonts and hyphenation patterns load before the first layout or after it.
+      - name: Pagination at open does not depend on timing
+        timeout-minutes: 6
+        run: node scripts/check-writing-pagination-stable-electron.mjs --runs 4
+      - name: Writing mode typing benchmark (3 runs, median)
+        timeout-minutes: 20
+        run: npm run check:writing-perf -- --runs 3 --json writing-perf.json --baseline scripts/fixtures/writing-perf-baseline.json --max-ratio 2
+      - name: Numbers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: writing-perf
+          path: fanotes/writing-perf.json
+          if-no-files-found: ignore
+          retention-days: 14

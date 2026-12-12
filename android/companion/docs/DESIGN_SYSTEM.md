@@ -18,6 +18,11 @@ school day as a measured line:
 - **A time rail.** Planer, exams, school events and search results hang on a thin vertical rail.
   Node shapes carry meaning without relying on colour: filled circle = lesson, diamond = exam,
   ring = personal event, square = task, hollow ring = cancelled.
+- **The Planer is for the schedule.** Its header stays small (about 150 dp under the top bar in
+  the day view, 96 dp in the week view, at 412 dp width): small Stundenplan | Aufgaben tabs, the
+  "Heute" jump and a filter icon in one row, the date button and Tag | Woche in the next, and in the day
+  view a slim week strip. No hero card repeats Heute; the running or next lesson is raised in
+  the list itself, and the week grid carries the changes per day.
 - **Quiet everywhere else.** Paper background, white grouped surfaces, ink text, hairlines,
   one accent. Emphasis is reserved for urgency (overdue, cancelled, excuse deadlines).
 

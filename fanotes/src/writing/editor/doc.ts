@@ -1,7 +1,7 @@
 // The editor's document: manifest + scenes (immutable; an edit returns a new
 // Doc that shares every unchanged scene and paragraph) and the manuscript flow
 // derived from them. Positions are (flow block key, UTF-16 offset).
-import { buildFlow, paragraphKey, titleKey, type FlowBlock } from '../model/flow'
+import { buildFlow, paragraphKey, sceneParagraphBlocks, titleKey, visibleParagraphs, type FlowBlock } from '../model/flow'
 import { newId } from '../model/ids'
 import { keyBetween } from '../model/keys'
 import { runsLength } from '../model/runs'
@@ -21,8 +21,9 @@ export type Pos = { block: string; offset: number }
  */
 export type Selection = { anchor: Pos; head: Pos; upstream?: true }
 
-export const makeDoc = (manifest: StoryManifest, scenes: Map<string, Scene>): Doc => {
-  const flow = buildFlow(manifest, scenes)
+/** `previous`: the doc this one replaces; its unchanged flow blocks are kept as the same objects (see buildFlow). */
+export const makeDoc = (manifest: StoryManifest, scenes: Map<string, Scene>, previous?: Doc): Doc => {
+  const flow = buildFlow(manifest, scenes, previous)
   return { manifest, scenes, flow, index: new Map(flow.map((block, position) => [block.key, position])) }
 }
 
@@ -69,24 +70,52 @@ export const clampPos = (doc: Doc, pos: Pos, fallbackIndex = 0): Pos => {
 export const sceneParagraphIndex = (scene: Scene, paragraphId: string) => scene.paragraphs.findIndex((paragraph) => paragraph.id === paragraphId)
 
 /**
+ * Paragraphs added or removed in one scene (Enter, paste, joining paragraphs): only that scene's blocks change. The
+ * block before its first paragraph stays; the block after its last one is usually a scene break or a title, which do
+ * not depend on the paragraphs. Null (rebuild everything) when the scene's place in the flow is not known (no visible
+ * paragraph before) or a paragraph follows it directly (a scene right after a chapter inside a part): that one's
+ * `afterBreak` depends on what comes before it.
+ */
+const spliceScene = (doc: Doc, before: Scene, scene: Scene): Pick<Doc, 'flow' | 'index'> | null => {
+  const old = visibleParagraphs(before)
+  if (!old.length) return null
+  const start = doc.index.get(paragraphKey(old[0].id))
+  const end = start === undefined ? undefined : start + old.length
+  if (start === undefined || end === undefined || doc.index.get(paragraphKey(old[old.length - 1].id)) !== end - 1) return null
+  if (doc.flow[end]?.ref.kind === 'para') return null
+  const first = doc.flow[start]
+  const blocks = sceneParagraphBlocks(scene, first.chapterId, first.chapterTitle, doc.flow[start - 1], (key) => {
+    const position = doc.index.get(key)
+    return position === undefined ? undefined : doc.flow[position]
+  })
+  const flow = doc.flow.slice(0, start).concat(blocks, doc.flow.slice(end))
+  return { flow, index: new Map(flow.map((block, position) => [block.key, position])) }
+}
+
+/**
  * Replaces one scene. When only paragraph contents changed (same paragraphs in
  * the same order, as with typing or formatting) the affected blocks are
- * patched into a copy of the flow; otherwise the flow is rebuilt.
+ * patched into a copy of the flow; when paragraphs were added or removed, the
+ * scene's blocks are rebuilt; otherwise the flow is rebuilt.
  */
 export const withScene = (doc: Doc, scene: Scene, manifest = doc.manifest): Doc => {
   const scenes = new Map(doc.scenes)
   scenes.set(scene.id, scene)
   const before = doc.scenes.get(scene.id)
-  if (manifest !== doc.manifest || !before || before.paragraphs.length !== scene.paragraphs.length) return makeDoc(manifest, scenes)
+  if (manifest === doc.manifest && before && before.paragraphs.length !== scene.paragraphs.length) {
+    const spliced = spliceScene(doc, before, scene)
+    if (spliced) return { manifest, scenes, ...spliced }
+  }
+  if (manifest !== doc.manifest || !before || before.paragraphs.length !== scene.paragraphs.length) return makeDoc(manifest, scenes, doc)
   let flow: FlowBlock[] | null = null
   for (let index = 0; index < scene.paragraphs.length; index += 1) {
     const next = scene.paragraphs[index]
     const previous = before.paragraphs[index]
     if (next === previous) continue
-    if (next.id !== previous.id || Boolean(next.deleted) !== Boolean(previous.deleted)) return makeDoc(manifest, scenes)
+    if (next.id !== previous.id || Boolean(next.deleted) !== Boolean(previous.deleted)) return makeDoc(manifest, scenes, doc)
     if (next.deleted) continue
     const position = doc.index.get(paragraphKey(next.id))
-    if (position === undefined) return makeDoc(manifest, scenes)
+    if (position === undefined) return makeDoc(manifest, scenes, doc)
     flow ??= doc.flow.slice()
     const block = flow[position]
     const { align: _align, lang: _lang, breakBefore: _break, conflictOf: _conflict, ...rest } = block
@@ -159,7 +188,7 @@ const mapBinder = (nodes: BinderNode[], update: (node: BinderNode) => BinderNode
 export const updateBinder = (doc: Doc, update: (node: BinderNode) => BinderNode | null, scenes = doc.scenes): Doc => {
   const binder = mapBinder(doc.manifest.binder, update)
   if (binder === doc.manifest.binder && scenes === doc.scenes) return doc
-  return makeDoc({ ...doc.manifest, binder }, scenes)
+  return makeDoc({ ...doc.manifest, binder }, scenes, doc)
 }
 
 export const setNodeTitle = (doc: Doc, nodeId: string, title: string) => updateBinder(doc, (node) => (node.id === nodeId && node.title !== title ? { ...node, title } : node))

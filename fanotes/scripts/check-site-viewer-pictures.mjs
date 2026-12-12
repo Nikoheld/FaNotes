@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { noFileWatcher } from './lib/vite-no-watch.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const server = await createServer({ root, logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, server: { ws: false, middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+const server = await createServer({ root, logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, server: { ws: false, middlewareMode: true, hmr: false }, appType: 'custom', plugins: [noFileWatcher()] })
 try {
   const { buildViewInk } = await server.ssrLoadModule('/src/siteViewer/ink.ts')
   const pen = (y) => ({ color: '#20222b', baseWidth: 3, points: [0.1, 0.3, 0.5].map((x, i) => ({ x, y: y + i * 0.001, t: i * 10, pressure: 0.5 })) })

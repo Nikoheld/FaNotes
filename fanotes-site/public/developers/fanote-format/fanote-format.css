@@ -1,0 +1,61 @@
+/* Developer reference pages: the long-form layout of legal.css plus a contents column, code blocks and field tags. */
+.devdoc { display: grid; gap: 1.6rem; align-items: start; }
+.devdoc-head, .devdoc article { max-width: 50rem; min-width: 0; }
+.devdoc-head h1 { margin-bottom: 0.6rem; }
+.devdoc-head .meta { margin-bottom: 0; }
+.devdoc h1 code { font-size: 0.86em; }
+.devdoc h2 code, .devdoc h3 code { font-size: 0.9em; }
+.devdoc section { scroll-margin-top: calc(var(--header-h, 4rem) + 1rem); }
+.devdoc h3 { scroll-margin-top: calc(var(--header-h, 4rem) + 1rem); }
+
+.devdoc-toc { border: 1px solid var(--rule, #e2ddd1); border-radius: var(--radius, 10px); background: var(--sheet, #fffefb); padding: 1rem 1.2rem; }
+.devdoc-toc h2 { font-size: 0.82rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted, #5c616b); margin: 0 0 0.5rem; }
+.devdoc-toc ol { margin: 0; padding-left: 1.3rem; columns: 2 12rem; column-gap: 1.5rem; }
+.devdoc-toc li { margin: 0.2rem 0; break-inside: avoid; line-height: 1.45; }
+.devdoc-toc a { text-decoration: none; }
+.devdoc-toc a:hover, .devdoc-toc a:focus-visible { text-decoration: underline; }
+
+@media (min-width: 72rem) {
+  .devdoc { grid-template-columns: 15rem minmax(0, 50rem); column-gap: 3rem; row-gap: 1.6rem; }
+  .devdoc-head { grid-column: 2; grid-row: 1; }
+  .devdoc article { grid-column: 2; grid-row: 2; }
+  .devdoc-toc { grid-column: 1; grid-row: 1 / span 2; align-self: start; position: sticky; top: calc(var(--header-h, 4rem) + 1.5rem); max-height: calc(100vh - var(--header-h, 4rem) - 3rem); overflow-y: auto; }
+  .devdoc-toc ol { columns: auto; }
+}
+
+.devdoc pre.code {
+  margin: 0.6rem 0 1.3rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule, #e2ddd1);
+  border-radius: var(--radius-s, 6px);
+  background: var(--sheet, #fffefb);
+  color: var(--ink, #1b1f27);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 38rem;
+  tab-size: 2;
+  white-space: pre;
+}
+.devdoc pre.code code { font-size: inherit; }
+.devdoc pre.code:focus-visible { outline-offset: 2px; }
+
+.devdoc table caption { caption-side: top; text-align: left; font-weight: 650; color: var(--ink-soft, #3f444f); padding: 0 0 0.45rem; }
+.devdoc td code { overflow-wrap: anywhere; }
+.devdoc td:first-child { min-width: 8.5rem; }
+.devdoc td:first-child code { overflow-wrap: normal; white-space: nowrap; }
+.devdoc var { font-style: italic; font-family: var(--font-serif, Georgia, serif); }
+
+.tag { display: inline-block; padding: 0.02rem 0.45rem; border-radius: 999px; font-size: 0.78rem; font-weight: 650; line-height: 1.45; white-space: nowrap; border: 1px solid currentColor; }
+.tag-stable { color: var(--ok, #2b7656); }
+.tag-internal { color: var(--ink-muted, #5c616b); }
+
+.devdoc-figure { margin: 1rem 0 1.5rem; }
+.devdoc-figure img { display: block; width: 100%; max-width: 30rem; height: auto; border: 1px solid var(--rule, #e2ddd1); border-radius: var(--radius-s, 6px); background: #ffffff; }
+.devdoc-figure figcaption { margin-top: 0.5rem; font-size: 0.92rem; color: var(--ink-muted, #5c616b); line-height: 1.5; }
+
+@media print {
+  .devdoc { display: block; }
+  .devdoc-toc { display: none; }
+  .devdoc pre.code { max-height: none; overflow: visible; white-space: pre-wrap; }
+}

@@ -154,9 +154,54 @@ Verified: Kotlin `StoryFilesTest`, `StorySync*` and census tests, `:app:compileD
 
 ### Milestone 7 (verification and shipping) — 2026-11-15
 
-- Performance: 608-page A5 novel (184 000 words) opens in about 3.5 s on the loaded shared server; typing p95 24–48 ms at start and end with checking on; full layout in Node 0.3–1.1 s, one keystroke re-paginates one page; PDF export of a 639-page novel 1.1–1.6 s.
+- Performance (superseded by the benchmark below, 2026-12-12): 608-page A5 novel (184 000 words) opens in about 3.5 s on the loaded shared server; typing p95 24–48 ms at start and end with checking on; full layout in Node 0.3–1.1 s, one keystroke re-paginates one page; PDF export of a 639-page novel 1.1–1.6 s.
 - CI: `.github/workflows/writing-mode.yml` runs the type check, all writing checks (unit, assistance, story tools, export/import, sync), sync and document search, and the Kotlin story/sync tests on pull requests.
 - Fixes found by the Rust port (PR #1141): stale footnote layout after an incremental edit, Object.prototype names as style ids, text cut inside an emoji.
+
+### Typing performance: benchmark and numbers — 2026-12-12
+
+**Method.** `npm run check:writing-perf` (`scripts/check-writing-mode-perf-electron.mjs`) generates a German novel of 608 A5 pages (164 278 words, 32 chapters × 3 scenes, headings, dialogue, some emphasis; the same book every run), puts it in a temp vault next to a note, opens it from the file tree of the real desktop app (Electron under Xvfb, temp profile, default settings) and types with real key events through the DevTools protocol at ~11 keys/s:
+- *input → paint* per key: from the keydown's `timeStamp` to the end of the frame that shows the edit (rAF + a message posted from it, armed after the editor's handler and React's render). It includes the wait for the next vsync (on average half a frame at 60 Hz), so a perfect editor still shows ~8–17 ms here. *work* leaves that wait out: the key's JS (handler + render) plus that frame's own style/layout/paint.
+- Scenarios: typing at the start (first paragraph), middle (chapter 16 from the binder) and end (Ctrl+End), Enter (a new paragraph, then a word), Backspace (63 keys), typing deep in the book (85 %, wheel-scrolled, clicked), pasting a paragraph (a `paste` event with a DataTransfer; the renderer may not write the system clipboard). p50/p95/p99, Event Timing (interactions ≥ 16 ms), long tasks; open time (click → first page painted); a synthesized wheel scroll over ~25 pages (frame intervals, dropped frames).
+- Afterwards the story is closed and the scene files are checked: every typed sentence, paste and new paragraph is on disk, the sentence deleted with Backspace is gone, no generated paragraph is lost.
+- Options: `--runs N` (median of runs), `--throttle X` (Chromium CPU throttling, for comparable numbers on a loaded machine), `--reduce-motion`, `--profile DIR` / `--trace DIR` (CPU profile / Chromium trace per scenario), `--json FILE`, `--baseline FILE --max-ratio R`.
+
+**Numbers** (p50 / p95 / p99 in ms, input → paint; median of 3 runs). GitHub `ubuntu-24.04` runner (4 CPUs, idle), main before this change (run 48899240562) and after it (run 48900225108):
+
+| scenario | main | after |
+|---|---|---|
+| typing, start | 7.5 / 12.1 / 16.1 | 7.3 / 11.0 / 14.1 |
+| typing, middle | 7.4 / 11.7 / 18.3 | 7.0 / 11.9 / 19.5 |
+| typing, end | 7.1 / 14.8 / 19.8 | 6.8 / 11.0 / 16.9 |
+| typing, deep in the book | 8.0 / 12.2 / 19.1 | 7.0 / 10.5 / 17.7 |
+| Enter | 19.8 / 26.0 / 27.4 | 15.1 / 20.9 / 21.4 |
+| Backspace | 7.3 / 11.5 / 15.6 | 6.9 / 10.3 / 16.0 |
+| paste a paragraph | 10.5 / 12.4 / 12.5 | 8.9 / 11.6 / 12.3 |
+| open | 1049 ms | 876 ms |
+| scroll | 60 fps, 0 dropped | 60 fps, 0 dropped |
+
+The shared development server (8 CPUs, load average 4.5–10.5 during the runs; main and this branch alternated run by run), without and with a fixed CPU throttle ×4:
+
+| scenario | main ×1 | after ×1 | main ×4 | after ×4 |
+|---|---|---|---|---|
+| typing, start | 11.9 / 28.2 / 39.7 | 12.5 / 29.4 / 44.1 | 44.7 / 75.0 / 94.9 | 39.3 / 63.4 / 83.0 |
+| typing, middle | 10.7 / 28.1 / 37.8 | 12.2 / 26.0 / 35.2 | 43.1 / 71.9 / 97.3 | 35.3 / 68.0 / 76.2 |
+| typing, end | 11.9 / 26.3 / 39.3 | 11.4 / 24.0 / 29.6 | 40.0 / 72.3 / 99.8 | 32.4 / 65.6 / 82.1 |
+| typing, deep | 12.3 / 32.6 / 43.1 | 14.8 / 29.0 / 32.1 | 46.6 / 78.6 / 89.6 | 35.6 / 66.2 / 97.7 |
+| Enter | 25.0 / 52.6 / 58.9 | 21.4 / 38.2 / 45.0 | 72.3 / 110.9 / 119.2 | 50.3 / 76.6 / 97.2 |
+| Backspace | 12.0 / 28.8 / 34.7 | 10.8 / 27.0 / 33.2 | 41.9 / 73.4 / 93.3 | 35.0 / 73.3 / 90.8 |
+| paste | 14.1 / 27.3 / 27.6 | 12.7 / 32.3 / 32.6 | 51.1 / 94.2 / 97.5 | 42.8 / 74.2 / 77.4 |
+
+Against the budget (p95 < 16 ms): typing, Backspace and paste meet it on an idle 4-CPU machine (p95 10–12 ms, main-thread work p95 7–8 ms); Enter does not yet (p95 21 ms: a new paragraph moves every following line on the pages in view, and the caret scroll forces a layout). On the loaded shared server nothing meets it, before or after: there p95 is dominated by CPU contention (the earlier 24–48 ms on this server were the same effect).
+
+**What was slow and what changed** (profiles and traces from the benchmark):
+- Per keystroke, `layoutManuscript` looked at all ~2 450 blocks (cache lookups, footnote numbering, cache pruning, change scans): ~2 ms of a one-paragraph edit. Blocks before and after the edited range are now reused by identity (`paginate.ts`; footnote references in the edited range, edited footnote bodies, other styles/language/measurer/hyphenators and endnotes take the full path).
+- Enter, paste and joining paragraphs re-paginated from the edit to the end of the book (up to 17 ms at its start in Node); pages after the edit are now reused with shifted block indices once a page starts where it did before. Adding or removing a paragraph rebuilt the whole flow with new block objects; now only the edited scene's blocks are rebuilt (`withScene` → `spliceScene`), and `buildFlow` keeps unchanged blocks when it rebuilds (undo/redo, sync merges, binder edits).
+- With "reduce motion" on, every word whose position changed started a 0.001 ms CSS transition (~15 per key, plus style work every frame); the manuscript pages take no transitions now (`motion.css`).
+- Found by the benchmark: in a vault without notes, the startup scan creates "Erste Notiz" and opens it a few seconds after start; its editor took the focus from an open story and swallowed the typing. The note editor gets no focus while a story is open (`App.tsx`).
+- Tried without effect (kept out): `contain: strict` per page, a compositing layer per page, `touch-action: auto` on the pages. What remains per keystroke is Blink's style/layout/paint/layerize of the changed lines (each word is an absolutely positioned span), ~4–8 ms on these machines.
+
+**CI**: `.github/workflows/writing-mode-perf.yml` runs the benchmark 3 times on pull requests that touch the writing mode and fails when a scenario's median p95, the open time or the scroll frame p95 is above twice the runner baseline in `scripts/fixtures/writing-perf-baseline.json` (the "after" column above). The 16 ms budget itself is not enforced there: shared runners vary too much. After a deliberate change in speed, update the baseline from the workflow's `writing-perf` artifact. The baseline only fits an idle runner: on the loaded shared server the typing p95 is 2–3× higher, so run the benchmark there without `--baseline` and compare against main measured in the same session.
 
 ### Live merge while a story is open (desktop and web)
 While a story is open, sync may write its scenes (`scenes/*.json`) and `story.json` only when the editor has nothing unsaved and is not saving (`src/writing/liveSync.ts`, asked by `isSyncPathBusy` in `App.tsx`). After sync wrote them, the editor reads them and merges them into the open document paragraph by paragraph (`WritingController.absorb`). Unsaved edits are stamped against the version they were made from first, so they win over older text and paragraphs that only the other device has are not taken for deletions. Every save also reads the file on disk and merges it when it is not what this editor last wrote, so a version that arrived in between is never written over. The bible, progress, snapshots and the recovery journal of the open story still wait until it is closed. 

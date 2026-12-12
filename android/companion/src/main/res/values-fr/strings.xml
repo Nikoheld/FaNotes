@@ -1049,56 +1049,6 @@
     <string name="calendar_week_short">Sem. %1$d</string>
     <string name="seg_day">Jour</string>
     <string name="seg_week">Semaine</string>
-    <string name="plan_hero_today">Aujourd’hui · %1$s</string>
-    <string name="plan_lesson_in">Cours %1$d dans %2$d min</string>
-    <string name="plan_lesson_in_hours">Cours %1$d dans %2$d h</string>
-    <string name="plan_lesson_running">Cours %1$d · encore %2$d min</string>
-    <plurals name="plan_lessons_span">
-        <item quantity="one">%1$d cours · %2$s</item>
-        <item quantity="many">%1$d cours · %2$s</item>
-        <item quantity="other">%1$d cours · %2$s</item>
-    </plurals>
-    <plurals name="plan_chip_lessons">
-        <item quantity="one">%1$d cours</item>
-        <item quantity="many">%1$d cours</item>
-        <item quantity="other">%1$d cours</item>
-    </plurals>
-    <plurals name="plan_chip_substitutions">
-        <item quantity="one">%1$d remplacement</item>
-        <item quantity="many">%1$d remplacements</item>
-        <item quantity="other">%1$d remplacements</item>
-    </plurals>
-    <plurals name="plan_chip_cancelled">
-        <item quantity="one">%1$d annulé</item>
-        <item quantity="many">%1$d annulés</item>
-        <item quantity="other">%1$d annulés</item>
-    </plurals>
-    <plurals name="plan_chip_changed">
-        <item quantity="one">%1$d changement</item>
-        <item quantity="many">%1$d changements</item>
-        <item quantity="other">%1$d changements</item>
-    </plurals>
-    <plurals name="plan_chip_exams">
-        <item quantity="one">%1$d test</item>
-        <item quantity="many">%1$d tests</item>
-        <item quantity="other">%1$d tests</item>
-    </plurals>
-    <plurals name="plan_chip_tasks_due">
-        <item quantity="one">%1$d devoir à rendre</item>
-        <item quantity="many">%1$d devoirs à rendre</item>
-        <item quantity="other">%1$d devoirs à rendre</item>
-    </plurals>
-    <plurals name="plan_chip_tasks">
-        <item quantity="one">%1$d devoir</item>
-        <item quantity="many">%1$d devoirs</item>
-        <item quantity="other">%1$d devoirs</item>
-    </plurals>
-    <string name="plan_week_hero">Cette semaine · sem. %1$d</string>
-    <plurals name="plan_school_days_left">
-        <item quantity="one">encore %1$d jour de cours</item>
-        <item quantity="many">encore %1$d jours de cours</item>
-        <item quantity="other">encore %1$d jours de cours</item>
-    </plurals>
     <string name="plan_tasks_tab_open">%1$s, %2$d ouverts</string>
     <string name="plan_open_day">%1$s, ouvrir le jour</string>
     <string name="plan_lunch_gap">Midi · %1$s</string>
@@ -1852,6 +1802,10 @@
     <string name="commute_widget_loading_title">Chargement des correspondances</string>
     <string name="commute_widget_loading_body">Ouvre Kanti+ pour actualiser.</string>
     <string name="commute_widget_offline">Hors ligne</string>
+    <string name="commute_widget_trips_left">Les trajets enregistrés sont partis · touche pour actualiser</string>
+    <string name="widget_samsung_sleep_title">Les widgets ne se mettent pas à jour ?</string>
+    <string name="widget_samsung_sleep_body">Les téléphones Samsung mettent en veille les apps que tu n’as pas ouvertes depuis un moment, et leurs widgets s’arrêtent. Dans les réglages de la batterie, sous les limites d’utilisation en arrière-plan, ajoute Kanti+ aux apps jamais en veille.</string>
+    <string name="widget_samsung_sleep_open">Ouvrir les infos de l’app</string>
     <string name="widget_preview_l1">Mathématiques</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Salle 201</string>
     <string name="widget_preview_l2">Biologie</string>
