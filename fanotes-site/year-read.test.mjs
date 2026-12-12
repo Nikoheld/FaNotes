@@ -11,7 +11,7 @@ import { createSchulnetzRuntime } from './schulnetz-api.mjs'
 import { scrapeWithSession } from './schulnetz-web.mjs'
 import {
   checkRange, diffSnapshots, groupGradeChanges, keepServerTermine, newGradeTargetIds, parseSchedulerXml, prepareGradeNotifications,
-  rangeAnswerUsable, readGradesPage, redactGradeChange, schoolYearRange, termineWinner,
+  rangeAnswerUsable, readGradesPage, redactGradeChange, replaceAppointments, schoolYearRange, terminFromScheduler, termineWinner,
 } from './schulnetz-logic.mjs'
 import { noticesFor } from './web-push-notice.mjs'
 
@@ -422,4 +422,26 @@ test('a really cancelled lesson and a really new appointment are announced after
   const withTermin = (stamp) => ({ ...full([asLesson('11_rv_-11', MONDAY, '08:15', '09:00'), storedAppointment('trm1', stamp, stamp, 'Elternabend')]) })
   assert.deepEqual(feed(full([asLesson('11_rv_-11', MONDAY, '08:15', '09:00')]), withTermin('2026-11-02')), [], 'a past appointment is no news')
   assert.deepEqual(feed(full([asLesson('11_rv_-11', MONDAY, '08:15', '09:00')]), withTermin('2026-12-02')), ['event:Neuer Termin'])
+})
+
+test('the first appointments from the timetable are a baseline; a later new one is announced', () => {
+  const lesson = asLesson('11_rv_-11', MONDAY, '08:15', '09:00')
+  const termin = storedAppointment('trmfrn_1', '2026-12-02', '2026-12-02', 'Laternenfest')
+  const stamped = (events, at) => ({ ...full(events), termineFetchedAt: at })
+  assert.deepEqual(feed(full([lesson]), stamped([lesson, termin], '2026-11-10T08:00:00.000Z')), [])
+  assert.deepEqual(feed(stamped([lesson], '2026-11-10T07:00:00.000Z'), stamped([lesson, termin], '2026-11-10T08:00:00.000Z')), ['event:Neuer Termin'])
+})
+
+test('an appointment without an end time is stored without one', () => {
+  const open = terminFromScheduler({ id: 'trm5', start: '2026-12-02T18:00:00', end: '2026-12-02T18:00:00', text: 'Chorprobe' })
+  assert.equal(open.start, '2026-12-02T18:00:00')
+  assert.equal(open.end, '2026-12-02')
+  const timed = terminFromScheduler({ id: 'trm6', start: '2026-12-02T18:00:00', end: '2026-12-02T19:30:00', text: 'Chorprobe' })
+  assert.equal(timed.end, '2026-12-02T19:30:00')
+})
+
+test('stored appointments without a date go when the year answer replaces the list', () => {
+  const undated = { ...storedAppointment('3', '', '', 'Rest'), start: '', end: '' }
+  const later = storedAppointment('term-1', '2027-10-04', '2027-10-04', 'Herbstanlass')
+  assert.deepEqual(replaceAppointments([undated, later], [], '2026-08-01', '2027-07-31'), [later])
 })

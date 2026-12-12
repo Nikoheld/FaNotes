@@ -1676,7 +1676,9 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
       (!horizon || (eventDay(event) && eventDay(event) <= horizon)) &&
       // Appointments already over (the year read lists the past too) are neither news nor part of a burst.
       !changeIsOver({ category: 'event', date: eventDay(event), body: eventBody(event) }, now))
-    for (const event of appointments.length > APPOINTMENT_BURST ? [] : appointments) {
+    // The first appointments from the timetable (termineFetchedAt) also hold entries the Terminliste never listed: a baseline.
+    const termineSeed = Boolean(next.termineFetchedAt) && !previous.termineFetchedAt
+    for (const event of termineSeed || appointments.length > APPOINTMENT_BURST ? [] : appointments) {
       const body = eventBody(event)
       changes.push(linkedChange(`event:${event.id}:${eventKey(event)}`, 'event', 'Neuer Termin', body, {
         targetId: lessonTargetId(event),
@@ -2960,7 +2962,9 @@ export const terminFromScheduler = (event) => {
   const allDay = clock(event.start) === '00:00' && (!clock(event.end) || clock(event.end) === '00:00')
   const title = cleanSchulnetzText(event.text) || cleanSchulnetzText(event.courseName)
   const start = allDay ? startDay : event.start
-  let end = allDay ? (endDay > startDay ? dayBefore(endDay) : startDay) : (event.end || event.start)
+  // An open end ("18:00" without a "bis") comes as an end equal to the start; stored like the Terminliste row, without a clock.
+  const openEnd = !allDay && (!event.end || event.end === event.start)
+  let end = allDay ? (endDay > startDay ? dayBefore(endDay) : startDay) : openEnd ? startDay : event.end
   if (allDay && end < startDay) end = startDay
   return {
     id: event.id, start, end, text: title, comment: event.comment || '', room: '', teachers: [], courseId: '', courseName: title,
@@ -2975,13 +2979,14 @@ export const terminListOf = (events) => (events || [])
 
 /**
  * Stored events with the appointments from [start] to [end] (inclusive) replaced by [termine]. Lessons and
- * appointments outside the range stay (the Terminliste reaches past July).
+ * appointments outside the range stay (the Terminliste reaches past July). Stored rows without any date, left by an
+ * older reader, go too.
  */
 export const replaceAppointments = (events, termine, start, end) => [
   ...(events || []).filter((event) => {
     if (isLesson(event)) return true
     const day = eventDate(event.start)
-    return !day || day < start || day > end
+    return Boolean(day) && (day < start || day > end)
   }),
   ...termine,
 ]
