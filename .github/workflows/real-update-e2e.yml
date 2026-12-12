@@ -1,19 +1,18 @@
 name: Real update e2e
+# finish-beta.mjs finds the run of a version by this title.
+run-name: Real update e2e ${{ inputs.expect_version }}
 
 # Manual release check: installs a REAL published FaNotes build and lets it
 # update to a REAL published newer build, with the production signing key and
 # the real GitHub release assets (no fake server, no throwaway keys, nothing
 # in the app is bypassed). Nothing is built, signed or published here.
 #
-# How to run it during a release (see fanotes/docs/REAL_UPDATE_E2E.md):
-#   after publishing a beta:   channel=beta,   expect_version=<the beta>
-#   after publishing a stable: channel=stable, expect_version=<the stable>
+# scripts/release/finish-beta.mjs starts it after every beta. By hand (see fanotes/docs/REAL_UPDATE_E2E.md):
 #   gh workflow run real-update-e2e.yml -f channel=beta -f expect_version=2026.11.6-beta.1
-# `from_version` is the build that gets installed first. Left empty (the
-# default) it is the previous stable: the highest published stable below
-# `expect_version`, never older than 2026.11.5 (the first stable whose Windows
-# updater works). A stable-to-beta run works too: the profile is
-# seeded with the chosen update channel.
+# `from_version` is the build that gets installed first. Left empty it is the previous release a user of that channel
+# could have: the previous beta (or a newer stable) for beta, the previous stable for stable, never older than
+# 2026.11.5 (the first stable whose Windows updater works). The run waits until the update feed lists the release,
+# and skips a platform whose unchanged packages the beta reused (no update is offered there).
 #
 # Per platform and scenario (quit, restart, background) it checks that the
 # signed manifest verifies, the installed version equals expect_version, the
@@ -23,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       from_version:
-        description: 'Published version to install first (empty: the previous stable before expect_version)'
+        description: 'Published version to install first (empty: the previous release of the channel)'
         required: false
         default: ''
       expect_version:
@@ -35,40 +34,51 @@ on:
         default: 'stable'
         type: choice
         options: [stable, beta]
+  workflow_call:
+    inputs:
+      from_version:
+        type: string
+        default: ''
+      expect_version:
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 env:
-  EXPECT_VERSION: ${{ inputs.expect_version || '2026.11.6-beta.1' }}
-  UPDATE_CHANNEL: ${{ inputs.channel || 'beta' }}
+  EXPECT_VERSION: ${{ inputs.expect_version }}
+  UPDATE_CHANNEL: ${{ inputs.channel }}
 
 jobs:
   resolve:
     name: Pick the version to install first
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     outputs:
       from_version: ${{ steps.pick.outputs.from_version }}
+      platforms: ${{ steps.pick.outputs.platforms }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Previous stable unless from_version is given
+      - name: Pick the first build and wait for the update feed
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           GIVEN_FROM_VERSION: ${{ inputs.from_version }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | {tag_name,draft,prerelease}' > "$RUNNER_TEMP/releases.ndjson"
-          node fanotes/scripts/previous-stable.mjs --expect "$EXPECT_VERSION" --given "$GIVEN_FROM_VERSION" < "$RUNNER_TEMP/releases.ndjson" | tee "$RUNNER_TEMP/from.txt"
-          echo "from_version=$(cat "$RUNNER_TEMP/from.txt")" >> "$GITHUB_OUTPUT"
-          echo "Installing ${GIVEN_FROM_VERSION:-$(cat "$RUNNER_TEMP/from.txt")} first, updating to $EXPECT_VERSION." >> "$GITHUB_STEP_SUMMARY"
+          node scripts/release/e2e-plan.mjs --expect "$EXPECT_VERSION" --channel "$UPDATE_CHANNEL" --given "$GIVEN_FROM_VERSION" --wait 20 > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
 
   windows:
     needs: resolve
+    if: contains(needs.resolve.outputs.platforms, 'windows')
     name: windows (${{ matrix.scenario }})
     runs-on: windows-latest
     timeout-minutes: 40
@@ -124,6 +134,7 @@ jobs:
 
   linux:
     needs: resolve
+    if: contains(needs.resolve.outputs.platforms, 'linux')
     name: linux (${{ matrix.scenario }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
