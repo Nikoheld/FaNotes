@@ -480,6 +480,7 @@ try {
   // settings: the card shows while linked
   await page.getByRole('button', { name: 'Einstellungen öffnen' }).click()
   await page.getByRole('button', { name: /Konto & Sync/u }).first().click()
+  await page.locator('.sync-page-row[data-sync-page="school"]').click({ timeout: 10_000 }).catch(() => undefined)
   const card = await page.waitForSelector('#settings-school', { timeout: 10_000 }).catch(() => null)
   ok('the Kanti+ settings card shows while linked', Boolean(card))
   if (card) { await card.scrollIntoViewIfNeeded(); await pause(300) }
