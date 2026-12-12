@@ -615,6 +615,7 @@ class SyncEngine(
 
     fun notifyLocalChange() {
         runCatching { options.onLocalChange() }
+        if (session != null && !leaving) localChangeSeq.incrementAndGet()
         if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
         debounce?.cancel()
         debounce = scope.launch {
@@ -630,6 +631,7 @@ class SyncEngine(
     fun notifyFilesAdded(paths: Collection<String>) {
         if (paths.isEmpty()) return
         runCatching { options.onLocalChange() }
+        if (session != null && !leaving) localChangeSeq.incrementAndGet()
         if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
         debounce?.cancel()
         debounce = null
@@ -805,6 +807,23 @@ class SyncEngine(
      * left to the periodic job instead of a chain of jobs that send nothing.
      */
     fun continueUploadsAfter(mark: Long): Boolean = hasPendingUploads() && uploadProgress() != mark
+
+    // Background jobs of the Kanti+ app: is anything unsynced, and did a cycle work.
+    private val localChangeSeq = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var syncedChangeSeq = 0L
+    @Volatile private var cycleStartSeq = 0L
+    private val cyclesOk = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * A local change was reported ([notifyLocalChange], [notifyFilesAdded]) that no cycle has carried through since, or a
+     * chunked upload or a delete is still open. Cheap (no scan); the apps ask it before they start a background job when
+     * they are left. Changes made before this process started are not known here (the periodic job covers those).
+     */
+    fun hasUnsyncedLocalChanges(): Boolean =
+        localChangeSeq.get() != syncedChangeSeq || hasPendingUploads() || engineState?.pendingDeletes?.isNotEmpty() == true
+
+    /** Counts the cycles that ended without an error; a job compares it around its cycle to see whether it worked. */
+    fun completedCycles(): Long = cyclesOk.get()
 
     /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
     fun recheckFanoteState() {
@@ -1148,6 +1167,7 @@ class SyncEngine(
         }
         stopRequested = false
         phase = "auth"
+        cycleStartSeq = localChangeSeq.get()
         publish(state.value.copy(status = SyncStatus.SYNCING, error = null, progress = null))
         try {
             runCycleBody(reason, manual)
@@ -1277,6 +1297,8 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
+            syncedChangeSeq = cycleStartSeq
+            cyclesOk.incrementAndGet()
             publish(
                 state.value.copy(
                     status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
