@@ -3,12 +3,12 @@
 One command on the release host, from a checkout of current `main`:
 
 ```
-node scripts/release/finish-beta.mjs --start --commit --notes-dir <dir with the four Play texts>
+node scripts/release/finish-beta.mjs --start --new --commit --notes-dir <dir with the four Play texts>
 ```
 
 It stops if a release check is red on `main`, starts **Alpha**, checks the published files, uploads both apps to
 Google Play's internal test track, waits for the real update e2e and prints one summary line and a log entry. If it was
-interrupted, run it again: it continues where it stopped and never starts a second release. It stops with the reason
+interrupted, run it again: without `--new` it continues where it stopped and never starts a second release. It stops with the reason
 on any failed or missing check and on any mismatch (files, checksums, release certificate, versionCode).
 
 | Command | What it does |

@@ -3,7 +3,8 @@
 // One command from "go" to "the beta is out and checked". Runs on the release host, because the Google Play key
 // stays there: this script never reads it, it only starts play_upload.py and play_check.py next to it.
 //
-//   node scripts/release/finish-beta.mjs --start --commit     start the Alpha workflow, then everything below
+//   node scripts/release/finish-beta.mjs --start --commit     publish a beta: start the Alpha workflow, then everything below
+//   node scripts/release/finish-beta.mjs --start --new --commit   the next beta, after a finished one
 //   node scripts/release/finish-beta.mjs --commit             finish a run that was started (or interrupted)
 //   node scripts/release/finish-beta.mjs [--run <id>]         the same without publishing anything on Play
 //
@@ -17,7 +18,8 @@
 // 5. At the same time the real update e2e (real-update-e2e.yml): started if the release has none, failed jobs rerun once.
 // 6. Prints one summary line and a log entry (also <work>/<run>/log-entry.md).
 //
-// Interrupted? Run the same command again: every step first looks at what is already done. Any mismatch stops with
+// Interrupted? Run the same command again: every step first looks at what is already done, and a finished release is
+// only reported; a second beta needs --new. Any mismatch stops with
 // the reason and changes nothing further. Options: --run <id>, --notes-dir <dir> (fanotes-de-DE.txt, fanotes-en-US.txt,
 // kantiplus-de-DE.txt, kantiplus-en-US.txt; without it notes.mjs writes them), --work <dir>, --skip-e2e.
 
@@ -417,10 +419,42 @@ const realIo = (key, notesDir) => {
   }
 }
 
+/**
+ * Which release a call is about. --start publishes for real, so it needs --commit; it continues an unfinished release,
+ * and only --new begins another one after a finished release. Repeating a command can therefore never start a second beta.
+ */
+export const chooseRelease = ({ start, fresh, commit, run, key, state, now }) => {
+  if (start && !commit) throw new Stop('--start publishes a beta for real, so it needs --commit. To only look at a release: --run <id>.')
+  if (start && run) throw new Stop('--start and --run do not go together.')
+  if (fresh && !start) throw new Stop('--new belongs to --start.')
+  const dispatched = Boolean(state?.dispatchedAt || state?.runId)
+  if (start && fresh && dispatched && !state.done) throw new Stop(`${state.version ?? 'The last release'} is not finished. Finish it first: the same command without --new.`)
+  if (start && (!key || (!dispatched && !state?.done) || (fresh && state.done))) return { key: `start-${now}`, state: {} }
+  if (!key) throw new Stop('There is no release to finish. Use --run <id>, or --start to start one.')
+  return { key, state: state ?? (run ? { runId: Number(run) } : {}), finished: Boolean(state?.done && !run) }
+}
+
+/** One finish-beta at a time: two could each start Alpha. The lock of a process that is gone does not count. */
+export const lock = (file, { pid = process.pid, alive = (id) => { try { process.kill(id, 0); return true } catch (error) { return error.code === 'EPERM' } } } = {}) => {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(file, String(pid), { flag: 'wx' })
+      process.on('exit', () => { try { fs.rmSync(file) } catch { /* gone */ } })
+      return
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      const other = Number(fs.readFileSync(file, 'utf8'))
+      if (alive(other)) throw new Stop(`finish-beta is already running (process ${other}).`)
+      fs.rmSync(file, { force: true })
+    }
+  }
+  throw new Stop(`Another finish-beta took ${file} at the same moment.`)
+}
+
 const main = async () => {
   const has = (name) => process.argv.includes(name)
   const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? '' : process.argv[index + 1] ?? '' }
-  const known = ['--start', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
+  const known = ['--start', '--new', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
   for (const [index, value] of process.argv.slice(2).entries()) {
     if (value.startsWith('--') ? !known.includes(value) : !['--run', '--notes-dir', '--work'].includes(process.argv[index + 1])) throw new Stop(`Unknown option: ${value}`)
   }
@@ -431,15 +465,14 @@ const main = async () => {
   if (key && !/^run-\d+$/u.test(key)) throw new Stop('--run needs a run id.')
   if (!key && fs.existsSync(current)) key = fs.readFileSync(current, 'utf8').trim()
   const read = (name) => { try { return JSON.parse(fs.readFileSync(path.join(HOST.work, name, 'state.json'), 'utf8')) } catch { return null } }
-  let state = key ? read(key) : null
-  // --start continues an unfinished release; after a finished one, or before Alpha was dispatched, it begins a new one.
-  if (has('--start') && (!state || state.done || (!state.dispatchedAt && !state.runId))) { key = `start-${Date.now()}`; state = {} }
-  if (!key) throw new Stop('There is no release to finish. Use --run <id>, or --start to start one.')
-  state ??= argument('--run') ? { runId: Number(argument('--run')) } : {}
-  if (state.done && !argument('--run')) {
-    console.log(`${state.version} is finished already:\n${fs.readFileSync(path.join(HOST.work, key, 'log-entry.md'), 'utf8')}`)
+  const chosen = chooseRelease({ start: has('--start'), fresh: has('--new'), commit: has('--commit'), run: argument('--run'), key, state: key ? read(key) : null, now: Date.now() })
+  key = chosen.key
+  const state = chosen.state
+  if (chosen.finished) {
+    console.log(`${state.version} is finished already:\n${fs.readFileSync(path.join(HOST.work, key, 'log-entry.md'), 'utf8')}\nFor the next beta: --start --new --commit.`)
     return
   }
+  lock(path.join(HOST.work, 'lock'))
   fs.writeFileSync(current, `${key}\n`)
   const io = realIo(key, argument('--notes-dir'))
   const result = await finish(io, state, { start: has('--start'), commit: has('--commit'), e2e: !has('--skip-e2e') })

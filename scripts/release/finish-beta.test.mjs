@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
-import { RELEASE_CERT, Stop, checkAssets, checkNotes, finish, parsePlayCheck, playAction } from './finish-beta.mjs'
+import { RELEASE_CERT, Stop, checkAssets, checkNotes, chooseRelease, finish, lock, parsePlayCheck, playAction } from './finish-beta.mjs'
 
 const VERSION = '2026.12.1-beta.11'
 const OLD = '2026.12.1-beta.10'
@@ -212,4 +215,32 @@ test('an update e2e inside the Alpha run is waited for, not started again', asyn
   const w = world({ alphaJobs: [jobs, jobs, jobs] })
   assert.match((await finish(w.io, { runId: 1 }, { commit: true })).line, /update e2e ok/u)
   assert.ok(!w.did.includes('workflow run real-update-e2e.yml'))
+})
+
+test('a repeated command never starts a second beta', () => {
+  const now = 7
+  const call = (options) => chooseRelease({ start: true, commit: true, fresh: false, run: '', key: '', state: null, now, ...options })
+  assert.deepEqual(call({}), { key: 'start-7', state: {} })
+  const going = { dispatchedAt: 'x', runId: 1, version: '2026.12.1-beta.11' }
+  assert.equal(call({ key: 'start-1', state: going }).state, going)
+  const done = { ...going, done: true }
+  assert.deepEqual(call({ key: 'start-1', state: done }), { key: 'start-1', state: done, finished: true })
+  assert.deepEqual(call({ key: 'start-1', state: done, fresh: true }), { key: 'start-7', state: {} })
+  assert.throws(() => call({ key: 'start-1', state: going, fresh: true }), /not finished/u)
+  assert.deepEqual(call({ key: 'start-1', state: { checkedSha: 'a' } }), { key: 'start-7', state: {} }, 'stopped before Alpha')
+  assert.throws(() => call({ commit: false }), /needs --commit/u)
+  assert.throws(() => call({ run: '5' }), /do not go together/u)
+  assert.throws(() => call({ start: false, fresh: true }), /belongs to --start/u)
+  assert.throws(() => call({ start: false }), /no release to finish/u)
+  assert.deepEqual(call({ start: false, commit: false, run: '5', key: 'run-5' }), { key: 'run-5', state: { runId: 5 }, finished: false })
+  assert.equal(call({ start: false, run: '5', key: 'run-5', state: done }).finished, false, '--run checks a finished release again')
+})
+
+test('only one finish-beta runs at a time', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'finish-beta-')), 'lock')
+  fs.writeFileSync(file, '4242')
+  assert.throws(() => lock(file, { alive: () => true }), /already running \(process 4242\)/u)
+  lock(file, { alive: () => false })
+  assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid))
+  fs.rmSync(path.dirname(file), { recursive: true })
 })
