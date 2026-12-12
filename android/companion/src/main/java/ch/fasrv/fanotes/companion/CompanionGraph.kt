@@ -221,7 +221,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      * process left), so edits still unpacked when the app went away reach their archives; then one sync cycle when
      * signed in. False when signed out.
      */
-    suspend fun backgroundSync(): Boolean {
+    suspend fun backgroundSync(waitForDownloads: Boolean = true): Boolean {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { fanoteWorkspace.recover() }
             packFanotes()
@@ -229,8 +229,22 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         if (!engine.startIfNeeded()) return false
         engine.syncNow("background")
         // Large files download after the cycle; the job gives them time (what is not done is continued next time).
-        engine.awaitBackgroundDownloads(ch.fasrv.fanotes.sync.BACKGROUND_DOWNLOAD_WAIT_MS)
+        if (waitForDownloads) engine.awaitBackgroundDownloads(ch.fasrv.fanotes.sync.BACKGROUND_DOWNLOAD_WAIT_MS)
         return true
+    }
+
+    /** Files the user just added go up now, and a job keeps at it when the app is left (see [NotesSyncWork.syncSoon]). */
+    fun uploadNow(paths: Collection<String>) {
+        engine.notifyFilesAdded(paths)
+        NotesSyncWork.syncSoon(context)
+    }
+
+    /** The files added and not yet on the server, with their status for the library rows. */
+    val uploadWatch: UploadWatch by lazy {
+        createUploadWatch(this, context) {
+            scope.launch { runCatching { engine.syncNow("manual") } }
+            NotesSyncWork.syncSoon(context)
+        }
     }
 
     fun packFanotes() {
@@ -1242,6 +1256,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     internal fun host() = object : SyncHost {
         override suspend fun vaultId(): String = vaultId
         override suspend fun scan(): List<SyncScanEntry> = baseVault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+        // One file's size and time for the per-file status; the default would list the whole vault for every question.
+        override suspend fun stat(path: String): SyncScanEntry? =
+            baseVault.size(path).takeIf { it >= 0 }?.let { SyncScanEntry(path, it, baseVault.mtime(path)) }
         override suspend fun read(path: String): ByteArray = baseVault.read(path) ?: throw NoSuchElementException(path)
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
             baseVault.write(path, bytes)

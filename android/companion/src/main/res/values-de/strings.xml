@@ -972,13 +972,21 @@
         <item quantity="one">%d neue Note – tippen zum Aufdecken</item>
         <item quantity="other">%d neue Noten – tippen zum Aufdecken</item>
     </plurals>
-    <plurals name="upload_done">
-        <item quantity="one">%d Datei hochgeladen</item>
-        <item quantity="other">%d Dateien hochgeladen</item>
+    <plurals name="upload_started">
+        <item quantity="one">%d Datei wird hochgeladen</item>
+        <item quantity="other">%d Dateien werden hochgeladen</item>
     </plurals>
-    <plurals name="upload_part_done">
-        <item quantity="one">%d hochgeladen</item>
-        <item quantity="other">%d hochgeladen</item>
+    <plurals name="upload_saved_local">
+        <item quantity="one">%d Datei auf diesem Handy gespeichert. Melde dich an, um sie hochzuladen.</item>
+        <item quantity="other">%d Dateien auf diesem Handy gespeichert. Melde dich an, um sie hochzuladen.</item>
+    </plurals>
+    <plurals name="upload_part_started">
+        <item quantity="one">%d wird hochgeladen</item>
+        <item quantity="other">%d werden hochgeladen</item>
+    </plurals>
+    <plurals name="upload_part_saved_local">
+        <item quantity="one">%d auf diesem Handy gespeichert</item>
+        <item quantity="other">%d auf diesem Handy gespeichert</item>
     </plurals>
     <plurals name="upload_part_large">
         <item quantity="one">%d zu gross (über 96 MB)</item>
@@ -1165,6 +1173,19 @@
     <string name="problem_pending">Wartet aufs Lesen</string>
     <string name="doc_problem_pages">Seiten %1$s</string>
     <string name="upload_files">Dateien hochladen</string>
+    <string name="upload_state_uploading">Wird hochgeladen</string>
+    <string name="upload_state_uploading_percent">Wird hochgeladen %1$d%%</string>
+    <string name="upload_state_done">Hochgeladen</string>
+    <string name="upload_state_waiting">Wartet auf Internet</string>
+    <string name="upload_state_signed_out">Nicht hochgeladen: abgemeldet</string>
+    <string name="upload_state_too_large">Nicht hochgeladen: zu gross für den Server</string>
+    <string name="upload_state_account_full">Nicht hochgeladen: Speicher des Kontos voll</string>
+    <string name="upload_state_failed">Nicht hochgeladen</string>
+    <string name="upload_state_paused">Noch nicht hochgeladen: Sync ist pausiert</string>
+    <string name="upload_state_waiting_other">Wartet auf die Synchronisierung</string>
+    <string name="upload_state_duplicate">Nicht hochgeladen: eine andere Datei heisst gleich</string>
+    <string name="upload_state_unreadable">Nicht hochgeladen: die Datei lässt sich nicht lesen</string>
+    <string name="upload_state_local_only">Bleibt auf diesem Handy</string>
     <string name="upload_here">Hier hochladen</string>
     <string name="upload_large_one">«%1$s» ist grösser als 96 MB und wurde nicht hochgeladen.</string>
     <string name="import_unreadable">Die Datei liess sich nicht lesen.</string>

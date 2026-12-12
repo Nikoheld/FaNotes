@@ -2037,6 +2037,103 @@ class SyncEngineTest {
         }
     }
 
+    private fun phoneEngine(server: MemorySyncServer, host: SyncHost): SyncEngine {
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(
+                platform = "android-phone", deviceName = { "Kanti+" }, automatic = { true }, autoIntervalMs = 3_600_000L,
+                retryBackoffMs = listOf(20L, 20L, 20L),
+            ),
+        )
+        engine.attach(host)
+        return engine
+    }
+
+    /** Kanti+ upload: a file the user just added goes up without the debounce, and only then does the engine call it uploaded. */
+    @Test
+    fun anAddedFileGoesUpAtOnceAndCountsAsUploadedOnlyOnceTheServerHasIt() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Skript.docx", ByteArray(3_000) { it.toByte() }, 2_000)
+            assertTrue(engine.fileSyncStatus("Skript.docx") is FileSyncStatus.Waiting)
+            engine.notifyFilesAdded(listOf("Skript.docx"))
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            withTimeout(LOCAL_DEBOUNCE_MS - 500) { while (server.callCount { it.method == "PUT" } == 0) delay(5) }
+            withTimeout(10_000) { while (!(engine.state.value.status == SyncStatus.IDLE && engine.fileSyncStatus("Skript.docx") is FileSyncStatus.Done)) delay(5) }
+            assertFalse(engine.hasUnsyncedLocalChanges(), "the cycle carried the change through")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Offline: the change stays unsynced and no cycle counts as completed; online again it goes through. */
+    @Test
+    fun anUnsyncedChangeStaysKnownWhileOfflineAndClearsWhenACycleSucceeds() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(engine.hasUnsyncedLocalChanges())
+            val cycles = engine.completedCycles()
+            server.beforeRequestWith = { throw java.io.IOException("no network") }
+            host.put("Notiz.md", "# Notiz\n".encodeToByteArray(), 2_000)
+            engine.notifyFilesAdded(listOf("Notiz.md"))
+            delay(400)
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            assertEquals(cycles, engine.completedCycles(), "a failed cycle is not a completed one")
+            assertTrue(engine.fileSyncStatus("Notiz.md") is FileSyncStatus.Waiting)
+            server.beforeRequestWith = { }
+            engine.syncNow()
+            assertFalse(engine.hasUnsyncedLocalChanges())
+            assertTrue(engine.completedCycles() > cycles)
+            assertTrue(engine.fileSyncStatus("Notiz.md") is FileSyncStatus.Done)
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Several requests at once (two quick batches, the in-process cycle and background jobs) never run two cycles together. */
+    @Test
+    fun manyRequestsNeverRunTwoCyclesAtTheSameTime() = runBlocking {
+        val server = MemorySyncServer()
+        val inner = MemoryHost("vault")
+        val inScan = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val scans = java.util.concurrent.atomic.AtomicInteger()
+        val counting = object : SyncHost by inner {
+            override suspend fun scan(): List<SyncScanEntry> {
+                most.accumulateAndGet(inScan.incrementAndGet()) { a, b -> maxOf(a, b) }
+                scans.incrementAndGet()
+                try {
+                    delay(40)
+                    return inner.scan()
+                } finally {
+                    inScan.decrementAndGet()
+                }
+            }
+        }
+        val engine = phoneEngine(server, counting)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            val before = scans.get()
+            inner.put("A.docx", ByteArray(100), 2_000)
+            engine.notifyFilesAdded(listOf("A.docx"))
+            val jobs = (1..4).map { launch(kotlinx.coroutines.Dispatchers.Default) { engine.syncNow("local-change") } }
+            inner.put("B.docx", ByteArray(100), 2_000)
+            engine.notifyFilesAdded(listOf("B.docx"))
+            jobs.forEach { it.join() }
+            withTimeout(10_000) { while (!(engine.fileSyncStatus("A.docx") is FileSyncStatus.Done && engine.fileSyncStatus("B.docx") is FileSyncStatus.Done)) delay(5) }
+            assertEquals(1, most.get(), "one cycle at a time")
+            assertTrue(scans.get() > before)
+        } finally {
+            engine.close()
+        }
+    }
+
     /**
      * register/login schedule an immediate background cycle (schedule(0)) even when `automatic` is false.
      * Wait for that cycle to finish so it cannot interleave with the test's own syncNow() and the state it asserts.

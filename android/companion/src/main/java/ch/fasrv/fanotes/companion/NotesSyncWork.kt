@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.companion
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ListenableWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequest
@@ -34,7 +35,46 @@ object NotesSyncWork {
     fun cancel(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
         WorkManager.getInstance(context).cancelUniqueWork(CONTINUE)
+        WorkManager.getInstance(context).cancelUniqueWork(UPLOAD_NOW)
     }
+
+    /** The job for files the user just added, and for any other unsynced change when the app is left. */
+    const val UPLOAD_NOW = "kanti-notes-upload-now"
+
+    /** After this many failed attempts in a row the job gives up; the periodic job and the next opening go on. */
+    const val UPLOAD_MAX_ATTEMPTS = 6
+
+    /**
+     * Expedited from Android 12 (JobScheduler's expedited jobs: run at once, also from the background and in Doze, a few
+     * minutes each, limited by a quota; out of quota the work runs as an ordinary job). Android 10 and 11 would need a
+     * foreground service with a notification for expedited work, so there it is an ordinary job with a network
+     * constraint (the same choice as enqueuePushSync). A user-initiated data transfer job (Android 14 and later) was not
+     * chosen: WorkManager does not offer it, it exists only from API 34 (minSdk is 29, so a second path would be needed
+     * for 29 to 33), it needs a notification the whole time, and it may be started only while the app is visible.
+     */
+    fun uploadRequest(sdk: Int = android.os.Build.VERSION.SDK_INT): androidx.work.OneTimeWorkRequest {
+        val builder = androidx.work.OneTimeWorkRequestBuilder<NotesUploadWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        if (sdk >= 31) builder.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        return builder.build()
+    }
+
+    /**
+     * One cycle soon, surviving the app being left or its process killed (WorkManager keeps the request on disk).
+     * REPLACE: a newer request cancels a waiting or running job of its own kind, so a second batch added right after
+     * the first always has a job that starts after it (a running job's cycle is not cut short: the engine's cycle runs
+     * on its own thread and a second request only queues behind it, see [SyncJobHost.cycle]).
+     */
+    fun syncSoon(context: Context) {
+        WorkManager.getInstance(context).enqueueUniqueWork(UPLOAD_NOW, androidx.work.ExistingWorkPolicy.REPLACE, uploadRequest())
+    }
+
+    /** Tests replace the engine behind the jobs. */
+    @Volatile internal var hostOverride: ((Context) -> SyncJobHost)? = null
+
+    internal fun hostFor(context: Context): SyncJobHost =
+        hostOverride?.invoke(context) ?: GraphSyncJobHost((context as CompanionApplication).graph)
 
     /** One job soon (with a network) for a chunked upload that is not finished yet. */
     const val CONTINUE = "kanti-notes-sync-continue"
@@ -61,29 +101,83 @@ object NotesSyncWork {
     }
 }
 
+/** What a sync job needs from the app; the real one is [GraphSyncJobHost]. */
+internal interface SyncJobHost {
+    suspend fun awaitBoot()
+    val inForeground: Boolean
+    fun uploadProgress(): Long
+    fun completedCycles(): Long
+    fun hasPendingUploads(): Boolean
+    fun continueUploadsAfter(mark: Long): Boolean
+    fun pauseAutomaticSync()
+
+    /**
+     * One sync cycle; false when signed out. Never runs beside another cycle: the engine takes its cycle lock, and a
+     * request that arrives during a cycle waits for it and makes it run once more (so what was added meanwhile goes up).
+     */
+    suspend fun cycle(waitForDownloads: Boolean): Boolean
+}
+
+internal class GraphSyncJobHost(private val graph: CompanionGraph) : SyncJobHost {
+    override suspend fun awaitBoot() = graph.awaitBoot()
+    override val inForeground: Boolean get() = graph.inForeground
+    override fun uploadProgress() = graph.engine.uploadProgress()
+    override fun completedCycles() = graph.engine.completedCycles()
+    override fun hasPendingUploads() = graph.engine.hasPendingUploads()
+    override fun continueUploadsAfter(mark: Long) = graph.engine.continueUploadsAfter(mark)
+    override fun pauseAutomaticSync() = graph.engine.pauseAutomaticSync()
+    override suspend fun cycle(waitForDownloads: Boolean) = graph.backgroundSync(waitForDownloads)
+}
+
+/**
+ * The work of a sync job. A job that is stopped half way (the system's time limit, a lost network) leaves the vault as
+ * a killed process would: the engine saves per file and resumes a chunked upload at the server's offset. WorkManager
+ * starts such a job again by itself; a started chunked upload also gets a continuation job at once.
+ */
+internal suspend fun runSyncJob(
+    host: SyncJobHost,
+    context: Context,
+    attempt: Int,
+    waitForDownloads: Boolean,
+    retryFailedCycle: Boolean,
+): ListenableWorker.Result {
+    return try {
+        host.awaitBoot()
+        val progress = host.uploadProgress()
+        val cycles = host.completedCycles()
+        if (!host.cycle(waitForDownloads)) {
+            NotesSyncWork.cancel(context)
+            return ListenableWorker.Result.success()
+        }
+        // The engine arms a one-minute timer after a cycle; without a visible app it is stopped again.
+        if (!host.inForeground) {
+            host.pauseAutomaticSync()
+            // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
+            if (host.continueUploadsAfter(progress)) NotesSyncWork.continueSoon(context)
+        }
+        // No cycle ended well (offline, server error): try again with a growing delay, a few times.
+        if (retryFailedCycle && host.completedCycles() == cycles && attempt < NotesSyncWork.UPLOAD_MAX_ATTEMPTS) ListenableWorker.Result.retry()
+        else ListenableWorker.Result.success()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        // Stopped by the system or replaced: a started upload goes on in a later job.
+        if (host.hasPendingUploads()) NotesSyncWork.continueSoon(context)
+        throw cancelled
+    } catch (_: Exception) {
+        ListenableWorker.Result.retry()
+    }
+}
+
 /** One notes sync cycle for a process that may have been started just for this job. The engine's safety rules apply unchanged. */
 class NotesSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result {
-        val graph = (applicationContext as CompanionApplication).graph
-        return try {
-            graph.awaitBoot()
-            val engine = graph.engine
-            val progress = engine.uploadProgress()
-            if (!graph.backgroundSync()) {
-                NotesSyncWork.cancel(applicationContext)
-                return Result.success()
-            }
-            // The engine arms a one-minute timer after a cycle; without a visible app it is stopped again.
-            if (!graph.inForeground) {
-                engine.pauseAutomaticSync()
-                // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
-                if (engine.continueUploadsAfter(progress)) NotesSyncWork.continueSoon(applicationContext)
-            }
-            Result.success()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            Result.retry()
-        }
-    }
+    override suspend fun doWork(): Result =
+        runSyncJob(NotesSyncWork.hostFor(applicationContext), applicationContext, runAttemptCount, waitForDownloads = true, retryFailedCycle = false)
+}
+
+/**
+ * The job behind [NotesSyncWork.syncSoon]: files added in the app and unsynced edits go up now. It does not wait for
+ * background downloads (they would only keep the expedited job busy) and it tries again when its cycle failed.
+ */
+class NotesUploadWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result =
+        runSyncJob(NotesSyncWork.hostFor(applicationContext), applicationContext, runAttemptCount, waitForDownloads = false, retryFailedCycle = true)
 }
