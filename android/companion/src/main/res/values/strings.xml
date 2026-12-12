@@ -744,6 +744,10 @@
     <string name="timetable">Timetable</string>
     <string name="timetable_changes">Timetable changes</string>
     <string name="timetable_unavailable">Timetable unavailable</string>
+    <string name="hidden_in_schulnetz_title">Hidden in Schulnetz</string>
+    <string name="hidden_in_schulnetz_timetable">The timetable is hidden in Schulnetz. Kanti+ shows the last known lessons. Show it again in Schulnetz under Agenda.</string>
+    <string name="hidden_in_schulnetz_events">Events are hidden in Schulnetz. Kanti+ shows the last known events. Show them again in Schulnetz under Agenda.</string>
+    <string name="hidden_in_schulnetz_exams">Exams are hidden in Schulnetz. Kanti+ shows exams from the exam plan. Show them again in Schulnetz under Agenda.</string>
     <string name="to_dos">To-dos</string>
     <string name="today">Today</string>
     <string name="today_timetable_and_grade_display">Today, timetable and grade display</string>

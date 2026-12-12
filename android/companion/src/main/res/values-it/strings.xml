@@ -746,6 +746,10 @@
     <string name="timetable">Orario</string>
     <string name="timetable_changes">Modifiche all’orario</string>
     <string name="timetable_unavailable">Orario non disponibile</string>
+    <string name="hidden_in_schulnetz_title">Nascosto in Schulnetz</string>
+    <string name="hidden_in_schulnetz_timetable">L’orario è nascosto in Schulnetz. Kanti+ mostra le ultime lezioni note. Mostralo di nuovo in Schulnetz sotto Agenda.</string>
+    <string name="hidden_in_schulnetz_events">Gli appuntamenti sono nascosti in Schulnetz. Kanti+ mostra gli ultimi appuntamenti noti. Mostrali di nuovo in Schulnetz sotto Agenda.</string>
+    <string name="hidden_in_schulnetz_exams">Gli esami sono nascosti in Schulnetz. Kanti+ mostra gli esami dal piano degli esami. Mostrali di nuovo in Schulnetz sotto Agenda.</string>
     <string name="to_dos">Compiti</string>
     <string name="today">Oggi</string>
     <string name="today_timetable_and_grade_display">Oggi, orario e visualizzazione dei voti</string>

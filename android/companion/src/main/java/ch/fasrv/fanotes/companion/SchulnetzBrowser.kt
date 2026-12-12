@@ -119,6 +119,42 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         return await(slot, url)
     }
 
+    /**
+     * The one request that changes something in schulNetz: an Agenda type toggle link of page 22202 (its GET flips a
+     * stored per-user preference). Only SchulnetzClient's toggle path calls this, after agendaToggleAllowed; here the
+     * URL shape is checked again. Sent as a fetch from the open school page, never as a navigation: the WebView never
+     * holds the toggle URL, so no reload or history step can send it a second time. One attempt; a redirect is not
+     * followed (the caller then reads the plain page and looks at the state).
+     */
+    fun toggle(url: String): LoadedPage {
+        if (!ch.fasrv.fanotes.schulnetz.agendaToggleShapeAllowed(url)) {
+            log.info("refused agenda-toggle")
+            return LoadedPage(url, url, 0, "", "blocked")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) return LoadedPage(url, url, 0, "", "main-thread")
+        val target = runCatching { URI(url) }.getOrNull()
+        // Only from a school page of the same host, which the read just loaded; never a navigation to get there.
+        if (!runCatching { URI(currentUrl()).host }.getOrNull().equals(target?.host, true)) return LoadedPage(url, url, 0, "", "no-page")
+        val slot = open(url)
+        val script = """
+            (function(){
+              var target = ${JSONObject.quote(url)};
+              var gen = ${JSONObject.quote(slot.nonce)};
+              fetch(target, {credentials:'include', redirect:'manual', cache:'no-store', headers:{'Accept':'text/html'}})
+                .then(function(r){ return r.text().then(function(body){ return {status:r.status, url:r.url, body:body}; }); })
+                .then(function(x){ window.FanotesHtml.deliverFetch(String(gen), String(x.status), String(x.url), String(x.body)); })
+                .catch(function(e){ window.FanotesHtml.fail(String(gen), String(e && e.message || e)); });
+            })()
+        """.trimIndent()
+        webHandler.post {
+            if (slot.generation != generation.get() || slot.done.get()) return@post
+            ensure().evaluateJavascript(script, null)
+        }
+        val page = await(slot, url)
+        log.info("agenda-toggle end status=${page.status} bytes=${page.body.length} error=${page.error.orEmpty()}")
+        return page
+    }
+
     private fun fetchDocument(url: String): LoadedPage {
         val target = runCatching { URI(url) }.getOrNull()
         val origin = if (target?.host.isNullOrBlank()) url else "https://${target.host}/aksa/"

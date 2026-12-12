@@ -142,6 +142,9 @@ fun diffSnapshots(
     if (previous == null) return emptyList()
     // The master switch drops the diff before any row is built. Callers still store the snapshot.
     if (!settings.enabled) return emptyList()
+    // A type hidden in schulNetz before or now (also the first read after it is shown again) is not news: its data
+    // was kept, not read, and coming back is not a change. Server mirror: diffSnapshots in schulnetz-logic.mjs.
+    val hiddenNow = (previous.hiddenTypes + next.hiddenTypes).toSet()
     // Only the student's own exams are news. A foreign exam that the filter now drops from the stored
     // list leaves silently, so both sides are filtered before they are compared.
     val lessonPool = next.events + previous.events
@@ -150,7 +153,7 @@ fun diffSnapshots(
     val freshWeeks = introducedWeeks(previous, next) + legacyBackfillWeeks(previous, next) + lessonSeedWeeks(previous, next)
     val changes = mutableListOf<SchulnetzChange>()
     if (settings.grades) diffGrades(previous.grades.withoutSummaryGrades(), next.grades.withoutSummaryGrades(), changes)
-    if (settings.timetable) {
+    if (settings.timetable && "0_stp" !in hiddenNow) {
         val lessonChanges = mutableListOf<SchulnetzChange>()
         val nextLessons = next.events.filter { it.isLesson() }
         diffAgenda(
@@ -167,9 +170,11 @@ fun diffSnapshots(
         if (lessonChanges.size <= TIMETABLE_BURST) changes += lessonChanges
     }
     if (settings.exams) {
+        // Exams also come from the timetable feed (1_pru, and 0_stp or 5_trm entries titled as a test), so while any
+        // type is hidden a missing exam proves nothing.
         // An exam-like appointment that is still listed has not been cancelled.
         val stillListed = next.events.mapTo(HashSet()) { it.id }
-        diffExams(previous.exams + previous.events.filter { it.isExamLike() && it.id !in stillListed }, next.exams, changes, freshWeeks)
+        diffExams(previous.exams + previous.events.filter { it.isExamLike() && it.id !in stillListed }, next.exams, changes, freshWeeks, removals = hiddenNow.isEmpty(), cancels = "1_pru" !in hiddenNow)
     }
     // The first read with the points parser gives the rows new ids: a baseline, not news.
     if (settings.absences && !absenceSeedRead(previous, next)) {
@@ -237,7 +242,8 @@ private fun diffGrades(previous: List<SchoolGrade>, next: List<SchoolGrade>, cha
     changes += matchGradeChanges(previous, next)
 }
 
-private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, changes: MutableList<SchulnetzChange>, skipWeeks: Set<String>) {
+/** [removals]: false while any Agenda type is hidden in schulNetz, [cancels]: false while exams are; new and moved exams (from the exam plan) still count. */
+private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, changes: MutableList<SchulnetzChange>, skipWeeks: Set<String>, removals: Boolean = true, cancels: Boolean = true) {
     val before = distinctExams(previous)
     val consumed = mutableSetOf<Int>()
     for (event in distinctExams(next)) {
@@ -250,7 +256,7 @@ private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, chan
         if (prior == null && weekMondayKey(eventDay(event)) in skipWeeks) continue
         val title = when {
             prior == null -> "Neue Prüfung"
-            event.isCancelled() && !prior.isCancelled() -> "Prüfung fällt aus"
+            event.isCancelled() && !prior.isCancelled() -> if (cancels) "Prüfung fällt aus" else continue
             examTimeChanged(prior, event) -> "Prüfung verschoben"
             prior.room.isNotBlank() && event.room.isNotBlank() && cleanSchulnetzText(prior.room) != cleanSchulnetzText(event.room) -> "Raum geändert"
             else -> continue
@@ -259,7 +265,7 @@ private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, chan
             targetId = lessonTargetId(event), courseId = event.courseId.ifBlank { event.label }, date = eventDay(event))
     }
     // Empty/partial snapshots cannot establish a cancellation. A later complete fetch can.
-    if (next.isEmpty()) return
+    if (next.isEmpty() || !removals) return
     for ((index, event) in before.withIndex()) {
         if (index in consumed || weekMondayKey(eventDay(event)) in skipWeeks || eventDate(eventDay(event)) == null) continue
         if (next.any { sameExamId(event, it) || sameExamSlot(event, it) }) continue

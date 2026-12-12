@@ -212,5 +212,7 @@ fun keepStoredRead(
         weekRead = weekRead,
         weekSpanStart = weekSpanStart,
         weekSpanEnd = weekSpanEnd,
+        // A read that did not see the timetable page says nothing about hidden Agenda types.
+        hiddenTypes = if (blocked || okPages == 0 || timetableFailed) prior.hiddenTypes else next.hiddenTypes,
     )
 }
