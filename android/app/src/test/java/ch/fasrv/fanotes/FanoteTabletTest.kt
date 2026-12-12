@@ -229,8 +229,9 @@ class FanoteTabletTest {
         val stored = { graph.defaultRoot.walk().firstOrNull { it.name == "Geteilt.fanote" } }
         settle("stored as an archive") { stored() != null }
         assertArrayEquals(bytes, stored()!!.readBytes())
-        // With the flag off, the same note comes in as the legacy family this vault still uses.
-        flag(false)
+        // With the flag off, the same note comes in as the legacy family this vault still uses. Switched through the app:
+        // the first import may still be opening its note, which saves the app's own copy of the settings.
+        model.updateDesk("fanote-format", "off")
         model.importIncoming(listOf(FaNotesViewModel.IncomingFile("Zweite.fanote", ch.fasrv.fanotes.vault.FANOTE_MIME, bytes)))
         settle("converted back") { graph.defaultRoot.walk().any { it.name == "Zweite.md" } }
         assertEquals("# Geteilt\n\nvom Laptop\n", graph.defaultRoot.walk().first { it.name == "Zweite.md" }.readText())

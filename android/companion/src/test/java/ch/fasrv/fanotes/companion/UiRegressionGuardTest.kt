@@ -141,7 +141,7 @@ class UiRegressionGuardTest : UiPerfBase() {
     private fun measure(label: String): Double {
         val (action, kind) = METRICS.getValue(label)
         val rounds = results[action].orEmpty().filterKeys { it >= 0 }.values.filter { it.frames.isNotEmpty() }
-        check(rounds.isNotEmpty()) { "no frames for $action" }
+        check(rounds.isNotEmpty()) { "no frames for $action: ${results[action].orEmpty().map { (round, result) -> "round $round ${result.error ?: "no error"}" }}" }
         return when (kind) {
             "max" -> rounds.minOf { it.maxFrame }
             else -> rounds.mapNotNull { it.taps.firstOrNull() }.minOrNull() ?: Double.MAX_VALUE
