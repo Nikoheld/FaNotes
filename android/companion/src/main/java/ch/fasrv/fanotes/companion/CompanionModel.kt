@@ -26,7 +26,6 @@ import ch.fasrv.fanotes.ink.newInkDocument
 import ch.fasrv.fanotes.vault.fileKindOf
 import ch.fasrv.fanotes.vault.FileTooLargeException
 import ch.fasrv.fanotes.vault.UPLOAD_MAX_BYTES
-import ch.fasrv.fanotes.vault.UploadSummary
 import ch.fasrv.fanotes.vault.isNotePath
 import ch.fasrv.fanotes.vault.readBounded
 import ch.fasrv.fanotes.schulnetz.DiagnosticTrace
@@ -85,6 +84,9 @@ private class HiddenLabelsKey(val snapshot: SchulnetzSnapshot, val hidden: List<
     override fun equals(other: Any?) = other is HiddenLabelsKey && snapshot === other.snapshot && hidden == other.hidden && hasRoutes == other.hasRoutes
     override fun hashCode() = 0
 }
+
+/** What picking files did: [added] are in the vault (not yet on the server), [signedIn] says whether they go up at all. */
+private data class UploadOutcome(val added: Int, val tooLarge: List<String>, val failed: List<String>, val signedIn: Boolean)
 
 class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var desk by mutableStateOf(ch.fasrv.fanotes.schulnetz.DeskPrefs(theme = graph.themeId()))
@@ -1446,14 +1448,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /**
      * Stores the picked files in [folder] (default: the open folder). A PDF becomes a PDF note; every other
      * type is copied as a plain file under its own name, streamed to disk. One file failing never stops the rest;
-     * a single message sums it up, and sync is nudged once at the end.
+     * a single message sums it up. The files go up at once and in the background, and each row tells the truth about it.
      */
     fun uploadFiles(context: Context, uris: List<android.net.Uri>, folder: String = noteFolder) {
         if (uris.isEmpty()) return
-        var summary: UploadSummary? = null
+        var summary: UploadOutcome? = null
         perform(onSuccess = { summary?.let { message = uploadMessage(it) } }) {
             val resolver = context.contentResolver
-            var uploaded = 0
+            val added = mutableListOf<String>()
             val tooLarge = mutableListOf<String>()
             val failed = mutableListOf<String>()
             for (uri in uris) {
@@ -1470,10 +1472,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                     val input = resolver.openInputStream(uri) ?: throw java.io.IOException("unreadable")
                     input.use {
                         val isPdf = resolver.getType(uri) == "application/pdf" || name.endsWith(".pdf", true)
-                        if (isPdf) graph.store.importUniquePdf(folder, name, readBounded(it, UPLOAD_MAX_BYTES))
+                        added += if (isPdf) graph.store.importUniquePdf(folder, name, readBounded(it, UPLOAD_MAX_BYTES))
                         else graph.store.importFile(folder, name, it, UPLOAD_MAX_BYTES)
                     }
-                    uploaded += 1
                 } catch (error: FileTooLargeException) {
                     tooLarge += name
                 } catch (error: Exception) {
@@ -1481,17 +1482,27 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                     failed += name
                 }
             }
-            if (uploaded > 0) graph.engine.notifyLocalChange()
-            summary = UploadSummary(uploaded, tooLarge, failed)
+            // Sign-in state as the engine knows it: files added without an account stay on this phone.
+            val signedIn = graph.engine.state.value.let { it.account != null && it.status != ch.fasrv.fanotes.sync.SyncStatus.SIGNED_OUT }
+            if (added.isNotEmpty() && signedIn) {
+                // The row shows what happens to each file; the sync cycle starts now and goes on in a background job.
+                graph.uploadWatch.add(added)
+                graph.uploadNow(added)
+            } else if (added.isNotEmpty()) {
+                graph.engine.notifyLocalChange()
+            }
+            summary = UploadOutcome(added.size, tooLarge, failed, signedIn)
         }
     }
 
-    private fun uploadMessage(summary: UploadSummary): String {
-        val (uploaded, tooLarge, failed) = summary
-        if (tooLarge.isEmpty() && failed.isEmpty()) return tp(R.plurals.upload_done, uploaded, uploaded)
+    private fun uploadMessage(summary: UploadOutcome): String {
+        val (uploaded, tooLarge, failed, signedIn) = summary
+        // Nothing is "uploaded" yet: the file row says so once the server has it.
+        val started = if (signedIn) R.plurals.upload_started else R.plurals.upload_saved_local
+        if (tooLarge.isEmpty() && failed.isEmpty()) return tp(started, uploaded, uploaded)
         if (uploaded == 0 && failed.isEmpty() && tooLarge.size == 1) return t(R.string.upload_large_one, tooLarge.first())
         val parts = mutableListOf<String>()
-        if (uploaded > 0) parts += tp(R.plurals.upload_part_done, uploaded, uploaded)
+        if (uploaded > 0) parts += tp(if (signedIn) R.plurals.upload_part_started else R.plurals.upload_part_saved_local, uploaded, uploaded)
         if (tooLarge.isNotEmpty()) parts += tp(R.plurals.upload_part_large, tooLarge.size, tooLarge.size) + " (" + tooLarge.take(3).joinToString(", ") + ")"
         if (failed.isNotEmpty()) parts += tp(R.plurals.upload_part_failed, failed.size, failed.size)
         return parts.joinToString(", ")
