@@ -2211,6 +2211,7 @@
   "Die Datei konnte nicht in eine PDF-Notiz umgewandelt werden.": "The file could not be converted into a PDF note.",
   "Die Datei lässt sich nicht öffnen.": "The file cannot be opened.",
   "Die Datei liegt auf einem anderen Datenträger und kann nicht verschoben werden.": "The file is on a different drive and cannot be moved.",
+  "Die Datei ließ sich nicht öffnen.": "The file could not be opened.",
   "Die Datei wird von einem anderen Programm verwendet.": "The file is in use by another program.",
   "Die Datei wurde inzwischen gelöscht. Wähle „Wiederherstellen“ oder „Speichern unter“.": "The file has been deleted in the meantime. Choose “Restore” or “Save as”.",
   "Die Datei wurde inzwischen von einem anderen Gerät geändert.": "The file has since been changed by another device.",

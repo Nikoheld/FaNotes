@@ -142,6 +142,7 @@ const CHANNELS = Object.freeze({
   updateInstallLater: 'fanotes:update-install-later',
   updateState: 'fanotes:update-state',
   revealInFolder: 'fanotes:reveal-in-folder',
+  openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
   openExternal: 'fanotes:open-external',
@@ -377,6 +378,7 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.updateState, listener)
   },
   revealInFolder: (relativePath) => invoke(CHANNELS.revealInFolder, relativePath),
+  openOutside: (relativePath) => invoke(CHANNELS.openOutside, relativePath),
   showFanoteContents: (relativePath) => invoke(CHANNELS.showFanoteContents, relativePath),
   flushFanoteArchive: (archivePath) => invoke(CHANNELS.fanoteFlushArchive, archivePath),
   openExternal: (url) => invoke(CHANNELS.openExternal, url),

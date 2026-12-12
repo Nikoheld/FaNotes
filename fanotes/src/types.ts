@@ -1117,6 +1117,8 @@ export type FaNotesApi = {
   installUpdateOnQuit?: (requested?: boolean) => Promise<UpdateState>
   onUpdateState: (callback: (state: UpdateState) => void) => () => void
   revealInFolder: (relativePath: string) => Promise<void>
+  /** Desktop: a vault file FaNotes cannot show, in its default app; a type that could run code is only shown in its folder. */
+  openOutside?: (relativePath: string) => Promise<'opened' | 'revealed'>
   /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
   showFanoteContents?: (relativePath: string) => Promise<void>
   /** Desktop only: packs the open working copy of a `.fanote` (its vault path), so the archive holds every saved edit. */

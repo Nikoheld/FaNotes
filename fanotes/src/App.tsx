@@ -116,7 +116,7 @@ import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
-import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
+import { isForeignFilePath, isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
@@ -2638,6 +2638,15 @@ export default function App({ startupBootstrap }: AppProps) {
         officeBusyRef.current = null
         setOfficeBusy(null)
       }
+    }
+    if (isForeignFilePath(path) && window.fanotes.openOutside) {
+      // Listed because it is the user's file, not because FaNotes can show it.
+      try {
+        if (await window.fanotes.openOutside(path) === 'revealed') toast(uiFormat('FaNotes kann „{p1}“ nicht anzeigen. Die Datei ist im Dateimanager markiert.', 'FaNotes cannot show “{p1}”. The file is selected in the file manager.', { p1: fileName(path) }), 'info')
+      } catch {
+        toast('Die Datei ließ sich nicht öffnen.', 'error')
+      }
+      return false
     }
     if (!isOpenableNotePath(path)) {
       toast('Diese Datei lässt sich nicht als Notiz öffnen.', 'info')

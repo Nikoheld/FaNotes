@@ -7,15 +7,11 @@ const path = require('node:path')
 const test = require('node:test')
 
 const folderLocations = require('./folder-locations.cjs')
-const officeEngines = require('./office-engines.cjs')
-const fanoteLayout = require('./fanote-layout.cjs')
 const { mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { mergeTreeEntries } = require('./tree-scan.cjs')
+const { isListedTreeFile, openFileOutside, opensOutside, treeExtension } = require('./tree-files.cjs')
 const { compareEntries, createTreeReader, omitFamdCompanions } = require('./tree-reader.cjs')
 
-const EXTENSIONS = new Set(['.md', '.markdown', '.famd', '.pdf', '.png', '.docx'])
-const isListedTreeFile = (name, extension) => (EXTENSIONS.has(extension) || extension === fanoteLayout.FANOTE_EXTENSION)
-  && !(officeEngines.OFFICE_KINDS[extension] && officeEngines.isOfficeTempName(name))
 const isInsideRoot = (root, candidate) => {
   const relative = path.relative(root, candidate)
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
@@ -43,7 +39,7 @@ function vault() {
   fs.writeFileSync(path.join(root, 'Mathe', 'a.md'), '# a')
   fs.writeFileSync(path.join(root, 'Mathe', 'a.famd'), '')
   fs.writeFileSync(path.join(root, 'Mathe', 'Algebra', 'b.md'), '# b')
-  fs.writeFileSync(path.join(root, 'Mathe', 'readme.txt'), 'not listed')
+  fs.writeFileSync(path.join(root, 'Mathe', 'readme.txt'), 'listed, though no note')
   fs.writeFileSync(path.join(root, 'Mathe', '.dot.md'), 'hidden')
   fs.writeFileSync(path.join(root, '.hidden', 'x.md'), 'hidden')
   fs.writeFileSync(path.join(root, 'Zebra.md'), 'z')
@@ -53,13 +49,13 @@ function vault() {
   return root
 }
 
-test('the full walk lists folders first, sorts naturally, hides dot entries, symlinks, unknown files and companions', async () => {
+test('the full walk lists folders first, sorts naturally, hides dot entries, symlinks and companions', async () => {
   const root = vault()
   try {
     const entries = await reader().readTreeDirectory(root, root)
     assert.deepEqual(shape(entries), [
       { Eingang: ['Eingang/2 Zwei.md', 'Eingang/10 Zehn.md'] },
-      { Mathe: [{ 'Mathe/Algebra': ['Mathe/Algebra/b.md'] }, 'Mathe/a.md'] },
+      { Mathe: [{ 'Mathe/Algebra': ['Mathe/Algebra/b.md'] }, 'Mathe/a.md', 'Mathe/readme.txt'] },
       'Zebra.md',
     ])
     const note = entries[1].children.find((entry) => entry.name === 'a.md')
@@ -124,4 +120,41 @@ test('a companion .famd is merged into its note and moves the note time forward'
 test('entries sort folders first and numbers naturally', () => {
   const entries = [{ kind: 'file', name: 'b 10' }, { kind: 'file', name: 'b 2' }, { kind: 'folder', name: 'z' }]
   assert.deepEqual(entries.sort(compareEntries).map((entry) => entry.name), ['z', 'b 2', 'b 10'])
+})
+
+test('every file a phone can upload stands in the tree, whatever its type; temporary and system files do not', async () => {
+  const uploaded = ['Abgabe.zip', 'Aufsatz.docx', 'Foto.HEIC', 'Foto.jpg', 'LIESMICH', 'Messwerte.csv', 'Notizen.txt', 'Skript.pdf', 'Übung 🎓.txt']
+  for (const name of uploaded) assert.equal(isListedTreeFile(name), true, name)
+  for (const name of ['.versteckt', '.~lock.Aufsatz.odt#', '~$Aufsatz.docx', '~WRL0001.tmp', 'Film.mp4.part', 'Buch.pdf.crdownload', 'Notiz.md~', 'x.tmp', 'Thumbs.db', 'desktop.ini', '.DS_Store', '']) {
+    assert.equal(isListedTreeFile(name), false, name)
+  }
+  assert.equal(treeExtension('Foto.HEIC'), 'heic')
+  assert.equal(treeExtension('LIESMICH'), undefined)
+  const root = scratch()
+  try {
+    fs.mkdirSync(path.join(root, 'Vom Handy'))
+    for (const name of [...uploaded, 'x.tmp']) fs.writeFileSync(path.join(root, 'Vom Handy', name), 'x')
+    for (const read of ['readTreeDirectory', 'readFastTreeDirectory']) {
+      const [folder] = await reader()[read](root, root)
+      assert.deepEqual(folder.children.map((entry) => entry.name).sort(), [...uploaded].sort(), read)
+      assert.equal('extension' in folder.children.find((entry) => entry.name === 'LIESMICH'), false, read)
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('only types that hold nothing but content go to the default app; anything that could run is shown in its folder', async () => {
+  for (const name of ['Notizen.txt', 'Abgabe.ZIP', 'Foto.heic', 'Messwerte.csv', 'Film.mp4']) assert.equal(opensOutside(name), true, name)
+  for (const name of ['LIESMICH', 'setup.exe', 'run.bat', 'run.cmd', 'a.ps1', 'a.vbs', 'a.js', 'a.jar', 'a.lnk', 'a.url', 'a.desktop', 'a.sh', 'a.py', 'a.AppImage', 'a.run', 'a.msi', 'a.scr', 'a.hta', 'a.iso', 'a.app', 'a.command', 'a.docm', 'a.xlsm', 'a.svg', 'a.xyz', 'bild.txt.exe', 'a.txt.', 'a.txt ']) {
+    assert.equal(opensOutside(name), false, name)
+  }
+  const calls = []
+  const shell = (failure = '') => ({ openPath: async (target) => { calls.push(['open', target]); return failure }, showItemInFolder: (target) => { calls.push(['show', target]) } })
+  const file = async () => ({ isFile: () => true })
+  assert.equal(await openFileOutside('/v/a.zip', { shell: shell(), lstat: file }), 'opened')
+  assert.equal(await openFileOutside('/v/a.exe', { shell: shell(), lstat: file }), 'revealed')
+  assert.equal(await openFileOutside('/v/b.zip', { shell: shell('no app'), lstat: file }), 'revealed')
+  assert.deepEqual(calls, [['open', '/v/a.zip'], ['show', '/v/a.exe'], ['open', '/v/b.zip'], ['show', '/v/b.zip']])
+  // A link or a folder of that name is not followed.
+  await assert.rejects(openFileOutside('/v/a.zip', { shell: shell(), lstat: async () => ({ isFile: () => false }) }))
+  assert.equal(calls.length, 4)
 })

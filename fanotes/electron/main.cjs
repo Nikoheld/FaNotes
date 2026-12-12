@@ -70,7 +70,7 @@ const worksheetDocument = require('./worksheet-document.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
 const { createKeyedQueue } = require('./keyed-queue.cjs')
 const { relocatePath } = require('./relocate-path.cjs')
-const { isListedTreeFile, treeExtension } = require('./tree-files.cjs')
+const { isListedTreeFile, openFileOutside, treeExtension } = require('./tree-files.cjs')
 const { STORY_FOLDER, compareEntries, createTreeReader, entryFromStat } = require('./tree-reader.cjs')
 const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
@@ -490,6 +490,7 @@ const IPC = Object.freeze({
   updateInstall: 'fanotes:update-install',
   updateInstallLater: 'fanotes:update-install-later',
   revealInFolder: 'fanotes:reveal-in-folder',
+  openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
   openExternal: 'fanotes:open-external',
@@ -7997,6 +7998,13 @@ function registerIpcHandlers() {
     return manager.getState()
   })
   handle(IPC.updateInstallLater, async (_event, requested) => (await ensureUpdateManager()).requestInstallOnQuit(requested !== false))
+
+  // A vault file FaNotes has no view for: in the system's default app, or only shown in its folder when it could run code.
+  handle(IPC.openOutside, async (_event, relativePath) => {
+    await ensureBootstrap()
+    const { target } = await resolveVaultPathPhysical(relativePath)
+    return openFileOutside(target, { shell, lstat: fsp.lstat })
+  })
 
   handle(IPC.revealInFolder, async (_event, relativePath) => {
     await ensureBootstrap()
