@@ -214,3 +214,18 @@ test.describe('demo: grade history', () => {
     await expect(removed).toContainText('entfernt am')
   })
 })
+
+test.describe('demo: a grade the school has not released yet', () => {
+  test('the course row has a star with an accessible label, the course view names the exam, other rows have none', async ({ page }) => {
+    await page.addInitScript(() => { try { window.localStorage.setItem('kanti-web:prefs', JSON.stringify({ onboarded: true })) } catch { /* ignore */ } })
+    await page.goto('/noten?demo')
+    const row = page.locator('.course-row', { hasText: 'Chemie (C-K26A)' })
+    await expect(row.getByRole('img', { name: 'Note noch nicht freigegeben' })).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator('.course-row .star-badge')).toHaveCount(1)
+    const before = await row.boundingBox()
+    await row.click()
+    await expect(page.locator('.unreleased-card')).toContainText('Note noch nicht freigegeben: Reaktionen')
+    const after = await page.locator('.course-row', { hasText: 'Chemie (C-K26A)' }).boundingBox()
+    expect(Math.abs((after?.height ?? 0) - (before?.height ?? 1))).toBeLessThan(1)
+  })
+})

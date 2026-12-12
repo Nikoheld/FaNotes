@@ -157,8 +157,9 @@ test('a grade check reads lesson weeks with GET only and skips them while fresh'
   const pages = urls.filter((url) => !url.includes('scheduler_processor')).map((url) => url.match(/pageid=(\d+)/u)[1])
   assert.deepEqual(pages, ['1', '21311', '22202'])
   const schedulers = urls.filter((url) => url.includes('scheduler_processor'))
-  assert.equal(schedulers.length, 2)
-  assert.ok(schedulers.every((url) => url.includes('pageid=22202') && url.includes('transid=aa22202')))
+  // This and next week in ONE request.
+  assert.equal(schedulers.length, 1)
+  assert.ok(schedulers.every((url) => url.includes('pageid=22202') && url.includes('transid=aa22202') && url.includes('min_date=2026-11-09') && url.includes('max_date=2026-11-23')))
   assert.equal(stale.lessonsRead, true)
   assert.equal(stale.events.filter(isCancelled).length, 2)
   assert.equal(stale.weekFetched['2026-11-09'], '2026-11-12T21:30:00Z')

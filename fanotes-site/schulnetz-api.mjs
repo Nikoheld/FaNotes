@@ -14,7 +14,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, keepServerTermine, unreleasedOf, cleanUnreleasedList, isUnreleasedChange, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -338,7 +338,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     const timeKnown = (value) => value == null || value === '' || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
     const dayKnown = (value) => value == null || value === '' || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value))
     const readTimeKnown = stored.fetchedAt == null || (typeof stored.fetchedAt === 'string' && stored.fetchedAt !== '' && Number.isFinite(Date.parse(stored.fetchedAt)))
-    const timesKnown = ['lessonsFetchedAt', 'gradesFetchedAt', 'icalFetchedAt'].every((name) => timeKnown(stored[name]))
+    const timesKnown = ['lessonsFetchedAt', 'gradesFetchedAt', 'icalFetchedAt', 'termineFetchedAt'].every((name) => timeKnown(stored[name]))
     const spansKnown = ['weekSpanStart', 'weekSpanEnd'].every((name) => dayKnown(stored[name]))
     const saldoKnown = stored.kontoSaldo == null || typeof stored.kontoSaldo === 'string'
     const versionKnown = (value) => value == null || value === '' || (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && Number.isFinite(Number(value)))
@@ -349,7 +349,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     // A saved read time or week span that is not a time must not look unread, or the next read uses the near window again.
     // A saved balance that is not text must not look blank, or the next read stores an empty balance.
     // A saved parser version that is not a version must not look old, or the next upload replaces the statement or hides grade news.
-    return plain(stored) && readTimeKnown && timesKnown && spansKnown && saldoKnown && parsersKnown && lists.every((name) => stored[name] == null || Array.isArray(stored[name])) && records.every((name) => stored[name] == null || rowsKnown(stored[name])) && (stored.events == null || stored.events.every(lessonWeekKnown)) && maps.every((name) => stored[name] == null || (plain(stored[name]) && stampKnown(stored[name])))
+    return plain(stored) && readTimeKnown && timesKnown && spansKnown && saldoKnown && parsersKnown && lists.every((name) => stored[name] == null || Array.isArray(stored[name])) && records.every((name) => stored[name] == null || rowsKnown(stored[name])) && (stored.unreleasedGrades == null || (Array.isArray(stored.unreleasedGrades) && stored.unreleasedGrades.every(plain))) && (stored.events == null || stored.events.every(lessonWeekKnown)) && maps.every((name) => stored[name] == null || (plain(stored[name]) && stampKnown(stored[name])))
   }
 
   const readSnapshotFile = async (accountId) => {
@@ -576,6 +576,12 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
   }
 
+  /** `{ unreleasedGrades }` for a snapshot: [taken] when given (clean entries), else the previous list; nothing when neither exists. */
+  const unreleasedPart = (previous, taken) => {
+    const list = Array.isArray(taken) ? cleanUnreleasedList(taken) : unreleasedOf(previous)
+    return list ? { unreleasedGrades: list } : {}
+  }
+
   const acceptSnapshot = async (accountId, body) => {
     const link = await readLink(accountId)
     if (!link) fail(404, 'Schulnetz ist noch nicht verbunden.')
@@ -583,7 +589,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     // Refuse a body the reader would refuse once stored, before any merge works on it.
     if (!snapshotShapeKnown(body)) fail(400, 'Der Schnappschuss ist ungültig.')
     const previous = await readSnapshotFile(accountId)
-    const snapshot = { ...keepServerLessons(previous, body), revision: (link.revision || 0) + 1, fetchedAt: body.fetchedAt || now().toISOString() }
+    // Appointments: the newer side by termineFetchedAt wins (an older app sends none: the server keeps its own).
+    const snapshot = { ...keepServerTermine(previous, keepServerLessons(previous, body)), revision: (link.revision || 0) + 1, fetchedAt: body.fetchedAt || now().toISOString() }
     // The phone's own history is never stored with the snapshot; the server keeps its own file.
     delete snapshot.gradeHistory
     // Agenda types the phone's read could not see; an app without the field keeps the stored value.
@@ -594,6 +601,10 @@ export const createSchulnetzRuntime = (options = {}) => {
     const keptGrades = keepLoadedGrades(previous?.grades, uploadedGrades, trustedGradeRead(snapshot))
     const gradesTaken = keptGrades === uploadedGrades
     snapshot.grades = preserveExplicitZeroWeight(previous?.grades, keptGrades)
+    // The unreleased grades go with the grades: whoever's grades are taken, theirs are. An upload without the
+    // field (an older app) keeps the stored list, and an empty array is a real "none".
+    delete snapshot.unreleasedGrades
+    Object.assign(snapshot, unreleasedPart(previous, gradesTaken && Array.isArray(body.unreleasedGrades) ? body.unreleasedGrades : undefined))
     // The app reads every grade row; an upload whose grades were kept is stored as a complete list.
     snapshot.gradeParser = snapshot.grades === previous?.grades ? (Number(previous?.gradeParser) || 0) : GRADE_PARSER_VERSION
     // The phone's own read errors describe its read, not what the server holds: when the server reads
@@ -1252,7 +1263,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       // and the next sync offers the notice again instead of losing it.
       if (pushAttemptsAllFailed(fcm, report.web)) await releasePushKeys(ledgerFile, outbound).catch(() => undefined)
       // First sight of the change (the read that parsed it) to the FCM and Web Push HTTP responses.
-      if (detectedAt > 0) await recordPush(accountId, detectedAt, fcm, outbound.filter((change) => change.category === 'grade').length, report.web)
+      if (detectedAt > 0) await recordPush(accountId, detectedAt, fcm, outbound.filter((change) => change.category === 'grade' && !isUnreleasedChange(change)).length, report.web)
     }
     return fresh
   }
@@ -1814,6 +1825,11 @@ export const createSchulnetzRuntime = (options = {}) => {
       lessonsFetchedAt: gradesOnly || failed ? (scraped.lessonsRead && !failed ? now().toISOString() : (previous?.lessonsFetchedAt || '')) : now().toISOString(),
       gradesFetchedAt: scraped.gradesRead && !failed ? now().toISOString() : (previous?.gradesFetchedAt || ''),
       grades: keptWebGrades,
+      // The stars of the grades page travel with the grades: replaced only when this read's grades were taken
+      // (an empty list is a real "none"); otherwise the stored list stays, and stays absent when it never existed.
+      ...unreleasedPart(previous, gradesTaken && keptWebGrades === scrapedGrades ? scraped.unreleasedGrades : undefined),
+      // Set when a good year answer replaced the appointments; the stored stamp stays otherwise.
+      ...(((!failed && scraped.termineFetchedAt) || previous?.termineFetchedAt) ? { termineFetchedAt: !failed && scraped.termineFetchedAt ? scraped.termineFetchedAt : previous.termineFetchedAt } : {}),
       gradesReadComplete: gradesTaken,
       gradeParser: !gradesTaken ? (Number(previous?.gradeParser) || 0) : (scraped.gradeParser || 0),
       events: failed ? (previous?.events || []) : (scraped.events || []),

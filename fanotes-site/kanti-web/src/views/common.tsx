@@ -72,6 +72,9 @@ export const EntryRow = ({ entry, t, language, today, showDay = false, onOpen, n
   </button>
 )
 
+/** The small `*` of a grade the school has not released yet. Fixed size, so a list row never changes height. */
+export const UnreleasedStar = ({ label }: { label: string }) => <span className="star-badge" role="img" aria-label={label} title={label}>*</span>
+
 export const MarkBadge = ({ mark, hidden, t, large = false }: { mark: number | null | undefined; hidden?: boolean; t: Strings; large?: boolean }) => {
   if (hidden) return <span className={`mark mark-hidden${large ? ' large' : ''}`} title={t.hiddenGrade}><Icon name="eyeOff" size={large ? 20 : 16} /></span>
   return <span className={`mark mark-${markTone(mark)}${large ? ' large' : ''} tabular`}>{mark == null ? '–' : markLabel(mark)}</span>

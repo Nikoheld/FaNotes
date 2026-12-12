@@ -2,7 +2,7 @@
 // A PHPSESSID is bound to the client IP, so this module always opens its own
 // session with the stored Microsoft SSO cookies and never replays a phone cookie.
 
-import { AGENDA_TOGGLE_CODES, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, vanishedExams, withVanishedExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, readFailure, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
+import { AGENDA_TOGGLE_CODES, checkRange, rangeAnswerUsable, readGradesPage, replaceAppointments, schoolYearRange, terminListOf, weekMondayKey, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, vanishedExams, withVanishedExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, readFailure, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
 
 const atStage = (stage, read) => {
   try { return read() } catch (error) { throw tagErrorStage(stage, error) }
@@ -341,6 +341,12 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   let icalFetchedAt = options.icalFetchedAt || ''
   let events = previousEvents
   let exams = previousExams
+  // A good year answer replaced the appointments: their stamp and the list (null: stored appointments stay).
+  let termineFetchedAt = ''
+  let termineList = null
+  let termineRange = null
+  let rangeGood = false
+  const feedExtra = []
   if (!pages.problem && pages['22202']) {
     // The semester Schulnetz offers; Prüfungsplan carries the same range.
     const htmlSpan = parseWeekSpan(pages['22202']) || parseWeekSpan(pages['21312'] || '')
@@ -444,7 +450,66 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
       lessonsUnread = unreadHidden.has('0_stp')
       if (lessonsUnread && plan.fetch.length) agendaLog.push('hidden types=0_stp lessons kept')
       lessonTransid = schedulerTransid(latestPlan, '22202') || transid
-      for (const monday of lessonsUnread ? [] : plan.fetch) {
+      // One request for the whole school year (a grade check: this and next week) instead of one per week. An
+      // answer that is not usable (no closing </data>, empty although lessons are stored, an HTTP error) is not
+      // used at all: the weeks are then asked one by one, as before.
+      const lessonRange = options.gradesOnly ? checkRange(lessonCheck) : schoolYearRange(today, weekSpanStart && weekSpanEnd ? { start: weekSpanStart, end: weekSpanEnd } : null)
+      if (!lessonsUnread && !pages.problem && lessonRange && plan.fetch.length) {
+        const rangeUrl = schedulerFetchUrl({ root, pageId: '22202', ansicht: 'schueleransicht', id: session.id, transid: lessonTransid, today, min: lessonRange.start, max: lessonRange.end, extra: '' })
+        const rangeBody = await get(rangeUrl)
+        if (!pages.problem && rangeAnswerUsable(rangeBody)) {
+          const answer = atStage('timetable', () => parseSchedulerXml(rangeBody)).filter((event) => {
+            const day = String(event.start || '').slice(0, 10)
+            return day >= lessonRange.start && day <= lessonRange.end
+          })
+          const answerLessons = answer.filter(isLesson)
+          const byWeek = {}
+          for (const event of answer) (byWeek[weekMondayKey(event.start)] ||= []).push(event)
+          // Weeks inside the semester the page prints are read, also when empty (the answer holds lessons, so an
+          // empty week is a free one). Weeks outside it only when they have lessons: the next semester is not published.
+          const refresh = new Set(Object.keys(byWeek).filter((monday) => byWeek[monday].some(isLesson)))
+          if (options.gradesOnly) for (const monday of lessonCheck) refresh.add(monday)
+          else if (weekSpanStart && weekSpanEnd) for (const monday of mondaysBetween(weekSpanStart, weekSpanEnd)) if (monday >= weekMonday(lessonRange.start) && monday <= lessonRange.end) refresh.add(monday)
+          // Another reader (the app) may hide the timetable again while this one reads: a week that had lessons and
+          // now has none is checked once on a plain 22202 page. Hidden then: nothing of this answer is used.
+          let usable = true
+          if (!rechecked && agendaToggleState(latestPlan, '0_stp') === 'on' && [...refresh].some((monday) => hadLessons(monday) && !(byWeek[monday] || []).some(isLesson))) {
+            rechecked = true
+            if (!(await reloadPlan())) {
+              usable = false
+              if (!pages.problem) lessonTransid = transid
+            } else {
+              lookForHidden()
+              if (agendaToggleState(latestPlan, '0_stp') === 'off') {
+                lessonsUnread = true
+                usable = false
+                agendaLog.push('agenda-toggle 0_stp hidden meanwhile lessons kept')
+              }
+            }
+          }
+          if (usable) {
+            rangeGood = true
+            schedulerGaveLessons = answerLessons.length > 0
+            if (schedulerGaveLessons) {
+              for (const monday of refresh) {
+                lessonWeeks[monday] = byWeek[monday] || []
+                weekFetched[monday] = nowIso
+                weekRead[monday] = nowIso
+              }
+              // Exams and appointments of weeks that have no lessons: the exam list still takes them.
+              for (const monday of Object.keys(byWeek)) if (!refresh.has(monday)) feedExtra.push(...byWeek[monday])
+            }
+            // The appointments of the answer ARE the appointments (the Terminliste is not read any more). A type
+            // that could not be switched on (5_trm hidden) says nothing: stored appointments and their stamp stay.
+            if (!options.gradesOnly && !unreadHidden.has('5_trm') && schedulerGaveLessons) {
+              termineList = terminListOf(answer)
+              termineRange = lessonRange
+              termineFetchedAt = nowIso
+            }
+          }
+        }
+      }
+      for (const monday of lessonsUnread || rangeGood ? [] : plan.fetch) {
         if (pages.problem) break
         const max = addDays(monday, 7)
         const curr = monday === current ? today : monday
@@ -534,6 +599,13 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
         for (const key of ['problem', 'problemMode', 'problemPage']) delete pages[key]
       }
     }
+    // Another reader (the app) hid the Termine meanwhile, or the answer lists none although some are stored: that says
+    // nothing about the appointments, they stay (and so does their stamp).
+    if (termineList && (hiddenMeanwhile.includes('5_trm') || (!termineList.length && previousEvents.some((event) => !isLesson(event) && String(event.start || '').slice(0, 10) >= termineRange.start && String(event.start || '').slice(0, 10) <= termineRange.end)))) {
+      termineList = null
+      termineRange = null
+      termineFetchedAt = ''
+    }
     if (lessonsUnread) {
       // Not read: no lesson week is replaced, stamped fetched or read; the stored lessons stay exactly as they were.
       for (const monday of Object.keys(lessonWeeks)) delete lessonWeeks[monday]
@@ -551,7 +623,35 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     const examTransid = plan.fetch.length && !pages.problem && !options.gradesOnly && !skip.has('21312') ? await reopen('21312') : transid
     const examEmpty = []
     let examAnswered = false
-    for (const monday of options.gradesOnly || skip.has('21312') ? [] : plan.fetch) {
+    // The exam plan takes the same free range: one request for the school year, the weeks one by one only when
+    // that answer is not usable.
+    let examRangeGood = false
+    const examRange = options.gradesOnly || skip.has('21312') || !plan.fetch.length ? null : schoolYearRange(today, weekSpanStart && weekSpanEnd ? { start: weekSpanStart, end: weekSpanEnd } : null)
+    if (examRange && !pages.problem) {
+      const examUrl = schedulerFetchUrl({ root, pageId: '21312', ansicht: 'klassenuebersicht', id: session.id, transid: examTransid, today, min: examRange.start, max: examRange.end, extra: 'showOnlyThisClass=-1' })
+      const examBody = await get(examUrl)
+      if (!pages.problem && rangeAnswerUsable(examBody)) {
+        const parsed = atStage('exams', () => parseSchedulerXml(examBody)).filter((event) => {
+          const day = String(event.start || '').slice(0, 10)
+          return day >= examRange.start && day <= examRange.end
+        }).map((event) => ({ ...event, eventType: event.eventType && event.eventType !== 'lesson' ? event.eventType : 'exam' }))
+        examRangeGood = true
+        if (parsed.length || schedulerGaveLessons) {
+          // A bare <data></data> is also what a stale transid returns: weeks count as read only when an answer of
+          // this read held entries.
+          const byWeek = {}
+          for (const event of parsed) (byWeek[weekMondayKey(event.start)] ||= []).push(event)
+          const refresh = new Set(Object.keys(byWeek))
+          if (weekSpanStart && weekSpanEnd) for (const monday of mondaysBetween(weekSpanStart, weekSpanEnd)) if (monday >= weekMonday(examRange.start) && monday <= examRange.end) refresh.add(monday)
+          for (const monday of refresh) {
+            examWeeks[monday] = byWeek[monday] || []
+            examWeekFetched[monday] = nowIso
+          }
+          examAnswered = parsed.length > 0
+        }
+      }
+    }
+    for (const monday of options.gradesOnly || skip.has('21312') || examRangeGood ? [] : plan.fetch) {
       if (pages.problem) break
       const max = addDays(monday, 7)
       const curr = monday === current ? today : monday
@@ -574,9 +674,10 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     // A bare <data></data> is also what a stale transid returns: an empty exam week only counts when
     // a scheduler of this read returned something.
     if (examAnswered || schedulerGaveLessons) for (const monday of examEmpty) examWeekFetched[monday] = nowIso
-    const lessonEvents = Object.values(lessonWeeks).flat()
+    const lessonEvents = [...Object.values(lessonWeeks).flat(), ...feedExtra]
     events = overlayLessons(previousEvents, lessonEvents, new Set(Object.keys(lessonWeeks)))
     exams = carryTimetableExams(lessonEvents, overlayDated(previousExams, Object.values(examWeeks).flat(), new Set(Object.keys(examWeeks))))
+    if (termineList) events = replaceAppointments(events, termineList, termineRange.start, termineRange.end)
     // An exam only the timetable feed lists also goes missing when its type is hidden, or was hidden by another reader
     // during this read. Only when one is missing, and no 22202 page was opened after the weeks yet, one plain look.
     const vanished = pages.problem ? [] : vanishedExams(previousExams, exams, new Set(Object.keys(examWeeks)))
@@ -601,7 +702,8 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
       const kept = withoutUnprovenEmptyReads(weekRead, events, vacations)
       for (const key of Object.keys(weekRead)) if (!Object.hasOwn(kept, key)) delete weekRead[key]
     }
-    if (plan.fetchIcal && icalAvailable && !pages.problem) {
+    // iCal is only the fallback for a year answer that was not usable.
+    if (plan.fetchIcal && icalAvailable && !pages.problem && !rangeGood) {
       const body = await get(icalUrl)
       if (icalBodyUsable(body)) {
         const icalEvents = parseIcs(body)
@@ -646,7 +748,9 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   }
   // Only the student's own exams leave the scraper (the class overview lists the whole Abteilung).
   const own = ownExams(exams, events)
+  const gradePage = atStage('grades', () => readGradesPage(pages['21311'] || ''))
   return {
+    termineFetchedAt,
     problem: pages.problem || '',
     problemMode: pages.problem ? pages.problemMode || '' : '',
     problemPage: pages.problem ? pages.problemPage || '' : '',
@@ -658,7 +762,9 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     // Types still switched on by a read: stored through options.agendaPending, the next read switches them off.
     agendaUnrestored: AGENDA_TOGGLE_CODES.filter((code) => pending.has(code)),
     agendaLog,
-    grades: atStage('grades', () => parseGradesHtml(pages['21311'] || '')),
+    grades: gradePage.grades,
+    // The stars of the grades page (grades not released yet); only meaningful together with [grades].
+    unreleasedGrades: gradePage.unreleased,
     gradeParser: GRADE_PARSER_VERSION,
     gradesRead: !pages.problem && Boolean(pages['21311']),
     // The pages this read opened, also when a later one failed: they are not refused (any more).
