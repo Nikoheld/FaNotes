@@ -21,6 +21,10 @@ export const Timetable = () => {
   const days = weekDays(monday, prefs.showWeekend)
   const inWeek = entries.filter((entry) => entry.day >= days[0] && entry.day <= days[days.length - 1])
   const state = weekState(data.snapshot, monday, entries)
+  // Agenda types hidden in Schulnetz that the last read could not switch on for its scan (same hint as the app).
+  const hiddenTypes = data.snapshot?.hiddenTypes || []
+  const hiddenTexts: Array<[string, string]> = [['0_stp', t.hiddenTimetable], ['5_trm', t.hiddenEvents], ['1_pru', t.hiddenExams]]
+  const hiddenNotes = hiddenTexts.filter(([code]) => hiddenTypes.includes(code)).map(([, text]) => text)
   const [selectedKey, setSelectedKey] = useState(route.params.get('eintrag') || '')
   const selected = inWeek.find((entry) => entry.key === selectedKey) || null
 
@@ -84,6 +88,7 @@ export const Timetable = () => {
           ) : null}
         </div>
       </div>
+      {hiddenNotes.length ? <Banner icon="info">{t.hiddenInSchulnetz}: {hiddenNotes.join(' ')}</Banner> : null}
       {state === 'unread' ? <Banner tone="warning" icon="warning">{t.weekUnread}</Banner> : null}
       {state === 'holiday' ? <Banner icon="info">{vacationOn(data.snapshot, monday)?.name || t.holiday}</Banner> : null}
       <div className="columns columns-timetable">

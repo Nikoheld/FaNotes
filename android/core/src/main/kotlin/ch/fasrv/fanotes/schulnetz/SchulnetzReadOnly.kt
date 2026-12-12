@@ -220,6 +220,8 @@ private fun restPath(path: String): String? {
 
 private fun containsBlocked(value: String): Boolean {
     if (value.isEmpty()) return false
+    // A GET of an Agenda type link (eventtype=…) flips a stored preference. Only agendaToggleAllowed may send one.
+    if (mentionsEventType(value)) return true
     if (value.contains("eschool") || value.contains("e-school") || value.contains("e_school")) return true
     if (value.contains("notifications/token")) return true
     if (value.contains("isalreadyconfirmed")) return true

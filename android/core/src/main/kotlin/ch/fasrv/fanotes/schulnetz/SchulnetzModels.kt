@@ -265,6 +265,12 @@ data class SchulnetzSnapshot(
      * kept on the device by [updateGradeHistory] (TAM and a connection without a server link). Never uploaded.
      */
     val gradeHistory: List<GradeTrack> = emptyList(),
+    /**
+     * Agenda types hidden in schulNetz (0_stp, 5_trm, 1_pru) whose data the last web read could not see, because
+     * switching them on for the scan failed: their stored data is kept and the planner says why. Empty when every
+     * type was read (or switched on and back off). Only a read of page 22202 sets it; other reads keep it.
+     */
+    val hiddenTypes: List<String> = emptyList(),
 )
 
 /** 2: marks with an info tooltip and rows still waiting for a mark are read. */

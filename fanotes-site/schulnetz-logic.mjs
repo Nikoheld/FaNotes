@@ -144,6 +144,8 @@ export const parseRawSnapshot = (raw, fetchedAt = '') => ({
   kontoSaldo: parseKontoSaldo(raw.kontoHtml || ''),
   startMessages: parseStartMessages(raw.startHtml || ''),
   ...teacherAbsenceFieldOf(raw.startHtml, fetchedAt),
+  // Agenda types hidden in schulNetz whose data this read could not see (only a web read of 22202 knows).
+  hiddenTypes: [],
 })
 
 const parseProfile = (payload) => {
@@ -1584,6 +1586,9 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
   if (!previous) return []
   // Master off: do not build rows. The caller still stores the snapshot.
   if (settings?.enabled === false) return []
+  // A type hidden in schulNetz before or now (also the first read after it is shown again) is not news: its data
+  // was kept, not read, and coming back is not a change. Kotlin mirror: diffSnapshots in SchulnetzDiff.kt.
+  const hiddenNow = new Set([...cleanHiddenTypes(previous), ...cleanHiddenTypes(next)])
   // Only the student's own exams are news. A foreign exam that the filter now drops from the stored
   // list leaves silently, so both sides are filtered before they are compared.
   const lessonPool = [...(next.events || []), ...(previous.events || [])]
@@ -1602,7 +1607,7 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
   }
   const changes = []
   if (prefs.grades) diffGradeList(previous.grades || [], next.grades || [], changes)
-  if (prefs.timetable) {
+  if (prefs.timetable && !hiddenNow.has('0_stp')) {
     const lessonChanges = []
     const nextLessons = (next.events || []).filter(isLesson)
     diffAgenda(seedLessonMarks((previous.events || []).filter(isLesson), nextLessons, now), nextLessons, 'timetable', 'Stundenplan geändert', 'Lektion entfernt', lessonChanges, freshWeeks, next.exams || [])
@@ -1610,9 +1615,11 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
     if (lessonChanges.length <= TIMETABLE_BURST) changes.push(...lessonChanges)
   }
   if (prefs.exams) {
+    // Exams also come from the timetable feed (1_pru, and 0_stp or 5_trm entries titled as a test), so while any type
+    // is hidden a missing exam proves nothing.
     // An exam-like appointment that is still listed has not been cancelled.
     const stillListed = new Set((next.events || []).map((event) => event.id))
-    diffExams([...(previous.exams || []), ...(previous.events || []).filter((event) => isExamLike(event) && !stillListed.has(event.id))], next.exams || [], changes, freshWeeks)
+    diffExams([...(previous.exams || []), ...(previous.events || []).filter((event) => isExamLike(event) && !stillListed.has(event.id))], next.exams || [], changes, freshWeeks, !hiddenNow.size, !hiddenNow.has('1_pru'))
   }
   // The first read with the points parser gives the rows new ids: a baseline, not news.
   if (prefs.absences && !absenceSeedRead(previous, next)) {
@@ -1862,9 +1869,18 @@ export const wunschnote = (current, target, nextWeight) => {
   return { achievable: true, alreadyMet: false, needed, neededHalf: Math.ceil(needed * 2 - 1e-9) / 2 }
 }
 
+/** A query or body that names schulNetz's Agenda type toggle (eventtype=…), also percent-encoded. */
+export const mentionsEventType = (value) => {
+  const blob = String(value || '').toLowerCase()
+  if (blob.includes('eventtype')) return true
+  try { return decodeURIComponent(blob).includes('eventtype') } catch { return blob.replace(/%[0-9a-f]{2}/gu, (hex) => String.fromCharCode(parseInt(hex.slice(1), 16))).includes('eventtype') }
+}
+
 const blocked = (value) => {
   if (!value) return false
   const blob = value.toLowerCase()
+  // A GET of an Agenda type link (eventtype=…) flips a stored preference. Only agendaToggleAllowed may send one.
+  if (mentionsEventType(blob)) return true
   if (blob.includes('eschool') || blob.includes('e-school') || blob.includes('e_school')) return true
   if (blob.includes('notifications/token') || blob.includes('isalreadyconfirmed')) return true
   if (blob.includes('bestaetigen') || blob.includes('best%c3%a4tigen') || blob.includes('bestätigen')) return true
@@ -1925,6 +1941,7 @@ export const schulnetzCallAllowed = (method, url, body = '') => {
   // repeats, PHP keeps the last value while the checks below read the first.
   const params = new URLSearchParams(query)
   if ([...params.keys()].some((key) => key.trim().toLowerCase() === 'action')) return false
+  if ([...params.keys()].some((key) => key.trim().toLowerCase() === 'eventtype')) return false
   if (params.getAll('pageid').length > 1) return false
   if (verb === 'POST') return tokenPostAllowed(path, body)
   if (path.endsWith('/token.php') || path.endsWith('/loginto.php')) return !query.includes('action=')
@@ -2431,6 +2448,96 @@ export const extractWebIds = (url, html) => {
   return id && transid ? { id, transid } : null
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Agenda types hidden in schulNetz. Page 22202 ("Schülerinnen- und Schülerplan") prints one toggle link per type
+// (index.php?pageid=22202&id=…&transid=…&eventtype=0_stp). A visible type's link carries mdl-button--raised; a
+// hidden one does not. Its scheduler returns only visible types. A GET of the link FLIPS a stored per-user
+// preference, so the general guards reject every eventtype URL and only the narrow check below lets one through.
+// Kotlin mirror: HiddenTypes.kt.
+
+/** The types a read may switch on for its scan and back off afterwards, in the order they are switched. */
+export const AGENDA_TOGGLE_CODES = Object.freeze(['0_stp', '5_trm', '1_pru'])
+const EVENTTYPE_CODE = /^\d_[a-z]{3}$/u
+const ANCHOR_TAG = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>/giu
+const attributeOf = (attrs, name) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'iu').exec(attrs)
+const decodeAmp = (value) => String(value || '').replace(/&amp;/giu, '&').replace(/&#0*38;/gu, '&').replace(/&#x0*26;/giu, '&')
+
+/** Every eventtype toggle link of a page: { code, href (entities decoded), raised }. */
+export const agendaToggleLinks = (html) => {
+  const links = []
+  for (const match of String(html || '').matchAll(ANCHOR_TAG)) {
+    const href = attributeOf(match[1], 'href')
+    if (!href) continue
+    const decoded = decodeAmp(href[1] ?? href[2])
+    const query = decoded.split('#')[0].split('?')[1] || ''
+    const codes = query.split('&').filter((part) => part.split('=')[0].toLowerCase() === 'eventtype').map((part) => part.slice(part.indexOf('=') + 1))
+    if (codes.length !== 1 || !EVENTTYPE_CODE.test(codes[0])) continue
+    const classes = attributeOf(match[1], 'class')
+    links.push({ code: codes[0], href: decoded, raised: String(classes?.[1] ?? classes?.[2] ?? '').split(/\s+/u).includes('mdl-button--raised') })
+  }
+  return links
+}
+
+/** 'on' (visible), 'off' (hidden) or '' (no link, or links that disagree): a toggle is only ever sent on a clear state. */
+export const agendaToggleState = (html, code) => {
+  const links = agendaToggleLinks(html).filter((link) => link.code === code)
+  if (!links.length) return ''
+  if (links.every((link) => link.raised)) return 'on'
+  if (links.every((link) => !link.raised)) return 'off'
+  return ''
+}
+
+/** The types a page shows as hidden, sorted. A page without toggle links says nothing (empty: treat as visible). */
+export const hiddenEventTypes = (html) => [...new Set(agendaToggleLinks(html).map((link) => link.code))]
+  .filter((code) => agendaToggleState(html, code) === 'off').sort()
+
+/** True for a 22202 page (it prints its own type toggles). */
+export const agendaPlanPage = (html) => agendaToggleLinks(html).some((link) => /(?:^|[?&])pageid=22202(?:&|$)/u.test(link.href))
+
+const rootOf = (root) => { try { return new URL(`${String(root || '').replace(/\/+$/u, '')}/`) } catch { return null } }
+const resolvedIn = (href, base) => { try { return new URL(href, base).toString() } catch { return '' } }
+
+/**
+ * The one check a type toggle passes (the general guards reject it). Allowed only when: https school host of [root],
+ * path <root>/index.php, the query is exactly pageid, id, transid, eventtype (each once, plain values), pageid is
+ * 22202, eventtype is 0_stp, 5_trm or 1_pru, id is this session's id, nothing names an action, and the very link
+ * is printed in [html] (the page loaded last).
+ */
+export const agendaToggleAllowed = (url, { html = '', sessionId = '', root = '' } = {}) => {
+  let parsed
+  try { parsed = new URL(String(url || '')) } catch { return false }
+  const base = rootOf(root)
+  if (!base || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) return false
+  if (ipLiteral(parsed.hostname) || !schoolHostAllowed(parsed.hostname) || parsed.host !== base.host) return false
+  if (parsed.pathname !== `${base.pathname}index.php`) return false
+  const raw = parsed.search.replace(/^\?/u, '')
+  if (/action/iu.test(raw) || raw.includes('%')) return false
+  const parts = raw.split('&')
+  const pairs = new Map(parts.map((part) => [part.slice(0, part.indexOf('=') < 0 ? part.length : part.indexOf('=')), part.includes('=') ? part.slice(part.indexOf('=') + 1) : null]))
+  if (parts.length !== 4 || pairs.size !== 4 || !['pageid', 'id', 'transid', 'eventtype'].every((name) => pairs.has(name))) return false
+  if (pairs.get('pageid') !== '22202' || !AGENDA_TOGGLE_CODES.includes(pairs.get('eventtype'))) return false
+  if (!/^[A-Za-z0-9]{4,64}$/u.test(pairs.get('transid') || '')) return false
+  if (!sessionId || !/^[A-Za-z0-9]{4,64}$/u.test(pairs.get('id') || '') || pairs.get('id').toLowerCase() !== String(sessionId).toLowerCase()) return false
+  const target = parsed.toString()
+  return agendaToggleLinks(html).some((link) => link.code === pairs.get('eventtype') && resolvedIn(link.href, base) === target)
+}
+
+/** The toggle link of [code] printed in [html], resolved, or '' unless exactly one such link passes agendaToggleAllowed. */
+export const agendaToggleUrl = (html, code, root, sessionId) => {
+  if (!AGENDA_TOGGLE_CODES.includes(code)) return ''
+  const base = rootOf(root)
+  if (!base) return ''
+  const targets = [...new Set(agendaToggleLinks(html).filter((link) => link.code === code).map((link) => resolvedIn(link.href, base)))]
+  if (targets.length !== 1 || !targets[0]) return ''
+  return agendaToggleAllowed(targets[0], { html, sessionId, root }) ? targets[0] : ''
+}
+
+/** A snapshot's hiddenTypes as a clean list (anything else is no list). */
+export const cleanHiddenTypes = (value) => {
+  const list = Array.isArray(value) ? value : Array.isArray(value?.hiddenTypes) ? value.hiddenTypes : []
+  return [...new Set(list.filter((code) => typeof code === 'string' && EVENTTYPE_CODE.test(code)))].sort()
+}
+
 export const WEEK_ADJACENT_MS = 30 * 60 * 1000
 /**
  * This week and the next are read again once their last read is this old, by a full read or by a
@@ -2871,7 +2978,8 @@ const completeExamTime = (event) => Boolean(eventDayKey(event.start)) && Boolean
     Number.isFinite(schoolStamp(event.start)) && Number.isFinite(schoolStamp(event.end))
 const examTimeChanged = (left, right) => completeExamTime(left) && completeExamTime(right) &&
   (schoolStamp(left.start) !== schoolStamp(right.start) || schoolStamp(left.end) !== schoolStamp(right.end))
-const diffExams = (previous, next, changes, skipWeeks) => {
+/** [removals]: false while any Agenda type is hidden in schulNetz, [cancels]: false while exams are; new and moved exams (from the exam plan) still count. */
+const diffExams = (previous, next, changes, skipWeeks, removals = true, cancels = true) => {
   const before = distinctExams(previous), consumed = new Set()
   for (const event of distinctExams(next)) {
     if (!parsedDay(eventDay(event))) continue
@@ -2883,15 +2991,17 @@ const diffExams = (previous, next, changes, skipWeeks) => {
     if (!prior && skipWeeks.has(weekMondayKey(eventDay(event)))) continue
     let title
     if (!prior) title = 'Neue Prüfung'
-    else if (isCancelled(event) && !isCancelled(prior)) title = 'Prüfung fällt aus'
-    else if (examTimeChanged(prior, event)) title = 'Prüfung verschoben'
+    else if (isCancelled(event) && !isCancelled(prior)) {
+      if (!cancels) continue
+      title = 'Prüfung fällt aus'
+    } else if (examTimeChanged(prior, event)) title = 'Prüfung verschoben'
     else if (prior.room && event.room && cleanSchulnetzText(prior.room) !== cleanSchulnetzText(event.room)) title = 'Raum geändert'
     else continue
     changes.push(linkedChange(`exam:${String(event.id).split('@')[0]}:${eventKey(event)}`, 'exam', title, eventBody(event), {
       targetId: lessonTargetId(event), courseId: event.courseId || eventLabel(event), date: eventDay(event),
     }))
   }
-  if (!next.length) return
+  if (!next.length || !removals) return
   for (const [index, event] of before.entries()) {
     if (consumed.has(index) || skipWeeks.has(weekMondayKey(eventDay(event))) || !parsedDay(eventDay(event))) continue
     if (next.some((candidate) => sameExamId(event, candidate) || sameExamSlot(event, candidate))) continue

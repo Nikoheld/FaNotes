@@ -249,6 +249,12 @@ fun SchulnetzSnapshot.toNormalizedJson(withHistory: Boolean = true): String = bu
     append("},\"weekSpanStart\":").append(escapeJson(weekSpanStart))
     append(",\"weekSpanEnd\":").append(escapeJson(weekSpanEnd))
     append(",\"icalFetchedAt\":").append(escapeJson(icalFetchedAt))
+    append(",\"hiddenTypes\":[")
+    hiddenTypes.forEachIndexed { index, code ->
+        if (index > 0) append(',')
+        append(escapeJson(code))
+    }
+    append("]")
     append(",\"weekRead\":{")
     weekRead.toSortedMap().entries.forEachIndexed { index, (day, stamp) ->
         if (index > 0) append(',')
@@ -303,6 +309,7 @@ fun parseNormalizedSnapshot(json: String): SchulnetzSnapshot? {
         weekSpanStart = obj.flexString("weekSpanStart"),
         weekSpanEnd = obj.flexString("weekSpanEnd"),
         icalFetchedAt = obj.flexString("icalFetchedAt"),
+        hiddenTypes = cleanHiddenTypes(obj.array("hiddenTypes")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value }),
         weekRead = obj.obj("weekRead")?.fields.orEmpty().mapNotNull { (key, value) ->
             val stamp = (value as? JsonValue.Str)?.value ?: return@mapNotNull null
             if (weekMondayKey(key) != key) null else key to stamp
