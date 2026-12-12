@@ -11,5 +11,7 @@ plugins {
 subprojects {
     tasks.withType<Test>().configureEach {
         outputs.doNotCacheIf("tests read files outside their declared inputs and must always run") { true }
+        // The reason of a failure belongs in the CI log: some happen on a loaded runner only.
+        testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     }
 }
