@@ -1,4 +1,5 @@
 // QA round 2026-12-02 (qa-desktop-shell): window, accelerators, updater and packaging regressions.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, rmSync, linkSync } from 'node:fs'

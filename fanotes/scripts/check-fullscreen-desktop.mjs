@@ -2,6 +2,7 @@
 // window sizes (no black slab), leaving restores the layout, and the sidebar collapse-all button sits in the search row.
 // Needs a built renderer (`vite build`), xvfb-run and PLAYWRIGHT_CORE. Without a window manager the window may not reach the full screen; the check compares the document with the actual window.
 // Usage: FANOTES_SCREEN=1920x1080 PLAYWRIGHT_CORE=... xvfb-run -a node scripts/check-fullscreen-desktop.mjs
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'

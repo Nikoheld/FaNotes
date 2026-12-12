@@ -5,6 +5,7 @@
 //  4. a fanotes://open link started as a second instance opens the note in the running app,
 //  5. switching the setting off removes all sidecars.
 //   node scripts/check-os-search-e2e.mjs      (skips without xvfb, dist/ or playwright-core; set PLAYWRIGHT_CORE)
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

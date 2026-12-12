@@ -4,6 +4,7 @@
 // Part 1: the key commands and the rendering as pure logic (no browser).
 // Part 2: the real app (Electron under Xvfb) with a synthetic vault: real key presses, save to the .famd, restart, reload.
 //         Needs a built renderer (`vite build`), xvfb-run and playwright-core; FANOTES_SKIP_BROWSER=1 skips it.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

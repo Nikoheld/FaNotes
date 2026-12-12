@@ -1,5 +1,6 @@
 // Shared harness for desktop flow checks: Electron under Xvfb with a temp profile, a synthetic vault,
 // playwright-core over CDP, and scripts/electron-test-stub.cjs standing in for the native dialogs.
+import './test-run.cjs'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'

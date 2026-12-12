@@ -1,4 +1,5 @@
 // Night QoL round "organisation": move-to dialog targets, Inbox quick capture, tag counts, and the wiring in the app.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

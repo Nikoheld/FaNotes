@@ -13,6 +13,7 @@
 //   node run.mjs --host electron|tauri --app <binary> --fixture <vault> [--runs 5]
 //                [--suites startup-cold,session] [--variant markdown|writing] [--keys 500]
 //                [--out results/<host>.json]
+import '../lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

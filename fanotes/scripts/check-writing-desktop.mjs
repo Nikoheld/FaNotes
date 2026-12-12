@@ -2,6 +2,7 @@
 // in the tree, type, save, check the files on disk, reopen; and check that the
 // story file channels refuse anything outside a `.story` folder.
 // Needs a built renderer (`npm run build:web` or `vite build`) and xvfb-run.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
