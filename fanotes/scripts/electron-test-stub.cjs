@@ -2,9 +2,13 @@
 // flow checks only. It stands in for the native dialogs: the open/save dialogs answer with the paths in the
 // JSON file named by FANOTES_TEST_DIALOGS ({ open: [paths], save: path }). Downloads started by the
 // renderer are captured by playwright-core (page 'download' event), so nothing is stubbed for them.
+// Ways to close that a renderer cannot trigger come as lines appended to `<FANOTES_TEST_DIALOGS>.commands`: `close` (the X of
+// the main window), `quit` (app.quit, as Ctrl+Q, a menu or a tray does), `session-end` (the event Windows sends at logoff).
+// With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
-const { dialog, shell } = require('electron')
+const path = require('node:path')
+const { app, BrowserWindow, dialog, shell } = require('electron')
 
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }
@@ -33,4 +37,35 @@ dialog.showMessageBox = async (...args) => {
   try { asked = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length } catch { /* first question */ }
   fs.appendFileSync(log, `${JSON.stringify({ title: options.title, message: options.message, detail: options.detail })}\n`)
   return { response: Number(queue[asked] ?? options.cancelId ?? 0), checkboxChecked: false }
+}
+
+if (process.env.FANOTES_TEST_DIALOGS) {
+  const file = `${process.env.FANOTES_TEST_DIALOGS}.commands`
+  const mainWindow = () => BrowserWindow.getAllWindows().find((win) => win.isVisible() && !win.webContents.getURL().includes('#subject-book='))
+  const commands = {
+    close: () => mainWindow()?.close(),
+    quit: () => app.quit(),
+    'session-end': () => { mainWindow()?.emit('query-session-end', { preventDefault() {} }); mainWindow()?.emit('session-end', {}) },
+  }
+  let done = 0
+  setInterval(() => {
+    let lines = []
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch { return }
+    for (; done < lines.length; done += 1) commands[lines[done]]?.()
+  }, 100).unref()
+  // Commands of an earlier run of the same profile are over.
+  fs.rmSync(file, { force: true })
+}
+
+if (process.env.FANOTES_TEST_UPDATER) {
+  const updater = require(path.join(__dirname, '..', 'electron', 'updater.cjs'))
+  const create = updater.createUpdateManager
+  updater.createUpdateManager = (options) => {
+    const manager = create(options)
+    return {
+      ...manager,
+      getState: () => ({ ...manager.getState(), status: 'downloaded', latestVersion: '9999.0.0' }),
+      prepareInstall: async (request) => { fs.appendFileSync(process.env.FANOTES_TEST_UPDATER, `${request.mode}\n`) },
+    }
+  }
 }

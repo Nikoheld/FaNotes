@@ -192,6 +192,12 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  closeCheck: 'fanotes:close-check',
+  unsavedReport: 'fanotes:unsaved-report',
+  unsavedExport: 'fanotes:unsaved-export',
+  unsavedList: 'fanotes:unsaved-list',
+  unsavedRestore: 'fanotes:unsaved-restore',
+  unsavedDiscard: 'fanotes:unsaved-discard',
   editCommand: 'fanotes:edit-command',
   uiZoom: 'fanotes:ui-zoom',
   tabletDetect: 'fanotes:tablet-detect',
@@ -434,13 +440,22 @@ const api = Object.freeze({
   fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
-    const listener = () => callback()
+    const listener = (_event, request) => callback(request)
     ipcRenderer.on(CHANNELS.beforeClose, listener)
     return () => ipcRenderer.removeListener(CHANNELS.beforeClose, listener)
   },
-  confirmClose: () => ipcRenderer.send(CHANNELS.confirmClose),
+  confirmClose: (options) => ipcRenderer.send(CHANNELS.confirmClose, ...(options?.kept === true ? [{ kept: true }] : [])),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  // Work that could not be saved at a close (electron/unsaved-work.cjs).
+  unsaved: Object.freeze({
+    check: () => invoke(CHANNELS.closeCheck),
+    report: (report) => invoke(CHANNELS.unsavedReport, report),
+    exportCopy: (ids) => invoke(CHANNELS.unsavedExport, ids),
+    list: () => invoke(CHANNELS.unsavedList),
+    restore: (ids) => invoke(CHANNELS.unsavedRestore, ids),
+    discard: (request) => invoke(CHANNELS.unsavedDiscard, request),
+  }),
   editCommand: (command) => invoke(CHANNELS.editCommand, command),
   uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
   tabletDetect: () => invoke(CHANNELS.tabletDetect),

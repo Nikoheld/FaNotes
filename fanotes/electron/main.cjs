@@ -95,6 +95,7 @@ const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const vaultRecovery = require('./vault-recovery.cjs')
+const unsavedWork = require('./unsaved-work.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -509,6 +510,12 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  closeCheck: 'fanotes:close-check',
+  unsavedReport: 'fanotes:unsaved-report',
+  unsavedExport: 'fanotes:unsaved-export',
+  unsavedList: 'fanotes:unsaved-list',
+  unsavedRestore: 'fanotes:unsaved-restore',
+  unsavedDiscard: 'fanotes:unsaved-discard',
   editCommand: 'fanotes:edit-command',
   captureWindow: 'fanotes:capture-window',
   captureRect: 'fanotes:capture-rect',
@@ -759,6 +766,12 @@ const MAX_PARALLEL_TREE_IO = 24
 const VAULT_REVALIDATION_INTERVAL_MS = 5_000
 const ROOT_VALIDATION_LEASE_MS = 250
 const CLOSE_WARNING_DELAY_MS = 12_000
+// Logging off or shutting down never waits for a person: saving gets this long, then packing .fanote notes, then the app ends.
+const SESSION_END_SAVE_MS = 3_000
+const SESSION_END_PACK_MS = 3_000
+const SESSION_END_EXIT_MS = 7_500
+// How long a pop-out window may take to save before the main window's own close goes on without it.
+const POPOUT_FLUSH_MS = 4_000
 const { readFastTreeDirectory, readTreeDirectory } = createTreeReader({
   folderLocations,
   folderLocationMap: (vault) => folderLocationMap(vault),
@@ -920,6 +933,18 @@ let updateManager = null
  * user kept working), so a later manual quit does not relaunch by surprise.
  */
 let updateRestartRequestedAt = 0
+/** The "could not save" dialog is open in the window: the content is stored, and the window decides. */
+let closeDialogOpen = false
+/** A restart into an update was asked for before that dialog opened; it stays valid however long the dialog is open. */
+let closeDialogRestart = false
+/** The OS session ends (logoff, shutdown, SIGTERM): no dialog, no waiting. */
+let sessionEnding = false
+/** The user quit the app (not only closed the window): it ends once the window is gone, whatever else is open. */
+let quitRequested = false
+/** Unsaved text the window handed over before it was asked or while its saves were still running (see unsavedReport). */
+let closeSnapshot = null
+/** What the window reported last: the source of a copy when the profile could not store anything. */
+let lastUnsavedReport = null
 let updateManagerPromise = null
 let updateLocks = null
 let backgroundSchedulerSync = null
@@ -1665,13 +1690,26 @@ async function writeSubjectBooksToVault(root, books) {
   return list
 }
 
-function closeSubjectBookPopoutWindow() {
+/** Windows that have saved (or given up saving) and may close without being asked again. */
+const closeAllowedWindows = new WeakSet()
+/** Set while the main window waits for the pop-out to save; called when it answered. */
+let popoutFlushed = null
+let popoutCloseTimer = null
+const POPOUT_CLOSE_TIMEOUT_MS = 8_000
+
+function closeWindowAllowed(win) {
+  closeAllowedWindows.add(win)
+  win.close()
+}
+
+/** `saved`: the main window is gone and the pop-out was flushed before it, so it just closes. */
+function closeSubjectBookPopoutWindow({ saved = false } = {}) {
   if (!subjectBookWindow || subjectBookWindow.isDestroyed()) {
     subjectBookWindow = null
     return
   }
-  subjectBookWindow.close()
-  subjectBookWindow = null
+  if (saved) closeWindowAllowed(subjectBookWindow)
+  else subjectBookWindow.close()
 }
 
 function queueFolderColorMutation(root, vaultGeneration, operation) {
@@ -2681,16 +2719,18 @@ function scheduleFanoteRecovery(root) {
 
 let fanoteQuitPacked = false
 let fanoteSuspendHandlerInstalled = false
-/** Quit, logout, suspend: pack every dirty working copy (at most 15 s in total, 7.3). */
-async function packFanoteSessions(reason) {
-  if (!fanoteVaultInstance) return
+/** Quit, logout, suspend: pack every dirty working copy (at most 15 s in total, 7.3). Resolves to what happened per archive. */
+async function packFanoteSessions(reason, budgetMs = 15_000) {
+  if (!fanoteVaultInstance) return []
   try {
-    const results = await fanoteVaultInstance.packAll({ budgetMs: 15_000, reason })
+    const results = await fanoteVaultInstance.packAll({ budgetMs, reason })
     if (process.env.FANOTES_TEST_DIAG === '1') console.log(`[test-diag] fanote pack ${reason}`, JSON.stringify(results.map((item) => ({ ...item, archivePath: path.basename(item.archivePath) }))))
     const failed = results.filter((item) => item.error || item.skipped)
     if (failed.length) console.warn(`FaNotes: ${failed.length} .fanote-Notizen wurden beim ${reason} nicht gepackt; die Arbeitskopie bleibt erhalten.`)
+    return results
   } catch (error) {
     console.warn('FaNotes: .fanote-Notizen konnten nicht gepackt werden:', error?.message ?? error)
+    return []
   }
 }
 
@@ -4530,7 +4570,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|os-search-(sync|setup)$|edit-command$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4538,15 +4578,23 @@ function mutatesVaultStructure(channel) {
 // Channels that add, remove or move entries. The watcher rescans right after them.
 const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|restore-trashed$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
 
+const ipcListeners = new Map()
+
 function handle(channel, listener) {
   const mutating = mutatesVaultStructure(channel)
   const structural = STRUCTURAL_IPC.test(channel)
+  ipcListeners.set(channel, listener)
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isTrustedIpcSender(event)) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
     if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
+    const write = writeCapture.started(channel, args)
     try {
-      return await listener(event, ...args)
+      const result = await listener(event, ...args)
+      writeCapture.settled(write)
+      noteLoadedVersion(channel, args, result)
+      return result
     } catch (error) {
+      writeCapture.settled(write, error ?? new Error('unknown'))
       throw error instanceof Error ? error : new Error(String(error ?? 'Unbekannter interner Fehler.'))
     } finally {
       if (mutating) {
@@ -4557,6 +4605,352 @@ function handle(channel, listener) {
       }
     }
   })
+}
+
+// ---- Work that cannot be saved while closing (unsaved-work.cjs) ----
+
+const unsavedStore = unsavedWork.createUnsavedStore({
+  directory: () => path.join(app.getPath('userData'), 'unsaved'),
+  log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ?? ''),
+})
+
+// Which version of a note's ink and PDF side pages the window has seen last, so that a later recovery can tell whether
+// the file on disk is still that one. Text and worksheets carry their own base.
+const loadedVersions = new Map()
+const rememberLoadedVersion = (key, version) => {
+  loadedVersions.delete(key)
+  loadedVersions.set(key, version)
+  if (loadedVersions.size > 400) loadedVersions.delete(loadedVersions.keys().next().value)
+}
+const versionKey = (kind, notePath) => `${currentVaultGeneration}\0${kind}\0${notePath}`
+
+function noteLoadedVersion(channel, args, result) {
+  if (channel === IPC.readFamdInk) rememberLoadedVersion(versionKey('ink', args[0]), result?.updatedAt ?? null)
+  else if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string') rememberLoadedVersion(versionKey('ink', args[0].noteRelativePath), result?.updatedAt ?? null)
+  else if (channel === IPC.readPdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), typeof result === 'string' ? unsavedWork.digest(result) : null)
+  else if (channel === IPC.writePdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), unsavedWork.digest(args[1]))
+}
+
+/** The unsaved item a note write carries. The base of text and the note of a worksheet come with the window's report. */
+function describeUnsavedWrite(channel, args) {
+  const item = (kind, notePath, data, base) => ({ kind, key: `${kind}\0${notePath}`, path: notePath, data, ...(base !== undefined ? { base } : {}) })
+  const loaded = (kind, notePath) => loadedVersions.get(versionKey(kind, notePath))
+  if (channel === IPC.writeFile && typeof args[0] === 'string' && typeof args[1] === 'string') return item('text', args[0], { content: args[1] })
+  if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string' && typeof args[0].drawingJson === 'string') {
+    const { imageData: _image, ...payload } = args[0]
+    return item('ink', payload.noteRelativePath, payload, loaded('ink', payload.noteRelativePath))
+  }
+  if (channel === IPC.writePdfSidePages && typeof args[1] === 'string') return item('sidePages', args[0], { source: args[1] }, loaded('sidePages', args[0]))
+  if (channel === IPC.mergeNoteTextFields && (args[1]?.upserts?.length || args[1]?.deletes?.length)) return item('textFields', args[0], { ops: args[1] })
+  if (channel === IPC.saveWorksheet && typeof args[0]?.id === 'string') return { ...item('worksheet', '', { document: args[0] }), key: `worksheet\0${args[0].id}` }
+  // Word counts per day (progress/<device>.json) are statistics, not work anybody has to be asked about.
+  if (channel === IPC.storyWrite && typeof args[0] === 'string' && typeof args[1] === 'string' && !/\/progress\/[^/]+\.json$/u.test(args[0])) return item('story', args[0], { content: args[1] })
+  return null
+}
+
+const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
+
+const vaultIsReachable = async () => Boolean(currentVaultPath) && await fsp.lstat(currentVaultPath).then((info) => info.isDirectory(), () => false)
+/** The same within a moment: a hanging network drive counts as not reachable instead of holding up the answer. */
+const vaultAnswers = () => Promise.race([vaultIsReachable(), new Promise((resolve) => setTimeout(() => resolve(false), 1_500))])
+
+/**
+ * Everything that is not on disk: what the window reported (its unsaved text, stories, ink it could not even send) plus the
+ * writes that failed or still run. `hung`: the window no longer answers. Then every failed write counts, and `report` is
+ * the last text it handed over, if any.
+ */
+function collectUnsaved(report, { hung = false } = {}) {
+  const items = new Map()
+  for (const item of writeCapture.items({ hung })) {
+    // The window knows which text is really unsaved; a save of the statistics alone is not worth a question.
+    if (!hung && item.kind === 'text') continue
+    items.set(item.key, item.kind === 'worksheet' && !item.path ? { ...item, path: report?.activePath ?? '' } : item)
+  }
+  for (const note of Array.isArray(report?.notes) ? report.notes : []) {
+    if (typeof note?.path !== 'string' || typeof note.content !== 'string') continue
+    const context = note.unsaved !== true
+    if (context && ![...items.values()].some((item) => item.path === note.path)) continue
+    const failed = writeCapture.items().find((item) => item.kind === 'text' && item.path === note.path)
+    items.set(`text\0${note.path}`, { kind: 'text', key: `text\0${note.path}`, path: note.path, data: { content: stripFamdPayload(note.content) }, base: typeof note.base === 'string' ? stripFamdPayload(note.base) : undefined, error: failed?.error ?? null, ...(context ? { context: true } : {}) })
+  }
+  for (const payload of Array.isArray(report?.ink) ? report.ink : []) {
+    const item = describeUnsavedWrite(IPC.saveDrawing, [payload])
+    if (item && !items.has(item.key)) items.set(item.key, { ...item, error: null })
+  }
+  for (const file of Array.isArray(report?.stories) ? report.stories : []) {
+    const item = describeUnsavedWrite(IPC.storyWrite, [file?.path, file?.content])
+    if (item) items.set(item.key, { ...item, error: items.get(item.key)?.error ?? null })
+  }
+  return [...items.values()]
+}
+
+const unsavedTitle = (itemPath) => {
+  const story = /^(.+?\.story)(?:\/|$)/iu.exec(itemPath)?.[1]
+  return splitName((story ?? itemPath).split('/').pop() ?? itemPath).stem
+}
+
+/** Stores the unsaved work and describes it for the dialog. Null when there is nothing to ask about. */
+async function describeUnsavedClose(report, packFailures = []) {
+  const items = collectUnsaved(report)
+  const stored = unsavedStore.save({ vaultPath: currentVaultPath, items })
+  const vaultReachable = await vaultAnswers()
+  const notes = new Map()
+  const add = (itemPath, reason, message = '') => {
+    const key = /^(.+?\.story)\//iu.exec(itemPath)?.[1] ?? itemPath
+    const known = notes.get(key)
+    // One line per note; a concrete reason wins over "still saving".
+    if (known && (known.reason !== 'slow' || reason === 'slow')) return
+    notes.set(key, { path: key, title: unsavedTitle(key), reason, ...(message ? { message } : {}) })
+  }
+  for (const item of items) if (!item.context) add(item.path, unsavedWork.failureReason(item.error, { vaultReachable }))
+  for (const failure of Array.isArray(report?.failed) ? report.failed : []) {
+    if (typeof failure?.path === 'string') add(failure.path, unsavedWork.failureReason(new Error(String(failure.message ?? '')), { vaultReachable }), String(failure.message ?? '').slice(0, 400))
+  }
+  for (const failure of packFailures) add(failure.path, unsavedWork.failureReason(new Error(failure.error), { vaultReachable }))
+  const settings = report?.settings === true
+  if (!notes.size && !settings) return null
+  // A dialog naming a reason nobody can act on ("still saving") is better than none, but a missing item kept nowhere is said so.
+  const keeps = items.some((item) => !item.context)
+  return { notes: [...notes.values()], settings, stored: keeps ? stored : packFailures.length > 0, exportable: keeps, vaultPath: currentVaultPath, vaultReachable }
+}
+
+/** The window shows the dialog now: no watchdog meanwhile, and the window comes to the front so that the question is seen. */
+function closeDialogOpened(win) {
+  if (win === mainWindow) {
+    if (updateRestartRequestedAt > 0) closeDialogRestart = true
+    closeDialogOpen = true
+    invalidateCloseWarningState()
+  } else if (popoutCloseTimer) {
+    clearTimeout(popoutCloseTimer)
+    popoutCloseTimer = null
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+/** The work stays in the store for the next start; this session's later saves no longer touch it. */
+function keepUnsavedForNextStart() {
+  unsavedStore.sealSession()
+  writeCapture.disarm()
+}
+
+/** Reads and writes for putting recovered notes back: the same handlers the window uses, so every rule of a save applies. */
+function unsavedRestoreIo() {
+  const call = (channel, ...args) => ipcListeners.get(channel)({}, ...args)
+  const day = new Date()
+  const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+  const textPath = (notePath) => noteMarkdownSourcePath(notePath)
+  return {
+    copyName: (stem) => `${stem} (${localizeText('wiederhergestellt', currentUiLanguage())} ${date})`,
+    noteExists: (notePath) => resolveVaultPath(notePath, { expected: 'file' }).then(() => true, () => false),
+    readText: (notePath) => call(IPC.readFile, textPath(notePath)),
+    writeText: (notePath, text) => call(IPC.writeFile, textPath(notePath), text),
+    readInk: (notePath) => call(IPC.readFamdInk, notePath),
+    saveInk: (payload) => call(IPC.saveDrawing, payload),
+    readInkRecord: async (id) => {
+      const { title, drawingJson } = await call(IPC.readDrawing, id)
+      return { title, drawingJson }
+    },
+    readSidePages: (notePath) => call(IPC.readPdfSidePages, notePath),
+    writeSidePages: (notePath, source) => call(IPC.writePdfSidePages, notePath, source),
+    mergeTextFields: (notePath, ops) => call(IPC.mergeNoteTextFields, notePath, ops),
+    createNote: async (parent, name) => (await call(IPC.createNote, parent, name)).relativePath,
+    readPdf: readUnsavedPdf,
+    createPdf: async (parentPath, name, bytes) => (await call(IPC.createPdfNoteFromBytes, { parentPath, name, bytes })).relativePath,
+    copyPdfFrame: async (from, to) => {
+      const { frame } = await call(IPC.resolvePdfFrame, from)
+      await call(IPC.resolvePdfFrame, to, frame)
+    },
+    readWorksheet: async (id) => call(IPC.readWorksheet, id),
+    saveWorksheet: (document) => call(IPC.saveWorksheet, document),
+  }
+}
+
+async function readUnsavedPdf(notePath) {
+  const { target } = await resolveVaultPath(notePath, { expected: 'file' })
+  return readRegularFileNoFollow(target, WORKSHEET_FORMATS.get('.pdf').maxBytes)
+}
+
+/** "Save a copy": the user picks a folder; resolves to it, or null when the choice was cancelled. */
+async function exportUnsaved(win, items) {
+  const result = await dialog.showOpenDialog(win, localizedDialog({
+    title: 'Ordner für die Kopie auswählen',
+    buttonLabel: 'Hier speichern',
+    defaultPath: app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory'],
+  }))
+  if (result.canceled || result.filePaths.length !== 1) return null
+  const stamp = new Date()
+  const two = (value) => String(value).padStart(2, '0')
+  const directory = await unsavedWork.exportBatch(items, result.filePaths[0], {
+    folderName: `FaNotes ${stamp.getFullYear()}-${two(stamp.getMonth() + 1)}-${two(stamp.getDate())} ${two(stamp.getHours())}.${two(stamp.getMinutes())}`,
+    serializeFamd,
+    stripPayload: stripFamdPayload,
+    // A PDF on a drive that hangs must not hang the copy of everything else.
+    readPdf: (notePath) => Promise.race([readUnsavedPdf(notePath), new Promise((_resolve, reject) => setTimeout(() => reject(new Error('ETIMEDOUT')), 5_000))]),
+  })
+  return { directory }
+}
+
+function registerUnsavedHandlers() {
+  const senderWindow = (event) => BrowserWindow.fromWebContents(event.sender)
+
+  // Saving failed (or takes long) while a window closes. Stored first, asked afterwards: the answer describes the dialog.
+  handle(IPC.unsavedReport, async (event, report) => {
+    const win = senderWindow(event)
+    if (!isPlainObject(report) || !win) return null
+    if (report.stage === 'saving') {
+      // Saves that still run, or text of a paused tab: kept in memory for the case that the window hangs.
+      if (win === mainWindow) closeSnapshot = report
+      return null
+    }
+    // The main window is closing and asked its pop-out to save: what failed is captured and asked about once, there.
+    if (report.quiet === true) { popoutFlushed?.(); return null }
+    lastUnsavedReport = report
+    const summary = await describeUnsavedClose(report)
+    if (sessionEnding) { finishSessionEnd({ stored: true }); return null }
+    if (summary) closeDialogOpened(win)
+    return summary
+  })
+
+  // Everything the window knows of is saved. The archives of open .fanote notes and what a pop-out could not save remain.
+  handle(IPC.closeCheck, async (event) => {
+    const win = senderWindow(event)
+    const results = await packFanoteSessions('quit', sessionEnding ? SESSION_END_PACK_MS : undefined)
+    if (sessionEnding) return null
+    // A write that is still on its way (an autosave of the pop-out) is not a failure yet.
+    await writeCapture.idle()
+    const packFailures = results.filter((item) => item.error).map((item) => ({ path: fanoteArchiveIdentity(currentVaultPath, item.archivePath) ?? path.basename(item.archivePath), error: item.error }))
+    const summary = packFailures.length || writeCapture.items().some((item) => item.kind !== 'text') ? await describeUnsavedClose({ notes: [] }, packFailures) : null
+    if (summary && win) closeDialogOpened(win)
+    return summary
+  })
+
+  handle(IPC.unsavedExport, async (event, ids) => {
+    const wanted = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [unsavedStore.sessionId()].filter(Boolean)
+    const stored = wanted.flatMap((id) => unsavedStore.read(id).items)
+    // Nothing could be stored (the profile disk is full too): the copy is made from memory.
+    const items = stored.length ? stored : Array.isArray(ids) ? [] : collectUnsaved(lastUnsavedReport)
+    if (!items.length) throw new Error('Es gibt keine ungespeicherten Änderungen mehr.')
+    return exportUnsaved(senderWindow(event) ?? mainWindow, items)
+  })
+
+  handle(IPC.unsavedList, async () => {
+    const batches = unsavedStore.list()
+    if (!batches.length) return []
+    // The vault may be the very thing that is missing: the stored work is listed all the same.
+    await ensureBootstrap({ allowOnboarding: true }).catch(() => {})
+    const reachable = await vaultAnswers()
+    const out = []
+    for (const batch of batches) {
+      const sameVault = batch.vaultPath === currentVaultPath
+      if (sameVault && reachable && await unsavedWork.batchIsSettled(batch, unsavedRestoreIo()).catch(() => false)) {
+        unsavedStore.remove(batch.id)
+        continue
+      }
+      const paths = [...new Set(batch.items.filter((item) => !item.context).map((item) => /^(.+?\.story)\//iu.exec(item.path)?.[1] ?? item.path))]
+      out.push({ id: batch.id, at: batch.at, vaultPath: batch.vaultPath, sameVault, reachable: sameVault && reachable, notes: paths.map((notePath) => ({ path: notePath, title: unsavedTitle(notePath) })) })
+    }
+    return out
+  })
+
+  handle(IPC.unsavedRestore, async (_event, ids) => {
+    await ensureBootstrap()
+    await assertCurrentVaultRoot()
+    const result = { notes: [], stories: [] }
+    for (const id of Array.isArray(ids) ? ids : []) {
+      const batch = unsavedStore.read(id)
+      if (batch.vaultPath !== currentVaultPath) continue
+      const restored = await unsavedWork.restoreBatch(batch, unsavedRestoreIo())
+      result.notes.push(...restored.notes)
+      result.stories.push(...restored.stories)
+      // Story files stay stored until the window reports them merged (unsavedDiscard with their keys).
+      unsavedStore.replace(batch, restored.left)
+    }
+    treeScanCache.bump()
+    vaultSearchIndex?.markDirty()
+    vaultWatcher?.nudge()
+    return result
+  })
+
+  // `keys`: only these items of any batch (merged story files); otherwise whole batches the user does not want.
+  handle(IPC.unsavedDiscard, async (_event, request) => {
+    const keys = Array.isArray(request?.keys) ? new Set(request.keys) : null
+    for (const batch of unsavedStore.list()) {
+      if (keys) {
+        const left = batch.items.filter((item) => !keys.has(item.key))
+        if (batch.vaultPath === currentVaultPath && left.length < batch.items.length) unsavedStore.replace(batch, left)
+      } else if (Array.isArray(request?.ids) && request.ids.includes(batch.id)) unsavedStore.remove(batch.id)
+    }
+    return true
+  })
+}
+
+/** Lets a pop-out window save before the main window closes; bounded, and what it cannot save is captured here. */
+async function flushPopoutBeforeClose() {
+  const win = subjectBookWindow
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed() || closeAllowedWindows.has(win)) return
+  await new Promise((resolve) => {
+    const finish = () => { clearTimeout(timer); popoutFlushed = null; resolve() }
+    const timer = setTimeout(finish, sessionEnding ? 1_000 : POPOUT_FLUSH_MS)
+    popoutFlushed = finish
+    win.webContents.send(IPC.beforeClose, { quiet: true })
+  })
+}
+
+/** Asks the main window to save and answer (confirm, report what failed, cancel). */
+async function requestMainWindowClose() {
+  if (closeDialogOpen) {
+    // The question is already on screen; a second click on X does not stack another one.
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+    return
+  }
+  writeCapture.arm()
+  scheduleCloseWarning()
+  await flushPopoutBeforeClose()
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+  mainWindow.webContents.send(IPC.beforeClose, { sessionEnding })
+}
+
+/** Ends the window for good. `kept`: something could not be saved and waits in the store for the next start. */
+function closeMainWindowNow({ kept }) {
+  if (kept) keepUnsavedForNextStart()
+  else { unsavedStore.discardSession(); writeCapture.disarm() }
+  closeSnapshot = null
+  closeDialogOpen = false
+  allowWindowClose = true
+  invalidateCloseWarningState()
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
+}
+
+/**
+ * Logoff, shutdown or SIGTERM: save like a normal close, but never ask and never wait for long. What cannot be saved in
+ * time goes into the store, and the next start offers it.
+ */
+function endSession() {
+  if (sessionEnding) return
+  sessionEnding = true
+  quitRequested = true
+  // Whatever hangs below (a dead network drive, a helper process): the app is gone before the OS loses patience.
+  setTimeout(() => app.exit(0), SESSION_END_EXIT_MS)
+  if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) { app.quit(); return }
+  if (closeDialogOpen) { finishSessionEnd({ stored: true }); return }
+  invalidateCloseWarningState()
+  setTimeout(() => finishSessionEnd({ stored: false }), SESSION_END_SAVE_MS)
+  void requestMainWindowClose()
+}
+
+/** Stores what is still unsaved and ends the window without asking it again (it may be hung). */
+function finishSessionEnd({ stored }) {
+  if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
+  // A report has stored everything already; without one there are the running and failed writes and the last snapshot.
+  if (!stored) unsavedStore.save({ vaultPath: currentVaultPath, items: collectUnsaved(closeSnapshot, { hung: true }) })
+  const win = mainWindow
+  closeMainWindowNow({ kept: true })
+  // A hung renderer never finishes its unload.
+  setTimeout(() => { if (!win.isDestroyed()) win.destroy() }, 800)
 }
 
 function invalidateCloseWarningState() {
@@ -4589,7 +4983,7 @@ async function showCloseWarning(windowForDialog, cycle) {
       type: 'warning',
       title: 'Speichern dauert länger als erwartet',
       message: 'FaNotes wartet noch darauf, deine Änderungen sicher zu speichern.',
-      detail: 'Du kannst weiter warten. Beende nur ohne Speichern, wenn du mögliche ungespeicherte Änderungen bewusst verwerfen möchtest.',
+      detail: 'Du kannst weiter warten. Wenn du ohne Speichern beendest, hebt FaNotes auf, was das Fenster schon übergeben hat, und bietet es beim nächsten Start an. Der Rest geht verloren.',
       buttons: ['Weiter warten', 'Ohne Speichern beenden'],
       defaultId: 0,
       cancelId: 0,
@@ -4616,14 +5010,15 @@ async function showCloseWarning(windowForDialog, cycle) {
   }
 
   if (response === 1) {
-    allowWindowClose = true
-    invalidateCloseWarningState()
-    windowForDialog.close()
+    unsavedStore.save({ vaultPath: currentVaultPath, items: collectUnsaved(closeSnapshot, { hung: true }) })
+    closeMainWindowNow({ kept: true })
+    // A hung window never finishes its unload.
+    setTimeout(() => { if (!windowForDialog.isDestroyed()) windowForDialog.destroy() }, 1_500)
     return
   }
 
   if (!windowForDialog.webContents.isDestroyed()) {
-    windowForDialog.webContents.send(IPC.beforeClose)
+    windowForDialog.webContents.send(IPC.beforeClose, { sessionEnding })
   }
   scheduleCloseWarning()
 }
@@ -4633,6 +5028,7 @@ function scheduleCloseWarning() {
     closeFallbackTimer ||
     closeWarningDialogOpen ||
     allowWindowClose ||
+    sessionEnding ||
     !mainWindow ||
     mainWindow.isDestroyed()
   ) {
@@ -6652,7 +7048,27 @@ function registerIpcHandlers() {
       void openExternalSafely(url).catch(() => {})
       return { action: 'deny' }
     })
-    subjectBookWindow.on('closed', () => {
+    const popoutWindow = subjectBookWindow
+    // The pop-out saves its ink before it goes, like the main window, and asks itself when it cannot.
+    popoutWindow.on('close', (event) => {
+      if (closeAllowedWindows.has(popoutWindow) || popoutWindow.webContents.isDestroyed() || popoutWindow.webContents.isCrashed()) return
+      event.preventDefault()
+      writeCapture.arm()
+      popoutWindow.webContents.send(IPC.beforeClose, {})
+      if (popoutCloseTimer) clearTimeout(popoutCloseTimer)
+      // No answer (hung, or still loading): what it handed over is kept, then it closes.
+      popoutCloseTimer = setTimeout(() => {
+        popoutCloseTimer = null
+        if (popoutWindow.isDestroyed()) return
+        if (unsavedStore.save({ vaultPath: currentVaultPath, items: collectUnsaved(null, { hung: true }) })) keepUnsavedForNextStart()
+        closeAllowedWindows.add(popoutWindow)
+        popoutWindow.destroy()
+      }, POPOUT_CLOSE_TIMEOUT_MS)
+    })
+    popoutWindow.on('closed', () => {
+      if (popoutCloseTimer) { clearTimeout(popoutCloseTimer); popoutCloseTimer = null }
+      popoutFlushed?.()
+      if (subjectBookWindow !== popoutWindow && subjectBookWindow) return
       subjectBookWindow = null
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('fanotes:subject-book-popout-closed')
@@ -8173,13 +8589,26 @@ function registerIpcHandlers() {
     })
   })
 
-  ipcMain.on(IPC.confirmClose, (event) => {
-    if (!isTrustedIpcSender(event) || !mainWindow || mainWindow.isDestroyed()) return
+  registerUnsavedHandlers()
+  // `kept`: the user leaves unsaved work behind (it is in the store); otherwise everything is on disk.
+  ipcMain.on(IPC.confirmClose, (event, options) => {
+    if (!isTrustedIpcSender(event)) return
+    const kept = options?.kept === true
+    if (subjectBookWindow && !subjectBookWindow.isDestroyed() && event.sender === subjectBookWindow.webContents) {
+      if (popoutFlushed) { popoutFlushed(); return }
+      if (kept) keepUnsavedForNextStart()
+      else writeCapture.disarm()
+      closeWindowAllowed(subjectBookWindow)
+      return
+    }
+    if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
     void (async () => {
       // The renderer flushed every note into the working copies: write the archives before anything else.
-      await packFanoteSessions('quit')
-      const restartForUpdate = updateRestartRequestedAt > 0 && Date.now() - updateRestartRequestedAt < 60_000
+      if (!kept) await packFanoteSessions('quit', sessionEnding ? SESSION_END_PACK_MS : undefined)
+      const restartForUpdate = closeDialogRestart || (updateRestartRequestedAt > 0 && Date.now() - updateRestartRequestedAt < 60_000)
       updateRestartRequestedAt = 0
+      closeDialogRestart = false
+      closeDialogOpen = false
       if (updateManager) {
         try {
           if (restartForUpdate) {
@@ -8197,25 +8626,35 @@ function registerIpcHandlers() {
             console.warn('Das Update konnte nicht gestartet werden:', error?.message ?? error)
             allowWindowClose = false
             invalidateCloseWarningState()
+            quitRequested = false
             return
           }
           console.warn('Das vorbereitete FaNotes-Update konnte beim Beenden nicht installiert werden:', error?.message ?? error)
         }
       }
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      allowWindowClose = true
-      invalidateCloseWarningState()
-      mainWindow.close()
+      closeMainWindowNow({ kept })
     })()
   })
   ipcMain.on(IPC.cancelClose, (event) => {
     if (!isTrustedIpcSender(event) || !mainWindow || mainWindow.isDestroyed()) return
+    // The pop-out stays open: its work is stored and its window keeps trying, the main window is not concerned.
+    if (event.sender !== mainWindow.webContents) { popoutFlushed?.(); return }
     allowWindowClose = false
+    // The app goes on, so nothing that was asked for with this close is still wanted. The stored copy stays until a
+    // later close saves everything: the app may be killed before that.
+    updateRestartRequestedAt = 0
+    closeDialogRestart = false
+    closeDialogOpen = false
+    quitRequested = false
+    writeCapture.disarm()
     invalidateCloseWarningState()
   })
   ipcMain.on(IPC.requestClose, (event) => {
-    if (!isTrustedIpcSender(event) || !mainWindow || mainWindow.isDestroyed()) return
-    mainWindow.close()
+    if (!isTrustedIpcSender(event)) return
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win || win.isDestroyed()) return
+    if (win === mainWindow) closeDialogOpen = false
+    win.close()
   })
 }
 
@@ -8509,13 +8948,12 @@ async function createWindow() {
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
     event.preventDefault()
-    mainWindow.webContents.send(IPC.beforeClose)
-    scheduleCloseWarning()
+    void requestMainWindowClose()
   })
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
   // settings, then confirms (QA D-31). Windows reports the session end per window; Linux asks through logind.
   const closeForSessionEnd = () => {
-    if (mainWindow && !mainWindow.isDestroyed() && !allowWindowClose) mainWindow.close()
+    endSession()
   }
   mainWindow.on('query-session-end', closeForSessionEnd)
   mainWindow.on('session-end', closeForSessionEnd)
@@ -8541,9 +8979,10 @@ async function createWindow() {
   }
   mainWindow.on('closed', () => {
     invalidateCloseWarningState()
-    closeSubjectBookPopoutWindow()
+    closeSubjectBookPopoutWindow({ saved: true })
     ocrIndexHost?.close()
     mainWindow = null
+    if (quitRequested) app.quit()
   })
 
   const devUrl = trustedDevUrl()
@@ -8866,6 +9305,9 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    // Linux ends a session with a signal: save and go, without a question nobody is there to answer. Registered only now,
+    // because Chromium puts its own handlers (a plain app.quit, which would ask) in place while it starts.
+    if (process.platform !== 'win32') for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, endSession)
     await coordinateWithBackgroundUpdater()
     void refreshLinuxMonitorScale()
     void trashUndo.purgeOld(trashUndoDir())
@@ -8964,11 +9406,19 @@ app.on('will-quit', () => {
 })
 
 app.on('before-quit', (event) => {
+  // Ctrl+Q, a tray or menu quit: the window saves first and may stay open (the user cancels). Nothing below may stop
+  // before that is decided; the quit goes on once the window is gone.
+  if (mainWindow && !mainWindow.isDestroyed() && !allowWindowClose && !mainWindow.webContents.isDestroyed()) {
+    event.preventDefault()
+    quitRequested = true
+    mainWindow.close()
+    return
+  }
   // Quits that did not go through the window's close flow (tray, updater, OS) still pack open .fanote notes.
   if (!fanoteQuitPacked && fanoteVaultInstance?.hasSessions()) {
     fanoteQuitPacked = true
     event.preventDefault()
-    void packFanoteSessions('quit').finally(() => app.quit())
+    void packFanoteSessions('quit', sessionEnding ? SESSION_END_PACK_MS : undefined).finally(() => app.quit())
     return
   }
   fanoteVaultInstance?.stop()

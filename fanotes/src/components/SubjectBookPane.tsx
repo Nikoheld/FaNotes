@@ -1,5 +1,6 @@
 import { BookOpen, LoaderCircle, PenLine, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { registerCloseSaver } from '../lib/closeSavers'
 import type { DrawingBoardHandle, DrawingSavePayload } from './DrawingBoard'
 import { PdfNoteView } from './PdfNoteView'
 import { SafeBoundary } from './SafeBoundary'
@@ -64,6 +65,12 @@ export function SubjectBookPane({
     })
     return { ...asset, markdown: '' }
   }, [book.bookPath])
+
+  // A stroke waits a moment for its autosave; closing the window must not cut that short.
+  useEffect(() => registerCloseSaver({
+    path: book.bookPath,
+    save: async () => { await boardRef.current?.flush(); return true },
+  }), [book.bookPath])
 
   return (
     <section className={`subject-book-pane ${popout ? 'is-popout' : ''} ${inking ? 'is-inking' : ''}`} data-hand-gesture-root="" aria-label={`Buch ${title}`}>

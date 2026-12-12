@@ -1,3 +1,4 @@
+import { registerCloseSaver } from '../../lib/closeSavers'
 import {
   ArrowLeft, ChevronDown, ChevronRight, FilePlus2, LoaderCircle, MessageSquare, MoreHorizontal, Plus, Replace, Search, StickyNote, Trash2, X,
 } from 'lucide-react'
@@ -960,6 +961,28 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     onWritten: (paths) => onSaved?.(paths),
     onError: (message) => setNotice(message),
   })
+  const { flush: flushTools, unsavedFiles: unsavedToolFiles } = tools
+  // Closing the window saves the story like the arrow does; what cannot be written goes to the recovery store.
+  useEffect(() => {
+    if (!controller) return
+    return registerCloseSaver({
+      path,
+      save: async () => {
+        try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
+        if (controller.isDirty()) writeJournal(path, controller.journal())
+        const [entries, scenes] = await Promise.all([flushTools(countBlocks(controller.state.doc.flow).words, controller.foreignWords), save()])
+        return entries && scenes
+      },
+      stories: () => {
+        const { scenes, manifest } = controller.unsavedFiles()
+        return [
+          ...scenes.map((scene) => ({ path: `${path}/scenes/${scene.id}.json`, content: `${JSON.stringify(scene)}\n` })),
+          ...(manifest ? [{ path: `${path}/story.json`, content: `${JSON.stringify(manifest, null, 1)}\n` }] : []),
+          ...unsavedToolFiles(),
+        ]
+      },
+    })
+  }, [controller, flushTools, path, save, unsavedToolFiles])
   const characters = useMemo(() => tools.entriesOf('character'), [tools.entriesOf])
   const places = useMemo(() => tools.entriesOf('place'), [tools.entriesOf])
   const events = useMemo(() => tools.entriesOf('event'), [tools.entriesOf])

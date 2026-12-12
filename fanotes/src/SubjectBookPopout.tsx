@@ -5,6 +5,9 @@ import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { useDesktopTheme } from './lib/desktopTheme'
 import { parseSubjectBooks, patchSubjectBookPage, subjectBookMountRecord, subjectBookPopoutPath, type SubjectBookRecord } from './lib/subjectBook'
 import type { AppSettings, BootstrapData } from './types'
+import { UnsavedAtCloseDialog } from './components/UnsavedWorkDialogs'
+import { runCloseSavers } from './lib/closeSavers'
+import { useCloseGuard } from './lib/useCloseGuard'
 
 const SubjectBookPane = lazy(() => import('./components/SubjectBookPane').then((module) => ({ default: module.SubjectBookPane })))
 
@@ -98,6 +101,14 @@ export default function SubjectBookPopout({ startupBootstrap }: { startupBootstr
     }
   }, [theme, cssVars, settings.reduceMotion])
 
+  // This window saves its ink before it closes, and asks here when that is not possible.
+  const closeGuard = useCloseGuard({
+    flush: async () => {
+      const { failed } = await runCloseSavers()
+      return failed.length ? { activePath: bookPath, notes: [], failed } : null
+    },
+  })
+
   if (!book) {
     return (
       <div className="subject-book-popout-root">
@@ -114,6 +125,7 @@ export default function SubjectBookPopout({ startupBootstrap }: { startupBootstr
       <Suspense fallback={<div className="subject-book-loading"><LoaderCircle className="spin" size={18} /> Buch wird geladen …</div>}>
         <SubjectBookPane book={book} settings={settings} popout onPageChange={handlePage} />
       </Suspense>
+      <UnsavedAtCloseDialog guard={closeGuard} popout />
     </div>
   )
 }

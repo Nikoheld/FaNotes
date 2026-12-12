@@ -817,6 +817,44 @@ export type PdfiumRasterResult = {
   rgbaBase64?: string
 }
 
+/** Why the main process asks a window to close. `quiet`: save and answer, but ask nothing (the main window does). */
+export type CloseRequest = { sessionEnding?: boolean; quiet?: boolean }
+
+export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offline' | 'missing' | 'changed' | 'slow' | 'other'
+
+/** What a closing window could not save. Ink, text boxes and worksheets are known to the main process from their failed writes. */
+export type UnsavedReport = {
+  /** `saving`: the saves still run; a snapshot for the case that they never end. */
+  stage?: 'saving' | 'failed'
+  quiet?: boolean
+  activePath?: string | null
+  /** `base`: the text the note had on disk before the edit (unknown for a note whose tab is closed). `unsaved: false`: only context for the note's unsaved ink. */
+  notes: Array<{ path: string; content: string; base?: string; unsaved: boolean }>
+  /** Handwriting that was never sent because its note is paused. */
+  ink?: Array<Record<string, unknown>>
+  stories?: Array<{ path: string; content: string }>
+  /** Parts that failed, with the message of the error. */
+  failed?: Array<{ path: string; message: string }>
+  settings?: boolean
+}
+
+export type UnsavedSummary = {
+  notes: Array<{ path: string; title: string; reason: UnsavedReason; message?: string }>
+  settings: boolean
+  /** The content is in the profile and will be offered at the next start. */
+  stored: boolean
+  exportable: boolean
+  vaultPath: string | null
+  vaultReachable: boolean
+}
+
+export type UnsavedBatch = { id: string; at: string; vaultPath: string | null; sameVault: boolean; reachable: boolean; notes: Array<{ path: string; title: string }> }
+
+export type UnsavedRestoreResult = {
+  notes: Array<{ path: string; outcome: 'restored' | 'copy' | 'unchanged' | 'kept'; copyPath?: string; reason?: UnsavedReason }>
+  stories: Array<{ batch: string; key: string; path: string; content: string }>
+}
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -1127,10 +1165,23 @@ export type FaNotesApi = {
   /** Desktop only: shows a native notification; a click comes back through onSchoolOpen. */
   schoolNotify?: (payload: { title: string, body: string, target: string, tag?: string }) => Promise<boolean>
   onSchoolOpen?: (callback: (target: string) => void) => () => void
-  onBeforeClose: (callback: () => void) => () => void
-  confirmClose: () => void
+  onBeforeClose: (callback: (request?: CloseRequest) => void) => () => void
+  /** `kept`: the window closes with unsaved work, which stays in the profile for the next start. */
+  confirmClose: (options?: { kept?: boolean }) => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: work that could not be saved when the window closed (electron/unsaved-work.cjs). */
+  unsaved?: {
+    /** After the window saved everything it has: packs open .fanote notes; null when that is on disk too. */
+    check: () => Promise<UnsavedSummary | null>
+    /** Stores what could not be saved and describes it for the dialog; null when nobody is to be asked. */
+    report: (report: UnsavedReport) => Promise<UnsavedSummary | null>
+    /** Writes the work as files into a folder the user picks (`ids`: stored batches); null when cancelled. */
+    exportCopy: (ids?: string[]) => Promise<{ directory: string } | null>
+    list: () => Promise<UnsavedBatch[]>
+    restore: (ids: string[]) => Promise<UnsavedRestoreResult>
+    discard: (request: { ids: string[] } | { keys: string[] }) => Promise<boolean>
+  }
   /** Desktop only: run a native edit command on the focused text, like Ctrl+X, Ctrl+C or Ctrl+V. */
   editCommand?: (command: 'cut' | 'copy' | 'paste') => Promise<void>
   /** Desktop only: step the whole interface zoom (remembered across restarts). Resolves to the new factor. */
