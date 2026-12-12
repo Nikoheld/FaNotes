@@ -38,6 +38,7 @@ import ch.fasrv.fanotes.ink.InkDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -134,67 +135,97 @@ object InkReadMath {
 }
 
 /**
- * The tiles of one note's handwriting at the current [level]: rendered one at a time off the main thread, newest
- * request first, kept within [budget] bytes (least recently drawn dropped first). All calls on the main thread.
+ * The tiles of one note's handwriting at the current [level]: [render]ed one at a time off the main thread, newest
+ * request first, kept within [budget] bytes (least recently drawn dropped first).
+ *
+ * Safe from any thread. The bands draw (and ask for tiles) on the main thread while [run] takes requests and stores
+ * tiles on whatever thread its caller's dispatcher resumes it on, so every access to the two maps, the byte count and
+ * the level holds [lock]. Even a [get] changes the tile map: it is kept in drawing order. Rendering and the snapshot
+ * state writes happen outside the lock, so drawing never waits for a tile.
  */
-internal class InkReadTiles(private val painter: InkSheetPainter, val budget: Long) {
+internal class InkReadTiles(val budget: Long, private val render: (level: Int, tx: Int, ty: Int) -> Bitmap?) {
     data class Key(val level: Int, val tx: Int, val ty: Int)
+
+    private val lock = Any()
+    private val tiles = LinkedHashMap<Key, Bitmap>(64, 0.75f, true)
+    private val pending = LinkedHashMap<Key, Int>()
+    private var storedBytes = 0L
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val ticks = AtomicInteger()
 
     /** Changes whenever a tile arrives or the level changes; the bands read it while drawing. */
     var version by mutableIntStateOf(0); private set
     /** Width the tiles are rendered at now; 0 before the first. */
-    var level = 0; private set
+    @Volatile var level = 0; private set
     /** The previous level, whose tiles stand in until the new ones arrive. */
-    var fallback = 0; private set
+    @Volatile var fallback = 0; private set
 
-    private val tiles = LinkedHashMap<Key, Bitmap>(64, 0.75f, true)
-    private val pending = LinkedHashMap<Key, Int>()
-    private val wake = Channel<Unit>(Channel.CONFLATED)
-    var bytes = 0L; private set
+    /** Bytes of the stored tiles, at most [budget] (unless a single tile is larger). */
+    val bytes: Long get() = synchronized(lock) { storedBytes }
 
-    fun get(key: Key): Bitmap? = tiles[key]
+    /** The stored tiles, for tests. */
+    internal fun stored(): Map<Key, Bitmap> = synchronized(lock) { LinkedHashMap(tiles) }
+
+    fun get(key: Key): Bitmap? = synchronized(lock) { tiles[key] }
 
     /** Asks for a tile of the current level, on behalf of band [band]. Safe to call while drawing. */
     fun request(key: Key, band: Int) {
-        if (key.level != level || key in tiles || key in pending) return
-        pending[key] = band
+        synchronized(lock) {
+            if (key.level != level || key in tiles || key in pending) return
+            pending[key] = band
+        }
         wake.trySend(Unit)
     }
 
     /** Band [band] left the screen: its tiles that are not rendered yet are no longer wanted. */
-    fun forget(band: Int) { pending.values.removeAll { it == band } }
+    fun forget(band: Int) { synchronized(lock) { pending.values.removeAll { it == band } } }
 
     fun setLevel(next: Int) {
-        if (next == level) return
-        fallback = level
-        level = next
-        pending.clear()
-        version++
+        synchronized(lock) {
+            if (next == level) return
+            fallback = level
+            level = next
+            pending.clear()
+        }
+        changed()
     }
 
     suspend fun run() {
         while (true) {
             wake.receive()
-            while (pending.isNotEmpty()) {
-                val key = pending.keys.last()
-                pending.remove(key)
-                if (key.level != level || key in tiles) continue
-                val bitmap = withContext(Dispatchers.Default) { painter.tile(key.level, key.tx, key.ty) }
-                if (bitmap != null && key.level == level) put(key, bitmap)
-                version++
+            while (true) {
+                val key = takeNewest() ?: break
+                val bitmap = withContext(Dispatchers.Default) { render(key.level, key.tx, key.ty) }
+                if (bitmap != null) put(key, bitmap)
+                changed()
             }
         }
     }
 
-    private fun put(key: Key, bitmap: Bitmap) {
-        tiles.put(key, bitmap)?.let { bytes -= it.byteCount }
-        bytes += bitmap.byteCount
-        val it = tiles.entries.iterator()
-        while (bytes > budget && tiles.size > 1 && it.hasNext()) {
-            val eldest = it.next()
+    /** A number never used before, so each change redraws the bands even when two threads report one at once. */
+    private fun changed() { version = ticks.incrementAndGet() }
+
+    /** Takes the newest request that is still wanted; null when there is none. */
+    private fun takeNewest(): Key? = synchronized(lock) {
+        while (pending.isNotEmpty()) {
+            val key = pending.keys.last()
+            pending.remove(key)
+            if (key.level == level && key !in tiles) return key
+        }
+        null
+    }
+
+    /** Stores [bitmap] unless the level moved on while it rendered, then drops the least recently drawn over budget. */
+    private fun put(key: Key, bitmap: Bitmap): Unit = synchronized(lock) {
+        if (key.level != level) return
+        tiles.put(key, bitmap)?.let { storedBytes -= it.byteCount }
+        storedBytes += bitmap.byteCount
+        val entries = tiles.entries.iterator()
+        while (storedBytes > budget && tiles.size > 1 && entries.hasNext()) {
+            val eldest = entries.next()
             if (eldest.key == key) continue
-            bytes -= eldest.value.byteCount
-            it.remove()
+            storedBytes -= eldest.value.byteCount
+            entries.remove()
         }
     }
 }
@@ -324,4 +355,4 @@ private fun drawLevel(canvas: android.graphics.Canvas, block: InkReadMath.Block,
 
 /** Painter and tiles of [document] for the read view; rendered on demand. */
 internal fun inkReadTiles(document: InkDocument, boxes: List<NoteTextField>): InkReadTiles =
-    InkReadTiles(InkSheetPainter(document, boxes), InkReadMath.tileBudget(Runtime.getRuntime().maxMemory()))
+    InkReadTiles(InkReadMath.tileBudget(Runtime.getRuntime().maxMemory()), InkSheetPainter(document, boxes)::tile)
