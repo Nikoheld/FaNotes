@@ -139,7 +139,7 @@ export class WritingController {
   }
 
   private restore(snapshot: Snapshot, selection: Selection) {
-    const doc = makeDoc(snapshot.manifest, snapshot.scenes)
+    const doc = makeDoc(snapshot.manifest, snapshot.scenes, this.state.doc)
     this.state = { doc, selection: { anchor: clampPos(doc, selection.anchor), head: clampPos(doc, selection.head) }, storedMarks: null }
     this.version += 1
     this.emit()
@@ -243,7 +243,7 @@ export class WritingController {
             const before = own.get(scene.id)
             if (before && before !== scene) this.foreignWords += sceneWords(scene) - sceneWords(before)
           }
-          const nextDoc = makeDoc(manifest ?? doc.manifest, scenes)
+          const nextDoc = makeDoc(manifest ?? doc.manifest, scenes, doc)
           this.state = { ...this.state, doc: nextDoc, selection: merged ? { anchor: clampPos(nextDoc, this.state.selection.anchor), head: clampPos(nextDoc, this.state.selection.head) } : this.state.selection }
           // Stamped and saved are the same objects now.
           for (const scene of stamped.values()) this.savedScenes.set(scene.id, nextDoc.scenes.get(scene.id)!)
@@ -356,7 +356,7 @@ export class WritingController {
       }
     }
     if (!changed) return false
-    const nextDoc = makeDoc(nextManifest, nextScenes)
+    const nextDoc = makeDoc(nextManifest, nextScenes, this.state.doc)
     this.state = { ...this.state, doc: nextDoc, selection: { anchor: clampPos(nextDoc, this.state.selection.anchor), head: clampPos(nextDoc, this.state.selection.head) } }
     this.version += 1
     return true

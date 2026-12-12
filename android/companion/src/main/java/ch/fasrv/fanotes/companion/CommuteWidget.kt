@@ -28,15 +28,20 @@ import java.util.concurrent.Executors
 /**
  * Home-screen widget "Pendeln": the next trip of the route that matters now (or of the route the widget was switched
  * to) as a hero card with a minute countdown, then the following trips as the rows that fit. It reads the files
- * CommuteStore keeps, so drawing never waits for the network. Fresh data arrives with the app's own board refresh,
- * with the commute push, and with the widget's own update at most every 30 minutes (updatePeriodMillis). Trips that
- * already left are dropped when drawing. One inexact, non-waking alarm ([scheduleRefresh]) redraws at the next minute
- * flip while a countdown shows (so it fires only while the screen is on), else when the first trip enters the
- * countdown horizon or leaves. All work runs off the main thread.
+ * CommuteStore keeps, so drawing never waits for the network. Trips that already left are dropped when drawing.
+ *
+ * One non-waking alarm ([scheduleRefresh], see WidgetSchedule.kt) is always set while routes exist: at the next minute
+ * flip while a countdown shows, when a trip leaves or enters the countdown horizon, when a due fetch may happen, and at
+ * the latest half an hour ahead. Non-waking, it fires only while the phone is awake, and at once when the screen comes on
+ * after it came due. On each tick the widget asks the server itself when the saved trips ran out or are old shortly
+ * before a departure ([commuteRefreshPlan]): only with the screen on and a network, never at night, at most every five
+ * minutes, backing off to an hour while answers fail or bring nothing new. Fresh data also arrives with the app's own
+ * refresh and the commute push. All work runs off the main thread.
  */
 class CommuteWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        async { refreshThenRender(context, manager, ids) }
+        val app = context.applicationContext
+        async { tick(app, manager, ids) }
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
@@ -57,7 +62,8 @@ class CommuteWidget : AppWidgetProvider() {
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, CommuteWidget::class.java))
-            if (ids.isNotEmpty()) async { render(app, manager, ids) }
+            if (ids.isNotEmpty()) async { tick(app, manager, ids) }
+            else scheduleRefresh(app, null)
         } else super.onReceive(context, intent)
     }
 
@@ -91,13 +97,23 @@ class CommuteWidget : AppWidgetProvider() {
         private fun tickIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(context, 8, Intent(context, CommuteWidget::class.java).setAction(ACTION_TICK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        /** One inexact, non-waking alarm at [atMs] (no exact-alarm permission); null cancels it. A missed or late alarm only delays the redraw. */
-        internal fun scheduleRefresh(context: Context, atMs: Long?) {
-            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
-            val pending = tickIntent(context)
-            if (atMs == null) { alarm.cancel(pending); return }
-            try { alarm.set(AlarmManager.RTC, atMs, pending) } catch (_: Exception) { alarm.cancel(pending) }
+        /** The one non-waking alarm at [atMs], never late ([scheduleWidgetAlarm]); null cancels it. */
+        internal fun scheduleRefresh(context: Context, atMs: Long?) = scheduleWidgetAlarm(context, tickIntent(context), atMs)
+
+        private const val FETCH_AT = "fetch-at"
+        private const val FETCH_FAILURES = "fetch-failures"
+
+        internal fun fetchState(context: Context): CommuteFetchState {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return CommuteFetchState(prefs.getLong(FETCH_AT, 0L), prefs.getInt(FETCH_FAILURES, 0))
         }
+
+        private fun saveFetchState(context: Context, state: CommuteFetchState) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(FETCH_AT, state.lastAttemptAt).putInt(FETCH_FAILURES, state.failures).commit()
+        }
+
+        private fun demo(context: Context): Boolean =
+            context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).getBoolean(CompanionGraph.DEMO_PREF, false)
 
         private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "commute-widget").apply { isDaemon = true } }
 
@@ -110,25 +126,51 @@ class CommuteWidget : AppWidgetProvider() {
             worker.execute { runCatching { render(app, manager, ids) } }
         }
 
-        /** The periodic update: ask the server when the saved boards are older than five minutes, then draw. */
-        private fun refreshThenRender(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        /**
+         * A tick (the alarm, or the system's periodic update): draw from the saved answers, then, when the plan says so,
+         * ask the server and draw again. Runs on the widget thread.
+         */
+        private fun tick(context: Context, manager: AppWidgetManager, ids: IntArray) {
+            if (render(context, manager, ids).fetch) {
+                fetch(context, manager)
+                render(context, manager, ids)
+            }
+        }
+
+        /** One board request through the app's store (the same path as the app, with its timeout), and the backoff after it. */
+        private fun fetch(context: Context, manager: AppWidgetManager) {
+            val before = fetchState(context)
+            val now = System.currentTimeMillis()
+            // Noted first: a tick that comes while this one waits for the network does not ask again.
+            saveFetchState(context, before.copy(lastAttemptAt = now))
             val app = context.applicationContext as? CompanionApplication
-            if (app != null && !app.graph.demoActive()) runCatching {
+            val ok = app != null && runCatching {
                 runBlocking {
                     withTimeoutOrNull(10_000) {
                         app.graph.awaitBoot()
                         app.graph.commute.loadCache()
-                        if (app.graph.commute.state.value.routes.isNotEmpty()) app.graph.commute.refresh(maxAgeSeconds = 300)
+                        app.graph.commute.refresh(maxAgeSeconds = 60)
                     }
                 }
-            }
-            render(context, manager, ids)
+            }.getOrNull() == true
+            val ui = loadCache(context)
+            val exhausted = commuteWidgetFacts(ui, contentsFor(context, manager, ui, System.currentTimeMillis())).exhausted
+            saveFetchState(context, commuteFetchStateAfter(before, now, ok, exhausted))
+        }
+
+        /** The content of every placed widget. */
+        private fun contentsFor(context: Context, manager: AppWidgetManager, ui: CommuteUi, now: Long, ids: IntArray? = null): List<CommuteWidgetContent> {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val placed = manager.getAppWidgetIds(ComponentName(context, CommuteWidget::class.java))
+            val all = if (placed.isEmpty()) ids ?: placed else placed
+            return all.map { widgetContent(ui, prefs.getString(routeKey(it), "").orEmpty(), now) }
         }
 
         internal fun loadCache(context: Context): CommuteUi =
             CommuteStore.readCache(File(context.filesDir, "commute"))
 
-        internal fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        /** Draws [ids] from the saved answers and sets the next tick. Returns the refresh plan (the caller of a tick may fetch). */
+        internal fun render(context: Context, manager: AppWidgetManager, ids: IntArray): CommuteRefreshPlan {
             val ui = loadCache(context)
             val now = System.currentTimeMillis()
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -138,10 +180,14 @@ class CommuteWidget : AppWidgetProvider() {
                 val (width, height) = sizeDp(context, manager, id)
                 manager.updateAppWidget(id, responsiveViews(commuteWidgetVariants(context, id, content, switchable), width, height))
             }
-            // One alarm for all placed widgets: the soonest moment any of them changes.
-            val placed = manager.getAppWidgetIds(ComponentName(context, CommuteWidget::class.java))
-            val all = if (placed.isEmpty()) ids else placed
-            scheduleRefresh(context, all.toList().mapNotNull { (widgetContent(ui, prefs.getString(routeKey(it), "").orEmpty(), now) as? CommuteWidgetContent.Trips)?.tickAt(now) }.minOrNull())
+            // One alarm for all placed widgets: the soonest moment any of them changes or may fetch.
+            val contents = contentsFor(context, manager, ui, now, ids)
+            val facts = commuteWidgetFacts(ui, contents)
+            val plan = if (demo(context)) CommuteRefreshPlan(false, null)
+                else commuteRefreshPlan(facts, fetchState(context), now, screenInteractive(context), networkOnline(context))
+            val contentTick = contents.mapNotNull { (it as? CommuteWidgetContent.Trips)?.tickAt(now) }.minOrNull()
+            scheduleRefresh(context, commuteAlarmAt(contentTick, plan, facts.routes && contents.isNotEmpty(), now))
+            return plan
         }
 
         /** The content of one widget: its chosen route, or (auto, or a route that no longer exists) the route that matters now. */
@@ -168,6 +214,32 @@ class CommuteWidget : AppWidgetProvider() {
             return CompanionAlerts.notifyIntent(context, change)
         }
     }
+}
+
+/**
+ * What the placed widgets show, for the refresh decision: a widget without a board, without a connection, or with fewer than
+ * two usable trips ahead (a pinned route: none; both ways: in either direction) has run out; the lead is the soonest usable
+ * departure still ahead.
+ */
+internal fun commuteWidgetFacts(ui: CommuteUi, contents: List<CommuteWidgetContent>): CommuteWidgetFacts {
+    var exhausted = false
+    var lead: Long? = null
+    for (content in contents) when (content) {
+        is CommuteWidgetContent.Loading -> if (ui.routes.isNotEmpty()) exhausted = true
+        CommuteWidgetContent.NoRoute -> Unit
+        is CommuteWidgetContent.NoConnection -> exhausted = true
+        is CommuteWidgetContent.Trips -> {
+            val now = content.now
+            fun usable(rows: List<CommuteRow>) = rows.filter { !it.unusable() && (it.departMs ?: Long.MAX_VALUE) > now }
+            val wanted = if (content.board.pinned != null) 1 else 2
+            val sides = content.sides
+            if (sides != null) { if (usable(sides.first).size < wanted || usable(sides.second).size < wanted) exhausted = true }
+            else if (usable(content.rows).size < wanted) exhausted = true
+            val ahead = usable(sides?.let { it.first + it.second } ?: content.rows).mapNotNull { it.departMs }.minOrNull()
+            if (ahead != null) lead = minOf(lead ?: ahead, ahead)
+        }
+    }
+    return CommuteWidgetFacts(ui.routes.isNotEmpty(), ui.boardAt, exhausted, lead)
 }
 
 /** The route choice after [current] when the switch is tapped: auto (empty), then each route in order, then auto again. */

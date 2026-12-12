@@ -124,9 +124,9 @@ fun TodayScreen(model: CompanionModel) {
     val unreadAhead = remember(model.snapshot, model.link.linked, today) { timetableMissing(model.snapshot, model.link.linked, today) }
     val lead = todayLead(next, schoolKnown, unreadAhead)
     val clockNow = now.atZone(zone).toLocalTime().let { "%02d:%02d".format(it.hour, it.minute) }
-    // The lessons of the hero's day, and the homework due in the hero lesson (shown in the hero, so not again in the list).
+    // The lessons of the hero's day (with the exams that took a lesson's place), and the homework due in the hero lesson (shown in the hero, so not again in the list).
     val heroDay = next?.day
-    val heroLessons = remember(agenda, heroDay) { agenda.filter { it.day == heroDay && it.kind == AgendaKind.Lesson && it.start.isNotBlank() }.sortedBy { it.start } }
+    val heroLessons = remember(agenda, heroDay) { weekTileEntries(agenda.filter { it.day == heroDay }) }
     val heroTasks = remember(next?.key, model.tasks, heroLessons, aliases) {
         next?.takeIf { it.kind == AgendaKind.Lesson }?.let { tasksForLesson(it, model.tasks, heroLessons, aliases) }.orEmpty()
     }

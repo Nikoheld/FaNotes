@@ -4,6 +4,8 @@ name: fanote format
 # hardened reader and the golden vectors shared with the Kotlin core (fanotes/scripts/fixtures/fanote). The Kotlin
 # side of the same vectors (android/core FanoteVectorsTest) runs in android-app.yml with the other core tests.
 # The web build's read-only view of archives (check-fanote-web.mjs, same fixtures).
+# The public developer reference (fanotes-site/public/developers/fanote-format): its example note is rebuilt with
+# the app's writer and both sample readers run against it (check-fanote-dev-example.mjs, developer-pages.test.mjs).
 # Pure Node on synthetic data; never builds or publishes a release.
 on:
   pull_request:
@@ -17,6 +19,14 @@ on:
       - 'fanotes/src/lib/sync/webClientHeader.ts'
       - 'fanotes/scripts/fixtures/fanote/**'
       - 'fanotes/docs/FANOTE_FORMAT.md'
+      - 'fanotes/scripts/check-fanote-dev-example.mjs'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/src/lib/inkSections.ts'
+      - 'fanotes/src/lib/siteViewer/**'
+      - 'fanotes-site/public/developers/**'
+      - 'fanotes-site/developer-pages.test.mjs'
+      - 'fanotes-site/site-seo.test.mjs'
+      - 'fanotes-site/public/sitemap.xml'
       - '.github/workflows/fanote-format.yml'
   workflow_dispatch:
 
@@ -46,3 +56,7 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm run check:fanote
       - run: npm run check:fanote-web
+      - run: npm run check:fanote-dev-example
+      - name: Developer reference page
+        working-directory: .
+        run: node --test fanotes-site/developer-pages.test.mjs fanotes-site/site-seo.test.mjs

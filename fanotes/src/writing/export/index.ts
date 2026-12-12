@@ -2,8 +2,7 @@
 // bytes, MIME type and a file name. The writers are loaded on first use, so
 // pdf-lib, fontkit and JSZip stay out of the editor's bundle.
 import { CanvasMeasurer, loadHyphenator, hyphenatorFor, loadWritingFonts, type Hyphenator, type TextMeasurer } from '../layout/measure'
-import { LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
-import type { StoryLanguage } from '../model/types'
+import { hyphenationLanguages, LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
 import { allFaces, familiesInRuns, fetchFont, FontFiles, fontFilesOf, FontkitMeasurer, type FontLoader } from './fonts'
 import { ExportCancelled, notesLabel, prepare, safeFileName, type ExportScope, type NotesPlacement, type Prepared, type StorySource } from './prepare'
 
@@ -50,12 +49,6 @@ export const EXPORT_MIME: Record<ExportFormat, string> = {
 const canvasAvailable = () => typeof document !== 'undefined' && (typeof OffscreenCanvas !== 'undefined' || typeof document.createElement === 'function')
 
 /** The languages whose hyphenation patterns a layout needs. */
-const languagesOf = (prepared: Prepared) => {
-  const languages = new Set<StoryLanguage>([prepared.manifest.language])
-  for (const block of prepared.flow) if (block.lang) languages.add(block.lang)
-  return languages
-}
-
 /** Lays the prepared story out for the PDF (or reuses the editor's layout). */
 export const exportLayout = async (prepared: Prepared, files: FontFiles, options: ExportOptions) => {
   const families = familiesInRuns(prepared.flow.flatMap((block) => block.runs), fontFilesOf(prepared.manifest))
@@ -74,7 +67,7 @@ export const exportLayout = async (prepared: Prepared, files: FontFiles, options
   if (options.layout && (options.scope ?? 'book') === 'book' && notes === 'footnotes') return { layout: options.layout, measurer }
   let hyphenators = options.hyphenators
   if (!hyphenators && prepared.manifest.page.hyphenate) {
-    const languages = [...languagesOf(prepared)]
+    const languages = hyphenationLanguages(prepared.manifest, prepared.flow)
     await Promise.all(languages.map((language) => loadHyphenator(language).catch(() => null)))
     hyphenators = Object.fromEntries(languages.map((language) => [language, hyphenatorFor(language)]))
   }

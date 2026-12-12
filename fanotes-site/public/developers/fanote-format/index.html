@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#14161b" media="(prefers-color-scheme: dark)" />
+    <title>The .fanote file format: developer reference · FaNotes</title>
+    <meta name="description" content="How to read FaNotes note files in your own app: the .fanote ZIP archive, its manifest, .famd text and ink, pictures, preview.pdf and the older forms." />
+    <link rel="canonical" href="https://fanotes.fasrv.ch/developers/fanote-format/" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="FaNotes" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="The .fanote file format: developer reference · FaNotes" />
+    <meta property="og:description" content="How to read FaNotes note files in your own app: the .fanote ZIP archive, its manifest, .famd text and ink, pictures, preview.pdf and the older forms." />
+    <meta property="og:url" content="https://fanotes.fasrv.ch/developers/fanote-format/" />
+    <meta property="og:image" content="https://fanotes.fasrv.ch/assets/og/fanotes-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="FaNotes with an example note: typed text, a formula and a handwritten sketch on the same page." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="The .fanote file format: developer reference · FaNotes" />
+    <meta name="twitter:description" content="How to read FaNotes note files in your own app: the .fanote ZIP archive, its manifest, .famd text and ink, pictures, preview.pdf and the older forms." />
+    <meta name="twitter:image" content="https://fanotes.fasrv.ch/assets/og/fanotes-og.png" />
+    <meta name="twitter:image:alt" content="FaNotes with an example note: typed text, a formula and a handwritten sketch on the same page." />
+    <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" sizes="180x180" />
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "TechArticle",
+      "headline": "The .fanote file format: developer reference",
+      "url": "https://fanotes.fasrv.ch/developers/fanote-format/",
+      "inLanguage": "en",
+      "dateModified": "2026-12-11",
+      "about": {
+        "@type": "SoftwareApplication",
+        "name": "FaNotes",
+        "operatingSystem": "Android, Windows, Linux"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "FaStudios",
+        "url": "https://fanotes.fasrv.ch/"
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "FaNotes",
+        "url": "https://fanotes.fasrv.ch/"
+      }
+    }
+    </script>
+    <link rel="icon" href="/assets/fanotes.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fanotes-base.css?v=20261108.1" />
+    <link rel="stylesheet" href="/fanotes-site.css?v=20261108.1" />
+    <link rel="stylesheet" href="/kantiplus/legal.css?v=20261109.1" />
+    <link rel="stylesheet" href="/developers/fanote-format/fanote-format.css?v=20261211.1" />
+    <script src="/fanotes-boot.js?v=20261108.1"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header is-solid">
+      <div class="wrap site-header-inner">
+        <a class="brand" href="/" aria-label="FaNotes home">
+          <img src="/assets/fanotes.svg" alt="" width="32" height="32" />
+          <span>FaNotes</span>
+        </a>
+      </div>
+    </header>
+    <main id="main" class="paper-dots">
+      <div class="wrap legal devdoc">
+        <header class="devdoc-head">
+          <p class="kicker">FaNotes for developers</p>
+          <h1>The <code>.fanote</code> file format</h1>
+          <p class="meta">Developer reference for reading FaNotes notes in your own app · Format version 1 · Updated 11 December 2026</p>
+        </header>
+        <nav class="devdoc-toc" aria-labelledby="toc-title">
+          <h2 id="toc-title">On this page</h2>
+          <ol>
+            <li><a href="#overview">Overview</a></li>
+            <li><a href="#layout">Archive layout</a></li>
+            <li><a href="#manifest">The manifest</a></li>
+            <li><a href="#safety">Reading untrusted files</a></li>
+            <li><a href="#famd">Text and .famd</a></li>
+            <li><a href="#ink">Ink</a></li>
+            <li><a href="#sections">Sections and folded content</a></li>
+            <li><a href="#pictures">Pictures and worksheets</a></li>
+            <li><a href="#pdf">PDF notes</a></li>
+            <li><a href="#preview">preview.pdf</a></li>
+            <li><a href="#render">Rendering a page</a></li>
+            <li><a href="#compat">Compatibility rules</a></li>
+            <li><a href="#legacy">Older forms</a></li>
+            <li><a href="#example">Worked example</a></li>
+            <li><a href="#sources">Sources</a></li>
+          </ol>
+        </nav>
+        <article>
+          <p>FaNotes keeps every note in one file. Current versions write a <code>.fanote</code>: an ordinary ZIP archive with the note's text, handwriting, pictures, the original PDF and a finished <code>preview.pdf</code>. Older vaults hold the same data as loose files: Markdown (<code>.md</code>), a <code>.famd</code> file with text and ink, PDFs and a hidden <code>.fanotes/</code> folder. This page tells you how to read all of them. It is a reference, not a viewer: to look at a single note in the browser, use the <a href="/viewer/">.famd viewer</a>.</p>
+
+          <div class="note">
+            <p><strong>Quick start.</strong> Download the <a href="/developers/fanote-format/example.fanote" download>example note</a> (25&nbsp;KB, synthetic) and run one of the readers from the <a href="#example">worked example</a>: <a href="/developers/fanote-format/read-fanote.mjs" download>read-fanote.mjs</a> (Node&nbsp;22+) or <a href="/developers/fanote-format/read_fanote.py" download>read_fanote.py</a> (Python&nbsp;3.8+). Both list the sheets of a note and draw their strokes as SVG, without dependencies.</p>
+          </div>
+
+          <p>Every rule here is taken from the code that reads and writes the files: the TypeScript format core (<code>fanotes/src/lib/fanote/</code>), its Kotlin twin on Android, and the <code>.famd</code> codecs. Both cores are tested against the same golden files. Fields are marked <span class="tag tag-stable">stable</span> (part of the format contract, safe to depend on) or <span class="tag tag-internal">internal</span> (app state that may change; read it if it helps, keep it when you save, never depend on it).</p>
+
+          <section id="overview" aria-labelledby="overview-title">
+            <h2 id="overview-title">Overview</h2>
+            <div class="table-wrap">
+              <table>
+                <caption>The note files you will meet</caption>
+                <thead><tr><th scope="col">File</th><th scope="col">What it is</th><th scope="col">Read it as</th></tr></thead>
+                <tbody>
+                  <tr><td><code>Name.fanote</code></td><td>Current format: one ZIP per note, any kind (text, handwriting page, PDF note, writing project).</td><td>ZIP, then <code>manifest.json</code>; see below</td></tr>
+                  <tr><td><code>Name.famd</code></td><td>Markdown followed by a JSON payload with ink and extras. A handwriting page on its own, or the companion of a <code>.md</code> or <code>.pdf</code> note. Inside an archive it is the entry <code>note.famd</code>.</td><td><a href="#famd">Text and .famd</a></td></tr>
+                  <tr><td><code>Name.md</code>, <code>Name.markdown</code></td><td>A typed note: plain Markdown. Inside an archive: <code>note.md</code>.</td><td>UTF-8 Markdown</td></tr>
+                  <tr><td><code>Name.pdf</code> + <code>Name.famd</code></td><td>An older PDF note: the untouched PDF plus a companion with the marks.</td><td><a href="#legacy">Older forms</a></td></tr>
+                  <tr><td><code>Name.story/</code></td><td>An older writing project (a folder). Inside an archive: kind <code>story</code>.</td><td><a href="#legacy">Older forms</a></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>A <code>.fanote</code> written by FaNotes starts with the bytes <code>PK\x03\x04</code> and holds the text <code>mimetypeapplication/vnd.fasrv.fanote+zip</code> at byte 30, like ODF and EPUB files. That is enough to recognise one without the file name. The MIME type is <code>application/vnd.fasrv.fanote+zip</code>.</p>
+          </section>
+
+          <section id="layout" aria-labelledby="layout-title">
+            <h2 id="layout-title">Archive layout</h2>
+            <p>A plain ZIP: methods 0 (stored) and 8 (deflate) only, no encryption, no ZIP64, no directory entries. FaNotes writes <code>mimetype</code> first and <code>manifest.json</code> second, then every other entry sorted by the UTF-8 bytes of its name. A reader must not depend on that order: archive tools may repack a note.</p>
+            <div class="table-wrap">
+              <table>
+                <caption>Entries of a <code>.fanote</code></caption>
+                <thead><tr><th scope="col">Entry</th><th scope="col">Holds</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                  <tr><td><code>mimetype</code></td><td><code>application/vnd.fasrv.fanote+zip</code>, stored, no newline. Optional for readers; if present it must be exactly this (readers trim whitespace).</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>manifest.json</code></td><td>Kind, title, dates, hashes of every entry, preview state. <a href="#manifest">Below</a>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>note.md</code></td><td>Kind <code>markdown</code>: the note text, byte for byte as the old <code>Name.md</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>note.famd</code></td><td>Kind <code>famd</code>: the page (typed text, ink, extras). Kinds <code>markdown</code> and <code>pdf</code>: the companion with ink, text boxes and the PDF note's body text; optional until there is something in it.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>document.pdf</code></td><td>Kind <code>pdf</code>: the original PDF, byte-identical, stored.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>side-pages.famd</code></td><td>Kind <code>pdf</code>: ink on the blank pages shown beside PDF pages.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>pictures/&lt;id&gt;.&lt;ext&gt;</code><br /><code>pictures/&lt;id&gt;.json</code></td><td>Worksheets: pasted pictures (png, jpg, webp, gif), PDF and HTML worksheet pages in original quality, and their placement records. <a href="#pictures">Below</a>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>assets/&lt;id&gt;.json</code>, <code>.png</code></td><td>Copies of the drawing-library records an ink marker in the text points at.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>files/…</code></td><td>Attachments embedded by “Bilder einbetten” (embed pictures) and future use.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>story.json</code>, <code>scenes/…</code>, <code>bible/…</code>, <code>snapshots/…</code></td><td>Kind <code>story</code>: every file of a writing project folder under its relative path.</td><td><span class="tag tag-internal">internal</span> contents</td></tr>
+                  <tr><td><code>preview.pdf</code></td><td>A finished PDF with every mark drawn in, stored. <a href="#preview">Below</a>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td>anything else</td><td>Unknown entries. Every FaNotes writer keeps them verbatim; yours must too.</td><td><span class="tag tag-stable">stable</span> rule</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Every kind has one <em>main</em> entry that must exist: <code>note.md</code> (markdown), <code>note.famd</code> (famd), <code>document.pdf</code> (pdf), <code>story.json</code> (story). Entry names are relative, NFC-normalised UTF-8, at most 8 levels deep and 1024 bytes long, and never contain <code>\ : * ? " &lt; &gt; |</code>, control characters, <code>.</code> or <code>..</code> segments, Windows device names or a trailing dot or space. FaNotes itself only writes ASCII names, except below <code>files/</code>.</p>
+            <p>Text and JSON entries are deflated; already-compressed types (pdf, png, jpg, gif, webp, avif, heic, zip, docx and similar) and empty entries are stored. FaNotes uses its own deterministic deflate encoder so the same note gives the same bytes on every platform. Any inflater reads it.</p>
+          </section>
+
+          <section id="manifest" aria-labelledby="manifest-title">
+            <h2 id="manifest-title">The manifest</h2>
+            <p><code>manifest.json</code> is UTF-8 JSON (a byte order mark is accepted). The manifest of the <a href="#example">example note</a>:</p>
+            <pre class="code" tabindex="0" aria-label="manifest.json of the example note"><code id="example-manifest">{
+  "contentHash": "6b9060ab91731909226cb8c7499472bea6ca3151b078bb7cb022cf5149d3ee2b",
+  "created": "2026-12-11T09:00:00.000Z",
+  "entries": {
+    "note.famd": {
+      "sha256": "558cecc6a6f4059c743f2555deefe6f7c92989cb418080c80b08aed517b03adf",
+      "size": 14918
+    },
+    "pictures/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.json": {
+      "sha256": "3ada8fd0a15a20eb5ea71dfeab5bb55445e0ac9ad9b04daee2130f2302c42b3b",
+      "size": 543
+    },
+    "pictures/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.png": {
+      "sha256": "e94c532ebb9eb98493e0acf0a8ac5c2c54b117a80b76e796278a7eec23968a0e",
+      "size": 4708
+    },
+    "pictures/8d1e4b7c-2a3f-4e5d-8c9b-0f1e2d3c4b5a.json": {
+      "sha256": "c7e03309f5dcc61ebaf339933be1b9bc01b4ed7e077a504e4e9e90c8209867ff",
+      "size": 560
+    },
+    "pictures/8d1e4b7c-2a3f-4e5d-8c9b-0f1e2d3c4b5a.png": {
+      "sha256": "77ca7f907ff3aa44093a3ebb739f7755031edf0862f2077dbadd5aa4afad88c8",
+      "size": 1236
+    },
+    "preview.pdf": {
+      "sha256": "8e982a1f4ed2503205d6816c5acbf4ca8f893b5ff20304cc9ea33b14ac29a5c7",
+      "size": 14132
+    }
+  },
+  "format": "fanote",
+  "formatVersion": 1,
+  "generator": {
+    "app": "FaNotes",
+    "platform": "example",
+    "version": "2026.12.1"
+  },
+  "kind": "famd",
+  "main": "note.famd",
+  "minReaderVersion": 1,
+  "modified": "2026-12-11T09:30:00.000Z",
+  "preview": {
+    "path": "preview.pdf",
+    "source": "6b9060ab91731909226cb8c7499472bea6ca3151b078bb7cb022cf5149d3ee2b",
+    "stale": false
+  },
+  "title": "Example page"
+}</code></pre>
+            <div class="table-wrap">
+              <table>
+                <caption>Manifest keys (schema 1)</caption>
+                <thead><tr><th scope="col">Key</th><th scope="col">Meaning</th></tr></thead>
+                <tbody>
+                  <tr><td><code>format</code></td><td>Always <code>"fanote"</code>.</td></tr>
+                  <tr><td><code>formatVersion</code></td><td>The spec version of the writer (today 1). Informational.</td></tr>
+                  <tr><td><code>minReaderVersion</code></td><td>The lowest reader version that may <strong>edit</strong> the file. FaNotes readers are version 1. A reader whose version is lower opens the note read-only (shows <code>preview.pdf</code>) and never writes it.</td></tr>
+                  <tr><td><code>kind</code></td><td><code>markdown</code>, <code>famd</code>, <code>pdf</code> or <code>story</code>. An unknown kind also means read-only.</td></tr>
+                  <tr><td><code>main</code></td><td>The kind's main entry (see the layout).</td></tr>
+                  <tr><td><code>title</code></td><td>The note's title at the last content save, for viewers outside FaNotes. In the app the file name is the title; a rename does not rewrite the archive.</td></tr>
+                  <tr><td><code>created</code>, <code>modified</code></td><td>ISO-8601 UTC. <code>modified</code> changes only when <code>contentHash</code> does.</td></tr>
+                  <tr><td><code>generator</code></td><td><code>{ app, version, platform }</code> of the last writer.</td></tr>
+                  <tr><td><code>entries</code></td><td>Every entry except <code>mimetype</code> and <code>manifest.json</code>: <code>sha256</code> (lowercase hex) and <code>size</code> of the uncompressed bytes.</td></tr>
+                  <tr><td><code>contentHash</code></td><td>SHA-256 over the lines <code>name NUL sha256 LF</code> of every listed entry except <code>preview.pdf</code>, sorted by the UTF-8 bytes of the names. Equal content gives an equal hash on every platform.</td></tr>
+                  <tr><td><code>preview</code></td><td><code>null</code>, or <code>{ path, source, stale }</code>: <code>source</code> is the <code>contentHash</code> the preview was rendered from, <code>stale</code> is <code>source != contentHash</code>.</td></tr>
+                  <tr><td><code>legacyExtension</code></td><td>Optional: <code>".markdown"</code> when the note came from such a file.</td></tr>
+                  <tr><td>anything else</td><td>Unknown key: keep it verbatim on every save. Extensions go at the top level; the nested objects are closed.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>All keys above are <span class="tag tag-stable">stable</span>. FaNotes writes the manifest as canonical JSON: keys sorted by UTF-16 code units, two-space indentation exactly like <code>JSON.stringify(value, null, 2)</code>, a final newline, and numbers only as safe integers (a future fraction would be a string). Readers refuse a manifest with missing or ill-typed known keys, malformed hashes or entry names, or any non-integer number.</p>
+            <p>If the listed hashes do not match the entries (someone edited <code>note.md</code> with an archive tool), the note is not damaged: the CRC-32 still proves the bytes are intact. FaNotes takes the entries as the truth and rewrites the manifest on the next save. Your reader should do the same.</p>
+          </section>
+
+          <section id="safety" aria-labelledby="safety-title">
+            <h2 id="safety-title">Reading untrusted files</h2>
+            <p>A note may come from a stranger. FaNotes checks the container and the manifest before it inflates anything else, and refuses a file with an error code. A careful reader applies the same limits:</p>
+            <ul>
+              <li>archive at most 1&nbsp;GiB, at most 10,000 entries, each entry at most 1&nbsp;GiB uncompressed, 2&nbsp;GiB in total, <code>manifest.json</code> at most 1&nbsp;MiB;</li>
+              <li>no data before or after the ZIP, no ZIP64, no multi-disk archives, no encryption flag, methods 0 and 8 only, no Unix symlinks;</li>
+              <li>entry names as described above, no duplicates (also after NFC and lower-casing), and no two entries whose data overlap;</li>
+              <li>inflate never past the declared size, the result exactly that size, and the CRC-32 must match;</li>
+              <li>a <code>.famd</code> payload is at most 32&nbsp;Mi characters.</li>
+            </ul>
+            <p>When you extract entries to disk, write only validated names below your own folder and never follow links.</p>
+          </section>
+
+          <section id="famd" aria-labelledby="famd-title">
+            <h2 id="famd-title">Text and <code>.famd</code></h2>
+            <p><code>note.md</code> is UTF-8 Markdown (CommonMark with tables, task lists and <code>$…$</code> math). <strong>There is no YAML front matter.</strong> FaNotes keeps its metadata in the manifest and in the <code>.famd</code> payload; a <code>---</code> block at the top of a note is the user's own text, so show it or keep it as it is. A few HTML comments carry links to other data and should not be shown:</p>
+            <ul>
+              <li><code>&lt;!-- fanotes-worksheet:ID --&gt;</code>: a picture or worksheet page shown at that place (<a href="#pictures">pictures</a>);</li>
+              <li><code>&lt;!-- fanotes-ink:ID --&gt;</code>: a drawing-library record (<code>assets/ID.json</code>, legacy <code>.fanotes/assets/ID.json</code>); the ink itself is read from the <code>.famd</code> first;</li>
+              <li><code>&lt;!-- fanotes-homework-v…</code>, <code>fanotes-calendar-v…</code>, <code>fanotes-cards-v…</code>, <code>fanotes-tags…</code> and similar blocks hold app data of special notes (<span class="tag tag-internal">internal</span>).</li>
+            </ul>
+
+            <h3 id="famd-file">The <code>.famd</code> file</h3>
+            <p>A <code>.famd</code> file (and the entries <code>note.famd</code> and <code>side-pages.famd</code>) is UTF-8 text: the Markdown body, a blank line, a header line, then a JSON payload of exactly <var>N</var> characters and a newline. There are two encodings, and readers must take both:</p>
+            <pre class="code" tabindex="0" aria-label="famd v1 and v2 framing"><code># Example page
+
+&lt;!-- fanotes-famd:v1 chars=N --&gt;
+{"schema":"fanotes-famd-v1", … N characters of JSON …}
+
+# Example page
+
+&lt;!-- fanotes-famd:v2 chars=N crc=XXXXXXXX --&gt;
+{"schema":"fanotes-famd-v2", … N characters of JSON …}</code></pre>
+            <ul>
+              <li><strong><var>N</var> counts UTF-16 code units</strong> (a JavaScript string length), not bytes. In Python, slice the UTF-16-LE encoding; in Kotlin and Java, <code>String.length</code> is right.</li>
+              <li>Use the <strong>last</strong> header that starts a line. A header-like text inside the JSON is escaped and never starts a line.</li>
+              <li>v2 adds <code>crc</code>: the CRC-32 (IEEE, lowercase hex) of the UTF-8 bytes of the <var>N</var>-character JSON. A mismatch means a damaged file: show the text, not empty ink.</li>
+              <li>The payload must have <code>"schema": "fanotes-famd-v1"</code> (v1) or <code>"fanotes-famd-v2"</code> (v2). Anything else: treat the file as having no payload.</li>
+              <li>The Markdown is everything before the header, with trailing whitespace removed.</li>
+              <li>New files are v2. When FaNotes saves an existing file it keeps its encoding: a v1 file stays v1 (side pages are always written as v1).</li>
+            </ul>
+            <p>v1 and v2 differ only in how stroke points are stored (<a href="#points">below</a>). Payload keys:</p>
+            <div class="table-wrap">
+              <table>
+                <caption>Keys of the <code>.famd</code> payload</caption>
+                <thead><tr><th scope="col">Key</th><th scope="col">Meaning</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                  <tr><td><code>schema</code></td><td><code>fanotes-famd-v1</code> or <code>fanotes-famd-v2</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>updatedAt</code></td><td>ISO-8601 time of the last content save.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>ink</code></td><td>The ink document, or <code>null</code>. <a href="#ink">Below</a>. In <code>side-pages.famd</code> a side-page store instead (<a href="#pdf">PDF notes</a>).</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>worksheets</code></td><td>Ids of the note's pictures and worksheets.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>paperStyle</code></td><td><code>blank</code>, <code>dots</code>, <code>squares</code>, <code>grid</code>, <code>lines</code> or <code>millimeter</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>textFields</code></td><td>Typed text boxes on the sheet: <code>{ id, page, x, y, width, text, fontSize, color?, bold?, updatedAt?, aspect?, side? }</code>. <code>x</code> and <code>width</code> are fractions of the sheet width, <code>y</code> a fraction of the sheet height (with <code>aspect</code>: <code>y × aspect</code> sheet widths from the top), <code>fontSize</code> in sheet px.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>noteLinks</code></td><td>Links to other notes placed on the sheet: <code>{ id, sourcePath, targetPath, page, x, y, style, label, side?, aspect? }</code>, positioned like text boxes; <code>targetPath</code> is a vault-relative path.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>pdfFrame</code></td><td>PDF notes: 1 = ink written against pages shown without their own rotation (older versions), 2 = with it.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>annotations</code>, <code>officeSource</code>, <code>noteBackups</code>, <code>pageStats</code>, <code>textFieldTombstones</code></td><td>Study annotations, the Office file a PDF note came from, up to 40 manual backups of the note, local reading statistics, deleted text boxes.</td><td><span class="tag tag-internal">internal</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The payload's top level is a closed set: FaNotes writes only these keys and drops others when it saves. Do not put your own data there.</p>
+          </section>
+
+          <section id="ink" aria-labelledby="ink-title">
+            <h2 id="ink-title">Ink</h2>
+            <p><code>payload.ink</code> is the drawing of one sheet: a flat list of strokes in coordinates relative to the sheet. The example's document (strokes and sections shortened):</p>
+            <pre class="code" tabindex="0" aria-label="Ink document of the example note"><code id="example-ink">{
+  "schemaVersion": 1,
+  "title": "Example page",
+  "paperStyle": "lines",
+  "sourceWidth": 900,
+  "sourceHeight": 977,
+  "sourceOriginX": 0,
+  "sourceOriginY": 0,
+  "overlayQuality": 1.75,
+  "overlayQualityZoom": 6,
+  "createdAt": "2026-12-11T09:00:00.000Z",
+  "updatedAt": "2026-12-11T09:30:00.000Z",
+  "searchTranscript": "",
+  "transcriptMode": "text-and-math",
+  "sections": [
+    "… 1 section, shown below"
+  ],
+  "strokes": [
+    {
+      "baseWidth": 3,
+      "pressureEnabled": true,
+      "color": "#20222b",
+      "purpose": "handwriting",
+      "brush": "fineliner",
+      "colorEffect": "solid",
+      "opacity": 1,
+      "famdPts": "a&amp;sWiBpHYgBpLVZ!!!!!!(nU2!!!!!… (3825 characters)",
+      "famdPtr": "pen"
+    },
+    "… 3 more strokes"
+  ]
+}</code></pre>
+            <h3 id="coordinates">Sheet, coordinates and units</h3>
+            <ul>
+              <li><strong>Sheet px.</strong> The sheet is <code>sourceWidth</code> × <code>sourceHeight</code> sheet pixels. A new page is 900 × 1273 (A4 proportions); the sheet grows while you write, up to 20 × the width and 40 × the height. The width of 900 sheet px stands for 210&nbsp;mm (A4), which the paper ruling and the PDF export use: one sheet px ≈ 0.233&nbsp;mm.</li>
+              <li><strong>Points</strong> are fractions of the sheet: <code>x</code> from 0 (left) to 1 (right) of <code>sourceWidth</code>, <code>y</code> from 0 (top) to 1 (bottom) of <code>sourceHeight</code>. To draw: <code>x × sourceWidth</code>, <code>y × sourceHeight</code>. A few points may lie slightly outside 0–1; keep them.</li>
+              <li><strong>Growing the sheet</strong> rescales every point so it keeps its pixel. Never assume 900 × 1273.</li>
+              <li><code>sourceOriginX</code>, <code>sourceOriginY</code>: sheet px of paper added on the left and top later; they move the typed text, not the ink (ink points are already relative to the whole sheet).</li>
+              <li><code>schemaVersion</code> is 1. <code>title</code>, <code>paperStyle</code>, <code>createdAt</code>, <code>updatedAt</code> describe the sheet.</li>
+            </ul>
+            <h3 id="strokes">Strokes</h3>
+            <div class="table-wrap">
+              <table>
+                <caption>Stroke fields</caption>
+                <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                  <tr><td><code>points</code> (v1) or <code>famdPts</code>… (v2)</td><td>The samples, in drawing order.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>color</code></td><td><code>#rrggbb</code>. Anything else: use the default ink <code>#20222b</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>baseWidth</code></td><td>Pen width in sheet px (default 4).</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>pressureEnabled</code></td><td>Width follows pressure unless this is <code>false</code>: <code>width = baseWidth × (0.4 + max(0.08, pressure) × 1.12)</code>, per point. Without pressure the width is <code>baseWidth</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>purpose</code></td><td><code>handwriting</code> (default) or <code>art</code>. A handwriting stroke is always an opaque fineliner, whatever <code>brush</code> and <code>opacity</code> say.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>brush</code></td><td>Art strokes: <code>fineliner</code>, <code>pencil</code>, <code>marker</code>, <code>paintbrush</code>, <code>calligraphy</code>, <code>highlighter</code>, <code>watercolor</code>, <code>spray</code>, or <code>fill</code> (a closed outline filled even-odd). A highlighter paints with multiply blending at about a third of its opacity.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>opacity</code></td><td>Art strokes: 0.08–1 (default 1).</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>colorEffect</code></td><td><code>solid</code> (default) or a gradient effect (<code>rainbow</code>, <code>aurora</code>, <code>sunset</code>, <code>ocean</code>, <code>gold</code>, <code>silver</code>, <code>neon</code>). A minimal renderer uses <code>color</code>.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>construction</code>, <code>layerId</code></td><td>A helper line of a geometry drawing, drawn in the construction colour (its layer's <code>color</code>, else <code>#9aa3b0</code>) and hidden with its layer. <code>layerId</code> always comes with <code>construction: true</code>. Layers are listed in the document's <code>constructionLayers</code> (<code>{ id, name, color?, visible, locked, order }</code>); a hidden layer is not drawn.</td><td><span class="tag tag-stable">stable</span></td></tr>
+                  <tr><td><code>symbolId</code>, <code>figureId</code>, <code>figurePaths</code>, <code>graphPaths</code>, …</td><td>Stamps (symbols, math figures, function graphs). <code>figurePaths</code> and <code>graphPaths</code> are SVG path data stored so another app can draw the same figure.</td><td><span class="tag tag-internal">internal</span></td></tr>
+                  <tr><td><code>textureSeed</code>, <code>keepColor</code>, <code>synthesis</code></td><td>Brush texture seed, theme colour handling, handwriting synthesis marker.</td><td><span class="tag tag-internal">internal</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Unknown stroke fields survive a load and save in FaNotes (desktop and Android).</p>
+            <h3 id="points">Points (v1 and v2)</h3>
+            <p>In v1 every point is a JSON object: <code>{ "x", "y", "t", "pressure", "tiltX", "tiltY", "pointerType" }</code>. <code>t</code> is the time in milliseconds, <code>pressure</code> 0–1 (missing: 0.5), <code>tiltX</code>/<code>tiltY</code> in degrees (−90…90), <code>pointerType</code> <code>pen</code>, <code>touch</code> or <code>mouse</code>.</p>
+            <p>In v2 the top-level strokes of <code>ink.strokes</code> are packed (strokes inside folded sections and side pages stay v1-style JSON):</p>
+            <ul>
+              <li><code>famdPts</code>: base-85 text. Every 5 characters are one big-endian 32-bit word; the digits are the alphabet <code>!#$%&amp;'()*+,-./0-9:;&lt;=&gt;?@A-Z[]^_`a-w</code> (85 printable characters JSON does not escape: <code>!</code>, then <code>#</code> to <code>w</code> without <code>"</code> and <code>\</code>).</li>
+              <li>The decoded bytes are 36 per point, little-endian: <code>u16 x</code>, <code>u16 y</code> (divide by 65535), then <code>f64 pressure</code>, <code>f64 t</code>, <code>f64 tiltX</code>, <code>f64 tiltY</code>. A NaN means “not stored”.</li>
+              <li><code>famdPtr</code>: the pointer type of every point; or <code>famdPtrList</code> plus <code>famdPtrIdx</code> (base-85 bytes, one index per point, 255 = none) when the types are mixed.</li>
+              <li><code>famdPtExtra</code>: optional array with an object of extra fields per point.</li>
+              <li>The packed fields replace <code>points</code>; all other stroke fields stay as they are, and <code>strokes</code> moves to the end of the ink object.</li>
+            </ul>
+          </section>
+
+          <section id="sections" aria-labelledby="sections-title">
+            <h2 id="sections-title">Sections and folded content</h2>
+            <p>A handwriting page can be split into <strong>sections</strong>: horizontal bands with a title row, each reaching down to the next section. A collapsed section lifts its body ink off the sheet, the rest of the page moves up, and the sheet gets shorter. The ink document lists them in <code>sections</code>, sorted from the top:</p>
+            <pre class="code" tabindex="0" aria-label="A collapsed section of the example note"><code id="example-section">{
+  "id": "section-1",
+  "top": 0.5731832139201637,
+  "bodyTop": 0.646878198567042,
+  "collapsed": true,
+  "title": "Folded part",
+  "hidden": {
+    "widthPx": 900,
+    "heightPx": 296.00295,
+    "strokes": [
+      {
+        "points": [
+          {
+            "x": 0.28889,
+            "y": 0.4324069405389373,
+            "t": 9000,
+            "pressure": 0.5,
+            "tiltX": 12,
+            "tiltY": -8,
+            "pointerType": "pen"
+          },
+          {
+            "x": 0.28761,
+            "y": 0.47197276243361763,
+            "t": 9008,
+            "pressure": 0.5,
+            "tiltX": 12,
+            "tiltY": -8,
+            "pointerType": "pen"
+          },
+          "… 31 more points"
+        ],
+        "baseWidth": 3,
+        "pressureEnabled": true,
+        "color": "#1f3a8a",
+        "purpose": "handwriting",
+        "brush": "fineliner",
+        "colorEffect": "solid",
+        "opacity": 1
+      },
+      "… 3 more strokes"
+    ],
+    "pictures": [
+      {
+        "id": "8d1e4b7c-2a3f-4e5d-8c9b-0f1e2d3c4b5a",
+        "y": 0.22972744021638974
+      }
+    ]
+  }
+}</code></pre>
+            <ul>
+              <li><code>top</code>, <code>bodyTop</code>: the title row's top and bottom edge as fractions of the sheet height (title rows are 72 sheet px, 48 for a subsection). <code>left</code> and <code>width</code>: the band's left and right edge as fractions of the sheet width, left out when they are 0 and 1. <code>title</code>: a typed title, if any. <code>parentId</code>: set on a subsection (one level only).</li>
+              <li><code>collapsed: true</code> with <code>hidden</code>: the folded body. <code>hidden.strokes</code> are normal strokes, but their <code>x</code> is a fraction of <code>hidden.widthPx</code> and their <code>y</code> a fraction of <code>hidden.heightPx</code>, measured from the body top: the box is the body as it was when it was folded, in sheet px.</li>
+              <li><code>hidden.sections</code>: subsections that were inside the body, with edges relative to the same box.</li>
+              <li><code>hidden.pictures</code>: placed pictures that folded away with the body, <code>{ id, y }</code>, <code>y</code> being the picture's top edge as a fraction of <code>heightPx</code> from the body top. The picture itself stays a worksheet of the note; while its id is listed here it is not shown.</li>
+            </ul>
+            <p>To show everything, unfold each collapsed section: grow the sheet by <code>hidden.heightPx</code>, move everything below the body top down by that height, and put the hidden strokes back at <code>bodyTop × height + y × heightPx</code> (x: <code>x × widthPx</code> sheet px). A simpler viewer draws only the visible strokes and the title rows; the sample readers report how many strokes are folded.</p>
+          </section>
+
+          <section id="pictures" aria-labelledby="pictures-title">
+            <h2 id="pictures-title">Pictures and worksheets</h2>
+            <p>Pictures pasted or dropped into a note are <em>worksheets</em>, owned by that note. Each has a random id (usually a UUID), its bytes in <code>pictures/&lt;id&gt;.&lt;ext&gt;</code> and a record in <code>pictures/&lt;id&gt;.json</code>. The ids are listed in <code>payload.worksheets</code>, and a <code>&lt;!-- fanotes-worksheet:ID --&gt;</code> marker in the text shows a picture at that place. The record of the example's visible picture:</p>
+            <pre class="code" tabindex="0" aria-label="Picture record of the example note"><code id="example-picture">{
+  "schemaVersion": 1,
+  "id": "3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f",
+  "title": "Blue card",
+  "kind": "image",
+  "mimeType": "image/png",
+  "sourceRelativePath": ".fanotes/worksheets/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.png",
+  "dataRelativePath": ".fanotes/worksheets/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.json",
+  "createdAt": "2026-12-11T09:00:00.000Z",
+  "updatedAt": "2026-12-11T09:00:00.000Z",
+  "textBoxes": [],
+  "highlights": [],
+  "placement": {
+    "x": 0.6,
+    "y": 0.2,
+    "width": 0.28
+  },
+  "aspect": 0.6666666666666666
+}</code></pre>
+            <ul>
+              <li><code>kind</code>: <code>image</code> (png, jpg, webp, gif), <code>pdf</code> (a PDF worksheet) or <code>html</code>. <code>schemaVersion</code> is 1.</li>
+              <li><code>placement</code> (pictures only): a picture floating on the sheet. <code>x</code> and <code>width</code> are fractions of the sheet width, <code>y</code> is in <strong>sheet widths</strong> from the top (so it does not move when the sheet gets taller). <code>aspect</code> is height ÷ width. On a PDF note, <code>page</code> (1-based) and <code>side</code> place the picture on a PDF page or its blank side page, in that page's width.</li>
+              <li>Without <code>placement</code>, a picture is a full-width block where its marker is, or after the text.</li>
+              <li><code>textBoxes</code> and <code>highlights</code>: marks on worksheet pages (<code>page</code>, fractions <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code>).</li>
+              <li><code>sourceRelativePath</code> and <code>dataRelativePath</code> still name the vault location <code>.fanotes/worksheets/…</code>; inside an archive, use the entry <code>pictures/</code> + the file name.</li>
+            </ul>
+            <p>Markdown images <code>![alt](path)</code> are resolved when reading: inside an archive the entries <code>pictures/…</code>, <code>files/…</code> and <code>assets/…</code> first, then relative to the note's folder, then from the vault root (a leading <code>/</code>). Linked vault images are not copied into the archive.</p>
+          </section>
+
+          <section id="pdf" aria-labelledby="pdf-title">
+            <h2 id="pdf-title">PDF notes</h2>
+            <ul>
+              <li><code>document.pdf</code> is the original file and never changes. A password-protected PDF cannot carry marks in the export.</li>
+              <li>The ink in <code>note.famd</code> is one sheet laid over the PDF pages stacked in a column. <code>ink.pdfLayout</code> (<code>{ column, top, gap, border, left? }</code>, sheet px) records where the pages were: a column <code>column</code> px wide, centred in the sheet unless <code>left</code> is given, the first page <code>top</code> px from the top, pages <code>gap</code> px apart, each with a <code>border</code> px frame; a page's height follows its aspect ratio at the column width. Files from older versions have no <code>pdfLayout</code>: FaNotes then assumes top 18, gap 16, border 1 and 36 px below the last page, and solves the column from the sheet height (the pages fill it when nothing was written below them). <code>pdfFrame</code> says whether the page's own rotation was applied.</li>
+              <li><code>side-pages.famd</code> holds the blank pages beside PDF pages. Its <code>payload.ink</code> is <code>{ schemaVersion: 1, kind: "fanotes-pdf-side-pages", pdf, updatedAt, ink: [ { page, width, height, ink } ] }</code>: one ink document per PDF page number, with the size of that page.</li>
+              <li>Text boxes, note links and pictures on a PDF note carry <code>page</code> (and <code>side</code>); their coordinates are fractions of that page.</li>
+            </ul>
+          </section>
+
+          <section id="preview" aria-labelledby="preview-title">
+            <h2 id="preview-title"><code>preview.pdf</code></h2>
+            <p>Every archive FaNotes writes contains <code>preview.pdf</code>: the note as a finished PDF with ink, pictures, text boxes and side pages drawn in, made by the app's own export. It is the easiest way to show any note, including kinds and versions you cannot read.</p>
+            <ul>
+              <li>Check <code>manifest.preview</code>. When <code>stale</code> is <code>true</code>, the preview shows an older state of the note (it was rendered from the content with hash <code>preview.source</code>). It is still a fair picture of the note; say that it may be out of date.</li>
+              <li>A new or converted note starts with a one-page placeholder that says the preview has not been made yet; its <code>source</code> is 64 zeros. Android never renders previews, so a note edited there keeps its old preview, marked stale, until a desktop refreshes it.</li>
+              <li>An unmarked PDF note may use <code>document.pdf</code> itself as its preview.</li>
+              <li><code>preview: null</code> only appears in archives from a platform that has never rendered one.</li>
+              <li>The preview is not byte-stable (PDF writers embed dates), so it is left out of <code>contentHash</code>. If you write archives, never re-render a preview when the content did not change, and keep the old one (stale) when you cannot render.</li>
+            </ul>
+          </section>
+
+          <section id="render" aria-labelledby="render-title">
+            <h2 id="render-title">Rendering a page minimally</h2>
+            <ol>
+              <li>Open the ZIP with the <a href="#safety">limits</a> above and parse <code>manifest.json</code>.</li>
+              <li>If <code>kind</code> is unknown or <code>minReaderVersion</code> is above 1, show <code>preview.pdf</code> and stop. You may still show it read-only.</li>
+              <li>Read the main entry. <code>markdown</code>: render <code>note.md</code>, hiding the HTML comment markers. <code>pdf</code>: render <code>document.pdf</code> page by page. <code>famd</code>: the page is the sheet in <code>note.famd</code>. <code>story</code>: show the preview.</li>
+              <li>Parse <code>note.famd</code> (and <code>side-pages.famd</code>) as above. Make a canvas or SVG of <code>sourceWidth</code> × <code>sourceHeight</code>, scaled to your view.</li>
+              <li>Paper: <code>paperStyle</code> on a white sheet (ruling is optional).</li>
+              <li>Typed text of a <code>famd</code> page: the Markdown starts 72 sheet px from the left and 78 from the top (plus <code>sourceOriginX</code>/<code>Y</code>).</li>
+              <li>Pictures with a <code>placement</code>, skipping those folded in <code>hidden.pictures</code>.</li>
+              <li>Strokes in list order (the order they were drawn): skip construction strokes of hidden layers, then draw each as a round-capped line through its points with the pressure width, colour and opacity. FaNotes smooths the line through the points; straight segments are a good first approximation.</li>
+              <li>Text boxes (<code>textFields</code>) on top.</li>
+            </ol>
+            <p>On a text note (<code>markdown</code> with ink in <code>note.famd</code>), the ink sheet lies over the rendered text, whose layout depends on the app's fonts. If the exact position matters, show <code>preview.pdf</code>.</p>
+          </section>
+
+          <section id="compat" aria-labelledby="compat-title">
+            <h2 id="compat-title">Compatibility rules</h2>
+            <h3 id="compat-reading">When you read</h3>
+            <ul>
+              <li>Ignore what you do not know: unknown manifest keys, entries, payload keys, ink fields, stroke and point fields.</li>
+              <li>A newer file (<code>minReaderVersion</code> above the version you implement, today 1) or an unknown <code>kind</code>: read-only, preview only. <code>formatVersion</code> alone never makes a file unreadable.</li>
+              <li>Accept both <code>.famd</code> encodings and both legacy and archive layouts.</li>
+              <li>Prefer what is in the archive over what the manifest claims: hand-edited archives are legal.</li>
+            </ul>
+            <h3 id="compat-writing">When you write (if you must)</h3>
+            <ul>
+              <li><strong>Keep unknown fields.</strong> Copy unknown manifest keys and unknown entries verbatim. Keep unknown stroke fields. Keep the <span class="tag tag-internal">internal</span> fields you read.</li>
+              <li>Do not write a file whose <code>minReaderVersion</code> is above the version you implement, nor one with an unknown kind.</li>
+              <li>Recompute <code>entries</code>, <code>contentHash</code> and <code>preview.stale</code>; change <code>modified</code> only when <code>contentHash</code> changes; set <code>generator</code> to your app.</li>
+              <li>Keep each <code>.famd</code> in its encoding (v1 stays v1) and keep the closed payload top level.</li>
+              <li>Put your own data in a top-level manifest key with a name that cannot clash (for example <code>"x-yourapp"</code>) or in your own entry. The ink document's own top level and the points are written from known fields only by the desktop app, so data there can be lost.</li>
+              <li>Write atomically (temp file, then rename) and read the archive back before replacing the old one.</li>
+            </ul>
+            <h3 id="compat-versions">Versions</h3>
+            <div class="table-wrap">
+              <table>
+                <caption>Version numbers in a note</caption>
+                <thead><tr><th scope="col">Where</th><th scope="col">Today</th><th scope="col">Changes when</th></tr></thead>
+                <tbody>
+                  <tr><td><code>manifest.formatVersion</code></td><td>1</td><td>The writer's spec changes (also any change to the deterministic deflate). Informational.</td></tr>
+                  <tr><td><code>manifest.minReaderVersion</code></td><td>1</td><td>Older readers could damage the note when editing it.</td></tr>
+                  <tr><td><code>.famd</code> header</td><td>v1, v2</td><td>A new point encoding. Readers keep reading both.</td></tr>
+                  <tr><td><code>ink.schemaVersion</code>, record <code>schemaVersion</code></td><td>1</td><td>Fields are added without a bump; additive fields are optional.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>What is <span class="tag tag-internal">internal</span> and not part of the files at all: the desktop's working copies, local history snapshots, sync state, and the sync server's <code>/api/v1/sync/formats/fanote</code> endpoint. That endpoint only coordinates, per signed-in account, which devices can read <code>.fanote</code> (the client header <code>X-FaNotes-Client: …; formats=fanote1</code>) and the conversion of an existing vault; the server never sees note contents. An app that reads files does not need it.</p>
+          </section>
+
+          <section id="legacy" aria-labelledby="legacy-title">
+            <h2 id="legacy-title">Older forms</h2>
+            <p>Vaults from before the archive format, and vaults not converted yet, keep each note as loose files. FaNotes converts them to <code>.fanote</code> automatically, with a backup first, and can convert back with a fixed mapping that any unzip tool can repeat:</p>
+            <div class="table-wrap">
+              <table>
+                <caption>Loose files and their archive entries</caption>
+                <thead><tr><th scope="col">Vault file</th><th scope="col">Archive entry</th></tr></thead>
+                <tbody>
+                  <tr><td><code>A/Name.md</code> (or <code>.markdown</code>)</td><td><code>note.md</code> of <code>A/Name.fanote</code>, kind <code>markdown</code></td></tr>
+                  <tr><td><code>A/Name.famd</code> next to a <code>.md</code> or <code>.pdf</code></td><td><code>note.famd</code> (the companion)</td></tr>
+                  <tr><td><code>A/Name.famd</code> alone</td><td><code>note.famd</code>, kind <code>famd</code></td></tr>
+                  <tr><td><code>A/Name.pdf</code></td><td><code>document.pdf</code>, kind <code>pdf</code></td></tr>
+                  <tr><td><code>.fanotes/pdf-side/A/Name.pdf.famd</code></td><td><code>side-pages.famd</code></td></tr>
+                  <tr><td><code>.fanotes/worksheets/&lt;id&gt;.*</code></td><td><code>pictures/&lt;id&gt;.*</code></td></tr>
+                  <tr><td><code>.fanotes/assets/&lt;id&gt;.json</code>, <code>.png</code></td><td><code>assets/&lt;id&gt;.*</code> (copies; shared records stay in the vault)</td></tr>
+                  <tr><td><code>A/Name.story/…</code></td><td>the same relative paths, kind <code>story</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <ul>
+              <li>A companion <code>.famd</code> repeats the note's Markdown before its payload; the <code>.md</code> file is the text. A handwriting page is a <code>.famd</code> without a <code>.md</code>, <code>.markdown</code> or <code>.pdf</code> of the same name.</li>
+              <li>Ink is also written to <code>.fanotes/assets/&lt;ink-id&gt;.json</code> (the same JSON as <code>payload.ink</code>), linked by <code>&lt;!-- fanotes-ink:ID --&gt;</code>; the PNG next to it is an optional thumbnail.</li>
+              <li>Very old files end with a bare JSON line <code>{"schema":"fanotes-famd-v1", …}</code> and no header. Current readers remove that line from the text and ignore it.</li>
+              <li>Inside the app, an archive keeps the name of its legacy main file as its <em>logical path</em> (<code>A/Name.md</code> for <code>A/Name.fanote</code>), so links like <code>[[Name.md]]</code> keep working. A link with a legacy extension falls back to the <code>.fanote</code> with the same stem.</li>
+              <li>Office files and pictures opened as notes become PDF notes (<code>Stem (Word).pdf</code>, <code>Stem (Bild).pdf</code>); the original stays in the vault and <code>officeSource</code> names it.</li>
+              <li>Shared notes (<code>Mit mir geteilt/</code> and shared folders) stay in the loose form for now.</li>
+            </ul>
+          </section>
+
+          <section id="example" aria-labelledby="example-title">
+            <h2 id="example-title">Worked example</h2>
+            <p><a href="/developers/fanote-format/example.fanote" download>example.fanote</a> is a small handwriting page (kind <code>famd</code>) made by the app's own writer in a check (<code>fanotes/scripts/check-fanote-dev-example.mjs</code>): the archive writer, the <code>.famd</code> v2 codec, the section code that folds the lower part of the page, and the PDF export for <code>preview.pdf</code>. All data is synthetic. Its entries, with their size and how they are stored:</p>
+            <pre class="code" tabindex="0" aria-label="Entries of the example archive"><code id="example-tree">mimetype                                                32 bytes  stored
+manifest.json                                         1511 bytes  deflated to 672
+note.famd                                            14918 bytes  deflated to 3467
+pictures/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.json     543 bytes  deflated to 267
+pictures/3f6c2a9e-5b1d-4c7a-9e2f-1a2b3c4d5e6f.png     4708 bytes  stored
+pictures/8d1e4b7c-2a3f-4e5d-8c9b-0f1e2d3c4b5a.json     560 bytes  deflated to 273
+pictures/8d1e4b7c-2a3f-4e5d-8c9b-0f1e2d3c4b5a.png     1236 bytes  stored
+preview.pdf                                          14132 bytes  stored
+                                                     25895 bytes  example.fanote</code></pre>
+            <p>The page has a heading as typed text, four visible strokes (black and blue handwriting, a red underline, a yellow highlighter), a picture placed on the sheet, and a collapsed section “Folded part” with a small sketch and a second picture inside. The first lines of <code>note.famd</code>:</p>
+            <pre class="code" tabindex="0" aria-label="The start of note.famd"><code id="example-famd-head"># Example page
+
+&lt;!-- fanotes-famd:v2 chars=14851 crc=e71dcd28 --&gt;
+{"schema":"fanotes-famd-v2","updatedAt":"2026-12-11T09:30:00.000Z","ink":{"schemaVersion":1,"title":"Example page","paperStyle":"lines","sourceWidth":…</code></pre>
+
+            <h3 id="reader-js">A reader in JavaScript</h3>
+            <p>No dependencies: it walks the ZIP's central directory, inflates with the standard <code>DecompressionStream</code>, parses the <code>.famd</code>, decodes v2 points and writes one SVG per sheet. <a href="/developers/fanote-format/read-fanote.mjs" download>Download read-fanote.mjs</a>.</p>
+            <pre class="code" tabindex="0" aria-label="read-fanote.mjs"><code id="source-js">// read-fanote.mjs: list the sheets of a .fanote and draw their strokes as SVG. Node 22+, no dependencies; the
+// exported functions also run in a browser. Usage: node read-fanote.mjs note.fanote [out-prefix]
+// A sketch for files you trust: a real reader also checks CRCs, sizes and entry names (see the page).
+const u16 = (b, i) =&gt; b[i] | (b[i + 1] &lt;&lt; 8), u32 = (b, i) =&gt; (u16(b, i) | (u16(b, i + 2) &lt;&lt; 16)) &gt;&gt;&gt; 0
+const inflate = async (data) =&gt; new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
+export async function unzip(bytes) { // entry name -&gt; bytes, walking the central directory
+  let end = bytes.length - 22
+  while (end &gt; 0 &amp;&amp; u32(bytes, end) !== 0x06054b50) end -= 1
+  const files = new Map()
+  for (let at = u32(bytes, end + 16), left = u16(bytes, end + 10); left &gt; 0; left -= 1) {
+    const nameLength = u16(bytes, at + 28), local = u32(bytes, at + 42), start = local + 30 + u16(bytes, local + 26) + u16(bytes, local + 28)
+    const data = bytes.subarray(start, start + u32(bytes, at + 20))
+    files.set(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)), u16(bytes, at + 10) === 8 ? await inflate(data) : data)
+    at += 46 + nameLength + u16(bytes, at + 30) + u16(bytes, at + 32)
+  }
+  return files
+}
+export function parseFamd(text) { // Markdown, the last famd header line, then `chars` UTF-16 code units of JSON
+  const header = [...text.matchAll(/(?:^|\n)&lt;!--\s*fanotes-famd:v[12]\s+chars=(\d+)[^\n]*--&gt;\r?\n/gu)].at(-1)
+  if (!header) return { markdown: text, payload: null }
+  const start = header.index + header[0].length
+  return { markdown: text.slice(0, header.index).trimEnd(), payload: JSON.parse(text.slice(start, start + Number(header[1]))) }
+}
+const B85 = "!#$%&amp;'()*+,-./0123456789:;&lt;=&gt;?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvw"
+export function strokePoints(stroke) { // v1: JSON points; v2: famdPts, base-85 of 36-byte points (u16 x, u16 y, f64 pressure ...)
+  if (typeof stroke.famdPts !== 'string') return stroke.points ?? []
+  const view = new DataView(new ArrayBuffer(stroke.famdPts.length / 5 * 4)), points = []
+  for (let i = 0; i &lt; stroke.famdPts.length; i += 5) view.setUint32(i / 5 * 4, [...stroke.famdPts.slice(i, i + 5)].reduce((v, c) =&gt; v * 85 + B85.indexOf(c), 0))
+  for (let at = 0; at &lt; view.byteLength; at += 36) {
+    const pressure = view.getFloat64(at + 4, true) // NaN: not stored
+    points.push({ x: view.getUint16(at, true) / 65535, y: view.getUint16(at + 2, true) / 65535, ...(Number.isNaN(pressure) ? {} : { pressure }) })
+  }
+  return points
+}
+const num = (value) =&gt; value.toFixed(2).replace(/\.?0+$/u, '')
+const folded = (sections = []) =&gt; sections.reduce((sum, s) =&gt; sum + (s.hidden ? s.hidden.strokes.length + folded(s.hidden.sections) : 0), 0)
+export function sheetSvg({ width, height, strokes }) { // sheet px; width from the app's pressure formula at the mean pressure
+  const lines = strokes.map((stroke) =&gt; {
+    const points = strokePoints(stroke), pressure = points.reduce((sum, p) =&gt; sum + (p.pressure ?? 0.5), 0) / Math.max(1, points.length)
+    const w = stroke.pressureEnabled === false ? stroke.baseWidth ?? 4 : (stroke.baseWidth ?? 4) * (0.4 + Math.max(0.08, pressure) * 1.12)
+    const color = /^#[0-9a-f]{6}$/iu.test(stroke.color ?? '') ? stroke.color : '#20222b'
+    const opacity = stroke.purpose === 'art' ? (stroke.opacity ?? 1) * (stroke.brush === 'highlighter' ? 0.32 : 1) : 1
+    const xy = points.map((p) =&gt; `${num(p.x * width)},${num(p.y * height)}`).join(' ')
+    return `  &lt;polyline points="${xy}" fill="none" stroke="${color}" stroke-opacity="${num(opacity)}" stroke-width="${num(w)}" stroke-linecap="round" stroke-linejoin="round"/&gt;`
+  })
+  return `&lt;svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"&gt;\n  &lt;rect width="100%" height="100%" fill="#ffffff"/&gt;\n${lines.join('\n')}\n&lt;/svg&gt;\n`
+}
+export async function readFanote(bytes) { // the page in note.famd, plus one sheet per blank side page (PDF notes)
+  const files = await unzip(bytes), sheets = []
+  for (const name of ['note.famd', 'side-pages.famd'].filter((entry) =&gt; files.has(entry))) {
+    const ink = parseFamd(new TextDecoder().decode(files.get(name))).payload?.ink
+    const docs = ink?.kind === 'fanotes-pdf-side-pages' ? ink.ink.map((side) =&gt; ({ ...side.ink, label: `${name} page ${side.page}` })) : ink ? [{ ...ink, label: name }] : []
+    for (const doc of docs) sheets.push({ label: doc.label, width: doc.sourceWidth ?? 900, height: doc.sourceHeight ?? 1273, strokes: doc.strokes ?? [], folded: folded(doc.sections) })
+  }
+  return { manifest: JSON.parse(new TextDecoder().decode(files.get('manifest.json'))), sheets }
+}
+if (typeof process !== 'undefined' &amp;&amp; import.meta.filename === process.argv[1]) {
+  const { readFile, writeFile } = await import('node:fs/promises')
+  const [file, prefix = file.replace(/\.fanote$/iu, '')] = process.argv.slice(2)
+  const { manifest, sheets } = await readFanote(new Uint8Array(await readFile(file)))
+  console.log(`kind ${manifest.kind}, "${manifest.title}", ${sheets.length} sheet(s)`)
+  for (const [index, sheet] of sheets.entries()) {
+    console.log(`${sheet.label}: ${sheet.width} x ${sheet.height} sheet px, ${sheet.strokes.length} strokes, ${sheet.folded} folded in collapsed sections`)
+    await writeFile(`${prefix}-${index + 1}.svg`, sheetSvg(sheet))
+  }
+}</code></pre>
+
+            <h3 id="reader-py">A reader in Python</h3>
+            <p>The same steps with the standard library. <a href="/developers/fanote-format/read_fanote.py" download>Download read_fanote.py</a>.</p>
+            <pre class="code" tabindex="0" aria-label="read_fanote.py"><code id="source-py">#!/usr/bin/env python3
+"""read_fanote.py: list the sheets of a .fanote and draw their strokes as SVG. Python 3.8+, no dependencies.
+Usage: python3 read_fanote.py note.fanote [out-prefix]
+A sketch for files you trust: zipfile checks CRCs, but a real reader also caps sizes and checks names (see the page)."""
+import json, re, struct, sys, zipfile
+from decimal import ROUND_HALF_UP, Decimal
+
+HEADER = re.compile(r'(?:^|\n)&lt;!--\s*fanotes-famd:v[12]\s+chars=(\d+)[^\n]*--&gt;\r?\n')
+B85 = "!#$%&amp;'()*+,-./0123456789:;&lt;=&gt;?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvw"
+
+def parse_famd(text):  # Markdown, the last famd header line, then `chars` UTF-16 code units of JSON
+    headers = list(HEADER.finditer(text))
+    if not headers:
+        return text, None
+    start, units = len(text[:headers[-1].end()].encode('utf-16-le')), text.encode('utf-16-le')
+    return text[:headers[-1].start()].rstrip(), json.loads(units[start:start + 2 * int(headers[-1].group(1))].decode('utf-16-le'))
+
+def stroke_points(stroke):  # v1: JSON points; v2: famdPts, base-85 of 36-byte points (u16 x, u16 y, f64 pressure ...)
+    packed = stroke.get('famdPts')
+    if not isinstance(packed, str):
+        return stroke.get('points', [])
+    raw = b''.join(struct.pack('&gt;I', sum(B85.index(c) * 85 ** (4 - k) for k, c in enumerate(packed[i:i + 5]))) for i in range(0, len(packed), 5))
+    points = [dict(zip(('x', 'y', 'pressure'), struct.unpack_from('&lt;HHd', raw, at))) for at in range(0, len(raw), 36)]
+    return [{'x': p['x'] / 65535, 'y': p['y'] / 65535, **({'pressure': p['pressure']} if p['pressure'] == p['pressure'] else {})} for p in points]
+
+def num(value):  # the same digits as JavaScript toFixed(2), trailing zeros dropped
+    text = str(Decimal(value).quantize(Decimal('0.01'), ROUND_HALF_UP))
+    return text.rstrip('0').rstrip('.')
+
+def folded(sections):
+    return sum(len(s['hidden']['strokes']) + folded(s['hidden'].get('sections')) for s in sections or [] if s.get('hidden'))
+
+def sheet_svg(sheet):  # sheet px; width from the app's pressure formula at the mean pressure
+    width, height, lines = sheet['width'], sheet['height'], []
+    for stroke in sheet['strokes']:
+        points, total = stroke_points(stroke), 0.0
+        for p in points:
+            total += p.get('pressure', 0.5)
+        base, pressure = stroke.get('baseWidth', 4), total / max(1, len(points))
+        w = base if stroke.get('pressureEnabled') is False else base * (0.4 + max(0.08, pressure) * 1.12)
+        color = stroke['color'] if re.fullmatch(r'#[0-9a-fA-F]{6}', stroke.get('color') or '') else '#20222b'
+        opacity = stroke.get('opacity', 1) * (0.32 if stroke.get('brush') == 'highlighter' else 1) if stroke.get('purpose') == 'art' else 1
+        xy = ' '.join(f"{num(p['x'] * width)},{num(p['y'] * height)}" for p in points)
+        lines.append(f'  &lt;polyline points="{xy}" fill="none" stroke="{color}" stroke-opacity="{num(opacity)}" stroke-width="{num(w)}" stroke-linecap="round" stroke-linejoin="round"/&gt;')
+    return (f'&lt;svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}"&gt;\n'
+            '  &lt;rect width="100%" height="100%" fill="#ffffff"/&gt;\n' + '\n'.join(lines) + '\n&lt;/svg&gt;\n')
+
+def read_fanote(path):  # the page in note.famd, plus one sheet per blank side page (PDF notes)
+    sheets = []
+    with zipfile.ZipFile(path) as archive:
+        for name in [entry for entry in ('note.famd', 'side-pages.famd') if entry in archive.namelist()]:
+            ink = (parse_famd(archive.read(name).decode('utf-8'))[1] or {}).get('ink')
+            docs = [dict(side['ink'], label=f"{name} page {side['page']}") for side in ink['ink']] if ink and ink.get('kind') == 'fanotes-pdf-side-pages' else [dict(ink, label=name)] if ink else []
+            sheets += [{'label': d['label'], 'width': d.get('sourceWidth', 900), 'height': d.get('sourceHeight', 1273), 'strokes': d.get('strokes', []), 'folded': folded(d.get('sections'))} for d in docs]
+        return json.loads(archive.read('manifest.json')), sheets
+
+if __name__ == '__main__':
+    path = sys.argv[1]
+    prefix = sys.argv[2] if len(sys.argv) &gt; 2 else re.sub(r'\.fanote$', '', path, flags=re.I)
+    manifest, sheets = read_fanote(path)
+    print(f'kind {manifest["kind"]}, "{manifest["title"]}", {len(sheets)} sheet(s)')
+    for index, sheet in enumerate(sheets, 1):
+        print(f"{sheet['label']}: {sheet['width']} x {sheet['height']} sheet px, {len(sheet['strokes'])} strokes, {sheet['folded']} folded in collapsed sections")
+        with open(f'{prefix}-{index}.svg', 'w', encoding='utf-8') as out:
+            out.write(sheet_svg(sheet))</code></pre>
+
+            <h3 id="reader-output">Output</h3>
+            <p>Both readers print the same listing and write the same SVG (checked on every change to the format code):</p>
+            <pre class="code" tabindex="0" aria-label="Reader output"><code id="reader-output-text">$ node read-fanote.mjs example.fanote
+kind famd, "Example page", 1 sheet(s)
+note.famd: 900 x 977 sheet px, 4 strokes, 4 folded in collapsed sections
+$ python3 read_fanote.py example.fanote
+kind famd, "Example page", 1 sheet(s)
+note.famd: 900 x 977 sheet px, 4 strokes, 4 folded in collapsed sections</code></pre>
+            <figure class="devdoc-figure">
+              <img src="/developers/fanote-format/example-sheet-1.svg" width="900" height="977" loading="lazy" alt="The example page drawn by the sample readers: black loops with a yellow highlight and a red underline near the top, blue loops below. The folded sketch is not drawn." />
+              <figcaption><a href="/developers/fanote-format/example-sheet-1.svg">example-sheet-1.svg</a>: the visible strokes of <code>note.famd</code>, drawn by the readers. The app's <code>preview.pdf</code> also shows the typed heading, the ruled paper and the placed picture.</figcaption>
+            </figure>
+          </section>
+
+          <section id="sources" aria-labelledby="sources-title">
+            <h2 id="sources-title">Sources</h2>
+            <p>The full design notes, including sync, migration and the working model of the apps, are in the FaNotes repository:</p>
+            <ul>
+              <li><a href="https://github.com/Nikoheld/FaNotes/blob/main/fanotes/docs/FANOTE_FORMAT.md" rel="noopener">fanotes/docs/FANOTE_FORMAT.md</a>: the <code>.fanote</code> design;</li>
+              <li><a href="https://github.com/Nikoheld/FaNotes/tree/main/fanotes/src/lib/fanote" rel="noopener">fanotes/src/lib/fanote/</a>: the TypeScript reader and writer, and <a href="https://github.com/Nikoheld/FaNotes/tree/main/fanotes/scripts/fixtures/fanote" rel="noopener">the golden test files</a> (valid, hostile and foreign archives);</li>
+              <li><a href="https://github.com/Nikoheld/FaNotes/blob/main/fanotes/src/lib/famd.ts" rel="noopener">fanotes/src/lib/famd.ts</a> and <a href="https://github.com/Nikoheld/FaNotes/blob/main/fanotes/electron/famdV2.mjs" rel="noopener">fanotes/electron/famdV2.mjs</a>: the <code>.famd</code> codecs;</li>
+              <li><a href="https://github.com/Nikoheld/FaNotes/blob/main/android/ARCHITECTURE.md" rel="noopener">android/ARCHITECTURE.md</a>: the vault format as the Android app implements it.</li>
+            </ul>
+            <p>FaNotes is released under the MIT License. Questions and corrections are welcome as GitHub issues.</p>
+          </section>
+        </article>
+      </div>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap footer-grid">
+        <div class="footer-about">
+          <a class="brand" href="/">
+            <img src="/assets/fanotes.svg" alt="" width="32" height="32" />
+            <span>FaNotes</span>
+          </a>
+          <p>Handwriting meets Markdown. Notes stay files you own.</p>
+        </div>
+        <nav class="footer-col" aria-labelledby="footer-developers">
+          <h2 id="footer-developers">Developers</h2>
+          <ul>
+            <li><a href="/developers/fanote-format/">File format</a></li>
+            <li><a href="/developers/fanote-format/example.fanote" download>Example note</a></li>
+            <li><a href="https://github.com/Nikoheld/FaNotes" rel="noopener">Source on GitHub</a></li>
+          </ul>
+        </nav>
+        <nav class="footer-col" aria-labelledby="footer-site">
+          <h2 id="footer-site">FaNotes</h2>
+          <ul>
+            <li><a href="/">Home</a></li>
+            <li><a href="/viewer/">.famd viewer</a></li>
+            <li><a href="/privacy/">Privacy policy</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="wrap footer-bottom">
+        <span>© 2026 FaNotes</span>
+        <span>Windows · Linux · Android · Made in Switzerland</span>
+      </div>
+    </footer>
+  </body>
+</html>

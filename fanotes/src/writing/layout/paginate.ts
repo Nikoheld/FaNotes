@@ -3,7 +3,7 @@
 // paragraph; pagination itself is a linear pass over the lines (a 320-page
 // novel has ~11 000 lines) and runs on every change.
 import type { FlowBlock } from '../model/flow'
-import type { PageSetup, ParagraphStyle, Run, StoryManifest } from '../model/types'
+import type { PageSetup, ParagraphStyle, Run, StoryLanguage, StoryManifest } from '../model/types'
 import { insertEndnotes, numberFootnotes, type EndnoteOptions } from './endnotes'
 import { layoutParagraph, resolveStyle, type ParagraphLayout } from './linebreak'
 import { mmToPx, type Hyphenator, type TextMeasurer } from './measure'
@@ -54,6 +54,8 @@ export type ManuscriptLayout = {
   /** Footnote bodies this layout was made with (an edited footnote re-paginates its page). */
   footnoteBodies: Map<string, Run[] | null>
   stats: { lines: number; layoutMs: number; paginateMs: number; measured: number; repaginatedPages: number }
+  /** What else the paragraph layouts depend on: the next pass reuses them by block identity only when all of it is the same. */
+  inputs?: { styles: StoryManifest['styles']; language: string; measurer: TextMeasurer; hyphenators: LayoutOptions['hyphenators'] }
 }
 
 export type LayoutOptions = {
@@ -69,20 +71,33 @@ export type LayoutOptions = {
   endnotes?: EndnoteOptions
 }
 
-type CacheEntry = { runs: Run[]; style: ParagraphStyle; width: number; afterBreak: boolean; align?: string; hyphenate: boolean; numbers: string; layout: ParagraphLayout }
+/** The languages whose hyphenation patterns a layout of the story uses (sorted): the story's and every paragraph's own. */
+export const hyphenationLanguages = (manifest: StoryManifest, flow: FlowBlock[]): StoryLanguage[] => {
+  const languages = new Set<StoryLanguage>([manifest.language])
+  for (const block of flow) if (block.lang) languages.add(block.lang)
+  return [...languages].sort()
+}
+
+/** `hyphenator`: the patterns the layout was made with (null: not hyphenated), so other patterns for the same block lay it out again. */
+type CacheEntry = { runs: Run[]; style: ParagraphStyle; width: number; afterBreak: boolean; align?: string; hyphenator: Hyphenator | null; numbers: string; layout: ParagraphLayout }
 
 /** Keeps paragraph layouts between passes. One per open project. */
 export class LayoutCache {
   private entries = new Map<string, CacheEntry>()
   measured = 0
 
-  get(block: FlowBlock, style: ParagraphStyle, width: number, hyphenate: boolean, numbers: string, compute: () => ParagraphLayout) {
+  get(block: FlowBlock, style: ParagraphStyle, width: number, hyphenator: Hyphenator | null, numbers: string, compute: () => ParagraphLayout) {
     const entry = this.entries.get(block.key)
-    if (entry && entry.runs === block.runs && entry.style === style && entry.width === width && entry.afterBreak === block.afterBreak && entry.align === block.align && entry.hyphenate === hyphenate && entry.numbers === numbers) return entry.layout
+    if (entry && entry.runs === block.runs && entry.style === style && entry.width === width && entry.afterBreak === block.afterBreak && entry.align === block.align && entry.hyphenator === hyphenator && entry.numbers === numbers) return entry.layout
     const layout = compute()
     this.measured += 1
-    this.entries.set(block.key, { runs: block.runs, style, width, afterBreak: block.afterBreak, align: block.align, hyphenate, numbers, layout })
+    this.entries.set(block.key, { runs: block.runs, style, width, afterBreak: block.afterBreak, align: block.align, hyphenator, numbers, layout })
     return layout
+  }
+
+  /** Drops the layout of one block. */
+  forget(key: string) {
+    this.entries.delete(key)
   }
 
   /** Drops layouts of blocks that no longer exist. */
@@ -94,6 +109,13 @@ export class LayoutCache {
     this.entries.clear()
   }
 }
+
+/** A page of the previous layout, for a manuscript with `delta` blocks more (or fewer) before it. */
+const shiftPage = (page: Page, delta: number): Page => ({
+  ...page,
+  lines: page.lines.map((line) => ({ ...line, blockIndex: line.blockIndex + delta })),
+  dropCaps: page.dropCaps.map((drop) => ({ ...drop, blockIndex: drop.blockIndex + delta })),
+})
 
 const fillTemplate = (template: string, values: Record<string, string>) => template.replace(/\{(title|chapter|page|pages|author|subtitle)\}/gu, (_, name: string) => values[name] ?? '')
 
@@ -120,19 +142,38 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
   const setup = manifest.page
   const first = pageGeometry(setup, 0, setup.pageNumberStart)
   const contentWidth = first.content.width
-  // Footnotes are numbered through the manuscript in reading order (endnotes per chapter restart).
   const endnotes = options.endnotes ?? null
-  const footnoteNumbers = numberFootnotes(flow, endnotes?.placement === 'chapter')
+  const inputs = { styles: manifest.styles, language: manifest.language, measurer: options.measurer, hyphenators: options.hyphenators }
+  // Identity fast path. An edit replaces a few flow blocks and keeps every other block object (withScene, buildFlow):
+  // the blocks before and after the replaced range keep their layouts, footnote numbers and cache entries without
+  // being looked at one by one, which matters in a 600-page book on every keystroke.
+  const old = previous && !endnotes && previous.setup === setup && previous.inputs && previous.inputs.styles === inputs.styles
+    && previous.inputs.language === inputs.language && previous.inputs.measurer === inputs.measurer && previous.inputs.hyphenators === inputs.hyphenators ? previous : null
+  let prefix = 0
+  let suffix = 0
+  if (old) {
+    const limit = Math.min(flow.length, old.blocks.length)
+    while (prefix < limit && flow[prefix] === old.blocks[prefix]) prefix += 1
+    while (suffix < limit - prefix && flow[flow.length - 1 - suffix] === old.blocks[old.blocks.length - 1 - suffix]) suffix += 1
+  }
+  const hasFootnoteRef = (list: FlowBlock[], from: number, to: number) => {
+    for (let index = from; index < to; index += 1) for (const run of list[index].runs) if (run.m?.fn) return true
+    return false
+  }
+  // Footnote numbers only change when a replaced block had or has a footnote reference.
+  const sameNumbers = Boolean(old && !hasFootnoteRef(flow, prefix, flow.length - suffix) && !hasFootnoteRef(old.blocks, prefix, old.blocks.length - suffix))
+  // Footnotes are numbered through the manuscript in reading order (endnotes per chapter restart).
+  const footnoteNumbers = sameNumbers ? old!.footnoteNumbers : numberFootnotes(flow, endnotes?.placement === 'chapter')
   const blocks = endnotes ? insertEndnotes(flow, footnoteNumbers, endnotes, (id) => options.footnoteRuns?.(id) ?? null) : flow
   const fallbackStyle = manifest.styles.body
   const footnoteStyle = manifest.styles.footnote ?? { ...fallbackStyle, size: Math.max(7, fallbackStyle.size - 2), lineHeight: 1.3, indentFirst: 0, spaceBefore: 0, spaceAfter: 2, align: 'left' as const }
-  const layouts = blocks.map((block) => {
+  const layoutOf = (block: FlowBlock) => {
     const style = manifest.styles[block.style] ?? (block.style === 'footnote' ? footnoteStyle : fallbackStyle)
     const language = block.lang ?? manifest.language
     const hyphenator = options.hyphenators?.[language] ?? null
     const hyphenate = setup.hyphenate && Boolean(hyphenator) && block.ref.kind === 'para'
     const numbers = block.runs.some((run) => run.m?.fn) ? block.runs.filter((run) => run.m?.fn).map((run) => footnoteNumbers.get(run.m!.fn!)).join(',') : ''
-    return cache.get(block, style, contentWidth, hyphenate, numbers, () => layoutParagraph({
+    return cache.get(block, style, contentWidth, hyphenate ? hyphenator : null, numbers, () => layoutParagraph({
       runs: block.runs,
       style: resolveStyle(style, { align: block.align, afterBreak: block.afterBreak }),
       width: contentWidth,
@@ -141,8 +182,24 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
       hyphenate,
       footnoteNumber: (id) => footnoteNumbers.get(id) ?? '*',
     }))
-  })
-  cache.prune(new Set(blocks.map((block) => block.key)))
+  }
+  let layouts: ParagraphLayout[]
+  if (sameNumbers) {
+    // Same blocks, same inputs, same footnote numbers: the same layouts as in the previous pass.
+    const replacedEnd = blocks.length - suffix
+    const shift = old!.blocks.length - blocks.length
+    layouts = new Array<ParagraphLayout>(blocks.length)
+    for (let index = 0; index < prefix; index += 1) layouts[index] = old!.layouts[index]
+    for (let index = prefix; index < replacedEnd; index += 1) layouts[index] = layoutOf(blocks[index])
+    for (let index = replacedEnd; index < blocks.length; index += 1) layouts[index] = old!.layouts[index + shift]
+    // Only blocks of the replaced range can have left the manuscript.
+    const kept = new Set<string>()
+    for (let index = prefix; index < replacedEnd; index += 1) kept.add(blocks[index].key)
+    for (let index = prefix; index < old!.blocks.length - suffix; index += 1) if (!kept.has(old!.blocks[index].key)) cache.forget(old!.blocks[index].key)
+  } else {
+    layouts = blocks.map(layoutOf)
+    cache.prune(new Set(blocks.map((block) => block.key)))
+  }
   const layoutDone = performance.now()
 
   const footnoteBodies = new Map([...footnoteNumbers.keys()].map((id) => [id, options.footnoteRuns?.(id) ?? null] as const))
@@ -170,13 +227,18 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
   }
   const incremental = Boolean(previous && previous.setup === setup && previous.pages.length && previous.blockPages.length === previous.blocks.length)
   const delta = blocks.length - (previous?.blocks.length ?? 0)
-  let firstChanged = 0
+  // With the fast path and unchanged footnote bodies, nothing before the replaced range or after it changed.
+  const sameNotes = sameNumbers && [...footnoteBodies].every(([id, runs]) => previous!.footnoteBodies?.get(id) === runs)
+  let firstChanged = sameNotes ? prefix : 0
   if (incremental) {
     const limit = Math.min(blocks.length, previous!.blocks.length)
     while (firstChanged < limit && !changedAt(firstChanged)) firstChanged += 1
   }
-  let lastChanged = blocks.length - 1
+  let lastChanged = blocks.length - 1 - (sameNotes && delta === 0 ? suffix : 0)
   if (incremental && delta === 0) while (lastChanged >= firstChanged && !changedAt(lastChanged)) lastChanged -= 1
+  // Paragraphs added or removed (Enter, paste, joining two paragraphs): the unchanged blocks after them start at
+  // `tailStart`, so pagination can stop at the first page that starts where it did before, as with `lastChanged`.
+  const tailStart = incremental && delta !== 0 && sameNotes ? blocks.length - suffix : Infinity
 
   const pages: Page[] = []
   const blockPages: number[] = []
@@ -249,16 +311,22 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
     const extraSeparator = notes && !footnoteHeight ? footnoteSeparator : 0
     return height + notes + extraSeparator <= room() + 0.5
   }
-  /** After opening a page for (block, line): the old layout from here on is still right. */
+  /**
+   * After opening a page for (block, line): the old layout from here on is still right. With blocks added or removed
+   * before it, the old pages are taken over with their block indices moved by `delta` (same page index, so the same
+   * number, side and geometry).
+   */
   const aligned = (blockIndex: number, line: number) => {
-    if (!incremental || delta !== 0 || blockIndex <= lastChanged || page.blank) return false
-    const old = previous!.pages[page.index]
-    const first = old?.lines[0]
-    if (!old || old.blank || !first || first.blockIndex !== blockIndex || first.lineIndex !== line || old.chapterTitle !== page.chapterTitle) return false
+    if (!incremental || page.blank) return false
+    if (delta === 0 ? blockIndex <= lastChanged : blockIndex < tailStart) return false
+    const before = previous!.pages[page.index]
+    const first = before?.lines[0]
+    if (!before || before.blank || !first || first.blockIndex !== blockIndex - delta || first.lineIndex !== line || before.chapterTitle !== page.chapterTitle) return false
     pages.pop()
     reusedFrom = pages.length
-    pages.push(...previous!.pages.slice(page.index))
-    for (let index = line === 0 ? blockIndex : blockIndex + 1; index < blocks.length; index += 1) blockPages[index] = previous!.blockPages[index]
+    const rest = previous!.pages.slice(page.index)
+    pages.push(...(delta === 0 ? rest : rest.map((kept) => shiftPage(kept, delta))))
+    for (let index = line === 0 ? blockIndex : blockIndex + 1; index < blocks.length; index += 1) blockPages[index] = previous!.blockPages[index - delta]
     return true
   }
 
@@ -377,6 +445,7 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
     footnoteNumbers,
     setup,
     headerKey,
+    ...(endnotes ? {} : { inputs }),
     stats: {
       lines: layouts.reduce((sum, layout) => sum + layout.lines.length, 0),
       layoutMs: layoutDone - started,

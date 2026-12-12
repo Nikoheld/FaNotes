@@ -99,6 +99,8 @@ fanotes-site/   Website, update API, sync and sharing server
 
 Typed notes are plain **Markdown** (`.md`). Handwritten and PDF notes use a **`.famd`** file, a documented container that holds the Markdown text plus ink, pages and attachments (schema `fanotes-famd-v1`). The desktop codec is [`fanotes/src/lib/famd.ts`](fanotes/src/lib/famd.ts), and the format contract is in [`android/ARCHITECTURE.md`](android/ARCHITECTURE.md). New versions always keep reading older files.
 
+Current versions store each note as one **`.fanote`** file, a ZIP archive with the text, ink, pictures and a finished `preview.pdf` ([design](fanotes/docs/FANOTE_FORMAT.md)). To read FaNotes notes in your own app, see the developer reference at [fanotes.fasrv.ch/developers/fanote-format/](https://fanotes.fasrv.ch/developers/fanote-format/), with an example note and small readers in JavaScript and Python.
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. You can also report a bug from inside the app (*Fehler melden*).

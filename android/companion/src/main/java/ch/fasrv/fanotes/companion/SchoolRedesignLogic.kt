@@ -56,13 +56,9 @@ fun lunchBreak(spans: List<Pair<Int, Int>>): LunchBreak? {
     return gaps.filter { it.start >= WINDOW_FROM && it.end <= WINDOW_TO }.maxByOrNull { it.minutes }
 }
 
-/** [lunchBreak] of a day's lessons; cancelled lessons still count as time at school. */
+/** [lunchBreak] of a day's lessons and exams; cancelled lessons still count as time at school. */
 fun lunchBreakOf(lessons: List<AgendaEntry>): LunchBreak? = lunchBreak(
-    lessons.filter { it.kind == AgendaKind.Lesson }.mapNotNull { e ->
-        val start = clockMinutes(e.start) ?: return@mapNotNull null
-        val end = clockMinutes(e.end) ?: return@mapNotNull null
-        start to end
-    },
+    schoolTimeEntries(lessons).mapNotNull { entryMinutes(it) },
 )
 
 // ---------------------------------------------------------------------------------------------

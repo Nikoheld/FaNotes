@@ -10,6 +10,28 @@ import java.time.LocalDate
 
 private fun lessonsOf(entries: List<AgendaEntry>) = entries.filter { it.kind == AgendaKind.Lesson && it.start.isNotBlank() }
 
+/** Entries that take school time: timed lessons and timed exams (an exam takes the place of its lesson, see examsInLessonSlots). */
+fun schoolTimeEntries(entries: List<AgendaEntry>): List<AgendaEntry> =
+    entries.filter { (it.kind == AgendaKind.Lesson || it.kind == AgendaKind.Exam) && entryMinutes(it) != null }
+
+/** Breaks between two entries of a day are shown from this length on. */
+const val FREE_MINUTES = 30
+
+/**
+ * The free time right before an entry, from and to in minutes, by the entry's key. Lessons and exams both fill the day,
+ * so the time of an exam is never free. Appointments and tasks neither fill nor end a free period.
+ */
+fun freeBefore(entries: List<AgendaEntry>): Map<String, Pair<Int, Int>> {
+    val out = mutableMapOf<String, Pair<Int, Int>>()
+    var reach: Int? = null
+    schoolTimeEntries(entries).sortedBy { entryMinutes(it)!!.first }.forEach { entry ->
+        val (start, end) = entryMinutes(entry)!!
+        reach?.let { if (start - it >= FREE_MINUTES) out[entry.key] = it to start }
+        reach = maxOf(reach ?: 0, end)
+    }
+    return out
+}
+
 /*
  * The week grid has a real time axis: each day row is a timeline from the week's first lesson start to its last end.
  * A tile's x follows its start and its width its duration. Time with no lesson on any day of the week is compressed:
@@ -176,11 +198,11 @@ fun dayMarks(entries: List<AgendaEntry>): DayMarks {
     return DayMarks(entries.size, sub, cancelled, exam)
 }
 
-/** The running lesson of today, or the next one that is held: [number] is its place in the day (1-based), [minutes] what is left or until it starts. */
+/** The running lesson or exam of today, or the next one that is held: [number] is its place in the day (1-based), [minutes] what is left or until it starts. */
 data class LessonFocus(val key: String, val number: Int, val running: Boolean, val minutes: Int)
 
 fun lessonFocus(lessons: List<AgendaEntry>, clock: Int): LessonFocus? {
-    val sorted = lessonsOf(lessons).sortedBy { it.start }
+    val sorted = schoolTimeEntries(lessons).sortedBy { it.start }
     sorted.forEachIndexed { index, lesson ->
         val start = clockMinutes(lesson.start) ?: return@forEachIndexed
         val end = clockMinutes(lesson.end) ?: start
@@ -190,32 +212,6 @@ fun lessonFocus(lessons: List<AgendaEntry>, clock: Int): LessonFocus? {
     }
     return null
 }
-
-/** Counts for the week hero. [lessons] includes cancelled ones, as the mockup does ("34 Lektionen, 2 fallen aus"). */
-data class WeekCounts(val lessons: Int, val cancelled: Int, val substitutions: Int, val changed: Int, val exams: Int, val tasks: Int, val schoolDaysLeft: Int)
-
-fun weekCounts(agenda: Map<LocalDate, List<AgendaEntry>>, today: LocalDate): WeekCounts {
-    var lessons = 0; var cancelled = 0; var subs = 0; var changed = 0; var exams = 0; var tasks = 0; var left = 0
-    agenda.forEach { (day, entries) ->
-        val l = lessonsOf(entries)
-        lessons += l.size
-        l.forEach { entry ->
-            when (lessonChange(entry)) {
-                SegmentChange.Cancelled -> cancelled++
-                SegmentChange.Substitution -> subs++
-                SegmentChange.Changed -> changed++
-                SegmentChange.None -> Unit
-            }
-        }
-        exams += entries.count { it.kind == AgendaKind.Exam }
-        tasks += entries.count { it.kind == AgendaKind.Task && it.task?.done != true }
-        if (day > today && day.dayOfWeek.value < 6 && l.isNotEmpty()) left++
-    }
-    return WeekCounts(lessons, cancelled, subs, changed, exams, tasks, left)
-}
-
-/** Open tasks due on [day]. */
-fun openTasksDue(entries: List<AgendaEntry>): Int = entries.count { it.kind == AgendaKind.Task && it.task?.done != true }
 
 /** Open tasks and exams of the days, the number the "Fristen" filter shows. */
 fun deadlineCount(agenda: Map<LocalDate, List<AgendaEntry>>): Int =

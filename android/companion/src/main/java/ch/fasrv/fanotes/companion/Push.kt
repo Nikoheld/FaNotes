@@ -489,7 +489,6 @@ internal const val PROBE_RECEIVED_AT = "probe-received-at"
 private const val PROBE_LOG = "notification-probe-log.jsonl"
 internal const val SCHOOL_FALLBACK_MS = 6 * 60 * 60_000L
 internal const val FCM_HEALTHY_MS = 12 * 60 * 60_000L
-internal const val WIDGET_WINDOW_MS = 10 * 60_000L
 
 /** The periodic background check's interval for the chosen mode (see backgroundCheckMinutes). */
 fun schoolFallbackIntervalMs(context: Context): Long = backgroundCheckMinutes(backgroundMode(context), pushReady(context)) * 60_000L
@@ -947,31 +946,21 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
 
         /**
          * One non-waking alarm: at the next minute flip while the shown lesson counts down or runs (so "in 12 min" and the
-         * progress stay true while the screen is on; nothing fires while it is off), else at the next lesson boundary or
-         * when the countdown begins, with the usual ten-minute window.
+         * progress stay true while the screen is on; nothing fires while it is off, and a flip missed meanwhile is drawn the
+         * moment the screen comes on), else at the next lesson boundary or when the countdown begins. Placed so it is never
+         * late ([scheduleWidgetAlarm], WidgetSchedule.kt).
          */
         private fun scheduleWidgetTick(context: Context, snapshot: SchulnetzSnapshot?, hidden: List<ch.fasrv.fanotes.schulnetz.HiddenLesson>, zone: ZoneId, hero: ch.fasrv.fanotes.schulnetz.WidgetRow?, now: java.time.Instant) {
-            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
             val pending = widgetTickIntent(context)
             val ids = AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, NextLessonWidget::class.java))
             if (ids.isEmpty()) {
-                alarm.cancel(pending)
+                scheduleWidgetAlarm(context, pending, null)
                 return
             }
             val boundary = snapshot?.let { nextLessonBoundary(mergedFor(it, hidden, zone), now, zone) }
             val counting = hero?.takeIf { !it.nextDay }
             val at = ch.fasrv.fanotes.schulnetz.lessonWidgetTickAt(counting?.startsAt, counting?.endsAt, boundary, now)
-            if (at == null) {
-                alarm.cancel(pending)
-                return
-            }
-            try {
-                // A minute flip: an inexact alarm this close lands within seconds; a second of slack shows the new minute.
-                if (ch.fasrv.fanotes.schulnetz.isMinuteTick(at, now)) alarm.set(AlarmManager.RTC, at.toEpochMilli() + 1_000L, pending)
-                else alarm.setWindow(AlarmManager.RTC, at.toEpochMilli(), WIDGET_WINDOW_MS, pending)
-            } catch (_: Exception) {
-                alarm.cancel(pending)
-            }
+            scheduleWidgetAlarm(context, pending, lessonAlarmAt(at), now.toEpochMilli())
         }
 
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

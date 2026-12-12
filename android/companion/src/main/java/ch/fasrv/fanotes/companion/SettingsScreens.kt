@@ -328,6 +328,18 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                     }
                     FineDivider()
                     ToggleRow(t(R.string.compact_home_widget), t(R.string.use_a_smaller_next_lesson_summary), model.desk.widgetCompact) { model.updateDesk(model.desk.copy(widgetCompact = it)) }
+                    // Samsung's "sleeping apps" stop the widgets of an app not opened for days; the hint shows only there, with a widget placed.
+                    val samsungWidgets = remember { samsungWithWidgets(context) }
+                    if (samsungWidgets) {
+                        FineDivider()
+                        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)) {
+                            Text(t(R.string.widget_samsung_sleep_title), style = MaterialTheme.typography.bodyLarge)
+                            Text(t(R.string.widget_samsung_sleep_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                            TextButton(onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null))) }
+                            }) { Text(t(R.string.widget_samsung_sleep_open)) }
+                        }
+                    }
                 }
             }
         }

@@ -76,6 +76,38 @@ class CommuteWidgetFreshnessTest {
         assertEquals(ms("06:05"), early.tickAt(ms("05:30")))
     }
 
+    @Test fun theFactsSayWhenTheSavedTripsRunOut() {
+        val ui = CommuteSamples.ui(board, listOf(route))
+        fun facts(clock: String) = commuteWidgetFacts(ui, listOf(content(clock)))
+        // 07:10: two usable trips ahead (07:25, 07:40); the lead is the 07:25.
+        assertEquals(CommuteWidgetFacts(true, ui.boardAt, false, ms("07:25")), facts("07:10"))
+        // 07:30: one left, the widget wants the next ones.
+        assertTrue(facts("07:30").exhausted)
+        assertTrue(facts("08:00").exhausted)
+        // No route, no fetch; a route without a board yet: fetch.
+        assertTrue(!commuteWidgetFacts(CommuteSamples.ui(null, emptyList()), listOf(CommuteWidgetContent.NoRoute)).exhausted)
+        assertTrue(commuteWidgetFacts(CommuteSamples.ui(null, listOf(route)), listOf(CommuteWidgetContent.Loading(route))).exhausted)
+        // A pinned route shows its one connection: that is not running out.
+        val pinned = CommuteWidgetContent.Trips(route, board.copy(pinned = PinnedState(PinStatus.OK, CommuteSamples.DAY, Pin(), CommuteSamples.trip("07:40"), null)),
+            (content("07:30") as CommuteWidgetContent.Trips).rows, "", "", "", null, now = ms("07:30"))
+        assertTrue(!commuteWidgetFacts(ui, listOf(pinned)).exhausted)
+    }
+
+    @Test fun whenTheSavedTripsHaveAllLeftTheWidgetSaysSoAndHowOldTheyAre() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // The answer is from 06:48, only twelve minutes before the last trip left: still the age shows, never a bare card.
+        val ui = CommuteSamples.ui(board, listOf(route)).copy(boardAt = ms("07:41"))
+        val gone = commuteContent(ui, route, ui.relevant(ms("07:45")), ms("07:45")) as CommuteWidgetContent.NoConnection
+        assertTrue(gone.departed)
+        assertEquals(context.getString(R.string.commute_stale_since, "07:41"), gone.stale)
+        val small = commuteWidgetViews(context, 1, WidgetSpan.SMALL, gone, CommuteRowStyle.COMPACT, 0).apply(context, FrameLayout(context))
+        val detail = small.findViewById<TextView>(R.id.widget_detail).text.toString()
+        assertTrue(detail, detail.contains(context.getString(R.string.commute_widget_trips_left)) && detail.contains("07:41"))
+        // A board the server sent without trips still says there is no connection.
+        val none = commuteContent(ui, route, CommuteSamples.board(), ms("07:45")) as CommuteWidgetContent.NoConnection
+        assertTrue(!none.departed)
+    }
+
     /** School times are Zurich wall-clock times whatever zone the tablet is in; the sources must not fall back to the device zone. */
     @Test fun schoolEventsUseTheSchoolZoneNotTheDeviceZone() {
         val src = java.io.File("src/main/java/ch/fasrv/fanotes/companion")

@@ -48,19 +48,73 @@ const runsFor = (key: string, text: string): Run[] => {
 
 export const visibleParagraphs = (scene: Scene) => scene.paragraphs.filter((paragraph) => !paragraph.deleted)
 
-export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): FlowBlock[] => {
+type Reuse = (key: string) => FlowBlock | undefined
+
+/**
+ * The blocks of a scene's visible paragraphs. `previousBlock`: the block right before them (the scene break, the
+ * chapter title or the previous scene's last paragraph); `reuse` finds the old block of a key (see buildFlow).
+ */
+export const sceneParagraphBlocks = (scene: Scene, chapterId: string | null, chapterTitle: string, previousBlock: FlowBlock | undefined, reuse: Reuse = () => undefined): FlowBlock[] => {
+  const blocks: FlowBlock[] = []
+  let first = true
+  for (const paragraph of visibleParagraphs(scene)) {
+    const key = paragraphKey(paragraph.id)
+    const afterBreak = first && (!previousBlock || previousBlock.ref.kind !== 'para')
+    first = false
+    // Every field of a paragraph block comes from the paragraph object and these four.
+    const old = reuse(key)
+    if (old && old.paragraph === paragraph && old.sceneId === scene.id && old.chapterId === chapterId && old.chapterTitle === chapterTitle && old.afterBreak === afterBreak) {
+      blocks.push(old)
+      continue
+    }
+    blocks.push({
+      key,
+      ref: { kind: 'para', sceneId: scene.id, paragraphId: paragraph.id },
+      style: paragraph.style,
+      runs: paragraph.runs,
+      ...(paragraph.align ? { align: paragraph.align } : {}),
+      ...(paragraph.lang ? { lang: paragraph.lang } : {}),
+      ...(paragraph.breakBefore ? { breakBefore: paragraph.breakBefore } : {}),
+      ...(paragraph.conflictOf ? { conflictOf: paragraph.conflictOf } : {}),
+      editable: true,
+      chapterId,
+      chapterTitle,
+      sceneId: scene.id,
+      afterBreak,
+      chapterStart: false,
+      paragraph,
+    })
+  }
+  return blocks
+}
+
+/**
+ * `previous`: the flow this one replaces (with its key → position index). A block that would come out exactly as
+ * before is taken over as the same object, so an edit that adds or removes a paragraph keeps the identity of every
+ * other block (the layout reuses blocks by identity, see paginate.ts).
+ */
+export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>, previous?: { flow: FlowBlock[]; index: Map<string, number> }): FlowBlock[] => {
   const blocks: FlowBlock[] = []
   const sceneBreak = manifest.page.sceneBreak
+  const before: Reuse = (key) => {
+    if (!previous) return undefined
+    const position = previous.index.get(key)
+    return position === undefined ? undefined : previous.flow[position]
+  }
   // `count`: scenes placed so far in the chapter; folders inside it share the counter of the level that holds them.
   const walk = (nodes: BinderNode[], chapterId: string | null, chapterTitle: string, count = { scenes: 0 }) => {
     for (const node of nodes) {
       if (node.exclude) continue
       if (node.kind === 'part' || node.kind === 'chapter') {
-        blocks.push({
-          key: titleKey(node.id),
+        const key = titleKey(node.id)
+        const style = node.kind === 'part' && manifest.styles.part ? 'part' : 'chapter'
+        const runs = runsFor(key, node.title)
+        const old = before(key)
+        blocks.push(old && old.ref.kind === 'title' && old.style === style && old.runs === runs && old.chapterTitle === node.title ? old : {
+          key,
           ref: { kind: 'title', nodeId: node.id },
-          style: node.kind === 'part' && manifest.styles.part ? 'part' : 'chapter',
-          runs: runsFor(titleKey(node.id), node.title),
+          style,
+          runs,
           editable: true,
           chapterId: node.id,
           chapterTitle: node.title,
@@ -79,11 +133,14 @@ export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): 
       const scene = scenes.get(node.id)
       if (!scene) continue
       if (count.scenes > 0) {
-        blocks.push({
-          key: breakKey(scene.id),
+        const key = breakKey(scene.id)
+        const runs = runsFor(key, sceneBreak)
+        const old = before(key)
+        blocks.push(old && old.runs === runs && old.chapterId === chapterId && old.chapterTitle === chapterTitle ? old : {
+          key,
           ref: { kind: 'break', sceneId: scene.id },
           style: 'scenebreak',
-          runs: runsFor(breakKey(scene.id), sceneBreak),
+          runs,
           editable: false,
           chapterId,
           chapterTitle,
@@ -93,28 +150,7 @@ export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): 
         })
       }
       count.scenes += 1
-      let first = true
-      for (const paragraph of visibleParagraphs(scene)) {
-        const previous = blocks[blocks.length - 1]
-        blocks.push({
-          key: paragraphKey(paragraph.id),
-          ref: { kind: 'para', sceneId: scene.id, paragraphId: paragraph.id },
-          style: paragraph.style,
-          runs: paragraph.runs,
-          ...(paragraph.align ? { align: paragraph.align } : {}),
-          ...(paragraph.lang ? { lang: paragraph.lang } : {}),
-          ...(paragraph.breakBefore ? { breakBefore: paragraph.breakBefore } : {}),
-          ...(paragraph.conflictOf ? { conflictOf: paragraph.conflictOf } : {}),
-          editable: true,
-          chapterId,
-          chapterTitle,
-          sceneId: scene.id,
-          afterBreak: first && (!previous || previous.ref.kind !== 'para'),
-          chapterStart: false,
-          paragraph,
-        })
-        first = false
-      }
+      for (const block of sceneParagraphBlocks(scene, chapterId, chapterTitle, blocks[blocks.length - 1], before)) blocks.push(block)
     }
   }
   walk(manifest.binder, null, '')
