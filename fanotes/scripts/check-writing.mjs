@@ -650,17 +650,22 @@ try {
     assert.equal(second.stats.measured, 1)
   })
 
-  await test('incremental pagination gives exactly the pages of a full pass (120 random edits)', () => {
+  // `identity`: the flow is rebuilt from the previous one as the editor does (unchanged blocks stay the same objects),
+  // so the layout takes its identity fast path, and paragraphs with footnote references come and go.
+  const randomEdits = (identity) => {
     const { manifest, scenes } = novel(6, 25)
     manifest.page = { ...manifest.page, chapterStartsRight: true, header: { left: '{title}', center: '{pages}', right: '{chapter}' } }
     const signature = (result) => JSON.stringify({
-      pages: result.pages.map((page) => [page.number, page.side, page.blank ? 1 : 0, page.chapterTitle, page.header, page.footer, page.lines.map((line) => [line.blockKey, line.lineIndex, Math.round(line.x * 100), Math.round(line.y * 100)]), page.footnotes.map((note) => [note.id, Math.round(note.y)])]),
+      pages: result.pages.map((page) => [page.number, page.side, page.blank ? 1 : 0, page.chapterTitle, page.header, page.footer, page.lines.map((line) => [line.blockKey, line.blockIndex, line.lineIndex, Math.round(line.x * 100), Math.round(line.y * 100)]), page.dropCaps.map((drop) => [drop.blockIndex, Math.round(drop.y)]), page.footnotes.map((note) => [note.id, note.number, Math.round(note.y)])]),
       blockPages: result.blockPages,
+      numbers: [...result.footnoteNumbers],
     })
     const incrementalCache = new paginate.LayoutCache()
-    let previous = paginate.layoutManuscript(manifest, flow.buildFlow(manifest, scenes), incrementalCache, { measurer })
+    let blocks = flow.buildFlow(manifest, scenes)
+    let previous = paginate.layoutManuscript(manifest, blocks, incrementalCache, { measurer })
     let seed = 7
-    const random = (limit) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % limit }
+    // The high bits: the low bits of this generator repeat with a short period (`seed % limit` kept picking the same few cases).
+    const random = (limit) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * limit) }
     let reusedSome = false
     for (let step = 0; step < 120; step += 1) {
       const sceneIds = [...scenes.keys()]
@@ -678,13 +683,14 @@ try {
         paragraphs.splice(index, 1)
       } else if (kind === 4) {
         const next = paragraphs[index + 1]?.key ?? null
-        paragraphs.splice(index + 1, 0, { id: `new${step}x${random(99999)}`, key: keys.keyBetween(target.key, next), v: {}, style: 'body', runs: [{ text: 'Ein eingefügter Absatz.' }] })
+        const footnote = identity && random(3) === 0 ? [{ text: '', m: { fn: `fn${step}` } }] : []
+        paragraphs.splice(index + 1, 0, { id: `new${step}x${random(99999)}`, key: keys.keyBetween(target.key, next), v: {}, style: 'body', runs: [{ text: 'Ein eingefügter Absatz.' }, ...footnote] })
       } else {
         const text = runs.runsText(target.runs)
         paragraphs[index] = { ...target, runs: runs.deleteRange(target.runs, 0, Math.min(text.length, 1 + random(120))) }
       }
       scenes.set(scene.id, { ...scene, paragraphs })
-      const blocks = flow.buildFlow(manifest, scenes)
+      blocks = identity ? flow.buildFlow(manifest, scenes, { flow: blocks, index: new Map(blocks.map((block, position) => [block.key, position])) }) : flow.buildFlow(manifest, scenes)
       const incremental = paginate.layoutManuscript(manifest, blocks, incrementalCache, { measurer }, previous)
       const full = paginate.layoutManuscript(manifest, blocks, new paginate.LayoutCache(), { measurer })
       if (signature(incremental) !== signature(full)) {
@@ -698,7 +704,9 @@ try {
       previous = incremental
     }
     assert.ok(reusedSome, 'most edits re-paginate only part of the manuscript')
-  })
+  }
+  await test('incremental pagination gives exactly the pages of a full pass (120 random edits)', () => randomEdits(false))
+  await test('incremental pagination with unchanged blocks kept by identity (the editor\'s path, footnotes, added and removed paragraphs) gives exactly the pages of a full pass', () => randomEdits(true))
 
   await test('a 320-page novel lays out quickly (fixed-width measurer)', () => {
     const { manifest, scenes } = novel(32, 120)
@@ -743,6 +751,72 @@ try {
       assert.deepEqual(doc.flow.map((block) => ({ ...block, paragraph: undefined })), rebuilt.flow.map((block) => ({ ...block, paragraph: undefined })))
       assert.deepEqual([...doc.index], [...rebuilt.index])
     }
+  })
+
+  await test('a spliced flow (paragraphs added or removed in one scene) equals a rebuilt one', () => {
+    // Parts, chapters, folders, a scene right after a chapter inside a part (no break before it), an excluded scene,
+    // a scene without visible paragraphs, tombstones.
+    const created = defaults.newStory({ title: 'Probe', language: 'de', deviceId: 'dev1' })
+    const scenes = new Map()
+    let counter = 0
+    const scene = (id, count) => {
+      const sceneKeys = keys.keysBetween(null, null, Math.max(1, count))
+      scenes.set(id, { format: 'fanotes-story-scene-v1', id, paragraphs: Array.from({ length: count }, (_, index) => ({ id: `para${String(counter += 1).padStart(6, '0')}`, key: sceneKeys[index], v: { A: 1 }, style: index ? 'body' : 'first', runs: [{ text: `Absatz ${counter}` }] })) })
+      return { id, kind: 'scene', title: id }
+    }
+    const manifest = { ...created.manifest, binder: [
+      { id: 'part000001', kind: 'part', title: 'Teil', children: [
+        { id: 'chap000001', kind: 'chapter', title: 'Eins', children: [scene('scene00001', 4), { id: 'fold000001', kind: 'folder', title: 'Ordner', children: [scene('scene00002', 3), scene('scene00003', 0)] }, scene('scene00004', 2)] },
+        scene('scene00005', 3),
+        { ...scene('scene00006', 2), exclude: true },
+        { id: 'chap000002', kind: 'chapter', title: 'Zwei', children: [scene('scene00007', 5)] },
+      ] },
+      scene('scene00008', 2),
+    ] }
+    let doc = docMod.makeDoc(manifest, scenes)
+    let seed = 11
+    // The high bits: the low bits of this generator repeat with a short period.
+    const random = (limit) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * limit) }
+    const ids = [...scenes.keys()]
+    for (let step = 0; step < 300; step += 1) {
+      const before = doc.scenes.get(ids[random(ids.length)])
+      const paragraphs = before.paragraphs.slice()
+      const kind = random(3)
+      const index = random(paragraphs.length + 1)
+      if (kind === 0 || !paragraphs.length) {
+        const at = Math.min(index, paragraphs.length)
+        paragraphs.splice(at, 0, { id: `new${String(step).padStart(6, '0')}`, key: keys.keyBetween(paragraphs[at - 1]?.key ?? null, paragraphs[at]?.key ?? null), v: { A: 1 }, style: 'body', runs: [{ text: `Neu ${step}` }] })
+      } else if (kind === 1) {
+        paragraphs.splice(Math.min(index, paragraphs.length - 1), 1)
+      } else {
+        const at = Math.min(index, paragraphs.length - 1)
+        paragraphs.splice(at, 1, { ...paragraphs[at], deleted: true })
+        paragraphs.push({ id: `add${String(step).padStart(6, '0')}`, key: keys.keyBetween(paragraphs.at(-1).key, null), v: { A: 1 }, style: 'body', runs: [{ text: `Angehängt ${step}` }] })
+      }
+      const next = docMod.withScene(doc, { ...before, paragraphs })
+      const rebuilt = docMod.makeDoc(next.manifest, next.scenes)
+      assert.deepEqual(next.flow, rebuilt.flow, `step ${step}: scene ${before.id}`)
+      assert.deepEqual([...next.index], [...rebuilt.index])
+      // Blocks of the other scenes keep their identity (unless what comes before them changed, see spliceScene).
+      for (const block of next.flow) {
+        const old = doc.index.has(block.key) ? doc.flow[doc.index.get(block.key)] : null
+        if (old && block.sceneId !== before.id && old.afterBreak === block.afterBreak) assert.equal(block, old, `step ${step}: ${block.key} kept`)
+      }
+      doc = next
+    }
+    // Emptying every scene of chapter "Eins" changes what comes before "scene00005" (no break before it): its first
+    // paragraph now follows the chapter title. Then a paragraph comes back.
+    const check = (next, label) => {
+      const rebuilt = docMod.makeDoc(next.manifest, next.scenes)
+      assert.deepEqual(next.flow, rebuilt.flow, label)
+      assert.deepEqual([...next.index], [...rebuilt.index], label)
+      return next
+    }
+    for (const id of ['scene00001', 'scene00002', 'scene00003', 'scene00004']) doc = check(docMod.withScene(doc, { ...doc.scenes.get(id), paragraphs: [] }), `empty ${id}`)
+    assert.equal(doc.flow.find((block) => block.sceneId === 'scene00005' && block.ref.kind === 'para')?.afterBreak, true)
+    doc = check(docMod.withScene(doc, { ...doc.scenes.get('scene00004'), paragraphs: [{ id: 'back00001', key: 'a0', v: { A: 1 }, style: 'body', runs: [{ text: 'Zurück' }] }] }), 'refill scene00004')
+    assert.equal(doc.flow.find((block) => block.sceneId === 'scene00005' && block.ref.kind === 'para')?.afterBreak, false)
+    doc = check(docMod.withScene(doc, { ...doc.scenes.get('scene00004'), paragraphs: [...doc.scenes.get('scene00004').paragraphs, { id: 'back00002', key: 'a1', v: { A: 1 }, style: 'body', runs: [{ text: 'Noch einer' }] }] }), 'grow scene00004')
   })
 
   await test('typing, Enter, Backspace across paragraphs, Delete', () => {

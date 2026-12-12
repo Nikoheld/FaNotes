@@ -61,3 +61,8 @@
   .pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar * { transition-property: none !important; }
 }
 :root.motion-off :is(.pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar *) { transition-property: none !important; }
+/* The writing mode's pages likewise: every keystroke moves the words after the caret, ~15 transitions per key. */
+@media (prefers-reduced-motion: reduce) {
+  .wm-pages * { transition-property: none !important; }
+}
+:root.motion-off .wm-pages * { transition-property: none !important; }

@@ -1,0 +1,15 @@
+{
+  "note": "GitHub ubuntu-24.04 runner (4 CPUs), no throttle, median of 3 runs, 608-page novel; run 48900225108 of PR #1997 (2026-12-12). CI fails when a value exceeds max-ratio (2) times these.",
+  "throttle": 1,
+  "openMs": 876,
+  "scrollFrameP95": 16.8,
+  "scenarios": {
+    "type-start": { "p95": 11 },
+    "type-middle": { "p95": 11.9 },
+    "type-end": { "p95": 11 },
+    "type-deep": { "p95": 10.5 },
+    "enter": { "p95": 20.9 },
+    "backspace": { "p95": 10.3 },
+    "paste": { "p95": 11.6 }
+  }
+}
