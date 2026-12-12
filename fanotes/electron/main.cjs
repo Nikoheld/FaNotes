@@ -8566,8 +8566,8 @@ async function createWindow() {
   }
   if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
     sessionShutdownHandlerInstalled = true
+    powerMonitor.on('shutdown', () => diagnosticsServiceInstance?.noteSessionEnd())
     powerMonitor.on('shutdown', (event) => {
-      diagnosticsServiceInstance?.noteSessionEnd()
       if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
       // Delays the shutdown (logind inhibitor) until the flush is done and the window has closed.
       event.preventDefault()
