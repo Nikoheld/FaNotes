@@ -427,7 +427,13 @@ export class UserShareManager {
    */
   watch(): () => void {
     void this.refresh()
-    const timer = window.setInterval(() => { if (!this.snapshot.live) void this.refreshIfChanged() }, WATCH_POLL_MS)
+    let asking = false
+    const timer = window.setInterval(() => {
+      // One question at a time: a server that does not answer must not collect requests.
+      if (asking || this.snapshot.live) return
+      asking = true
+      void this.refreshIfChanged().finally(() => { asking = false })
+    }, WATCH_POLL_MS)
     return () => window.clearInterval(timer)
   }
 
