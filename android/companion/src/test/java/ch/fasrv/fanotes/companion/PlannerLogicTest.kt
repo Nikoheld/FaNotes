@@ -215,4 +215,37 @@ class PlannerLogicTest {
         assertNull(upcomingVacation(listOf(v), monday.minusWeeks(3)))
         assertNull(upcomingVacation(listOf(v), monday.plusWeeks(1)))
     }
+
+    private fun exam(slot: String, end: String, name: String): AgendaEntry {
+        val event = AgendaEvent("x-$slot", "${day}T$slot:00", "${day}T$end:00", name, "", "201", emptyList(), "c-$name", name, "", "exam", "", name)
+        return AgendaEntry("school:${event.id}", name, AgendaKind.Exam, day, slot, end, school = event)
+    }
+
+    @Test fun anExamInALessonsPlaceIsNotFreeTime() {
+        // The exam took the place of Mathematik, 09:50 to 10:35.
+        val withExam = tuesday.map { if (it.start == "09:50") exam("09:50", "10:35", "Mathematik Prüfung") else it }
+        // Same breaks as without the exam: 09:20 to 09:50 and lunch. Nothing from the exam to Physik at 10:40.
+        assertEquals(freeBefore(tuesday).values.toList(), freeBefore(withExam).values.toList())
+        assertEquals(listOf(9 * 60 + 20 to 9 * 60 + 50, 12 * 60 + 15 to 13 * 60 + 20), freeBefore(withExam).values.toList())
+        assertNull(freeBefore(withExam)[tuesday[3].key])
+        // First and double-lesson exams too.
+        val double = listOf(exam("07:45", "09:20", "Deutsch Prüfung")) + tuesday.drop(2)
+        assertEquals(9 * 60 + 20 to 9 * 60 + 50, freeBefore(double)[tuesday[2].key])
+        // An appointment or a task between two lessons does not end the free period.
+        val meeting = AgendaEntry("local:1", "Termin", AgendaKind.Event, day, "12:30", "13:00")
+        assertEquals(freeBefore(tuesday), freeBefore(tuesday + meeting + task("a")))
+    }
+
+    @Test fun theExamIsTheRunningOrNextEntryAndCountsForLunch() {
+        val withExam = tuesday.map { if (it.start == "09:50") exam("09:50", "10:35", "Mathematik Prüfung") else it }
+        assertEquals(LessonFocus("school:x-09:50", 3, false, 12), lessonFocus(withExam, 9 * 60 + 38))
+        assertEquals(LessonFocus("school:x-09:50", 3, true, 40), lessonFocus(withExam, 9 * 60 + 55))
+        // The exam before lunch: the break starts when the exam ends, not when the lesson before it did.
+        val beforeLunch = tuesday.map { if (it.start == "11:30") exam("11:30", "12:15", "Französisch Prüfung") else it }
+        assertEquals("12:15–13:20", lunchBreakOf(beforeLunch)?.range)
+        // The day on Heute: the exam keeps its place in the band, and an exam at the end is when school ends.
+        val last = tuesday.map { if (it.start == "14:10") exam("14:10", "14:55", "Sport Prüfung") else it }
+        val band = dayBandModel(weekTileEntries(last), -1, null)
+        assertEquals(7, band.segments.size); assertEquals("14:55", band.end)
+    }
 }
