@@ -351,7 +351,8 @@ class DocSearchService(
         if (kind == DocIndexWork.KIND_CHANGES) changeRunPending.set(false)
         if (status.value.paused) return false
         val outcome = runPass(deadline, force = kind == DocIndexWork.KIND_PERIODIC, policy = OcrPolicy.Charging)
-        if (!outcome.ran || status.value.paused || forgetting) return false
+        // Signed out during the pass: the wipe may already be done (forgetting is false again), so ask for the account too.
+        if (!outcome.ran || status.value.paused || forgetting || host.accountId().isNullOrBlank()) return false
         val more = if (kind == DocIndexWork.KIND_OCR) outcome.ocrWaiting > 0 else outcome.remaining > 0
         return more && outcome.progressed
     }
