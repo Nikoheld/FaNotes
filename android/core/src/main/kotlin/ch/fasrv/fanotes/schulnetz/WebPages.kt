@@ -36,10 +36,33 @@ fun readGradesPage(html: String): PageRead<List<SchoolGrade>> {
     return PageRead(emptyList(), null)
 }
 
-fun parseGradesPage(html: String): List<SchoolGrade> {
-    if (html.isBlank()) return emptyList()
+fun parseGradesPage(html: String): List<SchoolGrade> = scanGradesPage(html).grades
+
+/** The grades of page 21311 and the courses it marks with `*` (a grade that is not released yet). */
+data class GradesScan(val grades: List<SchoolGrade>, val unreleased: List<UnreleasedGrade>)
+
+/** Parsed like [parseGradesPage]; [parseUnreleasedGrades] is its second half. */
+fun parseUnreleasedGrades(html: String): List<UnreleasedGrade> = scanGradesPageAny(html).unreleased
+
+/** The grades page as [readGradesPage] reads it: the course rows first, then the Kurs/Durchschnitt table. */
+fun scanGradesPageAny(html: String): GradesScan = scanGradesPage(html).takeIf { it.grades.isNotEmpty() || it.unreleased.isNotEmpty() } ?: scanCourseTable(html)
+
+/**
+ * Text of a table cell as a person sees it: no hover tooltip (`.mdl-tooltip`), script, style or template. The
+ * unreleased star is looked for here only.
+ */
+private fun visibleCellText(cell: Element): String {
+    val copy = cell.clone()
+    copy.select(".mdl-tooltip, script, style, noscript, template, [hidden], [style~=(?i)display\\s*:\\s*none]").remove()
+    return clean(copy.text())
+}
+
+private fun cellsHaveStar(cells: List<Element>): Boolean = cells.any { '*' in visibleCellText(it) }
+
+fun scanGradesPage(html: String): GradesScan {
+    if (html.isBlank()) return GradesScan(emptyList(), emptyList())
     val doc = Jsoup.parse(html)
-    val main = doc.selectFirst("main") ?: doc.body() ?: return emptyList()
+    val main = doc.selectFirst("main") ?: doc.body() ?: return GradesScan(emptyList(), emptyList())
     val tables = main.select("table").filter { table ->
         table.select("tr").any { row ->
             row.closestTable() == table && row.selectFirst("table") == null &&
@@ -47,6 +70,7 @@ fun parseGradesPage(html: String): List<SchoolGrade> {
         }
     }
     val grades = mutableListOf<SchoolGrade>()
+    val stars = mutableListOf<UnreleasedGrade>()
     for (outer in tables) {
         val rows = outer.select("tr").filter { it.closestTable() == outer }
         val detailByCourse = linkedMapOf<Element, MutableList<Element>>()
@@ -69,20 +93,58 @@ fun parseGradesPage(html: String): List<SchoolGrade> {
             if (row.selectFirst("table") != null) continue
             val cells = ownCells(row, outer)
             if (cells.isEmpty()) continue
-            val token = cells[0].selectFirst("b")?.let { clean(it.text()) }
-            val raw = clean(cells[0].text())
+            val token = cells[0].selectFirst("b")?.let { withoutStar(clean(it.text())) }
+            val raw = withoutStar(clean(cells[0].text()))
             val name = when {
-                token != null && COURSE_TOKEN.containsMatchIn(token) -> clean(cells[0].text().replaceFirst(token, "")).ifBlank { token }
+                token != null && COURSE_TOKEN.containsMatchIn(token) -> withoutStar(clean(withoutStar(cells[0].text()).replaceFirst(token, ""))).ifBlank { token }
                 COURSE_TOKEN.containsMatchIn(raw) -> raw
                 else -> continue
             }
             val courseId = token?.takeIf { COURSE_TOKEN.containsMatchIn(it) } ?: name
             val average = cells.getOrNull(1)?.let { number(it.text()) }
-            val exams = detailByCourse[row].orEmpty().flatMap { examsFrom(it, name, courseId, average) }
-            grades += exams
+            val details = detailByCourse[row].orEmpty()
+            grades += details.flatMap { examsFrom(it, name, courseId, average) }
+            // One entry per star: the exam rows that carry one; the course level only when no exam row does.
+            val examStars = details.flatMap { starredExams(it, name, courseId) }
+            val courseStar = cellsHaveStar(cells) || details.any { detail -> detailHasLooseStar(detail) }
+            if (examStars.isNotEmpty()) stars += examStars
+            else if (courseStar) stars += UnreleasedGrade(courseId, name)
         }
     }
-    return grades
+    return GradesScan(grades, stars.distinct())
+}
+
+/** Exam rows of a nested table that show a `*` in their own cells. Same row rules as [examsFrom]. */
+private fun starredExams(detail: Element, course: String, courseId: String): List<UnreleasedGrade> {
+    val out = mutableListOf<UnreleasedGrade>()
+    for (row in detail.select("tr").filter { it.closestTable() == detail }) {
+        val cells = gradeCellTexts(row, detail)
+        if (cells.isEmpty()) continue
+        val first = cells[0]
+        if (first == "Prüfungsgruppe" || first == "Einzelprüfungen" || isSummaryGradeTitle(first) || first.startsWith("Aktueller Durchschnitt")) continue
+        val undated = cells.size == 4 && cells[0].isBlank() && cells[1].isNotBlank() && !DATE.containsMatchIn(cells[1]) &&
+            !isSummaryGradeTitle(cells[1]) && (number(cells[2]) != null || number(cells[3]) != null || '*' in cells[2] || '*' in cells[3])
+        val values = if (cells[0].isBlank() && !undated) cells.drop(1) else cells
+        if (values.any { isSummaryGradeTitle(it) } && !DATE.containsMatchIn(values.getOrElse(0) { "" })) continue
+        if (values.size < 2 || (!undated && !DATE.containsMatchIn(values[0]))) continue
+        if (!cellsHaveStar(ownCells(row, detail))) continue
+        out += UnreleasedGrade(courseId, course, values[1], if (DATE.containsMatchIn(values[0])) isoDate(values[0]) else "")
+    }
+    return out
+}
+
+/** A `*` in a nested row that is not an exam row (a summary or header row of the course's details). */
+private fun detailHasLooseStar(detail: Element): Boolean {
+    for (row in detail.select("tr").filter { it.closestTable() == detail }) {
+        val cells = gradeCellTexts(row, detail)
+        if (cells.isEmpty()) continue
+        val values = if (cells[0].isBlank()) cells.drop(1) else cells
+        val examRow = values.size >= 2 && DATE.containsMatchIn(values.getOrElse(0) { "" }) && !values.any { isSummaryGradeTitle(it) }
+        val undatedRow = cells.size == 4 && cells[0].isBlank() && cells[1].isNotBlank() && !DATE.containsMatchIn(cells[1]) && !isSummaryGradeTitle(cells[1])
+        if (examRow || undatedRow) continue
+        if (cellsHaveStar(ownCells(row, detail))) return true
+    }
+    return false
 }
 
 /** The rows of the Absenzen page. [readAbsenceStatement] also returns the quota. */
@@ -212,35 +274,56 @@ fun readExamsPage(html: String): PageRead<List<AgendaEvent>> {
 }
 
 /** Course rows on page 21311: name, average (`--` is empty), then Einzelprüfungen from the nested table. */
-fun parseSchulnetzCourseTable(html: String): List<SchoolGrade> {
-    if (html.isBlank()) return emptyList()
+fun parseSchulnetzCourseTable(html: String): List<SchoolGrade> = scanCourseTable(html).grades
+
+/** [parseSchulnetzCourseTable] with the `*` of the courses that have a grade that is not released yet. */
+fun scanCourseTable(html: String): GradesScan {
+    if (html.isBlank()) return GradesScan(emptyList(), emptyList())
     val doc = Jsoup.parse(html)
     val table = doc.select("table").firstOrNull { candidate ->
         val header = candidate.select("tr").firstOrNull { it.closestTable() == candidate }?.let { ownTexts(it, candidate).map { cell -> foldLabel(cell) } }.orEmpty()
         header.any { placeholderCourse(it) && (it.contains("kurs") || it.contains("fach")) } && header.any { it.contains("durchschnitt") }
-    } ?: return emptyList()
+    } ?: return GradesScan(emptyList(), emptyList())
     val grades = mutableListOf<SchoolGrade>()
+    val stars = mutableListOf<UnreleasedGrade>()
     var course = ""
     var courseId = ""
     var average: Double? = null
+    var courseStar = false
+    var examStars = mutableListOf<UnreleasedGrade>()
+    fun closeCourse() {
+        if (course.isNotBlank()) {
+            if (examStars.isNotEmpty()) stars += examStars else if (courseStar) stars += UnreleasedGrade(courseId, course)
+        }
+        courseStar = false
+        examStars = mutableListOf()
+    }
     for (row in table.select("tr").filter { it.closestTable() == table }) {
         val nested = row.selectFirst("table")
         if (nested != null) {
-            if (course.isNotBlank()) grades += examsFrom(nested, course, courseId, average)
+            if (course.isNotBlank()) {
+                grades += examsFrom(nested, course, courseId, average)
+                examStars += starredExams(nested, course, courseId)
+                if (detailHasLooseStar(nested)) courseStar = true
+            }
             continue
         }
         val cells = ownTexts(row, table)
-        val name = cells.firstOrNull().orEmpty()
+        val name = withoutStar(cells.firstOrNull().orEmpty())
         if (name.isBlank() || placeholderCourse(name) || name == "--" || row.selectFirst("th") != null) {
+            closeCourse()
             course = ""
             continue
         }
+        closeCourse()
         course = name
         courseId = name.substringBefore(' ').ifBlank { name }
         val avgText = cells.getOrNull(1).orEmpty()
         average = if (avgText.isBlank() || avgText == "--") null else number(avgText)
+        courseStar = cellsHaveStar(ownCells(row, table))
     }
-    return grades
+    closeCourse()
+    return GradesScan(grades, stars.distinct())
 }
 
 /** Rendered dhtmlx events on the Schülerplan or Prüfungsplan page. */
@@ -536,13 +619,25 @@ fun parseSchedulerNote(note: String): Pair<String, List<AgendaEvent>> {
     return url to events
 }
 
+private val SCHEDULER_EVENT = Regex("""(?is)<event\b([^>]*)>(.*?)</event>""")
+private val SCHEDULER_ID_ATTR = Regex("""\bid\s*=\s*["']([^"']+)["']""")
+private val SCHEDULER_FIELDS = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+private fun schedulerFieldRegex(name: String): Regex =
+    SCHEDULER_FIELDS.getOrPut(name) { Regex("""(?is)<$name\b[^>]*>(.*?)</$name>""") }
+
+/**
+ * Events of a scheduler answer. The id is the `<identity>` field, which is stable and unique (lessons `<n>_rv_-<n>`,
+ * exams `pru<n>`, appointments `trm<n>` or `w_<n>`). The `id` attribute is only the position in that one answer, so it
+ * is used only when an event has no identity (older answers, other schools).
+ */
 fun parseSchedulerXml(xml: String): List<AgendaEvent> {
     if (xml.isBlank() || !xml.contains("<event")) return emptyList()
-    return Regex("""(?is)<event\b([^>]*)>(.*?)</event>""").findAll(xml).mapNotNull { block ->
+    return SCHEDULER_EVENT.findAll(xml).mapNotNull { block ->
         val attrs = block.groupValues[1]
         val inner = block.groupValues[2]
         fun field(name: String): String {
-            val match = Regex("""(?is)<$name\b[^>]*>(.*?)</$name>""").find(inner) ?: return ""
+            val match = schedulerFieldRegex(name).find(inner) ?: return ""
             return decodeXmlText(cleanSchulnetzText(match.groupValues[1]))
         }
         val start = schedulerStamp(field("start_date"), field("vdatum"), field("vzeit"))
@@ -562,9 +657,9 @@ fun parseSchedulerXml(xml: String): List<AgendaEvent> {
         // On an exam the same field is the exam material, not a lesson mark. "none" is an empty mark.
         val material = if (canonicalEventType(kind) == "exam" && rawMark.isNotBlank() && !rawMark.equals("none", true) && !rawMark.matches(Regex("""(?i)keine(?:\s+markierung)?"""))) rawMark else ""
         val comment = if (note.isNotBlank() && material.isNotBlank() && note != material) "$note · $material" else note.ifBlank { material }
-        val idAttr = Regex("""\bid\s*=\s*["']([^"']+)["']""").find(attrs)?.groupValues?.get(1).orEmpty()
+        val idAttr = SCHEDULER_ID_ATTR.find(attrs)?.groupValues?.get(1).orEmpty()
         AgendaEvent(
-            id = idAttr.ifBlank { field("identity") }.ifBlank { stableId("sched", start, text, course) },
+            id = field("identity").ifBlank { idAttr }.ifBlank { stableId("sched", start, text, course) },
             start = schedulerTime(start),
             end = schedulerTime(end),
             text = text,
@@ -723,8 +818,11 @@ private fun ownTexts(row: Element, table: Element): List<String> = ownCells(row,
 private fun gradeCellTexts(row: Element, table: Element): List<String> = ownCells(row, table).map { cell ->
     val copy = cell.clone()
     copy.select(".mdl-tooltip").remove()
-    clean(copy.text())
+    withoutStar(clean(copy.text()))
 }
+
+/** The unreleased star is a marker, never part of a name, title or mark: ids and values stay what they were without it. */
+private fun withoutStar(text: String): String = if ('*' in text) clean(text.replace(Regex("""\s*\*+\s*"""), " ")) else text
 
 private fun Element.closestTable(): Element? {
     var node: Element? = this

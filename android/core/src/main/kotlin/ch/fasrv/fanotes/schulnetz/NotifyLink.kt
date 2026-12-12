@@ -73,6 +73,8 @@ fun notifyKindOf(category: String, id: String = "", title: String = ""): String 
     category == "settings" || id == "push-test" || title.contains("Testbenachrichtigung") -> "settings"
     id == "schulnetz-login-required" || id.startsWith("reauth:") -> "home"
     category == "deadline" -> "deadline"
+    // A grade entered but not released yet is not a mark: it opens its course, never the reveal.
+    category == "grade" && id.startsWith("unreleased:") -> "unreleased"
     else -> category
 }
 
@@ -162,9 +164,9 @@ fun changeFromObj(obj: ch.fasrv.fanotes.json.JsonValue.Obj): SchulnetzChange? {
 fun groupGradeChanges(changes: List<SchulnetzChange>): List<SchulnetzChange> {
     val probes = changes.filter { isNotificationProbe(it.id) }
     val ordinary = changes.filter { !isNotificationProbe(it.id) }
-    val grades = ordinary.filter { it.category == "grade" }
+    val grades = ordinary.filter { it.category == "grade" && !isUnreleasedChange(it) }
     if (grades.size <= 1) return changes
-    val rest = ordinary.filter { it.category != "grade" }
+    val rest = ordinary.filter { it.category != "grade" || isUnreleasedChange(it) }
     val ids = grades.flatMap { it.linkIds() }.filter { it.isNotBlank() }.distinct()
     val grouped = SchulnetzChange(
         id = "grades:${ids.sorted().joinToString(",")}",
@@ -187,6 +189,7 @@ fun routeNotify(link: NotifyLink, snapshot: SchulnetzSnapshot, zone: ZoneId = Zo
         "home" -> NotifyRoute(tab = "Heute", section = "Menu")
         "commute" -> NotifyRoute(tab = "Heute", section = "Pendeln", highlightIds = link.ids)
         "grade" -> routeGrades(link, snapshot)
+        "unreleased" -> NotifyRoute(tab = "Noten", section = "Menu", courseId = link.courseId)
         "timetable" -> routeLesson(link, snapshot, zone)
         "exam" -> routeExam(link, snapshot, zone)
         "deadline", "absence" -> routeAbsence(link, snapshot)

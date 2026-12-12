@@ -12,7 +12,6 @@ import ch.fasrv.fanotes.schulnetz.isExamLike
 import ch.fasrv.fanotes.schulnetz.isLesson
 import ch.fasrv.fanotes.schulnetz.lessonWeekCoverage
 import ch.fasrv.fanotes.schulnetz.parseTerminliste
-import ch.fasrv.fanotes.schulnetz.terminlisteTotal
 import ch.fasrv.fanotes.schulnetz.upcomingLessons
 import ch.fasrv.fanotes.schulnetz.upcomingTimetableUnread
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
@@ -53,6 +52,19 @@ class TimetableWeeksFetchTest {
             .joinToString("") { """<a href="index.php?pageid=$it&amp;id=$sessionId&amp;transid=d1e2f3">Seite $it</a>""" } +
         "</body></html>"
 
+    /** The answer for the asked range: every week from its first Monday to [max] (exclusive) that is no holiday, plus a one-day appointment. */
+    private fun lessonsRange(min: LocalDate, max: LocalDate, reusedIds: Boolean): String = buildString {
+        append("<data>")
+        var monday = min.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+        while (monday.isBefore(max)) {
+            if (monday.toString() !in holidays) append(lessons(monday, reusedIds).removePrefix("<data>").removeSuffix("</data>"))
+            monday = monday.plusWeeks(1)
+        }
+        if (!min.isAfter(LocalDate.parse("2026-11-20")) && max.isAfter(LocalDate.parse("2026-11-21")))
+            append("""<event id="3"><start_date>2026-11-20 00:00:00</start_date><end_date>2026-11-21 00:00:00</end_date><text>Wandertag</text><event_type>5_trm</event_type><identity>trm501</identity><kommentar>Treffpunkt Bahnhof</kommentar></event>""")
+        append("</data>")
+    }
+
     /** [reusedIds]: ids 1..15 every week, the way the real scheduler numbers a week's lessons. */
     private fun lessons(monday: LocalDate, reusedIds: Boolean = false): String = buildString {
         append("<data>")
@@ -64,7 +76,7 @@ class TimetableWeeksFetchTest {
         append("</data>")
     }
 
-    private fun exam(monday: LocalDate): String = if (monday.toString() != "2026-11-16") empty else
+    private fun exam(min: LocalDate, max: LocalDate): String = if (min.isAfter(LocalDate.parse("2026-11-18")) || !max.isAfter(LocalDate.parse("2026-11-18"))) empty else
         """<data><event id="P1"><start_date>2026-11-18 10:15</start_date><end_date>2026-11-18 11:00</end_date><text>Biologie</text><zimmerkuerzel>B04</zimmerkuerzel><event_type>1_pru</event_type></event></data>"""
 
     private class Recorder(val requests: MutableList<String> = mutableListOf(), val traces: MutableList<String> = mutableListOf())
@@ -83,12 +95,13 @@ class TimetableWeeksFetchTest {
             val q = query(url)
             val body = when {
                 url.contains("scheduler_processor.php") -> {
-                    val monday = LocalDate.parse(q.getValue("min_date"))
+                    val min = LocalDate.parse(q.getValue("min_date"))
+                    val max = LocalDate.parse(q.getValue("max_date"))
                     when {
                         !schedulerWorks -> empty
                         // answersWeek: a scheduler that ignores the requested range.
-                        q["pageid"] == "22202" && q["transid"] == "a1b2c3" -> if (monday.toString() in holidays) empty else lessons(answersWeek ?: monday, reusedIds)
-                        q["pageid"] == "21312" && q["transid"] == "b2c3d4" -> exam(monday)
+                        q["pageid"] == "22202" && q["transid"] == "a1b2c3" -> if (answersWeek != null) lessons(answersWeek, reusedIds) else lessonsRange(min, max, reusedIds)
+                        q["pageid"] == "21312" && q["transid"] == "b2c3d4" -> exam(min, max)
                         else -> empty
                     }
                 }
@@ -119,6 +132,11 @@ class TimetableWeeksFetchTest {
         val scheduler = recorder.requests.filter { it.contains("scheduler_processor.php") }
         val lessonCalls = scheduler.filter { query(it)["pageid"] == "22202" }
         val examCalls = scheduler.filter { query(it)["pageid"] == "21312" }
+        // One request for the school year (and one exam plan request), not one per week.
+        assertEquals(1, lessonCalls.size)
+        assertEquals(1, examCalls.size)
+        assertEquals("2026-08-01", query(lessonCalls.single())["min_date"])
+        assertEquals("2027-08-01", query(lessonCalls.single())["max_date"])
         assertTrue(lessonCalls.isNotEmpty())
         assertTrue("timetable weeks use the transid 22202 printed", lessonCalls.all { query(it)["transid"] == "a1b2c3" })
         assertTrue("exam weeks use the transid 21312 printed", examCalls.all { query(it)["transid"] == "b2c3d4" })
@@ -133,13 +151,18 @@ class TimetableWeeksFetchTest {
         assertTrue("2026-12-21" in snapshot.weekRead)
         assertTrue("2026-12-21" !in taught)
         assertTrue(snapshot.exams.any { it.start.startsWith("2026-11-18") && it.isExamLike() })
-        // The Terminliste's first page only: paging (sRow) and "show all" (numRows) are saved as table preferences.
-        assertTrue(recorder.requests.none { it.contains("numRows") || it.contains("sRow") })
-        assertTrue(snapshot.events.any { !it.isLesson() })
+        // The Terminliste is not read: its paging is saved as a table preference and sticky. The appointments are the 5_trm entries.
+        assertTrue(recorder.requests.none { it.contains("numRows") || it.contains("sRow") || it.contains("pageid=22108") })
+        val wandertag = snapshot.events.single { !it.isLesson() && !it.isExamLike() }
+        assertEquals("trm501", wandertag.id)
+        assertEquals("2026-11-20", wandertag.start)
+        assertEquals("2026-11-20", wandertag.end)
+        assertEquals("Treffpunkt Bahnhof", wandertag.comment)
+        assertEquals("2026-11-06T17:00:00Z", snapshot.termineFetchedAt)
         // Pages in order: no Agenda, the timetable last and right before its weeks (no second visit), then the exam
         // plan again for the transid its weeks need.
         val pages = recorder.requests.filter { it.contains("/index.php?") }.map { query(it)["pageid"] }
-        assertEquals(listOf("1", "21311", "21111", "21411", "22108", "21312", "22202", "21312"), pages)
+        assertEquals(listOf("1", "21311", "21111", "21411", "21312", "22202", "21312"), pages)
         val planAt = recorder.requests.indexOfFirst { it.contains("/index.php?") && query(it)["pageid"] == "22202" }
         assertTrue(recorder.requests[planAt + 1].contains("scheduler_processor.php"))
 
@@ -185,30 +208,24 @@ class TimetableWeeksFetchTest {
         assertTrue(requests.any { it.contains("pageid=22202") })
     }
 
-    @Test fun appointmentsBeyondTheFirstListPageKeepTheirStoredValue() {
-        // "Tabellenzeilen pro Seite" cuts the list: this page shows 25 of 40 rows and links to the next one.
-        val page = fixture("terminliste.html")
-        assertEquals(40, terminlisteTotal(page))
-        val shown = parseTerminliste(page)
-        assertEquals(25, shown.size)
+    @Test fun theSchoolYearAnswerReplacesStoredAppointmentsInsideItAndKeepsTheOthers() {
+        val shown = parseTerminliste(fixture("terminliste.html"))
         fun stored(id: String, start: String, title: String) = shown.first().copy(id = id, start = start, end = start, text = title, courseName = title, timetableText = title, room = "Aula")
-        val lastShown = shown.mapNotNull { eventDate(eventDay(it)) }.max()
-        val beyond = listOf(
-            stored("term-later-1", "${lastShown.plusDays(1)}T18:30:00", "Laternenfest"),
-            stored("term-later-2", lastShown.plusDays(60).toString(), "Drachenrennen"),
-        )
-        // One row of the page is stored with an old room: the page's value replaces it.
-        val previous = SchulnetzSnapshot(fetchedAt = "2026-11-05T12:00:00Z", events = beyond + shown.first().copy(room = "alter Raum"))
+        val previous = SchulnetzSnapshot(fetchedAt = "2026-11-05T12:00:00Z", events = listOf(
+            stored("term-old-1", "2026-11-20", "Wandertag"),
+            stored("term-old-2", "2026-12-01", "Gestrichen"),
+            stored("term-before", "2026-07-20", "Davor"),
+            stored("term-after", "2027-08-20", "Danach"),
+        ))
         val recorder = Recorder()
         val snapshot = read(recorder, previous = previous)
-        assertTrue(recorder.requests.none { it.contains("sRow") || it.contains("numRows") })
-        for (event in beyond) assertEquals(event, snapshot.events.single { it.id == event.id })
-        assertEquals(shown.first().room, snapshot.events.single { it.id == shown.first().id }.room)
-        assertEquals("the page's rows and the two stored ones", 27, snapshot.events.count { !it.isLesson() && !it.isExamLike() })
-        // And none of it is news about an appointment that went away.
-        val changes = diffSnapshots(previous, snapshot, today = today)
-        assertTrue(changes.toString(), changes.none { change -> beyond.any { it.text in change.title || it.text in change.body } })
-        assertTrue(changes.none { it.title.contains("entf", ignoreCase = true) || it.title.contains("fällt aus") })
+        assertTrue(recorder.requests.none { it.contains("pageid=22108") })
+        val appointments = snapshot.events.filter { !it.isLesson() && !it.isExamLike() }.map { it.id }.toSet()
+        assertEquals(setOf("trm501", "term-before", "term-after"), appointments)
+        // An answer that could not be used leaves every stored appointment as it was.
+        val broken = read(Recorder(), schedulerWorks = false, previous = previous)
+        assertEquals(previous.events.map { it.id }.toSet(), broken.events.filter { !it.isLesson() }.map { it.id }.toSet())
+        assertEquals("", broken.termineFetchedAt)
     }
 
     @Test fun aBareEmptyAnswerNeverMarksAWeekAsChecked() {
@@ -226,7 +243,7 @@ class TimetableWeeksFetchTest {
         // 40 minutes later the unread weeks are asked again instead of waiting a day, and fill in.
         val again = Recorder()
         val later = read(again, schedulerWorks = true, previous = snapshot, at = "2026-11-06T17:40:00Z")
-        assertTrue(again.requests.any { it.contains("scheduler_processor.php") && it.contains("min_date=2026-11-23") })
+        assertTrue(again.requests.any { it.contains("scheduler_processor.php") })
         assertTrue(later.events.any { it.isLesson() && it.start.startsWith("2026-11-23") })
         assertTrue("2026-11-23" in later.weekRead)
     }

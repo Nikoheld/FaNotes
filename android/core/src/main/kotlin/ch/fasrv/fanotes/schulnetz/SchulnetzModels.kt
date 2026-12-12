@@ -87,6 +87,17 @@ fun SchoolGrade.isSummaryGrade(): Boolean = isSummaryGradeTitle(title)
 
 fun List<SchoolGrade>.withoutSummaryGrades(): List<SchoolGrade> = filterNot { it.isSummaryGrade() }
 
+/**
+ * A `*` on the grades page: this course has a grade that is not released yet (the mark itself is not on the page).
+ * [title] and [date] (YYYY-MM-DD) are blank when the star sits at the course or its average, else they are the exam's.
+ */
+data class UnreleasedGrade(
+    val courseId: String,
+    val course: String,
+    val title: String = "",
+    val date: String = "",
+)
+
 data class AgendaEvent(
     val id: String,
     val start: String,
@@ -271,6 +282,16 @@ data class SchulnetzSnapshot(
      * type was read (or switched on and back off). Only a read of page 22202 sets it; other reads keep it.
      */
     val hiddenTypes: List<String> = emptyList(),
+    /**
+     * ISO time a good school-year read replaced the appointments ([events] that are not lessons or exams); blank when
+     * none did. Of two copies the one with the newer value wins its appointments, also when empty.
+     */
+    val termineFetchedAt: String = "",
+    /**
+     * Unreleased grades (`*`), travelling with [grades]. null = the copy carries no such list (older app or server:
+     * a baseline, never news); an empty list is a real "none".
+     */
+    val unreleasedGrades: List<UnreleasedGrade>? = null,
 )
 
 /** 2: marks with an info tooltip and rows still waiting for a mark are read. */
@@ -772,8 +793,19 @@ fun schoolWeek(anchor: LocalDate, includeWeekend: Boolean = false): List<LocalDa
 fun eventsOn(events: List<AgendaEvent>, day: LocalDate, zone: ZoneId = ZoneId.of("Europe/Zurich")): List<AgendaEvent> =
     events.filter { event ->
         val start = event.startsAt(zone) ?: return@filter false
-        start.atZone(zone).toLocalDate() == day
+        val first = start.atZone(zone).toLocalDate()
+        first == day || (day.isAfter(first) && !day.isAfter(appointmentLastDay(event, first)))
     }.sortedBy { it.startsAt(zone) ?: Instant.EPOCH }
+
+/**
+ * The last day of a multi-day appointment: its end is a day without a clock (the school-year list stores all-day
+ * entries so). Lessons, exams and timed appointments belong to their start day only.
+ */
+fun appointmentLastDay(event: AgendaEvent, first: LocalDate): LocalDate {
+    if (event.isLesson() || event.isExamLike() || event.end.isBlank() || schulnetzClock(event.end).isNotBlank()) return first
+    val last = eventDate(eventDayKey(event.end)) ?: return first
+    return if (last.isAfter(first)) minOf(last, first.plusDays(60)) else first
+}
 
 /** One pass over the timetable. Heute and Planer used to repeat this for every day on the main thread. */
 fun eventsByLocalDay(events: List<AgendaEvent>, zone: ZoneId = ZoneId.of("Europe/Zurich")): Map<LocalDate, List<AgendaEvent>> {
@@ -781,7 +813,13 @@ fun eventsByLocalDay(events: List<AgendaEvent>, zone: ZoneId = ZoneId.of("Europe
     val buckets = LinkedHashMap<LocalDate, MutableList<Pair<AgendaEvent, Instant>>>()
     for (event in events) {
         val start = event.startsAt(zone) ?: continue
-        buckets.getOrPut(start.atZone(zone).toLocalDate()) { ArrayList() }.add(event to start)
+        val first = start.atZone(zone).toLocalDate()
+        var day = first
+        val last = appointmentLastDay(event, first)
+        while (!day.isAfter(last)) {
+            buckets.getOrPut(day) { ArrayList() }.add(event to start)
+            day = day.plusDays(1)
+        }
     }
     return buckets.mapValues { (_, rows) ->
         rows.sortBy { it.second }

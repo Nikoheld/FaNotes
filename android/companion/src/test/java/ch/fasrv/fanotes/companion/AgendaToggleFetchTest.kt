@@ -66,7 +66,7 @@ class AgendaToggleFetchTest {
             lastPage = pageId
             lastTransid = transid
             pages += pageId
-            val menu = listOf("1", "21311", "21111", "21411", "22108", "21312", "22202")
+            val menu = listOf("1", "21311", "21111", "21411", "21312", "22202")
                 .joinToString("") { """<a href="index.php?pageid=$it&amp;id=$sessionId&amp;transid=$transid">Seite $it</a>""" }
             val plan = if (pageId != "22202") "" else agenda.entries.joinToString("") { toggleLink(it.key, it.value, transid) } +
                 toggleLink("3_haa", false, transid) +
@@ -99,6 +99,7 @@ class AgendaToggleFetchTest {
         }
 
         /** The app is killed at this call: nothing after it happens, not even a finally block's requests. */
+        var rangeAsks = 0
         var killedAt: (String) -> Boolean = { false }
         var killed = false
         /** Pages that no longer load (a lost session answers loginto mode 5). */
@@ -112,9 +113,14 @@ class AgendaToggleFetchTest {
             if (sessionLost(url)) return@loader LoadedPage(url, "$root/loginto.php?&mode=5&lang=de", 200, "<html><body>Inaktivitätslimit überschritten. Sie wurden abgemeldet.</body></html>")
             val body = when {
                 url.contains("scheduler_processor.php") -> {
+                    val monday = LocalDate.parse(q.getValue("min_date"))
+                    // A range request is answered with a cut-off body: the read falls back to one request per week, which is what these tests watch.
+                    if (java.time.temporal.ChronoUnit.DAYS.between(monday, LocalDate.parse(q.getValue("max_date"))) > 7) {
+                        if (q["pageid"] == "22202") rangeAsks += 1
+                        return@loader LoadedPage(url, url, 200, "<?xml version='1.0' encoding='utf-8' ?><data>")
+                    }
                     if (q["pageid"] == "22202") onLessonWeek(++lessonWeeksAsked)
                     val fresh = q["pageid"] == lastPage && q["transid"] == lastTransid
-                    val monday = LocalDate.parse(q.getValue("min_date"))
                     if (fresh && q["pageid"] == "22202") week(monday) else if (fresh && q["pageid"] == "21312") examWeek(monday) else empty
                 }
                 else -> page(q["pageid"].orEmpty())
@@ -164,7 +170,7 @@ class AgendaToggleFetchTest {
                 restoreAgenda = pending.codes(), agendaPending = { if (killed) false else pending.store(it) })
         }
 
-        fun lessonCalls() = calls.filter { it.contains("scheduler_processor.php") && query(it)["pageid"] == "22202" }
+        fun lessonCalls() = calls.filter { it.contains("scheduler_processor.php") && query(it)["pageid"] == "22202" && java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(query(it)["min_date"]), LocalDate.parse(query(it)["max_date"])) <= 7 }
         fun loaderSawEventtype() = loaderCalls.any { it.contains("eventtype", ignoreCase = true) }
     }
 
@@ -191,7 +197,7 @@ class AgendaToggleFetchTest {
         val off = school.calls.indexOfLast { it.contains("eventtype") }
         val between = school.calls.subList(on, off).filter { it.contains("scheduler_processor.php") && it.contains("pageid=22202") }
         assertTrue(between.isNotEmpty())
-        assertEquals(school.lessonCalls().size, between.size)
+        assertEquals("the year request and the weeks of the fallback", school.lessonCalls().size + school.rangeAsks, between.size)
         assertEquals(1, between.map { URI(it).rawQuery.split('&').first { p -> p.startsWith("transid=") } }.toSet().size)
         assertTrue(bundle.snapshot.events.any { it.id == "L1" && it.isLesson() })
         assertEquals(emptyList<String>(), bundle.snapshot.hiddenTypes)

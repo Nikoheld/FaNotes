@@ -75,7 +75,6 @@ import ch.fasrv.fanotes.schulnetz.parseSchedulerNote
 import ch.fasrv.fanotes.schulnetz.parseRenderedTimetable
 import ch.fasrv.fanotes.schulnetz.parseStartAppointments
 import ch.fasrv.fanotes.schulnetz.parseStartRecentGrades
-import ch.fasrv.fanotes.schulnetz.parseTerminliste
 import ch.fasrv.fanotes.schulnetz.parseTimetableHtml
 import ch.fasrv.fanotes.schulnetz.parseKontoauszug
 import ch.fasrv.fanotes.schulnetz.parseKontoSaldo
@@ -88,7 +87,8 @@ import ch.fasrv.fanotes.schulnetz.readExamsPage
 import ch.fasrv.fanotes.schulnetz.dedupeExams
 import ch.fasrv.fanotes.schulnetz.withOwnExams
 import ch.fasrv.fanotes.schulnetz.readGradesPage
-import ch.fasrv.fanotes.schulnetz.readTerminliste
+import ch.fasrv.fanotes.schulnetz.scanGradesPageAny
+import ch.fasrv.fanotes.schulnetz.eventDate
 import ch.fasrv.fanotes.schulnetz.refreshTokenForm
 import ch.fasrv.fanotes.schulnetz.schedulerUrl
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
@@ -116,6 +116,19 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+
+/** Seconds the parse of a school-year answer (about 2 MB of XML) may take off the main thread; a week answer gets 8. */
+internal const val RANGE_PARSE_SECONDS = 30L
+
+/** A usable range answer, grouped by week. [year]: the whole school year (it also holds the appointments). */
+internal class RangeLessons(
+    val year: Boolean,
+    val span: WeekSpan,
+    val weeks: Map<java.time.LocalDate, List<ch.fasrv.fanotes.schulnetz.AgendaEvent>>,
+    val emptyWeeks: Set<java.time.LocalDate>,
+    val currentEmpty: Boolean,
+    val termine: List<ch.fasrv.fanotes.schulnetz.AgendaEvent>?,
+)
 
 class SchulnetzHttpException(val status: Int, message: String) : Exception(message)
 
@@ -383,7 +396,8 @@ class SchulnetzClient(
             if (name == "stundenplan") planNote = page.note
             if (page.body.isNotBlank()) {
                 debug = page.body
-                captured[name] = page.body
+                // A school-year timetable answer is about 2 MB: the diagnostic capture keeps its start only.
+                captured[name] = if (page.body.length > 400_000) page.body.take(400_000) else page.body
                 if (!page.body.trimStart().startsWith("<?xml")) trace("markup $name tables=${tableCount(page.body)}")
             }
             trace("page $name")
@@ -458,12 +472,13 @@ class SchulnetzClient(
         val pages = linkedMapOf<String, String>()
         pages["1"] = if ("1" in skipPages && id.isNotBlank() && transid.isNotBlank()) "" else get(startPageUrl(root, id, transid, signedOut), "start", "1")
         // The timetable page comes last, right before its weeks: the scheduler only accepts the transid of the page
-        // opened last. The Agenda (21200) was read only for its links, the Terminliste only page by page: both gone.
+        // opened last. The Agenda (21200) was read only for its links, and the Terminliste (22108) is not read any more:
+        // its paging is sticky (the last page opened, old rows with "Vergangene Termine anzeigen"), the appointments are
+        // the 5_trm entries of the school-year timetable answer.
         val order = listOf(
             "21311" to "noten",
             "21111" to "absenzen",
             "21411" to "konto",
-            "22108" to "termine",
             "21312" to "pruefungen",
             "22202" to "stundenplan",
         ).filter { it.first !in skipPages }
@@ -485,15 +500,11 @@ class SchulnetzClient(
         val grades = readGradesPage(pages["21311"].orEmpty())
         val absences = readAbsenceStatement(pages["21111"].orEmpty())
         val exams = readExamsPage(pages["21312"].orEmpty())
-        // Only the first Terminliste page: its paging (sRow) and "show all" (numRows) links are saved as the user's
-        // table preferences in schulNetz, so they are never followed.
-        trace("termine rows=${parseTerminliste(pages["22108"].orEmpty()).size} $context")
-        val terminePages = listOf(pages["22108"].orEmpty())
-        val termine = readTerminliste(terminePages.joinToString("\n"))
+        // The `*` of a grade that is not released yet is read from the same page, only when its grades were read.
+        val gradesScan = if (grades.error == null && !pages["21311"].isNullOrBlank()) scanGradesPageAny(pages["21311"].orEmpty()).takeIf { it.grades.isNotEmpty() } else null
         grades.error?.let { errors += it }
         absences.error?.let { errors += it }
         exams.error?.let { errors += it }
-        termine.error?.let { errors += it }
         val planHtml = pages["22202"].orEmpty()
         // The semester Schulnetz offers (createGridView from/to and the other markers); Prüfungsplan has the same range.
         val htmlSpan = parseWeekSpan(planHtml) ?: parseWeekSpan(pages["21312"].orEmpty())
@@ -526,7 +537,7 @@ class SchulnetzClient(
         val parseStarted = System.nanoTime()
         trace("parse stundenplan begin mainThread=$callerMain bytes=${planHtml.length} tables=${tableCount(planHtml)} weeksRequested=${plan.fetch.size} $context")
         trace("scheduler source=${if (discovered != null) "page" else "built"} weeks=${plan.fetch.size} ical=${plan.fetchIcal} domEvents=${fromPlan.second.size}")
-        fun <T> offMain(label: String, block: () -> T): T? {
+        fun <T> offMain(label: String, seconds: Long = 8, block: () -> T): T? {
             if (callerMain) {
                 parseFailed = true
                 trace("parse $label skipped reason=main-thread $context")
@@ -534,11 +545,11 @@ class SchulnetzClient(
             }
             val future = timetableParse.submit(Callable<T> { block() })
             return try {
-                future.get(8, TimeUnit.SECONDS)
+                future.get(seconds, TimeUnit.SECONDS)
             } catch (timeout: TimeoutException) {
                 future.cancel(true)
                 parseFailed = true
-                trace("parse $label timeout durationMs=8000 mainThread=false $context")
+                trace("parse $label timeout durationMs=${seconds * 1000} mainThread=false $context")
                 null
             } catch (error: Exception) {
                 val cause = (error as? java.util.concurrent.ExecutionException)?.cause ?: error
@@ -556,6 +567,11 @@ class SchulnetzClient(
         var schedulerGaveLessons = false
         val examStamps = previous?.examWeekFetched.orEmpty().toMutableMap()
         val examEmpty = mutableListOf<String>()
+        // One request for the school year (or, when only near weeks are due, for them) instead of one per week.
+        var rangeLessonsUsed = false
+        var yearMode = false
+        var rangeTermine: List<ch.fasrv.fanotes.schulnetz.AgendaEvent>? = null
+        var rangeSpanUsed: WeekSpan? = null
         var examSchedulerAnswered = false
         /** The timetable is hidden in schulNetz and was not switched on: no lesson week is read, replaced or stamped. */
         var lessonsUnread = false
@@ -573,6 +589,91 @@ class SchulnetzClient(
         var switchedBack = false
         /** One plain look at 22202 for [hiddenMeanwhile]; null when this read has no usable page. */
         var lookAgain: (() -> Unit)? = null
+        val spanWeekKeys: Set<String>? = knownSpan?.let { span -> mondaysBetween(span.start, span.end).mapTo(HashSet()) { it.toString() } }
+        /** The request for the due weeks: the school year when a far week is due, else just the near weeks in one answer. */
+        fun rangeFor(fetchWeeks: List<java.time.LocalDate>): Pair<Boolean, WeekSpan> {
+            val current = weekMonday(today)
+            val far = fetchWeeks.any { Math.abs(java.time.temporal.ChronoUnit.DAYS.between(current, it)) / 7 > 1 }
+            return if (far) true to ch.fasrv.fanotes.schulnetz.schoolYearRange(today, knownSpan ?: planSpan)
+            else false to WeekSpan(fetchWeeks.min(), fetchWeeks.max().plusDays(6))
+        }
+        /** A week outside the page's semester span is never stamped (the next semester is not published). */
+        fun spanStampable(monday: java.time.LocalDate, year: Boolean) = !year || spanWeekKeys == null || monday.toString() in spanWeekKeys
+        /** An empty week proves a free week only inside the span (a near read has no further weeks than the planned ones). */
+        fun provableEmpty(monday: java.time.LocalDate, year: Boolean) = !year || (spanWeekKeys != null && monday.toString() in spanWeekKeys)
+        /**
+         * One lesson request for [fetchWeeks]. null (the weeks are then read one by one, as before) when the answer is not
+         * usable: HTTP error, no closing </data>, no lessons although the weeks are asked for, or a parse that took too long.
+         * Nothing stored is touched from here.
+         */
+        fun readRangeLessons(fetchWeeks: List<java.time.LocalDate>, lessonTransid: String): RangeLessons? {
+            val (year, range) = rangeFor(fetchWeeks)
+            val mondays = mondaysBetween(range.start, range.end)
+            val covered = mondays.mapTo(HashSet()) { it.toString() }
+            val errorsBefore = errors.size
+            val body = get(schedulerUrl(root, id, lessonTransid, today.toString(), range.start.toString(), range.end.plusDays(1).toString()), "scheduler", "scheduler")
+            val complete = ch.fasrv.fanotes.schulnetz.rangeAnswerComplete(body)
+            val failedBefore = parseFailed
+            val parsed = if (complete && schedulerWeekLoaded(body)) offMain("scheduler-xml", RANGE_PARSE_SECONDS) { parseSchedulerXml(body) } else null
+            val inRange = parsed?.filter { weekMondayKey(it.start) in covered }.orEmpty()
+            val lessonCount = inRange.count { it.isLesson() }
+            trace("scheduler range=${if (year) "year" else "near"} weeks=${mondays.size} bytes=${body.length} complete=$complete events=${parsed?.size ?: -1} inRange=${inRange.size} lessons=$lessonCount $context")
+            if (parsed == null || lessonCount == 0) {
+                // The weeks are asked one by one next: a failure of this request is not a failure of the read.
+                if (oauthPage == null && !sawSessionProblem) {
+                    while (errors.size > errorsBefore) errors.removeAt(errors.size - 1)
+                    if (!failedBefore) parseFailed = false
+                }
+                return null
+            }
+            val byWeek = inRange.groupBy { weekMondayKey(it.start) }
+            val weeks = linkedMapOf<java.time.LocalDate, List<ch.fasrv.fanotes.schulnetz.AgendaEvent>>()
+            val empty = linkedSetOf<java.time.LocalDate>()
+            var currentEmpty = false
+            for (monday in mondays) {
+                val found = byWeek[monday.toString()]
+                if (!found.isNullOrEmpty()) { weeks[monday] = found; continue }
+                if (!provableEmpty(monday, year)) continue
+                if (monday == weekMonday(today)) currentEmpty = true else empty += monday
+            }
+            val termine = if (year) ch.fasrv.fanotes.schulnetz.termineFromRange(parsed.filter { event ->
+                eventDate(event.start)?.let { !it.isBefore(range.start) && !it.isAfter(range.end) } == true
+            }) else null
+            return RangeLessons(year, range, weeks, empty, currentEmpty, termine)
+        }
+        /** The exam plan for [fetchWeeks] in one request. True when its answer was complete and read; the weeks are then not asked one by one. */
+        fun readRangeExams(fetchWeeks: List<java.time.LocalDate>, examTransid: String): Boolean {
+            val (year, range) = rangeFor(fetchWeeks)
+            val mondays = mondaysBetween(range.start, range.end)
+            val covered = mondays.mapTo(HashSet()) { it.toString() }
+            val errorsBefore = errors.size
+            val body = get(examSchedulerUrl(root, id, examTransid, today.toString(), range.start.toString(), range.end.plusDays(1).toString()), "pruefungen-xml", "21312")
+            val complete = ch.fasrv.fanotes.schulnetz.rangeAnswerComplete(body)
+            val failedBefore = parseFailed
+            val parsed = if (!complete) null else if (!schedulerWeekLoaded(body)) emptyList() else offMain("exam-xml", RANGE_PARSE_SECONDS) {
+                parseSchedulerXml(body).map { event -> event.copy(eventType = if (event.eventType.isBlank() || event.eventType == "lesson") "exam" else event.eventType) }
+            }
+            trace("pruefungen range=${if (year) "year" else "near"} weeks=${mondays.size} bytes=${body.length} complete=$complete events=${parsed?.size ?: -1} $context")
+            if (parsed == null) {
+                if (oauthPage == null && !sawSessionProblem) {
+                    while (errors.size > errorsBefore) errors.removeAt(errors.size - 1)
+                    if (!failedBefore) parseFailed = false
+                }
+                return false
+            }
+            val byWeek = parsed.filter { weekMondayKey(it.start) in covered }.groupBy { weekMondayKey(it.start) }
+            for (monday in mondays) {
+                val found = byWeek[monday.toString()]
+                if (!found.isNullOrEmpty()) {
+                    examWeeks[monday] = found
+                    if (spanStampable(monday, year)) examStamps[monday.toString()] = fetchedNow
+                    examSchedulerAnswered = true
+                } else if (provableEmpty(monday, year) && previous?.exams.orEmpty().none { weekMondayKey(it.start) == monday.toString() }) {
+                    examEmpty += monday.toString()
+                }
+            }
+            return true
+        }
         if (canFetch && !callerMain) {
             // Schulnetz mints a new transid with every page and prints it into that page's links and
             // its own scheduler call (loadStundenplanReal). The scheduler answers only with that fresh
@@ -684,7 +785,21 @@ class SchulnetzClient(
                 if (toggled) lessonTransid = schedulerTransid(latestPlan, "22202") ?: transid
                 lessonsUnread = "0_stp" in unreadHidden
                 if (lessonsUnread && plan.fetch.isNotEmpty()) trace("hidden types=0_stp lessons kept $context")
-                for (monday in if (lessonsUnread) emptyList() else plan.fetch) {
+                if (!lessonsUnread && plan.fetch.isNotEmpty() && oauthPage == null && !sawSessionProblem && !parseFailed) {
+                    val attempt = readRangeLessons(plan.fetch, lessonTransid)
+                    if (attempt != null) {
+                        rangeLessonsUsed = true
+                        yearMode = attempt.year
+                        rangeSpanUsed = attempt.span
+                        for ((monday, events) in attempt.weeks) lessonWeeks[monday] = events
+                        checkedEmpty += attempt.emptyWeeks
+                        currentEmptyUsable = attempt.currentEmpty
+                        schedulerGaveLessons = true
+                        // The appointments of the school year, unless their type was not readable in this read.
+                        if (attempt.year && "5_trm" !in unreadHidden) rangeTermine = attempt.termine
+                    }
+                }
+                for (monday in if (lessonsUnread || rangeLessonsUsed) emptyList() else plan.fetch) {
                     if (oauthPage != null || sawSessionProblem || parseFailed) break
                     val max = monday.plusDays(7)
                     val curr = if (monday == weekMonday(today)) today.toString() else monday.toString()
@@ -764,7 +879,11 @@ class SchulnetzClient(
             // Only a read that scanned the weeks says which types it could not see; otherwise the stored value stays.
             if (plan.fetch.isNotEmpty()) hiddenRead = (unreadHidden + if (lessonsUnread) setOf("0_stp") else emptySet()).toSortedSet().toList()
             val examTransid = if (plan.fetch.isNotEmpty() && oauthPage == null && !sawSessionProblem && !parseFailed) reopen("21312", "pruefungen-wochen") else transid
-            for (monday in plan.fetch) {
+            var examRangeUsed = false
+            if (plan.fetch.isNotEmpty() && oauthPage == null && !sawSessionProblem && !parseFailed && examTransid.isNotBlank()) {
+                examRangeUsed = readRangeExams(plan.fetch, examTransid)
+            }
+            for (monday in if (examRangeUsed) emptyList() else plan.fetch) {
                 if (oauthPage != null || sawSessionProblem || parseFailed) break
                 val max = monday.plusDays(7)
                 val curr = if (monday == weekMonday(today)) today.toString() else monday.toString()
@@ -837,6 +956,8 @@ class SchulnetzClient(
         // A timetable hidden in schulNetz and not switched on was not read: no week is stamped fetched or read.
         if (canFetch && !timetableFailed && !lessonsUnread) {
             for (monday in refreshedLessons) {
+                // A week outside the semester span (a school-year read can hold the next one) is used but never stamped as read.
+                if (rangeLessonsUsed && !spanStampable(java.time.LocalDate.parse(monday), yearMode)) continue
                 stamps[monday] = fetchedNow
                 // What the page drew is not a scheduler read; the scheduler is asked again next time.
                 if (!(drawnOnly && monday == currentMonday.toString())) reads[monday] = fetchedNow
@@ -875,7 +996,16 @@ class SchulnetzClient(
                 }
             }
         }
-        if (termine.value.isNotEmpty()) events = mergeById(events, termine.value)
+        // The school-year answer holds every appointment of the range: it replaces the stored ones (the old Terminliste rows
+        // included) from its start to its end. Without such an answer the stored appointments stay as they are.
+        var termineAt = previous?.termineFetchedAt.orEmpty()
+        val termineRead = rangeTermine
+        val termineSpan = rangeSpanUsed
+        if (termineRead != null && termineSpan != null && canFetch && !timetableFailed) {
+            events = ch.fasrv.fanotes.schulnetz.replaceAppointments(events, termineRead, termineSpan)
+            termineAt = fetchedNow
+        }
+        trace("termine range=${termineRead?.size ?: -1} stamped=${termineAt == fetchedNow} $context")
         // An exam listed both in the timetable and in the overview is one exam.
         var examEvents = dedupeExams(mergeExamsById(
             mergeExamsById(
@@ -933,13 +1063,15 @@ class SchulnetzClient(
                 icalFetchedAt = icalAt,
                 gradeParser = ch.fasrv.fanotes.schulnetz.GRADE_PARSER_VERSION,
                 hiddenTypes = hiddenRead ?: previous?.hiddenTypes.orEmpty(),
+                termineFetchedAt = termineAt,
+                unreleasedGrades = gradesScan?.unreleased,
             ),
             blocked = blocked,
             timetableFailed = timetableFailed,
             okPages = okPages,
             gradesComplete = !pages["21311"].isNullOrBlank() && grades.error == null,
         ).withOwnExams() // the class overview lists the whole Abteilung; keep the student's courses
-        trace("parsed grades=${snapshot.grades.size} absences=${snapshot.absences.size} exams=${snapshot.exams.size} events=${snapshot.events.size} termine=${termine.value.size} weeks=${if (timetableFailed) 0 else refreshedLessons.size} okPages=$okPages oauth=${oauthPage.orEmpty()} blocked=$blocked timetableFailed=$timetableFailed errors=${errors.size} $context")
+        trace("parsed grades=${snapshot.grades.size} absences=${snapshot.absences.size} exams=${snapshot.exams.size} events=${snapshot.events.size} termine=${snapshot.events.count { !it.isLesson() && !it.isExamLike() }} weeks=${if (timetableFailed) 0 else refreshedLessons.size} okPages=$okPages oauth=${oauthPage.orEmpty()} blocked=$blocked timetableFailed=$timetableFailed errors=${errors.size} $context")
         val problem = when {
             oauthPage != null -> SessionProblem.OAUTH_FAILED
             forbiddenPage != null -> SessionProblem.FORBIDDEN
@@ -982,7 +1114,6 @@ class SchulnetzClient(
         "21111" -> snapshot.withAbsenceStatement(readAbsenceStatement(html).value)
         "21312" -> snapshot.copy(exams = readExamsPage(html).value.ifEmpty { snapshot.exams }).withOwnExams()
         // Appointments merge by id; lessons reuse ids across weeks and are never deduplicated by id.
-        "22108" -> snapshot.copy(events = mergeById(snapshot.events, readTerminliste(html).value))
         "21411" -> snapshot.copy(konto = parseKontoauszug(html).ifEmpty { snapshot.konto }, kontoSaldo = parseKontoSaldo(html).ifBlank { snapshot.kontoSaldo })
         "1" -> snapshot.copy(
             startMessages = parseStartMessages(html).ifEmpty { snapshot.startMessages },
