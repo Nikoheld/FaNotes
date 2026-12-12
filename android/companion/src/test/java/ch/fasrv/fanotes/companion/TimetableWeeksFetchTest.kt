@@ -2,13 +2,17 @@ package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.desk.emptyCalendar
 import ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot
+import ch.fasrv.fanotes.schulnetz.SessionProblem
 import ch.fasrv.fanotes.schulnetz.WebSession
 import ch.fasrv.fanotes.schulnetz.WeekCoverage
+import ch.fasrv.fanotes.schulnetz.diffSnapshots
 import ch.fasrv.fanotes.schulnetz.eventDate
 import ch.fasrv.fanotes.schulnetz.eventDay
 import ch.fasrv.fanotes.schulnetz.isExamLike
 import ch.fasrv.fanotes.schulnetz.isLesson
 import ch.fasrv.fanotes.schulnetz.lessonWeekCoverage
+import ch.fasrv.fanotes.schulnetz.parseTerminliste
+import ch.fasrv.fanotes.schulnetz.terminlisteTotal
 import ch.fasrv.fanotes.schulnetz.upcomingLessons
 import ch.fasrv.fanotes.schulnetz.upcomingTimetableUnread
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
@@ -91,7 +95,6 @@ class TimetableWeeksFetchTest {
                 q["pageid"] == "21311" && gradesPage -> fixture("noten-5141.html")
                 q["pageid"] == "22202" -> fixture("stundenplan-5141.html")
                 q["pageid"] == "21312" -> fixture("pruefungsplan-5141.html")
-                q["pageid"] == "22108" && q.containsKey("numRows") -> fixture("terminliste-alle.html")
                 q["pageid"] == "22108" -> fixture("terminliste.html")
                 else -> menu(q["pageid"].orEmpty())
             }
@@ -130,9 +133,15 @@ class TimetableWeeksFetchTest {
         assertTrue("2026-12-21" in snapshot.weekRead)
         assertTrue("2026-12-21" !in taught)
         assertTrue(snapshot.exams.any { it.start.startsWith("2026-11-18") && it.isExamLike() })
-        // The whole Terminliste in one read, reaching into January.
-        assertTrue(recorder.requests.any { it.contains("pageid=22108") && it.contains("numRows=1000000") })
-        assertTrue(snapshot.events.any { !it.isLesson() && eventDate(eventDay(it))?.toString()?.startsWith("2027-01") == true })
+        // The Terminliste's first page only: paging (sRow) and "show all" (numRows) are saved as table preferences.
+        assertTrue(recorder.requests.none { it.contains("numRows") || it.contains("sRow") })
+        assertTrue(snapshot.events.any { !it.isLesson() })
+        // Pages in order: no Agenda, the timetable last and right before its weeks (no second visit), then the exam
+        // plan again for the transid its weeks need.
+        val pages = recorder.requests.filter { it.contains("/index.php?") }.map { query(it)["pageid"] }
+        assertEquals(listOf("1", "21311", "21111", "21411", "22108", "21312", "22202", "21312"), pages)
+        val planAt = recorder.requests.indexOfFirst { it.contains("/index.php?") && query(it)["pageid"] == "22202" }
+        assertTrue(recorder.requests[planAt + 1].contains("scheduler_processor.php"))
 
         // Planner: next weeks have lessons, not "Keine Termine".
         val nextWeek = LocalDate.parse("2026-11-16")
@@ -146,6 +155,60 @@ class TimetableWeeksFetchTest {
         assertTrue(next.isNotEmpty())
         assertTrue(next.first().start.startsWith("2026-11-09"))
         assertFalse(upcomingTimetableUnread(snapshot, today))
+    }
+
+    /** The login page schulNetz shows for loginto.php?&mode=6 (structure of the real page, synthetic school). */
+    private val forbiddenPage = """<html><body><form method="post" name="standardformular" id="standardformular" action="index.php">
+        <div class="mdl-cell mdl-cell--12-col"><a href="https://www.schulnetz-ag.ch/aksa/index.php" class="mdl-button">Login</a></div>
+        <div class="mdl-cell mdl-cell--12-col" style="color: #ffb138; text-align: center;">Sie haben keine Berechtigung zum Anzeigen dieser Seite. Ihre Aktion wurde aufgezeichnet. Bitte melden Sie sich neu an.</div>
+        </form></body></html>"""
+
+    @Test fun aForbiddenPageStopsTheReadOnceAndIsLeftOutWhenAsked() {
+        val requests = mutableListOf<String>()
+        val loader: (String) -> LoadedPage = { url ->
+            requests += url
+            val pageId = query(url)["pageid"].orEmpty()
+            if (pageId == "21411") LoadedPage(url, "$root/loginto.php?&mode=6&lang=de", 200, forbiddenPage) else LoadedPage(url, url, 200, menu(pageId))
+        }
+        val client = SchulnetzClient().apply { onMainThread = { false } }
+        val bundle = client.fetchWeb(root, WebSession(root, "", sessionId, "e0e0e0"), loader, today = today, fetchedNow = fetchedNow)
+        assertEquals(SessionProblem.FORBIDDEN, bundle.problem)
+        assertEquals("21411", bundle.forbiddenPage)
+        assertEquals(setOf("1", "21311", "21111"), bundle.pagesRead)
+        assertEquals(1, requests.count { it.contains("pageid=21411") })
+        assertTrue("nothing after the refused page", requests.none { it.contains("pageid=22108") || it.contains("pageid=22202") })
+        // The next read leaves the page out and reads the rest.
+        requests.clear()
+        val next = client.fetchWeb(root, WebSession(root, "", sessionId, "e0e0e0"), loader, today = today, fetchedNow = fetchedNow, skipPages = setOf("21411"))
+        assertEquals(SessionProblem.NONE, next.problem)
+        assertTrue(requests.none { it.contains("pageid=21411") })
+        assertTrue(requests.any { it.contains("pageid=22202") })
+    }
+
+    @Test fun appointmentsBeyondTheFirstListPageKeepTheirStoredValue() {
+        // "Tabellenzeilen pro Seite" cuts the list: this page shows 25 of 40 rows and links to the next one.
+        val page = fixture("terminliste.html")
+        assertEquals(40, terminlisteTotal(page))
+        val shown = parseTerminliste(page)
+        assertEquals(25, shown.size)
+        fun stored(id: String, start: String, title: String) = shown.first().copy(id = id, start = start, end = start, text = title, courseName = title, timetableText = title, room = "Aula")
+        val lastShown = shown.mapNotNull { eventDate(eventDay(it)) }.max()
+        val beyond = listOf(
+            stored("term-later-1", "${lastShown.plusDays(1)}T18:30:00", "Laternenfest"),
+            stored("term-later-2", lastShown.plusDays(60).toString(), "Drachenrennen"),
+        )
+        // One row of the page is stored with an old room: the page's value replaces it.
+        val previous = SchulnetzSnapshot(fetchedAt = "2026-11-05T12:00:00Z", events = beyond + shown.first().copy(room = "alter Raum"))
+        val recorder = Recorder()
+        val snapshot = read(recorder, previous = previous)
+        assertTrue(recorder.requests.none { it.contains("sRow") || it.contains("numRows") })
+        for (event in beyond) assertEquals(event, snapshot.events.single { it.id == event.id })
+        assertEquals(shown.first().room, snapshot.events.single { it.id == shown.first().id }.room)
+        assertEquals("the page's rows and the two stored ones", 27, snapshot.events.count { !it.isLesson() && !it.isExamLike() })
+        // And none of it is news about an appointment that went away.
+        val changes = diffSnapshots(previous, snapshot, today = today)
+        assertTrue(changes.toString(), changes.none { change -> beyond.any { it.text in change.title || it.text in change.body } })
+        assertTrue(changes.none { it.title.contains("entf", ignoreCase = true) || it.title.contains("fällt aus") })
     }
 
     @Test fun aBareEmptyAnswerNeverMarksAWeekAsChecked() {

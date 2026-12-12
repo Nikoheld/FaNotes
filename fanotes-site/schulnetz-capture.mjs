@@ -526,6 +526,25 @@ const cleanContentType = (value) => {
 
 const cleanReason = (reason) => String(reason || 'unknown').toLowerCase().replace(/[^a-z0-9-]/gu, '-').slice(0, 40) || 'unknown'
 
+/** Everything stored for a calendar download: meta like a page, the calendar's shape instead of its HTML. */
+const describeCalendarPage = ({ url = '', status = 0, contentType = '', location = '', body = '' } = {}) => {
+  const text = String(body ?? '')
+  const shape = describeCalendar(text)
+  const meta = {
+    status: Number(status) || 0,
+    url: scrubUrl(url),
+    location: location ? scrubUrl(location) : '',
+    contentType: cleanContentType(contentType),
+    bytes: Buffer.byteLength(text, 'utf8'),
+    truncated: false,
+    problem: '',
+    markers: [],
+    codes: [],
+  }
+  const hash = createHash('sha256').update(JSON.stringify([meta.status, meta.url, meta.contentType.split(';')[0], shape.hash])).digest('hex').slice(0, 16)
+  return { hash, meta, calendar: shape.calendar, ics: shape.ics }
+}
+
 /** Everything stored for one page. The body itself is not part of the result. */
 export const describePage = ({ url = '', status = 0, contentType = '', location = '', body = '' } = {}) => {
   const text = String(body ?? '')
@@ -550,6 +569,100 @@ export const describePage = ({ url = '', status = 0, contentType = '', location 
     .digest('hex')
     .slice(0, 16)
   return { hash, meta, html: page.html }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// iCal (the timetable page's "Diesen Plan im iCal-Format herunterladen", pageid 22250): shape only
+
+/** Values that are structure, not data: kept as they are. */
+const ICS_KEEP_VALUE = new Set(['BEGIN', 'END', 'VERSION', 'CALSCALE', 'METHOD', 'STATUS', 'TRANSP', 'CLASS', 'ACTION', 'TZOFFSETFROM', 'TZOFFSETTO', 'PRIORITY', 'SEQUENCE'])
+/** Date and time properties: only the form survives (date or date-time, UTC or local). */
+const ICS_TIME = new Set(['DTSTART', 'DTEND', 'DTSTAMP', 'CREATED', 'LAST-MODIFIED', 'RECURRENCE-ID', 'EXDATE', 'RDATE', 'DUE', 'COMPLETED'])
+/** Parameter values that are structure. Everything else (CN names, mail addresses, ids) is masked. */
+const ICS_KEEP_PARAM = new Set(['VALUE', 'ENCODING', 'CHARSET', 'CUTYPE', 'ROLE', 'PARTSTAT', 'RSVP', 'FBTYPE', 'RELTYPE', 'LANGUAGE', 'RANGE', 'RELATED'])
+const ICS_TIMEZONE = /^[A-Za-z]+(?:\/[A-Za-z_+-]+){1,2}$/u
+const ICS_NAME = /^[A-Z][A-Z0-9-]{0,40}$/u
+
+const icsTimeForm = (value) => String(value).split(',').map((part) => part.trim()
+  .replace(/^\d{8}$/u, 'YYYYMMDD')
+  .replace(/^\d{8}T\d{6}Z$/u, 'YYYYMMDDTHHMMSSZ')
+  .replace(/^\d{8}T\d{6}$/u, 'YYYYMMDDTHHMMSS')).map((part) => (/^[YMDTHSZ]+$/u.test(part) ? part : maskChars(part))).join(',')
+
+const icsParam = (param) => {
+  const cut = param.indexOf('=')
+  const name = (cut < 0 ? param : param.slice(0, cut)).toUpperCase()
+  if (!ICS_NAME.test(name)) return '_'
+  if (cut < 0) return name
+  const value = param.slice(cut + 1)
+  if (ICS_KEEP_PARAM.has(name) && /^"?[A-Za-z0-9._-]{1,20}"?$/u.test(value)) return `${name}=${value}`
+  if (name === 'TZID' && ICS_TIMEZONE.test(value.replace(/"/gu, ''))) return `${name}=${value}`
+  return `${name}=${maskText(value, 40)}`
+}
+
+/** One content line (already unfolded) as name, kept parameters and a masked value. */
+const icsLine = (line) => {
+  const colon = line.search(/:(?=(?:[^"]*"[^"]*")*[^"]*$)/u)
+  if (colon < 0) return { name: '_', text: '_' }
+  const [rawName, ...params] = line.slice(0, colon).split(';')
+  const name = rawName.toUpperCase()
+  if (!ICS_NAME.test(name)) return { name: '_', text: '_' }
+  const value = line.slice(colon + 1)
+  let shown
+  if (ICS_KEEP_VALUE.has(name) && /^[A-Za-z0-9.:+/-]{0,40}$/u.test(value)) shown = value
+  else if (ICS_TIME.has(name)) shown = icsTimeForm(value)
+  else if ((name === 'TZID' || name === 'X-WR-TIMEZONE' || name === 'TZNAME') && (ICS_TIMEZONE.test(value) || /^[A-Z]{3,5}$/u.test(value))) shown = value
+  else if (name === 'RRULE') shown = value.split(';').map((part) => { const [key, val = ''] = part.split('='); return /^(FREQ|INTERVAL|BYDAY|WKST|BYMONTH|BYSETPOS)$/u.test(key) && /^[A-Z0-9,+-]{0,30}$/u.test(val) ? `${key}=${val}` : `${maskChars(key)}=${maskChars(val)}` }).join(';')
+  else shown = maskText(value.replace(/\\[nN]/gu, ' ').replace(/\\([,;\\])/gu, '$1'), 80)
+  return { name, text: `${[name, ...params.map(icsParam)].join(';')}:${shown}` }
+}
+
+/**
+ * What a calendar file looks like, without its content: property names, parameters, the form of dates and
+ * times, counts, and the header plus the first few events with every value masked. Summaries, rooms, teachers,
+ * descriptions, ids and the dates themselves never survive. For designing a parser later, not for reading.
+ */
+export const describeCalendar = (body, { events: keepEvents = 6, maxLines = 400 } = {}) => {
+  const text = String(body ?? '').slice(0, CAPTURE_LIMITS.maxInputChars * 2)
+  const lines = text.replace(/\r\n|\r/gu, '\n').replace(/\n[ \t]/gu, '').split('\n').filter((line) => line.trim())
+  const out = []
+  const names = new Map()
+  const timeForms = new Map()
+  const components = new Map()
+  let events = 0
+  let inEvent = false
+  let shownEvents = 0
+  for (const line of lines) {
+    const { name, text: shown } = icsLine(line)
+    const value = line.slice(line.indexOf(':') + 1).trim().toUpperCase()
+    if (name === 'BEGIN') {
+      components.set(value.slice(0, 20), (components.get(value.slice(0, 20)) || 0) + 1)
+      if (value === 'VEVENT') { events += 1; inEvent = true }
+    }
+    if (inEvent) {
+      names.set(name, (names.get(name) || 0) + 1)
+      if (name === 'DTSTART' || name === 'DTEND') {
+        const form = `${name}${/;TZID=/iu.test(line.slice(0, line.indexOf(':'))) ? ';TZID' : ''}${/VALUE=DATE(?!-)/iu.test(line) ? ';DATE' : ''}:${icsTimeForm(line.slice(line.indexOf(':') + 1).trim())}`
+        timeForms.set(form, (timeForms.get(form) || 0) + 1)
+      }
+    }
+    if (out.length < maxLines && (!inEvent || shownEvents < keepEvents)) out.push(shown)
+    if (name === 'END' && value === 'VEVENT') { inEvent = false; shownEvents += 1 }
+  }
+  const sorted = (map) => Object.fromEntries([...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40))
+  const calendar = {
+    lines: lines.length,
+    events,
+    components: sorted(components),
+    eventProperties: sorted(names),
+    timeForms: sorted(timeForms),
+    folded: (text.match(/\r?\n[ \t]/gu) || []).length,
+    crlf: text.includes('\r\n'),
+  }
+  const hash = createHash('sha256')
+    .update(JSON.stringify(['ical', Object.keys(calendar.components).sort(), Object.keys(calendar.eventProperties).sort(), Object.keys(calendar.timeForms).sort()]))
+    .digest('hex')
+    .slice(0, 16)
+  return { hash, calendar, ics: out.join('\n') }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -703,7 +816,7 @@ export const createPageCapture = ({ root, log = () => {}, now = () => new Date()
     if (at - hourStart >= 60 * 60 * 1000) { hourStart = at; hourCount = 0 }
     if (hourCount >= limits.maxPerHour) return
     hourCount += 1
-    const described = describePage(page)
+    const described = page.calendar ? describeCalendarPage(page) : describePage(page)
     await ensureDir()
     const iso = new Date(at).toISOString()
     const existing = (await listCaptureFiles(dir)).find((file) => file.hash === described.hash)
@@ -719,7 +832,7 @@ export const createPageCapture = ({ root, log = () => {}, now = () => new Date()
         return
       }
     }
-    const record = { version: 1, hash: described.hash, reasons: { [reason]: 1 }, seen: 1, firstSeen: iso, lastSeen: iso, ...described.meta, html: described.html }
+    const record = { version: 1, hash: described.hash, reasons: { [reason]: 1 }, seen: 1, firstSeen: iso, lastSeen: iso, ...described.meta, ...(described.calendar ? { calendar: described.calendar, ics: described.ics } : { html: described.html }) }
     await writeFileAtomic(resolve(dir, `${described.hash}-${at.toString(36)}.json`), `${JSON.stringify(record, null, 1)}\n`, { mode: 0o600 })
     log('info', `captured page shape ${described.hash} reason=${reason}`)
     if (at - lastPrune > 60_000) {
@@ -780,6 +893,15 @@ export const createPageCapture = ({ root, log = () => {}, now = () => new Date()
     const plan = watch.pages.get('22202')
     if (plan && stored?.weekSpanStart) keepIf(plan, 'timetable-span-missing', (body) => !sessionProblem(plan.url, body) && !parseWeekSpan(body))
     if (watch.badScheduler) keepIf(watch.badScheduler, 'scheduler-unusable', (body) => !sessionProblem('', body))
+    // The iCal download is opened only for this capture: its shape is kept, its content never.
+    const ical = watch.pages.get('22250')
+    if (ical) {
+      enqueue(() => {
+        const body = entryText(ical)
+        if (!body) return undefined
+        return store({ url: ical.url, status: ical.status, contentType: ical.contentType, location: ical.location, body, calendar: true }, 'ical-shape')
+      })
+    }
   }
 
   // Only parser failures: a network error or timeout (stage fetch) says nothing about the page.

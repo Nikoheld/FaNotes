@@ -157,7 +157,12 @@ test('an expired sign-in is announced once, not silently dropped', async () => {
   const root = await mkdtemp(join(tmpdir(), 'schulnetz-reauth-once-'))
   let clock = Date.parse('2026-11-14T08:00:00Z')
   const sent = []
-  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), autostart: false, spacingMs: 0, now: () => new Date(clock), fetch: async () => ({ status: 500, headers: { get: () => null }, text: async () => '' }), fcmSend: async (message) => { sent.push(message.message.data.event); return { status: 200 } } })
+  // The Microsoft sign-in ended: Schulnetz sends the poller to Microsoft, which asks for the account (ConvergedSignIn).
+  // (A Schulnetz that only answers HTTP 500 is an outage, not an expired sign-in, and is not announced.)
+  const expired = async (url) => (String(url).includes('login.microsoftonline.com')
+    ? { status: 200, headers: { get: () => null }, text: async () => '<html><body><script>var c={"pgid":"ConvergedSignIn"};</script></body></html>' }
+    : { status: 302, headers: { get: (name) => (name.toLowerCase() === 'location' ? 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize' : null) }, text: async () => '' })
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), autostart: false, spacingMs: 0, now: () => new Date(clock), fetch: expired, fcmSend: async (message) => { sent.push(message.message.data.event); return { status: 200 } } })
   try {
     const guest = await runtime.createGuest('203.0.113.71')
     await runtime.linkAccount(guest.accountId, { mode: 'web', baseUrl: 'https://www.schulnetz-ag.ch/aksa', deviceId: '0123456789abcdef01234567', userAgent: 'KantiTest', ssoCookies: { 'login.microsoftonline.com': 'ESTSAUTHPERSISTENT=synthetic' } })

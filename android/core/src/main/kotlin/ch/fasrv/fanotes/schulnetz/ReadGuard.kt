@@ -78,43 +78,57 @@ fun exitUnclean(token: String): Boolean = token in setOf(
     "signaled",
 )
 
-fun terminlisteRow(url: String): Int? =
-    Regex("""sRow=(\d+)""").find(url)?.groupValues?.get(1)?.toIntOrNull()
-
-/** A later Terminliste page that this refresh has not already requested. */
-fun terminlisteShouldFetch(url: String, currentRow: Int, seenRows: Set<Int>): Boolean {
-    val row = terminlisteRow(url) ?: return false
-    return row > currentRow && row !in seenRows
-}
+/** How long a page schulNetz refused (loginto mode 1/6) is left out of the reads. Same as the server. */
+const val FORBIDDEN_PAGE_MS = 24L * 60 * 60 * 1000
 
 /**
- * How many extra Terminliste pages a refresh would load.
- * The first list entry is the page already in hand. Later entries are the responses, in order.
- * A session change that returns the same rows does not keep walking sRow.
+ * The start page (a sign-in lands on it) and the grades page carry the grade promise, so one refusal never leaves
+ * them out: it only drops the session. Refused again on the fresh one, they pause for an hour. Same as the server.
  */
-fun terminlistePagesFetched(pages: List<String>, baseUrl: String): Int {
-    if (pages.isEmpty()) return 0
-    var fetched = 0
-    var currentRow = 0
-    val seenIds = parseTerminliste(pages[0]).map { it.id }.toMutableSet()
-    val seenRows = mutableSetOf<Int>()
-    var html = pages[0]
-    var guard = 0
-    while (guard < 8) {
-        val next = terminlisteNextUrl(html, baseUrl, currentRow) ?: break
-        if (!terminlisteShouldFetch(next, currentRow, seenRows)) break
-        val row = terminlisteRow(next) ?: break
-        val body = pages.getOrNull(fetched + 1) ?: break
-        fetched += 1
-        seenRows += row
-        val ids = parseTerminliste(body).map { it.id }
-        if (body.isBlank() || ids.isEmpty() || ids.all { it in seenIds }) break
-        seenIds += ids
-        currentRow = row
-        html = body
-        guard += 1
-    }
-    return fetched
+val GRADE_PAGES = setOf("1", "21311")
+const val GRADE_PAGE_PAUSE_MS = 60L * 60 * 1000
+const val GRADE_PAGE_REFUSALS = 2
+
+private fun forbiddenPauseMs(page: String): Long = if (page in GRADE_PAGES) GRADE_PAGE_PAUSE_MS else FORBIDDEN_PAGE_MS
+
+/**
+ * The refused pages still left out at [now], from their stored text (`pageid:epochMillis` joined by commas).
+ * Anything malformed, expired or from the future is dropped.
+ */
+fun forbiddenPagesKept(stored: String, now: Long): Map<String, Long> =
+    stored.split(',').mapNotNull { part ->
+        val page = part.substringBefore(':').trim()
+        val at = part.substringAfter(':', "").trim().toLongOrNull() ?: return@mapNotNull null
+        if (!page.matches(Regex("""\d{1,6}""")) || now - at >= forbiddenPauseMs(page) || at > now + 60_000) null else page to at
+    }.toMap()
+
+fun forbiddenPagesText(pages: Map<String, Long>): String = pages.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+/** Refusals in a row per grade page (`pageid:count` joined by commas), without the pages a read opened ([pagesRead]). */
+fun pageRefusalsKept(stored: String, pagesRead: Set<String> = emptySet()): Map<String, Int> =
+    stored.split(',').mapNotNull { part ->
+        val page = part.substringBefore(':').trim()
+        val count = part.substringAfter(':', "").trim().toIntOrNull() ?: return@mapNotNull null
+        if (page !in GRADE_PAGES || count <= 0 || page in pagesRead) null else page to count
+    }.toMap()
+
+fun pageRefusalsText(counts: Map<String, Int>): String = counts.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+/** What is stored after a refusal: the pages left out, the refusals in a row, and how long this page pauses (0: not). */
+data class PageRefusal(val forbidden: Map<String, Long>, val counts: Map<String, Int>, val pauseMs: Long)
+
+/**
+ * schulNetz refused [page]. A grade page is left out from its second refusal in a row on, and again after each pause
+ * that ends with another one; every other page at once. Server mirror: pageRefused (schulnetz-logic.mjs).
+ */
+fun pageRefused(forbidden: String, refusals: String, page: String, now: Long): PageRefusal {
+    val kept = forbiddenPagesKept(forbidden, now)
+    val counts = pageRefusalsKept(refusals)
+    if (!page.matches(Regex("""\d{1,6}"""))) return PageRefusal(kept, counts, 0)
+    if (page !in GRADE_PAGES) return PageRefusal(kept + (page to now), counts, FORBIDDEN_PAGE_MS)
+    val count = minOf(99, (counts[page] ?: 0) + 1)
+    if (count < GRADE_PAGE_REFUSALS) return PageRefusal(kept, counts + (page to count), 0)
+    return PageRefusal(kept + (page to now), counts + (page to count), GRADE_PAGE_PAUSE_MS)
 }
 
 /** Headers are never subjects, even when a permissive fallback found numeric cells below them. */

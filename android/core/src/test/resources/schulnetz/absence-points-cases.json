@@ -57,6 +57,47 @@
      "pending": true
     }
    ]
+  },
+  "absenzen-aksa-5141.html": {
+   "quota": 30,
+   "remaining": 22,
+   "absences": [
+    {
+     "id": "abs-95df8585",
+     "dateFrom": "06.11.2026",
+     "dateTo": "06.11.2026",
+     "hourFrom": "08:00",
+     "hourTo": "09:30",
+     "subject": "geo 2.3",
+     "reason": "",
+     "status": "gebucht",
+     "pending": false,
+     "points": 3
+    },
+    {
+     "id": "abs-41f1f882",
+     "dateFrom": "18.11.2026",
+     "dateTo": "19.11.2026",
+     "hourFrom": "13:15",
+     "hourTo": "11:15",
+     "subject": "mat 2.1, bio 2.1",
+     "reason": "",
+     "status": "gebucht",
+     "pending": false,
+     "points": 5
+    },
+    {
+     "id": "abs-96e8c5ae",
+     "dateFrom": "07.10.2026",
+     "dateTo": "07.10.2026",
+     "hourFrom": "13:15",
+     "hourTo": "14:00",
+     "subject": "eng 2.2",
+     "reason": "Krankheit",
+     "status": "gebucht",
+     "pending": false
+    }
+   ]
   }
  },
  "cases": [
