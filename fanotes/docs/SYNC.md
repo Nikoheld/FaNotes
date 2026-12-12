@@ -132,7 +132,11 @@ archives and clashes always go through the normal cycle. The cursor does not mov
    collides with a local change to the same path becomes a conflict copy (see below).
    Applied changes are written atomically (temp file + rename on desktop, single IndexedDB
    transaction on the web) and reported to the app, which refreshes the tree, reloads clean
-   open tabs and closes tabs of removed files.
+   open tabs and closes tabs of removed files. The editor takes the new text over as small changes
+   (`src/lib/outsideText.ts`): caret, selection, undo steps and the text in the window stay where they are, and what was
+   typed and not yet handed to the app is kept and reported together with the new text. An older report of the editor that
+   the app hands back late is no outside text and changes nothing. Checks: `npm run check:editor-outside-text`,
+   `npm run check:typing-during-sync` (real app, second device, both panes).
 2. **Scan.** Walk the vault (up to 3 operations in parallel) and compare size + mtime with
    the last known state; hash the changed files.
 3. **Push.** Upload changed files with `If-Match` on the revision the device last saw;

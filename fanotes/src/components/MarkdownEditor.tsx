@@ -41,7 +41,9 @@ import {
   StateField,
   Transaction,
   type Extension,
+  type ChangeSet,
   type Range,
+  type TransactionSpec,
 } from '@codemirror/state'
 import {
   crosshairCursor,
@@ -93,7 +95,6 @@ import {
   resolvePaperCaretScroller,
   sealNestedEditorScroll,
   tickPaperViewportEditorScrollHold,
-  commitEditorTextInsert,
 } from '../lib/paperCaretScroll'
 import { bindPaperNoteText } from '../lib/noteTextStay'
 import { buildTextMotionDiagnosticEvent, recordTextMotionDiagnostic } from '../lib/bugReport'
@@ -101,6 +102,7 @@ import { revealDocumentLine } from '../lib/noteOutline'
 import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, liveMathPairs, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
+import { editorLineEndings, outsideUpdate, withOpenEnd } from '../lib/outsideText'
 import { minimalReplacement } from '../lib/textReplacement'
 import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers, snapOutOfInkMarkers } from '../lib/inkMarkers'
 import { uiText } from '../i18n'
@@ -1943,6 +1945,28 @@ const showPositionOnPaper = (view: EditorView, position: number) => {
   announcePaperCameraMoved(scroller)
 }
 
+/**
+ * Dispatches outside changes and keeps the text in its place in the window: the caret's line while it is on the screen,
+ * else the line at the top. The sheet's scroller does not do that itself (`overflow-anchor: none`), so lines that came
+ * in above pushed everything down. A read-only note (handwriting open) is left alone, its ink must not move.
+ */
+const dispatchInPlace = (view: EditorView, spec: TransactionSpec & { changes: ChangeSet }) => {
+  const scroller = view.state.readOnly ? null : resolvePaperCaretScroller(view.dom)
+  const frame = scroller?.getBoundingClientRect()
+  const caret = frame && view.hasFocus ? view.coordsAtPos(view.state.selection.main.head) : null
+  const caretShown = Boolean(frame && caret && caret.bottom > frame.top && caret.top < frame.bottom)
+  const anchor = frame && (caretShown || scroller!.scrollTop > 0) ? textAnchorFromView(view, caretShown ? caret!.top : frame.top) : null
+  const before = anchor && clientYFromTextAnchor(view, anchor)
+  view.dispatch(spec)
+  if (!scroller || !anchor || before === null) return
+  // New lines have an estimated height until they are measured. `measure` is public at runtime but not in the typings.
+  ;(view as EditorView & { measure?: () => void }).measure?.()
+  const after = clientYFromTextAnchor(view, { ...anchor, pos: spec.changes.mapPos(anchor.pos, 1) })
+  if (after === null || Math.abs(after - before) < 0.5) return
+  scroller.scrollTop += after - before
+  announcePaperCameraMoved(scroller)
+}
+
 const paperScrollHandler = EditorView.scrollHandler.of((view, range) => (
   handlePaperEditorScroll(view, range)
 ))
@@ -1976,7 +2000,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const onOpenLinkRef = useRef(onOpenLink)
   onOpenLinkRef.current = onOpenLink
   const changeSchedulerRef = useRef<TrailingValueScheduler<() => string> | null>(null)
-  const lastEmittedContentRef = useRef<string | null>(null)
+  /** The text the app has of this note: what this editor last reported, or last took over from it. */
+  const appTextRef = useRef(content)
+  /** Reported texts the app has not handed back yet, oldest first. */
+  const reportedRef = useRef<string[]>([])
+  /** What was typed since, as changes of `appTextRef`. */
+  const unsentRef = useRef<ChangeSet | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
   const autocorrectEnabled = settings.spellcheck && settings.autocorrect && !readOnly
   const autocorrectEnabledRef = useRef(autocorrectEnabled)
@@ -2163,7 +2192,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     if (!host) return
     const changeScheduler = createTrailingValueScheduler((readContent: () => string) => {
       const nextContent = readContent()
-      lastEmittedContentRef.current = nextContent
+      appTextRef.current = nextContent
+      reportedRef.current.push(nextContent)
+      unsentRef.current = null
       onChangeRef.current(nextContent)
     })
     changeSchedulerRef.current = changeScheduler
@@ -2330,6 +2361,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           if (update.docChanged && !syncingExternalContent.current) {
             // CodeMirror paints immediately. React, word count, outline and
             // autosave receive one trailing snapshot per short typing burst.
+            unsentRef.current = unsentRef.current ? unsentRef.current.compose(update.changes) : update.changes
             changeScheduler.push(() => {
               const text = update.state.doc.toString()
               bindPaperNoteText(resolvePaperCaretScroller(update.view.dom), text)
@@ -2450,45 +2482,45 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     if (view.hasFocus) editorFormatStore.publish(activeActions(view.state))
   }, [compartments, showMarks])
 
-  useEffect(() => {
+  // Text from the app: an echo of what this editor reported, or text from outside (sync, file reload, share, ink marker).
+  useLayoutEffect(() => {
     const view = viewRef.current
-    if (!view || lastEmittedContentRef.current === content) return
-    const current = view.state.doc.toString()
-    if (current === content) return
+    if (!view) return
+    const reported = reportedRef.current
+    if (content === appTextRef.current) { reported.length = 0; return }
+    // The app renders behind the typing: under load this is an older report while a newer one is on its way. Taking it
+    // for outside text removed the last keys and put them back behind the caret.
+    const echo = reported.indexOf(content)
+    if (echo >= 0) { reported.splice(0, echo + 1); return }
 
-    // Keystrokes the app has not seen yet (still in the 90 ms coalescer or
-    // mid-IME composition) outrank any replacement React wants to make. Hand
-    // them to the app now and keep the editor's text; the stale prop is
-    // reconciled by the change the flush emits.
+    const next = editorLineEndings(content)
+    // Outside text may carry a damaged ink anchor: repair it on the way in.
+    const base = editorLineEndings(appTextRef.current)
+    const unsent = unsentRef.current
+    const update = outsideUpdate(view.state, base, unsent, withOpenEnd(view.state, base, unsent, repairInkMarkers(next)))
+    appTextRef.current = content
+    reported.length = 0
+    unsentRef.current = null
     const scheduler = changeSchedulerRef.current
-    const typedSinceEmit = lastEmittedContentRef.current !== null && current !== lastEmittedContentRef.current
-    if (scheduler?.pending() || typedSinceEmit || view.composing) {
-      scheduler?.flush()
-      return
-    }
-
-    // Text from outside (sync merge, file reload) may carry a damaged ink anchor: repair it on the way in.
-    const repaired = repairInkMarkers(content)
-    const span = minimalReplacement(current, repaired)
-    const kept = commitEditorTextInsert(current, span.from, span.to, span.insert)
-    if (kept.hide || kept.unmount || kept.fullClear) return
-    if (!kept.note.startsWith(kept.prefix) || !kept.note.endsWith(kept.suffix)) return
-    syncingExternalContent.current = repaired === content
+    scheduler?.cancel()
+    syncingExternalContent.current = true
     try {
-      view.dispatch({
-        // Replace only the span that differs. CodeMirror maps the selection
-        // through the change, so a cursor after the edited span stays where it
-        // is instead of being clamped to the new document length.
-        changes: { from: span.from, to: span.to, insert: span.insert },
-        // React owns this replacement. It must not become an undo step itself.
-        annotations: [Transaction.addToHistory.of(false), inkMarkerBypass.of(true)],
-      })
-      bindPaperNoteText(resolvePaperCaretScroller(view.dom), kept.note)
-      if (repaired === content) lastEmittedContentRef.current = content
+      // React owns this change. It must not become an undo step itself.
+      if (!update.changes.empty) dispatchInPlace(view, { ...update, annotations: [Transaction.addToHistory.of(false), inkMarkerBypass.of(true)] })
     } finally {
       syncingExternalContent.current = false
     }
+    const text = view.state.doc.toString()
+    bindPaperNoteText(resolvePaperCaretScroller(view.dom), text)
+    // Keys the app had not seen yet stayed in the text (or an anchor was repaired): it gets both together now.
+    if (text !== next) {
+      scheduler?.push(() => text)
+      scheduler?.flush()
+    }
   }, [content])
+
+  // A report the app got together with a newer one never comes back on its own.
+  useLayoutEffect(() => { if (content === appTextRef.current) reportedRef.current.length = 0 })
 
   // Live co-editing: the editor takes the shared text over, then every edit and cursor goes through Yjs.
   useEffect(() => {
@@ -2500,10 +2532,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const shared = liveNote.ytext.toString()
       const current = view.state.doc.toString()
       if (current !== shared) {
-        const span = minimalReplacement(current, shared)
         // The shared text is the truth now; this is not an undo step. The editor reports it like any change,
         // so the app's copy and the autosave follow.
-        view.dispatch({ changes: { from: span.from, to: span.to, insert: span.insert }, annotations: Transaction.addToHistory.of(false) })
+        dispatchInPlace(view, { ...outsideUpdate(view.state, current, null, shared), annotations: Transaction.addToHistory.of(false) })
       }
       view.dispatch({ effects: [compartments.history.reconfigure([]), compartments.live.reconfigure(liveEditorExtension(liveNote))] })
     })

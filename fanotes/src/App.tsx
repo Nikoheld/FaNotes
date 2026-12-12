@@ -79,6 +79,7 @@ import {
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { useCallback } from './lib/useContextFreeCallback'
 import type { PaletteAction } from './components/CommandPalette'
 import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
@@ -1001,6 +1002,11 @@ export default function App({ startupBootstrap }: AppProps) {
   const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean; kind: 'pdf' | 'note' } | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
+  /**
+   * Gives an open note a text that did not come from its editor, and the editor has it when this returns. Rendered a
+   * moment later instead, a key reported in between would be booked over the old text and the save would undo the new one.
+   */
+  const showTabsNow = useCallback((update: (current: NoteTab[]) => NoteTab[]) => { flushSync(() => setTabs(update)) }, [])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [settings, setSettings] = useState<AppSettings>(() => defaultSettingsForPlatform(window.fanotes?.platform))
   useEffect(() => {
@@ -3102,7 +3108,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ))
         tabsRef.current = updated
         shareEditApplyingRef.current = true
-        setTabs((current) => current.map((candidate) => (
+        showTabsNow((current) => current.map((candidate) => (
           candidate.path === path && candidate.content === sent
             ? { ...candidate, content: merged, savedContent: merged }
             : candidate
@@ -3353,7 +3359,7 @@ export default function App({ startupBootstrap }: AppProps) {
           saveTimers.current.delete(path)
           if (newerPending === markdown) pendingWrites.current.delete(path)
         }
-        setTabs((current) => current.map((tab) => {
+        showTabsNow((current) => current.map((tab) => {
           if (tab.path !== path) return tab
           if (tab.content !== markdown && pendingWrites.current.get(path) !== markdown) return { ...tab, savedContent: visibleSource }
           return { ...tab, content: visibleSource, savedContent: visibleSource }
@@ -3766,7 +3772,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const fresh = content === undefined ? await readNoteTab(path) : { content }
       const open = tabsRef.current.find((candidate) => candidate.path === path)
       if (!open || open.content !== open.savedContent || pendingWrites.current.has(path)) return false
-      setTabs((current) => current.map((candidate) => candidate.path === path && candidate.content === candidate.savedContent ? { ...candidate, content: fresh.content, savedContent: fresh.content } : candidate))
+      showTabsNow((current) => current.map((candidate) => candidate.path === path && candidate.content === candidate.savedContent ? { ...candidate, content: fresh.content, savedContent: fresh.content } : candidate))
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
       if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
@@ -6478,7 +6484,7 @@ export default function App({ startupBootstrap }: AppProps) {
           )
           tabsRef.current = tabsRef.current.map(applyShown)
           shareEditApplyingRef.current = true
-          setTabs((current) => current.map(applyShown))
+          showTabsNow((current) => current.map(applyShown))
           window.setTimeout(() => { shareEditApplyingRef.current = false }, 0)
         }
       } else if (decision === 'absorb' && editorDoc !== null) {
@@ -7615,12 +7621,13 @@ export default function App({ startupBootstrap }: AppProps) {
       const currentContent = pendingWrites.current.get(notePath) ?? tab?.content ?? ''
       const nextContent = attachNoteInk(currentContent, asset.id)
       if (nextContent !== currentContent) {
-        setTabs((current) => current.map((candidate) => candidate.path === notePath ? { ...candidate, content: nextContent } : candidate))
         pendingWrites.current.set(notePath, nextContent)
         const existingTimer = saveTimers.current.get(notePath)
         if (existingTimer) window.clearTimeout(existingTimer)
         const timer = window.setTimeout(() => { void saveContent(notePath, nextContent) }, settingsRef.current.autosaveDelay)
         saveTimers.current.set(notePath, timer)
+        // Last: an editor with keys the app had not seen yet reports both together, and that replaces this save.
+        showTabsNow((current) => current.map((candidate) => candidate.path === notePath ? { ...candidate, content: nextContent } : candidate))
       }
     }
     if (activePathRef.current !== notePath) return result
