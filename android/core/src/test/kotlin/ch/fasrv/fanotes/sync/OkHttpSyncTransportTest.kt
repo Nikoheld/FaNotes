@@ -63,6 +63,18 @@ class OkHttpSyncTransportTest {
     }
 
     @Test
+    fun anUploadReportsTheBytesThatWentOut() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"revision":3}"""))
+        val blob = ByteArray(200_000) { it.toByte() }
+        val sent = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        assertEquals(3L, api().upload(session, "f".repeat(64), 0, "meta", sha256Hex(blob), blob) { sent += it })
+        assertEquals(listOf(65_536L, 131_072L, 196_608L, 200_000L), sent.toList())
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("200000", request.getHeader("Content-Length"))
+        assertTrue(request.body.readByteArray().contentEquals(blob), "the body is unchanged")
+    }
+
+    @Test
     fun defaultHeadersNeverReplaceTheRequestsOwn() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
