@@ -170,9 +170,11 @@ fun diffSnapshots(
         if (lessonChanges.size <= TIMETABLE_BURST) changes += lessonChanges
     }
     if (settings.exams) {
+        // Exams also come from the timetable feed (1_pru, and 0_stp or 5_trm entries titled as a test), so while any
+        // type is hidden a missing exam proves nothing.
         // An exam-like appointment that is still listed has not been cancelled.
         val stillListed = next.events.mapTo(HashSet()) { it.id }
-        diffExams(previous.exams + previous.events.filter { it.isExamLike() && it.id !in stillListed }, next.exams, changes, freshWeeks, removals = "1_pru" !in hiddenNow)
+        diffExams(previous.exams + previous.events.filter { it.isExamLike() && it.id !in stillListed }, next.exams, changes, freshWeeks, removals = hiddenNow.isEmpty(), cancels = "1_pru" !in hiddenNow)
     }
     // The first read with the points parser gives the rows new ids: a baseline, not news.
     if (settings.absences && !absenceSeedRead(previous, next)) {
@@ -240,8 +242,8 @@ private fun diffGrades(previous: List<SchoolGrade>, next: List<SchoolGrade>, cha
     changes += matchGradeChanges(previous, next)
 }
 
-/** [removals]: false while exams are hidden in schulNetz; new and moved exams (from the exam plan) still count. */
-private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, changes: MutableList<SchulnetzChange>, skipWeeks: Set<String>, removals: Boolean = true) {
+/** [removals]: false while any Agenda type is hidden in schulNetz, [cancels]: false while exams are; new and moved exams (from the exam plan) still count. */
+private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, changes: MutableList<SchulnetzChange>, skipWeeks: Set<String>, removals: Boolean = true, cancels: Boolean = true) {
     val before = distinctExams(previous)
     val consumed = mutableSetOf<Int>()
     for (event in distinctExams(next)) {
@@ -254,7 +256,7 @@ private fun diffExams(previous: List<AgendaEvent>, next: List<AgendaEvent>, chan
         if (prior == null && weekMondayKey(eventDay(event)) in skipWeeks) continue
         val title = when {
             prior == null -> "Neue Prüfung"
-            event.isCancelled() && !prior.isCancelled() -> if (removals) "Prüfung fällt aus" else continue
+            event.isCancelled() && !prior.isCancelled() -> if (cancels) "Prüfung fällt aus" else continue
             examTimeChanged(prior, event) -> "Prüfung verschoben"
             prior.room.isNotBlank() && event.room.isNotBlank() && cleanSchulnetzText(prior.room) != cleanSchulnetzText(event.room) -> "Raum geändert"
             else -> continue

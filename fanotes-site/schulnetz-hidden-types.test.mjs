@@ -421,6 +421,11 @@ test('no timetable, exam-removal or cancel news while a type is hidden, before o
     assert.deepEqual(titles({ ...base, hiddenTypes: pru.previous }, { ...base, exams: [{ ...exam, start: '2026-12-17T13:00:00', end: '2026-12-17T13:45:00' }], hiddenTypes: pru.next }), ['Prüfung verschoben'], side)
     // Termine hidden: lessons are still news.
     const trm = hide('5_trm')
+    // An exam that is only missing proves nothing while any type is hidden; one the plan marks as cancelled does.
+    for (const hidden of [stp, trm]) {
+      assert.deepEqual(titles({ ...base, exams: [exam, otherExam], hiddenTypes: hidden.previous }, { ...base, exams: [otherExam], hiddenTypes: hidden.next }), [], side)
+      assert.deepEqual(titles({ ...base, hiddenTypes: hidden.previous }, { ...base, exams: [{ ...exam, status: 'cancelled' }], hiddenTypes: hidden.next }), ['Prüfung fällt aus'], side)
+    }
     assert.deepEqual(titles({ ...base, hiddenTypes: trm.previous }, { ...base, events: [lesson({ room: 'S9' })], hiddenTypes: trm.next }), ['Raum geändert'], side)
   }
 })

@@ -129,6 +129,11 @@ class HiddenTypesTest {
             // A moved exam (from the exam plan) is still news while exams are hidden.
             assertEquals(listOf("Prüfung verschoben"), titles(snap.copy(hiddenTypes = pruBefore), snap.copy(exams = listOf(exam.copy(start = "2026-12-17T13:00:00", end = "2026-12-17T13:45:00")), hiddenTypes = pruNow)), side)
             val (trmBefore, trmNow) = hide("5_trm")
+            // An exam that is only missing proves nothing while any type is hidden; one the plan marks as cancelled does.
+            for ((before, now) in listOf(stpBefore to stpNow, trmBefore to trmNow)) {
+                assertEquals(emptyList<String>(), titles(snap.copy(exams = listOf(exam, otherExam), hiddenTypes = before), snap.copy(exams = listOf(otherExam), hiddenTypes = now)), side)
+                assertEquals(listOf("Prüfung fällt aus"), titles(snap.copy(hiddenTypes = before), snap.copy(exams = listOf(exam.copy(status = "cancelled")), hiddenTypes = now)), side)
+            }
             assertEquals(listOf("Raum geändert"), titles(snap.copy(hiddenTypes = trmBefore), snap.copy(events = listOf(lesson(room = "S9")), hiddenTypes = trmNow)), side)
         }
     }

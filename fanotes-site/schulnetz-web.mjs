@@ -2,7 +2,7 @@
 // A PHPSESSID is bound to the client IP, so this module always opens its own
 // session with the stored Microsoft SSO cookies and never replays a phone cookie.
 
-import { AGENDA_TOGGLE_CODES, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
+import { AGENDA_TOGGLE_CODES, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, readFailure, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
 
 const atStage = (stage, read) => {
   try { return read() } catch (error) { throw tagErrorStage(stage, error) }
@@ -169,16 +169,20 @@ const redirectProblem = (location, from) => {
   return detail.problem ? { problem: detail.problem, mode: detail.mode } : { problem: 'login', mode: '' }
 }
 
-/** Default pause between the starts of two school requests of one read: under one request per second, as a browser. */
+/** Pause between the starts of two school requests of a background full read: under one request per second. */
 export const SCHOOL_REQUEST_GAP_MS = 1000
+/** The same for a grade check and for a read someone waits for (pull-to-refresh, the first read of a connection). */
+export const SCHOOL_QUICK_GAP_MS = 250
 
 /**
  * One read with an open schulNetz session (php, id, transid). Pages in this order: start, grades, absences, class
  * cash, then the timetable page right before its weeks (the scheduler only accepts the transid of the page opened
  * last) and the exam plan right before its weeks. A grade check ([options.gradesOnly]) reads the start and grades
  * pages, plus this and next week's lessons when they are due. [options.skipPages] are pages schulNetz refused
- * (forbidden): they are not asked for again. [options.requestGapMs] spaces the requests. [options.icalShape] also
- * opens the timetable page's iCal link once, for an anonymized shape capture only (its content is never used).
+ * (forbidden): they are not asked for again. [options.requestGapMs] spaces the requests: a number, or a function asked
+ * before each one, so a background read speeds up once someone waits for it. [options.icalShape] also opens the
+ * timetable page's iCal link once, for an anonymized shape capture only: its content is never used and its failure
+ * is never the read's ([sessionEnded] says when that answer ended the session).
  */
 export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {}) => {
   const root = baseUrl.replace(/\/+$/u, '')
@@ -187,10 +191,10 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   // A browser sends the open page as referer when its scheduler loads a week.
   let openPage = `${root}/`
   const skip = new Set(Array.isArray(options.skipPages) ? options.skipPages.map(String) : [])
-  const gapMs = Math.max(0, Number(options.requestGapMs) || 0)
+  const gapNow = () => Math.max(0, Number(typeof options.requestGapMs === 'function' ? options.requestGapMs() : options.requestGapMs) || 0)
   let lastStart = 0
   const pace = async () => {
-    if (!gapMs) return
+    const gapMs = gapNow()
     const wait = lastStart + gapMs - Date.now()
     if (wait > 0) await new Promise((resolvePause) => setTimeout(resolvePause, wait))
     lastStart = Date.now()
@@ -572,11 +576,17 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   // The timetable page's iCal download ("Diesen Plan im iCal-Format herunterladen", pageid 22250 with sicht=s). Its
   // format is not known yet, so it is only opened for the anonymized shape capture and its content is never used.
   let icalShapeRead = false
+  let sessionEnded = ''
   if (options.icalShape && !options.gradesOnly && !pages.problem && pages['22202'] && !skip.has('22250')) {
     const icalLink = findIcalPageLink(pages['22202'], root, session.id)
     if (icalLink) {
       icalShapeRead = true
-      await get(icalLink)
+      // Everything of this read is already here: no answer to the capture may fail it, not even a thrown one.
+      const { error } = pages
+      try { await get(icalLink) } catch { /* the capture is optional */ }
+      if (pages.problem && pages.problem !== 'read-failed') sessionEnded = readFailure(pages)
+      for (const key of ['problem', 'problemMode', 'problemPage']) delete pages[key]
+      pages.error = error
     }
   }
   // Only the student's own exams leave the scraper (the class overview lists the whole Abteilung).
@@ -586,6 +596,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     problemMode: pages.problem ? pages.problemMode || '' : '',
     problemPage: pages.problem ? pages.problemPage || '' : '',
     icalShapeRead,
+    sessionEnded,
     lessonsRead: Boolean(options.gradesOnly && lessonCheck.length && !pages.problem && pages['22202'] && !lessonsSkipped),
     // Agenda types hidden in schulNetz that this read could not see (null: not known from this read, keep the stored).
     hiddenTypes,
