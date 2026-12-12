@@ -797,7 +797,9 @@ section('share', async () => {
     }
     const bobHas = (name, timeout = 20_000) => waitFor(async () => { const list = await requests(); return list.length === 1 && list[0].includes(name) }, `bob sees the request for ${name}`, timeout)
     const bobClicks = (label) => pageB.locator('.shared-with-me__request button', { hasText: label }).first().click()
-    const bobFiles = (name) => filesContaining(bob.vault, `Text von ${name}`).length
+    const bobFiles = (name) => filesContaining(bob.vault, `Text von ${name}`).map((file) => path.relative(bob.vault, file))
+    /** The notes bob can see; the app's own version history (.fanotes) keeps a snapshot of a note that sync removes. */
+    const bobNotes = (name) => bobFiles(name).filter((file) => !file.startsWith('.fanotes'))
 
     // 1. Decline while alice has the dialog open: she sees it without doing anything.
     await shareWithBob('Mappe')
@@ -806,7 +808,7 @@ section('share', async () => {
     await bobClicks('Ablehnen')
     const declinedAt = Date.now()
     ok('alice sees the decline within 10 seconds', await aliceSees(/abgelehnt/u), `${await aliceState()} (${Date.now() - declinedAt} ms)`)
-    ok('declining removes the request and puts nothing in bob\'s vault', await waitFor(async () => (await requests()).length === 0, 'request gone', 20_000) && bobFiles('Mappe') === 0, fs.readdirSync(bob.vault).join(','))
+    ok('declining removes the request and puts nothing in bob\'s vault', await waitFor(async () => (await requests()).length === 0, 'request gone', 20_000) && bobFiles('Mappe').length === 0, fs.readdirSync(bob.vault).join(','))
     ok('declined shares do not block the sender', (await pageB.locator('.shared-with-me__blocked, [data-blocked]').count()) === 0)
     const declinedRow = JSON.stringify(await aliceRows())
     ok('alice can share again or remove the entry, and is not offered to revoke what nobody took', declinedRow === JSON.stringify([{ state: 'hat die Freigabe abgelehnt', buttons: ['Erneut teilen', 'Entfernen'] }]), declinedRow)
@@ -854,7 +856,7 @@ section('share', async () => {
     await closeShareDialog()
     await sleep(3000)
     ok('after a block a new share from alice does not reach bob', (await requests()).length === 0, (await requests()).join(' | '))
-    ok('bob\'s vault has none of the shared notes', notes.every((name) => bobFiles(name) === 0), fs.readdirSync(bob.vault).join(','))
+    ok('bob\'s vault has none of the shared notes', notes.every((name) => bobFiles(name).length === 0), fs.readdirSync(bob.vault).join(','))
 
     // 5. The block list in the settings: unblock lets a new share through. Accept, then revoke while bob is offline.
     await openSync(pageB)
@@ -868,13 +870,13 @@ section('share', async () => {
     ok('after unblocking, a new share from alice reaches bob again', await bobHas('Vier'), (await requests()).join(' | '))
     await bobClicks('Annehmen')
     ok('alice sees that bob accepted', await aliceSees(/darf lesen/u), await aliceState())
-    ok('accepting puts the shared note into bob\'s vault with alice\'s text', await waitFor(() => bobFiles('Vier') > 0, 'accepted note on disk', 60_000), fs.readdirSync(bob.vault).join(','))
+    ok('accepting puts the shared note into bob\'s vault with alice\'s text', await waitFor(() => bobNotes('Vier').length > 0, 'accepted note on disk', 60_000), bobFiles('Vier').join(', '))
     bobNet.setOnline(false)
     await aliceButton('Widerrufen').click()
     ok('alice revokes while bob is offline', await waitFor(async () => (await aliceRows()).length === 0, 'revoked'), await aliceState())
-    ok('offline, bob still has his copy', bobFiles('Vier') > 0)
+    ok('offline, bob still has his copy', bobNotes('Vier').length > 0)
     bobNet.setOnline(true)
-    ok('back online, the revoked copy leaves bob\'s vault', await waitFor(() => bobFiles('Vier') === 0, 'copy removed', 60_000))
+    ok('back online, the revoked copy leaves bob\'s vault', await waitFor(() => bobNotes('Vier').length === 0, 'copy removed', 60_000), bobFiles('Vier').join(', '))
     await closeShareDialog()
 
     // 6. The list in the settings says the same and lets alice clean up.
