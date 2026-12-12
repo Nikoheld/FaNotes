@@ -2,8 +2,9 @@ import { ArrowLeft, Check, CheckCircle2, CloudOff, Copy, FileText, Image as Imag
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiLanguage, getUiLocale, translateUiText } from '../i18n'
 import { createMarkerCoverage, drawInkStroke } from '../lib/inkStrokePaint'
+import { runNoteWork } from '../lib/sync/noteWorkClient'
 import { conflictFingerprint, type ConflictGroup, type ConflictKeep } from '../lib/sync/conflicts'
-import { changedLines, previewOfVersion, type ConflictPreview } from '../lib/sync/conflictPreview'
+import { changedLines, type ConflictPreview } from '../lib/sync/conflictPreview'
 import { conflictQueueFor, type ConflictEntry } from '../lib/sync/conflictQueue'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { parseInkPreviewPage } from './InkPreviewLayer'
@@ -275,7 +276,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
         original.push({ path: pair.path, bytes: originalBytes })
         copy.push({ path: pair.path, bytes: copyBytes })
       }
-      setLoaded({ group, expected, previews: { original: previewOfVersion(original), copy: previewOfVersion(copy) } })
+      setLoaded({ group, expected, previews: { original: await runNoteWork('preview', { files: original }), copy: await runNoteWork('preview', { files: copy }) } })
     } finally {
       setLoadingVersions(false)
     }

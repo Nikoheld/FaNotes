@@ -268,3 +268,38 @@ export const routeSyncTo = async (page, site) => {
     }
   })
 }
+
+/**
+ * The public sync origin on this computer: an HTTPS server with a throwaway certificate that passes every request on
+ * to the local site, and the Chromium switches that send the app's requests to it. Unlike `routeSyncTo` nothing goes
+ * through the debugging protocol, so bodies of many megabytes cost the window what they cost in real use.
+ */
+export const startSyncProxy = async (profileBase, site) => {
+  const { execFileSync } = await import('node:child_process')
+  const https = await import('node:https')
+  const http = await import('node:http')
+  const key = path.join(profileBase, 'proxy-key.pem')
+  const cert = path.join(profileBase, 'proxy-cert.pem')
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${SYNC_HOST}`, '-keyout', key, '-out', cert], { stdio: 'ignore' })
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*', 'access-control-expose-headers': '*' }
+  const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204, { ...cors, 'access-control-allow-headers': request.headers['access-control-request-headers'] ?? '*', 'access-control-allow-methods': request.headers['access-control-request-method'] ?? '*' })
+      response.end()
+      return
+    }
+    const headers = { ...request.headers }
+    for (const name of ['host', 'origin', 'referer']) delete headers[name]
+    const upstream = http.request(`${site.origin}${request.url}`, { method: request.method, headers }, (answer) => {
+      response.writeHead(answer.statusCode, { ...answer.headers, ...cors })
+      answer.pipe(response)
+    })
+    upstream.on('error', () => response.destroy())
+    request.pipe(upstream)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    electronArgs: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
+    stop: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections() }),
+  }
+}

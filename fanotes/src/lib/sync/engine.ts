@@ -14,14 +14,13 @@
 import { trackActivity } from '../stallMonitor'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
-import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
-import { buildFanoteBase, mergeFanote, parseFanoteBase, sameFanoteContent } from './fanoteMerge'
+import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
+import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
+import { fanoteBaseParts } from './fanoteMerge'
+import { equalBytes } from './noteWork'
+import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
 
-const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
-const strictDecoder = new TextDecoder('utf-8', { fatal: true })
-/** The text of valid UTF-8, or null: two different invalid byte runs must never compare equal. */
-const strictText = (bytes: Uint8Array) => { try { return strictDecoder.decode(bytes) } catch { return null } }
 /** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
 const fanoteHoldsPdf = (bytes: Uint8Array) => {
   try {
@@ -45,7 +44,6 @@ const fanoteFacts = (path: string, bytes: Uint8Array): { pdf?: true; previewCrc?
   const crc = fanotePreviewCrc(bytes)
   return { ...(fanoteHoldsPdf(bytes) ? { pdf: true as const } : {}), ...(crc !== null ? { previewCrc: crc } : {}) }
 }
-const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
 const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.formatRejected || error.status === 429 || error.status >= 500))
 
@@ -55,7 +53,6 @@ class SyncStopped extends Error {
 }
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
-import { mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
@@ -635,7 +632,8 @@ export class SyncEngine {
   // three-way (see autoMerge.ts). It is stored encrypted with the vault's data key (the exact ciphertext the
   // server holds where there is one) in its own slot of the sync state store, one slot per file. Writing it is
   // best effort and runs behind the cycle: a missing or outdated base only means the clash keeps both files.
-  private readonly pendingBases = new Map<string, { slot: Promise<string>; record: { revision: number; sha256: string; blob: Uint8Array | null; plain: Uint8Array | null } | null }>()
+  // `plain` is a promise while the base of a `.fanote` is still being packed; null then means there is none to keep.
+  private readonly pendingBases = new Map<string, { slot: Promise<string>; record: { revision: number; sha256: string; blob: Uint8Array | null; plain: Uint8Array | Promise<Uint8Array | null> | null; /** Counted in `pendingBaseBytes`. */ size: number } | null }>()
   private pendingBaseBytes = 0
   private baseWriter: Promise<void> | null = null
 
@@ -654,26 +652,29 @@ export class SyncEngine {
   /** Remembers the canonical bytes of revision `revision` (server ciphertext `blob`, or the plain bytes to encrypt). */
   private keepBase(path: string, id: string, revision: number, sha256: string, source: { blob?: Uint8Array; plain?: Uint8Array; /** The whole `.fanote` when `blob` is its ciphertext: a base keeps only its manifest facts and text entries. */ archive?: Uint8Array }) {
     if (!this.mergeBasesOn(path) || !sha256) return
+    let { blob, plain }: { blob?: Uint8Array; plain?: Uint8Array | Promise<Uint8Array | null> } = source
+    let size = source.blob?.byteLength ?? source.plain?.byteLength ?? 0
     if (isFanoteSyncPath(path)) {
       const archive = source.archive ?? source.plain
-      const built = archive ? buildFanoteBase(archive, sha256) : null
-      if (!built) {
+      const parts = archive ? fanoteBaseParts(archive, sha256) : null
+      if (!parts) {
         // Too big or unreadable: no older base of this file is used for the next clash either.
         this.dropBase(id)
         return
       }
-      source = { plain: built }
+      blob = undefined
+      plain = runNoteWork('fanoteBase', { parts }).catch(() => null)
+      size = parts.size
     }
-    const size = source.blob?.byteLength ?? source.plain?.byteLength ?? 0
     const previous = this.pendingBases.get(id)
-    const previousSize = previous?.record ? (previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0) : 0
+    const previousSize = previous?.record?.size ?? 0
     if (size > MAX_MERGE_BASE_BYTES || this.pendingBaseBytes - previousSize + size > MAX_PENDING_BASE_BYTES) {
       // Too big to keep: make sure no older base of this file is used for the next clash either.
       this.dropBase(id)
       return
     }
     this.pendingBaseBytes += size - previousSize
-    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: { revision, sha256, blob: source.blob ?? null, plain: source.blob ? null : source.plain ?? null } })
+    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: { revision, sha256, blob: blob ?? null, plain: blob ? null : plain ?? null, size } })
     this.startBaseWriter()
   }
 
@@ -697,7 +698,7 @@ export class SyncEngine {
   private dropBase(id: string) {
     if (!this.options?.mergeBases) return
     const previous = this.pendingBases.get(id)
-    if (previous?.record) this.pendingBaseBytes -= previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0
+    if (previous?.record) this.pendingBaseBytes -= previous.record.size
     this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: null })
     this.startBaseWriter()
   }
@@ -715,18 +716,31 @@ export class SyncEngine {
           break
         }
         const [id, item] = this.pendingBases.entries().next().value!
+        // Still being packed: it stays in the list (where `loadBase` finds it) until it is ready. Everything is looked at
+        // again then, as the session may be gone or a newer base may have taken its place.
+        if (item.record?.plain instanceof Promise) {
+          const { record } = item
+          const plain = await record.plain
+          record.plain = plain
+          const size = plain?.byteLength ?? 0
+          if (this.pendingBases.get(id) === item) this.pendingBaseBytes += size - record.size
+          record.size = size
+          if (!plain) item.record = null
+          continue
+        }
         this.pendingBases.delete(id)
         const { record } = item
-        if (record) this.pendingBaseBytes -= record.blob?.byteLength ?? record.plain?.byteLength ?? 0
+        if (record) this.pendingBaseBytes -= record.size
         try {
           const slot = await item.slot
           if (!record) {
             await host.writeState(slot, null)
             continue
           }
-          const blob = record.blob ?? (keys && record.plain ? await encryptBytes(keys, id, record.plain) : null)
+          const plain = record.plain as Uint8Array | null
+          const blob = record.blob ?? (keys && plain ? await encryptBytes(keys, id, plain) : null)
           if (!blob) continue
-          await host.writeState(slot, JSON.stringify({ v: 1, kind: 'merge-base', id, revision: record.revision, sha256: record.sha256, blob: toBase64(blob) }))
+          await host.writeState(slot, await runNoteWork('packBase', { id, revision: record.revision, sha256: record.sha256, blob }))
         } catch {
           // Best effort: without this base the next clash of the file keeps both files.
         }
@@ -749,13 +763,13 @@ export class SyncEngine {
       if (pending) {
         if (!pending.record || pending.record.revision !== base.revision || pending.record.sha256 !== base.sha256) return null
         blob = pending.record.blob
-        plain = pending.record.plain
+        plain = await pending.record.plain
+        if (!blob && !plain) return null
       } else {
         const raw = await this.host.readState(await this.baseSlot(base.id))
         if (!raw) return null
-        const record = JSON.parse(raw) as { v?: unknown; kind?: unknown; id?: unknown; revision?: unknown; sha256?: unknown; blob?: unknown }
-        if (record.v !== 1 || record.kind !== 'merge-base' || record.id !== base.id || record.revision !== base.revision || record.sha256 !== base.sha256 || typeof record.blob !== 'string') return null
-        blob = fromBase64(record.blob)
+        blob = await runNoteWork('openBase', { raw, id: base.id, revision: base.revision, sha256: base.sha256 })
+        if (!blob) return null
       }
       const bytes = plain ?? (blob ? await decryptBytes(this.keys, base.id, blob) : null)
       // A `.fanote` base is not the archive: it names the archive's hash inside (`parseFanoteBase` checks it).
@@ -2351,18 +2365,14 @@ export class SyncEngine {
 
   // ── Pull ────────────────────────────────────────────────────────────────
 
-  private async localSnapshot(path: string): Promise<{ bytes: Uint8Array; sha256: string; rawSha256: string; identity: string; kind: NoteSyncKind; stat: SyncScanEntry } | null> {
+  private async localSnapshot(path: string): Promise<{ bytes: Uint8Array; sha256: string; rawSha256: string; identity: string; kind: NoteSyncKind; judged: JudgedNote; stat: SyncScanEntry } | null> {
     if (!this.host) return null
     try {
       const bytes = await this.host.read(path)
-      const kind = noteSyncKind(path, bytes)
-      if (kind === 'unreadable') return { bytes, sha256: '', rawSha256: '', identity: '', kind, stat: { path, size: bytes.byteLength, mtimeMs: 0 } }
-      const identityBytes = identitySyncBytes(path, bytes)
-      if (!identityBytes) return { bytes, sha256: '', rawSha256: '', identity: '', kind: 'unreadable', stat: { path, size: bytes.byteLength, mtimeMs: 0 } }
-      const syncBytes = canonicalSyncBytes(path, bytes)
-      const rawSha256 = await sha256Hex(bytes)
-      const sha256 = syncBytes === bytes ? rawSha256 : await sha256Hex(syncBytes)
-      return { bytes, sha256, rawSha256, identity: await sha256Hex(identityBytes), kind, stat: { path, size: bytes.byteLength, mtimeMs: 0 } }
+      const judged = await judgeNote(path, bytes)
+      const stat = { path, size: bytes.byteLength, mtimeMs: 0 }
+      if (isUnreadable(judged)) return { bytes, sha256: '', rawSha256: '', identity: '', kind: 'unreadable', judged, stat }
+      return { bytes, identity: identityOf(judged), sha256: canonicalHashOf(judged), rawSha256: judged.rawSha256, kind: judged.kind, judged, stat }
     } catch {
       return null
     }
@@ -2636,7 +2646,7 @@ export class SyncEngine {
         ...(local.kind === 'blank' ? { blank: true } : {}),
         ...fanoteFacts(path, local.bytes),
       }
-      if (local.sha256 === meta.sha256) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: canonicalSyncBytes(path, local.bytes) })
+      if (local.sha256 === meta.sha256 && this.mergeBasesOn(path)) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: (await canonicalNote(path, local.bytes, local.judged)).bytes })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
@@ -2656,10 +2666,9 @@ export class SyncEngine {
     if (await sha256Hex(download.blob) !== download.sha256) throw new Error(`Die Datei „${path}“ kam beschädigt vom Server.`)
     const plain = await decryptBytes(this.keys, entry.id, download.blob)
     if (await sha256Hex(plain) !== meta.sha256) throw new Error(`Die Prüfsumme von „${path}“ stimmt nach dem Entschlüsseln nicht.`)
-    const plainCanonical = canonicalSyncBytes(path, plain)
-    const plainCanonicalSha = plainCanonical === plain ? meta.sha256 : await sha256Hex(plainCanonical)
-    const plainIdentityBytes = identitySyncBytes(path, plain)
-    const plainIdentity = plainIdentityBytes ? await sha256Hex(plainIdentityBytes) : ''
+    const judged = await judgeNote(path, plain, { rawSha256: meta.sha256 })
+    const { bytes: plainCanonical, sha256: plainCanonicalSha } = await canonicalNote(path, plain, judged)
+    const plainIdentity = isUnreadable(judged) ? '' : identityOf(judged)
     // Two archives with the same content are the same note whatever their preview says: the server's version is taken, no copy.
     if (isFanoteSyncPath(path) && local && local.kind !== 'unreadable' && plainIdentity && plainIdentity === local.identity) localChanged = false
     if (local && local.kind !== 'unreadable' && (plainCanonicalSha === local.sha256 || (plainIdentity && plainIdentity === local.identity && !isFanoteSyncPath(path)))) {
@@ -2680,7 +2689,7 @@ export class SyncEngine {
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
-    const remoteKind = noteSyncKind(path, plain)
+    const remoteKind = judged.kind
     let result: 'written' | 'conflict' = 'written'
     const metaPolicy = metaSyncPolicy(path)
     if (metaPolicy && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
@@ -2756,8 +2765,7 @@ export class SyncEngine {
         return { result: 'noop', path, merged: true }
       }
       const baseBytes = await this.loadBase(path, base)
-      const baseRecord = baseBytes && base ? parseFanoteBase(baseBytes, base.sha256) : null
-      const outcome = baseRecord ? await mergeFanote({ base: baseRecord, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: new Date(this.options?.now?.() ?? Date.now()) }) : null
+      const outcome = baseBytes && base ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base.sha256, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now() }) : null
       if (outcome?.kind === 'merged') {
         if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
         await this.writeGuarded(path, outcome.bytes, Date.now(), local)
@@ -2772,24 +2780,22 @@ export class SyncEngine {
       if (outcome?.kind === 'remote') localChanged = false
       // The same note packed by another writer (other key order or line endings in its text entries), also when
       // this device keeps no common version of it: the server's archive is taken, no copy.
-      else if (!outcome && sameFanoteContent(local.bytes, plain)) localChanged = false
+      else if (!outcome && await runNoteWork('sameFanote', { local: local.bytes, remote: plain })) localChanged = false
     }
     if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
-      const localCanonical = canonicalSyncBytes(path, local.bytes)
-      if (sameTextIgnoringLineEndings(strictText(localCanonical) ?? '\u0000local', strictText(plainCanonical) ?? '\u0000remote')) {
-        // The same note, only with other line endings (a Windows editor) or a byte-order mark: not a conflict.
-        localChanged = false
-      } else if (sameNoteContent(localCanonical, plainCanonical)) {
-        // The same note as another writer stores it (the desktop and Android order the payload's keys differently),
-        // also when this device keeps no common version of it: the server's version is taken, no copy.
+      const localCanonical = (await canonicalNote(path, local.bytes, local.judged)).bytes
+      if (await runNoteWork('sameNote', { local: localCanonical, remote: plainCanonical })) {
+        // The same note, only with other line endings (a Windows editor) or a byte-order mark, or as another writer stores
+        // it (the desktop and Android order the payload's keys differently), also when this device keeps no common
+        // version of it: not a conflict, the server's version is taken, no copy.
         localChanged = false
       } else {
         const baseBytes = await this.loadBase(path, base)
-        const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical) : null
-        if (merged && !sameBytes(merged, plainCanonical)) {
+        const merged = baseBytes ? await runNoteWork('mergeNote', { base: baseBytes, local: localCanonical, remote: plainCanonical, raw: local.bytes }) : null
+        if (merged?.kind === 'merged') {
           // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
           if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
-          const body = new TextEncoder().encode(withLocalPageStats(syncText(merged), syncText(local.bytes)))
+          const body = merged.bytes
           await this.writeGuarded(path, body, Date.now(), local)
           // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
           this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
@@ -2821,10 +2827,9 @@ export class SyncEngine {
       result = 'conflict'
     }
     let body = plain
-    if (local && isFamdSyncPath(path)) {
-      const spliced = withLocalPageStats(syncText(plain), syncText(local.bytes))
-      body = new TextEncoder().encode(spliced)
-    }
+    if (local && isFamdSyncPath(path)) body = await runNoteWork('keepStats', { downloaded: plain, local: local.bytes }) ?? plain
+    // Judged before the last look at the file, so nothing slow stands between that look, the write and its bookkeeping.
+    const stored = body === plain ? judged : await judgeNote(path, body)
     // The download took a while: an editor may have started on this file meanwhile (writing mode).
     if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) {
       // The copy just written holds bytes that are already outdated, and the next cycle writes a fresh one: drop it,
@@ -2847,16 +2852,15 @@ export class SyncEngine {
     }
     this.rememberStoryBase(path, download.revision, plain)
     this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
-    const storedKind = noteSyncKind(path, body)
-    const storedIdentity = identitySyncBytes(path, body)
+    const storedIdentity = isUnreadable(stored) ? '' : identityOf(stored)
     this.state.files[path] = {
       id: entry.id,
       revision: download.revision,
       sha256: meta.sha256,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
-      ...(storedIdentity ? { contentSha256: await sha256Hex(storedIdentity) } : {}),
-      ...(storedKind === 'blank' ? { blank: true } : {}),
+      ...(storedIdentity ? { contentSha256: storedIdentity } : {}),
+      ...(stored.kind === 'blank' ? { blank: true } : {}),
       ...fanoteFacts(path, body),
     }
     idIndex.set(entry.id, path)
@@ -2884,20 +2888,24 @@ export class SyncEngine {
       localDevice: this.session?.deviceId ?? '',
       remoteDevice: entry.deviceId ?? '',
     }
-    let merged: Uint8Array | null
-    if (policy === 'whole') merged = metaLocalWins(tie) ? local.bytes : plain
-    else {
+    let merged: Uint8Array
+    /** Everything this device had is in the other version already. */
+    let asRemote: boolean
+    if (policy === 'whole') {
+      merged = metaLocalWins(tie) ? local.bytes : plain
+      asRemote = equalBytes(merged, plain)
+    } else {
       const baseBytes = await this.loadBase(path, base)
       if (policy === 'three-way' && !baseBytes) return null
-      merged = mergeMetaJson(baseBytes, local.bytes, plain, tie, path)
+      const outcome = await runNoteWork('mergeMeta', { base: baseBytes, local: local.bytes, remote: plain, tie, path })
+      if (!outcome) return null
+      merged = outcome.bytes
+      asRemote = outcome.asRemote
     }
-    if (!merged) return null
     // The download took a while: an editor may have written the file meanwhile.
     if (this.options?.isPathBusy?.(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
-    const mergedData = policy === 'whole' ? null : canonicalMetaBytes(merged)
-    const remoteData = policy === 'whole' ? null : canonicalMetaBytes(plain)
-    if (sameBytes(merged, plain) || (mergedData && remoteData && sameBytes(mergedData, remoteData))) {
-      // Everything this device had is in the other version already: take it as it is.
+    if (asRemote) {
+      // Take it as it is.
       const stat = await this.writeGuarded(path, plain, meta.mtimeMs || Date.now(), local)
       this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
       this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: stat.size, mtimeMs: stat.mtimeMs, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
@@ -2905,7 +2913,7 @@ export class SyncEngine {
       this.log('info', policy === 'whole' ? `„${path}“ wurde auf zwei Geräten neu geschrieben; die neuere Fassung gilt.` : `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
       return { result: 'written', path }
     }
-    if (!sameBytes(merged, local.bytes)) await this.writeGuarded(path, merged, Date.now(), local)
+    if (!equalBytes(merged, local.bytes)) await this.writeGuarded(path, merged, Date.now(), local)
     // The base is the remote revision with the remote size and no mtime, so the push uploads what is here now.
     this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
     this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
@@ -2950,12 +2958,12 @@ export class SyncEngine {
           const before = canonicalMetaBytes(current)
           const after = canonicalMetaBytes(next)
           const copied = canonicalMetaBytes(copy)
-          next = before && after && sameBytes(before, after) && (covered || (copied && sameBytes(before, copied))) ? current : null
+          next = before && after && equalBytes(before, after) && (covered || (copied && equalBytes(before, copied))) ? current : null
         }
       }
       if (!next) continue
       try {
-        if (!sameBytes(next, current)) {
+        if (!equalBytes(next, current)) {
           await this.writeGuarded(original, next, Date.now(), { bytes: current })
           done.written.push(original)
         }
@@ -3007,9 +3015,7 @@ export class SyncEngine {
     if (!this.host) return false
     const now = await this.host.read(path).catch(() => null)
     if (!now) return true
-    if (now.byteLength !== snapshot.byteLength) return true
-    for (let index = 0; index < now.byteLength; index += 1) if (now[index] !== snapshot[index]) return true
-    return false
+    return !equalBytes(now, snapshot)
   }
 
   /** The file is listed here (the scan needs no read access), even if reading it fails. */
@@ -3293,7 +3299,7 @@ export class SyncEngine {
       const known = hashes.get(entry.path)
       if (known !== undefined) return known
       const raw = await this.host!.read(entry.path).catch(() => null)
-      const hash = raw ? await sha256Hex(canonicalSyncBytes(entry.path, raw)) : ''
+      const hash = raw ? canonicalHashOf(await judgeNote(entry.path, raw)) : ''
       hashes.set(entry.path, hash)
       return hash
     }
@@ -3354,7 +3360,8 @@ export class SyncEngine {
       this.failures.set(entry.path, `Die Datei konnte nicht gelesen werden${readError ? ` (${readError})` : ''}.`)
       return 'skipped'
     }
-    const kind = noteSyncKind(entry.path, raw)
+    const judged = await judgeNote(entry.path, raw)
+    const { kind, rawSha256 } = judged
     const baseEarly = this.state.files[entry.path]
     if (kind === 'unreadable') {
       this.log('warn', `„${entry.path}“ konnte nicht gelesen werden und wird nicht hochgeladen.`)
@@ -3362,28 +3369,25 @@ export class SyncEngine {
       if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
-    const identityBytes = identitySyncBytes(entry.path, raw)
-    if (!identityBytes) {
+    if (isUnreadable(judged)) {
       this.failures.set(entry.path, 'Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen.')
       if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
-    const bytes = canonicalSyncBytes(entry.path, raw)
-    const rawSha256 = await sha256Hex(raw)
-    const sha256 = bytes === raw ? rawSha256 : await sha256Hex(bytes)
-    const identity = await sha256Hex(identityBytes)
+    const identity = identityOf(judged)
     const base = this.state.files[entry.path]
+    const judgedSha256 = canonicalHashOf(judged)
     // An archive that differs only in its preview still goes up (doc 6.3): the refreshed preview must reach the other devices, and it loses silently when a revision arrived meanwhile.
     // A `.fanote` that only changed in its statistics or timestamps (every open and close writes them) is the same note
     // on every device: nothing to send. Another preview alone still goes up (doc 6.3).
     const previewCrc = isFanoteSyncPath(entry.path) ? fanotePreviewCrc(raw) : null
     const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
-    if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || fanoteSameNote || base.sha256 === sha256 || base.sha256 === rawSha256)) {
+    if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || fanoteSameNote || base.sha256 === judgedSha256 || base.sha256 === rawSha256)) {
       // Touched but the same note (a statistics write, a new timestamp, or the
       // editor saved the same text): nothing to send.
       this.state.files[entry.path] = {
         ...base,
-        sha256: base.sha256 || sha256,
+        sha256: base.sha256 || judgedSha256,
         contentSha256: identity,
         size: entry.size,
         mtimeMs: entry.mtimeMs,
@@ -3424,6 +3428,7 @@ export class SyncEngine {
     // The same bytes from the same base were refused (409) before and nothing settled it: sending them again can only
     // be refused again. They wait until the file changes here or a pull moves the base, and the file is listed with
     // the reason instead of being sent on every cycle.
+    const { bytes, sha256 } = await canonicalNote(entry.path, raw, judged)
     const refusalKey = `${id}:${base?.revision ?? 0}:${sha256}`
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === refusalKey && refusals.count >= MAX_UPLOAD_REFUSALS) {
@@ -3629,7 +3634,8 @@ export class SyncEngine {
 
   /** The hash the refusal hold names a local file by; a file that cannot be made canonical (corrupt) is hashed as it is. */
   private async refusalHash(path: string, bytes: Uint8Array) {
-    try { return await sha256Hex(canonicalSyncBytes(path, bytes)) } catch { return sha256Hex(bytes) }
+    const judged = await judgeNote(path, bytes)
+    return judged.canonicalError ? judged.rawSha256 : judged.sha256
   }
 
   /**
@@ -3655,22 +3661,24 @@ export class SyncEngine {
     if ('deleted' in download) return this.keepBesideTombstone(entry, base.id, download.revision, localBytes, corrupt)
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
-    if (noteSyncKind(entry.path, plain) !== 'present') {
+    const judgedPlain = await judgeNote(entry.path, plain)
+    if (judgedPlain.kind !== 'present') {
       // The server copy is blank too. A blank local file has nothing to lose and is tracked as it is, so it is not sent
       // again. A local file that still holds text must not be recorded as synced (the next cycle would call it
       // unchanged and a later remote change would overwrite it): the base becomes the server's blank revision, so
       // the next cycle sends this file over it (no content to protect there) instead of restoring again.
-      if (noteSyncKind(entry.path, localBytes) === 'present') {
-        this.state.files[entry.path] = { id: base.id, revision: download.revision, sha256: await sha256Hex(plain), size: plain.byteLength, mtimeMs: 0, blank: true }
+      const judgedLocal = await judgeNote(entry.path, localBytes)
+      if (judgedLocal.kind === 'present') {
+        this.state.files[entry.path] = { id: base.id, revision: download.revision, sha256: judgedPlain.rawSha256, size: plain.byteLength, mtimeMs: 0, blank: true }
         return 'skipped'
       }
-      const identityBytes = identitySyncBytes(entry.path, localBytes)
+      const localIdentity = isUnreadable(judgedLocal) ? '' : identityOf(judgedLocal)
       this.state.files[entry.path] = {
         ...base,
         size: entry.size,
         mtimeMs: entry.mtimeMs,
         blank: true,
-        ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+        ...(localIdentity ? { contentSha256: localIdentity } : {}),
       }
       return 'skipped'
     }
@@ -3697,14 +3705,14 @@ export class SyncEngine {
       : `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
     this.options?.onConflict?.(conflict)
     this.options?.onApplied?.({ written: [entry.path, copyPath], removed: [] })
-    const identityBytes = identitySyncBytes(entry.path, plain)
+    const plainIdentity = isUnreadable(judgedPlain) ? '' : identityOf(judgedPlain)
     const { blank: _ignored, ...kept } = base
     this.state.files[entry.path] = {
       ...kept,
-      sha256: base.sha256 || await sha256Hex(plain),
+      sha256: base.sha256 || judgedPlain.rawSha256,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
-      ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+      ...(plainIdentity ? { contentSha256: plainIdentity } : {}),
     }
     return 'conflict'
   }
@@ -3891,10 +3899,11 @@ export class SyncEngine {
       }
       if (await sha256Hex(download.blob) !== download.sha256) return
       const plain = await decryptBytes(this.keys, base.id, download.blob)
+      const judged = await judgeNote(path, plain)
       // The file was missing at the scan; one that appeared during the download is the user's and stays (SyncStale).
       const stat = await this.writeGuarded(path, plain, Date.now(), null)
-      const identityBytes = identitySyncBytes(path, plain)
-      const plainSha = await sha256Hex(plain)
+      const identity = isUnreadable(judged) ? '' : identityOf(judged)
+      const plainSha = judged.rawSha256
       this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob, archive: plain })
       this.state.files[path] = {
         ...base,
@@ -3902,7 +3911,7 @@ export class SyncEngine {
         sha256: plainSha,
         size: stat.size,
         mtimeMs: stat.mtimeMs,
-        ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+        ...(identity ? { contentSha256: identity } : {}),
       }
     } catch {
       // Leave the tracking entry. Do not upload and do not tombstone.
@@ -4076,7 +4085,7 @@ export class SyncEngine {
           const chosen = new Map<string, Uint8Array>()
           for (const pair of group.pairs) {
             const bytes = await host.read(pair.copyPath)
-            if (noteSyncKind(pair.path, bytes) === 'unreadable') throw new Error(`„${pair.copyPath}“ ist beschädigt und kann nicht übernommen werden.`)
+            if ((await judgeNote(pair.path, bytes)).kind === 'unreadable') throw new Error(`„${pair.copyPath}“ ist beschädigt und kann nicht übernommen werden.`)
             chosen.set(pair.path, bytes)
           }
           // Upload every file of the document before anything local changes.
@@ -4192,11 +4201,11 @@ export class SyncEngine {
    */
   private async uploadChosen(path: string, raw: Uint8Array, mtimeMs: number) {
     if (!this.session || !this.state || !this.keys) throw new Error('Nicht angemeldet.')
-    const kind = noteSyncKind(path, raw)
+    const judged = await judgeNote(path, raw)
+    const { kind } = judged
     if (kind === 'unreadable') throw new Error(`„${path}“ ist beschädigt.`)
-    const bytes = canonicalSyncBytes(path, raw)
-    const sha256 = await sha256Hex(bytes)
-    const identityBytes = identitySyncBytes(path, raw)
+    const { bytes, sha256 } = await canonicalNote(path, raw, judged)
+    const identity = isUnreadable(judged) ? '' : identityOf(judged)
     const base = this.state.files[path]
     const id = base?.id ?? await fileIdFor(this.keys, path)
     const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
@@ -4208,7 +4217,7 @@ export class SyncEngine {
       sha256,
       size: raw.byteLength,
       mtimeMs,
-      ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+      ...(identity ? { contentSha256: identity } : {}),
       ...(kind === 'blank' ? { blank: true } : {}),
     }
   }

@@ -16,6 +16,7 @@ import {
   writeFanote,
   type FanoteArchive,
   type FanoteGenerator,
+  type ZipEntryInfo,
 } from '../fanote'
 import { logicalFamdBytes } from '../famd'
 import { mergeNoteStrict, sameNoteContent } from './autoMerge'
@@ -75,20 +76,28 @@ const extract = (bytes: Uint8Array, archive: FanoteArchive, name: string) => {
   return extractZipEntry(bytes, entry)
 }
 
-/** The base to keep for `archive`; null when it does not open or the text entries are too large to keep. */
-export const buildFanoteBase = (archiveBytes: Uint8Array, archiveSha256: string): Uint8Array | null => {
+/** What the base of an archive is made of: its facts and the still compressed text entries, without the rest of the archive. */
+export type FanoteBaseParts = {
+  facts: Omit<FanoteBase, 'texts'>
+  entries: Array<{ info: ZipEntryInfo; data: Uint8Array }>
+  /** About how large the base gets. */
+  size: number
+}
+
+/** Cheap: reads the directory and the manifest. Null when the archive does not open or its text is too large to keep. */
+export const fanoteBaseParts = (archiveBytes: Uint8Array, archiveSha256: string): FanoteBaseParts | null => {
   try {
     const archive = openFanote(archiveBytes)
-    const texts: Record<string, string> = {}
+    const entries: FanoteBaseParts['entries'] = []
     let total = 0
     for (const name of MERGEABLE) {
       const entry = archive.directory.byName.get(name)
       if (!entry || entry.directory) continue
       total += entry.size
       if (total > MAX_BASE_TEXT_BYTES) return null
-      texts[name] = toBase64(extractZipEntry(archiveBytes, entry))
+      entries.push({ info: { ...entry, dataOffset: 0 }, data: archiveBytes.slice(entry.dataOffset, entry.dataOffset + entry.compressedSize) })
     }
-    const base: FanoteBase = {
+    const facts = {
       v: BASE_VERSION,
       archiveSha256,
       kind: archive.manifest.kind,
@@ -96,13 +105,30 @@ export const buildFanoteBase = (archiveBytes: Uint8Array, archiveSha256: string)
       created: archive.manifest.created,
       contentHash: archive.manifest.contentHash,
       fingerprints: Object.fromEntries(fingerprintsOf(archive)),
-      texts,
-    }
+    } as const
+    return { facts, entries, size: JSON.stringify(facts).length + Math.ceil(total / 3) * 4 + 64 }
+  } catch {
+    return null
+  }
+}
+
+/** The stored base; null when an entry is damaged or the base is too large to keep. */
+export const packFanoteBase = ({ facts, entries }: FanoteBaseParts): Uint8Array | null => {
+  try {
+    const texts: Record<string, string> = {}
+    for (const { info, data } of entries) texts[info.name] = toBase64(extractZipEntry(data, info))
+    const base: FanoteBase = { ...facts, texts }
     const bytes = encoder.encode(JSON.stringify(base))
     return bytes.byteLength > MAX_BASE_BYTES ? null : bytes
   } catch {
     return null
   }
+}
+
+/** The base to keep for `archive`; null when it does not open or the text entries are too large to keep. */
+export const buildFanoteBase = (archiveBytes: Uint8Array, archiveSha256: string): Uint8Array | null => {
+  const parts = fanoteBaseParts(archiveBytes, archiveSha256)
+  return parts && packFanoteBase(parts)
 }
 
 /** The base stored in `bytes`, when it was taken from the archive with this SHA-256. */

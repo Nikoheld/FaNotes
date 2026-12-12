@@ -1,4 +1,4 @@
-import { crc32, openFanote, extractZipEntry, ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_SIDE_PAGES, ENTRY_STORY_JSON } from './fanote'
+import { crc32, openFanote, extractZipEntry, ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_SIDE_PAGES, ENTRY_STORY_JSON, type ZipEntryInfo } from './fanote'
 import { parseNoteBackups, serializeNoteBackups, type NoteBackupSnapshot } from './noteBackup'
 import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteLink'
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
@@ -243,13 +243,15 @@ export const isFanoteSyncPath = (path: string) => /[^/]\.fanote$/iu.test(path)
 
 const FAMD_ENTRIES = [ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES]
 
+const entrySyncKind = (name: string, data: Uint8Array): NoteSyncKind => noteSyncKind(name === ENTRY_NOTE_MD ? 'note.md' : 'note.famd', data)
+
 /**
  * present/blank/unreadable of a `.fanote` (doc 8.2). Unreadable: the archive does not open, or an entry that decides
  * the note's content fails its integrity check (CRC of the main entry and of the famd entries; the PDF and the
  * pictures are not inflated). Blank: no prose and no ink in the main entry (and the companion famd), no
  * `document.pdf`; a story is blank only when it holds nothing but an empty `story.json`. `preview.pdf` never counts.
  */
-const fanoteSyncKind = (bytes: Uint8Array): NoteSyncKind => {
+const fanoteSyncKind = (bytes: Uint8Array, kindOfEntry: (name: string, data: Uint8Array) => NoteSyncKind = entrySyncKind): NoteSyncKind => {
   let archive
   try {
     archive = openFanote(bytes)
@@ -282,7 +284,7 @@ const fanoteSyncKind = (bytes: Uint8Array): NoteSyncKind => {
     for (const name of checked) {
       const data = read(name)
       if (!data) continue
-      const entryKind = noteSyncKind(name === ENTRY_NOTE_MD ? 'note.md' : 'note.famd', data)
+      const entryKind = kindOfEntry(name, data)
       if (entryKind === 'unreadable') return 'unreadable'
       if (entryKind === 'present') blank = false
     }
@@ -308,7 +310,7 @@ export const logicalFamdBytes = (bytes: Uint8Array): Uint8Array | null => {
   }
 }
 
-const fanoteIdentityBytes = (bytes: Uint8Array): Uint8Array | null => {
+const fanoteIdentityBytes = (bytes: Uint8Array, logicalOfEntry: (entry: ZipEntryInfo) => Uint8Array | null = (entry) => logicalFamdBytes(extractZipEntry(bytes, entry))): Uint8Array | null => {
   try {
     const archive = openFanote(bytes)
     const lines = archive.directory.entries
@@ -316,7 +318,7 @@ const fanoteIdentityBytes = (bytes: Uint8Array): Uint8Array | null => {
       .map((entry) => {
         // A note's own text: page statistics (every open and close changes them) and timestamps are no content.
         if (entry.name === ENTRY_NOTE_FAMD || entry.name === ENTRY_SIDE_PAGES) {
-          const logical = logicalFamdBytes(extractZipEntry(bytes, entry))
+          const logical = logicalOfEntry(entry)
           if (logical) return `${entry.name}\0${crc32(logical)}\0${logical.length}\n`
         }
         return `${entry.name}\0${entry.crc32}\0${entry.size}\n`
@@ -370,15 +372,85 @@ export const identitySyncBytes = (path: string, bytes: Uint8Array): Uint8Array |
   const text = syncTextDecoder.decode(bytes)
   const parsed = parseFamd(text)
   if (!parsed.payload) return canonicalSyncBytes(path, bytes)
-  const { pageStats: _pageStats, ink, ...rest } = parsed.payload
+  return syncTextEncoder.encode(identityText(parsed.markdown, parsed.payload, famdEncodingForSave(text)))
+}
+
+/**
+ * `noteSyncKind`, `identitySyncBytes` and `canonicalSyncBytes` of one file in one go: the file is opened, unpacked and
+ * parsed once instead of three or four times. Every result is what those functions give, byte for byte
+ * (scripts/check-sync-note-judge.mjs). Where one of them throws (a note over the size limit, a damaged payload), its
+ * error is kept here instead, so the caller can throw it where it always did.
+ */
+export type NoteJudgement = {
+  kind: NoteSyncKind
+  /** Null: the file is unreadable. */
+  identity: Uint8Array | null
+  /** The very `bytes` handed in when sync sends them unchanged. */
+  canonical: Uint8Array
+  identityError?: unknown
+  canonicalError?: unknown
+}
+
+export const judgeNoteBytes = (path: string, bytes: Uint8Array): NoteJudgement => {
+  if (isFanoteSyncPath(path)) return judgeFanoteBytes(bytes)
+  if (isFamdSyncPath(path)) return judgeFamdBytes(bytes, true)
+  const kind = noteSyncKind(path, bytes)
+  return { kind, identity: identitySyncBytes(path, bytes), canonical: bytes }
+}
+
+const judgeFamdBytes = (bytes: Uint8Array, withCanonical: boolean): NoteJudgement => {
+  if (!bytes.byteLength) return { kind: 'blank', identity: bytes, canonical: bytes }
+  let text: string
+  let parsed: ReturnType<typeof parseFamd>
+  try {
+    text = syncTextDecoder.decode(bytes)
+    parsed = parseFamd(text)
+  } catch (error) {
+    // Only a damaged v2 payload (or a text too long for a string) gets here; a damaged v1 payload parses as "none".
+    return { kind: 'unreadable', identity: null, canonical: bytes, canonicalError: error }
+  }
+  const { markdown, payload } = parsed
+  if (!payload) return headerLooksStored(text) ? { kind: 'unreadable', identity: null, canonical: bytes } : { kind: markdown.trim() ? 'present' : 'blank', identity: bytes, canonical: bytes }
+  const encoding = famdEncodingForSave(text)
+  const result: NoteJudgement = {
+    kind: !markdown.trim() && !inkHasMarks(payload) && !textFieldsHaveText(payload) ? 'blank' : 'present',
+    identity: null,
+    canonical: bytes,
+  }
+  try { result.identity = syncTextEncoder.encode(identityText(markdown, payload, encoding)) } catch (error) { result.identityError = error }
+  if (withCanonical && payload.pageStats) {
+    const { pageStats: _pageStats, ...rest } = payload
+    try { result.canonical = syncTextEncoder.encode(serializeFamd(markdown, rest, encoding)) } catch (error) { result.canonicalError = error }
+  }
+  return result
+}
+
+const judgeFanoteBytes = (bytes: Uint8Array): NoteJudgement => {
+  if (!bytes.byteLength) return { kind: 'blank', identity: null, canonical: bytes }
+  // What the kind found out about the famd entries serves the identity as well.
+  const judged = new Map<string, NoteJudgement>()
+  const judgeEntry = (name: string, data: Uint8Array) => {
+    const result = judgeFamdBytes(data, false)
+    judged.set(name, result)
+    return result
+  }
+  const kind = fanoteSyncKind(bytes, (name, data) => (name === ENTRY_NOTE_MD ? entrySyncKind(name, data) : judgeEntry(name, data).kind))
+  if (kind === 'unreadable') return { kind, identity: null, canonical: bytes }
+  // An entry whose identity cannot be written (null, or an error) counts by its checksum, as in `logicalFamdBytes`.
+  const identity = fanoteIdentityBytes(bytes, (entry) => (judged.get(entry.name) ?? judgeEntry(entry.name, extractZipEntry(bytes, entry))).identity)
+  return { kind, identity, canonical: bytes }
+}
+
+const identityText = (markdown: string, payload: FamdPayload, encoding: 'v1' | 'v2') => {
+  const { pageStats: _pageStats, ink, ...rest } = payload
   const stableInk = ink && typeof ink === 'object'
     ? { ...ink, updatedAt: IDENTITY_STAMP }
     : ink
-  return syncTextEncoder.encode(serializeFamd(parsed.markdown, {
+  return serializeFamd(markdown, {
     ...rest,
     updatedAt: IDENTITY_STAMP,
     ink: stableInk,
-  }, famdEncodingForSave(text)))
+  }, encoding)
 }
 
 /** Put this device's page statistics back into a note downloaded from sync. */

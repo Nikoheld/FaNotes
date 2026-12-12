@@ -8,7 +8,7 @@
 // device gets both files through sync, so any device can resolve the conflict:
 // the copies are found by name, not only through the device that made them.
 
-import { identitySyncBytes } from '../famd'
+import { identityOf, isUnreadable, judgeNote } from './noteJudge'
 import { sha256Hex } from './crypto'
 import { storyPartOf, storyRoleOf, type StoryRole } from '../../writing/syncMerge'
 
@@ -130,6 +130,9 @@ export const groupConflicts = (present: ReadonlySet<string>, recorded: readonly 
  * fields. Page statistics and save timestamps, which the app rewrites on its
  * own, do not count. Null for a missing file.
  */
-export const conflictFingerprint = async (path: string, bytes: Uint8Array | null) => (
-  bytes ? sha256Hex(identitySyncBytes(path, bytes) ?? bytes) : null
-)
+export const conflictFingerprint = async (path: string, bytes: Uint8Array | null) => {
+  if (!bytes) return null
+  const judged = await judgeNote(path, bytes)
+  // A file that does not read as a note is compared as it is.
+  return isUnreadable(judged) ? judged.rawSha256 : identityOf(judged)
+}
