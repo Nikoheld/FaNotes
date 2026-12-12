@@ -50,11 +50,12 @@ const pick = (size, head = '') => {
 const kotlinPhone = () => {
   const child = spawn('java', ['-Xmx1500m', '-cp', process.env.ARRIVAL_PHONE_CP, 'ch.fasrv.fanotes.sync.ArrivalPhone', site.origin, phoneRoot], { stdio: ['pipe', 'pipe', 'inherit'] })
   const waiting = []
+  const ended = new Promise((resolve) => { child.once('exit', resolve) })
   readline.createInterface({ input: child.stdout }).on('line', (line) => { if (line.startsWith('{')) waiting.shift()?.(JSON.parse(line)) })
   const call = async (op, args = {}) => {
     const answer = await new Promise((resolve, reject) => {
       waiting.push(resolve)
-      child.once('exit', () => reject(new Error('the phone process ended')))
+      ended.then(() => reject(new Error('the phone process ended')))
       child.stdin.write(`${JSON.stringify({ op, ...args })}\n`)
     })
     if (!answer.ok) throw new Error(`phone ${op}: ${answer.error}`)
@@ -93,7 +94,7 @@ const nodePhone = async () => {
   const status = () => ({ status: engine.getState().status, error: engine.getState().error })
   return {
     name: 'desktop engine in this process',
-    login: async () => { await engine.login({ username: USER, password: PASSWORD }); await engine.syncNow('manual') },
+    login: async () => { await engine.login(USER, PASSWORD); await engine.syncNow('manual') },
     add: async (list) => { for (const item of list) files.set(item.path, { bytes: new Uint8Array(fs.readFileSync(item.from)), mtimeMs: Date.now() }); void engine.syncNow('manual') },
     sync: async () => { await engine.syncNow('manual') },
     status: async () => status(),
