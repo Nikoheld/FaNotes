@@ -206,6 +206,13 @@ node --test fanotes-site/schulnetz-logic.test.mjs
 - Rate-Limits des Sync-Logins gelten weiter, weil jede Anfrage zuerst `authenticateSyncRequest` durchläuft.
 - Ausgehende Verbindungen: `www.schulnetz-ag.ch` (oder die gewählte Schul-Basis), `oauth2.googleapis.com` und `fcm.googleapis.com`. Alles HTTPS. Ohne Dienstkonto gibt es keinen FCM-Aufruf.
 
+## Schuljahr in einer Anfrage, Termine, nicht freigegebene Noten
+
+- Ein voller Lesevorgang fragt den Stundenplan (22202) und den Prüfungsplan (21312) je einmal für das Schuljahr (1. August bis 31. Juli um heute, auf das gedruckte Semester erweitert). Eine Notenprüfung liest diese und die nächste Woche mit einer Zwei-Wochen-Anfrage. Ist die Antwort unbrauchbar (kein schliessendes `</data>`, leer, HTTP-Fehler), liest derselbe Durchgang Woche für Woche. Gespeicherte Wochen werden nie gelöscht, Wochen ausserhalb des Semesters nie als gelesen oder frei gestempelt.
+- Ids: `<identity>` zuerst, sonst das `id`-Attribut. Der erste Lauf mit Identitäten meldet nichts, was sich nicht wirklich geändert hat. Eine echte Verschiebung einer Lektion oder Prüfung, auch in eine andere Woche, ist eine Änderung.
+- Termine: die `5_trm`-Einträge der guten Antwort ersetzen alle gespeicherten Termine ab Beginn des Bereichs (Seite 22108 wird nicht mehr gelesen). Ganztägig endet am letzten Tag. `termineFetchedAt` im Stand sagt, wann das zuletzt geschah. Haben beide Seiten den Stempel, gewinnt die neuere, auch leer. Hat ihn nur eine Seite, gewinnt sie. Ohne Stempel gilt der Upload. Ein Upload einer älteren App ohne das Feld ändert die Termine des Servers nicht.
+- Sternchen (`*`) in der Notenliste: `unreleasedGrades` (`{courseId, course, title, date}`) reist mit den Noten. Fehlt das Feld im vorigen Stand, ist es eine Basis ohne Meldung, ein leeres Array ist ein echtes „keine“. Ein neuer Stern gibt eine Meldung der Kategorie `grade` mit der Id `unreleased:<courseId>:<date>:<title>:<n>` („Note eingetragen“, „<Kurs>: noch nicht freigegeben“). Sie ist keine Note: nicht in Verlauf, Aufdecken, Durchschnitt, Notenzusammenfassung und nicht in der 10-Minuten-Zählung.
+
 ## Grenzen
 
 Ein echtes AKSA-Login mit Microsoft-MFA kann hier nicht automatisch geprüft werden. Öffentlich geprüft: `authorize.php` leitet auf einen Redirect, den die Entra-App nicht kennt (`AADSTS50011`). `index.php?pageid=1` leitet auf denselben Microsoft-Login mit dem registrierten Redirect `https://www.schulnetz-ag.ch/aksa/`. Parser folgen der schulNetz-5.14-Struktur aus SchulwareAPI (Kurszeile mit verschachtelten Einzelprüfungen, Absenzen-Tabelle «Datum von», Scheduler-XML). Wenn eine Seite anders aussieht, zeigt die App «Seite konnte nicht gelesen werden» und bietet «HTML teilen».

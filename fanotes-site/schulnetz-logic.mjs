@@ -31,7 +31,7 @@ export const REST_GET = new Set([
 // crawl. 22250 is the timetable page's iCal download (only with sicht=s). The Agenda (21200), the timetable views
 // (22206) and the exports (1000/1001/1012) were allowed but never read; an export without its form state is an HTTP 500.
 // Android has the same list (SchulnetzReadOnly.kt) without 22250.
-const READ_PAGES = new Set(['1', '21311', '21111', '21411', '22202', '22108', '21312', '22250'])
+const READ_PAGES = new Set(['1', '21311', '21111', '21411', '22202', '21312', '22250'])
 // The only query parameters a read sends to index.php. Table links carry more (numRows, sRow, sort, ffN, tblName,
 // …_active, …_type, vc, export_all): schulNetz saves those as the user's table preferences, so they are never sent.
 const READ_PARAMS = new Set(['pageid', 'id', 'transid'])
@@ -1365,7 +1365,8 @@ export const publicGradeChangeId = (id) => {
 }
 
 export const redactGradeChange = (change) => {
-  if (!change || change.category !== 'grade') return change
+  // A notice about a grade not released yet shows no mark and has nothing to reveal.
+  if (!change || change.category !== 'grade' || isUnreleasedChange(change)) return change
   if (String(change.title || '').includes('Aufdecken')) return { ...change, id: publicGradeChangeId(change.id) }
   const parts = String(change.body || '').split(' · ').map((part) => part.trim()).filter(Boolean)
   const course = change.courseLabel || parts[0] || change.courseId || 'einem Fach'
@@ -1382,9 +1383,10 @@ export const groupGradeChanges = (changes) => {
   const list = changes || []
   const probes = list.filter((change) => isNotificationProbe(change?.id))
   const ordinary = list.filter((change) => !isNotificationProbe(change?.id))
-  const grades = ordinary.filter((change) => change.category === 'grade')
+  // An unreleased-grade notice is no mark: it is never folded into "N neue Noten".
+  const grades = ordinary.filter((change) => change.category === 'grade' && !isUnreleasedChange(change))
   if (grades.length <= 1) return list
-  const rest = ordinary.filter((change) => change.category !== 'grade')
+  const rest = ordinary.filter((change) => change.category !== 'grade' || isUnreleasedChange(change))
   const ids = [...new Set(grades.flatMap((change) => change.targetIds || String(change.targetId || '').split(',').filter(Boolean)))]
   const courses = [...new Set(grades.map((change) => change.courseId).filter(Boolean))]
   const gradeKeys = [...new Set(grades.flatMap((change) => change.gradeKeys || []))]
@@ -1620,7 +1622,10 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
     deadlines: settings.deadlines !== false,
   }
   const changes = []
-  if (prefs.grades) diffGradeList(previous.grades || [], next.grades || [], changes)
+  if (prefs.grades) {
+    diffGradeList(previous.grades || [], next.grades || [], changes)
+    diffUnreleased(previous, next, changes)
+  }
   if (prefs.timetable && !hiddenNow.has('0_stp')) {
     const lessonChanges = []
     const nextLessons = (next.events || []).filter(isLesson)
@@ -1668,8 +1673,12 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
     const horizon = appointmentHorizon(previous)
     const appointments = (next.events || []).filter((event) => !freshWeeks.has(weekMondayKey(event.start)) && !isLesson(event) && !isExamLike(event) &&
       !beforeEvents.has(event.id) && !knownEvents.some((known) => sameSchoolSlot(event, known)) && eventBody(event) &&
-      (!horizon || (eventDay(event) && eventDay(event) <= horizon)))
-    for (const event of appointments.length > APPOINTMENT_BURST ? [] : appointments) {
+      (!horizon || (eventDay(event) && eventDay(event) <= horizon)) &&
+      // Appointments already over (the year read lists the past too) are neither news nor part of a burst.
+      !changeIsOver({ category: 'event', date: eventDay(event), body: eventBody(event) }, now))
+    // The first appointments from the timetable (termineFetchedAt) also hold entries the Terminliste never listed: a baseline.
+    const termineSeed = Boolean(next.termineFetchedAt) && !previous.termineFetchedAt
+    for (const event of termineSeed || appointments.length > APPOINTMENT_BURST ? [] : appointments) {
       const body = eventBody(event)
       changes.push(linkedChange(`event:${event.id}:${eventKey(event)}`, 'event', 'Neuer Termin', body, {
         targetId: lessonTargetId(event),
@@ -1680,6 +1689,46 @@ export const diffSnapshots = (previous, next, settings = {}, today = zurichToday
   }
   // A notice about a lesson, exam or appointment that has already ended is never sent.
   return deduped(changes).filter((change) => alertAllowed(settings, change) && !changeIsOver(change, now))
+}
+
+/** A change about a grade the school has not released yet (a `*` on the grades page). It is no mark. */
+export const isUnreleasedChange = (change) => String(change?.id || '').startsWith('unreleased:')
+
+export const cleanUnreleasedList = (value) => (Array.isArray(value) ? value : [])
+  .filter((entry) => entry && typeof entry === 'object')
+  .map((entry) => ({ courseId: cleanSchulnetzText(entry.courseId), course: cleanSchulnetzText(entry.course), title: cleanSchulnetzText(entry.title), date: cleanSchulnetzText(entry.date) }))
+  .filter((entry) => entry.courseId || entry.course)
+
+/** The grade list's unreleased stars of a snapshot, or null when the snapshot never carried the field (a baseline). */
+export const unreleasedOf = (snapshot) => (Array.isArray(snapshot?.unreleasedGrades) ? cleanUnreleasedList(snapshot.unreleasedGrades) : null)
+
+/**
+ * A star that is new compared with the previous snapshot. A previous snapshot without the field (an update, an upload
+ * or a copy from an older app) is the baseline. A star moving between the course (title '') and one of its exams is
+ * not news; a further exam with its own star is. The id carries the number of the course's marks, so a star that
+ * flaps is one notice, and after a release (the marks grow) the next star is news again.
+ * Kotlin mirror: diffUnreleased (SchulnetzDiff.kt).
+ */
+const diffUnreleased = (previous, next, changes) => {
+  const before = unreleasedOf(previous)
+  const after = unreleasedOf(next)
+  if (!before || !after) return
+  const sameCourse = (left, right) => (left.courseId || left.course) === (right.courseId || right.course)
+  const sameStar = (left, right) => sameCourse(left, right) && left.title === right.title && left.date === right.date
+  const fresh = after.filter((entry) => !before.some((old) => sameStar(old, entry)))
+  const gone = before.filter((old) => !after.some((entry) => sameStar(old, entry)))
+  const moved = new Set()
+  for (const entry of fresh) {
+    // Course level to exam level, or back: the star is the same one.
+    const twin = gone.find((old) => !moved.has(old) && sameCourse(old, entry) && Boolean(old.title) !== Boolean(entry.title))
+    if (twin) { moved.add(twin); continue }
+    const marks = (next.grades || []).filter((grade) => grade.mark != null && (grade.courseId || grade.course || grade.subject) === (entry.courseId || entry.course)).length
+    const course = entry.course || entry.courseId
+    changes.push(linkedChange(`unreleased:${entry.courseId || entry.course}:${entry.date}:${entry.title}:${marks}`, 'grade', 'Note eingetragen',
+      `${entry.title ? `${course} · ${entry.title}` : course}: noch nicht freigegeben`, {
+        target: 'grades', courseId: entry.courseId || entry.course, date: entry.date,
+      }))
+  }
 }
 
 /**
@@ -1779,17 +1828,58 @@ export const seedLessonMarks = (previous, next, now = new Date()) => {
   })
 }
 
+/**
+ * An id the scheduler itself keeps (identity: `<n>_rv_-<n>`, `pru<n>`, `trm<n>`), as opposed to a position in one
+ * answer (positionalScheduleId) or a made-up fallback. Stored data, older apps and uploads still hold positions.
+ */
+const stableScheduleId = (event) => {
+  const id = cleanSchulnetzText(event?.id || '')
+  return Boolean(id) && !positionalScheduleId(event) && !id.startsWith('sched:')
+}
+
+/** [sameLessonSlot] without the room: a position id becoming an identity can come with a real room change. */
+const sameLessonSlotAnyRoom = (left, right) => {
+  const day = eventDayKey(left?.start)
+  if (!day || day !== eventDayKey(right?.start)) return false
+  const leftKeys = courseKeys(left)
+  const rightKeys = courseKeys(right)
+  if (![...leftKeys].some((key) => rightKeys.has(key))) return false
+  const clock = realClock(left?.start)
+  return Boolean(clock) && clock === realClock(right?.start)
+}
+
 const diffAgenda = (previous, next, category, created, removed, changes, skipWeeks = new Set(), spareAgainst = []) => {
   // Schulnetz reuses a lesson id across weeks, so an id only names the same lesson within a week.
   const weekId = (event) => `${event.id}|${weekMondayKey(event.start) || ''}`
   const before = new Map(previous.map((event) => [weekId(event), event]))
   const after = new Set(next.map(weekId))
+  const lessons = category === 'timetable'
+  // A scheduler identity names a lesson in every week: moved to another day or week it is one change, not a
+  // removal plus a new lesson.
+  const stableBefore = new Map()
+  if (lessons) {
+    for (const event of previous) if (stableScheduleId(event)) stableBefore.set(event.id, stableBefore.has(event.id) ? null : event)
+  }
+  const stableAfter = new Set(lessons ? next.filter(stableScheduleId).map((event) => event.id) : [])
+  const paired = new Set()
   for (const event of next) {
     const old = before.get(weekId(event))
-    if (!old && skipWeeks.has(weekMondayKey(event.start))) continue
-    const slotTwin = !old && category === 'timetable' ? previous.find((candidate) => sameLessonSlot(event, candidate)) : null
-    const prior = old || slotTwin
-    if (prior && category === 'timetable' && !lessonContentChanged(prior, event)) continue
+    // Only a lesson that left its old place (its old week no longer lists it): a reused id stays a new lesson.
+    let mover = !old && lessons && stableScheduleId(event) ? stableBefore.get(event.id) || null : null
+    if (mover && (after.has(weekId(mover)) || paired.has(mover))) mover = null
+    if (mover) paired.add(mover)
+    if (!old && !mover && skipWeeks.has(weekMondayKey(event.start))) continue
+    let slotTwin = !old && !mover && lessons ? previous.find((candidate) => sameLessonSlot(event, candidate)) : null
+    if (slotTwin && paired.has(slotTwin)) slotTwin = null
+    // The first read with identities: the stored position ids become identities. Same course and clock on the
+    // same day is the same lesson, also when its room changed in that very read (one change, not two).
+    if (!old && !mover && !slotTwin && lessons && stableScheduleId(event)) {
+      const loose = previous.filter((candidate) => positionalScheduleId(candidate) && !paired.has(candidate) && sameLessonSlotAnyRoom(event, candidate))
+      if (loose.length === 1) slotTwin = loose[0]
+    }
+    if (slotTwin) paired.add(slotTwin)
+    const prior = old || mover || slotTwin
+    if (prior && lessons && !lessonContentChanged(prior, event) && !(mover && eventDayKey(mover.start) !== eventDayKey(event.start))) continue
     const key = eventKey(event)
     if (old && eventKey(old) === key) continue
     let title
@@ -1810,9 +1900,11 @@ const diffAgenda = (previous, next, category, created, removed, changes, skipWee
   }
   for (const event of previous) {
     if (after.has(weekId(event))) continue
+    if (paired.has(event)) continue
+    if (lessons && stableScheduleId(event) && stableAfter.has(event.id)) continue
     if (skipWeeks.has(weekMondayKey(event.start))) continue
     if (spareAgainst.some((candidate) => sameSchoolSlot(event, candidate))) continue
-    if (category === 'timetable' && next.some((candidate) => sameLessonSlot(event, candidate))) continue
+    if (lessons && next.some((candidate) => sameLessonSlot(event, candidate))) continue
     const body = eventBody(event)
     if (!body) continue
     changes.push(linkedChange(`${category}:${event.id}:removed`, category, removed, body, {
@@ -2255,14 +2347,28 @@ const gradeTables = (html) => {
   return tables
 }
 
-export const parseGradesHtml = (html) => {
-  if (sessionProblem('', html)) return []
+// A grade the school has not released yet is marked with `*` in the cell. The star is never part of a
+// mark, weight, title, date, course or id: derived values read the cell without it.
+const STAR = /\*/u
+const withoutStar = (value) => String(value ?? '').replace(/(?:^|\s)\*+(?=\s|$)|(?<=\S)\*+(?=\s|$)|^\*+(?=\S)/gu, ' ').replace(/\s+/gu, ' ').trim()
+const LEGEND_TEXT = /markierung[\s\S]*nicht\s+freigegeben/iu
+const starIn = (cells) => cells.some((cell) => STAR.test(cell) && !LEGEND_TEXT.test(cell))
+
+/**
+ * The grades page as { grades, unreleased }. [unreleased] has one entry per star in a table cell of a
+ * course's own row or its detail rows (tooltips, scripts, the legend and everything outside the grades
+ * table are never looked at): an exam row with a star gives that exam, a star elsewhere in the course gives
+ * one course entry, and only when no exam of the course has its own star.
+ */
+export const readGradesPage = (html) => {
+  if (sessionProblem('', html)) return { grades: [], unreleased: [] }
   const grades = []
+  const unreleased = []
   const seenIds = new Map()
   const tokenPattern = /^[A-Za-zÄÖÜäöü0-9 ()]+-[A-Za-z0-9]+-[A-Za-zÄÖÜäöü0-9]+/u
   const tables = gradeTables(html)
   const expected = tables.flatMap((table) => table.rows).filter((row) => {
-    const values = row.cells.map((cell) => clean(cell.text))
+    const values = row.cells.map((cell) => withoutStar(clean(cell.text)))
     if (values[0] === '') values.shift()
     return /^\d{2}\.\d{2}\.\d{4}$/u.test(values[0] || '') && !isSummaryGradeTitle(values[1] || '') && parseMark(values[2] || '') != null
   }).length
@@ -2270,21 +2376,40 @@ export const parseGradesHtml = (html) => {
     let course = ''
     let courseId = ''
     let average = null
+    let courseStar = false
+    let examStars = 0
+    const closeCourse = () => {
+      if (course && courseStar && !examStars) unreleased.push({ courseId, course, title: '', date: '' })
+      courseStar = false
+      examStars = 0
+    }
     const header = table.rows[0]?.cells.map((cell) => clean(cell.text).toLowerCase()) || []
     const courseTable = header.some((cell) => placeholderCourse(cell) && /fach|kurs/u.test(cell)) && header.some((cell) => cell.includes('durchschnitt'))
     for (const row of table.rows) {
-      const cells = row.cells.map((cell) => clean(cell.text))
+      const rawCells = row.cells.map((cell) => clean(cell.text))
+      const cells = rawCells.map(withoutStar)
       if (row.nested.length) {
         if (!course) continue
+        // The detail row's own cells (outside the nested table) can carry the star of the course.
+        if (!row.cells.some((cell) => cell.header) && starIn(rawCells)) courseStar = true
         for (const detail of row.nested) for (const exam of detail.rows) {
-          const values = exam.cells.map((cell) => clean(cell.text))
+          const rawValues = exam.cells.map((cell) => clean(cell.text))
+          const values = rawValues.map(withoutStar)
+          const starred = !exam.cells.some((cell) => cell.header) && starIn(rawValues)
           // Exactly the four grade columns (Datum, Thema, Bewertung, Gewichtung) with an empty date
           // is a grade without a date; a leading empty cell before a date is the indented layout.
           const undated = values.length === 4 && values[0] === '' && Boolean(values[1]) && !/\d{2}\.\d{2}\.\d{4}/u.test(values[1]) &&
             !isSummaryGradeTitle(values[1]) && (parseMark(values[2]) != null || /\d/u.test(values[3] || ''))
           if (values[0] === '' && !undated) values.shift()
           const [date, topic, markText, weight] = values
-          if ((!undated && !/^\d{2}\.\d{2}\.\d{4}$/u.test(date || '')) || !topic || isSummaryGradeTitle(topic)) continue
+          if ((!undated && !/^\d{2}\.\d{2}\.\d{4}$/u.test(date || '')) || !topic || isSummaryGradeTitle(topic)) {
+            if (starred) courseStar = true
+            continue
+          }
+          if (starred) {
+            examStars += 1
+            unreleased.push({ courseId, course, title: topic, date: undated ? '' : `${date.slice(6, 10)}-${date.slice(3, 5)}-${date.slice(0, 2)}` })
+          }
           // A row still waiting for its mark is kept with mark null, as the app reads it.
           const mark = parseMark(markText || '')
           const baseId = `web:${courseId}:${undated ? '' : date}:${topic}:${numKey(mark)}`
@@ -2301,20 +2426,28 @@ export const parseGradesHtml = (html) => {
       }
       const name = cells[0] || ''
       if (placeholderCourse(name) || row.cells.some((cell) => cell.header)) {
+        closeCourse()
         course = ''
         continue
       }
       const token = tokenPattern.exec(name)?.[0]
       if (!token && !courseTable) continue
+      closeCourse()
       course = token ? name.slice(token.length).trim() || token : name
       // The bold label is the course code (`Kurs 2.1 (GF)`). The first word alone is `Kurs` for every such course.
-      const bold = clean(row.cells[0]?.bold || '')
+      const bold = withoutStar(clean(row.cells[0]?.bold || ''))
       courseId = token || bold || name.split(' ')[0]
       average = parseMark(cells[1] || '')
+      courseStar = starIn(rawCells)
     }
+    closeCourse()
   }
-  return grades.length < expected ? [] : grades
+  // A page that lost rows is not read: neither its grades nor its stars count.
+  return grades.length < expected ? { grades: [], unreleased: [] } : { grades, unreleased }
 }
+
+export const parseGradesHtml = (html) => readGradesPage(html).grades
+export const parseUnreleasedGrades = (html) => readGradesPage(html).unreleased
 
 const hasSchedulerDay = (raw) => /\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}/u.test(String(raw || ''))
 
@@ -2349,7 +2482,9 @@ export const looksLikeCourseCode = (raw) => {
 export const parseSchedulerXml = (xml) => {
   const events = []
   for (const block of String(xml).matchAll(/<event\b([^>]*)>([\s\S]*?)<\/event>/giu)) {
-    const id = /id=["']([^"']+)["']/u.exec(block[1])?.[1] || ''
+    // The id attribute is only the entry's position in THIS answer (it differs between a week and a range answer
+    // and shifts when an entry is added); <identity> is the stable one. The position is used only without it.
+    const positional = /\bid=["']([^"']+)["']/u.exec(block[1])?.[1] || ''
     const field = (name) => decodeHtmlEntities(cleanSchulnetzText(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'iu').exec(block[2])?.[1] || ''))
     const start = schedulerStamp(field('start_date'), field('vdatum'), field('vzeit'))
     if (!start) continue
@@ -2368,7 +2503,7 @@ export const parseSchedulerXml = (xml) => {
     const startIso = schedulerTime(start)
     const endIso = schedulerTime(end)
     events.push({
-      id: id || field('identity') || `sched:${startIso}:${course}`,
+      id: field('identity') || positional || `sched:${startIso}:${course}`,
       start: startIso,
       end: endIso,
       text,
@@ -2782,6 +2917,113 @@ export const lessonCheckWeeks = ({ weekFetched = {}, today, now, spanStart = '',
   })
 }
 
+/**
+ * The school year one full read asks for in a single request: 1 August to 31 July around [today], widened to the
+ * semester the page prints. scheduler_processor.php takes any min_date/max_date (a year is about 1000 entries).
+ */
+export const schoolYearRange = (today, span = null) => {
+  const day = parsedDay(today)
+  if (!day) return null
+  const year = Number(day.slice(0, 4))
+  const first = Number(day.slice(5, 7)) >= 8 ? year : year - 1
+  let start = `${first}-08-01`
+  let end = `${first + 1}-07-31`
+  if (span && parsedDay(span.start) && parsedDay(span.end) && span.end >= span.start) {
+    if (span.start < start) start = span.start
+    if (span.end > end) end = span.end
+  }
+  return { start, end }
+}
+
+/** One request for the weeks a grade check reads (this week and the next, or one of them). */
+export const checkRange = (weeks) => {
+  const list = [...(weeks || [])].filter(Boolean).sort()
+  return list.length ? { start: list[0], end: addDays(list.at(-1), 7) } : null
+}
+
+/**
+ * Whether a range answer may replace stored data: it must be complete (the closing </data>) and hold entries. An empty
+ * `<data></data>` is also what a stale transid returns, so it proves nothing and is never used, with or without stored
+ * lessons: the week-by-week read then decides.
+ */
+export const rangeAnswerUsable = (body) => /<\/data>/iu.test(String(body || '')) && /<event\b/iu.test(String(body || ''))
+
+const dayBefore = (iso) => addDays(iso, -1)
+
+/**
+ * A timetable entry of type 5_trm as the appointment the app stores for a Terminliste row (parseTerminliste, Kotlin):
+ * eventType "event", title in text/courseName/timetableText, the comment, no room. A day without clock ends at 00:00
+ * of the day AFTER its last day in the scheduler; the stored end is the last day itself, as terminStamp writes it.
+ */
+export const terminFromScheduler = (event) => {
+  const clock = (stamp) => (/T(\d{2}:\d{2})/u.exec(String(stamp || ''))?.[1] || '')
+  const startDay = eventDate(event.start)
+  const endDay = eventDate(event.end || event.start)
+  const allDay = clock(event.start) === '00:00' && (!clock(event.end) || clock(event.end) === '00:00')
+  const title = cleanSchulnetzText(event.text) || cleanSchulnetzText(event.courseName)
+  const start = allDay ? startDay : event.start
+  // An open end ("18:00" without a "bis") comes as an end equal to the start; stored like the Terminliste row, without a clock.
+  const openEnd = !allDay && (!event.end || event.end === event.start)
+  let end = allDay ? (endDay > startDay ? dayBefore(endDay) : startDay) : openEnd ? startDay : event.end
+  if (allDay && end < startDay) end = startDay
+  return {
+    id: event.id, start, end, text: title, comment: event.comment || '', room: '', teachers: [], courseId: '', courseName: title,
+    status: '', eventType: 'event', color: '', timetableText: title,
+  }
+}
+
+/** The appointments of a good range answer: its non-exam-like 5_trm entries. */
+export const terminListOf = (events) => (events || [])
+  .filter((event) => event.eventType === '5_trm' && !isExamLike(event) && eventDate(event.start))
+  .map(terminFromScheduler)
+
+/**
+ * Stored events with the appointments from [start] to [end] (inclusive) replaced by [termine]. Lessons and
+ * appointments outside the range stay (the Terminliste reaches past July). Stored rows without any date, left by an
+ * older reader, go too.
+ */
+export const replaceAppointments = (events, termine, start, end) => [
+  ...(events || []).filter((event) => {
+    if (isLesson(event)) return true
+    const day = eventDate(event.start)
+    return Boolean(day) && (day < start || day > end)
+  }),
+  ...termine,
+]
+
+const stampMs = (value) => {
+  const ms = Date.parse(String(value || ''))
+  return Number.isFinite(ms) ? ms : null
+}
+
+/**
+ * Whose appointments win between the server's copy and a phone's (termineFetchedAt, set when a good year answer
+ * replaced them): both stamps, the newer side, also when it is empty; one stamp, that side; none, today's rule
+ * (the upload). Returns 'server' or 'upload'.
+ */
+export const termineWinner = (serverStamp, uploadStamp) => {
+  const server = stampMs(serverStamp)
+  const upload = stampMs(uploadStamp)
+  if (server != null && upload != null) return upload > server ? 'upload' : 'server'
+  if (server != null) return 'server'
+  if (upload != null) return 'upload'
+  return 'upload'
+}
+
+/** [upload] with the appointments (and their stamp) of the winning side of [termineWinner]. */
+export const keepServerTermine = (previous, upload) => {
+  if (!upload) return upload
+  const winner = termineWinner(previous?.termineFetchedAt, upload.termineFetchedAt)
+  if (winner === 'upload') {
+    return upload.termineFetchedAt ? upload : (() => { const { termineFetchedAt, ...rest } = upload; return rest })()
+  }
+  return {
+    ...upload,
+    events: [...(upload.events || []).filter(isLesson), ...(previous?.events || []).filter((event) => !isLesson(event))],
+    termineFetchedAt: previous.termineFetchedAt,
+  }
+}
+
 export const eventQueryWindow = ({ spanStart = '', spanEnd = '', weekFetched = {}, icalFetchedAt = '', today, now } = {}) => {
   const nearMin = addDays(today, -7)
   const nearMax = addDays(today, 21)
@@ -3020,7 +3262,10 @@ const diffExams = (previous, next, changes, skipWeeks, removals = true, cancels 
     if (!parsedDay(eventDay(event))) continue
     const ids = before.map((candidate, index) => !consumed.has(index) && sameExamId(candidate, event) ? index : -1).filter((index) => index >= 0)
     const slots = before.map((candidate, index) => !consumed.has(index) && sameExamSlot(candidate, event) ? index : -1).filter((index) => index >= 0)
-    const index = ids.length === 1 ? ids[0] : slots.length === 1 ? slots[0] : null
+    // A stored position id (before identities) meets a scheduler identity: the same subject on the same day is
+    // the same exam, also when its time changed in that very read.
+    const loose = ids.length || slots.length || positionalScheduleId(event) ? [] : before.map((candidate, index) => !consumed.has(index) && positionalScheduleId(candidate) && Boolean(examLabel(candidate)) && examLabel(candidate) === examLabel(event) && eventDay(candidate) === eventDay(event) ? index : -1).filter((index) => index >= 0)
+    const index = ids.length === 1 ? ids[0] : slots.length === 1 ? slots[0] : loose.length === 1 ? loose[0] : null
     const prior = index == null ? null : before[index]
     if (index != null) consumed.add(index)
     if (!prior && skipWeeks.has(weekMondayKey(eventDay(event)))) continue
@@ -3267,7 +3512,7 @@ export const tamSchoolRoot = (input) => {
 
 /** Target ids of the grades a change list announces; the app's newGradeTargetIds. */
 export const newGradeTargetIds = (changes) => [...new Set((changes || [])
-  .filter((change) => change?.category === 'grade' && !isNotificationProbe(change.id))
+  .filter((change) => change?.category === 'grade' && !isNotificationProbe(change.id) && !isUnreleasedChange(change))
   .flatMap((change) => (Array.isArray(change.targetIds) && change.targetIds.length ? change.targetIds : String(change.targetId || '').split(',')))
   .map((id) => String(id).trim())
   .filter((id) => id && !id.includes(':')))]
