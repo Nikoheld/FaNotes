@@ -49,7 +49,7 @@ export const UnlockForm = () => {
   }
   return (
     <form className="form vault-unlock" onSubmit={(event) => { event.preventDefault(); void submit() }}>
-      <label className="field"><span className="field-label">{t.email}</span><input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <label className="field"><span className="field-label">{t.usernameOrEmail}</span><input type="text" inputMode="email" autoCapitalize="none" spellCheck={false} autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <label className="field"><span className="field-label">{t.password}</span><input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
       {error ? <Banner tone="danger" icon="warning">{error}</Banner> : null}
       <Button type="submit" icon="key" disabled={busy || !email || !password}>{busy ? t.vaultUnlocking : t.vaultUnlock}</Button>

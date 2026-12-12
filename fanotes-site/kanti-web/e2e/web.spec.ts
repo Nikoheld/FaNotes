@@ -94,11 +94,27 @@ test('FaNotes account sign-in', async ({ page }) => {
   const { email } = await fanotesAccount(base())
   await page.goto('/')
   await skipTour(page)
-  await page.locator('input[type=email]').fill(email)
+  await page.locator('input[autocomplete=username]').fill(email)
   await page.locator('input[type=password]').fill(PASSWORD)
-  await page.locator('form:has(input[type=email]) button[type=submit]').click()
+  await page.locator('form:has(input[autocomplete=username]) button[type=submit]').click()
   await expect(page.getByRole('heading', { name: 'Heute', exact: true }).first()).toBeVisible({ timeout: 20_000 })
   await visitEverything(page, problems)
+})
+
+test('preview account: dummy / dummy opens the demo and sends nothing', async ({ page }) => {
+  const problems = watch(page)
+  await page.goto('/')
+  await skipTour(page)
+  const sent: string[] = []
+  page.on('request', (request) => { if (request.method() !== 'GET') sent.push(new URL(request.url()).pathname) })
+  await page.locator('input[autocomplete=username]').fill('dummy')
+  await page.locator('input[type=password]').fill('dummy')
+  await page.locator('form:has(input[autocomplete=username]) button[type=submit]').click()
+  await expect(page.getByRole('heading', { name: 'Heute', exact: true }).first()).toBeVisible()
+  // The wide layout has the demo notice, the phone layout the small badge.
+  await expect(page.locator('.demo-chip, .demo-badge').filter({ visible: true }).first()).toBeVisible()
+  expect(sent).toEqual([])
+  expect(problems).toEqual([])
 })
 
 test.describe('static pages and the SPA shell', () => {
