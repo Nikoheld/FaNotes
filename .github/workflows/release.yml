@@ -1,9 +1,9 @@
 name: Release
 
-# A called workflow still reports the caller's event name, so inputs are read
-# directly. Tag pushes leave inputs empty and use github.sha and github.ref_name.
+# Builds (release-build.yml), publishes and checks a release. Callers pass version and commit; a pushed tag uses its
+# name. Publishing needs the last job of the build, which is only green when every platform is built and every release
+# check passed.
 on:
-  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -21,526 +21,79 @@ on:
         description: Reuse unchanged platform assets from published betas
         type: boolean
         default: false
+      checks:
+        description: auto (betas, read the checks that are green on main and run only the rest) or all
+        type: string
+        default: all
 
 permissions:
   contents: write
-
-env:
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-  CI: 'true'
+  actions: read
+  pull-requests: read
 
 jobs:
-  card-gate:
-    # A stable tag pushed directly bypasses version.yml, so repeat its "Was ist neu" card check before anything is built.
-    name: Check the "Was ist neu" card
+  version:
+    # A called workflow still reports the caller's event name, so inputs are read directly.
+    name: Version
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - name: Check the cards (no drafts, card present for a stable version)
-        working-directory: fanotes
-        env:
-          # Calls pass the version; tag pushes use the tag name. Other runs (manual dispatch from a branch) have neither.
-          RELEASE_VERSION: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
-        run: |
-          node --experimental-strip-types scripts/check-whats-new.mjs --release
-          RELEASE_VERSION="${RELEASE_VERSION#v}"
-          # Same rule as version.yml: only a version without a suffix (no beta/alpha/nightly) is a stable release.
-          if [ -n "$RELEASE_VERSION" ] && ! printf '%s' "$RELEASE_VERSION" | grep -q -- '-'; then
-            test -f "resources/whats-new/$RELEASE_VERSION.json" || { echo "Missing resources/whats-new/$RELEASE_VERSION.json for a stable release"; exit 1; }
-          fi
-
-  platform-plan:
-    name: Select platform builds
-    needs: card-gate
-    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
-      linux: ${{ steps.plan.outputs.linux }}
-      windows: ${{ steps.plan.outputs.windows }}
-      android: ${{ steps.plan.outputs.android }}
-      companion: ${{ steps.plan.outputs.companion }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
-      - uses: actions/checkout@v5
-        if: inputs.reuse_unchanged
-        with:
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v5
-        if: inputs.reuse_unchanged
-        with:
-          node-version: 22
-      - name: Compare with published beta sources
-        id: plan
-        if: inputs.reuse_unchanged
+      - id: version
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ inputs.sha }}
-        run: node fanotes/scripts/beta-platform-assets.mjs --plan "$RELEASE_SHA"
+          VERSION: ${{ inputs.version || github.ref_name }}
+          SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[1-9][0-9]*(-beta\.[1-9][0-9]*)?$ ]] || { echo "Not a release version: $version" >&2; exit 1; }
+          channel=stable; if [[ "$version" == *-beta.* ]]; then channel=beta; fi
+          printf 'version=%s\nsha=%s\nchannel=%s\n' "$version" "$SHA" "$channel" >> "$GITHUB_OUTPUT"
 
-  linux:
-    needs: platform-plan
-    if: needs.platform-plan.outputs.linux == ''
-    name: Linux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: fanotes/package-lock.json
-      - name: Install AppImage tools
-        # The runner's apt mirrors sometimes fail DNS for hours. Best effort: the AppImage hardening only uses
-        # --appimage-offset/--appimage-extract, which work without FUSE, and xz is preinstalled.
-        timeout-minutes: 4
-        continue-on-error: true
-        run: |
-          sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu/\?#http://archive.ubuntu.com/ubuntu/#g' /etc/apt/apt-mirrors.txt 2>/dev/null || true
-          for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libfuse2 xz-utils; then exit 0; fi
-            echo "apt attempt $attempt failed; retrying in 20 s"; sleep 20
-          done
-          exit 1
-      - name: Install dependencies
-        working-directory: fanotes
-        run: npm ci
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-${{ runner.os }}-${{ hashFiles('fanotes/package-lock.json') }}
-          restore-keys: electron-${{ runner.os }}-
-      - name: Network retry helper
-        shell: bash
-        run: |
-          # A build is retried only when its log shows a network failure
-          # (GitHub release downloads, Gradle, Maven). Real build errors fail at once.
-          cat > "$RUNNER_TEMP/retry-network.sh" <<'SH'
-          retry_network() {
-            local attempt=1 max=4 log status errexit=0
-            case $- in *e*) errexit=1 ;; esac
-            while :; do
-              log="$(mktemp)"
-              set +e
-              "$@" 2>&1 | tee "$log"
-              status=${PIPESTATUS[0]}
-              if [ "$errexit" -eq 1 ]; then set -e; fi
-              if [ "$status" -eq 0 ]; then rm -f "$log"; return 0; fi
-              if [ "$attempt" -ge "$max" ] || ! grep -Eqi '(response code|status code|HTTP/[0-9.]+|HTTP|returned HTTP response code:?) ?50[234]|Gateway Time-?out|Bad Gateway|Service Unavailable|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|Read timed out|Connection reset|Could not (GET|HEAD|download)' "$log"; then
-                rm -f "$log"; return "$status"
-              fi
-              rm -f "$log"
-              echo "::warning::Network error during the build (attempt ${attempt}/${max}). Retrying in $((attempt * 120)) s."
-              sleep $((attempt * 120))
-              attempt=$((attempt + 1))
-            done
-          }
-          SH
-      - name: Build Linux packages
-        working-directory: fanotes
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/retry-network.sh"
-          retry_network npm run dist:linux:ci
-      - uses: actions/upload-artifact@v6
-        with:
-          name: linux
-          if-no-files-found: error
-          path: |
-            fanotes/release/FaNotes-*-x86_64.AppImage
-            fanotes/release/FaNotes-*-x86_64.tar.gz
-
-  windows:
-    needs: platform-plan
-    if: needs.platform-plan.outputs.windows == ''
-    name: Windows
-    runs-on: windows-2022
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: fanotes/package-lock.json
-      - name: Install dependencies
-        working-directory: fanotes
-        run: npm ci
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: electron-${{ runner.os }}-${{ hashFiles('fanotes/package-lock.json') }}
-          restore-keys: electron-${{ runner.os }}-
-      - name: Network retry helper
-        shell: bash
-        run: |
-          # A build is retried only when its log shows a network failure
-          # (GitHub release downloads, Gradle, Maven). Real build errors fail at once.
-          cat > "$RUNNER_TEMP/retry-network.sh" <<'SH'
-          retry_network() {
-            local attempt=1 max=4 log status errexit=0
-            case $- in *e*) errexit=1 ;; esac
-            while :; do
-              log="$(mktemp)"
-              set +e
-              "$@" 2>&1 | tee "$log"
-              status=${PIPESTATUS[0]}
-              if [ "$errexit" -eq 1 ]; then set -e; fi
-              if [ "$status" -eq 0 ]; then rm -f "$log"; return 0; fi
-              if [ "$attempt" -ge "$max" ] || ! grep -Eqi '(response code|status code|HTTP/[0-9.]+|HTTP|returned HTTP response code:?) ?50[234]|Gateway Time-?out|Bad Gateway|Service Unavailable|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|Read timed out|Connection reset|Could not (GET|HEAD|download)' "$log"; then
-                rm -f "$log"; return "$status"
-              fi
-              rm -f "$log"
-              echo "::warning::Network error during the build (attempt ${attempt}/${max}). Retrying in $((attempt * 120)) s."
-              sleep $((attempt * 120))
-              attempt=$((attempt + 1))
-            done
-          }
-          SH
-      - name: Build Windows packages
-        working-directory: fanotes
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/retry-network.sh"
-          retry_network npm run dist:windows:ci
-      - uses: actions/upload-artifact@v6
-        with:
-          name: windows
-          if-no-files-found: error
-          path: |
-            fanotes/release/FaNotes-Setup-*-x64.exe
-            fanotes/release/FaNotes-Portable-*-x64.exe
-
-  android:
-    needs: platform-plan
-    if: needs.platform-plan.outputs.android == ''
-    name: Android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: Install Android SDK
-        run: |
-          set -euo pipefail
-          sdk_root="$RUNNER_TEMP/android-sdk"
-          mkdir -p "$sdk_root/cmdline-tools"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
-          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
-          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
-          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
-          echo "$sdk_root/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$sdk_root/platform-tools" >> "$GITHUB_PATH"
-          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
-          set +o pipefail
-          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
-          set -o pipefail
-          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
-      - name: Cache Gradle downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          # Module build files change with every version bump; only the
-          # wrapper and the settings decide what is downloaded.
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/settings.gradle.kts', 'android/build.gradle.kts') }}
-          restore-keys: gradle-${{ runner.os }}-
-      - name: Network retry helper
-        shell: bash
-        run: |
-          # A build is retried only when its log shows a network failure
-          # (GitHub release downloads, Gradle, Maven). Real build errors fail at once.
-          cat > "$RUNNER_TEMP/retry-network.sh" <<'SH'
-          retry_network() {
-            local attempt=1 max=4 log status errexit=0
-            case $- in *e*) errexit=1 ;; esac
-            while :; do
-              log="$(mktemp)"
-              set +e
-              "$@" 2>&1 | tee "$log"
-              status=${PIPESTATUS[0]}
-              if [ "$errexit" -eq 1 ]; then set -e; fi
-              if [ "$status" -eq 0 ]; then rm -f "$log"; return 0; fi
-              if [ "$attempt" -ge "$max" ] || ! grep -Eqi '(response code|status code|HTTP/[0-9.]+|HTTP|returned HTTP response code:?) ?50[234]|Gateway Time-?out|Bad Gateway|Service Unavailable|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|Read timed out|Connection reset|Could not (GET|HEAD|download)' "$log"; then
-                rm -f "$log"; return "$status"
-              fi
-              rm -f "$log"
-              echo "::warning::Network error during the build (attempt ${attempt}/${max}). Retrying in $((attempt * 120)) s."
-              sleep $((attempt * 120))
-              attempt=$((attempt + 1))
-            done
-          }
-          SH
-      - name: Build the writing mode for the APK
-        # The Android writing screen loads the shared web editor from assets/writing/
-        # (git-ignored); without this step the APK would ship without it.
-        working-directory: fanotes
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/retry-network.sh"
-          # The editor imports shared handwriting code from the repository root (e.g. hershey).
-          (cd .. && retry_network npm ci --no-audit --no-fund)
-          retry_network npm ci --no-audit --no-fund
-          npm run build:spelling
-          node scripts/build-android-writing.mjs
-          test -f ../android/app/src/main/assets/writing/writing.html
-      - name: Test and build the Android app
-        working-directory: android
-        env:
-          FANOTES_ANDROID_KEYSTORE_B64: ${{ secrets.FANOTES_ANDROID_KEYSTORE_B64 }}
-          FANOTES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEYSTORE_PASSWORD }}
-          FANOTES_ANDROID_KEY_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          chmod +x gradlew
-          if [ -z "${FANOTES_ANDROID_KEYSTORE_B64}" ] || [ -z "${FANOTES_ANDROID_KEYSTORE_PASSWORD}" ]; then
-            echo "The Android release keystore is not configured." >&2
-            exit 1
-          fi
-          keystore="$RUNNER_TEMP/fanotes-release.keystore"
-          printf '%s' "$FANOTES_ANDROID_KEYSTORE_B64" | base64 -d > "$keystore"
-          export FANOTES_ANDROID_KEYSTORE="$keystore"
-          version="$(node -p "require('../fanotes/package.json').version")"
-          # The versionCode comes from the version (android/README.md, "Version codes"), for both builds.
-          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
-          source "$RUNNER_TEMP/retry-network.sh"
-          # github: the sideload APK with the in-app updater. play: the App Bundle for Google Play.
-          retry_network ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace
-          apk="app/build/outputs/apk/github/release/app-github-release.apk"
-          aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 29 "$apk"
-          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | sed -n '1p')"
-          case "$badging" in
-            *"name='ch.fasrv.fanotes' versionCode='${version_code}' versionName='${version}' "*) ;;
-            *) echo "The FaNotes APK must be ch.fasrv.fanotes, versionCode ${version_code}, versionName ${version}." >&2; exit 1 ;;
-          esac
-          # The bundle carries the release key's signature: Play App Signing uses it as the upload key.
-          jarsigner -verify "$aab" > "$RUNNER_TEMP/aab-verify.txt"
-          grep -q '^jar verified\.' "$RUNNER_TEMP/aab-verify.txt" || { echo "The App Bundle is not signed." >&2; exit 1; }
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-certs.txt"
-          keytool -printcert -jarfile "$aab" > "$RUNNER_TEMP/aab-certs.txt"
-          apk_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-certs.txt" | tr -d ':' | tr 'A-F' 'a-f')"
-          aab_cert="$(sed -n 's/^[[:space:]]*SHA256: //p' "$RUNNER_TEMP/aab-certs.txt" | tr -d ':' | tr 'A-F' 'a-f')"
-          if [ -z "$apk_cert" ] || [ "$apk_cert" != "$aab_cert" ]; then
-            echo "The APK and the App Bundle must be signed with the same FaNotes release key." >&2
-            exit 1
-          fi
-          node ../fanotes/scripts/check-android-play-bundle.mjs --aab "$aab" \
-            --manifest app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml \
-            --github-manifest app/build/intermediates/merged_manifest/githubRelease/processGithubReleaseMainManifest/AndroidManifest.xml \
-            --version "$version" --version-code "$version_code"
-          cp "$apk" "FaNotes-${version}-android.apk"
-          cp "$aab" "FaNotes-${version}-android.aab"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: android
-          if-no-files-found: error
-          path: |
-            android/FaNotes-*-android.apk
-            android/FaNotes-*-android.aab
-
-  android-companion:
-    needs: platform-plan
-    if: needs.platform-plan.outputs.companion == ''
-    name: Android Companion
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: Install poppler and qpdf (timetable PDF pipeline test)
-        # The runner's apt mirror sometimes fails DNS for minutes. The pipeline test skips without
-        # these tools, so a failed install must neither block nor fail the build.
-        timeout-minutes: 4
-        continue-on-error: true
-        run: |
-          sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu/\?#http://archive.ubuntu.com/ubuntu/#g' /etc/apt/apt-mirrors.txt 2>/dev/null || true
-          for attempt in 1 2 3 4; do
-            if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 poppler-utils qpdf; then exit 0; fi
-            echo "apt attempt $attempt failed; retrying in 30 s"; sleep 30
-          done
-          exit 1
-      - name: Install Android SDK
-        run: |
-          set -euo pipefail
-          sdk_root="$RUNNER_TEMP/android-sdk"
-          mkdir -p "$sdk_root/cmdline-tools"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
-          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
-          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
-          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
-          echo "$sdk_root/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$sdk_root/platform-tools" >> "$GITHUB_PATH"
-          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
-          set +o pipefail
-          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
-          set -o pipefail
-          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
-      - name: Cache Gradle downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          # Module build files change with every version bump; only the
-          # wrapper and the settings decide what is downloaded.
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/settings.gradle.kts', 'android/build.gradle.kts') }}
-          restore-keys: gradle-${{ runner.os }}-
-      - name: Network retry helper
-        shell: bash
-        run: |
-          # A build is retried only when its log shows a network failure
-          # (GitHub release downloads, Gradle, Maven). Real build errors fail at once.
-          cat > "$RUNNER_TEMP/retry-network.sh" <<'SH'
-          retry_network() {
-            local attempt=1 max=4 log status errexit=0
-            case $- in *e*) errexit=1 ;; esac
-            while :; do
-              log="$(mktemp)"
-              set +e
-              "$@" 2>&1 | tee "$log"
-              status=${PIPESTATUS[0]}
-              if [ "$errexit" -eq 1 ]; then set -e; fi
-              if [ "$status" -eq 0 ]; then rm -f "$log"; return 0; fi
-              if [ "$attempt" -ge "$max" ] || ! grep -Eqi '(response code|status code|HTTP/[0-9.]+|HTTP|returned HTTP response code:?) ?50[234]|Gateway Time-?out|Bad Gateway|Service Unavailable|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|Read timed out|Connection reset|Could not (GET|HEAD|download)' "$log"; then
-                rm -f "$log"; return "$status"
-              fi
-              rm -f "$log"
-              echo "::warning::Network error during the build (attempt ${attempt}/${max}). Retrying in $((attempt * 120)) s."
-              sleep $((attempt * 120))
-              attempt=$((attempt + 1))
-            done
-          }
-          SH
-      - name: Firebase config when the secret exists
-        working-directory: android
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -n "${GOOGLE_SERVICES_JSON}" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > companion/google-services.json
-          fi
-      - name: Test Schulnetz logic and build the companion
-        working-directory: android
-        env:
-          FANOTES_ANDROID_KEYSTORE_B64: ${{ secrets.FANOTES_ANDROID_KEYSTORE_B64 }}
-          FANOTES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEYSTORE_PASSWORD }}
-          FANOTES_ANDROID_KEY_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          chmod +x gradlew
-          node --test ../fanotes-site/schulnetz-logic.test.mjs ../fanotes-site/sync-guard.test.mjs ../fanotes-site/sync-abuse.test.mjs ../fanotes-site/site-hardening.test.mjs ../fanotes-site/sync-compact.test.mjs ../fanotes-site/sync-fuzz.test.mjs ../fanotes-site/sync-integrity.test.mjs ../fanotes-site/sync-log.test.mjs ../fanotes-site/sync-conflict-log.test.mjs ../fanotes-site/sync-openapi.test.mjs ../fanotes-site/sync-quota.test.mjs ../fanotes-site/sync-restore.test.mjs ../fanotes-site/sync-held-meta.test.mjs ../fanotes-site/user-shares.test.mjs ../fanotes-site/live-relay.test.mjs fanotes-site/live-relay.test.mjs ../fanotes-site/migrate-accounts.test.mjs ../fanotes-site/kanti-web-api.test.mjs ../fanotes-site/kanti-web-push.test.mjs ../fanotes-site/web-push.test.mjs ../fanotes-site/absence-points.test.mjs ../fanotes-site/grade-history.test.mjs ../fanotes-site/poll-schedule.test.mjs ../fanotes-site/grade-sla.test.mjs ../fanotes-site/signin-renewal.test.mjs ../fanotes-site/mensa.test.mjs ../fanotes-site/class-timetables.test.mjs ../fanotes-site/lesson-marks.test.mjs ../fanotes-site/commute.test.mjs ../fanotes-site/commute-pins.test.mjs ../fanotes-site/commute-detail.test.mjs ../fanotes-site/site-seo.test.mjs ../fanotes-site/legal-pages.test.mjs ../fanotes-site/systemd-notify.test.mjs ../fanotes-site/release-cache.test.mjs ../fanotes-site/release-feed.test.mjs ../fanotes-site/github-release.test.mjs ../fanotes-site/sync-backup.test.mjs ../fanotes-site/own-exams.test.mjs ../fanotes-site/commute-vias.test.mjs ../fanotes-site/commute-cache.test.mjs ../fanotes-site/commute-next.test.mjs ../fanotes-site/fcm.test.mjs ../fanotes-site/fixture-parse.test.mjs ../fanotes-site/public-http.test.mjs ../fanotes-site/backup-status.test.mjs ../fanotes-site/diagnostics.test.mjs ../fanotes-site/share-session.test.mjs ../fanotes-site/share-live.test.mjs ../fanotes-site/share-files.test.mjs ../fanotes-site/work-requests.test.mjs ../scripts/request-worker/test/*.test.mjs
-          if [ -z "${FANOTES_ANDROID_KEYSTORE_B64}" ] || [ -z "${FANOTES_ANDROID_KEYSTORE_PASSWORD}" ]; then
-            echo "The Android release keystore is not configured." >&2
-            exit 1
-          fi
-          keystore="$RUNNER_TEMP/fanotes-release.keystore"
-          printf '%s' "$FANOTES_ANDROID_KEYSTORE_B64" | base64 -d > "$keystore"
-          export FANOTES_ANDROID_KEYSTORE="$keystore"
-          version="$(node -p "require('../fanotes/package.json').version")"
-          # Play needs a higher versionCode for every upload. The code comes from
-          # the calendar version, which only moves forward.
-          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
-          source "$RUNNER_TEMP/retry-network.sh"
-          retry_network ./gradlew :core:test --tests ch.fasrv.fanotes.schulnetz.* :companion:assembleRelease :companion:bundleRelease -Pfanotes.version="$version" --stacktrace
-          apk="companion/build/outputs/apk/release/companion-release.apk"
-          aab="companion/build/outputs/bundle/release/companion-release.aab"
-          symbols="companion/build/outputs/native-debug-symbols/release/native-debug-symbols.zip"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 29 "$apk"
-          # sed and grep -c read all input, so pipefail never sees a SIGPIPE.
-          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | sed -n '1p')"
-          echo "$badging"
-          case "$badging" in
-            *"name='ch.fasrv.kantiplus' versionCode='${version_code}' versionName='${version}' "*) ;;
-            *) echo "Kanti+ must be built as versionCode ${version_code}, versionName ${version}." >&2; exit 1 ;;
-          esac
-          symbol_tables="$(unzip -Z1 "$aab" | grep -c '^BUNDLE-METADATA/com.android.tools.build.debugsymbols/.*\.so\.sym$' || true)"
-          if [ "$symbol_tables" -eq 0 ]; then
-            echo "The Kanti+ bundle has no native debug symbols." >&2
-            exit 1
-          fi
-          echo "Native symbol tables in the bundle: ${symbol_tables}"
-          cp "$apk" "Kanti-Plus-${version}-android.apk"
-          cp "$aab" "Kanti-Plus-${version}-android.aab"
-          cp "$symbols" "Kanti-Plus-${version}-native-debug-symbols.zip"
-          # The R8 mapping de-obfuscates crash stack traces. It only names classes of this public repository.
-          mapping="companion/build/outputs/mapping/release/mapping.txt"
-          test -s "$mapping"
-          cp "$mapping" "Kanti-Plus-${version}-mapping.txt"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: android-companion
-          if-no-files-found: error
-          path: |
-            android/Kanti-Plus-*-android.apk
-            android/Kanti-Plus-*-android.aab
-            android/Kanti-Plus-*-native-debug-symbols.zip
-            android/Kanti-Plus-*-mapping.txt
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    with:
+      version: ${{ needs.version.outputs.version }}
+      sha: ${{ needs.version.outputs.sha }}
+      reuse_unchanged: ${{ inputs.reuse_unchanged || false }}
+      checks: ${{ inputs.checks || 'all' }}
+    secrets: inherit
 
   publish:
     name: Publish GitHub release
-    needs: [platform-plan, linux, windows, android, android-companion]
-    if: >-
-      ${{ !cancelled() && needs.platform-plan.result == 'success' &&
-        (needs.linux.result == 'success' || needs.platform-plan.outputs.linux != '') &&
-        (needs.windows.result == 'success' || needs.platform-plan.outputs.windows != '') &&
-        (needs.android.result == 'success' || needs.platform-plan.outputs.android != '') &&
-        (needs.android-companion.result == 'success' || needs.platform-plan.outputs.companion != '') }}
+    needs: [version, build]
+    if: needs.build.result == 'success' && needs.build.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
-      REUSED_PLATFORMS: ${{ toJSON(needs.platform-plan.outputs) }}
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      REUSED_PLATFORMS: ${{ needs.build.outputs.platforms }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.sha || github.sha }}
+          ref: ${{ needs.version.outputs.sha }}
+          sparse-checkout: |
+            fanotes/electron
+            fanotes/scripts
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - uses: actions/download-artifact@v7
-        if: needs.linux.result == 'success' || needs.windows.result == 'success' || needs.android.result == 'success' || needs.android-companion.result == 'success'
         with:
+          # Only the packages: check workflows that ran next to the build may leave artifacts of their own.
+          pattern: release-*
           path: dist-artifacts
           merge-multiple: true
       - name: Download and verify unchanged platform assets
-        if: inputs.reuse_unchanged
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -610,18 +163,20 @@ jobs:
     # the updater would pick the release, that /releases/latest is the
     # highest published stable, and that the Android APK and App Bundle (.aab)
     # are both published and match SHA256SUMS.
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    needs: [version, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
     env:
-      RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.sha || github.sha }}
+          ref: ${{ needs.version.outputs.sha }}
+          sparse-checkout: |
+            fanotes/electron
+            fanotes/scripts
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -629,3 +184,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node fanotes/scripts/verify-published-release.mjs --version "${RELEASE_VERSION#v}" --attempts 4
+
+  update-e2e:
+    # Installs the previous release on Linux and Windows and lets it update to this one, next to the check above.
+    name: Real update e2e
+    needs: [version, publish]
+    uses: ./.github/workflows/real-update-e2e.yml
+    permissions:
+      contents: read
+    with:
+      expect_version: ${{ needs.version.outputs.version }}
+      channel: ${{ needs.version.outputs.channel }}

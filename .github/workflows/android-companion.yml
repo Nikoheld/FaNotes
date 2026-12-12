@@ -5,20 +5,30 @@ name: Android Companion
 # The server and Kanti+ web job (site) runs on every pull request.
 on:
   pull_request:
-  # Runs on main only to write the Gradle cache that pull request runs read.
+  # On main by itself, so a release only has to read the result (scripts/release/checks.mjs), and to write the Gradle
+  # cache that pull requests and beta builds read.
   push:
     branches: [main]
   workflow_dispatch:
+  # release-build.yml runs this for a release commit that is not green on main yet.
+  workflow_call:
+    inputs:
+      sha:
+        description: Commit to check
+        required: true
+        type: string
 
 concurrency:
-  group: android-companion-${{ github.event.pull_request.number || github.ref }}
+  # A release's run has its own group: no push to main may cancel it.
+  group: android-companion-${{ inputs.sha && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
   # Only a newer push to the same pull request cancels a run; runs on main finish, so their cache gets written.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  # The "changes" job lists the pull request's files.
+  # The "changes" job lists the pull request's files, or on main the earlier runs.
   pull-requests: read
+  actions: read
 
 jobs:
   changes:
@@ -28,8 +38,15 @@ jobs:
     outputs:
       companion: ${{ steps.paths.outputs.companion }}
     steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'push' && !inputs.sha
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts/release
       - id: paths
         env:
+          RELEASE: ${{ inputs.sha }}
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
@@ -37,7 +54,12 @@ jobs:
           PATTERN: '^(android/(companion|core|gradle)/|android/[^/]+\.(kts|properties)$|android/gradlew|\.github/workflows/android-companion\.yml$)'
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request ]; then echo "companion=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" = push ] && [ -z "$RELEASE" ]; then
+            # On main: only when Kanti+ changed since its last green run (a failed lookup builds).
+            if node scripts/release/checks.mjs --sha "$GITHUB_SHA" --only kanti; then companion=false; else companion=true; fi
+            echo "companion=$companion" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$EVENT" != pull_request ] || [ -n "$RELEASE" ]; then echo "companion=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           # The list stops at 3000 files; a failed or truncated list builds everything.
           if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename')" || [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ]; then
             echo "::warning::Could not list the pull request's files; building Kanti+."
@@ -55,6 +77,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -67,7 +91,7 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Gradle settings for CI
-        # CI only (release.yml has none of this): the runner's cores and memory, and the build cache, which
+        # The runner's cores and memory, and the build cache, which
         # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
         run: |
           cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
@@ -108,6 +132,19 @@ jobs:
           # The core tests run in android-app.yml (core job) on every pull request.
           ./gradlew :companion:testDebugUnitTest :companion:assembleDebug --stacktrace
           cp companion/build/outputs/apk/debug/companion-debug.apk Kanti-Plus-debug.apk
+      - name: Build the next beta for the cache (main only)
+        # As in android-app.yml: R8 takes most of a beta build, and its output only depends on the sources and the
+        # version. Unsigned: no key is passed here. A failure only means a slower beta build.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.sha
+        continue-on-error: true
+        working-directory: android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node ../fanotes/scripts/next-beta-version.mjs)"
+          node ../fanotes/scripts/set-version.mjs --version "$version" --notes x
+          ./gradlew :companion:minifyReleaseWithR8 :companion:lintVitalAnalyzeRelease -Pfanotes.version="$version"
       - uses: actions/upload-artifact@v6
         with:
           name: Kanti-Plus-debug
@@ -121,6 +158,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22

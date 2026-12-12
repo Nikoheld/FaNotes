@@ -7,10 +7,10 @@
 // or an ancestor of X with no difference in the files the check depends on (PATHS, the same list as the workflow's
 // push filter; a version bump is no difference). Read-only.
 //
-//   node scripts/release/checks.mjs [--sha origin/main] [--json] [--wait <minutes>] [--repo Nikoheld/FaNotes]
+//   node scripts/release/checks.mjs [--sha origin/main] [--only core,app] [--json] [--wait <minutes>] [--no-red]
 //
-// Exit code: 0 every check is green, 1 a check is red or missing, 3 a check is still running. Needs `gh` and a clone
-// with history.
+// Exit code: 0 every check is green, 1 a check is red or missing, 3 a check is still running. With --no-red: 1 only
+// when a check is red, else 0. Needs `gh` and a clone with history.
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -27,11 +27,32 @@ const desktop = [
   '!fanotes-site/*.test.mjs',
 ]
 
+const gradle = ['android/*.kts', 'android/*.properties', 'android/gradle/**', 'android/gradlew', '!android/*.md']
+const core = ['android/core/**', ...gradle]
+// The core tests read desktop sources, fixtures and the sync server; the Kanti+ server tests read a few desktop files.
+const server = [
+  'fanotes-site/**',
+  'scripts/request-worker/**',
+  'fanotes/src/lib/sync/**',
+  'fanotes/public/share/**',
+  'fanotes/resources/i18n/**',
+  'fanotes/scripts/android-version-code.mjs',
+  '!fanotes-site/**/*.md',
+]
+
 /** jobs: every one must have succeeded in the run (a skipped job is not a pass). */
 export const CHECKS = Object.freeze({
   flows: { workflow: 'desktop-flows.yml', jobs: ['flows', 'flows-b', 'flows-c', 'flows-d', 'flows-e'], paths: desktop },
   updater: { workflow: 'desktop-updater.yml', jobs: ['linux', 'windows'], paths: desktop },
   windows: { workflow: 'desktop-windows.yml', jobs: ['windows'], paths: desktop },
+  core: { workflow: 'android-app.yml', jobs: ['Core and sync tests (both apps)'], paths: [...desktop, ...core] },
+  app: {
+    workflow: 'android-app.yml',
+    jobs: ['versionCode and release asset checks', 'Test and build both flavors'],
+    paths: ['android/app/**', ...core, 'fanotes/scripts/android-version-code.mjs', 'fanotes/scripts/check-android-play-bundle.mjs'],
+  },
+  kanti: { workflow: 'android-companion.yml', jobs: ['Test and build'], paths: ['android/companion/**', ...core] },
+  site: { workflow: 'android-companion.yml', jobs: ['Site and Kanti+ web'], paths: server },
 })
 
 const toRegExp = (glob) => new RegExp(`^${glob.split(/(\*\*|\*)/u).map((part) => (
@@ -151,10 +172,12 @@ const main = async () => {
   }
   const repository = argument('--repo', 'Nikoheld/FaNotes')
   const sha = execFileSync('git', ['rev-parse', '--verify', `${argument('--sha', 'origin/main')}^{commit}`], { encoding: 'utf8' }).trim()
+  const names = argument('--only') ? argument('--only').split(',') : Object.keys(CHECKS)
+  if (!names.every((name) => Object.hasOwn(CHECKS, name))) throw new Error(`--only takes ${Object.keys(CHECKS).join(', ')}`)
   const deadline = Date.now() + Number(argument('--wait', '0')) * 60_000
   for (;;) {
-    const result = await releaseChecks(sha, { repository })
-    const code = exitCode(result)
+    const result = await releaseChecks(sha, { repository, names })
+    const code = process.argv.includes('--no-red') ? Number(Object.values(result).some((entry) => entry.state === 'red')) : exitCode(result)
     if (code === 3 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20_000))
       continue
