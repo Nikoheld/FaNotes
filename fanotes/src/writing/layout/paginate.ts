@@ -3,7 +3,7 @@
 // paragraph; pagination itself is a linear pass over the lines (a 320-page
 // novel has ~11 000 lines) and runs on every change.
 import type { FlowBlock } from '../model/flow'
-import type { PageSetup, ParagraphStyle, Run, StoryManifest } from '../model/types'
+import type { PageSetup, ParagraphStyle, Run, StoryLanguage, StoryManifest } from '../model/types'
 import { insertEndnotes, numberFootnotes, type EndnoteOptions } from './endnotes'
 import { layoutParagraph, resolveStyle, type ParagraphLayout } from './linebreak'
 import { mmToPx, type Hyphenator, type TextMeasurer } from './measure'
@@ -71,19 +71,27 @@ export type LayoutOptions = {
   endnotes?: EndnoteOptions
 }
 
-type CacheEntry = { runs: Run[]; style: ParagraphStyle; width: number; afterBreak: boolean; align?: string; hyphenate: boolean; numbers: string; layout: ParagraphLayout }
+/** The languages whose hyphenation patterns a layout of the story uses (sorted): the story's and every paragraph's own. */
+export const hyphenationLanguages = (manifest: StoryManifest, flow: FlowBlock[]): StoryLanguage[] => {
+  const languages = new Set<StoryLanguage>([manifest.language])
+  for (const block of flow) if (block.lang) languages.add(block.lang)
+  return [...languages].sort()
+}
+
+/** `hyphenator`: the patterns the layout was made with (null: not hyphenated), so other patterns for the same block lay it out again. */
+type CacheEntry = { runs: Run[]; style: ParagraphStyle; width: number; afterBreak: boolean; align?: string; hyphenator: Hyphenator | null; numbers: string; layout: ParagraphLayout }
 
 /** Keeps paragraph layouts between passes. One per open project. */
 export class LayoutCache {
   private entries = new Map<string, CacheEntry>()
   measured = 0
 
-  get(block: FlowBlock, style: ParagraphStyle, width: number, hyphenate: boolean, numbers: string, compute: () => ParagraphLayout) {
+  get(block: FlowBlock, style: ParagraphStyle, width: number, hyphenator: Hyphenator | null, numbers: string, compute: () => ParagraphLayout) {
     const entry = this.entries.get(block.key)
-    if (entry && entry.runs === block.runs && entry.style === style && entry.width === width && entry.afterBreak === block.afterBreak && entry.align === block.align && entry.hyphenate === hyphenate && entry.numbers === numbers) return entry.layout
+    if (entry && entry.runs === block.runs && entry.style === style && entry.width === width && entry.afterBreak === block.afterBreak && entry.align === block.align && entry.hyphenator === hyphenator && entry.numbers === numbers) return entry.layout
     const layout = compute()
     this.measured += 1
-    this.entries.set(block.key, { runs: block.runs, style, width, afterBreak: block.afterBreak, align: block.align, hyphenate, numbers, layout })
+    this.entries.set(block.key, { runs: block.runs, style, width, afterBreak: block.afterBreak, align: block.align, hyphenator, numbers, layout })
     return layout
   }
 
@@ -165,7 +173,7 @@ export const layoutManuscript = (manifest: StoryManifest, flow: FlowBlock[], cac
     const hyphenator = options.hyphenators?.[language] ?? null
     const hyphenate = setup.hyphenate && Boolean(hyphenator) && block.ref.kind === 'para'
     const numbers = block.runs.some((run) => run.m?.fn) ? block.runs.filter((run) => run.m?.fn).map((run) => footnoteNumbers.get(run.m!.fn!)).join(',') : ''
-    return cache.get(block, style, contentWidth, hyphenate, numbers, () => layoutParagraph({
+    return cache.get(block, style, contentWidth, hyphenate ? hyphenator : null, numbers, () => layoutParagraph({
       runs: block.runs,
       style: resolveStyle(style, { align: block.align, afterBreak: block.afterBreak }),
       width: contentWidth,

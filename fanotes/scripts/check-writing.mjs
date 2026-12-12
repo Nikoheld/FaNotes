@@ -708,6 +708,28 @@ try {
   await test('incremental pagination gives exactly the pages of a full pass (120 random edits)', () => randomEdits(false))
   await test('incremental pagination with unchanged blocks kept by identity (the editor\'s path, footnotes, added and removed paragraphs) gives exactly the pages of a full pass', () => randomEdits(true))
 
+  await test('hyphenation patterns arriving after the first layout, or another language\'s, give exactly the pages of a full pass', async () => {
+    // The editor lays a story out again when patterns finish loading (WritingMode.tsx) and when the language changes;
+    // the cache must not hand back a paragraph hyphenated with the other language's patterns.
+    const { manifest, scenes } = novel(6, 25)
+    const de = await measure.loadHyphenator('de')
+    const en = await measure.loadHyphenator('en-US')
+    const lines = (result) => JSON.stringify(result.pages.map((page) => page.lines.map((line) => { const box = result.layouts[line.blockIndex].lines[line.lineIndex]; return [line.blockKey, box.from, box.to, Math.round(line.y * 100)] })))
+    const cache = new paginate.LayoutCache()
+    const blocks = flow.buildFlow(manifest, scenes)
+    const plain = paginate.layoutManuscript(manifest, blocks, cache, { measurer, hyphenators: {} })
+    const german = paginate.layoutManuscript(manifest, blocks, cache, { measurer, hyphenators: { de } }, plain)
+    assert.equal(lines(german), lines(paginate.layoutManuscript(manifest, blocks, new paginate.LayoutCache(), { measurer, hyphenators: { de } })), 'patterns loaded later: same as laid out with them from the start')
+    assert.notEqual(lines(german), lines(plain), 'the novel has hyphenated lines')
+    const english = { ...manifest, language: 'en-US' }
+    const englishBlocks = flow.buildFlow(english, scenes)
+    const switched = paginate.layoutManuscript(english, englishBlocks, cache, { measurer, hyphenators: { de, 'en-US': en } }, german)
+    const fresh = paginate.layoutManuscript(english, englishBlocks, new paginate.LayoutCache(), { measurer, hyphenators: { de, 'en-US': en } })
+    assert.notEqual(lines(fresh), lines(german), 'English patterns break the German text elsewhere')
+    assert.equal(lines(switched), lines(fresh), 'after a language change: same as a fresh layout with the new patterns')
+    assert.deepEqual(paginate.hyphenationLanguages(manifest, [...blocks, { ...blocks[0], lang: 'en-GB' }]), ['de', 'en-GB'])
+  })
+
   await test('a 320-page novel lays out quickly (fixed-width measurer)', () => {
     const { manifest, scenes } = novel(32, 120)
     const cache = new paginate.LayoutCache()
