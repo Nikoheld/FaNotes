@@ -124,6 +124,24 @@ class GradeMathTest {
     }
 
     @Test
+    fun theNeededMarkIsShownRoundedUpAndIsAlwaysEnough() {
+        assertEquals(4.27, atLeastMark(4.2666666))
+        assertEquals(4.3, atLeastMark(4.2666666, 1))
+        assertEquals(5.5, atLeastMark(5.500000000000001))
+        assertEquals(5.5, atLeastMark(5.499999999999999))
+        assertEquals(6.0, atLeastMark(5.9999, 1))
+        for (target in listOf(3.75, 4.0, 4.2, 4.25, 4.75, 5.1)) for (weight in listOf(0.25, 0.5, 1.0, 1.5, 2.0)) {
+            val few = listOf(WeightedMark(3.5, 1.0), WeightedMark(4.25, 2.0), WeightedMark(4.3, 0.5))
+            val wish = wunschnote(few, target, weight)
+            if (!wish.achievable || wish.alreadyMet) continue
+            for (decimals in 1..2) {
+                val reached = weightedAverage(few + WeightedMark(atLeastMark(wish.needed!!, decimals), weight))!!
+                assertTrue(reached >= target - 1e-9, "$target with weight $weight")
+            }
+        }
+    }
+
+    @Test
     fun hypotheticalMarksChangeOnlyThatCourse() {
         val grades = listOf(
             SchoolGrade("g1", "Mathematik", "math", "Mathematik", "Probe", "2026-10-01", 4.0, 1.0, true, null, ""),
