@@ -27,6 +27,9 @@ class IoSyncHost(
 
     override suspend fun read(path: String): ByteArray = io().read(path) ?: throw NoSuchElementException(path)
 
+    override suspend fun stat(path: String): SyncScanEntry? =
+        io().size(path).takeIf { it >= 0 }?.let { SyncScanEntry(path, it, io().mtime(path)) }
+
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
         io().write(path, bytes)
         return SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)

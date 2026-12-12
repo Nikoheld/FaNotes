@@ -247,7 +247,14 @@ internal fun parseRetryAfterMs(value: String?): Long? {
     return minOf(seconds, RETRY_AFTER_CAP_MS / 1000) * 1000
 }
 
-data class SyncHttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: ByteArray?)
+data class SyncHttpRequest(
+    val method: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: ByteArray?,
+    /** Told how many bytes of [body] went out so far, from the transport's thread. Only a hint for a progress line. */
+    val onSent: ((Long) -> Unit)? = null,
+)
 data class SyncHttpResponse(val status: Int, val headers: Map<String, String>, val body: ByteArray)
 
 fun interface SyncTransport {
@@ -488,7 +495,7 @@ class SyncApi(
         )
     }
 
-    suspend fun upload(session: SyncSession, fileId: String, baseRevision: Long, meta: String, sha256: String, blob: ByteArray, blank: Boolean = false, clear: Boolean = false): Long {
+    suspend fun upload(session: SyncSession, fileId: String, baseRevision: Long, meta: String, sha256: String, blob: ByteArray, blank: Boolean = false, clear: Boolean = false, onSent: ((Long) -> Unit)? = null): Long {
         val headers = mutableMapOf(
             "Content-Type" to "application/octet-stream",
             "Content-Length" to blob.size.toString(),
@@ -504,6 +511,7 @@ class SyncApi(
             session,
             blob,
             headers,
+            onSent = onSent,
         )
         val json = parseJson(response.body.toString(StandardCharsets.UTF_8)) as JsonValue.Obj
         return json.double("revision")?.toLong() ?: error("revision")
@@ -559,7 +567,7 @@ class SyncApi(
     }
 
     /** `PATCH /files/<f>/uploads/<u>`: one chunk at [offset], with its SHA-256. Returns the server's new offset. */
-    suspend fun sendChunk(session: SyncSession, fileId: String, uploadId: String, offset: Long, chunk: ByteArray): UploadStatus {
+    suspend fun sendChunk(session: SyncSession, fileId: String, uploadId: String, offset: Long, chunk: ByteArray, onSent: ((Long) -> Unit)? = null): UploadStatus {
         val response = raw(
             "PATCH",
             "/files/$fileId/uploads/$uploadId",
@@ -571,6 +579,7 @@ class SyncApi(
                 "Content-Length" to chunk.size.toString(),
                 "X-FaNotes-Chunk-Sha256" to sha256Hex(chunk),
             ),
+            onSent = onSent,
         )
         return uploadStatus(response, uploadId)
     }
@@ -616,6 +625,8 @@ class SyncApi(
         retry: Boolean = method == "GET",
         /** Bytes this request is expected to receive; the body it sends is counted on top. */
         transferBytes: Long = 0L,
+        /** Told how many bytes of [body] went out ([SyncHttpRequest.onSent]). */
+        onSent: ((Long) -> Unit)? = null,
         /** Streams a successful body instead of holding it ([SyncTransport.executeTo]); null reads it into memory. */
         sink: ((Int, Map<String, String>) -> java.io.OutputStream?)? = null,
     ): SyncHttpResponse {
@@ -625,7 +636,7 @@ class SyncApi(
             all["X-FaNotes-Account"] = session.accountId
         }
         clientHeader()?.let { all["X-FaNotes-Client"] = it }
-        val request = SyncHttpRequest(method, "$origin$SYNC_API_PATH$path", all, body)
+        val request = SyncHttpRequest(method, "$origin$SYNC_API_PATH$path", all, body, onSent)
         val timeoutMs = syncRequestTimeoutMs(transferBytes.coerceAtLeast(0) + (body?.size ?: 0), requestTimeoutMs)
         var last: Exception? = null
         val attempts = if (retry) 2 else 1
