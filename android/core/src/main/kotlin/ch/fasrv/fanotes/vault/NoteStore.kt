@@ -1545,9 +1545,13 @@ fun renamedVaultPath(path: String, nextName: String, folder: Boolean): String {
     return if (parent.isEmpty()) leaf else "$parent/$leaf"
 }
 
+private val WINDOWS_DEVICE_NAME = Regex("^(?:con|prn|aux|nul|conin\\$|conout\\$|com[0-9¹²³]|lpt[0-9¹²³])$", RegexOption.IGNORE_CASE)
+
 fun safeNoteName(raw: String): String {
-    val cleaned = raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), " ").replace(Regex("""\s+"""), " ").trim().trim('.')
-    return cleaned.take(120).ifBlank { "Note" }
+    val cleaned = raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), " ").replace(Regex("""\s+"""), " ").trim { it == ' ' || it == '.' }
+    // Windows cannot store a name that ends in a space or a dot, nor one of its device names: the laptop would leave the file out.
+    val name = cleaned.take(120).trimEnd(' ', '.')
+    return if (WINDOWS_DEVICE_NAME.matches(name.substringBefore('.').trim())) "$name-" else name.ifBlank { "Note" }
 }
 
 fun extensionOf(path: String): String {

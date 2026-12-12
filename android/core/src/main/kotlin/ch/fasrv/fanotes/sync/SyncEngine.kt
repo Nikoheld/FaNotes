@@ -73,6 +73,12 @@ const val MAX_FILE_BYTES = 100L * 1024L * 1024L
  */
 const val LARGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 
+/** Up to this size an added file goes up at once, beside whatever the running cycle is busy with ([SyncEngine.notifyFilesAdded]). */
+const val SMALL_UPLOAD_BYTES = 8L * 1024L * 1024L
+
+/** How often a long push saves what it has uploaded: a killed app does not start over. */
+private const val PUSH_SAVE_EVERY_MS = 5_000L
+
 /**
  * How many large files may wait for their background download on the persisted list ([LARGE_DOWNLOAD_BYTES]). Beyond
  * it a listed large file holds the pull cursor instead, so the server lists it again once there is room: none is
@@ -624,8 +630,9 @@ class SyncEngine(
     }
 
     /**
-     * Files the user just added (an upload, a share into the app). Like [notifyLocalChange], but the cycle starts at
-     * once: such a file is complete when it is reported, so there is no burst of saves to wait for.
+     * Files the user just added (an upload, a share into the app). Like [notifyLocalChange], but at once: such a file is
+     * complete when it is reported, so there is no burst of saves to wait for. A small new file does not wait for the
+     * cycle's turn either. It goes up beside a long pull or a big upload that is running.
      */
     fun notifyFilesAdded(paths: Collection<String>) {
         if (paths.isEmpty()) return
@@ -633,7 +640,69 @@ class SyncEngine(
         if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
         debounce?.cancel()
         debounce = null
+        val added = paths.map { it.trim('/') }.distinct()
+        synchronized(express) {
+            express.removeAll { it.isCompleted }
+            express += scope.launch { uploadAdded(added) }
+        }
         scope.launch { syncNowOnEngine("local-change") }
+    }
+
+    /** The express uploads running now ([uploadAdded]); a stop waits for them. */
+    private val express = mutableListOf<kotlinx.coroutines.Job>()
+
+    /** Paths an express upload is sending: the cycle leaves them to it. */
+    private val expressPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * The express lane: sends small files this device just got and the server has never seen from here. Everything that
+     * needs a decision stays with the cycle that follows: a tracked file, an archive (the format gate), a data file, a
+     * name that clashes, and every refusal of the server.
+     */
+    private suspend fun uploadAdded(paths: List<String>) {
+        val currentHost = host ?: return
+        val table = engineState ?: return
+        val syncKeys = keys ?: return
+        val active = session ?: return
+        if (table.foreignVault != null) return
+        fun current() = !leaving && !disposed && session === active && engineState === table
+        var left = false
+        val entries = paths.mapNotNull { path ->
+            if (!acceptsPath(path) || path.startsWith(".fanotes/") || ch.fasrv.fanotes.vault.isFanotePath(path)) return@mapNotNull null
+            try {
+                currentHost.stat(path)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        }.filter { it.size <= SMALL_UPLOAD_BYTES && !refusedAsTooLarge(it) }
+        runLimited(entries, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
+            val path = entry.path
+            if (!current() || pathBusy(path) || table.files[path] != null || uploadingNow.containsKey(path)) return@runLimited
+            val id = fileIdFor(syncKeys, path)
+            // The same name in another Unicode form is a twin: the push names it and syncs one of them.
+            if (table.files.values.any { it.id == id } || !expressPaths.add(path)) return@runLimited
+            uploadingNow[path] = 0L to entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES
+            fileStatusMoved()
+            var sent = false
+            try {
+                sent = uploadPath(entry, table, syncKeys, active, currentHost, decide = false) in setOf("uploaded", "unchanged")
+                if (sent && current()) persistState()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // The cycle meets the same error, decides and reports it.
+                diagnostic("sync express upload failed class=${safeLogToken(error.javaClass.simpleName)}")
+            } finally {
+                uploadingNow.remove(path)
+                expressPaths.remove(path)
+                fileStatusMoved()
+            }
+            if (!sent) left = true
+        }
+        // A cycle that passed this file by while it was being sent has to look at it again.
+        if (left && current()) scope.launch { syncNowOnEngine("local-change") }
     }
 
     /** Files being uploaded now: encrypted bytes sent and in total. Written from the transport's thread too. */
@@ -1086,7 +1155,8 @@ class SyncEngine(
         debounce = null
         // The file in flight may finish; a request that hangs past [SyncEngineOptions.stopAbortMs] is given up and
         // the cycle ends as stopped. Repeated, so a request that started just after one abort cannot hold the stop.
-        val abort = if (cycleLock.isLocked) {
+        val lanes = synchronized(express) { express.filterNot { it.isCompleted } }
+        val abort = if (cycleLock.isLocked || lanes.isNotEmpty()) {
             publish(state.value.copy(stopping = true))
             scope.launch {
                 while (true) {
@@ -1099,6 +1169,7 @@ class SyncEngine(
         }
         try {
             cycleLock.withLock { }
+            lanes.forEach { it.join() }
         } finally {
             abort?.cancel()
         }
@@ -2030,7 +2101,11 @@ class SyncEngine(
         }
         heldArchives = held.mapTo(HashSet()) { it.path }
         uploadProblems.keys.retainAll(present)
-        val changed = candidates - held.toSet()
+        // New small files first, the newest in front: what was just added does not wait behind a big upload.
+        val changed = (candidates - held.toSet()).sortedWith(
+            compareBy<SyncScanEntry> { if (it.size > SMALL_UPLOAD_BYTES) 2 else if (table.files[it.path] != null) 1 else 0 }
+                .thenBy { if (it.size <= SMALL_UPLOAD_BYTES && table.files[it.path] == null) -it.mtimeMs else 0L },
+        )
         abandonSettledUploads(table, byPath, changed.map { it.path }.toSet(), active)
         val deleted = missing.filter { isPendingDelete(table, it) }
         val vanished = missing.filter { !isPendingDelete(table, it) && it !in table.conversionDeletes }
@@ -2044,10 +2119,16 @@ class SyncEngine(
         var conflicts = 0
         var done = 0
         val total = changed.size + deleted.size
+        var savedAt = options.now()
         // Uploads run in parallel (bounded count and byte budget) like desktop; the progress is live.
         runLimited(changed, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
             if (stopRequested) return@runLimited
+            if (entry.path in expressPaths) {
+                // On its way already (notifyFilesAdded).
+                done += 1
+                return@runLimited
+            }
             uploadProblems.remove(entry.path)
             uploadingNow[entry.path] = 0L to entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES
             fileStatusMoved()
@@ -2059,6 +2140,10 @@ class SyncEngine(
                 }
                 // Settled another way (unchanged after all, restored, a conflict): an upload begun earlier is of no use.
                 if (result != "skipped") abandonUpload(entry.path, table, active)
+                if (result == "uploaded" && options.now() - savedAt >= PUSH_SAVE_EVERY_MS) {
+                    savedAt = options.now()
+                    persistState()
+                }
             } catch (error: SyncDocumentLimitException) {
                 // Transient: the file keeps its base, so the next scan uploads it. The other uploads go on.
                 diagnostic("sync upload ${if (error.transient) "deferred" else "skipped"} reason=budget deepCopyDepth=0")
@@ -2745,8 +2830,9 @@ class SyncEngine(
         }
     }
 
-    private suspend fun uploadPath(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost, depth: Int = 0): String {
-        if (streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
+    /** [decide] false (the express lane): a version on the server that this upload would clash with is left to the cycle. */
+    private suspend fun uploadPath(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost, depth: Int = 0, decide: Boolean = true): String {
+        if (decide && streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
         requireSyncDocumentBudget(entry.path, entry.size)
         val raw = try {
             currentHost.read(entry.path)
@@ -2847,6 +2933,7 @@ class SyncEngine(
                 val remote = error.entry?.let { if (it.id.isEmpty()) it.copy(id = id) else it }
                     ?.takeIf { it.id == id }
                     ?: return "conflict"
+                if (!decide && !remote.deleted) return "skipped"
                 val guard = !remote.deleted && (error.reason == "guard" || (error.reason == null && remote.revision == sentBase))
                 if (guard && storyShrinkable && base != null && !storyClear) {
                     // The server's guard counts encrypted bytes; check the story file the same way.
@@ -3687,13 +3774,18 @@ class SyncEngine(
         host?.writeSecrets(secrets?.let { encodeSecrets(it) })
     }
 
+    private val persistLock = Mutex()
+
     private suspend fun persistState() {
         val current = host ?: return
         val table = engineState ?: return
         val id = vaultId ?: return
-        table.tooLarge.clear()
-        table.tooLarge.putAll(refusedTooLarge.entries.take(500).associate { it.key to it.value })
-        current.writeState(id, encodeState(table))
+        // One after the other: an older state must never land over a newer one.
+        persistLock.withLock {
+            table.tooLarge.clear()
+            table.tooLarge.putAll(refusedTooLarge.entries.take(500).associate { it.key to it.value })
+            current.writeState(id, encodeState(table))
+        }
         publish(state.value.copy(trackedFiles = table.files.size, conflicts = table.conflicts.toList(), lastSyncAt = table.lastSyncAt))
     }
 

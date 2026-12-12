@@ -3395,6 +3395,118 @@ class SyncEngineTest {
         assertEquals(seen.distinct(), seen.toList(), "only changes are emitted")
     }
 
+    /** The owner's report: a file added on the phone waits behind whatever the sync is busy with. */
+    @Test
+    fun aSmallAddedFileGoesUpBesideABigUploadThatIsStillRunning() = chunkedPair {
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bigRunning = kotlinx.coroutines.CompletableDeferred<Unit>()
+        hostA.put("Film/Gross.mp4", ByteArray(5_000) { (it * 7).toByte() }, 1_000)
+        server.beforeRequestWith = { request ->
+            if (request.method == "PATCH") {
+                bigRunning.complete(Unit)
+                release.await()
+            }
+        }
+        kotlinx.coroutines.coroutineScope {
+            val cycle = launch { a.syncNow() }
+            withTimeout(5_000) { bigRunning.await() }
+            hostA.put("Bio/Blatt.pdf", bigPdf(800, 50), 2_000)
+            a.notifyFilesAdded(listOf("Bio/Blatt.pdf"))
+            withTimeout(2_000) { a.fileSyncStatuses(listOf("Bio/Blatt.pdf")).first { it["Bio/Blatt.pdf"] is FileSyncStatus.Done } }
+            assertTrue(a.fileSyncStatus("Film/Gross.mp4") is FileSyncStatus.Uploading, "the big one is still on its way")
+            b.syncNow()
+            assertContentEquals(hostA.read("Bio/Blatt.pdf"), hostB.read("Bio/Blatt.pdf"))
+            release.complete(Unit)
+            cycle.join()
+        }
+        server.beforeRequestWith = null
+        a.syncNow()
+        assertTrue(a.fileSyncStatus("Film/Gross.mp4") is FileSyncStatus.Done)
+        assertEquals(1, server.callCount { it.method == "PUT" && it.body?.size == hostA.read("Bio/Blatt.pdf").size + 28 }, "sent once")
+        assertTrue(a.state.value.conflicts.isEmpty())
+    }
+
+    @Test
+    fun anAddedFileGoesUpBesideALongPull() = chunkedPair {
+        hostB.put("Archiv/Notiz.md", "# Notiz\n\nText\n".encodeToByteArray(), 1_000)
+        b.syncNow()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pulling = kotlinx.coroutines.CompletableDeferred<Unit>()
+        server.beforeRequestWith = { request ->
+            if (request.method == "GET" && "/files/" in request.url) {
+                pulling.complete(Unit)
+                release.await()
+            }
+        }
+        kotlinx.coroutines.coroutineScope {
+            val cycle = launch { a.syncNow() }
+            withTimeout(5_000) { pulling.await() }
+            hostA.put("Bio/Blatt.pdf", bigPdf(800, 51), 2_000)
+            a.notifyFilesAdded(listOf("Bio/Blatt.pdf"))
+            withTimeout(2_000) { a.fileSyncStatuses(listOf("Bio/Blatt.pdf")).first { it["Bio/Blatt.pdf"] is FileSyncStatus.Done } }
+            assertFalse(hostA.files.containsKey("Archiv/Notiz.md"), "the pull is still waiting")
+            release.complete(Unit)
+            cycle.join()
+        }
+        server.beforeRequestWith = null
+        a.syncNow()
+        b.syncNow()
+        assertTrue(hostA.files.containsKey("Archiv/Notiz.md"))
+        assertTrue(hostB.files.containsKey("Bio/Blatt.pdf"))
+        assertTrue(a.state.value.conflicts.isEmpty() && b.state.value.conflicts.isEmpty())
+    }
+
+    /** Both devices add another file under one name at the same time: the express upload decides nothing, both stay. */
+    @Test
+    fun anAddedFileThatClashesKeepsBothVersions() = chunkedPair {
+        hostB.put("Bio/Blatt.pdf", bigPdf(900, 52), 1_000)
+        b.syncNow()
+        hostA.put("Bio/Blatt.pdf", bigPdf(800, 53), 2_000)
+        val mine = hostA.read("Bio/Blatt.pdf")
+        a.notifyFilesAdded(listOf("Bio/Blatt.pdf"))
+        withTimeout(5_000) { while (a.state.value.status != SyncStatus.IDLE || hostA.files.keys.count { it.startsWith("Bio/") } < 2) delay(10) }
+        a.syncNow()
+        b.syncNow()
+        for (host in listOf(hostA, hostB)) {
+            val versions = host.files.keys.filter { it.startsWith("Bio/") }.map { host.read(it).toList() }.toSet()
+            assertEquals(2, versions.size, host.files.keys.toString())
+            assertTrue(mine.toList() in versions, "the added file is on both devices")
+        }
+    }
+
+    /** A name that was deleted everywhere is free: uploading it again must arrive (the server still has its tombstone). */
+    @Test
+    fun aFileAddedUnderADeletedNameArrives() = chunkedPair {
+        hostA.put("Bio/Blatt.pdf", bigPdf(800, 54), 1_000)
+        a.syncNow()
+        b.syncNow()
+        hostB.remove("Bio/Blatt.pdf")
+        b.markDeleted("Bio/Blatt.pdf")
+        b.syncNow()
+        a.syncNow()
+        assertFalse(hostA.files.containsKey("Bio/Blatt.pdf"))
+        hostA.put("Bio/Blatt.pdf", bigPdf(850, 55), 3_000)
+        a.notifyFilesAdded(listOf("Bio/Blatt.pdf"))
+        withTimeout(5_000) { a.fileSyncStatuses(listOf("Bio/Blatt.pdf")).first { it["Bio/Blatt.pdf"] is FileSyncStatus.Done } }
+        b.syncNow()
+        assertContentEquals(hostA.read("Bio/Blatt.pdf"), hostB.read("Bio/Blatt.pdf"))
+    }
+
+    @Test
+    fun aPushSendsNewSmallFilesFirst() = chunkedPair {
+        hostA.put("Alt.md", "# Alt\n\nText\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        hostA.put("Alt.md", "# Alt\n\nMehr Text als vorher\n".encodeToByteArray(), 2_000)
+        for (index in 1..6) hostA.put("Neu $index.jpg", ByteArray(1_000 + index) { index.toByte() }, 3_000L + index)
+        val order = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        server.beforeRequestWith = { request -> if (request.method == "PUT") order += request.body!!.size - 28 }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertEquals(7, order.size)
+        assertTrue(order.indexOfFirst { it < 1_000 } >= 3, "the edited old note comes after the new files: $order")
+        assertEquals(1_006, order.first(), "the newest first")
+    }
+
     /**
      * Desktop re-review 1: a server without the chunked upload takes one request at most (`maxSingleRequestBytes`). A
      * larger archive is refused before any request, and the legacy note it replaced stays on the server.
