@@ -202,6 +202,15 @@ try {
     await arrive('JPG 50 MB', [{ path: 'Gross.jpg', size: 50 * MB }], null)
     await arrive('ZIP 150 MB', [{ path: 'Riesig.zip', size: 150 * MB, head: 'PK' }], null)
   }
+  if (!baseline) {
+    // A click on a file FaNotes cannot show: its default app, or only the folder for a type that could be a program.
+    const outside = () => (fs.existsSync(profile.external) ? fs.readFileSync(profile.external, 'utf8').split('\n') : [])
+    for (const [file, how] of [['Abgabe.zip', 'open'], ['LIESMICH', 'show']]) {
+      await page.locator(`.file-tree__entry-button[data-path=${JSON.stringify(file)}]`).first().click()
+      await until(() => outside().some((line) => line.startsWith(`${how} `) && line.endsWith(`/${file}`)), `${file}: ${how}`)
+    }
+    assert.ok(!outside().some((line) => line.startsWith('open ') && line.endsWith('/LIESMICH')))
+  }
   if (process.env.ARRIVAL_SHOTS) await page.screenshot({ path: path.join(process.env.ARRIVAL_SHOTS, 'tree.png') })
   if (!baseline) {
     const late = rows.filter((row) => row.rowMs === null || (row.target && row.rowMs > row.target * 1000 * (process.env.CI ? 2 : 1)))

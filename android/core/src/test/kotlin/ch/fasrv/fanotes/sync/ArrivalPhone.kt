@@ -63,5 +63,5 @@ object ArrivalPhone {
         engine.close()
     }
 
-    private fun announce(engine: SyncEngine, @Suppress("UNUSED_PARAMETER") paths: List<String>) = engine.notifyLocalChange()
+    private fun announce(engine: SyncEngine, paths: List<String>) = engine.notifyFilesAdded(paths)
 }

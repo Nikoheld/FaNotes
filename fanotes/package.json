@@ -481,6 +481,8 @@
     "check:import-subject-book": "node scripts/check-import-subject-book.mjs",
     "check:sync": "node scripts/check-sync.mjs",
     "check:sync-chunked": "node scripts/check-sync-chunked.mjs",
+    "check:sync-arrival": "node scripts/check-sync-arrival.mjs",
+    "check:sync-arrival-desktop": "node scripts/check-sync-arrival-desktop.mjs",
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
     "check:sync-case-collision": "node scripts/check-sync-case-collision.mjs",
     "check:sync-stop": "node scripts/check-sync-stop.mjs",
