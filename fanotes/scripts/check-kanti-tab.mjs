@@ -388,6 +388,9 @@ try {
   ok('the refresh button loads the new snapshot', (await page.locator('.kanti-lesson').count()) === 3, await page.locator('.kanti-lesson').count())
   await page.getByRole('button', { name: 'Kanti+ Benachrichtigungen einstellen' }).click()
   ok('the gear opens the Kanti+ settings', Boolean(await page.waitForSelector('#settings-school', { timeout: 10_000 }).catch(() => null)))
+  // The notifications are a sub-page of Konto & Sync: Escape goes to its overview, then closes the settings.
+  await page.keyboard.press('Escape')
+  await pause(300)
   await page.keyboard.press('Escape')
   await pause(500)
 

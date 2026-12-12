@@ -18,6 +18,8 @@ on:
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
       - 'fanotes/scripts/check-sync-stop-desktop.mjs'
+      - 'fanotes/scripts/check-account-sync-panel-electron.mjs'
+      - 'fanotes/scripts/lib/account-panel.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-html-file-*.mjs'
@@ -277,6 +279,10 @@ jobs:
         run: npm run check:ink-stamps-electron || { echo "::warning::ink stamps check failed once; retrying"; npm run check:ink-stamps-electron; }
       - name: A picture keeps its place among the ink when sections fold, unfold and move (reopen, drag, undo after a section shift)
         run: npm run check:section-pictures-electron || { echo "::warning::section pictures check failed once; retrying"; npm run check:section-pictures-electron; }
+      - name: Closing when a save fails, part 1 (vault gone, read-only, newer file, copy, session end, hung window, update restart, normal close)
+        env:
+          QUIT_ONLY: vault,readonly,newer,copy,sigterm,session-end,hung,update,normal
+        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }
 
   flows-c:
     runs-on: ubuntu-24.04
@@ -445,7 +451,5 @@ jobs:
           npm run check:zoom-max-migration
       - name: Logout and switching sync off stop after the files in flight; switching on again uploads every file once (local fanotes-site)
         run: npm run check:sync-stop-desktop || { echo "::warning::sync stop desktop check failed once; retrying"; npm run check:sync-stop-desktop; }
-      - name: Closing when a save fails, part 1 (vault gone, read-only, newer file, copy, session end, hung window, update restart, normal close)
-        env:
-          QUIT_ONLY: vault,readonly,newer,copy,sigterm,session-end,hung,update,normal
-        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }
+      - name: Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)
+        run: npm run check:account-sync-panel || { echo "::warning::account sync panel check failed once; retrying"; npm run check:account-sync-panel; }

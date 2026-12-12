@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto'
 import { createSchulnetzRuntime } from './schulnetz-api.mjs'
 import {
   AGENDA_PENDING_MS, AGENDA_TOGGLE_CODES, agendaPendingKept, agendaPendingWith, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, cleanHiddenTypes, diffSnapshots,
-  hiddenEventTypes, parseRawSnapshot, schulnetzCallAllowed,
+  hiddenEventTypes, mondaysBetween, parseRawSnapshot, schulnetzCallAllowed,
 } from './schulnetz-logic.mjs'
 import { scrapeWithSession } from './schulnetz-web.mjs'
 import { createPageCapture } from './schulnetz-capture.mjs'
@@ -97,12 +97,15 @@ const toggleSchool = (state, rules = {}) => async (url, options = {}) => {
   if (target.includes('scheduler_processor')) {
     rules.onScheduler?.(state, target)
     const fresh = state.last.pageId === pageId && query.get('transid') === state.last.transid
-    if (fresh && pageId === '21312' && state.planExams[query.get('min_date')]) {
-      const day = addDay(query.get('min_date'), 4)
-      return reply(200, `<?xml version='1.0' encoding='utf-8' ?><data>${examXml('P1', day, '08:15', '09:00', state.planExams[query.get('min_date')], '1_pru')}</data>`)
+    // A year request answers with every week of its range, one week's answer after the other.
+    const mondays = mondaysBetween(query.get('min_date'), addDay(query.get('max_date'), -1))
+    const inner = (xml) => xml.replace(/^[\s\S]*?<data>/u, '').replace(/<\/data>\s*$/u, '')
+    if (fresh && pageId === '21312' && mondays.some((monday) => state.planExams[monday])) {
+      const events = mondays.filter((monday) => state.planExams[monday]).map((monday) => examXml('P1', addDay(monday, 4), '08:15', '09:00', state.planExams[monday], '1_pru'))
+      return reply(200, `<?xml version='1.0' encoding='utf-8' ?><data>${events.join('')}</data>`)
     }
     if (!fresh || pageId !== '22202') return reply(200, "<?xml version='1.0' encoding='utf-8' ?><data></data>")
-    return reply(200, weekXml(query.get('min_date'), state.agenda, state.lessons, state.feedExams))
+    return reply(200, `<?xml version='1.0' encoding='utf-8' ?><data>${mondays.map((monday) => inner(weekXml(monday, state.agenda, state.lessons, state.feedExams))).join('')}</data>`)
   }
   const code = query.get('eventtype')
   if (code) {
@@ -384,8 +387,8 @@ test('another reader hides the timetable mid-read: one plain 22202 check, lesson
   const weekRead = Object.fromEntries(['2026-11-30', '2026-12-07'].map((monday) => [monday, '2026-12-01T08:00:00.000Z']))
   let seen = 0
   const read = await scrape(state, {
-    // The app switched 0_stp on before this read and switches it off after this read's first week.
-    onScheduler: (school, url) => { if (url.includes('pageid=22202') && ++seen === 2) school.agenda['0_stp'] = false },
+    // The app switched 0_stp on before this read and switches it off while this read's year request is answered.
+    onScheduler: (school, url) => { if (url.includes('pageid=22202') && ++seen === 1) school.agenda['0_stp'] = false },
   }, { previousEvents, weekRead, weekFetched: { ...weekRead } })
   assert.deepEqual(toggleCalls(state.calls), [])
   assert.equal(state.calls.filter((url) => url.includes('/index.php?') && url.includes('pageid=22202')).length, 2, 'the plan page and one plain check')
@@ -651,7 +654,8 @@ test('an exam only the timetable feed lists goes missing while another reader hi
     const raced = schoolState({})
     Object.assign(raced, { feedExams: state.feedExams, planExams: state.planExams })
     const read = await scrape(raced, {
-      onScheduler: (school, url) => { if (url.includes('pageid=22202') && url.includes('min_date=2026-12-14')) school.agenda[type] = false },
+      // While the year request is answered.
+      onScheduler: (school, url) => { if (url.includes('pageid=22202')) school.agenda[type] = false },
     }, { previousExams: first.exams, previousEvents: first.events })
     assert.equal(planVisits(raced.calls), 2, 'the plan page and one plain look')
     assert.deepEqual(toggleCalls(raced.calls), [])
@@ -690,7 +694,7 @@ test('this read switched another type on: the look before switching back also sh
   const state = schoolState({ '0_stp': false })
   state.planExams['2026-12-14'] = 'Prüfung Zaubertrank'
   const read = await scrape(state, {
-    onScheduler: (school, url) => { if (url.includes('pageid=22202') && url.includes('min_date=2026-12-14')) school.agenda['1_pru'] = false },
+    onScheduler: (school, url) => { if (url.includes('pageid=22202')) school.agenda['1_pru'] = false },
   }, { previousExams: [fedExam('2026-12-14')] })
   assert.deepEqual(state.toggles.map((toggle) => toggle.code), ['0_stp', '0_stp'], 'the type another reader hid is never touched')
   assert.deepEqual(read.hiddenTypes, ['1_pru'])

@@ -47,12 +47,16 @@ const shoot = async (page, name) => {
   const modal = page.locator('.settings-modal')
   for (const id of ['settings-sync-account', 'settings-sync-status', 'settings-sync-devices', 'settings-profile']) {
     if (!(await page.locator(`#${id}`).count())) continue
-    await page.evaluate((target) => document.getElementById(target)?.scrollIntoView({ block: 'start' }), id)
+    const subPage = { 'settings-sync-devices': 'devices', 'settings-profile': 'profile' }[id]
+    if (subPage) await openSyncPage(page, subPage)
     await sleep(350)
     await modal.screenshot({ path: path.join(shots, name.replace('.png', `-${id.replace('settings-', '')}.png`)) })
+    if (subPage) await syncOverview(page)
   }
-  await page.evaluate(() => document.getElementById('settings-sync-account')?.scrollIntoView({ block: 'start' }))
 }
+/** The sub-pages of Konto & Sync open from a row of its overview. */
+const openSyncPage = async (page, name) => { await page.locator(`.sync-page-row[data-sync-page="${name}"]`).click(); await page.locator(`.sync-page[data-page="${name}"]`).waitFor({ timeout: 5000 }) }
+const syncOverview = async (page) => { await page.locator('.settings-back').click(); await page.locator('.sync-page[data-page="overview"]').waitFor({ timeout: 5000 }) }
 const openSettings = async (page) => {
   if (!(await page.locator('.settings-nav').count())) {
     await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => undefined)
@@ -120,8 +124,8 @@ try {
     && (await pageA.locator('.settings-content input[aria-label="Benutzername auf diesem Gerät"]').count()) === 0
     && (await pageA.locator('#settings-profile').count()) === 1 && (await pageA.locator('#settings-sync-account').count()) === 1
     && (await pageA.locator('.settings-content :text("Name dieses Geräts")').count()) === 1)
-  const titles = await pageA.locator('.settings-content .setting-card-title').allInnerTexts()
-  ok('clear sections: Konto, Synchronisierung, Geräte, Öffentliche Aktivitätsübersicht', ['Konto', 'Synchronisierung', 'Geräte', 'Öffentliche Aktivitätsübersicht'].every((title) => titles.some((entry) => entry.startsWith(title))), JSON.stringify(titles))
+  const titles = await pageA.locator('.sync-page-row').allInnerTexts()
+  ok('clear sections: Sync-Optionen, Geräte, Öffentliches Profil, Konto & Sicherheit', ['Sync-Optionen', 'Geräte', 'Öffentliches Profil', 'Konto & Sicherheit'].every((title) => titles.some((entry) => entry.startsWith(title))), JSON.stringify(titles))
   ok('the device username stays as the fallback in the settings', (await settingValue(pageA, 'deviceUsername')) === 'laptop.a')
   ok('the account username is stored on the server, case-insensitively unique', fs.readdirSync(path.join(site.data, 'sync', 'usernames')).length === 1)
   await shoot(pageA, 'konto-sync-light.png')
@@ -158,7 +162,9 @@ try {
   await signIn(pageB, 'login', ACCOUNT)
   ok('the second device shows the same account username', await until(async () => (await accountName(pageB)) === ACCOUNT, 'account name on B', 90_000).then(() => true, () => false))
   await sleep(600)
-  ok('the second device keeps its own device name as the signed-out fallback', (await settingValue(pageB, 'deviceUsername')) === 'handy.b' && /Ohne Anmeldung gilt auf diesem Gerät: handy.b/u.test(await pageB.locator('#settings-sync-account').innerText()))
+  await openSyncPage(pageB, 'security')
+  ok('the second device keeps its own device name as the signed-out fallback', (await settingValue(pageB, 'deviceUsername')) === 'handy.b' && /Ohne Anmeldung gilt auf diesem Gerät: handy.b/u.test(await pageB.locator('#settings-sync-security').innerText()))
+  await syncOverview(pageB)
   await shoot(pageB, 'konto-sync-dark.png')
   await closeSettings(pageB)
   const linkB = launch(deviceB, [`fanotes://share/${ID}`])
@@ -184,6 +190,7 @@ try {
 
   // ---- Sign out of device A: the device name returns ------------------------------------------------------
   await openSettings(pageA)
+  await openSyncPage(pageA, 'security')
   await pageA.locator('.settings-content button', { hasText: /^\s*Abmelden\s*$/u }).click()
   ok('signing out shows the device-local username again', await until(async () => (await deviceNameInput(pageA).count()) === 1, 'device row', 30_000).then(() => true, () => false) && (await deviceNameInput(pageA).inputValue()) === 'laptop.a')
   ok('signing out lost nothing: notes and the device name are still there', fs.existsSync(path.join(deviceA.vault, joinedA() ?? 'missing.md')) && (await settingValue(pageA, 'deviceUsername')) === 'laptop.a')

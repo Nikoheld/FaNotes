@@ -4,7 +4,7 @@
 import {
   cleanSchulnetzText, gradeTargetId, isSportCourse, isSummaryGrade, looksLikeCourseCode, promotionPoints, roundToHalf, weightedAverage, wunschnote,
 } from '@shared/schulnetz-logic'
-import type { SchoolGrade } from '../types'
+import type { SchoolGrade, UnreleasedGrade } from '../types'
 import { emptyGradeBook, normalizeGradeBook, type CollectivePart, type GradeBook, type HypotheticalGrade } from '../vault/files'
 
 export interface CourseMark {
@@ -32,6 +32,8 @@ export interface CourseMark {
 export interface OwnGrades {
   book?: GradeBook
   hypothetical?: HypotheticalGrade[]
+  /** The school's stars (grades not released yet): shown on their course, also when it has no mark yet. */
+  unreleased?: UnreleasedGrade[]
 }
 
 export interface CourseSummary {
@@ -48,6 +50,8 @@ export interface CourseSummary {
   latest: string
   /** Archived by the student: left out of the overall average and the promotion points. */
   archived: boolean
+  /** Grades of this subject the school has entered but not released yet. They are no mark and change no average. */
+  unreleased: UnreleasedGrade[]
 }
 
 export const courseKey = (grade: SchoolGrade) => grade.courseId || grade.course || grade.subject || ''
@@ -128,6 +132,12 @@ export const courseSummaries = (grades: SchoolGrade[], own: OwnGrades = {}): Cou
     if (!labels.has(extra.courseId)) labels.set(extra.courseId, extra.courseId)
     push(extra.courseId, { grade: { ...ownRow(extra.id, extra.courseId, extra.title || '', extra.date), mark: value, weight: extra.weight }, mark: value, weight: extra.weight, counted: true, hidden: false, own: true, collective: true, sourceId: extra.id })
   }
+  // A subject with a star but no row yet is still listed (without marks), so the star is not lost.
+  const stars = (own.unreleased || []).filter((entry) => entry && (entry.courseId || entry.course))
+  for (const entry of stars) {
+    const key = entry.courseId || entry.course
+    if (!groups.has(key)) { groups.set(key, []); labels.set(key, entry.course || key) }
+  }
   return [...groups.entries()].map(([key, marks]) => {
     const label = labels.get(key) || key
     const counted = marks.filter((mark) => mark.counted && mark.weight > 0 && mark.mark != null && Number.isFinite(mark.mark))
@@ -148,6 +158,7 @@ export const courseSummaries = (grades: SchoolGrade[], own: OwnGrades = {}): Cou
       hidden: marks.filter((mark) => mark.hidden).length,
       latest: marks.reduce((latest, mark) => ((mark.grade.date || '') > latest ? mark.grade.date || '' : latest), ''),
       archived: archived.has(key),
+      unreleased: stars.filter((entry) => (entry.courseId || entry.course) === key),
     }
   }).sort((left, right) => left.label.toLowerCase().localeCompare(right.label.toLowerCase()))
 }

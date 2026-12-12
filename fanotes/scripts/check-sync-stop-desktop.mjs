@@ -134,13 +134,16 @@ if (!only || only === 'logout') await run('logout', async (page, site, log) => {
   ok('account created', await waitFor(async () => (await toggle(page).count()) > 0, 'signed in', 90_000))
   await clickToggle(page)
   ok('the initial upload is running', await waitFor(() => fileOps(log).filter((entry) => entry.method === 'PUT').length >= 20, 'uploads running', 60_000))
+  // The sign-out button is on the sub-page Konto & Sicherheit.
+  await domClick(page, '.sync-page-row[data-sync-page="security"]')
+  await page.locator('#settings-sync-logout button').waitFor({ timeout: 10_000 })
   const clickedAt = Date.now()
   await page.evaluate(() => {
     window.__signedOutAt = 0
     const watch = () => { if (document.querySelector('.sync-mode-switch') && !window.__signedOutAt) window.__signedOutAt = Date.now(); else if (!window.__signedOutAt) setTimeout(watch, 20) }
     setTimeout(watch, 0)
   })
-  await domClick(page, 'button', 'Abmelden')
+  await domClick(page, '#settings-sync-logout button', 'Abmelden')
   const label = await page.locator('.sync-status-card').innerText().catch(() => '')
   ok('signed out', await waitFor(async () => (await page.locator('.sync-mode-switch').count()) === 1 && (await toggle(page).count()) === 0, 'signed out', 30_000))
   const signedOutAt = await page.evaluate(() => window.__signedOutAt)

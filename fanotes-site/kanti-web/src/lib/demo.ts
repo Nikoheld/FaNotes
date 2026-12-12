@@ -193,6 +193,8 @@ export const demoSnapshot = (today: string, now = new Date(`${today}T06:00:00Z`)
     fetchedAt: stamp,
     profile: { id: `${DEMO_ID_PREFIX}profile`, firstName: 'Demo', lastName: 'Schüler:in', className: 'K26A', email: '' },
     grades,
+    // The school has entered a grade for the Chemie lab report test that it has not released yet.
+    unreleasedGrades: [{ courseId: `${DEMO_ID_PREFIX}C`, course: 'C-K26A', title: 'Reaktionen', date: addDays(today, -3) }],
     gradeHistory,
     events: [...lessons, ...appointments],
     exams,

@@ -248,6 +248,13 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
   }
 }
 
+/**
+ * Launch argument for an app that syncs with a local server: the real sync host does not resolve. routeSyncTo starts
+ * only once the window is there, and an app that is already signed in asks before that; the real server would end the
+ * synthetic session (401). Unreachable means offline, which the app retries.
+ */
+export const NO_REAL_SYNC_HOST = `--host-resolver-rules=MAP ${SYNC_HOST} ~NOTFOUND`
+
 /** Sends every request the page makes to https://fanotes.fasrv.ch to the local site instead. */
 export const routeSyncTo = async (page, site) => {
   await page.context().route((url) => url.hostname === SYNC_HOST, async (route) => {
