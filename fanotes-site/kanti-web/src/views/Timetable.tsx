@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { vacationOn, weekDays, weekMonday, weekRange, weekState, addDays } from '../lib/agenda'
+import { onEveryDay, vacationOn, weekDays, weekMonday, weekRange, weekState, addDays } from '../lib/agenda'
 import { dateLabel } from '../lib/i18n'
 import { useKanti } from '../state'
 import { Banner, Empty, IconButton, Tag } from '../components/ui'
@@ -19,7 +19,7 @@ export const Timetable = () => {
   const requested = route.params.get('woche') || ''
   const monday = /^\d{4}-\d{2}-\d{2}$/u.test(requested) ? weekMonday(requested) : weekMonday(clock.today)
   const days = weekDays(monday, prefs.showWeekend)
-  const inWeek = entries.filter((entry) => entry.day >= days[0] && entry.day <= days[days.length - 1])
+  const inWeek = useMemo(() => onEveryDay(entries), [entries]).filter((entry) => entry.day >= days[0] && entry.day <= days[days.length - 1])
   const state = weekState(data.snapshot, monday, entries)
   // Agenda types hidden in Schulnetz that the last read could not switch on for its scan (same hint as the app).
   const hiddenTypes = data.snapshot?.hiddenTypes || []
