@@ -13,6 +13,7 @@ guarantees and where the code lives. User-facing surfaces are listed in `USER_SU
 | Crypto | `src/lib/sync/crypto.ts` | Key derivation, key wrapping, per-file AES-GCM, HMAC file ids. WebCrypto only. |
 | API client | `src/lib/sync/api.ts` | Thin typed wrapper over the HTTP endpoints; resolves the origin per request. |
 | Engine | `src/lib/sync/engine.ts` | Scan → pull → push cycle, conflict handling, cursors, an external store for React. |
+| Note work | `src/lib/sync/noteJudge.ts`, `noteWork.ts`, `noteWorkClient.ts`, `noteWorker.ts` | Parsing, hashing input, merges and packing of merge bases, in a worker for files of 32 KB or more. Each version of a note is judged once and remembered by its content hash. The same functions run in the window when the worker cannot answer. |
 | Host (desktop) | `electron/sync.cjs` + `preload.cjs` | Raw vault file access and `safeStorage`-encrypted secrets over IPC. |
 | Host (web) | `src/lib/sync/browserSyncHost.ts` | Maps IndexedDB stores to a virtual file tree; secrets and state live in the `meta` store. |
 | Host (Android) | `android/core/.../sync/` (`SyncEngine.kt`), wired in `android/app/.../AppGraph.kt` and `android/companion/.../CompanionGraph.kt` | The tablet app (`android`) and Kanti+ (`android-phone`) share one Kotlin engine. Same account, crypto, path rules and `/api/v1/sync` routes. |

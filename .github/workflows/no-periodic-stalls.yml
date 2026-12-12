@@ -9,8 +9,20 @@ on:
       - 'fanotes/src/App.tsx'
       - 'fanotes/src/lib/useContextFreeCallback.ts'
       - 'fanotes/src/lib/sync/engine.ts'
+      - 'fanotes/src/lib/sync/note*.ts'
+      - 'fanotes/src/lib/sync/autoMerge.ts'
+      - 'fanotes/src/lib/sync/fanoteMerge.ts'
+      - 'fanotes/src/lib/sync/metaMerge.ts'
+      - 'fanotes/src/lib/sync/conflict*.ts'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/electron/famdV2.mjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/scripts/check-sync-stalls.mjs'
+      - 'fanotes/scripts/check-sync-ink-stalls.mjs'
+      - 'fanotes/scripts/check-sync-note-judge.mjs'
+      - 'fanotes/scripts/check-sync-edit-during-work.mjs'
+      - 'fanotes/scripts/lib/note-worker-shim.mjs'
+      - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/check-autosave-main-stalls.mjs'
       - 'fanotes/scripts/check-main-write-load.cjs'
       - 'fanotes/electron/vault-watch.cjs'
@@ -92,6 +104,22 @@ jobs:
         if: matrix.part == 'sync'
         timeout-minutes: 10
         run: npm run check:sync-stalls || { echo "::warning::sync stall check failed once; retrying"; npm run check:sync-stalls; }
+      # Notes are judged, merged and packed in a worker: first that the results are byte for byte those of the old
+      # functions (and that a dead worker changes nothing), then the engine's own checks with everything in the worker.
+      - name: The sync judges notes as before, in the worker and without it
+        if: matrix.part == 'sync'
+        timeout-minutes: 6
+        run: |
+          npm run check:sync-note-judge
+          npm run check:sync-edit-during-work
+          for check in check-sync-data-safety check-sync-item-merge check-sync-fewer-conflicts check-fanote-sync; do
+            node --import ./scripts/lib/note-worker-shim.mjs "scripts/$check.mjs"
+          done
+      # 120,000 point notes (.famd and .fanote) come, go, merge and conflict while the user types.
+      - name: Big handwritten notes sync without blocking the window
+        if: matrix.part == 'sync'
+        timeout-minutes: 14
+        run: npm run check:sync-ink-stalls || { echo "::warning::sync ink stall check failed once; retrying"; npm run check:sync-ink-stalls; }
       - name: The sync engine does not rewrite an unchanged state
         if: matrix.part == 'sync'
         timeout-minutes: 4

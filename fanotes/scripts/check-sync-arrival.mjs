@@ -66,9 +66,10 @@ const device = (name, { automatic = true, vaultSync = true } = {}) => {
   const wire = async (url, init = {}) => {
     const route = new URL(url).pathname.replace('/api/v1/sync', '')
     const method = init.method ?? 'GET'
-    self.requests.push({ method, route, size: init.body?.byteLength ?? init.body?.length ?? 0, at: Date.now() })
+    const size = init.body?.size ?? init.body?.byteLength ?? init.body?.length ?? 0 // big uploads are a Blob
+    self.requests.push({ method, route, size, at: Date.now() })
     if (route === '/events' && self.dropEvents) throw new TypeError('fetch failed')
-    const gate = self.hold?.(method, route, init.body?.byteLength ?? 0)
+    const gate = self.hold?.(method, route, size)
     if (gate) await gate
     const response = await fetch(url, init)
     if (route === '/events') self.streams.push(response)
