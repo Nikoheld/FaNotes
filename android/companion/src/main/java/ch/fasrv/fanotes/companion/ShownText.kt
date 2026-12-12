@@ -62,6 +62,7 @@ private fun fragmentText(token: String): String = when (token) {
     "entschuldigt", "excused" -> t(R.string.frag_excused)
     "Neue Noten", "new grades" -> t(R.string.frag_new_grades)
     "Neue Note", "New grade" -> t(R.string.phrase_new_grade)
+    "noch nicht freigegeben", "not released yet" -> t(R.string.frag_not_released)
     "fällt aus" -> t(R.string.frag_cancelled)
     "Vertretung", "Substitution" -> t(R.string.phrase_substitution)
     "Gewicht", "Weight" -> t(R.string.frag_weight)
@@ -95,7 +96,7 @@ private val REJECTED_EN = Regex("""^Schulnetz rejected the sign-in \((.+)\)\.$""
 private val SYNC_STATUS = Regex("""^The sync server responded with (\d+)\.$""")
 private val SYNC_STATUS_DE = Regex("""^Der Sync-Server hat mit (\d+) geantwortet\.$""")
 private val FRAGMENTS = Regex(
-    """Absenzmeldung offen|Frist heute|Frist morgen|Frist in \d+ Tagen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
+    """Absenzmeldung offen|Frist heute|Frist morgen|Frist in \d+ Tagen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|noch nicht freigegeben|not released yet|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
 )
 
 private val EXACT = mapOf(
@@ -196,6 +197,8 @@ private val EXACT = mapOf(
     "Neue Absenz" to R.string.phrase_new_absence,
     "Neue Mitteilung" to R.string.phrase_new_message,
     "Neue Note" to R.string.phrase_new_grade,
+    "Note eingetragen" to R.string.phrase_grade_entered,
+    "Grade entered" to R.string.phrase_grade_entered,
     "Neue Prüfung" to R.string.phrase_new_exam,
     "Neue Schulnetz-Meldung" to R.string.lock_notice,
     "Neuer Termin" to R.string.phrase_new_event,

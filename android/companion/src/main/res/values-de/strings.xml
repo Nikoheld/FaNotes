@@ -2024,4 +2024,8 @@
     <string name="login_crashed_title">Die Anmeldeseite ist abgestürzt</string>
     <string name="login_crashed_body">Versuch es erneut, um sie neu zu laden.</string>
     <string name="login_browser_note">Eine Anmeldung im Browser meldet Kanti+ nicht an: Versuch es danach hier erneut.</string>
+    <string name="phrase_grade_entered">Note eingetragen</string>
+    <string name="frag_not_released">noch nicht freigegeben</string>
+    <string name="grade_unreleased">Note noch nicht freigegeben</string>
+    <string name="grade_unreleased_exam">Note noch nicht freigegeben: %1$s</string>
 </resources>

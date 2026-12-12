@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -91,20 +92,34 @@ private fun GradeColumnHeads(showPlus: Boolean) {
     }
 }
 
+/** The small `*` of a course with a grade that is not released yet. Same chip as the other tags; the label is spoken, not shown. */
+@Composable
+fun UnreleasedBadge(modifier: Modifier = Modifier) {
+    val description = t(R.string.grade_unreleased)
+    KitChip("*", KitTone.Neutral, ChipStyle.Soft, modifier.semantics { contentDescription = description })
+}
+
+/** "Note noch nicht freigegeben", with the exam's title when known. */
+fun unreleasedLine(entry: UnreleasedGrade): String =
+    if (entry.title.isBlank()) t(R.string.grade_unreleased) else t(R.string.grade_unreleased_exam, entry.title)
+
 /** One subject of the overview: colour bar, name, "2 Noten · 26. Nov.", the average and the Pluspunkte chip in their columns. */
 @Composable
-private fun GradeCourseRow(course: CourseSummary, name: String, color: Color, subtitle: String, waiting: Boolean, highlighted: Boolean, showPlus: Boolean, onClick: () -> Unit) {
+private fun GradeCourseRow(course: CourseSummary, name: String, color: Color, subtitle: String, waiting: Boolean, highlighted: Boolean, showPlus: Boolean, unreleased: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val average = if (waiting && course.average == null) "?" else uiAverage(course.average)
     val plus = if (course.promotion) uiPlus(course.pluspunkte) else "–"
-    val description = listOf(name, subtitle, t(R.string.average) + " " + average, if (showPlus) t(R.string.promotion_points_2) + " " + plus else "").filter { it.isNotBlank() }.joinToString(". ")
+    val description = listOf(name, subtitle, if (unreleased) t(R.string.grade_unreleased) else "", t(R.string.average) + " " + average, if (showPlus) t(R.string.promotion_points_2) + " " + plus else "").filter { it.isNotBlank() }.joinToString(". ")
     Row(Modifier.fillMaxWidth().background(if (highlighted) scheme.primaryContainer else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = description }
         .heightIn(min = 64.dp).padding(end = 14.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         SubjectBar(color, 40.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
-            Text(name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(name, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (unreleased) UnreleasedBadge(Modifier.clearAndSetSemantics {})
+            }
             if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (waiting) Row(Modifier.padding(top = 4.dp)) { Tag(t(R.string.new_mark_hidden)) }
         }
@@ -126,6 +141,13 @@ fun GradesScreen(model: CompanionModel) {
     val courses = remember(official, model.desk.gradeSort, model.highlightIds, query, model.desk.courseAliases) {
         sortCourses(official, model.desk.gradeSort).sortedBy { if (it.marks.any { mark -> mark.targetId in model.highlightIds }) 0 else 1 }.filter { courseAlias(it.label, model.desk.courseAliases).contains(query, true) }
     }
+    val stars = remember(model.snapshot) { model.snapshot.starsByGradeKey() }
+    val starred = remember(stars) { stars.mapTo(HashSet()) { it.courseId } }
+    // Courses with a star and no visible mark yet are not in the averages; they only get a row of their own.
+    val waitingOnly = remember(stars, official, archived, query, model.desk.courseAliases) {
+        val known = (official + archived).mapTo(HashSet()) { it.courseId }
+        stars.distinctBy { it.courseId }.filter { it.courseId !in known && courseAlias(it.course.ifBlank { it.courseId }, model.desk.courseAliases).contains(query, true) }
+    }
     val hiddenCount = remember(model.snapshot.grades, model.unrevealedIds, model.settings.guessGrades) { model.snapshot.grades.count { model.isUnrevealed(gradeTargetId(it)) } }
     val newCount = remember(official, model.highlightIds, model.unrevealedIds, model.settings.guessGrades) {
         newMarkCount(official) { it.targetId.isNotBlank() && (it.targetId in model.highlightIds || model.isUnrevealed(it.targetId)) }
@@ -142,8 +164,8 @@ fun GradesScreen(model: CompanionModel) {
             ChoiceRow(listOf("name" to t(R.string.subject), "average" to t(R.string.average), "pluspunkte" to t(R.string.points)), model.desk.gradeSort, { model.updateDesk(model.desk.copy(gradeSort = it)) }, Modifier.padding(top = 6.dp, bottom = 2.dp))
             if (courses.isNotEmpty()) GradeColumnHeads(showPlus)
         }
-        if (courses.isEmpty() && query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) item(key = "loading") { SkeletonRows(4, t(R.string.loading_grades)) }
-        else if (courses.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.Insights, if (query.isBlank()) t(R.string.no_grades_yet) else t(R.string.no_matching_subjects), if (query.isBlank()) t(R.string.your_available_marks_appear_after_connecting_and) else t(R.string.try_a_different_subject_name)) }
+        if (courses.isEmpty() && waitingOnly.isEmpty() && query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) item(key = "loading") { SkeletonRows(4, t(R.string.loading_grades)) }
+        else if (courses.isEmpty() && waitingOnly.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.Insights, if (query.isBlank()) t(R.string.no_grades_yet) else t(R.string.no_matching_subjects), if (query.isBlank()) t(R.string.your_available_marks_appear_after_connecting_and) else t(R.string.try_a_different_subject_name)) }
         itemsIndexed(courses, key = { _, it -> it.courseId }) { index, course ->
             val highlighted = course.marks.any { it.targetId in model.highlightIds }
             val waiting = course.marks.any { model.isUnrevealed(it.targetId) }
@@ -157,8 +179,27 @@ fun GradesScreen(model: CompanionModel) {
                 if (model.hypothetical.any { it.courseId == course.courseId }) add(t(R.string.local_scenario_saved))
             }.joinToString(" · ")
             GroupItem(index, courses.size) {
-                GradeCourseRow(course, courseAlias(course.label, model.desk.courseAliases), paletteColor(subjectColor(course.label, overrides = model.colors)), subtitle, waiting, highlighted, showPlus) {
+                GradeCourseRow(course, courseAlias(course.label, model.desk.courseAliases), paletteColor(subjectColor(course.label, overrides = model.colors)), subtitle, waiting, highlighted, showPlus, unreleased = course.courseId in starred) {
                     model.focusCourseId = course.courseId; model.navigate(Page.Course)
+                }
+            }
+        }
+        if (waitingOnly.isNotEmpty()) item(key = "waiting-only") {
+            Column(Modifier.padding(top = 12.dp)) {
+                waitingOnly.forEachIndexed { index, star ->
+                    val label = star.course.ifBlank { star.courseId }
+                    GroupItem(index, waitingOnly.size) {
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { model.focusCourseId = star.courseId; model.navigate(Page.Course) }
+                            .semantics { contentDescription = "${courseAlias(label, model.desk.courseAliases)}. ${t(R.string.grade_unreleased)}" }
+                            .heightIn(min = 64.dp).padding(end = 14.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SubjectBar(paletteColor(subjectColor(label, overrides = model.colors)), 40.dp)
+                            Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
+                                Text(courseAlias(label, model.desk.courseAliases), style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(t(R.string.grade_unreleased), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            UnreleasedBadge(Modifier.clearAndSetSemantics {})
+                        }
+                    }
                 }
             }
         }
@@ -194,6 +235,20 @@ private fun CourseHero(course: CourseSummary, teacher: String?, decimals: Int, s
             }
         }
         GradeTrendHero(points, name, decimals, Modifier.padding(top = 12.dp))
+    }
+}
+
+/** One line per star of a course: the badge and "Note noch nicht freigegeben" (with the exam's title when known). */
+@Composable
+private fun UnreleasedLines(stars: List<UnreleasedGrade>) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        stars.forEach { star ->
+            val line = unreleasedLine(star)
+            Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).semantics(mergeDescendants = true) { contentDescription = line }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                UnreleasedBadge(Modifier.clearAndSetSemantics {})
+                Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -246,6 +301,21 @@ private fun ScenarioRow(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 fun CourseScreen(model: CompanionModel) {
     val official = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook) }
     val course = official.firstOrNull { it.courseId == model.focusCourseId }
+    val courseStars = model.snapshot.starsByGradeKey().filter { it.courseId == model.focusCourseId }
+    if (course == null && courseStars.isNotEmpty()) {
+        // A grade that is not released yet and no visible mark: the course has nothing to calculate, only the notice.
+        val label = courseAlias(courseStars.first().course.ifBlank { courseStars.first().courseId }, model.desk.courseAliases)
+        ScreenList {
+            item(key = "head") {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.Top) {
+                    SubjectBar(paletteColor(subjectColor(label, overrides = model.colors)), 48.dp)
+                    Text(label, style = MaterialTheme.typography.headlineMedium, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 14.dp).semantics { heading() })
+                }
+            }
+            item(key = "unreleased") { UnreleasedLines(courseStars) }
+        }
+        return
+    }
     if (course == null) { ScreenList { item { EmptyState(Icons.Outlined.Insights, t(R.string.subject_unavailable), t(R.string.it_is_no_longer_in_the_last_school_snapshot), t(R.string.all_subjects)) { model.back() } } }; return }
     val scenario = remember(model.snapshot.grades, model.hypothetical, model.gradeBook, course.courseId, model.unrevealedIds, model.settings.guessGrades) { courseSummaries(model.snapshot.grades, model.hypothetical, model.hiddenGradeIds(), model.gradeBook).first { it.courseId == course.courseId } }
     val decimals = model.desk.gradeDecimals
@@ -292,6 +362,7 @@ fun CourseScreen(model: CompanionModel) {
                 }
             }
             CourseHero(course, teacher, decimals, model.desk.showPluspunkte, name)
+            if (courseStars.isNotEmpty()) { Spacer(Modifier.height(12.dp)); UnreleasedLines(courseStars) }
             outlook?.let { Spacer(Modifier.height(12.dp)); CourseTargetRow(it) }
         }
         item(key = "school-head") {

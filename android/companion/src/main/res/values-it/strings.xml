@@ -2074,4 +2074,8 @@
     <string name="login_crashed_title">La pagina di accesso si è interrotta</string>
     <string name="login_crashed_body">Riprova per ricaricarla.</string>
     <string name="login_browser_note">Accedere nel browser non collega Kanti+: poi riprova qui.</string>
+    <string name="phrase_grade_entered">Voto registrato</string>
+    <string name="frag_not_released">non ancora rilasciato</string>
+    <string name="grade_unreleased">Voto non ancora rilasciato</string>
+    <string name="grade_unreleased_exam">Voto non ancora rilasciato: %1$s</string>
 </resources>

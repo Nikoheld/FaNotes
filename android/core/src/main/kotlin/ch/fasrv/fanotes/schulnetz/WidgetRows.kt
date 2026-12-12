@@ -69,10 +69,18 @@ fun widgetRows(
  */
 fun widgetRowsOf(merged: List<AgendaEvent>, now: Instant, zone: ZoneId = SCHOOL_ZONE): List<WidgetRow> {
     val today = now.atZone(zone).toLocalDate()
-    val dated = merged.mapNotNull { event ->
-        val start = event.startsAt(zone) ?: return@mapNotNull null
-        val end = event.endsAt(zone) ?: return@mapNotNull null
-        Triple(start.atZone(zone).toLocalDate(), start, event).takeUnless { end.isBefore(now) }
+    val dated = merged.flatMap { event ->
+        val start = event.startsAt(zone) ?: return@flatMap emptyList()
+        val first = start.atZone(zone).toLocalDate()
+        // An all-day appointment ends with the last day it lists (its end has no clock), not at that day's midnight; one that
+        // spans days is a row on each of its days.
+        val last = appointmentLastDay(event, first)
+        val end = if (!event.isLesson() && !event.isExamLike() && event.end.isNotBlank() && schulnetzClock(event.end).isBlank()) {
+            (eventDate(eventDayKey(event.end)) ?: first).plusDays(1).atStartOfDay(zone).toInstant()
+        } else event.endsAt(zone) ?: return@flatMap emptyList()
+        if (end.isBefore(now)) return@flatMap emptyList()
+        generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(last) }
+            .map { day -> Triple(day, if (day == first) start else day.atStartOfDay(zone).toInstant(), event) }.toList()
     }.sortedBy { it.second }
     fun row(day: LocalDate, event: AgendaEvent) = WidgetRow(
         heading = false, day = day, nextDay = day.isAfter(today), clock = lessonClockText(event, zone),

@@ -80,7 +80,7 @@ fun settleGradeNotifications(
     val pool = gradeLedgerEntries(grades)
     if (ledger == null) {
         return GradeSettlement(
-            changes = changes.filter { it.category != "grade" || isNotificationProbe(it.id) },
+            changes = changes.filter { it.category != "grade" || isNotificationProbe(it.id) || isUnreleasedChange(it) },
             keys = pool,
             migrated = true,
         )
@@ -92,7 +92,7 @@ fun settleGradeNotifications(
             fresh += change
             continue
         }
-        if (change.category != "grade") {
+        if (change.category != "grade" || isUnreleasedChange(change)) {
             fresh += change
             continue
         }

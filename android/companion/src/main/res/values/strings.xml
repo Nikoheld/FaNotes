@@ -2024,4 +2024,8 @@
     <string name="login_crashed_title">The sign-in page stopped</string>
     <string name="login_crashed_body">The page crashed. Try again to reload it.</string>
     <string name="login_browser_note">Signing in in the browser does not sign in Kanti+: after it, try again here.</string>
+    <string name="phrase_grade_entered">Grade entered</string>
+    <string name="frag_not_released">not released yet</string>
+    <string name="grade_unreleased">Grade not released yet</string>
+    <string name="grade_unreleased_exam">Grade not released yet: %1$s</string>
 </resources>
