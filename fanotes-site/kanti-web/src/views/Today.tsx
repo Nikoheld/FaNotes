@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { byDay, daysBetween, isRunning, nextCommitment, clockMinutes, type Entry } from '../lib/agenda'
+import { byDay, onEveryDay, daysBetween, isRunning, nextCommitment, clockMinutes, type Entry } from '../lib/agenda'
 import { activeCourses, courseSummaries, latestGrades, overallAverage, plusLabel, promotionTotals } from '../lib/grades'
 import { useEntries } from '../vault/entries'
 import { useProvisional } from '../vault/planned'
@@ -25,7 +25,7 @@ export const Today = () => {
   const snapshot = data.snapshot
   const entries = useEntries()
   const { own } = useVault()
-  const days = useMemo(() => byDay(entries), [entries])
+  const days = useMemo(() => byDay(onEveryDay(entries)), [entries])
   const next = nextCommitment(entries, clock)
   const [selected, setSelected] = useState<Entry | null>(null)
   const [homeworkOpen, setHomeworkOpen] = useState<HomeworkItem | null>(null)
@@ -38,7 +38,7 @@ export const Today = () => {
   const totals = promotionTotals(courses)
   const recent = latestGrades(snapshot?.grades || [], 5)
   const exams = entries.filter((entry) => entry.kind === 'exam' && !entry.cancelled && entry.key !== next?.key && (entry.day > clock.today || (entry.day === clock.today && (clockMinutes(entry.end) ?? 1440) > clock.minutes))).slice(0, 4)
-  const appointments = entries.filter((entry) => entry.kind === 'appointment' && entry.day >= clock.today && entry.day <= addDays(clock.today, 21)).slice(0, 3)
+  const appointments = entries.filter((entry) => entry.kind === 'appointment' && (entry.lastDay || entry.day) >= clock.today && entry.day <= addDays(clock.today, 21)).slice(0, 3)
   const excuses = (snapshot?.absences || []).filter((absence) => !absence.excused && absence.excuseUntil && (eventDate(absence.excuseUntil) || absence.excuseUntil) >= clock.today)
   const absencePoints = useProvisional(clock.today).tally
   const snow = prefs.theme === 'snow' && prefs.snowfall

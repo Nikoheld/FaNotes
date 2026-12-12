@@ -31,7 +31,7 @@ export const Agenda = () => {
   const vault = useVault()
   const [creating, setCreating] = useState(false)
   const entries = useEntries()
-  const pool = (kind: Entry['kind']) => entries.filter((entry) => entry.kind === kind && (past ? entry.day < clock.today : entry.day >= clock.today))
+  const pool = (kind: Entry['kind']) => entries.filter((entry) => entry.kind === kind && (past ? (entry.lastDay || entry.day) < clock.today : (entry.lastDay || entry.day) >= clock.today))
   const exams = pool('exam')
   const appointments = pool('appointment')
   const homework = useMemo(() => homeworkList(data.snapshot?.homework, clock.today, past), [data.snapshot, clock.today, past])
@@ -45,6 +45,7 @@ export const Agenda = () => {
 
   const relative = (entry: Entry) => {
     const delta = daysBetween(clock.today, entry.day)
+    if (delta < 0 && entry.lastDay && entry.lastDay >= clock.today) return t.now
     if (delta < 0) return relativeDay(entry.day, clock.today, t, language)
     return delta === 0 ? t.today : delta === 1 ? t.tomorrow : t.inDays(delta)
   }
