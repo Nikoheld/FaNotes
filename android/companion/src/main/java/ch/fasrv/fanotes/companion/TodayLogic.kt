@@ -98,3 +98,9 @@ fun glanceLayout(grades: Boolean, points: Boolean, absences: Boolean, updates: B
     )
     return if (all.size > 3) GlanceLayout(all.take(3), updatesLink = GlanceTile.Updates in all.drop(3)) else GlanceLayout(all, false)
 }
+
+/**
+ * The preview account for app review and for trying Kanti+: username "dummy", password "dummy". It opens the demo on this
+ * device and is never sent to a server. No real account can have it: a FaNotes password has at least 10 characters.
+ */
+fun isPreviewLogin(username: String, password: String): Boolean = username.trim().equals("dummy", ignoreCase = true) && password == "dummy"

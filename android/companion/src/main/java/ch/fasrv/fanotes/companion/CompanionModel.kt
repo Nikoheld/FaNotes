@@ -226,6 +226,17 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (onboardingActive) finishOnboarding() else continueLocally()
     }
 
+    /** The preview account (see [isPreviewLogin]): the demo, opened on Heute. Nothing is sent to a server. */
+    private fun openPreview() {
+        if (!demo) startDemo()
+        if (!demo) return
+        email = ""
+        password = ""
+        message = null
+        history = emptyList()
+        route = CompanionRoute(Destination.Today)
+    }
+
     fun stopDemo() {
         if (!demo) return
         graph.stopDemo()
@@ -538,6 +549,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun login(register: Boolean) {
         if (email.isBlank() || password.isBlank()) {
             message = t(R.string.enter_email_password)
+            return
+        }
+        if (!register && isPreviewLogin(email, password)) {
+            openPreview()
             return
         }
         busy = true
