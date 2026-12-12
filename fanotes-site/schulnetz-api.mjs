@@ -50,6 +50,9 @@ import {
   stripPhpSession,
   zurichToday,
   SESSION_LOST,
+  SESSION_DOUBTFUL,
+  SESSION_DOUBT_LIMIT,
+  SIGN_IN_OUTAGE_MS,
   readFailure,
   forbiddenPagesNow,
   forbiddenPagesKept,
@@ -57,7 +60,7 @@ import {
   parseStartExcuseDeadlines,
   withExcuseDeadlines,
 } from './schulnetz-logic.mjs'
-import { SCHOOL_REQUEST_GAP_MS, establishWebSession, scrapeWithSession } from './schulnetz-web.mjs'
+import { SCHOOL_QUICK_GAP_MS, SCHOOL_REQUEST_GAP_MS, establishWebSession, scrapeWithSession } from './schulnetz-web.mjs'
 import { createPageCapture } from './schulnetz-capture.mjs'
 import {
   claimPushKeys,
@@ -268,9 +271,12 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
   }
   const pause = (ms) => new Promise((resolvePause) => setTimeout(resolvePause, ms))
-  // Requests of one web read start at least this far apart (under one per second, as a browser). A runtime with
-  // an injected fetch (tests) does not wait unless it asks to.
-  const requestGapMs = Math.max(0, Number(options.requestGapMs ?? (options.fetch ? 0 : SCHOOL_REQUEST_GAP_MS)) || 0)
+  // Requests of one web read start at least this far apart: a background full read under one per second, a grade
+  // check or a read someone waits for a little closer. A runtime with an injected fetch (tests) does not wait
+  // unless it asks to.
+  const gapOption = (value, fallback) => Math.max(0, Number(value ?? (options.fetch ? 0 : fallback)) || 0)
+  const requestGapMs = gapOption(options.requestGapMs, SCHOOL_REQUEST_GAP_MS)
+  const quickGapMs = gapOption(options.quickGapMs, SCHOOL_QUICK_GAP_MS)
   const now = options.now || (() => new Date())
   const log = options.log || ((level, message) => {
     console.log(`${now().toISOString()} schulnetz ${level} ${redactSecrets(message)}`)
@@ -1614,12 +1620,15 @@ export const createSchulnetzRuntime = (options = {}) => {
     const skipPages = forbiddenPagesNow(link.forbiddenPages, nowMs)
     if (link.forbiddenPages && Object.keys(link.forbiddenPages).length !== skipPages.length) link.forbiddenPages = forbiddenPagesKept(link.forbiddenPages, nowMs)
     const icalShape = !gradesOnly && pageCapture.enabled === true && icalShapeDue(link.icalShapeAt, nowMs)
+    // Asked before every request: a pull-to-refresh that waits behind this account's background read speeds it up.
+    const firstRead = !link.lastPollAt
+    const gap = () => (gradesOnly || firstRead || readingNow.has(accountId) ? quickGapMs : requestGapMs)
     const scrape = async (session) => {
       const stored = await readSnapshotFile(accountId)
       return pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
         gradesOnly,
         skipPages,
-        requestGapMs,
+        requestGapMs: gap,
         icalShape,
         previousEvents: stored?.events || [],
         previousExams: stored?.exams || [],
@@ -1635,10 +1644,20 @@ export const createSchulnetzRuntime = (options = {}) => {
       }))
     }
     let scraped = serverSession ? await scrape(serverSession) : { problem: 'login', problemMode: '', problemPage: '', noSession: true }
-    // Only a lost session is renewed. A forbidden page, maintenance or a failed page keep the session for the next poll.
-    if (SESSION_LOST.has(scraped.problem)) {
+    // A lost session is renewed at once. A failed page or maintenance keeps it for one more poll, then it is
+    // replaced too: a session the school answers with errors must never stay. A forbidden page never renews here.
+    const doubts = SESSION_DOUBTFUL.has(scraped.problem) ? (Number(link.readFailures) || 0) + 1 : 0
+    const renew = SESSION_LOST.has(scraped.problem) || doubts >= SESSION_DOUBT_LIMIT
+    if (renew) {
       const lost = scraped.noSession ? 'keine-sitzung' : readFailure(scraped)
-      const established = await pageCapture.signIn(fetchImpl, (watched) => establishWebSession(baseUrl, cookies, watched, userAgent))
+      let established = await pageCapture.signIn(fetchImpl, (watched) => establishWebSession(baseUrl, cookies, watched, userAgent))
+      delete link.readFailures
+      if (established.transient) {
+        const since = Date.parse(link.signInOutageSince || '')
+        if (!Number.isFinite(since) || since > nowMs) link.signInOutageSince = now().toISOString()
+        // An "outage" for a whole day is no longer taken at its word: the user is asked once, the hourly retry goes on.
+        else if (nowMs - since >= SIGN_IN_OUTAGE_MS) established = { needsInteraction: true, error: established.error }
+      } else delete link.signInOutageSince
       if (established.transient) {
         // Schulnetz or Microsoft answered with an error or maintenance: not a lost sign-in, nobody is asked.
         log('info', `Anmeldung vorübergehend nicht möglich ${accountId.slice(0, 8)} error=${established.error || '-'} (${lost})`)
@@ -1700,6 +1719,9 @@ export const createSchulnetzRuntime = (options = {}) => {
       link.serverSession = null
       log('warn', `Schulnetz verweigert Seite ${page} ${accountId.slice(0, 8)} mode=${scraped.problemMode || '-'}: 24 h nicht mehr gelesen`)
     }
+    // A fresh session that fails again starts a new count, so an outage costs a sign-in every second poll at most.
+    if (doubts && !renew) link.readFailures = doubts
+    else delete link.readFailures
     if (scraped.icalShapeRead) link.icalShapeAt = now().toISOString()
     const previous = await readSnapshotFile(accountId)
     const failed = Boolean(scraped.problem)
@@ -1760,6 +1782,11 @@ export const createSchulnetzRuntime = (options = {}) => {
       // The transid the last page printed, as a browser would send it next (schulNetz mints one per page).
       if (serverSession && scraped.transid && /^[a-f0-9]{4,}$/iu.test(scraped.transid)) {
         link.serverSession = sealToken(material, JSON.stringify({ php: serverSession.php, id: serverSession.id, transid: scraped.transid }))
+      }
+      if (scraped.sessionEnded) {
+        // The optional iCal capture ended the session after everything was read: the next poll opens a new one.
+        link.serverSession = null
+        log('info', `Sitzung nach iCal-Form beendet ${accountId.slice(0, 8)} grund=${scraped.sessionEnded}`)
       }
       link.lastError = ''
       link.needsReauth = false

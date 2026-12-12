@@ -5,9 +5,14 @@ import ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot
 import ch.fasrv.fanotes.schulnetz.SessionProblem
 import ch.fasrv.fanotes.schulnetz.WebSession
 import ch.fasrv.fanotes.schulnetz.WeekCoverage
+import ch.fasrv.fanotes.schulnetz.diffSnapshots
+import ch.fasrv.fanotes.schulnetz.eventDate
+import ch.fasrv.fanotes.schulnetz.eventDay
 import ch.fasrv.fanotes.schulnetz.isExamLike
 import ch.fasrv.fanotes.schulnetz.isLesson
 import ch.fasrv.fanotes.schulnetz.lessonWeekCoverage
+import ch.fasrv.fanotes.schulnetz.parseTerminliste
+import ch.fasrv.fanotes.schulnetz.terminlisteTotal
 import ch.fasrv.fanotes.schulnetz.upcomingLessons
 import ch.fasrv.fanotes.schulnetz.upcomingTimetableUnread
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
@@ -177,6 +182,32 @@ class TimetableWeeksFetchTest {
         assertEquals(SessionProblem.NONE, next.problem)
         assertTrue(requests.none { it.contains("pageid=21411") })
         assertTrue(requests.any { it.contains("pageid=22202") })
+    }
+
+    @Test fun appointmentsBeyondTheFirstListPageKeepTheirStoredValue() {
+        // "Tabellenzeilen pro Seite" cuts the list: this page shows 25 of 40 rows and links to the next one.
+        val page = fixture("terminliste.html")
+        assertEquals(40, terminlisteTotal(page))
+        val shown = parseTerminliste(page)
+        assertEquals(25, shown.size)
+        fun stored(id: String, start: String, title: String) = shown.first().copy(id = id, start = start, end = start, text = title, courseName = title, timetableText = title, room = "Aula")
+        val lastShown = shown.mapNotNull { eventDate(eventDay(it)) }.max()
+        val beyond = listOf(
+            stored("term-later-1", "${lastShown.plusDays(1)}T18:30:00", "Laternenfest"),
+            stored("term-later-2", lastShown.plusDays(60).toString(), "Drachenrennen"),
+        )
+        // One row of the page is stored with an old room: the page's value replaces it.
+        val previous = SchulnetzSnapshot(fetchedAt = "2026-11-05T12:00:00Z", events = beyond + shown.first().copy(room = "alter Raum"))
+        val recorder = Recorder()
+        val snapshot = read(recorder, previous = previous)
+        assertTrue(recorder.requests.none { it.contains("sRow") || it.contains("numRows") })
+        for (event in beyond) assertEquals(event, snapshot.events.single { it.id == event.id })
+        assertEquals(shown.first().room, snapshot.events.single { it.id == shown.first().id }.room)
+        assertEquals("the page's rows and the two stored ones", 27, snapshot.events.count { !it.isLesson() && !it.isExamLike() })
+        // And none of it is news about an appointment that went away.
+        val changes = diffSnapshots(previous, snapshot, today = today)
+        assertTrue(changes.toString(), changes.none { change -> beyond.any { it.text in change.title || it.text in change.body } })
+        assertTrue(changes.none { it.title.contains("entf", ignoreCase = true) || it.title.contains("fällt aus") })
     }
 
     @Test fun aBareEmptyAnswerNeverMarksAWeekAsChecked() {

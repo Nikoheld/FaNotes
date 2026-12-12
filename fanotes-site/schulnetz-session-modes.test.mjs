@@ -6,11 +6,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { createSchulnetzRuntime } from './schulnetz-api.mjs'
-import { FORBIDDEN_PAGE_MS, ICAL_SHAPE_MS, forbiddenPagesKept, forbiddenPagesNow, icalShapeDue, readFailure, schulnetzCallAllowed, sessionDetail, sessionProblem } from './schulnetz-logic.mjs'
-import { establishWebSession, findIcalPageLink, scrapeWithSession } from './schulnetz-web.mjs'
+import { FORBIDDEN_PAGE_MS, GRADE_SLA_MS, ICAL_SHAPE_MS, WEEK_BATCH, WEEK_PROBE, forbiddenPagesKept, forbiddenPagesNow, icalShapeDue, readFailure, schulnetzCallAllowed, sessionDetail, sessionProblem } from './schulnetz-logic.mjs'
+import { SCHOOL_QUICK_GAP_MS, SCHOOL_REQUEST_GAP_MS, establishWebSession, findIcalPageLink, scrapeWithSession } from './schulnetz-web.mjs'
 import { createPageCapture, describeCalendar } from './schulnetz-capture.mjs'
 
 const BASE = 'https://www.schulnetz-ag.ch/aksa'
@@ -135,7 +136,11 @@ const ICS = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Beispiel//Plan//DE', '
   'DTSTART;TZID=Europe/Zurich:20261214T081000', 'DTEND;TZID=Europe/Zurich:20261214T085500', 'SUMMARY:Zaubertrank Z1x Tannenberg',
   'LOCATION:Turm 3', 'DESCRIPTION:Lehrperson: Quirin Tannenberg', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n')
 
-/** [rules]: { forbidden: Set of pageids answered with mode 6, transient: true for a sign-in that answers 503 }. */
+/**
+ * [rules]: { forbidden: Set of pageids answered with mode 6, transient: true for a sign-in that answers 503, broken:
+ * 'session' (every page answers 500 until a new sign-in) or 'school' (also after one), ical: the 22250 answer,
+ * extra(pageId): more markup }.
+ */
 const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
   const target = String(url)
   state.calls.push(target)
@@ -146,6 +151,7 @@ const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
   if (target.includes('/aksa/?code=')) {
     state.sessions += 1
     state.transid += 1
+    if (rules.broken === 'session') rules.broken = ''
     return response(200, schoolPage('1', state.transid.toString(16)), { cookies: ['PHPSESSID=server-session; Path=/; HttpOnly'] })
   }
   if (!cookie.includes('PHPSESSID=server-session') || state.dead) {
@@ -153,6 +159,7 @@ const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
     state.dead = false
     return response(302, '', { location: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=synthetic' })
   }
+  if (rules.broken) return response(500, 'Internal Server Error')
   const pageId = /[?&]pageid=(\d+)/u.exec(target)?.[1] || ''
   if (target.includes('scheduler_processor')) return response(200, "<?xml version='1.0' encoding='utf-8' ?><data></data>")
   if (rules.forbidden?.has(pageId)) {
@@ -164,9 +171,10 @@ const fakeSchool = (state, rules = {}) => async (url, options = {}) => {
     state.dead = true
     return response(302, '', { location: `${BASE}/loginto.php?mode=${rules.loginMode.mode}&lang=de` })
   }
+  if (pageId === '22250' && rules.ical) return rules.ical(state)
   if (pageId === '22250') return response(200, ICS, { type: 'text/calendar; charset=utf-8' })
   state.transid += 1
-  return response(200, schoolPage(pageId, state.transid.toString(16)))
+  return response(200, schoolPage(pageId, state.transid.toString(16), rules.extra?.(pageId) || ''))
 }
 
 const setup = async (name, rules = {}, extra = {}) => {
@@ -179,7 +187,7 @@ const setup = async (name, rules = {}, extra = {}) => {
     log: (level, message) => state.logs.push(`${level} ${message}`),
     fcmSend: async (message) => { state.sent.push(message.message.data.event); return { status: 200 } },
     pageCapture: extra.pageCapture || createPageCapture({ root, enabled: false }),
-    ...(extra.requestGapMs != null ? { requestGapMs: extra.requestGapMs } : {}),
+    ...(extra.options || {}),
   })
   const guest = await runtime.createGuest('203.0.113.90')
   await runtime.linkAccount(guest.accountId, { mode: 'web', baseUrl: BASE, deviceId: DEVICE, userAgent: 'KantiTest', ssoCookies: { 'login.microsoftonline.com': 'ESTSAUTHPERSISTENT=synthetic' } })
@@ -345,4 +353,175 @@ test('the calendar shape keeps structure and drops every value', () => {
   assert.match(shape.ics, /^DTSTART;TZID=Europe\/Zurich:YYYYMMDDTHHMMSS$/mu)
   assert.match(shape.ics, /^DESCRIPTION:Lehrperson: Xx+ Xx+$/mu)
   for (const secret of ['Zaubertrank', 'Tannenberg', 'Turm', '0814', 'beispiel.invalid']) assert.ok(!shape.ics.includes(secret), secret)
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// A session the school answers with errors, the optional capture, and the pace of the requests.
+
+const gradesTable = (marks) => `<table><tr><td><b>ZT-1x-Qu</b></td><td>5</td></tr><tr><td><table>${marks.map(([date, title, mark]) => `<tr><td>${date}</td><td>${title}</td><td>${mark}</td><td>1</td></tr>`).join('')}</table></td></tr></table>`
+const snapshotOf = async (root, accountId) => JSON.parse(await readFile(join(root, 'accounts', accountId, 'snapshot.json'), 'utf8'))
+
+test('a stored session that only answers HTTP 500 is replaced by the second failed poll; the grade arrives inside the SLA', async () => {
+  let marks = [['20.10.2026', 'Kesselprobe', '5']]
+  const rules = { extra: (pageId) => (pageId === '21311' ? gradesTable(marks) : '') }
+  const { root, runtime, guest, state, link } = await setup('session-stuck-', rules)
+  try {
+    const runFor = async (ms) => { const stop = state.clock + ms; while (state.clock < stop) { await runtime.scheduler.tick(); state.clock += 15_000 } }
+    await runFor(10 * 60_000)
+    assert.equal(state.sessions, 1)
+    // From now on the school answers this session with 500, a new one normally; a new grade appears at the same time.
+    rules.broken = 'session'
+    marks = [...marks, ['07.12.2026', 'Besenflug', '6']]
+    const appeared = state.clock
+    const arrived = async () => JSON.stringify((await snapshotOf(root, guest.accountId)).grades).includes('Besenflug')
+    while (!(await arrived()) && state.clock < appeared + 60 * 60_000) { await runtime.scheduler.tick(); state.clock += 15_000 }
+    assert.ok(await arrived(), state.logs.slice(-8).join('\n'))
+    assert.ok(state.clock - appeared <= GRADE_SLA_MS, `${(state.clock - appeared) / 1000} s`)
+    assert.equal(state.sessions, 2, 'exactly one new sign-in')
+    assert.equal(state.logs.filter((line) => /fehlgeschlagen \d+ ms grund=read-failed mode=500/u.test(line)).length, 1, 'one failed read, the second poll repaired it')
+    assert.ok(state.logs.some((line) => /^info Sitzung erneuert [a-f0-9]{8} grund=read-failed mode=500 seite=1$/u.test(line)), state.logs.join('\n'))
+    const stored = await link()
+    assert.equal(stored.needsReauth, false)
+    assert.equal(stored.readFailures, undefined)
+    assert.ok(!state.sent.includes('reauth'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('one failed read keeps the session; an outage of the whole school signs in every second poll at most and asks nobody', async () => {
+  const rules = {}
+  const { root, runtime, guest, state, link } = await setup('session-doubt-', rules)
+  const poll = async () => { state.clock += 4 * 60_000; return runtime.pollAccount(guest.accountId, { gradesOnly: true }) }
+  try {
+    await runtime.pollAccount(guest.accountId)
+    rules.broken = 'school'
+    assert.equal((await poll()).failed, true)
+    assert.equal((await link()).readFailures, 1)
+    rules.broken = ''
+    assert.equal((await poll()).failed, false)
+    assert.equal(state.sessions, 1, 'a single failure keeps the session')
+    assert.equal((await link()).readFailures, undefined)
+    rules.broken = 'school'
+    for (let index = 0; index < 6; index += 1) assert.equal((await poll()).failed, true)
+    assert.equal(state.sessions, 4, 'three sign-ins in six failed polls')
+    assert.equal((await link()).needsReauth, false)
+    assert.deepEqual(state.sent, [])
+    rules.broken = ''
+    assert.equal((await poll()).failed, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('maintenance: a login page that only announces it is a login page, and a sign-in outage is believed for a day at most', async () => {
+  const notice = 'Am Samstag ist schulNetz wegen Wartungsarbeiten nicht erreichbar.'
+  assert.equal(sessionDetail(`${BASE}/loginto.php?mode=2&lang=de`, loginPage(notice)).problem, 'login')
+  assert.equal(sessionDetail(`${BASE}/`, loginPage(notice)).problem, 'login')
+  assert.equal(sessionDetail(`${BASE}/`, `<html><body>${notice}</body></html>`).problem, 'maintenance')
+  // A notice on a signed-in page was never a match: it prints page ids.
+  assert.equal(sessionDetail(`${BASE}/index.php?pageid=1`, schoolPage('1', 'a1b2c3', notice)).problem, '')
+
+  const { root, runtime, guest, state, link } = await setup('session-outage-', { transient: true })
+  try {
+    await runtime.pollAccount(guest.accountId)
+    state.clock += 23 * 3600_000
+    await runtime.pollAccount(guest.accountId)
+    assert.equal((await link()).needsReauth, false)
+    assert.deepEqual(state.sent, [])
+    state.clock += 3600_000
+    await runtime.pollAccount(guest.accountId)
+    assert.equal((await link()).needsReauth, true, 'a day without one sign-in: the user is asked')
+    state.clock += 3600_000
+    await runtime.pollAccount(guest.accountId)
+    assert.equal(state.logs.filter((line) => /Anmeldung nicht erneuert/u.test(line)).length >= 1, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the iCal shape capture never fails the read: 500, no answer, forbidden and a lost session', async () => {
+  const cases = [
+    ['500', () => response(500, 'Internal Server Error'), false],
+    ['no answer', () => { throw new Error('synthetic network error') }, false],
+    ['forbidden', (state) => { state.dead = true; return response(302, '', { location: 'loginto.php?&mode=6&lang=de' }) }, true],
+    ['lost session', (state) => { state.dead = true; return response(302, '', { location: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=synthetic' }) }, true],
+  ]
+  for (const [name, ical, ended] of cases) {
+    const captureRoot = await mkdtemp(join(tmpdir(), 'session-ical-fail-'))
+    const capture = createPageCapture({ root: captureRoot, enabled: true, now: () => new Date('2026-12-07T08:00:00Z') })
+    const { root, runtime, guest, state, link } = await setup('session-ical-fail-run-', { ical, extra: (pageId) => (pageId === '21311' ? gradesTable([['20.10.2026', 'Kesselprobe', '5']]) : '') }, { pageCapture: capture })
+    try {
+      const result = await runtime.pollAccount(guest.accountId)
+      assert.ok(state.calls.some((url) => url.includes('pageid=22250')), name)
+      assert.equal(result.failed, false, name)
+      assert.equal(result.gradesOk, true, name)
+      const snapshot = await snapshotOf(root, guest.accountId)
+      assert.deepEqual(snapshot.readErrors, [], name)
+      assert.equal(snapshot.grades.length > 0, true, name)
+      const stored = await link()
+      assert.equal(stored.lastError, '', name)
+      assert.equal(stored.needsReauth, false, name)
+      assert.equal(stored.serverSession == null, ended, `${name}: only an ended session is dropped`)
+      assert.deepEqual(stored.forbiddenPages || {}, {}, name)
+      // The next poll goes on quietly, with a new session only when the old one ended.
+      state.clock += 3 * 60_000
+      assert.equal((await runtime.pollAccount(guest.accountId, { gradesOnly: true })).gradesOk, true, name)
+      assert.equal(state.sessions, ended ? 2 : 1, name)
+      assert.deepEqual(state.sent, [], name)
+    } finally {
+      await capture.idle()
+      await rm(root, { recursive: true, force: true })
+      await rm(captureRoot, { recursive: true, force: true })
+    }
+  }
+})
+
+test('pace: 1 s for a background full read, 250 ms for a grade check and a pull, also one that waits behind a background read', async () => {
+  assert.equal(SCHOOL_REQUEST_GAP_MS, 1000)
+  assert.equal(SCHOOL_QUICK_GAP_MS, 250)
+  const { root, runtime, guest, state } = await setup('session-pace-', {}, { options: { requestGapMs: 700, quickGapMs: 0, readNow: true } })
+  const gaps = (from) => state.times.slice(from + 1).map((at, index) => at - state.times[from + index])
+  const refresh = async () => {
+    const request = Readable.from([])
+    Object.assign(request, { method: 'POST', headers: { authorization: `Bearer ${guest.token}`, 'x-kanti-guest': guest.accountId }, socket: { remoteAddress: '198.51.100.10' } })
+    let body = ''
+    await runtime.handle(request, { writeHead() {}, end(chunk) { body = String(chunk || '') } }, new URL('http://127.0.0.1/api/v1/schulnetz/refresh'))
+    return JSON.parse(body)
+  }
+  try {
+    // The first read of a connection is waited for: quick.
+    let started = Date.now()
+    await runtime.pollAccount(guest.accountId)
+    assert.ok(Date.now() - started < 3500, 'first read')
+    let from = state.times.length
+    state.clock += 5 * 60_000
+    started = Date.now()
+    await runtime.pollAccount(guest.accountId, { gradesOnly: true })
+    assert.ok(Date.now() - started < 700, 'a grade check is not slowed down')
+    // A background full read keeps the long gap until someone pulls to refresh, then finishes at the quick one.
+    state.clock += 5 * 60_000
+    from = state.times.length
+    const background = runtime.pollAccount(guest.accountId)
+    while (state.times.length < from + 3) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(Math.min(...gaps(from)) >= 690, `background gaps ${gaps(from)}`)
+    started = Date.now()
+    const answer = await refresh()
+    await background
+    assert.equal(answer.ok, true, JSON.stringify(answer))
+    const rest = state.times.length - from - 3
+    assert.ok(rest >= 3, `${rest} requests were left`)
+    assert.ok(Date.now() - started < rest * 700 * 0.8, 'the waiting pull sped the background read up')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the largest read: 17 due weeks are 40 requests, 41 with the capture', async () => {
+  const state = { calls: [], times: [], transid: 0xb000, sessions: 1, dead: false }
+  const read = await scrapeWithSession(BASE, { php: 'server-session', id: SESSION_ID, transid: 'a1b2c3', userAgent: 'KantiTest' }, fakeSchool(state), { icalShape: true, today: '2026-11-11', now: '2026-11-11T08:00:00.000Z' })
+  assert.equal(read.problem, '')
+  const weeks = (pageId) => state.calls.filter((url) => url.includes('scheduler_processor') && url.includes(`pageid=${pageId}`)).length
+  assert.deepEqual([weeks('22202'), weeks('21312')], [2 * WEEK_PROBE + 1 + WEEK_BATCH, 2 * WEEK_PROBE + 1 + WEEK_BATCH])
+  assert.equal(state.calls.length, 41)
 })

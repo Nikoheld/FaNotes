@@ -2038,8 +2038,17 @@ const LOGIN_TEXT = [
   ['sie wurden abgemeldet', 'login', '2'],
 ]
 
-/** Session problems a fresh session can repair. forbidden, maintenance and read-failed are not among them. */
+/** Session problems a fresh session can repair at once. forbidden is never repaired by one; see SESSION_DOUBTFUL. */
 export const SESSION_LOST = new Set(['login', 'inactivity', 'ip', 'rejected', 'microsoft', 'oauth'])
+/**
+ * A failed page or a maintenance answer may be the school's outage or a session it no longer serves. The first one
+ * keeps the session, the second in a row opens a fresh one in the same poll. Grade checks come at most 3.94 min
+ * apart and never back off, so a stuck session costs at most two of them: inside the 10-minute grade promise.
+ */
+export const SESSION_DOUBTFUL = new Set(['read-failed', 'maintenance'])
+export const SESSION_DOUBT_LIMIT = 2
+/** Sign-ins that only met outages (5xx, maintenance) for this long are treated as a lost sign-in: the user is asked once. */
+export const SIGN_IN_OUTAGE_MS = 24 * 60 * 60 * 1000
 
 /**
  * The session problem of a page and why: `{ problem, mode, rule }`. problem is '' for a normal page, else microsoft,
@@ -2062,7 +2071,9 @@ export const sessionDetail = (url, html) => {
   const loginPath = path.includes('loginto.php')
   const mode = loginPath ? (parsed?.searchParams.get('mode') || '').trim() : ''
   if (IP_REJECTED_TEXT.some((phrase) => lower.includes(phrase))) return found('ip', 'ip-reject-message', mode || '7')
-  if (maintenancePage(text) && !/pageid=\d+/iu.test(`${parsed?.search || ''} ${text}`)) return found('maintenance', 'maintenance')
+  // A login page that only announces maintenance works: it is judged as the login page below.
+  const loginForm = loginPath || /<form\b[^>]*\bname=["']?standardformular/iu.test(text)
+  if (maintenancePage(text) && !loginForm && !/pageid=\d+/iu.test(`${parsed?.search || ''} ${text}`)) return found('maintenance', 'maintenance')
   if (INACTIVITY_TEXT.some((phrase) => lower.includes(phrase))) return found('inactivity', 'inactivity-message', mode || '5')
   if (loginPath && LOGIN_MODES.has(mode)) return found(LOGIN_MODES.get(mode), `url-mode-${mode}`, mode)
   if (loginPath && lower.includes('login nicht erfolgreich')) return found('oauth', 'login-nicht-erfolgreich', mode)
