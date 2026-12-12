@@ -236,6 +236,9 @@ const inkSection = (name, note, target, companion) => section(name, () => withPr
   const before = read(profile, companion)
   unplug(profile)
   await draw(first.page, target, 1)
+  // The app notices that the file is gone and pauses the note: the stroke just drawn must stay in it.
+  await soon(() => first.page.locator('.external-banner.is-deleted').count(), 'paused', 8000)
+  await shoot(first.page, `${name}-paused`)
   command(profile, 'close')
   await asks(name, first, profile)
   ok(`${name}: the app can be left`, await quitKeeping(first.app, first.page))
@@ -477,6 +480,7 @@ section('live', async () => {
     await shareItem.click()
     await a.page.locator('.share-user-dialog input[type=text]').fill('bob.quit')
     await a.page.locator('.share-user-status strong', { hasText: 'bob.quit' }).waitFor({ timeout: 20_000 })
+    await a.page.locator('.share-user-dialog label', { hasText: 'Bearbeiten' }).locator('input').check()
     await a.page.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
     await a.page.locator('.share-user-list li', { hasText: 'bob.quit' }).first().waitFor({ timeout: 20_000 })
     await until(async () => {
@@ -493,7 +497,15 @@ section('live', async () => {
     const find = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory() && !entry.name.startsWith('.')) { const hit = find(full); if (hit) return hit } else if (entry.name === 'Gemeinsam.md') return full } return null }
     const file = await until(() => find(bob.vault), 'accepted note on disk', 60_000)
     const relative = path.relative(bob.vault, file).split(path.sep).join('/')
-    await openFile(b.page, 'Gemeinsam', relative.includes('/') ? relative.split('/').at(-2) : null)
+    await b.page.locator('.shared-with-me__item').first().click()
+    const row = b.page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Gemeinsam' }).first()
+    for (const folder of relative.split('/').slice(0, -1)) {
+      if (await row.isVisible()) break
+      await b.page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).last().click()
+      await row.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {})
+    }
+    await row.click()
+    await until(() => b.page.locator('.cm-content').first().textContent().then((value) => value.includes('Erster Satz')), 'shared note shown', 20_000)
     await until(() => b.page.evaluate(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'true'), 'live note ready', 30_000)
     await sleep(1500)
     unplug(bob)
