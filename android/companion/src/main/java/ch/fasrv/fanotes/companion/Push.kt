@@ -42,6 +42,7 @@ import androidx.core.content.ContextCompat
 import ch.fasrv.fanotes.schulnetz.AlertGate
 import ch.fasrv.fanotes.schulnetz.DiagnosticTrace
 import ch.fasrv.fanotes.schulnetz.changeIsOver
+import ch.fasrv.fanotes.schulnetz.isUnreleasedChange
 import ch.fasrv.fanotes.schulnetz.NotifyPrefs
 import ch.fasrv.fanotes.schulnetz.notifySettingsFromPrefs
 import ch.fasrv.fanotes.schulnetz.schoolAlertGate
@@ -272,7 +273,9 @@ object CompanionAlerts {
             notificationsPermitted = true,
         )
         if (gate != AlertGate.DELIVER) return
-        if (!gradeKeysSettled && change.category == "grade" && !isNotificationProbe(change.id)) {
+        // "Grade entered, not released yet" is a notice about a course, not a mark: no grade keys, no hiding, no reveal.
+        val isMark = change.category == "grade" && !isUnreleasedChange(change)
+        if (!gradeKeysSettled && isMark && !isNotificationProbe(change.id)) {
             val keys = change.gradeKeys.filter { it.isNotBlank() }
             if (keys.isNotEmpty() && !claimGradeKeys(context, scope.slot, keys)) return
         }
@@ -291,7 +294,7 @@ object CompanionAlerts {
         // Only a new grade with "Noten erraten" on reads the school year ([cached]), to redact it.
         if (changeIsHidden(change, hidden)) return
         var shown = change
-        if (guess && change.category == "grade" && !isNotificationProbe(change.id)) {
+        if (guess && isMark && !isNotificationProbe(change.id)) {
             rememberUnrevealed(context, change.linkIds(), scope)
             shown = cached.value?.let { redactGradeChange(change, it) } ?: change.copy(
                 title = hiddenGradeTitle(change, change.courseId.ifBlank { "einem Fach" }),
@@ -300,7 +303,7 @@ object CompanionAlerts {
             if (shown.linkIds().size > 1) {
                 shown = shown.copy(title = "${shown.linkIds().size} neue Noten – tippen zum Aufdecken", body = "Tippen zum Aufdecken")
             }
-        } else if (guess && change.category == "grade") {
+        } else if (guess && isMark) {
             shown = cached.value?.let { redactGradeChange(change, it) } ?: change.copy(
                 title = hiddenGradeTitle(change, change.body.substringBefore(" · ").ifBlank { "einem Fach" }),
                 body = hiddenGradeBody(change.body.substringAfter(" · ").substringBefore(" · ").ifBlank { "Tippen zum Aufdecken" }),
@@ -370,7 +373,7 @@ object CompanionAlerts {
         }
         post(null)
         // The portrait only exists for a hidden grade (guess on); nothing else needs the school year.
-        val portrait = if (guess && shown.category == "grade") guessPortraitUrl(guess, shown, cached.value) else null
+        val portrait = if (guess && isMark) guessPortraitUrl(guess, shown, cached.value) else null
         if (portrait != null) {
             portraitLoader.execute {
                 val picture = runCatching { fetchCelebrityPortrait(portrait, maxEdge = 360) }.getOrNull() ?: return@execute

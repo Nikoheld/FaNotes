@@ -57,13 +57,21 @@ try {
   const grab = (file) => { const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8'); return text.slice(text.indexOf('// scrub:begin'), text.indexOf('// scrub:end')) }
   assert.equal(grab('../src/lib/diagnostics.mjs'), grab('../../fanotes-site/diagnostics-api.mjs'), 'client and server scrub blocks are identical')
 
+  // The word lists of the sync and update counts are the same code, too: what the app sends the server knows.
+  const words = (file) => { const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8'); const block = text.slice(text.indexOf('// sync-diag:begin'), text.indexOf('// sync-diag:end')); assert.ok(block.length > 1000); return block }
+  assert.equal(words('../electron/diagnostics.cjs'), words('../../fanotes-site/diagnostics-api.mjs'), 'client and server sync-diag blocks are identical')
+
   // Errors never leave as text: class, code, bundle frames and a hash.
   const thrown = Object.assign(new TypeError('Fehler beim Öffnen von Mein Tagebuch „Scheidung“ in /home/anna/Notizen/Privat/Krankheit.md'), { code: 'ENOENT' })
   thrown.stack = 'TypeError: Fehler beim Öffnen von Mein Tagebuch\n    at open (https://app/assets/index-AbCd1234.js:10:5)\n    at file:///home/anna/Notizen/Scheidung.js:3:1\n    at run (app://x/assets/vendor-Zz99Yy88.js:200:9)'
   const described = describeError(thrown)
   assert.deepEqual({ class: described.class, code: described.code, frames: described.frames }, { class: 'TypeError', code: 'ENOENT', frames: [{ file: 'index-AbCd1234.js', line: 10, col: 5 }, { file: 'vendor-Zz99Yy88.js', line: 200, col: 9 }] })
   assert.match(described.hash, /^[0-9a-f]{12}$/u)
-  assert.equal(describeError(new Error('x 12 "a"')).hash, describeError(new Error('x 99 "b"')).hash, 'digits and quoted parts do not split a group')
+  // The same place in the code, so only the text differs.
+  const [first, second] = ['x 12 "a"', 'x 99 "b"'].map((text) => describeError(new Error(text)).hash)
+  assert.equal(first, second, 'digits and quoted parts do not split a group')
+  const at = (column) => describeError(Object.assign(new Error('x'), { stack: `Error: x\n    at a (https://app/assets/index-AbCd1234.js:3:${column})` })).hash
+  assert.notEqual(at(100), at(90000), 'a minified bundle has few lines: the column tells two places apart')
   assert.notEqual(hashText('a'), hashText('b'))
   assert.equal(describeError(Object.assign(new Error('x'), { name: 'AnwaltMuellerError' })).class, 'Error', 'unknown error names collapse to Error')
   assert.equal(described.msg, undefined, 'no message unless asked for')
@@ -97,7 +105,8 @@ try {
     const onServer = validateDiagnosticsPayload(JSON.parse(JSON.stringify({ schemaVersion: 1, kind: 'report', installId: 'a'.repeat(32), app: {}, logs: [{ at: 1, class: 'TypeError', code: '', hash: '0123456789ab', frames: [], msg: text }] })))
     assert.equal(onServer.record.logs[0].msg, undefined, `the server drops: ${text}`)
   }
-  assert.equal(describeError(new Error('Titel Alpha'), '', { withMessage: true }).hash, describeError(new Error('Titel Beta'), '', { withMessage: true }).hash, 'the hash does not depend on free text')
+  const [titled, retitled] = ['Titel Alpha', 'Titel Beta'].map((text) => describeError(new Error(text), '', { withMessage: true }).hash)
+  assert.equal(titled, retitled, 'the hash does not depend on free text')
   const framed = (text) => describeError(Object.assign(new Error(text), { stack: 'Error\n    at a (https://app/assets/index-AbCd1234.js:3:1)' })).hash
   assert.equal(framed('x1'), framed('y2'), 'with frames the hash is class + frames only')
   const safe = describeError(Object.assign(new TypeError("Cannot read properties of undefined (reading 'length')"), { stack: 'TypeError\n    at a (https://app/assets/index-AbCd1234.js:3:1)' }), '', { withMessage: true })
@@ -208,6 +217,45 @@ try {
   // N1-D3: an error toast reaches the diagnostics log as a hash only, never its text.
   const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(appSource, /kind === 'error'\) diagnosticLog\.record\(\{ at: Date\.now\(\), kind: 'error', message: `toast-error-\$\{sendDataBodyHash\(message\)\}` \}\)/u)
+  assert.match(appSource, /if \(kind === 'error'\) void recordShownError\(rawMessage, new Error\(\)\)/u)
+
+  // Shown errors: which of the app's sentences it was, never the sentence. Two errors differ, the same error about
+  // two notes does not, in every language.
+  const identity = await server.ssrLoadModule('/src/lib/errorIdentity.ts')
+  const en = JSON.parse(fs.readFileSync(new URL('../resources/i18n/en.json', import.meta.url), 'utf8'))
+  const index = identity.buildErrorIndex(en)
+  const source = (message) => identity.sourceOfMessage(message, index)
+  assert.equal(source('„Scheidung“ konnte nicht erreicht werden.'), source('„Mein Tagebuch“ konnte nicht erreicht werden.'))
+  assert.equal(source('Scheidung konnte nicht erreicht werden.'), '{p1} konnte nicht erreicht werden.')
+  assert.equal(source('Scheidung could not be reached.'), '{p1} konnte nicht erreicht werden.', 'the shown language does not matter')
+  assert.equal(source('PDF konnte nicht geladen werden (HTTP 404).'), 'PDF konnte nicht geladen werden (HTTP {p1}).')
+  assert.equal(source('Anna hat Scheidung gelesen'), '', 'free text is no sentence of the app')
+  assert.equal(source('Tinte'), en.Tinte === undefined ? '' : 'Tinte')
+  const whole = Object.keys(en).find((key) => key.length > 30 && /^[A-Z]/u.test(key) && !key.includes('{') && key.endsWith('.'))
+  assert.equal(source(whole), whole)
+  assert.equal(source(`${whole} Scheidung.md`), whole, 'a detail behind a sentence is left out')
+
+  const shownFrom = (place) => Object.assign(new Error(), { stack: `Error\n    at toast (https://app/assets/App-AbCd1234.js:9:111)\n    at save (https://app/assets/App-AbCd1234.js:9:${place})` })
+  const shown = async (message, place) => { const mark = sent.length; await client.recordShownError(message, shownFrom(place)); return sent[mark] }
+  client.configureDiagnostics({ crashes: false, errors: true, perf: false, usage: true })
+  const alpha = await shown('„Scheidung“ konnte nicht erreicht werden.', 500)
+  const beta = await shown('„Anna M.“ konnte nicht erreicht werden.', 500)
+  const other = await shown('PDF konnte nicht geladen werden (HTTP 404).', 500)
+  assert.equal(alpha.hash, beta.hash, 'the same error about another note is the same error')
+  assert.equal(alpha.template, hashText('{p1} konnte nicht erreicht werden.'), 'it is named by the sentence in the source')
+  assert.notEqual(alpha.hash, other.hash, 'two errors differ')
+  const free = await shown('Scheidung.md: unbekannt 1', 600)
+  assert.equal(free.template, undefined)
+  assert.equal(free.hash, (await shown('Anna.md: unbekannt 2', 600)).hash, 'an unknown text is named by its place, not by its words')
+  assert.notEqual(free.hash, (await shown('Scheidung.md: unbekannt 1', 700)).hash)
+  const missing = await shown("Error invoking remote method 'fanotes:read': Error: ENOENT: no such file, open '/home/anna/Scheidung.md'", 600)
+  assert.equal(missing.code, 'ENOENT')
+  assert.notEqual(missing.hash, (await shown("EACCES: permission denied, open '/home/anna/Scheidung.md'", 600)).hash, 'the error code tells them apart')
+  assert.deepEqual(missing.frames, [{ file: 'App-AbCd1234.js', line: 9, col: 600 }], 'the place that showed it, without the toast function')
+  assert.doesNotMatch(JSON.stringify(sent), /Scheidung|Anna|anna|unbekannt|home/u)
+  const kept = validateDiagnosticsPayload({ schemaVersion: 2, kind: 'batch', installId: 'a'.repeat(32), app: {}, logs: [{ at: 1, ...alpha }, { at: 1, ...other, template: 'Scheidung' }] })
+  assert.equal(kept.record.logs[0].template, alpha.template)
+  assert.equal(kept.record.logs[1].template, undefined, 'anything but a hash is dropped')
   console.log('Diagnose-Prüfung bestanden: Bereinigung, Schema, Server-Kompatibilität, Einwilligung und "aus heisst nichts senden".')
 } finally {
   await server.close()

@@ -11,6 +11,7 @@
 //   writing-mode export and footnote dialogs, the first-run diagnostics notice (never above a modal), and in the
 //   harness the OneNote import, share-with-user dialog and the share presence popover.
 // FANOTES_DIALOG_SHOTS=<dir> saves a screenshot of every dialog. Needs `vite build` (dist/), xvfb-run, playwright-core.
+import './lib/test-run.cjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

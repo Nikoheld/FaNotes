@@ -6,6 +6,7 @@
 // a page written and converted through the UI goes through fanotes-ocr and never loads
 // onnxruntime-web, which would mean the renderer fell back to WASM. Needs an X display.
 
+require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')

@@ -2,6 +2,7 @@
 // dropped onto a collapsed folder moves into it (also a nested one, with the
 // hover auto-expand), and a folder moved into a nested folder stays in the tree.
 // Needs a built renderer (`vite build`) and xvfb-run.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'

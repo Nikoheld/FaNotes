@@ -255,6 +255,18 @@ fun SchulnetzSnapshot.toNormalizedJson(withHistory: Boolean = true): String = bu
         append(escapeJson(code))
     }
     append("]")
+    if (termineFetchedAt.isNotBlank()) append(",\"termineFetchedAt\":").append(escapeJson(termineFetchedAt))
+    unreleasedGrades?.let { list ->
+        append(",\"unreleasedGrades\":[")
+        list.forEachIndexed { index, item ->
+            if (index > 0) append(',')
+            append("{\"courseId\":").append(escapeJson(item.courseId))
+            append(",\"course\":").append(escapeJson(item.course))
+            append(",\"title\":").append(escapeJson(item.title))
+            append(",\"date\":").append(escapeJson(item.date)).append('}')
+        }
+        append(']')
+    }
     append(",\"weekRead\":{")
     weekRead.toSortedMap().entries.forEachIndexed { index, (day, stamp) ->
         if (index > 0) append(',')
@@ -309,6 +321,12 @@ fun parseNormalizedSnapshot(json: String): SchulnetzSnapshot? {
         weekSpanStart = obj.flexString("weekSpanStart"),
         weekSpanEnd = obj.flexString("weekSpanEnd"),
         icalFetchedAt = obj.flexString("icalFetchedAt"),
+        termineFetchedAt = obj.flexString("termineFetchedAt"),
+        unreleasedGrades = obj.array("unreleasedGrades")?.items?.mapNotNull { item ->
+            val row = item as? JsonValue.Obj ?: return@mapNotNull null
+            val courseId = row.flexString("courseId").ifBlank { return@mapNotNull null }
+            UnreleasedGrade(courseId, row.flexString("course").ifBlank { courseId }, row.flexString("title"), row.flexString("date"))
+        },
         hiddenTypes = cleanHiddenTypes(obj.array("hiddenTypes")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value }),
         weekRead = obj.obj("weekRead")?.fields.orEmpty().mapNotNull { (key, value) ->
             val stamp = (value as? JsonValue.Str)?.value ?: return@mapNotNull null

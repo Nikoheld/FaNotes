@@ -18,7 +18,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import {
-  captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
+  NO_REAL_SYNC_HOST, captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
   describeApp, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered,
 } from './lib/desktop-flow.mjs'
 
@@ -47,7 +47,7 @@ const section = (name, run) => sections.push({ name, run })
 
 /** Runs `body` with a fresh app on a fresh profile and always cleans up. */
 const withApp = async (profile, body, { site = null } = {}) => {
-  const app = launch(profile)
+  const app = launch(profile, site ? [NO_REAL_SYNC_HOST] : [])
   let browser = null
   let page = null
   try {
@@ -656,6 +656,9 @@ const openSync = async (page) => {
   await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }
+/** Opens a sub-page of Konto & Sync ('options', 'shares', 'security', ...) from its overview. */
+const openSyncPage = async (page, name) => { await page.locator(`.sync-page-row[data-sync-page="${name}"]`).click({ timeout: 10_000 }); await page.locator(`.sync-page[data-page="${name}"]`).waitFor({ timeout: 5000 }) }
+const syncOverview = async (page) => { await page.locator('.settings-back').click({ timeout: 5000 }); await page.locator('.sync-page[data-page="overview"]').waitFor({ timeout: 5000 }) }
 const closeSettings = async (page) => {
   await page.keyboard.press('Escape')
   if (await page.locator('.settings-nav').count()) await page.locator('button[aria-label="Schließen"]').first().click({ timeout: 3000 }).catch(() => {})
@@ -702,7 +705,8 @@ section('account', async () => {
       ok('the server stores the account, never the password', fs.existsSync(site.data) && filesContaining(site.data, PASSWORD).length === 0)
       ok('the password is not written to the profile or the vault', filesContaining(first.temporary, PASSWORD).filter((file) => !file.startsWith(site.data)).length === 0, filesContaining(first.temporary, PASSWORD).map((file) => path.relative(first.temporary, file)).join(', '))
 
-      await page.locator('button', { hasText: 'Abmelden' }).first().click()
+      await openSyncPage(page, 'security')
+      await page.locator('#settings-sync-logout button', { hasText: 'Abmelden' }).click()
       ok('signing out shows the sign-in form again', await waitFor(async () => (await page.locator('.sync-mode-switch').count()) === 1 && (await signedInAs(page)) === null, 'signed out', 30_000))
       ok('signing out keeps the notes on the device', fs.readFileSync(path.join(first.vault, 'Geteilt.md'), 'utf8').includes('Von Gerät A'))
       await accountForm(page, 'login', 'alice.test', 'wrong password 123')
@@ -742,8 +746,8 @@ section('share', async () => {
   fs.writeFileSync(path.join(alice.vault, 'Drei.md'), '# Drei\n\nDrei\n')
   fs.writeFileSync(path.join(alice.vault, 'Vier.md'), '# Vier\n\nVier\n')
   const site = await startSite(alice.temporary)
-  const aliceApp = launch(alice)
-  const bobApp = launch(bob)
+  const aliceApp = launch(alice, [NO_REAL_SYNC_HOST])
+  const bobApp = launch(bob, [NO_REAL_SYNC_HOST])
   let aliceBrowser = null
   let bobBrowser = null
   try {
@@ -761,9 +765,15 @@ section('share', async () => {
     ok('both accounts are created', await waitFor(async () => (await signedInAs(pageA)) === 'alice.share' && (await signedInAs(pageB)) === 'bob.share', 'both signed in', 120_000))
     await Promise.all([closeSettings(pageA), closeSettings(pageB)])
 
+    // "Teilen" is a collapsed group of the context menu.
+    const openShareDialog = async (page) => {
+      const choice = page.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first()
+      if (!(await choice.isVisible().catch(() => false))) await page.locator('.file-tree__context-menu button', { hasText: /^\s*Teilen\s*$/u }).first().click()
+      await choice.click()
+    }
     const shareWithBob = async (file) => {
       await pageA.locator('.file-tree__row', { hasText: file }).first().click({ button: 'right' })
-      await pageA.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first().click()
+      await openShareDialog(pageA)
       await pageA.locator('.share-user-dialog input[type=text]').fill('bob.share')
       await pageA.locator('.share-user-status strong', { hasText: 'bob.share' }).waitFor({ timeout: 20_000 })
       await pageA.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
@@ -793,7 +803,7 @@ section('share', async () => {
     ok('declining removes the request and puts nothing in bob\'s vault', await waitFor(async () => (await pending()).length === 0, 'request gone', 20_000) && !fs.readdirSync(bob.vault).some((name) => /Mappe/u.test(name)), fs.readdirSync(bob.vault).join(','))
     ok('declined shares do not block the sender', (await pageB.locator('.shared-with-me__blocked, [data-blocked]').count()) === 0)
     await pageA.locator('.file-tree__row', { hasText: 'Mappe' }).first().click({ button: 'right' })
-    await pageA.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first().click()
+    await openShareDialog(pageA)
     ok('alice sees the share as declined', await waitFor(async () => { await pull(pageA); return (await shareStatuses()).some((line) => /bob\.share/u.test(line) && /abgelehnt/u.test(line)) }, 'declined in dialog', 60_000), (await shareStatuses()).join(' / '))
     await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
 
@@ -810,6 +820,7 @@ section('share', async () => {
     ok('bob\'s vault has none of the shared notes', !fs.readdirSync(bob.vault).some((name) => /Mappe|Zwei|Drei/u.test(name)), fs.readdirSync(bob.vault).join(','))
     // The block list in the settings: unblock lets a new share through.
     await openSync(pageB)
+    await openSyncPage(pageB, 'shares')
     const blockedRow = pageB.locator('.setting-row', { hasText: 'Blockiert' }).filter({ hasText: 'alice.share' })
     ok('the block list names alice and offers to unblock', await blockedRow.count() === 1)
     await blockedRow.locator('button', { hasText: 'Entsperren' }).click()
@@ -844,9 +855,11 @@ section('attachments', async () => {
       await openSync(page)
       await accountForm(page, 'register', 'carol.att', PASSWORD)
       await waitFor(async () => (await signedInAs(page)) === 'carol.att', 'signed in', 90_000)
+      await openSyncPage(page, 'options')
       ok('"Sync attachments" is on by default', (await toggle(page, 'Anhänge synchronisieren').getAttribute('aria-checked')) === 'true')
       await toggle(page, 'Anhänge synchronisieren').click()
       ok('the switch turns it off', (await toggle(page, 'Anhänge synchronisieren').getAttribute('aria-checked')) === 'false')
+      await syncOverview(page)
       await toggle(page, 'Notizen in der Cloud synchronisieren').click()
       await syncNow(page)
       await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await page.locator('.sync-status-card').innerText().catch(() => '')), 'uploaded', 60_000)
@@ -864,8 +877,10 @@ section('attachments', async () => {
     await withApp(first, async (page) => {
       await openSync(page)
       ok('the account is still signed in after restarting the app', await waitFor(async () => (await signedInAs(page)) === 'carol.att', 'first still signed in', 60_000), await syncNotice(page))
+      await openSyncPage(page, 'options')
       ok('the "Sync attachments" setting is remembered across a restart', (await toggle(page, 'Anhänge synchronisieren').getAttribute('aria-checked')) === 'false')
       await toggle(page, 'Anhänge synchronisieren').click()
+      await syncOverview(page)
       await syncNow(page)
       await sleep(2000)
     }, { site })

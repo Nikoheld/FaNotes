@@ -10,6 +10,7 @@
 // Budgets are scaled by a machine factor measured with a fixed CPU loop, so a slow runner gets proportionally
 // more time; the long-task and main-process-stall budgets are absolute multiples of that factor too.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

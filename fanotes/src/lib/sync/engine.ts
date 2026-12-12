@@ -12,6 +12,7 @@
 // as "Name (Konflikt <Gerät> <Datum>).ext", which is then uploaded as a new
 // file so every device ends up with both.
 import { trackActivity } from '../stallMonitor'
+import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
 import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
@@ -213,6 +214,8 @@ export type SyncEngineOptions = {
   onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
   onSignedOut?: (reason: string) => void
+  /** For the opt-in diagnostics: what a cycle or a conflict came to. Never changes what the sync does. */
+  onDiagnostic?: (event: SyncDiagnosticEvent) => void
   now?: () => number
 }
 
@@ -884,6 +887,26 @@ export class SyncEngine {
     this.sidecarPaths = seen
     this.blockedSidecars = blocked
     this.sidecarProblems = problems
+  }
+
+  private diagnose(event: SyncDiagnosticEvent) {
+    try { this.options?.onDiagnostic?.(event) } catch { /* counting never disturbs the sync */ }
+  }
+
+  /** Tells the diagnostics about a conflict. `base`: the version both sides started from, as it was before the decision. */
+  private diagnoseConflict(path: string, facts: ConflictFacts, from: { base?: LocalBase; bytes?: number; deviceId?: string | null; copyPath?: string; copyHolds?: 'local' | 'remote' }) {
+    const device = from.deviceId ? this.snapshot.info?.devices?.find((item) => item.id === from.deviceId) : undefined
+    this.diagnose({
+      event: 'conflict',
+      path,
+      ...(from.copyPath ? { copyPath: from.copyPath, copyHolds: from.copyHolds ?? 'local' } : {}),
+      kind: kindOfSyncPath(path, this.state?.files),
+      size: sizeWord(from.bytes),
+      baseAge: from.base?.mtimeMs ? ageWord((this.options?.now?.() ?? Date.now()) - from.base.mtimeMs) : 'unknown',
+      localPlatform: platformWord(this.options?.platform),
+      remotePlatform: platformWord(device?.platform),
+      ...facts,
+    })
   }
 
   private log(level: SyncLogEntry['level'], text: string) {
@@ -1823,6 +1846,7 @@ export class SyncEngine {
   }
 
   private async signInWith(secrets: Secrets) {
+    this.diagnose({ event: 'sign-in' })
     this.switching += 1
     try {
       await this.stopAndWait()
@@ -2440,6 +2464,7 @@ export class SyncEngine {
       state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
+      this.diagnose({ event: 'cycle', ...(this.failures.size ? { error: 'files-left' } : {}) })
       if ((reason !== 'timer' && reason !== 'remote') || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
@@ -2458,6 +2483,7 @@ export class SyncEngine {
         if (!this.leaving) this.schedule(AUTO_INTERVAL_MS)
         return
       }
+      this.diagnose({ event: 'cycle', error: syncErrorWord(error) })
       if (error instanceof SyncApiError && error.unauthorized) {
         await this.sessionRejected(session)
         return
@@ -2726,6 +2752,7 @@ export class SyncEngine {
       }
       // Edited here after another device deleted it: keep ours, it is re-uploaded on top of the tombstone. The stored
       // identity goes too, or the push would take the file for unchanged and it would stay on this device only.
+      this.diagnoseConflict(knownPath, { type: 'edit-delete', reason: 'none', outcome: 'kept-local', base: 'present' }, { base, bytes: local.bytes.byteLength, deviceId: entry.deviceId })
       const { contentSha256: _identity, ...kept } = base
       this.state.files[knownPath] = { ...kept, revision: entry.revision, sha256: '' }
       this.log('info', `„${knownPath}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.`)
@@ -2848,10 +2875,17 @@ export class SyncEngine {
     }
     const remoteKind = noteSyncKind(path, plain)
     let result: 'written' | 'conflict' = 'written'
+    // For the diagnostics: what the clash is, and why the last merge tried gave up.
+    const clash: ConflictFacts['type'] = !local ? 'delete-edit' : local.kind === 'unreadable' || remoteKind === 'unreadable' ? 'corrupt' : local.kind === 'blank' || remoteKind === 'blank' ? 'blank' : base ? 'edit-edit' : 'create-create'
+    const why: MergeWhy & { base?: ConflictFacts['base'] } = {}
+    const report = (outcome: ConflictFacts['outcome'], reason: string, copyPath?: string, copyHolds?: 'local' | 'remote') => this.diagnoseConflict(path, { type: clash, reason, outcome, base: why.base ?? baseWord(base, Boolean(base)) }, { base, bytes: Math.max(local?.bytes.byteLength ?? 0, plain.byteLength), deviceId: entry.deviceId, copyPath, copyHolds })
     const metaPolicy = metaSyncPolicy(path)
     if (metaPolicy && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
-      const settled = await this.settleMetaClash(path, metaPolicy, { entry, meta, download, plain, plainIdentity }, local, base, idIndex)
-      if (settled) return settled
+      const settled = await this.settleMetaClash(path, metaPolicy, { entry, meta, download, plain, plainIdentity }, local, base, idIndex, why)
+      if (settled) {
+        if (settled.result !== 'deferred') report(metaPolicy === 'whole' ? 'newest' : 'merged', 'none')
+        return settled
+      }
     }
     if (path === HOMEWORK_NOTE_PATH && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
       // Task-by-task merge instead of a conflict copy. The base stays the remote revision, so the next push uploads the merge.
@@ -2871,6 +2905,7 @@ export class SyncEngine {
         }
         idIndex.set(entry.id, path)
         this.log('info', `„${path}“ wurde Aufgabe für Aufgabe zusammengeführt.`)
+        report('merged', 'none')
         return { result: 'written', path }
       }
     }
@@ -2893,16 +2928,20 @@ export class SyncEngine {
         this.log('info', outcome.conflicts
           ? `„${path}“ wurde Absatz für Absatz zusammengeführt; ${outcome.conflicts} Absatz/Absätze waren auf beiden Geräten geändert und stehen jetzt doppelt da.`
           : `„${path}“ wurde Absatz für Absatz zusammengeführt.`)
+        report('merged', outcome.conflicts ? 'story-doubled' : 'none')
         return { result: 'written', path }
       } else if (outcome?.kind === 'keep-local' || (outcome?.kind === 'pick' && outcome.keep === 'local')) {
         // The local version keeps the path; the remote one is kept beside it (when it holds anything).
+        const reason = outcome.kind === 'pick' ? 'story-newest' : 'story-damaged'
         let result: 'written' | 'conflict' = 'written'
+        if (remoteKind !== 'present') report('kept-local', reason)
         if (remoteKind === 'present') {
           const at = new Date(this.options?.now?.() ?? Date.now())
           const copyPath = await this.writeConflictCopy(path, plain, at, meta.mtimeMs || at.getTime())
           const conflict = { path, copyPath, at: at.toISOString() }
           this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
           this.log('warn', `Konflikt bei „${path}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „${copyPath}“.`)
+          report('copy', reason, copyPath, 'remote')
           this.options?.onConflict?.(conflict)
           result = 'conflict'
         }
@@ -2923,7 +2962,9 @@ export class SyncEngine {
       }
       const baseBytes = await this.loadBase(path, base)
       const baseRecord = baseBytes && base ? parseFanoteBase(baseBytes, base.sha256) : null
-      const outcome = baseRecord ? await mergeFanote({ base: baseRecord, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: new Date(this.options?.now?.() ?? Date.now()) }) : null
+      const outcome = baseRecord ? await mergeFanote({ base: baseRecord, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: new Date(this.options?.now?.() ?? Date.now()) }, why) : null
+      why.base = baseWord(base, Boolean(baseBytes))
+      if (baseBytes && !baseRecord) why.reason = 'base-unusable'
       if (outcome?.kind === 'merged') {
         if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
         await this.writeGuarded(path, outcome.bytes, Date.now(), local)
@@ -2932,6 +2973,7 @@ export class SyncEngine {
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
         this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+        report('merged', 'none')
         return { result: 'written', path, merged: true }
       }
       // Everything this device had is in the server's archive already.
@@ -2951,7 +2993,8 @@ export class SyncEngine {
         localChanged = false
       } else {
         const baseBytes = await this.loadBase(path, base)
-        const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical) : null
+        const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical, why) : null
+        why.base = baseWord(base, Boolean(baseBytes))
         if (merged && !sameBytes(merged, plainCanonical)) {
           // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
           if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
@@ -2962,13 +3005,15 @@ export class SyncEngine {
           this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
           idIndex.set(entry.id, path)
           this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+          report('merged', 'none')
           return { result: 'written', path, merged: true }
         }
         // The merge is the remote version: everything this device had is in it already.
         if (merged) localChanged = false
       }
     }
-    if (!local && base && this.isPendingDelete(path)) {
+    const cameBack = !local && Boolean(base) && this.isPendingDelete(path)
+    if (cameBack) {
       // Deleted here, changed on another device in the meantime: the newer edit wins and the note comes back.
       this.log('warn', `„${path}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.`)
     }
@@ -3010,7 +3055,9 @@ export class SyncEngine {
       this.state.conflicts = [...this.state.conflicts, newCopy].slice(-50)
       this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${newCopy.copyPath}“.`)
       this.options?.onConflict?.(newCopy)
-    }
+      const unmerged = why.reason ?? (why.base && why.base !== 'present' ? baseReason(why.base) : storyRoleOf(path) ? 'story-newest' : 'not-mergeable')
+      report('copy', local!.kind === 'unreadable' ? 'local-unreadable' : remoteKind === 'unreadable' ? 'remote-unreadable' : local!.kind === 'blank' ? 'local-blank' : remoteKind === 'blank' ? 'remote-blank' : unmerged, newCopy.copyPath)
+    } else if (cameBack) report('restored', 'none')
     this.rememberStoryBase(path, download.revision, plain)
     this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
     const storedKind = noteSyncKind(path, body)
@@ -3041,6 +3088,7 @@ export class SyncEngine {
     local: { bytes: Uint8Array },
     base: LocalBase | undefined,
     idIndex: Map<string, string>,
+    why: MergeWhy & { base?: ConflictFacts['base'] } = {},
   ): Promise<RemoteOutcome | null> {
     if (!this.host || !this.state) return null
     const { entry, meta, download, plain, plainIdentity } = remote
@@ -3054,7 +3102,9 @@ export class SyncEngine {
     if (policy === 'whole') merged = metaLocalWins(tie) ? local.bytes : plain
     else {
       const baseBytes = await this.loadBase(path, base)
+      why.base = baseWord(base, Boolean(baseBytes))
       if (policy === 'three-way' && !baseBytes) return null
+      why.reason = 'meta-unmergeable'
       merged = mergeMetaJson(baseBytes, local.bytes, plain, tie, path)
     }
     if (!merged) return null
@@ -3135,6 +3185,7 @@ export class SyncEngine {
       if (this.state.files[copyPath]) this.markDeleted(copyPath)
       this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
       this.log('info', `Die Konfliktkopie „${copyPath}“ wurde in „${original}“ übernommen und in den Papierkorb gelegt.`)
+      this.diagnose({ event: 'resolved', pairs: [{ path: original, copyPath }], keep: 'merged' })
     }
     return done
   }
@@ -3869,6 +3920,8 @@ export class SyncEngine {
       ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
       : `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
     this.options?.onConflict?.(conflict)
+    const lost = corrupt ? 'corrupt' : why === 'blank' && noteSyncKind(entry.path, localBytes) === 'blank' ? 'blank' : 'shrunk'
+    this.diagnoseConflict(entry.path, { type: lost, reason: `upload-${lost}`, outcome: 'copy', base: 'present' }, { base, bytes: plain.byteLength, copyPath })
     this.options?.onApplied?.({ written: [entry.path, copyPath], removed: [] })
     const identityBytes = identitySyncBytes(entry.path, plain)
     const { blank: _ignored, ...kept } = base
@@ -4328,6 +4381,7 @@ export class SyncEngine {
             ? `„${group.title}“: die bisherige Fassung bleibt, die Konfliktkopie wurde entfernt.`
             : `„${group.title}“: beide Fassungen bleiben als eigene Dateien.`
         this.log('info', message)
+        this.diagnose({ event: 'resolved', pairs: group.pairs.map(({ path, copyPath }) => ({ path, copyPath })), keep })
         return { status: 'resolved' as const, message }
       } catch (error) {
         if (error instanceof SyncApiError && error.unauthorized) {

@@ -10,6 +10,7 @@
 // Parts 2 and 3 run only with FANOTES_OFFICE_DESKTOP=1 (`npm run check:office-to-pdf-desktop`; the fast-check runner
 // does not set it, so `npm run check:fast` stays free of Electron). FANOTES_SKIP_BROWSER=1 skips them even then.
 // Everything is synthetic and lives in a temp dir.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'

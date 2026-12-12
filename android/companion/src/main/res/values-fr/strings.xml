@@ -2074,4 +2074,8 @@
     <string name="login_crashed_title">La page de connexion s’est arrêtée</string>
     <string name="login_crashed_body">Réessaie pour la recharger.</string>
     <string name="login_browser_note">Se connecter dans le navigateur ne connecte pas Kanti+ : réessaie ensuite ici.</string>
+    <string name="phrase_grade_entered">Note saisie</string>
+    <string name="frag_not_released">pas encore publiée</string>
+    <string name="grade_unreleased">Note pas encore publiée</string>
+    <string name="grade_unreleased_exam">Note pas encore publiée : %1$s</string>
 </resources>

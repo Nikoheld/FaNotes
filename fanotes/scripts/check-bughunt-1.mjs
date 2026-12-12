@@ -4,6 +4,7 @@
 // Part 1 runs without a window. Part 2 starts the real app under Xvfb and checks that the default menu no longer
 // zooms the page behind the persisted UI zoom; it runs only with FANOTES_BUGHUNT_DESKTOP=1 after `vite build`
 // (needs xvfb-run and playwright-core, PLAYWRIGHT_CORE). Everything is synthetic, in a temp dir.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'

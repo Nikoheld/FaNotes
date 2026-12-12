@@ -26,6 +26,7 @@
 // and its time, which the editor rewrites in a second save a few seconds after every ink edit, each
 // device's recognition setting, the overlay quality stamp. They never decide whether the drawing can
 // be merged; each is settled on its own and no transcript line of either side is dropped.
+import type { MergeWhy } from './conflictInfo'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
 
@@ -117,6 +118,8 @@ export const mergeTextStrict = (base: string, local: string, remote: string): st
   if (!endsOpen || !merged.endsWith('\n')) return merged
   return merged.slice(0, merged.endsWith(terminator) ? -terminator.length : -1)
 }
+
+const textReason = (...texts: string[]) => (texts.some((text) => text.length > MAX_MERGE_CHARS) ? 'text-too-large' : 'text-same-place')
 
 /** `mergeTextStrict` for three texts whose last lines are all terminated (or empty). */
 const mergeLinesStrict = (base: string, local: string, remote: string): string | null => {
@@ -424,9 +427,17 @@ const mergeAnnotations = (base: unknown, local: unknown, remote: unknown): Merge
   return new Set(numbers).size === numbers.length ? merged : renumberCallouts(merged as never)
 }
 
+/** Which part of the ink stopped the merge: another drawing frame on each side, the strokes, or something else. */
+const inkReason = (local: unknown, remote: unknown) => {
+  const left = (local && typeof local === 'object' ? local : {}) as Record<string, unknown>
+  const right = (remote && typeof remote === 'object' ? remote : {}) as Record<string, unknown>
+  const frame = [...new Set([...Object.keys(left), ...Object.keys(right)])].some((key) => !INK_DERIVED.has(key) && key !== 'updatedAt' && key !== 'inkHistory' && key !== 'strokes' && stable(left[key]) !== stable(right[key]))
+  return frame ? 'ink-frame' : stable(left.strokes) !== stable(right.strokes) ? 'ink-strokes' : 'ink-other'
+}
+
 const PAYLOAD_LOCAL_ONLY = new Set(['pageStats'])
 
-const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload): FamdPayload | null => {
+const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload, why: MergeWhy): FamdPayload | null => {
   const b = base as unknown as Record<string, unknown>
   const l = local as unknown as Record<string, unknown>
   const r = remote as unknown as Record<string, unknown>
@@ -441,7 +452,10 @@ const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload
     if (value === NO_MERGE && key === 'textFields') value = mergeItemsById(b[key], l[key], r[key], ['updatedAt'])
     else if (value === NO_MERGE && key === 'textFieldTombstones') value = mergeTombstones(l[key], r[key])
     else if (value === NO_MERGE && key === 'annotations') value = mergeAnnotations(b[key], l[key], r[key])
-    if (value === NO_MERGE) return null
+    if (value === NO_MERGE) {
+      why.reason = key === 'ink' ? inkReason(l[key], r[key]) : key === 'textFields' ? 'textbox-same' : key === 'annotations' ? 'annotation-same' : 'payload-other'
+      return null
+    }
     if (value !== undefined) out[key] = value
   }
   if (!Array.isArray(out.worksheets)) out.worksheets = []
@@ -457,7 +471,9 @@ const strokesOf = (payload: FamdPayload | null) => {
  * Three-way merge of a .md/.markdown/.famd note. Inputs are the canonical sync bytes (page statistics removed).
  * Returns the merged bytes, or null when the merge is not provably lossless.
  */
-export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uint8Array): Uint8Array | null => {
+export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uint8Array, why: MergeWhy = {}): Uint8Array | null => {
+  // Overwritten on the way; what stands there when the function gives up is the reason (for the diagnostics only).
+  why.reason = 'unparsable'
   let baseText: string
   let localText: string
   let remoteText: string
@@ -478,16 +494,20 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
     // Plain Markdown on all three sides: merge the exact bytes.
     if ([baseText, localText, remoteText].some((text) => text.includes('fanotes-famd:'))) return null
     const merged = mergeTextStrict(baseText, localText, remoteText)
+    why.reason = textReason(baseText, localText, remoteText)
     return merged === null ? null : encoder.encode(merged)
   }
+  why.reason = 'payload-missing'
   if (withPayload !== 3) return null
   const markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown)
+  why.reason = textReason(pb.markdown, pl.markdown, pr.markdown)
   if (markdown === null) return null
   // v2 stores points packed (rounded); v1 keeps them as written. When the three copies are not stored the same way,
   // the same stroke would not compare equal, so all three are read as v2 stores them and the merge is saved as v2.
   const encodings = new Set([baseText, localText, remoteText].map((text) => famdEncodingForSave(text)))
   const encoding = encodings.size > 1 ? 'v2' : famdEncodingForSave(localText)
   let payloads: FamdPayload[]
+  why.reason = 'unparsable'
   try {
     payloads = encodings.size > 1
       ? [pb, pl, pr].map((item) => parseFamd(serializeFamd(item.markdown, item.payload!, 'v2')).payload!)
@@ -496,8 +516,9 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
     return null
   }
   if (payloads.some((item) => !item)) return null
-  const payload = mergePayload(payloads[0], payloads[1], payloads[2])
+  const payload = mergePayload(payloads[0], payloads[1], payloads[2], why)
   if (!payload) return null
+  why.reason = 'check-failed'
   let text: string
   try {
     text = serializeFamd(markdown, payload, encoding)

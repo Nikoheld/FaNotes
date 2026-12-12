@@ -8,6 +8,7 @@
 //   node scripts/check-editor-perf.mjs                 assert generous thresholds (skips without xvfb/dist/playwright)
 //   FANOTES_PERF_LINES=50000 FANOTES_PERF_REPORT=1     the QA size and the full numbers (for before/after)
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

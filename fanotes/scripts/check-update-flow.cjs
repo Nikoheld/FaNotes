@@ -157,6 +157,8 @@ async function main() {
     await fsp.mkdir(userData, { recursive: true })
     await fsp.writeFile(target, oldContents, { mode: 0o755 })
     const events = []
+    /** What the opt-in diagnostics would count. */
+    const outcomes = []
     const options = {
       experimentalFanoteFormat: false, autoCheckUpdates: false,
       autoDownloadUpdates: false,
@@ -177,8 +179,9 @@ async function main() {
       publicKeyPemOverride: publicPem,
       expectedKeyId: keyId,
       logger: { warn: () => undefined },
+      onOutcome: (outcome, reason) => outcomes.push(reason ? `${outcome} ${reason}` : outcome),
     })
-    const profile = { directory, userData, target, oldContents, events, options, make, argsFile: path.join(directory, 'relaunch-args.txt') }
+    const profile = { outcomes, directory, userData, target, oldContents, events, options, make, argsFile: path.join(directory, 'relaunch-args.txt') }
     profiles.push(profile)
     return profile
   }
@@ -233,6 +236,7 @@ async function main() {
       await next.start()
       assert.equal(next.getState().justUpdated?.to, TARGET)
       assert.equal(next.getState().rolledBack, null)
+      assert.deepEqual(profile.outcomes, ['downloaded', 'installed'], 'one download, one installation')
       next.stop()
       manager.stop()
     }
@@ -260,6 +264,7 @@ async function main() {
       assert.equal(retried.status, 'downloaded')
       assert.equal(retried.error, null)
       assert.equal(retried.failedPhase, null)
+      assert.deepEqual(profile.outcomes, ['failed checksum', 'downloaded'])
       manager.stop()
     }
 
@@ -315,6 +320,8 @@ async function main() {
       assert.equal(restored.getState().rolledBack?.version, TARGET)
       assert.match(restored.getState().rolledBack.message, /nicht starten/u)
       assert.equal(restored.getState().failedInstallVersion, TARGET)
+      assert.equal(profile.outcomes.length, 2, 'the rollback is counted once')
+      assert.match(profile.outcomes[1], /^failed [a-z-]+$/u)
       const afterCheck = await restored.check({ manual: true })
       assert.equal(afterCheck.status, 'available', 'Eine zurückgesetzte Version wird nicht erneut automatisch geladen.')
       const launch = await restored.applyPendingInstallOnLaunch({ prepare: false })
@@ -348,6 +355,7 @@ async function main() {
       await faulty.start()
       const faultState = faulty.getState()
       assert.equal(faultState.installedFault?.version, TARGET)
+      assert.deepEqual(profile.outcomes, ['failed installed-self-test-failed'])
       assert.match(faultState.installedFault.message, /nicht wiederhergestellt/u)
       assert.equal(faultState.rolledBack, null, 'Ohne echte Wiederherstellung darf nichts als zurückgesetzt gelten.')
       faulty.stop()

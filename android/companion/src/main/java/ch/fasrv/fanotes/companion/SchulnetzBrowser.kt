@@ -202,6 +202,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
 
     /** Seconds a load may take. A load that may run the Microsoft sign-in chain gets longer. */
     private fun budget(url: String): Long = when {
+        // A school-year answer is about 2 MB and the server needs a moment to build it.
+        url.contains("scheduler_processor") -> 30L
         url.contains("pageid=22202") -> 12L
         mayRunSignIn(url) -> SIGN_IN_LOAD_BUDGET_S
         else -> 25L

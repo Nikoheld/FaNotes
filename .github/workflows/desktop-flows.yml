@@ -18,6 +18,8 @@ on:
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
       - 'fanotes/scripts/check-sync-stop-desktop.mjs'
       - 'fanotes/scripts/check-sync-arrival-desktop.mjs'
+      - 'fanotes/scripts/check-account-sync-panel-electron.mjs'
+      - 'fanotes/scripts/lib/account-panel.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-qa-desktop-files.mjs'
       - 'fanotes/scripts/check-html-file-*.mjs'
@@ -75,6 +77,7 @@ on:
       - 'fanotes/scripts/check-hyperlinks.mjs'
       - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
       - 'fanotes/scripts/check-os-search-e2e.mjs'
+      - 'fanotes/scripts/check-hung-session-services.mjs'
       - 'fanotes/electron/os-search*.cjs'
       - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-large-pdf-perf.mjs'
@@ -429,6 +432,10 @@ jobs:
         run: npm run check:main-units
       - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)
         run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
+      - name: A D-Bus service that never answers (accessibility, keyring) does not delay the window or freeze the app
+        run: |
+          command -v dbus-run-session || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 dbus)
+          npm run check:hung-session-services
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
       - name: A missing UI language catalog keeps the app starting (German source stays)
@@ -443,3 +450,5 @@ jobs:
         run: npm run check:sync-stop-desktop || { echo "::warning::sync stop desktop check failed once; retrying"; npm run check:sync-stop-desktop; }
       - name: A file added on another device stands in the file tree within seconds, whatever its type (local fanotes-site)
         run: npm run check:sync-arrival-desktop || { echo "::warning::sync arrival desktop check failed once; retrying"; npm run check:sync-arrival-desktop; }
+      - name: Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)
+        run: npm run check:account-sync-panel || { echo "::warning::account sync panel check failed once; retrying"; npm run check:account-sync-panel; }

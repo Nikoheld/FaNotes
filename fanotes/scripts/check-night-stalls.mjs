@@ -4,6 +4,7 @@
 //   Hyprland watcher         opening Settings must not leave inotify watches behind (Linux)
 // Prints one JSON line per scenario (FANOTES_STALLS_REPORT=1 prints the numbers); budgets are generous so slow runners pass.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE). Skips when one is missing.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

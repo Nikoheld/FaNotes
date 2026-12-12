@@ -1,5 +1,6 @@
 // Shared harness for desktop flow checks: Electron under Xvfb with a temp profile, a synthetic vault,
 // playwright-core over CDP, and scripts/electron-test-stub.cjs standing in for the native dialogs.
+import './test-run.cjs'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
@@ -247,6 +248,13 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
     stop: async () => { child.kill('SIGTERM'); await sleep(300); fs.rmSync(data, { recursive: true, force: true }) },
   }
 }
+
+/**
+ * Launch argument for an app that syncs with a local server: the real sync host does not resolve. routeSyncTo starts
+ * only once the window is there, and an app that is already signed in asks before that; the real server would end the
+ * synthetic session (401). Unreachable means offline, which the app retries.
+ */
+export const NO_REAL_SYNC_HOST = `--host-resolver-rules=MAP ${SYNC_HOST} ~NOTFOUND`
 
 /** Sends every request the page makes to https://fanotes.fasrv.ch to the local site instead. */
 export const routeSyncTo = async (page, site) => {

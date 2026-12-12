@@ -1,5 +1,6 @@
 // Night QoL round "calendar & tasks": undo history, start-keeps-duration, scroll target, remembered view,
 // quick due dates, and (FANOTES_QOL_CAL_DESKTOP=1) the real Electron app.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

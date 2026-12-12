@@ -5,6 +5,7 @@
 // when the setting is off, the NSIS uninstaller hook, and a real run of the
 // generated Linux wrapper script that removes itself once the AppImage is gone.
 
+require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')

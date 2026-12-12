@@ -3,6 +3,7 @@
 // note has 220 strokes. What the user sees (the text line at the top edge and its offset) must be the same.
 // Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Set NOTE_SCROLL_SHOTS=<dir> to keep screenshots. Synthetic vaults only.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
