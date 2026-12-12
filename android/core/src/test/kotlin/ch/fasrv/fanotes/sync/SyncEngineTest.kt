@@ -3422,7 +3422,8 @@ class SyncEngineTest {
         server.beforeRequestWith = null
         a.syncNow()
         assertTrue(a.fileSyncStatus("Film/Gross.mp4") is FileSyncStatus.Done)
-        assertEquals(1, server.callCount { it.method == "PUT" && it.body?.size == hostA.read("Bio/Blatt.pdf").size + 28 }, "sent once")
+        val uploads = server.callsSince(0).filter { it.method == "PUT" }
+        assertEquals(uploads.mapNotNull { it.fileId }.distinct().size, uploads.size, "nothing is sent twice: $uploads")
         assertTrue(a.state.value.conflicts.isEmpty())
     }
 
