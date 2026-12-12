@@ -347,16 +347,18 @@ class FanoteVault {
 
   /**
    * Before a sync scan: pack the small working copies whose last edit is at least `minIdleMs` old, so the scan
-   * uploads the edit now instead of the archive from before it (and again after the idle pack).
+   * uploads the edit now instead of the archive from before it (and again after the idle pack). A copy that has waited
+   * for `maxDirtyMs` is packed even if it was just edited: someone who writes on without a pause is synced too.
    */
-  async packSettled(root, minIdleMs = 2_000) {
+  async packSettled(root, minIdleMs = 2_000, maxDirtyMs = 10_000) {
     const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return []
     const results = []
     for (const session of sessions.list()) {
       try {
         await sessions.refreshDirty(session)
-        if (!session.dirty || session.large || sessions.now() - session.lastEditAt < minIdleMs) continue
+        if (!session.dirty || session.large) continue
+        if (sessions.now() - session.lastEditAt < minIdleMs && sessions.now() - session.firstDirtyAt < maxDirtyMs) continue
         results.push({ archivePath: session.archivePath, ...(await sessions.pack(session.archivePath, { reason: 'sync' })) })
       } catch (error) {
         results.push({ archivePath: session.archivePath, error: String(error?.message || error) })

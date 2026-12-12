@@ -59,6 +59,7 @@ import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, 
 import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
+import { inkSyncDelay, inkUploadGap, isInkNote, isInkRecord } from './inkPace'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
   isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, KDF_ITERATIONS, newKdf, shouldUpgradeKdf, parseKdfMemory, rememberedKdf, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
@@ -1362,6 +1363,7 @@ export class SyncEngine {
     if (this.remoteTimer !== null) window.clearTimeout(this.remoteTimer)
     this.remoteTimer = null
     this.debounce = null
+    this.dropInkTimer()
     if (this.inFlight && this.snapshot.status === 'syncing') this.setState({ status: 'stopping' })
   }
 
@@ -1985,6 +1987,7 @@ export class SyncEngine {
     if (this.remoteTimer !== null) window.clearTimeout(this.remoteTimer)
     this.remoteTimer = null
     this.debounce = null
+    this.dropInkTimer()
     // The sign-in leaves the disk first: a restart (or a reload) while the cleanup below runs, or a step of it that
     // fails, must not bring back a session the server refuses, and with it a round of refused requests on every start.
     await this.persistSecrets(null).catch((error: unknown) => { failure = error })
@@ -2189,12 +2192,83 @@ export class SyncEngine {
 
   /** The app calls this after every local write; a short debounce batches bursts of autosaves. */
   notifyLocalChange() {
-    for (const listener of [...this.localChangeListeners]) {
-      try { listener() } catch (error) { console.error('[sync] local-change listener failed', error) }
-    }
+    this.tellLocalChange()
     if (!this.session || !this.options?.automatic()) return
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     this.debounce = window.setTimeout(() => { this.debounce = null; void this.syncNow('local-change') }, LOCAL_DEBOUNCE_MS)
+  }
+
+  private tellLocalChange() {
+    for (const listener of [...this.localChangeListeners]) {
+      try { listener() } catch (error) { console.error('[sync] local-change listener failed', error) }
+    }
+  }
+
+  /** Ink saves no cycle was started for yet: the first and the last one. */
+  private inkWaiting: { since: number; savedAt: number } | null = null
+  private inkTimer: number | null = null
+  /** When a cycle last uploaded notes, and how much (see inkPace.ts). */
+  private inkUploaded: { at: number; bytes: number } | null = null
+  private inkBytes = 0
+  /** The same for each drawing record. */
+  private readonly inkRecords = new Map<string, { at: number; bytes: number }>()
+  private cycleReason = ''
+
+  /** This drawing record went up a moment ago: it waits for a later cycle, at the latest the next regular round. */
+  private inkRecordWaits(path: string) {
+    const sent = this.cycleReason === 'manual' || !isInkRecord(path) ? undefined : this.inkRecords.get(path)
+    const age = sent ? Date.now() - sent.at : 0
+    return Boolean(sent) && age >= 0 && age < inkUploadGap(sent!.bytes)
+  }
+
+  /**
+   * Handwriting or another layer of a note was saved (the app saves it after every word). The sync waits for the pen to
+   * rest, not longer than a set time, and leaves a gap after the last upload that grows with its size (inkPace.ts).
+   */
+  notifyInkSaved() {
+    const now = Date.now()
+    this.inkWaiting = { since: this.inkWaiting?.since ?? now, savedAt: now }
+    this.armInk()
+  }
+
+  private inkDelay() {
+    return this.inkWaiting ? inkSyncDelay({ now: Date.now(), waitingSince: this.inkWaiting.since, savedAt: this.inkWaiting.savedAt, uploaded: this.inkUploaded }) : 0
+  }
+
+  private armInk() {
+    if (this.inkTimer !== null) window.clearTimeout(this.inkTimer)
+    this.inkTimer = window.setTimeout(() => {
+      this.inkTimer = null
+      if (!this.inkWaiting || this.disposed) return
+      // Counted from the end of a running upload: on a slow line a big note would otherwise go up back to back.
+      if (this.inFlight) {
+        void this.waitIdle().then(() => { if (this.inkWaiting && this.inkTimer === null && !this.disposed) this.armInk() })
+        return
+      }
+      if (this.inkDelay() > 0) {
+        this.armInk()
+        return
+      }
+      this.inkWaiting = null
+      this.tellLocalChange()
+      if (this.session && this.options?.automatic()) void this.syncNow('ink')
+    }, this.inkDelay())
+  }
+
+  private dropInkTimer() {
+    if (this.inkTimer !== null) window.clearTimeout(this.inkTimer)
+    this.inkTimer = null
+    this.inkWaiting = null
+  }
+
+  /**
+   * A `.fanote` archive was written from its working copy. A pack for a scan needs no cycle of its own while one runs:
+   * that cycle looks at the vault next. The packs that follow from writing in the note keep the pace of ink saves.
+   */
+  notifyArchivePacked(reason?: string) {
+    if (reason === 'sync' && this.inFlight) return
+    if (reason === 'sync' || reason === 'idle' || reason === 'preview') this.notifyInkSaved()
+    else this.notifyLocalChange()
   }
 
   /** The editor cleared this note on purpose. A blank file is not uploaded without it. */
@@ -2302,8 +2376,11 @@ export class SyncEngine {
       this.queued = true
       return this.waitIdle()
     }
+    this.inkBytes = 0
+    this.cycleReason = reason
     this.inFlight = trackActivity('sync', this.runCycle(reason)).finally(() => {
       this.inFlight = null
+      if (this.inkBytes) this.inkUploaded = { at: Date.now(), bytes: this.inkBytes }
       if (this.queued && !this.disposed) {
         this.queued = false
         void this.syncNow('queued')
@@ -3334,8 +3411,9 @@ export class SyncEngine {
       // An external tool can restore the modification time after it changed a file (cp -p, restore tools).
       // The status-change time still moves; the file is then read and compared by content.
       const touched = Boolean(base && entry.ctimeMs && ctimes[entry.path] && ctimes[entry.path] !== entry.ctimeMs)
-      if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs || !entry.mtimeMs || !base.sha256 || touched) changed.push(entry)
-      else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
+      if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs || !entry.mtimeMs || !base.sha256 || touched) {
+        if (!base || !this.inkRecordWaits(entry.path)) changed.push(entry)
+      } else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
     // A chunked upload of a file that is gone here (deleted, renamed, no longer synced) is dropped on the server.
@@ -3673,6 +3751,8 @@ export class SyncEngine {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
+        if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
         this.uploadRefusals.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)

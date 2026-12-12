@@ -1214,8 +1214,10 @@ export type FaNotesApi = {
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
   /** Files added, changed or removed outside FaNotes. Desktop only. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
-  /** Desktop: a .fanote archive was written (packed); sync should look at the vault. */
-  onFanoteArchiveWritten?: (callback: (change: { archivePath: string }) => void) => () => void
+  /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
+  onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
+  /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */
+  onNoteLayerSaved?: (callback: () => void) => () => void
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>

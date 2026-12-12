@@ -154,8 +154,8 @@ try {
     fs.writeFileSync(path.join(process.env.STORM_SHOTS, 'remote.famd'), tabletFiles.get('Heft.famd').bytes)
   }
 
-  // The desktop keeps drawing with the note open. An ink save does not start a cycle by itself any more (the next one is
-  // the 60 s round); the window getting the focus does, so that many cycles meet the open note.
+  // The desktop keeps drawing with the note open. Ink saves start a cycle every 10 s at most (inkPace.ts); the window
+  // getting the focus adds more, so that many cycles meet the open note.
   const mark = serverLines().length
   const started = Date.now()
   while (Date.now() - started < OPEN_SECONDS * 1000) {

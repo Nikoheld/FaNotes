@@ -37,6 +37,10 @@ on:
       - 'fanotes/src/components/MarkdownEditor.tsx'
       - 'fanotes/src/lib/outsideText.ts'
       - 'fanotes/src/lib/useExternalTabChanges.ts'
+      - 'fanotes/src/lib/sync/inkPace.ts'
+      - 'fanotes/src/lib/inkAutosave.ts'
+      - 'fanotes/electron/preload.cjs'
+      - 'fanotes/scripts/check-ink-sync-soon.mjs'
       - 'fanotes/scripts/check-typing-during-sync.mjs'
       - 'fanotes/scripts/check-sync-storm-desktop.mjs'
       - 'fanotes/src/styles.css'
@@ -65,7 +69,8 @@ jobs:
   # sync: the sync, housekeeping and profiling checks, then typing with autosave in the Markdown vault;
   # idle: typing into a .fanote note, typing and drawing in an open note that changes on another device, then the
   #   idle/use/heap stall check on the Markdown vault;
-  # convert: the stall check while the big legacy vault converts to .fanote (the longest single check).
+  # convert: how soon handwriting reaches another device, then the stall check while the big legacy vault converts to
+  #   .fanote (the longest single check).
   desktop:
     name: desktop (${{ matrix.part }})
     runs-on: ubuntu-24.04
@@ -179,6 +184,15 @@ jobs:
         if: matrix.part == 'idle'
         timeout-minutes: 14
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
+      # Strokes, text boxes, highlights, PDF ink and a book in its own window reach a second device within seconds of the
+      # last stroke, and a big note is not sent again and again while someone writes (.famd and .fanote).
+      - name: Handwriting reaches the other devices soon after the pen rests
+        if: matrix.part == 'convert'
+        timeout-minutes: 26
+        run: |
+          check() { npm run check:ink-sync-soon || { echo "::warning::ink sync check failed once; retrying"; npm run check:ink-sync-soon; }; }
+          INK_SOON_KINDS=fanote check
+          INK_SOON_KINDS=famd INK_SOON_POINTS=600 INK_SOON_PARTS=layers,rest check
       # .fanote on (the beta.5 default): the big legacy vault converts at start. No stall while it converts (idle and
       # in use), then the same idle/use/heap checks on the archive vault (release review: a 33 s stall).
       - name: No stalls while the vault converts to .fanote, none afterwards

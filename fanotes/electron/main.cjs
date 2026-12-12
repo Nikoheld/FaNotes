@@ -553,6 +553,7 @@ const IPC = Object.freeze({
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
+  noteLayerSaved: 'fanotes:note-layer-saved',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
@@ -2611,7 +2612,7 @@ function fanoteArchiveWritten(event) {
   vaultSearchIndex?.markDirty()
   if (mainWindow && !mainWindow.isDestroyed() && event?.archivePath && currentVaultPath && event.root === currentVaultPath) {
     const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
-    if (archivePath) mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath })
+    if (archivePath) mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath, ...(event.reason ? { reason: event.reason } : {}) })
   }
 }
 
@@ -4604,6 +4605,18 @@ const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entr
 
 const ipcListeners = new Map()
 
+// Saves of ink and of the layers beside a note's text. Text saves tell the sync themselves (App.tsx); these come from
+// many places and from a second window (a book on its own), so the main window hears of them from here.
+const NOTE_LAYER_IPC = new Set([IPC.saveDrawing, IPC.writePdfSidePages, IPC.writeNoteTextFields, IPC.mergeNoteTextFields, IPC.writeNoteAnnotations, IPC.saveWorksheet])
+function savesNoteLayer(channel, args) {
+  if (!NOTE_LAYER_IPC.has(channel)) return false
+  // Without changes it only reads the boxes.
+  return channel !== IPC.mergeNoteTextFields || Boolean(args[1]?.upserts?.length || args[1]?.deletes?.length)
+}
+function noteLayerSaved() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.noteLayerSaved)
+}
+
 function handle(channel, listener) {
   const mutating = mutatesVaultStructure(channel)
   const structural = STRUCTURAL_IPC.test(channel)
@@ -4617,6 +4630,7 @@ function handle(channel, listener) {
       const result = await listener(event, ...args)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
+      if (savesNoteLayer(channel, args)) noteLayerSaved()
       return result
     } catch (error) {
       writeCapture.settled(write, error ?? new Error('unknown'))

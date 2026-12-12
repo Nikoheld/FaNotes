@@ -103,6 +103,7 @@
     "check:no-periodic-stalls": "node scripts/check-no-periodic-stalls.mjs",
     "check:sync-stalls": "node scripts/check-sync-stalls.mjs",
     "check:sync-ink-stalls": "node scripts/check-sync-ink-stalls.mjs",
+    "check:ink-sync-soon": "node scripts/check-ink-sync-soon.mjs",
     "check:typing-during-sync": "node scripts/check-typing-during-sync.mjs",
     "check:sync-storm-desktop": "node scripts/check-sync-storm-desktop.mjs",
     "check:sync-note-judge": "node scripts/check-sync-note-judge.mjs",
