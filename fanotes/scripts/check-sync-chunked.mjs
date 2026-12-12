@@ -174,7 +174,8 @@ const createWire = () => {
     const method = init.method ?? 'GET'
     const headers = new Headers(init.headers)
     const tail = url.pathname.replace('/api/v1/sync', '')
-    let body = init.body
+    // Big parts are sent as a Blob.
+    let body = init.body instanceof Blob ? new Uint8Array(await init.body.arrayBuffer()) : init.body
     const size = body instanceof Uint8Array ? body.byteLength : typeof body === 'string' ? Buffer.byteLength(body) : 0
     const entry = { method, path: tail, size, chunkSha: headers.get('x-fanotes-chunk-sha256'), offset: headers.get('upload-offset') }
     wire.log.push(entry)

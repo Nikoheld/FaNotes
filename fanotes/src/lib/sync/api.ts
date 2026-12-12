@@ -199,6 +199,12 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   return failure
 }
 
+/**
+ * What goes over the wire. A big file goes as a Blob: handing `fetch` the bytes themselves copies them inside the call,
+ * which held the window for tens of milliseconds with a 6 MB note.
+ */
+const fileBody = (bytes: Uint8Array) => (bytes.byteLength < 1024 * 1024 ? bytes : new Blob([bytes as BlobPart])) as BodyInit
+
 export class SyncApi {
   /**
    * The origin is resolved per request, not at construction: the engine singleton is created while
@@ -400,7 +406,7 @@ export class SyncApi {
       session,
       transferBytes: blob.byteLength,
       headers: { 'Content-Type': 'application/octet-stream', 'If-Match': String(baseRevision), 'X-FaNotes-Meta': meta, 'X-FaNotes-Sha256': sha256 },
-      body: blob as BodyInit,
+      body: fileBody(blob),
     })
     return result.revision
   }
@@ -493,7 +499,7 @@ export class SyncApi {
       method: 'PUT',
       session,
       headers,
-      body: blob as BodyInit,
+      body: fileBody(blob),
       transferBytes: blob.byteLength,
     })
     return result.revision
@@ -536,7 +542,7 @@ export class SyncApi {
         'Content-Length': String(chunk.byteLength),
         'X-FaNotes-Chunk-Sha256': chunkSha256,
       },
-      body: chunk as BodyInit,
+      body: fileBody(chunk),
       transferBytes: chunk.byteLength,
       retry: false,
     }, async (response) => {

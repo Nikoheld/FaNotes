@@ -240,8 +240,9 @@ const run = async (kind) => {
     }))
     check('the other device\'s strokes are here', await sameOnDisk())
     // A `.fanote` is packed a while after the last key.
-    const typedOnDisk = async () => (fanote ? Buffer.from(await (await store.readFanoteFile(onDisk('Tippen.fanote'))).archive.read('note.md')).toString('utf8') : fs.readFileSync(onDisk('Tippen.md'), 'utf8')).trimEnd().endsWith(typed.trimEnd())
-    check('every typed character was saved', await until(typedOnDisk, 'typed text on disk', 60_000, 500).catch(() => false), `${typed.length} typed`)
+    const smallNote = async () => (fanote ? Buffer.from(await (await store.readFanoteFile(onDisk('Tippen.fanote'))).archive.read('note.md')).toString('utf8') : fs.readFileSync(onDisk('Tippen.md'), 'utf8'))
+    const typedIsSaved = await until(async () => (await smallNote()).trimEnd().endsWith(typed.trimEnd()), 'typed text on disk', 60_000, 500).catch(() => false)
+    check('every typed character was saved', typedIsSaved, typedIsSaved ? `${typed.length} typed` : JSON.stringify({ typed, onScreen: await editor.innerText(), onDisk: await smallNote() }))
 
     // Both devices draw on the same notes: the strokes are united.
     const tooBig = new Map()
@@ -300,7 +301,7 @@ const run = async (kind) => {
     // Measured on request, without a limit: the editor itself with the big note (open, write in it, pack, upload).
     if (process.env.SYNC_INK_OPEN) {
       const big = [...notes.keys()].at(-1)
-      await phase('open big note', async () => { await openFile(page, big.slice(0, -extension.length)); await page.locator('.cm-content').first().waitFor({ timeout: 60_000 }) }, { settle: 8000 })
+      await phase('open big note', async () => { await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: big.slice(0, -extension.length), hasNotText: 'Konflikt' }).first().click(); await page.locator('.cm-content').first().waitFor({ timeout: 60_000 }) }, { settle: 8000 })
       await phase('write in big note', async () => {
         const before = uploads()
         await page.locator('.cm-content').first().click()
