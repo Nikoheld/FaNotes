@@ -91,6 +91,7 @@ const makeDevice = async (id, name, { mergeBases = true, vaultSync, apiOptions }
       })
     }
     if (device.expired?.(url, init)) return new Response(JSON.stringify({ error: 'Die Anmeldung ist abgelaufen.' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+    if (device.holdPut && (init.method ?? 'GET') === 'PUT') await device.holdPut
     if (device.slowPut && (init.method ?? 'GET') === 'PUT') await new Promise((resolve) => setTimeout(resolve, device.slowPut))
     const response = await nodeFetch(input, init)
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
@@ -215,6 +216,63 @@ for (const crash of [0, 5]) {
       console.log(`        ${at - 1} saves, during ${[...during].join(', ')}`)
     })
   }
+}
+
+// Two callers at once: while a cycle uploads something big, the express lane fetches new small notes beside it, through the
+// same worker and the same memory of judged versions. The user makes (or changes) a note of that very name meanwhile.
+for (const crash of [0, 5]) {
+  noteWorkerOptions.crash = crash
+  await check(`a note fetched beside a big upload${crash ? ' with a worker that dies again and again' : ''}: the user's file of the same name is never replaced`, async () => {
+    const during = new Set()
+    let at = 1
+    for (; ; at += 1) {
+      assert.ok(at < 60, 'the cycle ends')
+      noteWorkerOptions.onRun = null
+      const [a, b] = await world(['Laptop', 'Tablet'])
+      guarded(a)
+      guarded(b)
+      a.put('Heft.famd', noteOf(LINES, [S1, S2]))
+      await a.sync()
+      await b.sync()
+      let release = () => undefined
+      a.holdPut = new Promise((resolve) => { release = resolve })
+      a.files.set('Film.png', { bytes: new Uint8Array(9 * 1024 * 1024).fill(at), mtimeMs: 1_700_000_900_000 })
+      a.put('Heft.famd', noteOf(with_({ 4: 'FUENF vom Laptop' }), [S1, S2, OF_A]))
+      const cycle = a.sync()
+      for (let waited = 0; !a.engine.expressOpen; waited += 5) { assert.ok(waited < 20_000, 'the big upload started'); await new Promise((resolve) => setTimeout(resolve, 5)) }
+      for (const name of ['N.famd', 'M.famd']) b.put(name, noteOf(with_({ 0: `EINS vom Tablet in ${name}` }), [S1, OF_B]))
+      await b.sync()
+      let seen = 0
+      let saved = false
+      noteWorkerOptions.onRun = (name) => {
+        seen += 1
+        if (seen !== at) return
+        a.put('N.famd', a.files.has('N.famd') ? lateSave(a.text('N.famd')) : noteOf(with_({ 8: 'NEUN spaet' }), [S2, LATE]))
+        during.add(name)
+        saved = true
+      }
+      await a.engine.expressPull()
+      noteWorkerOptions.onRun = null
+      assert.ok(a.files.has('M.famd'), 'the express lane brought the other note while the upload was still held')
+      if (saved) assert.ok([...a.files.entries()].some(([path, file]) => path.startsWith('N') && decoder.decode(file.bytes).includes('NEUN spaet')), `work ${at}: the save is still here`)
+      release()
+      await cycle
+      for (const device of [a, b, a, b]) await device.sync()
+      for (const device of [a, b]) {
+        const all = (prefix) => [...device.files.entries()].filter(([path]) => path.startsWith(prefix)).map(([, file]) => decoder.decode(file.bytes)).join('\n')
+        assert.ok(all('N').includes('EINS vom Tablet in N.famd'), `work ${at}, ${device.name}: the tablet's note`)
+        if (saved) assert.ok(all('N').includes('NEUN spaet'), `work ${at}, ${device.name}: the user's note`)
+        assert.ok(all('M').includes('EINS vom Tablet in M.famd'), `work ${at}, ${device.name}: the other note`)
+        assert.ok(all('Heft').includes('FUENF vom Laptop'), `work ${at}, ${device.name}: the note of the running cycle`)
+        assert.equal(device.files.get('Film.png')?.bytes.byteLength, 9 * 1024 * 1024)
+      }
+      a.engine.dispose()
+      b.engine.dispose()
+      if (!saved) break
+    }
+    assert.ok(at > 1, 'saves were played')
+    console.log(`        ${at - 1} saves, during ${[...during].join(', ')}`)
+  })
 }
 assert.ok(noteWorkerStats.results > 20, 'the worker did the work')
 await vite.close()

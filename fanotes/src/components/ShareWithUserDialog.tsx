@@ -55,20 +55,28 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
 
   const existing = state.shares.filter((share) => share.role === 'owner' && share.sourcePath === target.path)
 
-  const submit = async () => {
-    if (!found) return
+  // While the dialog is open, the answers of the other people show up by themselves.
+  useEffect(() => userShares.watch(), [])
+
+  const shareWith = async (username: string, withPermission: SharePermission, replaces?: string) => {
     setBusy(true)
     setError(null)
     try {
-      await userShares.share({ path: target.path, kind: target.kind, username: found.username, permission })
-      toast(`„${target.name}“ wurde mit ${found.username} geteilt.`, 'success')
-      setName('')
-      setFound(null)
+      await userShares.share({ path: target.path, kind: target.kind, username, permission: withPermission, replaces })
+      toast(`„${target.name}“ wurde mit ${username} geteilt.`, 'success')
+      return true
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Das Teilen hat nicht geklappt.')
+      return false
     } finally {
       setBusy(false)
     }
+  }
+
+  const submit = async () => {
+    if (!found || !await shareWith(found.username, permission)) return
+    setName('')
+    setFound(null)
   }
 
   const ready = signedIn && state.ready
@@ -119,8 +127,15 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                   {existing.map((share) => (
                     <li key={share.id}>
                       <span data-i18n-ignore>{share.peer}</span>
-                      <small>{share.status === 'pending' ? 'wartet auf Annahme' : share.status === 'declined' ? 'abgelehnt' : share.status === 'left' ? 'verlassen' : share.permission === 'edit' ? 'darf bearbeiten' : 'darf lesen'}</small>
-                      <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then((rotated) => { if (rotated) toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info'); else setError('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>
+                      <small>{share.status === 'pending' ? 'wartet auf Annahme' : share.status === 'declined' ? 'hat die Freigabe abgelehnt' : share.status === 'left' ? 'hat die Freigabe verlassen' : share.permission === 'edit' ? 'darf bearbeiten' : 'darf lesen'}</small>
+                      {share.status === 'declined' || share.status === 'left'
+                        ? (
+                          <>
+                            <button type="button" className="secondary-button" disabled={busy} onClick={() => void shareWith(share.peer, share.permission, share.id)}>Erneut teilen</button>
+                            <button type="button" className="secondary-button" disabled={busy} onClick={() => void userShares.remove(share.id).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Das hat nicht geklappt.'))}>Entfernen</button>
+                          </>
+                        )
+                        : <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then((rotated) => { if (rotated) toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info'); else setError('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>}
                     </li>
                   ))}
                 </ul>

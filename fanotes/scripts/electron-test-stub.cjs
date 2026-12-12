@@ -8,6 +8,9 @@ const { dialog, shell } = require('electron')
 
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }
+  // Files handed to another program or shown in the file manager: `open <path>` and `show <path>`.
+  shell.openPath = async (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `open ${target}\n`); return '' }
+  shell.showItemInFolder = (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `show ${target}\n`) }
 }
 
 const answers = () => {

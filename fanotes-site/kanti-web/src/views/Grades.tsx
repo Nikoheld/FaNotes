@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { activeCourses, courseSummaries, overallAverage, plusLabel, promotionTotals, wishFor, type CourseMark, type CourseSummary } from '../lib/grades'
+import { activeCourses, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor, type CourseMark, type CourseSummary } from '../lib/grades'
 import { courseAlias, overrideColor } from '../vault/school'
 import { useVault } from '../vault/store'
 import { VaultHint, ConfirmDelete } from '../vault/ui'
@@ -123,6 +123,7 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
   const [target, setTarget] = useState(4.5)
   const [weight, setWeight] = useState(1)
   const wish = wishFor(course, target, weight)
+  const answer = wishAnswer(course, target, weight)
   const wishTone = wish.alreadyMet ? 'success' : wish.achievable && wish.needed != null ? 'accent' : 'danger'
   const history = data.snapshot?.gradeHistory
   const removed = removedTracks(history, schoolCourse.key)
@@ -244,7 +245,7 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
             <label>{t.wishTarget}<input type="number" min={1} max={6} step={0.25} value={target} onChange={(event) => setTarget(Number(event.target.value))} /></label>
             <label>{t.wishWeight}<input type="number" min={0.25} max={4} step={0.25} value={weight} onChange={(event) => setWeight(Number(event.target.value))} /></label>
           </div>
-          <p className={`wish-result wish-${wishTone}`}><Icon name={wishTone === 'danger' ? 'warning' : 'check'} size={20} /><span>{wish.alreadyMet ? t.wishMet : wish.achievable && wish.needed != null ? t.wishNeeded(markLabel(wish.neededHalf ?? wish.needed)) : t.wishImpossible}</span></p>
+          <p className={`wish-result wish-${wishTone}`}><Icon name={wishTone === 'danger' ? 'warning' : 'check'} size={20} /><span>{wish.alreadyMet ? t.wishMet : answer ? t.wishNeeded(markLabel(answer.needed), markLabel(weight)) : t.wishImpossible}{answer?.half != null ? ` ${t.wishHalf(markLabel(answer.half), markLabel(answer.after))}` : ''}</span></p>
         </Card>
       ) : null}
       {dialog?.type === 'history' ? <HistoryDialog track={dialog.track} onClose={() => setDialog(null)} /> : null}

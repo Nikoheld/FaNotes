@@ -17,3 +17,11 @@ export const isImageDocumentPath = (path: string): boolean => isImageSourcePath(
 export const officeEngineLabel = (engine: string) => (
   engine === 'word' ? 'Microsoft Word' : engine === 'powerpoint' ? 'Microsoft PowerPoint' : engine === 'libreoffice' ? 'LibreOffice' : 'der eingebauten Umwandlung'
 )
+
+/**
+ * A vault file no part of FaNotes shows (a ZIP, a text file, a HEIC photo, a film, no extension). It stands in the file tree, because
+ * it is the user's and came from one of the devices; opening it hands it to the system (`openOutside`).
+ */
+export const isForeignFilePath = (path: string): boolean => (
+  !/\.(?:md|markdown|famd|fanote|pdf|story|html?)$/iu.test(path) && !officeKindOfPath(path) && !isImageDocumentPath(path)
+)

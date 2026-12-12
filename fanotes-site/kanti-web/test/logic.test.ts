@@ -5,7 +5,7 @@ import { allEntries, examsInLessonSlots, nextCommitment, weekRange, weekState, w
 import { createApi } from '../src/lib/api'
 import { deriveAuthKey, isPreviewLogin, kdfSupported } from '../src/lib/auth'
 import { demoSnapshot } from '../src/lib/demo'
-import { courseLabel, courseSummaries, overallAverage, plusLabel, promotionTotals, wishFor } from '../src/lib/grades'
+import { courseLabel, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor } from '../src/lib/grades'
 import { pickLanguage, STRINGS } from '../src/lib/i18n'
 import { freshChanges } from '../src/lib/notify'
 import { contrastRatio, hex, kantiPalette, mixColor, THEME_IDS } from '../src/lib/palette'
@@ -91,6 +91,18 @@ describe('grades (GradeMath.kt with the server grade math)', () => {
     const wish = wishFor(courses[0], 4.5, 1)
     expect(wish.needed).toBe(5)
     expect(wishFor(courses[0], 6, 0.25).achievable).toBe(false)
+  })
+  it('answers the Wunschnote with a mark that is enough, and the half mark only when it differs', () => {
+    const [course] = courseSummaries([grade({ id: 'a', mark: 4, weight: 1 }), grade({ id: 'b', mark: 4.25, weight: 2 })])
+    // 4.5 * 4 - 12.5 = 5.5: one number, no half mark line.
+    expect(wishAnswer(course, 4.5, 1)).toEqual({ needed: 5.5, half: null, after: null })
+    // (4.4 * 3.3 - 12.5) / 0.3 is far above 6, (4.2 * 4.5 - 12.5) / 1.5 = 4.2666…: rounded up, never 4.26.
+    expect(wishAnswer(course, 4.4, 0.3)).toBeNull()
+    const uneven = wishAnswer(course, 4.2, 1.5)
+    expect(uneven?.needed).toBe(4.27)
+    expect(uneven?.half).toBe(4.5)
+    expect(uneven?.after).toBeCloseTo(19.25 / 4.5, 9)
+    expect(wishAnswer(course, 2, 1)).toBeNull()
   })
   it('labels a course like the app', () => {
     expect(courseLabel(grade({ course: 'B-K26A', subject: 'Biologie' }))).toBe('Biologie (B-K26A)')

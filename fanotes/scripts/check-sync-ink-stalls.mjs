@@ -23,7 +23,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
-import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncProxy, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -100,7 +100,7 @@ const run = async (kind) => {
     ? (await store.core.writeFanote({ kind: 'markdown', title: 'Tippen', created: AT, modified: AT, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.md': new TextEncoder().encode('# Tippen\n\n'), 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })).bytes
     : '# Tippen\n\n')
   const site = await startSite(profile.temporary)
-  const proxy = await startSyncProxy(profile.temporary, site)
+  const front = await startSyncFront(site, profile.temporary)
   const user = `ink.${kind}.${Date.now().toString(36)}`
   const notes = new Map(SIZES.map((points) => [`Heft ${points}${extension}`, makeNote(`Heft ${points}`, points)]))
 
@@ -137,7 +137,7 @@ const run = async (kind) => {
   const onDisk = (file) => path.join(profile.vault, file)
   const uploads = () => site.output().split('\n').filter((line) => line.includes('"method":"PUT"') && line.includes('"/files/:id"') && line.includes('"status":200')).length
   const copies = () => fs.readdirSync(profile.vault).filter((name) => name.includes('(Konflikt'))
-  const app = launch(profile, proxy.electronArgs)
+  const app = launch(profile, front.args)
   let browser = null
   try {
     const connected = await connect(app)
@@ -314,7 +314,7 @@ const run = async (kind) => {
     }
   } finally {
     await stop(app, browser)
-    await proxy.stop()
+    await front.stop()
     await site.stop()
     profile.dispose()
   }

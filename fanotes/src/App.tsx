@@ -116,7 +116,7 @@ import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
-import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
+import { isForeignFilePath, isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
@@ -2291,7 +2291,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const sync = treeSyncRef.current!
     const ticket = sync.begin()
-    const nextTree = await window.fanotes.getTree()
+    const nextTree = await window.fanotes.getTree({ shown: true })
     if (session !== vaultSessionGenerationRef.current) return treeRef.current
     // A request issued after this one may already have been applied: keep that one.
     const applied = sync.accept(ticket, nextTree)
@@ -2641,6 +2641,15 @@ export default function App({ startupBootstrap }: AppProps) {
         setOfficeBusy(null)
       }
     }
+    if (isForeignFilePath(path) && window.fanotes.openOutside) {
+      // Listed because it is the user's file, not because FaNotes can show it.
+      try {
+        if (await window.fanotes.openOutside(path) === 'revealed') toast(uiFormat('FaNotes kann „{p1}“ nicht anzeigen. Die Datei ist im Dateimanager markiert.', 'FaNotes cannot show “{p1}”. The file is selected in the file manager.', { p1: fileName(path) }), 'info')
+      } catch {
+        toast('Die Datei lässt sich nicht öffnen.', 'error')
+      }
+      return false
+    }
     if (!isOpenableNotePath(path)) {
       toast('Diese Datei lässt sich nicht als Notiz öffnen.', 'info')
       return false
@@ -2929,7 +2938,7 @@ export default function App({ startupBootstrap }: AppProps) {
           const preferredStartNote = () => preferredVaultNote(loadWorkspaceMemory(data.vaultPath), launchedSettings.lastOpenNotePath)
           const loadFreshTree = async () => {
             const freshTicket = sync.begin()
-            let nextTree = await window.fanotes.getTree()
+            let nextTree = await window.fanotes.getTree({ shown: true })
             if (!alive) return
             let nextNote = chooseRestoredNote(
               preferredStartNote(),
@@ -2942,7 +2951,7 @@ export default function App({ startupBootstrap }: AppProps) {
               const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
               if (!alive) return
               const createdTicket = sync.begin()
-              nextTree = await window.fanotes.getTree()
+              nextTree = await window.fanotes.getTree({ shown: true })
               sync.accept(createdTicket, nextTree)
               nextNote = created.relativePath
             }
@@ -3023,12 +3032,12 @@ export default function App({ startupBootstrap }: AppProps) {
     setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(data.settings) })
     const onboardingSync = treeSyncRef.current!
     let onboardingTicket = onboardingSync.begin()
-    let initialTree = await window.fanotes.getTree()
+    let initialTree = await window.fanotes.getTree({ shown: true })
     let initialNote = startNoteAfterOnboarding(initialTree, firstNote)
     if (!initialNote) {
       const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
       onboardingTicket = onboardingSync.begin()
-      initialTree = await window.fanotes.getTree()
+      initialTree = await window.fanotes.getTree({ shown: true })
       initialNote = created.relativePath
     }
     onboardingSync.accept(onboardingTicket, initialTree)
@@ -3954,6 +3963,7 @@ export default function App({ startupBootstrap }: AppProps) {
           } catch { /* notifications are optional */ }
         },
         onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
+        onDeclined: (share) => syncDepsRef.current.toast(uiFormat('{p1} hat deine Freigabe „{p2}“ abgelehnt.', '{p1} declined your share “{p2}”.', { p1: share.peer, p2: share.name }), 'info'),
       })
       userShares.start()
     }

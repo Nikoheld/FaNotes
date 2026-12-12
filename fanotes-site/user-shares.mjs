@@ -146,13 +146,14 @@ const withLock = (key, task) => {
 
 // ── Push channel ────────────────────────────────────────────────────────────
 
-/** Send one event to every open stream of an account. Never throws. */
-export const pushToAccount = (accountId, type, data = {}) => {
+/** Send one event to every open stream of an account (but not to the device `except`). Never throws. */
+export const pushToAccount = (accountId, type, data = {}, except = null) => {
   const set = streams.get(accountId)
   if (!set) return 0
   const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
   let delivered = 0
   for (const stream of [...set]) {
+    if (except && stream.deviceId === except) continue
     try {
       stream.response.write(payload)
       // A client that does not read its stream: the server would buffer every event for it.
@@ -163,6 +164,30 @@ export const pushToAccount = (accountId, type, data = {}) => {
     }
   }
   return delivered
+}
+
+/**
+ * "The vault has a new revision": a hint to the account's other devices, sent after the change is in the log. It carries
+ * the revision only, no file id and no size. The first change goes out at once; more changes of the same device within
+ * VAULT_EVENT_GAP_MS become one event with the last revision, so a device that uploads 2,000 notes does not send 2,000
+ * events to every other one. Nothing is kept for an account without an open stream: a reconnect pulls anyway.
+ */
+const VAULT_EVENT_GAP_MS = 1000
+const vaultEvents = new Map()
+export const announceVaultRevision = (accountId, deviceId, revision) => {
+  const key = `${accountId}:${deviceId ?? ''}`
+  const waiting = vaultEvents.get(key)
+  if (waiting) { waiting.revision = Math.max(waiting.revision, revision); return }
+  if (!streams.has(accountId)) return
+  pushToAccount(accountId, 'vault', { rev: revision }, deviceId)
+  const entry = { revision, sent: revision }
+  vaultEvents.set(key, entry)
+  const timer = setInterval(() => {
+    if (entry.revision === entry.sent) { clearInterval(timer); vaultEvents.delete(key); return }
+    entry.sent = entry.revision
+    pushToAccount(accountId, 'vault', { rev: entry.revision }, deviceId)
+  }, VAULT_EVENT_GAP_MS)
+  timer.unref?.()
 }
 
 const closeStream = (stream) => {
@@ -218,9 +243,13 @@ const handleEvents = async ({ request, response, auth, deps }) => {
   })
   const stream = { accountId: auth.account.id, tokenHash: auth.tokenHash, deviceId: auth.deviceId, response }
   set.add(stream)
-  response.write(`retry: 5000\nevent: ready\ndata: ${JSON.stringify({ at: nowIso() })}\n\n`)
   request.on('close', () => closeStream(stream))
   response.on('close', () => closeStream(stream))
+  // The vault's revision tells a device that was away whether it missed anything. Read after the stream is registered: a
+  // change from here on is an event, one before it is in this number.
+  const rev = await deps.vaultRevision?.(auth.account.id).catch(() => null)
+  if (response.writableEnded || response.destroyed) return
+  response.write(`retry: 5000\nevent: ready\ndata: ${JSON.stringify({ at: nowIso(), ...(Number.isSafeInteger(rev) ? { rev } : {}) })}\n\n`)
   startHeartbeat(deps.loadAccountById)
 }
 

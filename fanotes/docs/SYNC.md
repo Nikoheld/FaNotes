@@ -102,8 +102,28 @@ Limits: 1 GiB per file (files above 16 MiB upload in chunks of at most 90 MiB), 
 
 The engine runs a cycle right after sign-in, 2.5 s after a local change is reported
 (`syncEngine.notifyLocalChange()` from save and tree refresh), every 60 s while automatic
-sync is on, when the window regains focus or comes back online, and on demand
-(palette → "Jetzt synchronisieren", or the button in Settings → Konto & Sync).
+sync is on, when the window regains focus or comes back online, at once when the server says that another
+device changed the vault (below), and on demand (palette → "Jetzt synchronisieren", or the button in
+Settings → Konto & Sync).
+
+**When a change reaches the other devices.** After every committed upload, delete or restore the server sends
+`event: vault` with `{"rev": N}` (the revision, nothing else) over the open `GET /events` streams of the account's
+other devices. The first change goes out at once, more of the same device within a second become one event. The
+desktop pulls about 250 ms later (later when listing the vault is slow) and skips an event whose revision it has
+already. The event starts nothing while automatic sync or cloud sync is off, or while the server asked for a pause. The
+`ready` event that opens a stream carries the revision too, so a reconnect pulls only when something was missed. A
+stream that stays silent for 100 s (the server writes every 30 s) is opened again. The 60 s poll stays as the
+fallback. An older client ignores the event, and a newer client polls an older server as before. The desktop opens the
+stream for every account, with or without a username.
+
+**Order.** A pull takes files up to 8 MB first and bigger ones last, and the app shows what is on disk while the rest
+still loads. A push sends new files up to 8 MB first, the newest in front, then changed ones, then big ones.
+
+**Express lane.** While a cycle still moves files above 8 MB, the desktop fetches small files that other devices added
+meanwhile beside it (`fetchNewSmallFiles`). On Android an added file is announced with `notifyFilesAdded` and a small one goes
+up beside a running cycle (`uploadAdded`). The lane only takes what needs no decision: a path without a base and without a file here
+(desktop), or without a base and without another version on the server (Android). Edits, deletes, data files, replaced
+archives and clashes always go through the normal cycle. The cursor does not move for the lane.
 
 1. **Pull.** Fetch `/changes` from the stored cursor. For each entry: look the id up in the
    local table; if unknown, download the blob to learn the path from its metadata. A remote
@@ -122,7 +142,9 @@ sync is on, when the window regains focus or comes back online, and on demand
 
 **Scope.** Settings → Konto & Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
-`pdf-side` pages, metadata, the per-device account statistics in `.fanotes/stats/`, see STATISTICS.md). Images and other files are attachments. Linked folders (folder locations)
+`pdf-side` pages, metadata, the per-device account statistics in `.fanotes/stats/`, see STATISTICS.md). Images and other files are attachments. Every
+synced file type stands in the desktop's file tree (`electron/tree-files.cjs`), also one FaNotes cannot open. Turned on again, the
+setting lists everything from the start, because the skip list holds only 1,000 entries. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.
@@ -282,7 +304,7 @@ run:
   `username` when there is no `@`). Up to 2026.12 both apps sent every name as `email`, so an account made on the
   desktop by username could not sign in on Android at all ("Bitte eine gültige E-Mail-Adresse angeben."). An
   account without a password (device key, desktop only) still needs a password added on the desktop first.
-- **When it runs:** right after sign-in, 2.5 s after a local change, every 60 s while the app is open, at once when
+- **When it runs:** right after sign-in, 2.5 s after a local change, at once for files the user added (`notifyFilesAdded`), every 60 s while the app is open, at once when
   the app comes back to the front and the last cycle is older than 20 s (`RESUME_SYNC_AFTER_MS`), and every 15
   minutes in the background through WorkManager while signed in (tablet: `SyncWork`, Kanti+: `NotesSyncWork`,
   both with a network constraint). Leaving the app right after an edit syncs that edit instead of dropping the
@@ -412,14 +434,20 @@ and times. Routes (all under `/api/v1/sync`, same bearer session):
 Spam control: a recipient accepts or declines the first share from anyone. People whose share the
 recipient accepted, and people the recipient shared with, are trusted and arrive already accepted. A
 blocked sender gets a normal answer and the share is recorded as declined; the recipient sees nothing.
+The owner learns that a share was declined and nothing more: a block, and every share sent after it, looks
+exactly like a decline (same status, same event, same words in the app). The owner can remove the entry or
+share again.
 A recipient with 50 pending shares from unknown senders takes no more.
 
 **Push channel.** `GET /events` is a long-lived `text/event-stream` response (nginx already runs
 `/api/v1/sync/` with `proxy_buffering off` and a 300 s read timeout; the server sends a keep-alive
-comment every 20 s and also sets `X-Accel-Buffering: no`). Events are small hints: `shares` (the list
-changed: created, accepted, permission, revoked, left) and `files` (a share has new revisions). The
+comment every 30 s and also sets `X-Accel-Buffering: no`). Events are small hints: `shares` (the list
+changed: created, accepted, declined, permission, revoked, left), `files` (a share has new revisions) and `vault`
+(`{"rev": N}`: another device of this account changed the vault; see "When a change reaches the other devices"). The
 desktop app keeps it open while it runs and reacts by fetching, so a share, an acceptance, a change or a
-revocation shows up at once; a missed event is repaired by a full listing on reconnect. Up to 4 streams
+revocation shows up at once; a missed event is repaired by a full listing on reconnect. While a list of
+shares is on screen and the channel is down (a proxy that holds back event streams), the app asks for the
+listing every 5 s; otherwise it asks every 90 s. Up to 24 streams
 per account; a stream ends when its session is signed out. A later live-collaboration feature can use
 the same channel and the per-share `seq` change feed without a format change.
 

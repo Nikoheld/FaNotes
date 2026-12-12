@@ -32,6 +32,19 @@ class NoteUploadTest {
         assertEquals("Makefile", store.importFile("", "Makefile", bytes("d"), 100))
     }
 
+    /** A Windows laptop cannot store these names, so the desktop leaves such a file out: it never arrived there. */
+    @Test
+    fun anUploadGetsANameWindowsCanStore() {
+        assertEquals("Blatt 3" to ".pdf", uploadNameParts("Blatt 3. .pdf"))
+        assertEquals("Skizze" to "", uploadNameParts("Skizze ."))
+        assertEquals("CON-" to ".txt", uploadNameParts("CON.txt"))
+        assertEquals("aux-.tar" to ".gz", uploadNameParts("aux.tar.gz"))
+        assertEquals("Console" to ".txt", uploadNameParts("Console.txt"))
+        assertEquals("Note", safeNoteName(" . . "))
+        val long = uploadNameParts("a".repeat(119) + " b.pdf").first
+        assertEquals("a".repeat(119), long)
+    }
+
     @Test
     fun aTakenNameIsNumberedCaseInsensitively() {
         val root = root()
