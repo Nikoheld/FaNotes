@@ -2071,7 +2071,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             var current = readWebSession() ?: WebSession(baseUrl(), phpSessionCookie(baseUrl(), slot), "", "")
             val context = trail.snapshot()
             val skipPages = forbiddenPagesNow()
-            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             storeCaptures(bundle)
             if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
             if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {
@@ -2091,7 +2091,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     return null
                 }
                 current = silent
-                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                // A type the lost session switched on and could not switch off is switched off by this read (state-checked).
+                val restoreAgenda = bundle?.agendaUnrestored.orEmpty()
+                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = restoreAgenda) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
                 if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
                 if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {

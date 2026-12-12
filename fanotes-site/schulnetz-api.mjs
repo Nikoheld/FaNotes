@@ -47,6 +47,7 @@ import {
   parseStartMessages,
   redactSecrets,
   schulnetzCallAllowed,
+  cleanHiddenTypes,
   stripPhpSession,
   zurichToday,
   SESSION_LOST,
@@ -572,6 +573,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     const snapshot = { ...keepServerLessons(previous, body), revision: (link.revision || 0) + 1, fetchedAt: body.fetchedAt || now().toISOString() }
     // The phone's own history is never stored with the snapshot; the server keeps its own file.
     delete snapshot.gradeHistory
+    // Agenda types the phone's read could not see; an app without the field keeps the stored value.
+    snapshot.hiddenTypes = Array.isArray(body.hiddenTypes) ? cleanHiddenTypes(body.hiddenTypes) : cleanHiddenTypes(previous)
     // The reader refuses a stored snapshot of another shape, so an upload like that would leave the account unreadable.
     if (!snapshotShapeKnown(snapshot)) fail(400, 'Der Schnappschuss ist ungültig.')
     const uploadedGrades = snapshot.grades
@@ -1572,6 +1575,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       snapshot.weekRead = seededRead
     }
     snapshot.examWeekFetched = previous?.examWeekFetched || {}
+    // The REST read does not open 22202: what a web read knew about hidden Agenda types stays.
+    snapshot.hiddenTypes = cleanHiddenTypes(previous)
     if (typeof raw.exams === 'string' && (snapshot.exams.length || raw.exams.trim() === '[]')) {
       const keys = new Set([...Object.keys(snapshot.weekFetched || {}), ...(previous?.exams || []).concat(snapshot.exams).map((event) => weekMondayKey(event.start)).filter(Boolean)])
       snapshot.examWeekFetched = { ...snapshot.examWeekFetched }
@@ -1614,10 +1619,13 @@ export const createSchulnetzRuntime = (options = {}) => {
     const skipPages = forbiddenPagesNow(link.forbiddenPages, nowMs)
     if (link.forbiddenPages && Object.keys(link.forbiddenPages).length !== skipPages.length) link.forbiddenPages = forbiddenPagesKept(link.forbiddenPages, nowMs)
     const icalShape = !gradesOnly && pageCapture.enabled === true && icalShapeDue(link.icalShapeAt, nowMs)
-    const scrape = async (session) => {
+    const scrape = async (session, restoreAgenda = []) => {
       const stored = await readSnapshotFile(accountId)
-      return pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
+      const agendaLog = []
+      const read = pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
         gradesOnly,
+        restoreAgenda,
+        agendaLog,
         skipPages,
         requestGapMs,
         icalShape,
@@ -1633,6 +1641,11 @@ export const createSchulnetzRuntime = (options = {}) => {
         today: zurichToday(now()),
         now: now().toISOString(),
       }))
+      // Agenda type toggles of this read, tokens only (agenda-toggle 0_stp on ok, … off failed).
+      // Also when the read throws, so a type left switched on is always in the log.
+      try { return await read } finally {
+        for (const line of agendaLog) log(/failed/u.test(line) ? 'warn' : 'info', `${line} ${accountId.slice(0, 8)}`)
+      }
     }
     let scraped = serverSession ? await scrape(serverSession) : { problem: 'login', problemMode: '', problemPage: '', noSession: true }
     // Only a lost session is renewed. A forbidden page, maintenance or a failed page keep the session for the next poll.
@@ -1675,7 +1688,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         cookies = renewed
       }
       await saveLink(accountId, link)
-      scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent })
+      // A type the lost session switched on and could not switch off is switched off by this read (after a state check).
+      scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent }, scraped.agendaUnrestored || [])
       if (scraped.problem === 'microsoft') {
         link.needsReauth = true
         link.lastError = 'microsoft'
@@ -1747,6 +1761,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       weekSpanStart: scraped.weekSpanStart || previous?.weekSpanStart || '',
       weekSpanEnd: scraped.weekSpanEnd || previous?.weekSpanEnd || '',
       icalFetchedAt: scraped.icalFetchedAt || previous?.icalFetchedAt || '',
+      // Agenda types hidden in schulNetz that the last full read could not see; a grade check or failed read keeps them.
+      hiddenTypes: failed || !Array.isArray(scraped.hiddenTypes) ? cleanHiddenTypes(previous) : cleanHiddenTypes(scraped.hiddenTypes),
     }
     const detectedAt = now().getTime()
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, gradeDiffBase(previous, snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { detectedAt })

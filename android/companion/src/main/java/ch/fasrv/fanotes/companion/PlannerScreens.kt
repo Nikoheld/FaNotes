@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.desk.*
+import ch.fasrv.fanotes.schulnetz.hiddenTypeNotices
 import ch.fasrv.fanotes.schulnetz.*
 import java.time.*
 import java.time.temporal.IsoFields
@@ -295,6 +296,13 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
                 }
             }
             if (!model.schoolReady) { item(key = "loading") { SkeletonRows(4) }; return@RefreshableScreenList }
+            // Types hidden in Schulnetz that the last read could not switch on for its scan: one calm hint.
+            val hiddenKinds = hiddenTypeNotices(model.snapshot.hiddenTypes)
+            if (hiddenKinds.isNotEmpty()) item(key = "hidden-types", contentType = "hidden-types") {
+                Box(Modifier.padding(top = 12.dp)) {
+                    InfoBanner(t(R.string.hidden_in_schulnetz_title), hiddenKinds.joinToString(" ") { t(hiddenTypeText(it)) }, tone = StateTone.Accent)
+                }
+            }
             if (model.planWeek) {
                 val shownDays = days.filter { model.desk.showWeekend || it.dayOfWeek.value < 6 || agenda[it].orEmpty().isNotEmpty() }
                 val current = plannerWeekIsCurrent(model.day, today)
@@ -362,6 +370,13 @@ private fun ScheduleScreen(model: CompanionModel, othersAvailable: Boolean = fal
     }
     selected?.let { AgendaDetails(model, it) { selected = null } }
     openTask?.let { TaskForm(model, it) { openTask = null } }
+}
+
+/** The planner hint sentence for one hidden Agenda type (codes from hiddenTypeNotices). */
+private fun hiddenTypeText(code: String): Int = when (code) {
+    "0_stp" -> R.string.hidden_in_schulnetz_timetable
+    "5_trm" -> R.string.hidden_in_schulnetz_events
+    else -> R.string.hidden_in_schulnetz_exams
 }
 
 /** A 40 x 48 dp header arrow (previous or next day or week). */
