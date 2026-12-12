@@ -119,12 +119,20 @@ on:
       - '!fanotes-site/*.test.mjs'
       - '.github/workflows/desktop-flows.yml'
   workflow_dispatch:
+  # release-build.yml runs this for a release commit that is not green on main yet.
+  workflow_call:
+    inputs:
+      sha:
+        description: Commit to check
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-flows-${{ github.event.pull_request.number || github.ref }}
+  # A release's run has its own group: no push to main may cancel it.
+  group: desktop-flows-${{ inputs.sha && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # Five shards run in parallel; every check starts its own app with its own temp profile, so a check runs the same in any
@@ -138,6 +146,8 @@ jobs:
         working-directory: fanotes
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -210,6 +220,8 @@ jobs:
         working-directory: fanotes
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -302,6 +314,8 @@ jobs:
         working-directory: fanotes
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -358,6 +372,8 @@ jobs:
         working-directory: fanotes
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -408,6 +424,8 @@ jobs:
         working-directory: fanotes
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22

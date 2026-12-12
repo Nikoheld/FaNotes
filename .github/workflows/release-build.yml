@@ -1,0 +1,500 @@
+name: Release build
+
+# Everything before publishing, shared by release.yml and release-dry-run.yml: the plan, the four platform builds, the
+# release checks that are not green on main yet, and one last job that says whether all of it may be published.
+# This workflow never publishes: it has no step that does, and its token can only read.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Calendar version without a leading v, as in fanotes/package.json of the commit
+        required: true
+        type: string
+      sha:
+        description: Full id of the commit to build
+        required: true
+        type: string
+      reuse_unchanged:
+        description: Betas only, reuse unchanged platform packages of earlier betas
+        type: boolean
+        default: false
+      dry_run:
+        description: Sign with throwaway keys; the result must not be published
+        type: boolean
+        default: false
+      checks:
+        description: auto (run what is not green on main, betas only), all, or none (dry run only)
+        type: string
+        default: all
+    outputs:
+      ready:
+        description: "'true' when everything is built and green"
+        value: ${{ jobs.ready.outputs.ready }}
+      platforms:
+        description: JSON, the earlier beta each reused platform comes from (empty when built)
+        value: ${{ jobs.plan.outputs.platforms }}
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  CI: 'true'
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      linux: ${{ steps.platforms.outputs.linux }}
+      windows: ${{ steps.platforms.outputs.windows }}
+      android: ${{ steps.platforms.outputs.android }}
+      companion: ${{ steps.platforms.outputs.companion }}
+      platforms: ${{ toJSON(steps.platforms.outputs) }}
+      check_flows: ${{ steps.checks.outputs.check_flows }}
+      check_updater: ${{ steps.checks.outputs.check_updater }}
+      check_windows_checks: ${{ steps.checks.outputs.check_windows_checks }}
+      check_android_checks: ${{ steps.checks.outputs.check_android_checks }}
+      check_companion_checks: ${{ steps.checks.outputs.check_companion_checks }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: The commit has this version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: test "$(node -p "require('./fanotes/package.json').version")" = "$VERSION"
+      # A stable tag pushed directly bypasses version.yml, so repeat its "Was ist neu" card check before anything is built.
+      - name: Check the cards (no drafts, card present for a stable version)
+        working-directory: fanotes
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node --experimental-strip-types scripts/check-whats-new.mjs --release
+          # Same rule as version.yml: only a version without a suffix (no beta/alpha/nightly) is a stable release.
+          if ! printf '%s' "$RELEASE_VERSION" | grep -q -- '-'; then
+            test -f "resources/whats-new/$RELEASE_VERSION.json" || { echo "Missing resources/whats-new/$RELEASE_VERSION.json for a stable release"; exit 1; }
+          fi
+      - name: Compare with published beta sources
+        id: platforms
+        if: inputs.reuse_unchanged && contains(inputs.version, '-beta.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: node fanotes/scripts/beta-platform-assets.mjs --plan "$RELEASE_SHA"
+      - name: Release checks that still have to run
+        id: checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.sha }}
+          # A stable release always runs every check on its own commit.
+          MODE: ${{ contains(inputs.version, '-beta.') && inputs.checks || 'all' }}
+        run: |
+          set -euo pipefail
+          node scripts/release/gate.mjs plan --sha "$RELEASE_SHA" --mode "$MODE" > "$RUNNER_TEMP/checks.txt"
+          cat "$RUNNER_TEMP/checks.txt" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  flows:
+    name: Desktop flows
+    needs: plan
+    if: needs.plan.outputs.check_flows == 'run'
+    uses: ./.github/workflows/desktop-flows.yml
+    with:
+      sha: ${{ inputs.sha }}
+
+  updater:
+    name: Desktop updater
+    needs: plan
+    if: needs.plan.outputs.check_updater == 'run'
+    uses: ./.github/workflows/desktop-updater.yml
+    with:
+      sha: ${{ inputs.sha }}
+
+  windows_checks:
+    name: Desktop Windows checks
+    needs: plan
+    if: needs.plan.outputs.check_windows_checks == 'run'
+    uses: ./.github/workflows/desktop-windows.yml
+    with:
+      sha: ${{ inputs.sha }}
+
+  android_checks:
+    name: Android app checks
+    needs: plan
+    if: needs.plan.outputs.check_android_checks == 'run'
+    uses: ./.github/workflows/android-app.yml
+    with:
+      sha: ${{ inputs.sha }}
+
+  companion_checks:
+    name: Kanti+ and server checks
+    needs: plan
+    if: needs.plan.outputs.check_companion_checks == 'run'
+    uses: ./.github/workflows/android-companion.yml
+    with:
+      sha: ${{ inputs.sha }}
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.linux == ''
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - name: Install AppImage tools
+        # The runner's apt mirrors sometimes fail DNS for hours. Best effort: the AppImage hardening only uses
+        # --appimage-offset/--appimage-extract, which work without FUSE, and xz is preinstalled.
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu/\?#http://archive.ubuntu.com/ubuntu/#g' /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          for attempt in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libfuse2 xz-utils; then exit 0; fi
+            echo "apt attempt $attempt failed; retrying in 20 s"; sleep 20
+          done
+          exit 1
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('fanotes/package-lock.json') }}
+          restore-keys: electron-${{ runner.os }}-
+      - name: Install dependencies
+        working-directory: fanotes
+        run: npm ci --no-audit --no-fund
+      - name: Build Linux packages
+        working-directory: fanotes
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ../scripts/release/retry-network.sh
+          retry_network npm run dist:linux:ci
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-linux
+          if-no-files-found: error
+          # The packages are compressed already.
+          compression-level: 0
+          retention-days: ${{ inputs.dry_run && 1 || 14 }}
+          path: |
+            fanotes/release/FaNotes-*-x86_64.AppImage
+            fanotes/release/FaNotes-*-x86_64.tar.gz
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == ''
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('fanotes/package-lock.json') }}
+          restore-keys: electron-${{ runner.os }}-
+      - name: Install dependencies
+        working-directory: fanotes
+        run: npm ci --no-audit --no-fund
+      - name: Build Windows packages
+        working-directory: fanotes
+        shell: bash
+        run: |
+          set -euo pipefail
+          source ../scripts/release/retry-network.sh
+          retry_network npm run dist:windows:ci
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-windows
+          if-no-files-found: error
+          # The packages are compressed already.
+          compression-level: 0
+          retention-days: ${{ inputs.dry_run && 1 || 14 }}
+          path: |
+            fanotes/release/FaNotes-Setup-*-x64.exe
+            fanotes/release/FaNotes-Portable-*-x64.exe
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == ''
+    # The sideload APK (flavor github, with the in-app updater) and the Play App Bundle share no build output, so each
+    # gets its own runner. The tests are the release checks (android_checks).
+    name: Android (${{ matrix.package }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        package: [apk, aab]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        env:
+          # Restore what the job "build" of android-app.yml saved on main. Only runs on main can write these entries.
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
+        with:
+          cache-read-only: true
+      - name: Gradle settings for CI
+        # The runner's cores and memory. A beta may take compiled classes, dex and R8 output of the same inputs from the
+        # build cache; a stable release compiles everything itself. Packaging and signing never come from it (checked
+        # after the build), and no test runs here: the release checks are separate jobs.
+        env:
+          BUILD_CACHE: ${{ contains(inputs.version, '-beta.') }}
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=$BUILD_CACHE
+          org.gradle.configuration-cache=true
+          EOF
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
+          set +o pipefail
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Build the writing mode for the app
+        # The Android writing screen loads the shared web editor from assets/writing/
+        # (git-ignored); without this step the app would ship without it.
+        working-directory: fanotes
+        shell: bash
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          source ../scripts/release/retry-network.sh
+          # The editor imports shared handwriting code from the repository root (e.g. hershey).
+          (cd .. && retry_network npm ci --no-audit --no-fund)
+          retry_network npm ci --no-audit --no-fund
+          npm run build:spelling
+          node scripts/build-android-writing.mjs
+          test -f ../android/app/src/main/assets/writing/writing.html
+      - name: Build, sign and check the Android app
+        working-directory: android
+        env:
+          PACKAGE: ${{ matrix.package }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          VERSION: ${{ inputs.version }}
+          FANOTES_ANDROID_KEYSTORE_B64: ${{ secrets.FANOTES_ANDROID_KEYSTORE_B64 }}
+          FANOTES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEYSTORE_PASSWORD }}
+          FANOTES_ANDROID_KEY_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          source ../scripts/release/retry-network.sh
+          source ../scripts/release/android-signing.sh
+          prepare_signing
+          chmod +x gradlew
+          # The versionCode comes from the version (android/README.md, "Version codes"), for both builds.
+          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$VERSION")"
+          options=(-Pfanotes.version="$VERSION" -Pfanotes.versionCode="$version_code" --stacktrace --console=plain)
+          if [ "$PACKAGE" = apk ]; then
+            retry_network ./gradlew :app:assembleGithubRelease "${options[@]}" | tee "$RUNNER_TEMP/gradle.log"
+            check_cache_use "$RUNNER_TEMP/gradle.log"
+            apk=app/build/outputs/apk/github/release/app-github-release.apk
+            check_apk "$apk" ch.fasrv.fanotes "$VERSION" "$version_code"
+            cp "$apk" "FaNotes-${VERSION}-android.apk"
+          else
+            # The sideload manifest is only read by the Play check, which compares both.
+            retry_network ./gradlew :app:bundlePlayRelease :app:processGithubReleaseMainManifest "${options[@]}" | tee "$RUNNER_TEMP/gradle.log"
+            check_cache_use "$RUNNER_TEMP/gradle.log"
+            aab=app/build/outputs/bundle/playRelease/app-play-release.aab
+            check_aab "$aab"
+            node ../fanotes/scripts/check-android-play-bundle.mjs --aab "$aab" \
+              --manifest app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml \
+              --github-manifest app/build/intermediates/merged_manifest/githubRelease/processGithubReleaseMainManifest/AndroidManifest.xml \
+              --version "$VERSION" --version-code "$version_code"
+            cp "$aab" "FaNotes-${VERSION}-android.aab"
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-android-${{ matrix.package }}
+          if-no-files-found: error
+          # An APK or App Bundle is a zip file already.
+          compression-level: 0
+          retention-days: ${{ inputs.dry_run && 1 || 14 }}
+          path: |
+            android/FaNotes-*-android.${{ matrix.package }}
+
+  android-companion:
+    needs: plan
+    if: needs.plan.outputs.companion == ''
+    name: Android Companion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        env:
+          # Restore what the job "companion" of android-companion.yml saved on main. Only runs on main can write these entries.
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB: companion
+        with:
+          cache-read-only: true
+      - name: Gradle settings for CI
+        # The runner's cores and memory. A beta may take compiled classes, dex and R8 output of the same inputs from the
+        # build cache; a stable release compiles everything itself. Packaging and signing never come from it (checked
+        # after the build), and no test runs here: the release checks are separate jobs.
+        env:
+          BUILD_CACHE: ${{ contains(inputs.version, '-beta.') }}
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=$BUILD_CACHE
+          org.gradle.configuration-cache=true
+          EOF
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
+          set +o pipefail
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Firebase config when the secret exists
+        working-directory: android
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "${GOOGLE_SERVICES_JSON}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > companion/google-services.json
+          fi
+      - name: Build, sign and check Kanti+
+        working-directory: android
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          VERSION: ${{ inputs.version }}
+          FANOTES_ANDROID_KEYSTORE_B64: ${{ secrets.FANOTES_ANDROID_KEYSTORE_B64 }}
+          FANOTES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEYSTORE_PASSWORD }}
+          FANOTES_ANDROID_KEY_PASSWORD: ${{ secrets.FANOTES_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          source ../scripts/release/retry-network.sh
+          source ../scripts/release/android-signing.sh
+          prepare_signing
+          chmod +x gradlew
+          # Play needs a higher versionCode for every upload. The code comes from
+          # the calendar version, which only moves forward.
+          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$VERSION")"
+          retry_network ./gradlew :companion:assembleRelease :companion:bundleRelease -Pfanotes.version="$VERSION" --stacktrace --console=plain | tee "$RUNNER_TEMP/gradle.log"
+          check_cache_use "$RUNNER_TEMP/gradle.log"
+          apk="companion/build/outputs/apk/release/companion-release.apk"
+          aab="companion/build/outputs/bundle/release/companion-release.aab"
+          symbols="companion/build/outputs/native-debug-symbols/release/native-debug-symbols.zip"
+          check_apk "$apk" ch.fasrv.kantiplus "$VERSION" "$version_code"
+          check_aab "$aab"
+          symbol_tables="$(unzip -Z1 "$aab" | grep -c '^BUNDLE-METADATA/com.android.tools.build.debugsymbols/.*\.so\.sym$' || true)"
+          if [ "$symbol_tables" -eq 0 ]; then
+            echo "The Kanti+ bundle has no native debug symbols." >&2
+            exit 1
+          fi
+          echo "Native symbol tables in the bundle: ${symbol_tables}"
+          cp "$apk" "Kanti-Plus-${VERSION}-android.apk"
+          cp "$aab" "Kanti-Plus-${VERSION}-android.aab"
+          cp "$symbols" "Kanti-Plus-${VERSION}-native-debug-symbols.zip"
+          # The R8 mapping de-obfuscates crash stack traces. It only names classes of this public repository.
+          mapping="companion/build/outputs/mapping/release/mapping.txt"
+          test -s "$mapping"
+          cp "$mapping" "Kanti-Plus-${VERSION}-mapping.txt"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-android-companion
+          if-no-files-found: error
+          # Speed matters more than the size of the mapping text.
+          compression-level: 0
+          retention-days: ${{ inputs.dry_run && 1 || 14 }}
+          path: |
+            android/Kanti-Plus-*-android.apk
+            android/Kanti-Plus-*-android.aab
+            android/Kanti-Plus-*-native-debug-symbols.zip
+            android/Kanti-Plus-*-mapping.txt
+
+  ready:
+    name: Everything built and green
+    needs: [plan, linux, windows, android, android-companion, flows, updater, windows_checks, android_checks, companion_checks]
+    # Always runs, so a failed, cancelled or skipped job is judged here instead of skipping silently.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.verdict.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: scripts/release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          node scripts/release/gate.mjs verdict
+          echo "ready=true" >> "$GITHUB_OUTPUT"

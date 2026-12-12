@@ -19,6 +19,9 @@ on:
 
 permissions:
   contents: write
+  # For the called release, which runs every check again for a stable version.
+  actions: read
+  pull-requests: read
 
 jobs:
   update:

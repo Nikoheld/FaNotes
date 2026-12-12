@@ -7,8 +7,8 @@
 //   node scripts/release/finish-beta.mjs --commit             finish a run that was started (or interrupted)
 //   node scripts/release/finish-beta.mjs [--run <id>]         the same without publishing anything on Play
 //
-// 1. --start only: the release checks must be green for origin/main (checks.mjs); running ones are waited for,
-//    missing ones are started, a red one stops. Then Alpha is dispatched once.
+// 1. --start only: no release check may be red on origin/main (checks.mjs). Then Alpha is dispatched once; it runs the
+//    checks that are not green yet itself and publishes only when they pass.
 // 2. Waits for the Alpha run, up to its "Verify the published release" job. A failed job stops.
 // 3. Checks every asset: complete set, SHA256SUMS against GitHub's digests and the downloaded Android files, the
 //    release key's certificate, package names, versionCodes.
@@ -27,7 +27,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { androidVersionCode } from '../../fanotes/scripts/android-version-code.mjs'
-import { CHECKS, ghApi, releaseChecks } from './checks.mjs'
+import { ghApi, releaseChecks } from './checks.mjs'
 import { APPS, PLAY_LIMIT, collectNotes, playFiles } from './notes.mjs'
 
 export const REPOSITORY = 'Nikoheld/FaNotes'
@@ -168,31 +168,11 @@ const start = async (io, state) => {
     const active = api(io, 'actions/workflows/alpha.yml/runs?per_page=10').workflow_runs.find((run) => run.status !== 'completed')
     if (active) throw new Stop(`An Alpha run is already active: ${active.html_url}. Finish it with --run ${active.id}.`)
     const sha = io.mainSha()
-    if (state.checkedSha && state.checkedSha !== sha) throw new Stop(`main moved from ${state.checkedSha.slice(0, 9)} to ${sha.slice(0, 9)} while the checks ran. Start again with --start --new.`)
-    state.checkedSha = sha
-    state.requested ??= []
-    io.save(state)
-    let last = ''
-    const deadline = io.now() + 60 * 60_000
-    for (;;) {
-      const checks = await io.checks(sha)
-      const line = Object.entries(checks).map(([name, entry]) => `${name} ${entry.state}`).join(', ')
-      if (line !== last) io.log(`Release checks for ${sha.slice(0, 9)}: ${line}`)
-      last = line
-      const red = Object.entries(checks).filter(([, entry]) => entry.state === 'red')
-      if (red.length) throw new Stop(`Not released: ${red.map(([name, entry]) => `${name} failed (${entry.url})`).join(', ')}`)
-      for (const [name, entry] of Object.entries(checks)) {
-        if (entry.state !== 'missing' || state.requested.includes(name)) continue
-        io.log(`Starting ${CHECKS[name].workflow} on main.`)
-        state.requested.push(name)
-        io.save(state)
-        io.gh('workflow', 'run', CHECKS[name].workflow, '-R', REPOSITORY, '--ref', 'main')
-      }
-      if (Object.values(checks).every((entry) => entry.state === 'green')) break
-      if (io.now() > deadline) throw new Stop(`The release checks are not finished after an hour: ${line}`)
-      await io.sleep(20_000)
-    }
-    if (io.mainSha() !== sha) throw new Stop(`main moved away from ${sha.slice(0, 9)} while the checks ran. Start again with --start --new.`)
+    const checks = await io.checks(sha)
+    io.log(`Release checks for ${sha.slice(0, 9)}: ${Object.entries(checks).map(([name, entry]) => `${name} ${entry.state}`).join(', ')}`)
+    const red = Object.entries(checks).filter(([, entry]) => entry.state === 'red')
+    if (red.length) throw new Stop(`Not released: ${red.map(([name, entry]) => `${name} failed (${entry.url})`).join(', ')}`)
+    if (!Object.values(checks).every((entry) => entry.state === 'green')) io.log('The release runs the checks that are not green next to the builds, and publishes only when they pass.')
     state.dispatchedAt = new Date(io.now()).toISOString()
     io.save(state)
     io.gh('workflow', 'run', 'alpha.yml', '-R', REPOSITORY, '--ref', 'main')
@@ -440,7 +420,7 @@ const realIo = (key, notesDir) => {
 const main = async () => {
   const has = (name) => process.argv.includes(name)
   const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? '' : process.argv[index + 1] ?? '' }
-  const known = ['--start', '--new', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
+  const known = ['--start', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
   for (const [index, value] of process.argv.slice(2).entries()) {
     if (value.startsWith('--') ? !known.includes(value) : !['--run', '--notes-dir', '--work'].includes(process.argv[index + 1])) throw new Stop(`Unknown option: ${value}`)
   }
@@ -452,8 +432,8 @@ const main = async () => {
   if (!key && fs.existsSync(current)) key = fs.readFileSync(current, 'utf8').trim()
   const read = (name) => { try { return JSON.parse(fs.readFileSync(path.join(HOST.work, name, 'state.json'), 'utf8')) } catch { return null } }
   let state = key ? read(key) : null
-  // --start continues an unfinished release; a finished one, or --new before Alpha was dispatched, begins a new one.
-  if (has('--start') && (!state || state.done || (has('--new') && !state.dispatchedAt))) { key = `start-${Date.now()}`; state = {} }
+  // --start continues an unfinished release; after a finished one, or before Alpha was dispatched, it begins a new one.
+  if (has('--start') && (!state || state.done || (!state.dispatchedAt && !state.runId))) { key = `start-${Date.now()}`; state = {} }
   if (!key) throw new Stop('There is no release to finish. Use --run <id>, or --start to start one.')
   state ??= argument('--run') ? { runId: Number(argument('--run')) } : {}
   if (state.done && !argument('--run')) {
