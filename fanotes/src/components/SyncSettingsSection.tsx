@@ -126,6 +126,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
   const shownPage = useRef<SyncPage>('overview')
   const shownSignedIn = useRef(Boolean(syncState.account))
   const signedIn = Boolean(syncState.account)
+  useEffect(() => (page === 'shares' ? userShares.watch() : undefined), [page])
   const unavailable = syncState.status === 'unavailable'
 
   // A name claimed for the public page before accounts owned usernames becomes this device's own name.
@@ -393,11 +394,13 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <div key={share.id} className="setting-row">
                   <div className="setting-copy">
                     <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiFormat('an {p1}', 'to {p1}', { p1: share.peer }) : uiFormat('von {p1}', 'from {p1}', { p1: share.peer })}</span>
-                    <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? ` · ${share.problem}` : ''}</small>
+                    <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Hat die Freigabe abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? ` · ${share.problem}` : ''}</small>
                   </div>
                   <div className="setting-control">
                     {share.role === 'owner' && share.status !== 'declined' && share.status !== 'left' && <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`perm-${share.id}`, () => userShares.setPermission(share.id, share.permission === 'edit' ? 'read' : 'edit'))}>{share.permission === 'edit' ? 'Nur lesen' : 'Bearbeiten erlauben'}</button>}
-                    <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`share-${share.id}`, () => userShares.remove(share.id).then((rotated) => { if (!rotated) throw new Error('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }), share.role === 'owner' ? 'Freigabe widerrufen. Der Zugriff ist sofort weg.' : 'Freigabe verlassen.')}>{share.role === 'owner' ? 'Widerrufen' : 'Verlassen'}</button>
+                    {share.role === 'owner' && (share.status === 'declined' || share.status === 'left')
+                      ? <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`share-${share.id}`, () => userShares.remove(share.id).then(() => undefined), 'Eintrag entfernt.')}>Entfernen</button>
+                      : <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`share-${share.id}`, () => userShares.remove(share.id).then((rotated) => { if (!rotated) throw new Error('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }), share.role === 'owner' ? 'Freigabe widerrufen. Der Zugriff ist sofort weg.' : 'Freigabe verlassen.')}>{share.role === 'owner' ? 'Widerrufen' : 'Verlassen'}</button>}
                   </div>
                 </div>
               ))}

@@ -15,6 +15,8 @@ const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
 globalThis.window = Object.assign(Object.create(null), {
   setTimeout: (...args) => setTimeout(...args),
   clearTimeout: (...args) => clearTimeout(...args),
+  setInterval: (...args) => setInterval(...args),
+  clearInterval: (...args) => clearInterval(...args),
   addEventListener: () => undefined,
   removeEventListener: () => undefined,
   fanotes: { platform: 'test' },
@@ -109,10 +111,11 @@ const createDevice = (name, hostOptions) => {
     onApplied: () => undefined,
   })
   const shares = new UserShareManager(engine, new SyncApi(ORIGIN))
-  const events = { incoming: [], gone: [], applied: [] }
+  const events = { incoming: [], gone: [], applied: [], declined: [] }
   shares.attach(host, {
     onIncoming: (share) => events.incoming.push(share),
     onGone: (share, why) => events.gone.push({ share, why }),
+    onDeclined: (share) => events.declined.push(share),
     onApplied: (change) => events.applied.push(change),
   })
   const device = { name, host, settings, engine, shares, events }
@@ -354,6 +357,38 @@ try {
   assert.equal(ben.events.incoming.length, noticed)
   await ben.shares.unblock('Cleo_Spam')
   assert.deepEqual(ben.shares.getState().blocked, [])
+
+  // ── The owner sees an answer by herself, also without the push channel ──
+  {
+    const sent = () => cleo.shares.getState().shares.filter((share) => share.role === 'owner')
+    assert.deepEqual(cleo.events.declined.map((share) => [share.name, share.peer]), [['Werbung', 'Ben.K']], 'one notice for the request Ben answered, none for the one the block refused')
+    for (const share of sent()) await cleo.shares.remove(share.id)
+    const id = await cleo.shares.share({ path: 'Werbung.md', kind: 'note', username: 'Ben.K', permission: 'edit' })
+    assert.equal(sent()[0].status, 'pending')
+    // A proxy that holds back event streams: the request to /events never gets an answer, everything else works.
+    cleo.shares.dispose()
+    const openEvents = cleo.shares.api.openEvents
+    cleo.shares.api.openEvents = (_session, signal) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(new Error('aborted'))) })
+    cleo.shares.start()
+    await until(() => sent().length === 1, 'sender is back')
+    const stopWatching = cleo.shares.watch()
+    await until(() => ben.shares.getState().pending.length === 1, 'Ben is asked')
+    await ben.shares.respond(id, false)
+    await until(() => sent()[0].status === 'declined', 'an open list shows the decline without the push channel', 8000)
+    assert.equal(cleo.shares.getState().live, false)
+    assert.equal(cleo.events.declined.length, 2)
+    // Sharing again takes the place of the declined entry and keeps its permission; Ben is asked again.
+    const again = await cleo.shares.share({ path: 'Werbung.md', kind: 'note', username: 'Ben.K', permission: sent()[0].permission, replaces: id })
+    assert.deepEqual(sent().map((share) => [share.id, share.status, share.permission]), [[again, 'pending', 'edit']])
+    await until(() => ben.shares.getState().pending[0]?.id === again, 'Ben is asked again')
+    await cleo.shares.remove(again)
+    await until(() => ben.shares.getState().pending.length === 0, 'the withdrawn request is gone')
+    stopWatching()
+    cleo.shares.dispose()
+    cleo.shares.api.openEvents = openEvents
+    cleo.shares.start()
+    await until(() => cleo.shares.getState().live, 'push channel is back')
+  }
 
   // ── Existing accounts keep working and can opt in to sharing ──────────
   const old = createDevice('old-laptop')
