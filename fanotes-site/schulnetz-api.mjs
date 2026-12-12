@@ -47,6 +47,9 @@ import {
   parseStartMessages,
   redactSecrets,
   schulnetzCallAllowed,
+  cleanHiddenTypes,
+  agendaPendingKept,
+  agendaPendingWith,
   stripPhpSession,
   zurichToday,
   SESSION_LOST,
@@ -501,6 +504,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       // The phone that repairs a lost sign-in already knows about it: no second "sign in again" push
       // if these cookies do not work on the server either. A working read clears the flag.
       loginPushSent: existing?.needsReauth === true && existing?.loginPushSent === true,
+      // A type the server switched on for a read and could not switch off before the sign-in ended: still to do.
+      ...(existing?.baseUrl === baseUrl && plainObject(existing?.agendaPending) ? { agendaPending: existing.agendaPending } : {}),
       // Same for the silent asks: cookies that fail on the server too do not restart them at the shortest gap.
       ...(existing?.needsReauth === true && existing?.healAskedAt ? { healAskedAt: existing.healAskedAt, healAsks: Math.floor(Number(existing.healAsks) || 0) } : {}),
       settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
@@ -581,6 +586,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     const snapshot = { ...keepServerLessons(previous, body), revision: (link.revision || 0) + 1, fetchedAt: body.fetchedAt || now().toISOString() }
     // The phone's own history is never stored with the snapshot; the server keeps its own file.
     delete snapshot.gradeHistory
+    // Agenda types the phone's read could not see; an app without the field keeps the stored value.
+    snapshot.hiddenTypes = Array.isArray(body.hiddenTypes) ? cleanHiddenTypes(body.hiddenTypes) : cleanHiddenTypes(previous)
     // The reader refuses a stored snapshot of another shape, so an upload like that would leave the account unreadable.
     if (!snapshotShapeKnown(snapshot)) fail(400, 'Der Schnappschuss ist ungültig.')
     const uploadedGrades = snapshot.grades
@@ -810,6 +817,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     else if (targetLink && guestLink) {
       await unionLedger(faAccountId, guestId)
       targetLink.fcmTokens = unionFcmTokens(targetLink, guestLink)
+      // The guest's reads stop here: a type they left switched on is this link's to switch off.
+      if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
       await saveLink(faAccountId, targetLink)
     }
     await copyCommuteFiles(guestId, faAccountId)
@@ -837,6 +846,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (guestLink) {
         guestLink.fcmTokens = isValidFcmToken(fcmToken) ? [fcmToken] : []
         guestLink.loginPushSent = false
+        // The FaNotes link keeps its own pending Agenda types; two readers must not both switch them back.
+        delete guestLink.agendaPending
         if (guestLink.mode === 'web') {
           // Microsoft cookies can open a fresh PHP session. Sharing the
           // FaNotes PHPSESSID would let one poll invalidate the other.
@@ -1582,6 +1593,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       snapshot.weekRead = seededRead
     }
     snapshot.examWeekFetched = previous?.examWeekFetched || {}
+    // The REST read does not open 22202: what a web read knew about hidden Agenda types stays.
+    snapshot.hiddenTypes = cleanHiddenTypes(previous)
     if (typeof raw.exams === 'string' && (snapshot.exams.length || raw.exams.trim() === '[]')) {
       const keys = new Set([...Object.keys(snapshot.weekFetched || {}), ...(previous?.exams || []).concat(snapshot.exams).map((event) => weekMondayKey(event.start)).filter(Boolean)])
       snapshot.examWeekFetched = { ...snapshot.examWeekFetched }
@@ -1627,10 +1640,33 @@ export const createSchulnetzRuntime = (options = {}) => {
     // Asked before every request: a pull-to-refresh that waits behind this account's background read speeds it up.
     const firstRead = !link.lastPollAt
     const gap = () => (gradesOnly || firstRead || readingNow.has(accountId) ? quickGapMs : requestGapMs)
+    // Agenda types a read switched on and has not seen off again (agendaPendingKept). Every save of this poll writes the
+    // same [link], and every other writer waits for the account's turn, so no save drops or brings back an entry.
+    const pendingAgenda = agendaPendingKept(link.agendaPending, nowMs)
+    for (const code of Object.keys(link.agendaPending || {})) {
+      if (!pendingAgenda[code]) log('warn', `agenda-toggle ${String(code).replace(/[^a-z0-9_]/gu, '').slice(0, 8)} pending expired ${accountId.slice(0, 8)}`)
+    }
+    const setPendingAgenda = (value) => {
+      if (value && Object.keys(value).length) link.agendaPending = value
+      else delete link.agendaPending
+    }
+    setPendingAgenda(pendingAgenda)
+    const agendaPending = async (codes) => {
+      const before = link.agendaPending
+      setPendingAgenda(agendaPendingWith(before, codes, now().getTime()))
+      try { await saveLink(accountId, link) } catch (error) {
+        setPendingAgenda(before)
+        throw error
+      }
+    }
     const scrape = async (session) => {
       const stored = await readSnapshotFile(accountId)
-      return pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
+      const agendaLog = []
+      const read = pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
         gradesOnly,
+        restoreAgenda: Object.keys(link.agendaPending || {}),
+        agendaPending,
+        agendaLog,
         skipPages,
         requestGapMs: gap,
         icalShape,
@@ -1646,6 +1682,11 @@ export const createSchulnetzRuntime = (options = {}) => {
         today: zurichToday(now()),
         now: now().toISOString(),
       }))
+      // Agenda type toggles of this read, tokens only (agenda-toggle 0_stp on ok, … off failed).
+      // Also when the read throws, so a type left switched on is always in the log.
+      try { return await read } finally {
+        for (const line of agendaLog) log(/failed/u.test(line) ? 'warn' : 'info', `${line} ${accountId.slice(0, 8)}`)
+      }
     }
     if (!serverSession && skipPages.includes('1')) {
       // Every sign-in opens the start page, and the school refused it twice in a row: nothing is asked until the
@@ -1795,6 +1836,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       weekSpanStart: scraped.weekSpanStart || previous?.weekSpanStart || '',
       weekSpanEnd: scraped.weekSpanEnd || previous?.weekSpanEnd || '',
       icalFetchedAt: scraped.icalFetchedAt || previous?.icalFetchedAt || '',
+      // Agenda types hidden in schulNetz that the last full read could not see; a grade check or failed read keeps them.
+      hiddenTypes: failed || !Array.isArray(scraped.hiddenTypes) ? cleanHiddenTypes(previous) : cleanHiddenTypes(scraped.hiddenTypes),
     }
     const detectedAt = now().getTime()
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, gradeDiffBase(previous, snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { detectedAt })
@@ -1810,9 +1853,10 @@ export const createSchulnetzRuntime = (options = {}) => {
         link.serverSession = sealToken(material, JSON.stringify({ php: serverSession.php, id: serverSession.id, transid: scraped.transid }))
       }
       if (scraped.sessionEnded) {
-        // The optional iCal capture ended the session after everything was read: the next poll opens a new one.
+        // The optional iCal capture, or a type switched back by a grade check, ended the session after everything was
+        // read: the next poll opens a new one.
         link.serverSession = null
-        log('info', `Sitzung nach iCal-Form beendet ${accountId.slice(0, 8)} grund=${scraped.sessionEnded}`)
+        log('info', `Sitzung nach dem Lesen beendet ${accountId.slice(0, 8)} grund=${scraped.sessionEnded}`)
       }
       link.lastError = ''
       link.needsReauth = false

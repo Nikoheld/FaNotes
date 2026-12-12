@@ -47,6 +47,28 @@ class SlotPrefs(private val base: SharedPreferences, val slot: String) {
     }
 }
 
+/**
+ * The Agenda types a read of this connection switched on in schulNetz and has not seen off again. Written to disk
+ * before the toggle is sent (commit, not apply), so a read that Android kills half way is finished by the next one.
+ */
+class AgendaPendingStore(private val prefs: SlotPrefs, private val now: () -> Long = System::currentTimeMillis) {
+    private fun stored() = prefs.getString(CompanionGraph.AGENDA_PENDING_PREF, "").orEmpty()
+
+    fun codes(): Set<String> = ch.fasrv.fanotes.schulnetz.agendaPendingKept(stored(), now()).keys
+
+    /** Replaces the list by [codes]; true once it is on disk. A refused write also leaves the list in memory as it was. */
+    fun store(codes: Set<String>): Boolean {
+        val before = stored()
+        if (put(ch.fasrv.fanotes.schulnetz.agendaPendingText(before, codes, now())).commit()) return true
+        put(before).apply()
+        return false
+    }
+
+    private fun put(text: String) = prefs.edit().run {
+        if (text.isEmpty()) remove(CompanionGraph.AGENDA_PENDING_PREF) else putString(CompanionGraph.AGENDA_PENDING_PREF, text)
+    }
+}
+
 /** A file of a connection's slot; the folders are created on demand. */
 fun slotFile(context: Context, slot: String, name: String): File =
     File(context.filesDir, slotFileName(slot, name)).also { it.parentFile?.mkdirs() }

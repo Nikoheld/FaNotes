@@ -1332,6 +1332,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val FORBIDDEN_PAGES_PREF = "schulnetz-forbidden-pages"
         /** Refusals in a row of the start and grades pages (pageRefused). */
         const val PAGE_REFUSALS_PREF = "schulnetz-page-refusals"
+        /** Agenda types a read switched on and has not seen off again (AgendaPendingStore). */
+        const val AGENDA_PENDING_PREF = "schulnetz-agenda-pending"
         private const val EXIT_SEEN = "schulnetz-exit-seen"
 
         private fun exitReasonToken(reason: Int): String = when (reason) {
@@ -1395,6 +1397,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val slot: String = initial.slot
         val id: String get() = connection.id
         private val prefs = SlotPrefs(globalPrefs, initial.slot)
+        private val agendaPending = AgendaPendingStore(prefs)
         val snapshot = MutableStateFlow(SchulnetzSnapshot())
         val link = MutableStateFlow(SchulnetzLinkState())
         val alerts: AlertScope get() = alertScopeOf(this)
@@ -2078,7 +2081,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 schulnetzLog.info("refresh skipped reason=start-page-refused lockHeld=true")
                 return null
             }
-            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             storeCaptures(bundle)
             notePagesRead(bundle)
             if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
@@ -2099,7 +2102,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     return null
                 }
                 current = silent
-                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
                 notePagesRead(bundle)
                 if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
@@ -2861,6 +2864,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 .remove("push-server")
                 .remove("school-linked")
                 .remove("change-cursor")
+                .remove(AGENDA_PENDING_PREF)
                 .apply()
             signedOut = false
             snapshotFile(context, slot).delete()
@@ -2881,7 +2885,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         fun schoolDisconnected(): Boolean = prefs.getBoolean("school-disconnected", false)
 
         fun disconnectSchool() {
-            prefs.edit().putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").apply()
+            prefs.edit().putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
             signedOut = true
             clearLocalLink()
             CompanionAlerts.retireLegacyPush(context)

@@ -97,6 +97,12 @@ import ch.fasrv.fanotes.schulnetz.schulnetzCallAllowed
 import ch.fasrv.fanotes.schulnetz.sessionProblemText
 import ch.fasrv.fanotes.schulnetz.toNormalizedJson
 import ch.fasrv.fanotes.schulnetz.webReadAllowed
+import ch.fasrv.fanotes.schulnetz.AGENDA_TOGGLE_CODES
+import ch.fasrv.fanotes.schulnetz.AgendaToggleState
+import ch.fasrv.fanotes.schulnetz.agendaPlanPage
+import ch.fasrv.fanotes.schulnetz.agendaToggleAllowed
+import ch.fasrv.fanotes.schulnetz.agendaToggleState
+import ch.fasrv.fanotes.schulnetz.agendaToggleUrl
 import ch.fasrv.fanotes.sync.SYNC_ORIGIN
 import ch.fasrv.fanotes.sync.SyncSession
 import android.os.Looper
@@ -145,6 +151,8 @@ data class WebBundle(
     val captures: Map<String, String> = emptyMap(),
     /** The page schulNetz refused in this read (loginto mode 1/6); it is left out of reads for a while. */
     val forbiddenPage: String? = null,
+    /** Agenda types still switched on by a read; they are stored (agendaPending) and the next read switches them off. */
+    val agendaUnrestored: Set<String> = emptySet(),
     /** The pages this read opened, also when a later one failed. */
     val pagesRead: Set<String> = emptySet(),
 )
@@ -343,6 +351,19 @@ class SchulnetzClient(
         fetchedNow: String = java.time.Instant.now().toString(),
         /** Pages schulNetz refused (loginto mode 1/6, logged by the school): left out of this read. */
         skipPages: Set<String> = emptySet(),
+        /**
+         * Sends one Agenda type toggle of page 22202 (SchulnetzBrowser.toggle). Null: hidden types are never switched
+         * on, their data is kept. Only [agendaToggleAllowed] URLs reach it, never through [loader].
+         */
+        toggler: ((String) -> LoadedPage)? = null,
+        /** Types an earlier read of this refresh switched on and could not switch off (its session was lost). */
+        restoreAgenda: Set<String> = emptySet(),
+        /**
+         * Stores the Agenda types that are switched on or about to be, before each switch and after each one seen off.
+         * True once it is on disk. Without it, or when it fails, nothing is switched on: a read killed half way would
+         * leave the type on for good.
+         */
+        agendaPending: ((Set<String>) -> Boolean)? = null,
     ): WebBundle {
         val root = baseUrl.trimEnd('/')
         var id = session.id
@@ -536,42 +557,212 @@ class SchulnetzClient(
         val examStamps = previous?.examWeekFetched.orEmpty().toMutableMap()
         val examEmpty = mutableListOf<String>()
         var examSchedulerAnswered = false
+        /** The timetable is hidden in schulNetz and was not switched on: no lesson week is read, replaced or stamped. */
+        var lessonsUnread = false
+        /** Hidden types this read could not see; null when this read does not decide them (the stored value stays). */
+        var hiddenRead: List<String>? = null
+        // Types switched on and not yet seen off again, by this read or an earlier one: the caller's stored list.
+        val pending = AGENDA_TOGGLE_CODES.filterTo(linkedSetOf()) { it in restoreAgenda }
+        // A toggle without an answer may take effect any time later: its type stays stored for the next read's look.
+        val lateToggles = mutableSetOf<String>()
+        // Types seen off on a 22202 page opened after the first lesson week, before this read switched anything back:
+        // another reader (the server) hid them meanwhile.
+        var hiddenMeanwhile = emptyList<String>()
+        var looked = false
+        var rechecked = false
+        var switchedBack = false
+        /** One plain look at 22202 for [hiddenMeanwhile]; null when this read has no usable page. */
+        var lookAgain: (() -> Unit)? = null
         if (canFetch && !callerMain) {
             // Schulnetz mints a new transid with every page and prints it into that page's links and
             // its own scheduler call (loadStundenplanReal). The scheduler answers only with that fresh
             // transid; the one in the request URL returns an empty <data></data>. So open each page
             // again right before its weeks and use the transid it printed: first Stundenplan, then
             // Prüfungsplan, each with its own.
+            // The most recently loaded 22202 page: every type toggle takes its link from it, after a state check there.
+            var latestPlan = if (agendaPlanPage(planHtml)) planHtml else ""
             fun reopen(pageId: String, label: String): String {
                 val body = get(pageUrl(root, pageId, id, transid), label, pageId)
+                if (pageId == "22202") latestPlan = if (agendaPlanPage(body)) body else ""
                 val printed = schedulerTransid(body, pageId)
                 // Source only, never the value.
                 trace("scheduler transid page=$pageId source=${if (printed != null) "page-scheduler" else "session"} $context")
                 return printed ?: transid
             }
+            /** A plain read of 22202 through the general guard: the latest page for a state check. */
+            fun reloadPlan(): Boolean {
+                val body = get(pageUrl(root, "22202", id, transid), "stundenplan-typen", "22202")
+                latestPlan = if (agendaPlanPage(body)) body else ""
+                return latestPlan.isNotEmpty()
+            }
+            fun sessionUsable() = oauthPage == null && !sawSessionProblem
+            /**
+             * The only request of a read that changes something in schulNetz: one Agenda type toggle of 22202 (its GET
+             * flips a stored per-user preference). Never through [get]: only a URL [agendaToggleAllowed] accepts for
+             * [page] and this session, one attempt, no retry here. Returns (sent, the 22202 page it answered with or "").
+             */
+            fun sendToggle(url: String, page: String): Pair<Boolean, String> {
+                val send = toggler ?: return false to ""
+                if (!agendaToggleAllowed(url, page, id, root)) {
+                    trace("blocked agenda-toggle $context")
+                    return false to ""
+                }
+                trace("request agenda-toggle page=22202 $context")
+                val code = AGENDA_TOGGLE_CODES.first { url.endsWith("eventtype=$it") || url.contains("eventtype=$it&") }
+                val loaded = try {
+                    send(url)
+                } catch (error: Exception) {
+                    lateToggles += code
+                    trace("exception agenda-toggle ${error.javaClass.simpleName} $context")
+                    return true to ""
+                }
+                if (loaded.status == 0) lateToggles += code
+                val planPage = loaded.error == null && loaded.status in 200..299 &&
+                    classifySchulnetzPage(loaded.finalUrl.ifBlank { url }, loaded.body).problem == SessionProblem.NONE && agendaPlanPage(loaded.body)
+                trace("result agenda-toggle status=${loaded.status} plan=$planPage bytes=${loaded.body.length} $context")
+                if (!planPage) return true to ""
+                adopt(loaded)
+                return true to loaded.body
+            }
+            fun savePending(): Boolean = agendaPending != null && runCatching { agendaPending(pending.toSet()) }.getOrDefault(false)
+            /** [code] was seen off on a 22202 page. If storing that fails, the next read sees it off again and clears it. */
+            fun settled(code: String) {
+                if (code in lateToggles || !pending.remove(code)) return
+                if (!savePending()) trace("agenda-toggle $code pending save failed $context")
+            }
+            fun lookForHidden() {
+                looked = true
+                hiddenMeanwhile = AGENDA_TOGGLE_CODES.filter { agendaToggleState(latestPlan, it) == AgendaToggleState.OFF }
+            }
+            lookAgain = { if (sessionUsable() && runCatching { reloadPlan() }.getOrDefault(false)) lookForHidden() }
             // The timetable page was the last page opened, so the transid it printed is still the fresh one.
             val printed = schedulerTransid(planHtml, "22202")
             trace("scheduler transid page=22202 source=${if (printed != null) "page-scheduler" else "session"} $context")
-            val lessonTransid = if (plan.fetch.isNotEmpty()) printed ?: reopen("22202", "stundenplan-wochen") else transid
-            for (monday in plan.fetch) {
-                if (oauthPage != null || sawSessionProblem || parseFailed) break
-                val max = monday.plusDays(7)
-                val curr = if (monday == weekMonday(today)) today.toString() else monday.toString()
-                val lessonBody = get(schedulerUrl(root, id, lessonTransid, curr, monday.toString(), max.toString()), "scheduler", "scheduler")
-                val parsedWeek = if (schedulerWeekLoaded(lessonBody)) offMain("scheduler-xml") { parseSchedulerXml(lessonBody) } else emptyList()
-                // Only lessons inside the requested week answer for it. An answer for another week
-                // must not empty this one; the week then stays unread and is asked again.
-                val lessonParsed = parsedWeek?.filter { weekMondayKey(it.start) == monday.toString() }
-                val outside = (parsedWeek?.size ?: 0) - (lessonParsed?.size ?: 0)
-                // Shape only, no content: shows in the diagnostic log why a week has no lessons.
-                trace("scheduler week=$monday bytes=${lessonBody.length} loaded=${schedulerWeekLoaded(lessonBody)} usable=${schedulerBodyUsable(lessonBody)} lessons=${lessonParsed?.size ?: -1} outside=$outside $context")
-                if (lessonParsed == null) break
-                if (lessonParsed.isEmpty() && outside > 0) continue
-                if (lessonParsed.isNotEmpty()) { lessonWeeks[monday] = lessonParsed; schedulerGaveLessons = true }
-                else if (schedulerBodyUsable(lessonBody) && !schedulerWeekLoaded(lessonBody)) {
-                    if (monday != weekMonday(today)) checkedEmpty += monday else currentEmptyUsable = true
+            var lessonTransid = if (plan.fetch.isNotEmpty()) printed ?: reopen("22202", "stundenplan-wochen") else transid
+            // Types hidden in schulNetz: switched on for the scan (in AGENDA_TOGGLE_CODES order, each link from the latest
+            // 22202 page after a state check there) and back off afterwards. A type that could not be switched on is
+            // "unread hidden": its stored data is kept and the planner says why.
+            val hiddenAtStart = AGENDA_TOGGLE_CODES.filter { agendaToggleState(latestPlan, it) == AgendaToggleState.OFF }
+            val mayToggle = toggler != null && agendaPending != null && plan.fetch.isNotEmpty() && sessionUsable()
+            for (code in pending.toList()) if (agendaToggleState(latestPlan, code) == AgendaToggleState.OFF) settled(code)
+            val unreadHidden = if (mayToggle) linkedSetOf() else hiddenAtStart.toCollection(linkedSetOf())
+            var stopped = false
+            var toggled = false
+            val storedLessonWeeks = previous?.events.orEmpty().filter { it.isLesson() }.mapNotNullTo(HashSet()) { weekMondayKey(it.start) }
+            // The switching itself is inside the try: whatever fails after the first toggle, the restore runs.
+            try {
+                for (code in if (mayToggle) hiddenAtStart else emptyList()) {
+                    if (stopped || !sessionUsable()) { unreadHidden += code; continue }
+                    // A type shown meanwhile is not flipped.
+                    if (agendaToggleState(latestPlan, code) == AgendaToggleState.ON) continue
+                    val url = if (agendaToggleState(latestPlan, code) == AgendaToggleState.OFF) agendaToggleUrl(latestPlan, code, root, id) else null
+                    if (url != null) {
+                        // Stored first: whatever happens to this process from here on, a later read switches the type off again.
+                        pending += code
+                        if (!savePending()) {
+                            pending -= code
+                            unreadHidden += code
+                            stopped = true
+                            trace("agenda-toggle $code on skipped pending save failed $context")
+                            continue
+                        }
+                    }
+                    val (sent, page) = if (url != null) sendToggle(url, latestPlan) else false to ""
+                    if (url != null && !sent) settled(code)
+                    // Whatever the answer says, a sent toggle may (still) take effect: the restore below looks at the state again.
+                    if (sent) { latestPlan = page; toggled = true }
+                    // An answer that is not a 22202 page leaves the outcome open: read the plain page and look.
+                    if (sent && page.isEmpty() && sessionUsable()) reloadPlan()
+                    if (agendaToggleState(latestPlan, code) == AgendaToggleState.ON) {
+                        trace("agenda-toggle $code on ok $context")
+                    } else {
+                        unreadHidden += code
+                        stopped = true
+                        trace("agenda-toggle $code on failed fallback $context")
+                    }
+                }
+                if (toggled) lessonTransid = schedulerTransid(latestPlan, "22202") ?: transid
+                lessonsUnread = "0_stp" in unreadHidden
+                if (lessonsUnread && plan.fetch.isNotEmpty()) trace("hidden types=0_stp lessons kept $context")
+                for (monday in if (lessonsUnread) emptyList() else plan.fetch) {
+                    if (oauthPage != null || sawSessionProblem || parseFailed) break
+                    val max = monday.plusDays(7)
+                    val curr = if (monday == weekMonday(today)) today.toString() else monday.toString()
+                    val lessonBody = get(schedulerUrl(root, id, lessonTransid, curr, monday.toString(), max.toString()), "scheduler", "scheduler")
+                    val parsedWeek = if (schedulerWeekLoaded(lessonBody)) offMain("scheduler-xml") { parseSchedulerXml(lessonBody) } else emptyList()
+                    // Only lessons inside the requested week answer for it. An answer for another week
+                    // must not empty this one; the week then stays unread and is asked again.
+                    val lessonParsed = parsedWeek?.filter { weekMondayKey(it.start) == monday.toString() }
+                    val outside = (parsedWeek?.size ?: 0) - (lessonParsed?.size ?: 0)
+                    // Shape only, no content: shows in the diagnostic log why a week has no lessons.
+                    trace("scheduler week=$monday bytes=${lessonBody.length} loaded=${schedulerWeekLoaded(lessonBody)} usable=${schedulerBodyUsable(lessonBody)} lessons=${lessonParsed?.size ?: -1} outside=$outside $context")
+                    if (lessonParsed == null) break
+                    // The server may hide the timetable again while this read runs (it switched it on for its own scan):
+                    // a week that had lessons and now has none is checked once on a plain 22202 page. Hidden then:
+                    // this read's lesson weeks are not read.
+                    if (!rechecked && agendaToggleState(latestPlan, "0_stp") == AgendaToggleState.ON && monday.toString() in storedLessonWeeks &&
+                        lessonParsed.none { it.isLesson() } && schedulerBodyUsable(lessonBody)) {
+                        rechecked = true
+                        if (!reloadPlan()) {
+                            if (!sessionUsable()) break
+                            lessonTransid = transid
+                            continue
+                        }
+                        lookForHidden()
+                        if (agendaToggleState(latestPlan, "0_stp") == AgendaToggleState.OFF) {
+                            lessonsUnread = true
+                            trace("agenda-toggle 0_stp hidden meanwhile lessons kept $context")
+                            break
+                        }
+                        lessonTransid = schedulerTransid(latestPlan, "22202") ?: transid
+                    }
+                    if (lessonParsed.isEmpty() && outside > 0) continue
+                    if (lessonParsed.isNotEmpty()) { lessonWeeks[monday] = lessonParsed; schedulerGaveLessons = true }
+                    else if (schedulerBodyUsable(lessonBody) && !schedulerWeekLoaded(lessonBody)) {
+                        if (monday != weekMonday(today)) checkedEmpty += monday else currentEmptyUsable = true
+                    }
+                }
+            } finally {
+                val restoreCodes = AGENDA_TOGGLE_CODES.filter { it in pending }
+                switchedBack = restoreCodes.isNotEmpty()
+                // Back off, even when a week failed: only the codes a read switched on, each after a state check
+                // on a freshly read 22202 page (the server may have switched a type off meanwhile), at most one retry,
+                // never a toggle of a type that already is what it was.
+                if (restoreCodes.isNotEmpty() && sessionUsable()) runCatching { if (reloadPlan()) lookForHidden() }.onFailure { latestPlan = "" }
+                for (code in restoreCodes) {
+                    var done = false
+                    var attempt = 0
+                    while (attempt < 2 && !done) {
+                        if (!sessionUsable()) break
+                        if (attempt > 0) trace("agenda-toggle $code off retry $context")
+                        attempt += 1
+                        if (latestPlan.isEmpty() && !runCatching { reloadPlan() }.getOrDefault(false)) break
+                        val state = agendaToggleState(latestPlan, code)
+                        if (state == AgendaToggleState.OFF) {
+                            done = true
+                            trace("agenda-toggle $code off already $context")
+                            break
+                        }
+                        val url = if (state == AgendaToggleState.ON) agendaToggleUrl(latestPlan, code, root, id) else null
+                        if (url == null) break
+                        val (sent, page) = sendToggle(url, latestPlan)
+                        if (sent) latestPlan = page
+                        if (agendaToggleState(page, code) == AgendaToggleState.OFF) {
+                            done = true
+                            trace("agenda-toggle $code off ok $context")
+                        }
+                    }
+                    if (done) settled(code) else trace("agenda-toggle $code off failed $context")
                 }
             }
+            if (lessonsUnread) {
+                lessonWeeks.clear()
+                checkedEmpty.clear()
+                currentEmptyUsable = false
+                schedulerGaveLessons = false
+            }
+            // Only a read that scanned the weeks says which types it could not see; otherwise the stored value stays.
+            if (plan.fetch.isNotEmpty()) hiddenRead = (unreadHidden + if (lessonsUnread) setOf("0_stp") else emptySet()).toSortedSet().toList()
             val examTransid = if (plan.fetch.isNotEmpty() && oauthPage == null && !sawSessionProblem && !parseFailed) reopen("21312", "pruefungen-wochen") else transid
             for (monday in plan.fetch) {
                 if (oauthPage != null || sawSessionProblem || parseFailed) break
@@ -608,7 +799,7 @@ class SchulnetzClient(
         // be a partial view (one day, the visible part), so they never replace a scheduler read.
         val storedThisWeek = previous?.events.orEmpty().any { it.isLesson() && weekMondayKey(it.start) == currentMonday.toString() }
         var drawnOnly = false
-        if (currentMonday !in lessonWeeks && canFetch && !parseFailed && !storedThisWeek) {
+        if (currentMonday !in lessonWeeks && canFetch && !parseFailed && !storedThisWeek && !lessonsUnread) {
             val fallback = offMain("stundenplan-html") {
                 val rendered = parseRenderedTimetable(planHtml)
                 when {
@@ -643,7 +834,8 @@ class SchulnetzClient(
         if (reads.isEmpty()) {
             for ((week, stamp) in confirmedLessonStamps(previous?.events.orEmpty(), stamps, emptyMap())) reads[week] = stamp
         }
-        if (canFetch && !timetableFailed) {
+        // A timetable hidden in schulNetz and not switched on was not read: no week is stamped fetched or read.
+        if (canFetch && !timetableFailed && !lessonsUnread) {
             for (monday in refreshedLessons) {
                 stamps[monday] = fetchedNow
                 // What the page drew is not a scheduler read; the scheduler is asked again next time.
@@ -675,7 +867,8 @@ class SchulnetzClient(
                     // iCal only replaces lessons in weeks it has lessons for; a feed without lessons
                     // for a week (or without any) must not empty the scheduler's weeks.
                     val icalLessonWeeks = parsed.filter { it.isLesson() }.mapNotNull { weekMondayKey(it.start) }.toSet()
-                    events = overlayLessons(events, parsed, (covered intersect icalLessonWeeks) - refreshedLessons)
+                    // The timetable hidden in schulNetz and not switched on: lessons are kept, from no source.
+                    if (!lessonsUnread) events = overlayLessons(events, parsed, (covered intersect icalLessonWeeks) - refreshedLessons)
                     icalExams = parsed.filter { it.isExamLike() && weekMondayKey(it.start) !in examWeeks.keys.map { week -> week.toString() }.toSet() }
                     for (monday in covered) if (icalExams.any { weekMondayKey(it.start) == monday } ||
                         previous?.exams.orEmpty().none { weekMondayKey(it.start) == monday }) examStamps[monday] = fetchedNow
@@ -684,13 +877,31 @@ class SchulnetzClient(
         }
         if (termine.value.isNotEmpty()) events = mergeById(events, termine.value)
         // An exam listed both in the timetable and in the overview is one exam.
-        val examEvents = dedupeExams(mergeExamsById(
+        var examEvents = dedupeExams(mergeExamsById(
             mergeExamsById(
                 overlayDated(previous?.exams.orEmpty(), examWeeks.values.flatten(), examWeeks.keys.map { it.toString() }.toSet()),
                 lessonWeeks.values.flatten().filter { it.isExamLike() },
             ),
             icalExams,
         ))
+        // An exam only the timetable feed lists also goes missing when its type is hidden, or was hidden by another reader
+        // during this read. Only when one is missing, and no 22202 page was opened after the weeks yet, one plain look.
+        val vanished = if (timetableFailed || sawSessionProblem || oauthPage != null) emptyList()
+        else ch.fasrv.fanotes.schulnetz.vanishedExams(previous?.exams.orEmpty(), examEvents, examWeeks.keys.map { it.toString() }.toSet())
+        // A week whose timetable this read did not ask for says nothing about its exams either.
+        val (asked, unasked) = vanished.partition { weekMondayKey(it.start) in plan.fetch.map { week -> week.toString() } }
+        if (asked.isNotEmpty()) {
+            // After this read's own switching back, or a check that failed, a new look would say nothing about the weeks.
+            if (!looked && !rechecked && !switchedBack && hiddenRead.isNullOrEmpty()) lookAgain?.invoke()
+            val hidden = (hiddenRead.orEmpty() + hiddenMeanwhile).toSortedSet().toList()
+            // Hidden, or the look itself failed: missing proves nothing, the stored exams stay.
+            if (hidden.isNotEmpty() || !looked) {
+                examEvents = dedupeExams(examEvents + asked)
+                if (hiddenRead != null) hiddenRead = hidden
+                trace("hidden types=${hidden.joinToString(",").ifBlank { "unknown" }} exams kept=${asked.size} $context")
+            }
+        }
+        if (unasked.isNotEmpty()) examEvents = dedupeExams(examEvents + unasked)
         val messages = startMessages(pages["1"].orEmpty(), previous, sawSessionProblem)
         if (events.isEmpty() && planHtml.length > 1000 && !planHtml.contains("dhx_cal_container") && !timetableFailed) {
             errors += "Stundenplan: Seite geladen, aber nicht lesbar"
@@ -721,6 +932,7 @@ class SchulnetzClient(
                 weekSpanEnd = span?.end?.toString().orEmpty(),
                 icalFetchedAt = icalAt,
                 gradeParser = ch.fasrv.fanotes.schulnetz.GRADE_PARSER_VERSION,
+                hiddenTypes = hiddenRead ?: previous?.hiddenTypes.orEmpty(),
             ),
             blocked = blocked,
             timetableFailed = timetableFailed,
@@ -739,7 +951,7 @@ class SchulnetzClient(
             else -> SessionProblem.NONE
         }
         val reported = if (problem == SessionProblem.INTERACTIVE) snapshot.copy(readErrors = listOf("Bei Schulnetz neu anmelden")) else snapshot
-        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, pages.filterValues { it.isNotBlank() }.keys.toSet())
+        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, pending.toSet(), pages.filterValues { it.isNotBlank() }.keys.toSet())
     }
 
     private fun startMessages(startHtml: String, previous: SchulnetzSnapshot?, failed: Boolean = false): List<ch.fasrv.fanotes.schulnetz.SchoolMessage> {

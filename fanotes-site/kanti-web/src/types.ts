@@ -110,6 +110,8 @@ export interface Snapshot {
   examWeekFetched?: Record<string, string>
   weekSpanStart?: string
   weekSpanEnd?: string
+  /** Agenda types hidden in Schulnetz (0_stp, 5_trm, 1_pru) the last read could not see; their data is kept. */
+  hiddenTypes?: string[]
 }
 
 export type Provider = 'schulnetz' | 'tam'

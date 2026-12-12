@@ -744,6 +744,10 @@
     <string name="timetable">Stundenplan</string>
     <string name="timetable_changes">Stundenplanänderungen</string>
     <string name="timetable_unavailable">Stundenplan nicht verfügbar</string>
+    <string name="hidden_in_schulnetz_title">In Schulnetz ausgeblendet</string>
+    <string name="hidden_in_schulnetz_timetable">Stundenplan ist in Schulnetz ausgeblendet. Kanti+ zeigt die zuletzt bekannten Lektionen. In Schulnetz unter Agenda wieder einblenden.</string>
+    <string name="hidden_in_schulnetz_events">Termine sind in Schulnetz ausgeblendet. Kanti+ zeigt die zuletzt bekannten Termine. In Schulnetz unter Agenda wieder einblenden.</string>
+    <string name="hidden_in_schulnetz_exams">Prüfungen sind in Schulnetz ausgeblendet. Kanti+ zeigt Prüfungen aus dem Prüfungsplan. In Schulnetz unter Agenda wieder einblenden.</string>
     <string name="to_dos">Aufgaben</string>
     <string name="today">Heute</string>
     <string name="today_timetable_and_grade_display">Heute, Stundenplan und Notenanzeige</string>
