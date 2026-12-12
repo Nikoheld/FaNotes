@@ -114,7 +114,7 @@ const localGit = {
   },
 }
 
-const ghApi = (path) => {
+export const ghApi = (path) => {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] }))

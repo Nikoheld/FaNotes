@@ -23,7 +23,6 @@ on:
       - 'fanotes/scripts/check-release-publish.mjs'
       - 'fanotes/scripts/release-latest-flag.mjs'
       - 'fanotes/scripts/verify-published-release.mjs'
-      - 'fanotes/scripts/previous-stable.mjs'
       - 'fanotes/scripts/check-windows-release.cjs'
       - 'fanotes/scripts/check-background-update.cjs'
       - 'fanotes/scripts/check-update-scheduler.cjs'
