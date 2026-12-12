@@ -27,6 +27,7 @@
 //                                     handwriting bands / the ink / folded headings
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core
 // (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it. Synthetic vault only.
+import './lib/test-run.cjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'

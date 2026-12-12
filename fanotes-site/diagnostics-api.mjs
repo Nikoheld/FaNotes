@@ -110,6 +110,78 @@ export const safeErrorMessage = (message) => {
 }
 // safe-message:end
 
+// sync-diag:begin (identical in fanotes/electron/diagnostics.cjs and fanotes-site/diagnostics-api.mjs; a check compares them)
+// Sync conflicts, sync and update counts. Every value is a word from a fixed list or a number. An entry with any other
+// word is dropped whole, and a key that is not listed here never gets through.
+const DAY_NAME = /^20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u
+const AGE_WORDS = ['under-1h', 'under-1d', 'under-7d', 'under-30d', 'over-30d', 'unknown']
+const PLATFORM_WORDS = ['linux', 'windows', 'android', 'web', 'other', 'unknown']
+const CONFLICT_WORDS = {
+  kind: ['md', 'famd', 'fanote', 'pdf', 'pdf-ink', 'story-scene', 'story-other', 'meta', 'attachment', 'other'],
+  size: ['under-10k', 'under-100k', 'under-1m', 'under-10m', 'over-10m', 'unknown'],
+  type: ['edit-edit', 'create-create', 'edit-delete', 'delete-edit', 'blank', 'shrunk', 'corrupt', 'unknown'],
+  reason: [
+    'none', 'base-never', 'base-missing', 'base-unusable', 'not-mergeable',
+    'text-same-place', 'text-too-large', 'ink-frame', 'ink-strokes', 'ink-other', 'textbox-same', 'annotation-same', 'payload-other', 'payload-missing', 'unparsable', 'check-failed',
+    'archive-kind', 'archive-entry', 'archive-unreadable', 'meta-unmergeable',
+    'story-doubled', 'story-newest', 'story-damaged',
+    'local-unreadable', 'local-blank', 'remote-unreadable', 'remote-blank',
+    'upload-blank', 'upload-shrunk', 'upload-corrupt', 'unknown',
+  ],
+  base: ['present', 'missing', 'never', 'unknown'],
+  baseAge: AGE_WORDS,
+  localPlatform: PLATFORM_WORDS,
+  remotePlatform: PLATFORM_WORDS,
+  note: ['editing', 'open', 'closed', 'unknown'],
+  first: ['no', 'sign-in', 'update'],
+  outcome: ['merged', 'newest', 'copy', 'kept-local', 'restored', 'resolved-mine', 'resolved-theirs', 'resolved-both', 'resolved-merged'],
+  resolveTime: ['none', ...AGE_WORDS],
+}
+const CONFLICTS_PER_DAY = 20
+const MAX_CONFLICT_ENTRIES = 60
+const MAX_DAYS = 14
+const SYNC_COUNTS = ['cycles', 'conflicts', 'merged', 'copies', 'resolved', 'omitted']
+const SYNC_ERROR_WORDS = ['offline', 'timeout', 'unauthorized', 'throttled', 'format', 'too-large', 'quota', 'conflict', 'server', 'request', 'files-left', 'other']
+const UPDATE_COUNTS = ['downloaded', 'installed']
+const UPDATE_FAILURE_WORDS = [
+  'disk-full', 'redirect', 'http-filter', 'rate-limit', 'captive-portal', 'http', 'tls-intercept', 'offline', 'dns-hijack', 'dns', 'connection', 'timeout', 'unknown',
+  'self-test-failed', 'installed-self-test-failed', 'checksum', 'staged-missing', 'replace-failed', 'symlink', 'backup-failed', 'copy-failed', 'install-dir', 'app-did-not-quit', 'installer-failed', 'helper-failed', 'helper-did-not-start', 'install-incomplete',
+]
+const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const countOf = (value) => (Number.isFinite(value) && value > 0 ? Math.min(1_000_000, Math.round(value)) : 0)
+const countWords = (value, words) => {
+  const source = isRecord(value) ? value : {}
+  return Object.fromEntries(words.filter((word) => Object.hasOwn(source, word) && countOf(source[word])).map((word) => [word, countOf(source[word])]))
+}
+/** One conflict: all words known, or null. `repeat` says how often this device saw the same conflict before (counted there). */
+const cleanConflict = (entry) => {
+  if (!isRecord(entry) || typeof entry.day !== 'string' || !DAY_NAME.test(entry.day)) return null
+  const out = { day: entry.day }
+  for (const [field, words] of Object.entries(CONFLICT_WORDS)) {
+    if (!words.includes(entry[field])) return null
+    out[field] = entry[field]
+  }
+  out.repeat = Math.min(99, countOf(entry.repeat))
+  return out
+}
+const cleanDays = (days, clean) => (Array.isArray(days) ? days : [])
+  .filter((item) => isRecord(item) && typeof item.day === 'string' && DAY_NAME.test(item.day))
+  .slice(-MAX_DAYS)
+  .map((item) => ({ day: item.day, ...clean(item) }))
+const cleanSyncDays = (days) => cleanDays(days, (item) => ({ ...countWords(item, SYNC_COUNTS), errors: countWords(item.errors, SYNC_ERROR_WORDS) }))
+const cleanUpdateDays = (days) => cleanDays(days, (item) => ({ ...countWords(item, UPDATE_COUNTS), failed: countWords(item.failed, UPDATE_FAILURE_WORDS) }))
+/** Start phases (ms since the program began) and what kind of start it was. */
+const START_PHASES = ['ready', 'window', 'dom', 'paint', 'shell', 'vault']
+const START_KINDS = ['boot', 'update', 'usual']
+const cleanStartPhases = (value) => {
+  const source = isRecord(value) ? value : {}
+  return Object.fromEntries(START_PHASES.filter((phase) => Number.isFinite(source[phase]) && source[phase] >= 0).map((phase) => [phase, Math.min(600_000, Math.round(source[phase]))]))
+}
+/** Main-process freezes by length, and by what had just begun. */
+const LAG_BUCKETS = ['under-1s', 'under-5s', 'under-30s', 'over-30s']
+const LAG_WORDS = ['start', 'window', 'tree', 'read', 'write', 'sync', 'keyring', 'search', 'recognition', 'dialog', 'update', 'share', 'ai', 'settings', 'other', 'none']
+// sync-diag:end
+
 // Error frames: file:line (and col, fn when sent), at most `max`. A scrubbed short message may travel with a log or crash.
 const cleanFrames = (frames, allowed, max) => (Array.isArray(frames) ? frames : [])
   .filter((frame) => allowed(frame?.file ?? '') && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000)
@@ -119,6 +191,11 @@ const errorMessage = (value) => {
   const msg = safeErrorMessage(value)
   return msg ? { msg } : {}
 }
+
+const startPhases = (startup) => ({
+  ...(isRecord(startup.phases) ? { phases: cleanStartPhases(startup.phases) } : {}),
+  ...(isRecord(startup.slowest) ? { slowest: { kind: START_KINDS.includes(startup.slowest.kind) ? startup.slowest.kind : 'usual', ...cleanStartPhases(startup.slowest) } } : {}),
+})
 
 export const validateDiagnosticsPayload = (body) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'Ungültige Nutzlast.' }
@@ -164,6 +241,8 @@ export const validateDiagnosticsPayload = (body) => {
         ...errorMessage(entry.msg),
         frames: cleanFrames(entry.frames, (file) => BUNDLE_FILE.test(file) || APP_FRAME.test(file), 8),
         hash: entry.hash,
+        // Which of the app's own sentences was shown: the hash of its German source (scripts/diagnostics-report.mjs names it).
+        ...(typeof entry.template === 'string' && ERROR_HASH.test(entry.template) ? { template: entry.template } : {}),
       }]
     })
   }
@@ -191,7 +270,7 @@ export const validateDiagnosticsPayload = (body) => {
     const perf = body.perf
     if (!perf || typeof perf !== 'object' || Array.isArray(perf)) return { ok: false, error: 'Ungültige Leistungsdaten.' }
     record.perf = {}
-    if (perf.startup && typeof perf.startup === 'object') record.perf.startup = { sessions: int(perf.startup.sessions, 1000), medianMs: int(perf.startup.medianMs, 600_000), maxMs: int(perf.startup.maxMs, 600_000) }
+    if (perf.startup && typeof perf.startup === 'object') record.perf.startup = { sessions: int(perf.startup.sessions, 1000), medianMs: int(perf.startup.medianMs, 600_000), maxMs: int(perf.startup.maxMs, 600_000), ...startPhases(perf.startup) }
     if (perf.penLatency && typeof perf.penLatency === 'object') record.perf.penLatency = { samples: int(perf.penLatency.samples, 100_000), p50: int(perf.penLatency.p50 * 10, 1_000_000) / 10, p90: int(perf.penLatency.p90 * 10, 1_000_000) / 10, p99: int(perf.penLatency.p99 * 10, 1_000_000) / 10, max: int(perf.penLatency.max * 10, 1_000_000) / 10 }
     // Stall statistics: fixed keys, bounded numbers, nothing else (no names, paths, text or stacks).
     if (perf.stalls && typeof perf.stalls === 'object' && !Array.isArray(perf.stalls)) {
@@ -203,13 +282,26 @@ export const validateDiagnosticsPayload = (body) => {
         maxMs: int(stalls.maxMs, 600_000),
         p95Ms: int(stalls.p95Ms, 600_000),
         byPhase: Object.fromEntries(['sync', 'save', 'index', 'open', 'other'].map((phase) => [phase, int(phases[phase], 100_000)])),
-        mainLag: { maxMs: int(lag.maxMs, 600_000), p95Ms: int(lag.p95Ms, 600_000) },
+        mainLag: { maxMs: int(lag.maxMs, 600_000), p95Ms: int(lag.p95Ms, 600_000), ...(isRecord(lag.lengths) ? { lengths: countWords(lag.lengths, LAG_BUCKETS), ops: countWords(lag.ops, LAG_WORDS), paused: countOf(lag.paused) } : {}) },
       }
     }
     if (perf.memory && typeof perf.memory === 'object') record.perf.memory = { processes: int(perf.memory.processes, 1000), totalMb: int(perf.memory.totalMb, 1_000_000), mainRssMb: int(perf.memory.mainRssMb, 1_000_000), ...(perf.memory.byType && typeof perf.memory.byType === 'object' ? { byType: Object.fromEntries(['main', 'renderer', 'gpu', 'utility', 'other'].map((kind) => [kind, int(perf.memory.byType[kind], 1_000_000)])) } : {}) }
   }
+  // Sync and update counts (newer apps). Unknown words and keys never get through: see the sync-diag block.
+  if (isRecord(body.sync)) {
+    const days = cleanSyncDays(body.sync.days)
+    const conflicts = (Array.isArray(body.sync.conflicts) ? body.sync.conflicts : []).slice(-MAX_CONFLICT_ENTRIES).flatMap((entry) => {
+      const clean = cleanConflict(entry)
+      return clean ? [{ ...clean, ...entryVersion(entry.appVersion) }] : []
+    })
+    if (days.length || conflicts.length) record.sync = { days, conflicts }
+  }
+  if (isRecord(body.updates)) {
+    const days = cleanUpdateDays(body.updates.days)
+    if (days.length) record.updates = { days }
+  }
   if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(body.comment.slice(0, MAX_COMMENT_INPUT), {}, 1000)
-  if (!record.usage && !record.logs && !record.crashes && !record.perf) return { ok: false, error: 'Leere Nutzlast.' }
+  if (!record.usage && !record.logs && !record.crashes && !record.perf && !record.sync && !record.updates) return { ok: false, error: 'Leere Nutzlast.' }
   return { ok: true, record }
 }
 

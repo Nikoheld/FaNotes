@@ -3,6 +3,7 @@
 // at once and types at once. Every typed character must end up in the note, whatever the speed of the machine.
 // HELD_ROUNDS sets how many times it is tried (default 5), HELD_KEY_DELAY the ms between keys (default 15), HELD_SHOW_TRACE=1
 // prints every round's key trace. Needs `vite build`, Xvfb and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'

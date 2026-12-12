@@ -5,6 +5,7 @@
 //   node scripts/check-idle-wakeups.mjs            assert thresholds (skips without xvfb/dist/playwright)
 //   FANOTES_IDLE_SECONDS=60 FANOTES_IDLE_REPORT=1  print the full table (for before/after numbers)
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

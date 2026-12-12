@@ -9,6 +9,7 @@
 //    bands, with the mouse, with Enter and Space on the focused arrow, and without moving the caret.
 // Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Set SWITCH_SHOTS=<dir> to keep screenshots. Synthetic vaults only.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'

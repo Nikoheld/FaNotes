@@ -22,6 +22,7 @@
 // number of lagged rounds (default 3); OPEN_LAG_FIRST_ROUND (1-based, default 1)
 // starts at a later round, so CI can run each round (its own CPU throttle and
 // main-process lag) as a parallel job. Synthetic vault and PDF only.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'

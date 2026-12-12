@@ -3,6 +3,7 @@
 // main-thread long tasks. Optional second launch after a restart and after renaming scanned PDFs.
 //   node scripts/bench-ocr-index.mjs --out /path/result.json [--scenario cold|restart|move] [--small]
 // Needs a built renderer (`vite build`), xvfb-run, and PLAYWRIGHT_CORE (path to playwright-core).
+import './lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

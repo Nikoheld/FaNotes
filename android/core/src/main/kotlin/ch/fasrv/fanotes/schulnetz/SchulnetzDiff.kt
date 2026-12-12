@@ -145,14 +145,19 @@ fun diffSnapshots(
     // A type hidden in schulNetz before or now (also the first read after it is shown again) is not news: its data
     // was kept, not read, and coming back is not a change. Server mirror: diffSnapshots in schulnetz-logic.mjs.
     val hiddenNow = (previous.hiddenTypes + next.hiddenTypes).toSet()
+    // Stored lessons and exams may still carry the old positional ids of the scheduler answers: they take the stable ids of
+    // this read first, so the first read after the change announces nothing that did not change.
     // Only the student's own exams are news. A foreign exam that the filter now drops from the stored
     // list leaves silently, so both sides are filtered before they are compared.
     val lessonPool = next.events + previous.events
-    val previous = previous.copy(exams = ownExams(previous.exams, lessonPool).exams)
+    val previous = alignScheduleIds(previous, next).let { it.copy(exams = ownExams(it.exams, lessonPool).exams) }
     val next = next.copy(exams = ownExams(next.exams, lessonPool).exams)
     val freshWeeks = introducedWeeks(previous, next) + legacyBackfillWeeks(previous, next) + lessonSeedWeeks(previous, next)
     val changes = mutableListOf<SchulnetzChange>()
-    if (settings.grades) diffGrades(previous.grades.withoutSummaryGrades(), next.grades.withoutSummaryGrades(), changes)
+    if (settings.grades) {
+        diffGrades(previous.grades.withoutSummaryGrades(), next.grades.withoutSummaryGrades(), changes)
+        changes += unreleasedChanges(previous, next)
+    }
     if (settings.timetable && "0_stp" !in hiddenNow) {
         val lessonChanges = mutableListOf<SchulnetzChange>()
         val nextLessons = next.events.filter { it.isLesson() }
@@ -216,9 +221,11 @@ fun diffSnapshots(
         // Only the range the previous appointment list already covered can hold news; later
         // appointments are the list reaching further. A large batch is the list growing too.
         val horizon = appointmentHorizon(previous)
-        val appointments = next.events.filter { event ->
+        // The first read with the school-year list is a baseline: it holds entries the old Terminliste never listed.
+        val appointmentBaseline = previous.termineFetchedAt.isBlank() && next.termineFetchedAt.isNotBlank()
+        val appointments = if (appointmentBaseline) emptyList() else next.events.filter { event ->
             weekMondayKey(event.start) !in freshWeeks && !event.isLesson() && !event.isExamLike() && beforeEvents[event.id] == null &&
-                knownEvents.none { sameSchoolSlot(event, it) } && eventBody(event).isNotBlank() &&
+                knownEvents.none { sameSchoolSlot(event, it) } && eventBody(event).isNotBlank() && !appointmentOver(event, now) &&
                 (horizon == null || eventDate(eventDay(event))?.let { !it.isAfter(horizon) } == true)
         }
         for (event in if (appointments.size > APPOINTMENT_BURST) emptyList() else appointments) {
@@ -312,7 +319,8 @@ private fun diffAgenda(
     spareAgainst: List<AgendaEvent> = emptyList(),
 ) {
     // Schulnetz reuses a lesson id across weeks, so an id only names the same lesson within a week.
-    fun weekId(event: AgendaEvent) = "${event.id}|${weekMondayKey(event.start).orEmpty()}"
+    // A stable id (the scheduler's identity) names the lesson wherever it is; a positional one only within its week.
+    fun weekId(event: AgendaEvent) = if (stableLessonId(event.id)) event.id else "${event.id}|${weekMondayKey(event.start).orEmpty()}"
     val before = previous.associateBy(::weekId)
     val after = next.associateBy(::weekId)
     for (event in next) {
@@ -417,6 +425,8 @@ internal fun sameLessonSlot(left: AgendaEvent, right: AgendaEvent): Boolean {
 
 private fun lessonContentChanged(previous: AgendaEvent, next: AgendaEvent): Boolean {
     if (schoolEventMoved(previous, next)) return true
+    // The same lesson on another day (also in another week) is a move; only a stable id says it is the same lesson.
+    if (stableLessonId(next.id) && next.id == previous.id && eventDayKey(previous.start) != eventDayKey(next.start)) return true
     if (next.isCancelled() != previous.isCancelled()) return true
     val beforeTeachers = previous.teachers.map { cleanSchulnetzText(it) }.filter { it.isNotBlank() }
     val afterTeachers = next.teachers.map { cleanSchulnetzText(it) }.filter { it.isNotBlank() }

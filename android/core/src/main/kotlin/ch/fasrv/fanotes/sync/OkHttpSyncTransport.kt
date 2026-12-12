@@ -65,6 +65,22 @@ fun defaultSyncHttpClient(): OkHttpClient = OkHttpClient.Builder()
 
 private val OCTET_STREAM = "application/octet-stream".toMediaType()
 
+/** The bytes in 64 KiB steps, reporting each one once the connection took it. A repeated write starts at zero again. */
+private class ProgressBody(private val bytes: ByteArray, private val onSent: (Long) -> Unit) : okhttp3.RequestBody() {
+    override fun contentType() = OCTET_STREAM
+    override fun contentLength() = bytes.size.toLong()
+    override fun writeTo(sink: okio.BufferedSink) {
+        var at = 0
+        while (at < bytes.size) {
+            val step = minOf(64 * 1024, bytes.size - at)
+            sink.write(bytes, at, step)
+            sink.flush()
+            at += step
+            onSent(at.toLong())
+        }
+    }
+}
+
 /**
  * Only GET and HEAD go without a body. DELETE carries one: account deletion sends the `authKey` in it, and the
  * server refuses the request without it (desktop fetch sends it the same way).
@@ -72,7 +88,10 @@ private val OCTET_STREAM = "application/octet-stream".toMediaType()
 internal fun buildSyncRequest(request: SyncHttpRequest, defaultHeaders: Map<String, String> = emptyMap()): Request {
     val body = when (request.method) {
         "GET", "HEAD" -> null
-        else -> (request.body ?: ByteArray(0)).toRequestBody(OCTET_STREAM)
+        else -> request.body.let { bytes ->
+            val sent = request.onSent
+            if (bytes == null || bytes.isEmpty() || sent == null) (bytes ?: ByteArray(0)).toRequestBody(OCTET_STREAM) else ProgressBody(bytes, sent)
+        }
     }
     val builder = Request.Builder().url(request.url).method(request.method, body)
     request.headers.forEach { (name, value) -> builder.header(name, value) }

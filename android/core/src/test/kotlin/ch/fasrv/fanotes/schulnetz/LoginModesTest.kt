@@ -64,8 +64,8 @@ class LoginModesTest {
     @Test
     fun theGuardNeverSendsTablePreferencesExportsOrUnreadPages() {
         fun url(query: String) = "$base/index.php?$query&id=$session&transid=a1b2c3"
-        for (page in listOf("1", "21311", "21111", "21411", "22202", "22108", "21312")) assertTrue(webReadAllowed(url("pageid=$page")), page)
-        for (page in listOf("21200", "22206", "1000", "1001", "1012", "22250", "99998", "9999", "23118")) assertFalse(webReadAllowed(url("pageid=$page")), page)
+        for (page in listOf("1", "21311", "21111", "21411", "22202", "21312")) assertTrue(webReadAllowed(url("pageid=$page")), page)
+        for (page in listOf("22108", "21200", "22206", "1000", "1001", "1012", "22250", "99998", "9999", "23118")) assertFalse(webReadAllowed(url("pageid=$page")), page)
         for (query in listOf(
             "pageid=22108&numRows=1000000&sRow=0&tblName=tblTerminliste",
             "pageid=22108&sRow=25&tblName=tblTerminliste",
@@ -83,11 +83,11 @@ class LoginModesTest {
     @Test
     fun linksAreFollowedOnlyWhenTheyArePlainReads() {
         val page = """
-            <a href="index.php?pageid=22108&amp;id=$session&amp;transid=a1b2c3">Terminliste</a>
-            <a href="index.php?pageid=22108&amp;action=addbookmark&amp;id=$session&amp;transid=a1b2c3">Diese Seite hinzufügen</a>
-            <a href="index.php?pageid=22108&amp;sRow=25&amp;tblName=tblTerminliste&amp;id=$session&amp;transid=a1b2c3">25</a>
+            <a href="index.php?pageid=21111&amp;id=$session&amp;transid=a1b2c3">Agenda</a>
+            <a href="index.php?pageid=21111&amp;action=addbookmark&amp;id=$session&amp;transid=a1b2c3">Diese Seite hinzufügen</a>
+            <a href="index.php?pageid=21111&amp;sRow=25&amp;tblName=tblTerminliste&amp;id=$session&amp;transid=a1b2c3">25</a>
         """.trimIndent()
-        assertEquals("$base/index.php?pageid=22108&id=$session&transid=a1b2c3", linkedPageUrl(page, "22108", base, session))
+        assertEquals("$base/index.php?pageid=21111&id=$session&transid=a1b2c3", linkedPageUrl(page, "21111", base, session))
     }
 
     @Test

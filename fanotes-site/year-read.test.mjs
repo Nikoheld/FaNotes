@@ -445,3 +445,20 @@ test('stored appointments without a date go when the year answer replaces the li
   const later = storedAppointment('term-1', '2027-10-04', '2027-10-04', 'Herbstanlass')
   assert.deepEqual(replaceAppointments([undated, later], [], '2026-08-01', '2027-07-31'), [later])
 })
+
+// --- the fixture the phone (SharedStarFixtureTest.kt) reads too: same stars, same change ids ---------------------
+
+test('the shared synthetic grades pages give the entries and change ids the phone expects', async () => {
+  const dir = new URL('../android/core/src/test/resources/schulnetz/', import.meta.url)
+  const expected = JSON.parse(await readFile(new URL('unreleased-stars.expected.json', dir), 'utf8'))
+  for (const name of ['rows', 'courses']) {
+    const layout = expected[name]
+    const page = readGradesPage(await readFile(new URL(layout.page, dir), 'utf8'))
+    assert.deepEqual(page.unreleased.map(({ courseId, title, date }) => ({ courseId, title, date })), layout.entries, name)
+    assert.equal(page.grades.filter((grade) => grade.mark != null).length, layout.marks, name)
+    assert.equal(page.grades.filter((grade) => grade.mark == null).length, layout.rowsWithoutMark, name)
+    const mk = (unreleasedGrades) => ({ grades: page.grades, events: [], exams: [], absences: [], messages: [], unreleasedGrades })
+    const ids = diffSnapshots(mk([]), mk(page.unreleased), {}, '2026-11-20').filter((change) => String(change.id).startsWith('unreleased:')).map((change) => change.id)
+    assert.deepEqual(ids, layout.ids, name)
+  }
+})

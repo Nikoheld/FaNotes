@@ -5,6 +5,7 @@
 // under Xvfb) over CDP like check-ink-open-draw: open a note with 4,000 strokes, write two strokes at once, leave
 // at once (FANOTES_INK_LEAVE=switch|close), then expect the stroke on top of every restored stroke in the .famd.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

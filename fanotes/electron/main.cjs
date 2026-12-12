@@ -102,6 +102,7 @@ const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
+const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
 const { channelForPackagedVersion } = require('./releaseVersion.cjs')
 const { migrateBetaToStable, keepChannelMarker } = require('./channel-migration.cjs')
 const { localizeDialogOptions, localizeText, resolveLanguage } = require('./i18n.cjs')
@@ -300,6 +301,27 @@ process.on('uncaughtException', (error) => {
   diagnosticsService()?.recordMainException('uncaughtException', error)
 })
 let appQuitting = false
+// An automated run (checks, CI, remote control) never sends anything, whatever the settings say.
+const testRun = diagnostics.isTestRun({ packaged: app.isPackaged })
+// Milliseconds since the program began; they travel with the start time, so a slow start shows where it waited.
+const startPhases = {}
+const markStartPhase = (phase) => {
+  if (startPhases[phase] !== undefined) return
+  startPhases[phase] = process.uptime() * 1000
+  if (startupMeasured) diagnosticsServiceInstance?.startPhase(phase, startPhases[phase])
+}
+// Chromium asks the accessibility bus and the keyring with blocking calls; a service that hangs would freeze the app.
+const accessibilityGuard = process.platform === 'linux'
+  ? createAccessibilityGuard({ enableAccessibility: () => app.setAccessibilitySupportEnabled(true), warn: (message) => console.warn(message) })
+  : null
+accessibilityGuard?.start()
+const keyringGuard = createKeyringGuard({ safeStorage, warn: (message) => console.warn(message) })
+/** Before any safeStorage call: false when the keyring does not answer (it then counts as not available). */
+const keyringReady = async () => {
+  const ready = await keyringGuard.ready()
+  diagnosticsServiceInstance?.enter('keyring')
+  return ready
+}
 // FANOTES_TEST_DIAG (test harness only) makes every process loss and window close visible on stderr.
 const testDiag = (...parts) => { if (process.env.FANOTES_TEST_DIAG) console.error('[test-diag]', ...parts) }
 app.on('child-process-gone', (_event, details) => {
@@ -322,6 +344,8 @@ function diagnosticsService() {
       appRoots: [app.getAppPath(), __dirname],
       // Helpers are killed (SIGTERM, exit 15) on every quit; that is not a crash.
       isQuitting: () => appQuitting,
+      testRun,
+      isVisible: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
       isOnline: () => net.isOnline(),
       isIdle: () => {
         try {
@@ -687,7 +711,7 @@ const AI_KEPT_SETTING_KEYS = Object.freeze([
 ])
 let secretSettingsInstance = null
 function secretSettings() {
-  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, keys: SECRET_SETTING_KEYS, warn: (message) => console.warn(message) })
+  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, blocked: () => keyringGuard.blocked(), keys: SECRET_SETTING_KEYS, warn: (message) => console.warn(message) })
   return secretSettingsInstance
 }
 
@@ -1230,7 +1254,7 @@ function secureSettingsSnapshot() {
 // settings, the AI actions) and not during ordinary note startup. A save before that keeps the stored values.
 async function loadSecureSettings() {
   await readConfig()
-  protectedSettingsLoadPromise ??= Promise.resolve().then(() => {
+  protectedSettingsLoadPromise ??= (secretSettings().needsKeyring() ? keyringReady() : Promise.resolve()).then(() => {
     const { secrets } = secretSettings().load()
     // A value typed or saved in this session wins over the stored one.
     const fresh = Object.fromEntries(Object.entries(secrets).filter(([key]) => !currentSettings[key]))
@@ -4587,6 +4611,7 @@ function handle(channel, listener) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isTrustedIpcSender(event)) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
     if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
+    diagnosticsServiceInstance?.enter(channel)
     const write = writeCapture.started(channel, args)
     try {
       const result = await listener(event, ...args)
@@ -5079,6 +5104,7 @@ function ensureUpdateManager() {
         app,
         getWindow: () => mainWindow,
         getSettings: () => currentSettings,
+        onOutcome: (outcome, reason) => diagnosticsService()?.recordUpdate(outcome, reason),
       })
       return updateManager
     }).catch((error) => {
@@ -5191,7 +5217,7 @@ async function coordinateWithBackgroundUpdater() {
 }
 
 async function reportAnonymousDesktopAppOpen() {
-  if (!app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
+  if (testRun || !app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
   // The anonymous launch counter is a usage statistic: it follows the "Daten senden" switches.
   if (!diagnostics.policyFromSettings(currentSettings).usage) return
   const controller = new AbortController()
@@ -5352,7 +5378,9 @@ function registerIpcHandlers() {
     if (!isTrustedIpcSender(event)) return
     if (!startupMeasured) {
       startupMeasured = true
-      diagnosticsService()?.recordStartup(process.uptime() * 1000)
+      testDiag('start-phases', JSON.stringify({ ...startPhases, shell: process.uptime() * 1000 }))
+      const service = diagnosticsService()
+      if (service?.policy().perf) service.recordStartup(process.uptime() * 1000, startPhases, service.startKind(Math.round((Date.now() - os.uptime() * 1000) / 60_000) * 60_000, app.getVersion()))
     }
     schedulePostStartupWork()
     deliverShareOpen()
@@ -5514,6 +5542,8 @@ function registerIpcHandlers() {
     // A change adopted here never reaches the watcher's diff: an open archive copy checks its file now (one lstat
     // each) and reloads if sync or another program replaced it.
     if (fanoteVaultInstance) void fanoteVaultInstance.checkArchives(root).catch(() => {})
+    // The first full listing: the note list is complete now.
+    markStartPhase('vault')
     return entries
   })
 
@@ -8458,6 +8488,7 @@ function registerIpcHandlers() {
     vaultRoot: () => assertCurrentVaultRoot(),
     userDataDirectory: app.getPath('userData'),
     safeStorage,
+    keyringReady,
     trashItem: (target) => shell.trashItem(target),
     folderLocations: (root) => {
       // Without the folder links, every linked note would look missing and be put back inside the vault folder.
@@ -8837,6 +8868,7 @@ async function createWindow() {
   try { primaryWorkArea = require('electron').screen.getPrimaryDisplay().workArea } catch { /* defaults below */ }
   const minimumSize = shellState.minimumWindowSize(primaryWorkArea)
   const fitToWorkArea = (value, available) => (available > 0 ? Math.min(value, available) : value)
+  diagnosticsServiceInstance?.enter('window')
   mainWindow = new BrowserWindow({
     width: Math.max(minimumSize.width, fitToWorkArea(savedWindow?.width ?? 1480, primaryWorkArea?.width ?? 0)),
     height: Math.max(minimumSize.height, fitToWorkArea(savedWindow?.height ?? 940, primaryWorkArea?.height ?? 0)),
@@ -8867,6 +8899,10 @@ async function createWindow() {
       v8CacheOptions: 'bypassHeatCheck',
     },
   })
+  accessibilityGuard?.afterFirstWindow()
+  markStartPhase('window')
+  mainWindow.webContents.once('dom-ready', () => markStartPhase('dom'))
+  mainWindow.once('ready-to-show', () => markStartPhase('paint'))
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)
@@ -8953,6 +8989,7 @@ async function createWindow() {
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
   // settings, then confirms (QA D-31). Windows reports the session end per window; Linux asks through logind.
   const closeForSessionEnd = () => {
+    diagnosticsServiceInstance?.noteSessionEnd()
     endSession()
   }
   mainWindow.on('query-session-end', closeForSessionEnd)
@@ -8961,9 +8998,13 @@ async function createWindow() {
     fanoteSuspendHandlerInstalled = true
     // A laptop that sleeps (and maybe never wakes) keeps no unpacked .fanote edits.
     powerMonitor.on('suspend', () => { void packFanoteSessions('suspend') })
+    // Sleep is no freeze: the lag numbers leave it out.
+    powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())
+    powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())
   }
   if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
     sessionShutdownHandlerInstalled = true
+    powerMonitor.on('shutdown', () => diagnosticsServiceInstance?.noteSessionEnd())
     powerMonitor.on('shutdown', (event) => {
       if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
       // Delays the shutdown (logind inhibitor) until the flush is done and the window has closed.
@@ -9305,6 +9346,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    markStartPhase('ready')
     // Linux ends a session with a signal: save and go, without a question nobody is there to answer. Registered only now,
     // because Chromium puts its own handlers (a plain app.quit, which would ask) in place while it starts.
     if (process.platform !== 'win32') for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, endSession)
@@ -9367,6 +9409,7 @@ if (!app.requestSingleInstanceLock()) {
     installModelProtocol()
     installSecurityPolicy()
     registerIpcHandlers()
+    await accessibilityGuard?.beforeFirstWindow()
     await createWindow()
     // The local MCP host (and its modules) only matter when the HTTP transport is switched on.
     void readConfig().then(() => {

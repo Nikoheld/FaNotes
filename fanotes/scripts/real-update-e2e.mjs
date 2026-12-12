@@ -18,6 +18,7 @@
 // start that stays up for --stay seconds, no failedInstall / install-attempt /
 // retry-loop marker, and the signed manifest verified independently with the
 // repository public key.
+import './lib/test-run.cjs'
 import { spawn, execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'

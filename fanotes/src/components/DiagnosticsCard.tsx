@@ -12,7 +12,7 @@ const Switch = ({ checked, onChange, label, disabled = false }: { checked: boole
 type CategoryKey = 'diagnosticsCrashes' | 'diagnosticsLogs' | 'diagnosticsPerf' | 'diagnosticsUsage'
 const CATEGORIES: Array<{ key: CategoryKey; title: string; detail: string }> = [
   { key: 'diagnosticsCrashes', title: 'Absturzberichte', detail: 'Wenn FaNotes oder ein Teil davon abstürzt: Art des Absturzes, Fehlercode und die betroffenen Code-Zeilen der App.' },
-  { key: 'diagnosticsLogs', title: 'Fehlerdiagnose', detail: 'Fehlerart, Fehlercode und Code-Zeilen bei Fehlern in der App, plus ein Kürzel zum Gruppieren. Der Text der Fehlermeldung wird nie gesendet.' },
+  { key: 'diagnosticsLogs', title: 'Fehlerdiagnose', detail: 'Fehlerart, Fehlercode und Code-Zeilen bei Fehlern in der App, warum ein Sync-Konflikt entstand und ob Updates klappten. Der Text einer Meldung und der Name einer Notiz werden nie gesendet.' },
   { key: 'diagnosticsPerf', title: 'Leistungsdaten', detail: 'Startzeit, Stift-Latenz (Median und obere Perzentile), Speicherverbrauch und Hänger (Anzahl, Dauer, grobe Art), höchstens einmal am Tag.' },
   { key: 'diagnosticsUsage', title: 'Nutzungsstatistik', detail: 'Version, Betriebssystem, wie oft Werkzeuge und Ansichten genutzt werden und die ungefähre Vault-Größe in Stufen.' },
 ]
@@ -72,8 +72,10 @@ export function DiagnosticsCard({ settings, update }: { settings: AppSettings; u
           <p>Gesendet wird gebündelt und komprimiert, höchstens einmal am Tag, nur wenn du gerade nicht aktiv arbeitest und eine Internetverbindung besteht. Ein Absturzbericht kann früher folgen, höchstens einmal pro Stunde. Im Leerlauf laufen keine zusätzlichen Timer.</p>
           <ul>
             <li>Absturzberichte: Art (z. B. unbehandelte Ausnahme, Renderer oder Hilfsprozess beendet), Fehlerklasse, Fehlercode, Beendigungsgrund und bis zu vier Code-Zeilen der App (Dateiname der App und Zeilennummer, ohne Pfad), Anzahl.</li>
-            <li>Fehlerdiagnose: Fehlerklasse, Fehlercode, Code-Zeilen der App und ein Kürzel; nie der Text der Meldung.</li>
-            <li>Leistungsdaten: Startzeit, Stift-Latenz (Median, 90. und 99. Perzentil), Speicherverbrauch in Stufen von 10 MB, Hänger über 0,5 s (Anzahl, längste Dauer, 95. Perzentil, Verteilung auf Sync, Speichern, Index, Öffnen und Sonstiges, Verzögerung des Hauptprozesses; keine Namen, Pfade oder Inhalte).</li>
+            <li>Fehlerdiagnose: Fehlerklasse, Fehlercode, Code-Zeilen der App und ein Kürzel dafür, welche feste Meldung der App es war; nie der angezeigte Text.</li>
+            <li>Sync-Konflikte (Teil der Fehlerdiagnose): pro Tag, wie oft abgeglichen wurde, wie viele Konflikte es gab, wie viele zusammengeführt, als Kopie gesichert und gelöst wurden, und fehlgeschlagene Abgleiche nach Ursache. Für höchstens 20 Konflikte am Tag je ein Eintrag aus festen Stichwörtern: Art und Größenstufe der Datei, Art des Konflikts, warum sie nicht zusammengeführt wurden, Alter der gemeinsamen Fassung in Stufen, Betriebssysteme beider Geräte, ob die Notiz offen war, ob es der erste Abgleich nach Anmeldung oder Update war, Ausgang, Zeit bis zur Lösung in Stufen und wie oft derselbe Konflikt schon auftrat. Nie ein Name, Pfad, Inhalt, eine Kennung oder eine genauere Zeit als der Tag.</li>
+            <li>Updates (Teil der Fehlerdiagnose): pro Tag, wie viele heruntergeladen und installiert wurden oder fehlschlugen, mit dem Grund als festem Stichwort.</li>
+            <li>Leistungsdaten: Startzeit mit ihren Abschnitten und ob es der erste Start nach dem Einschalten des Computers oder nach einem Update war, Stift-Latenz (Median, 90. und 99. Perzentil), Speicherverbrauch in Stufen von 10 MB, Hänger über 0,5 s (Anzahl, längste Dauer, 95. Perzentil, Verteilung auf Sync, Speichern, Index, Öffnen und Sonstiges; für den Hauptprozess Anzahl nach Dauer und welche Art Arbeit gerade begann; keine Namen, Pfade oder Inhalte).</li>
             <li>Nutzungsstatistik: Zähler für Werkzeuge und Ansichten, Anzahl Notizen und Vault-Größe in groben Stufen, ein anonymer Start-Zähler.</li>
             <li>Immer dabei: zufällige Installations-ID (nicht mit Sync-Konto oder E-Mail verbunden, jederzeit erneuerbar), App-Version, Betriebssystem, Architektur und Sprache.</li>
           </ul>

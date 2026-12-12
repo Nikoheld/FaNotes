@@ -124,6 +124,11 @@ object DemoWeek {
         return SchulnetzSnapshot(
             revision = 7, fetchedAt = stamp, profile = SchoolProfile("demo", "Lea", "Muster", "K26b", ""),
             grades = grades, events = lessons, exams = exams, absences = absences, homework = homework,
+            // Mathematik has a grade the school entered but has not released yet; Sport has no visible grade at all yet.
+            unreleasedGrades = listOf(
+                UnreleasedGrade("c-Ma", "Mathematik", "Kurztest Folgen", "2026-12-14"),
+                UnreleasedGrade("c-Sp", "Sport"),
+            ),
             messages = listOf(
                 SchoolMessage("m1", "Weihnachtskonzert", "Donnerstag, 17. Dezember, 19:00 in der Aula.", "2026-12-14T10:00:00Z"),
                 SchoolMessage("m2", "Sporthalle B gesperrt", "Am Mittwoch fällt der Sportunterricht in Halle B aus.", "2026-12-15T07:10:00Z"),

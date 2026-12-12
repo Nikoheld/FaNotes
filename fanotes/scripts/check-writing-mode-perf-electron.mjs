@@ -26,6 +26,7 @@
 //     --baseline FILE     JSON with { throttle, scenarios: { name: { p95 } }, openMs, scrollP95 }:
 //     --max-ratio R       fail when a median p95 (or open time) exceeds R × the baseline (default 2)
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE=<path to index.mjs>).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

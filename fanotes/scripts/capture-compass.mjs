@@ -2,6 +2,7 @@
 // light / dark / OLED x 100% / 200% zoom x idle / drawing an arc.
 //   node scripts/capture-compass.mjs <outDir> <prefix>
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

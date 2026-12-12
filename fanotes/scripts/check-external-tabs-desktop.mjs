@@ -3,6 +3,7 @@
 // resurrection by autosave, restore), edited with a clean tab (reload) and
 // edited with unsaved text (neither side is overwritten; both choices keep a copy).
 // Needs a built renderer (`npm run build:web` or `vite build`) and xvfb-run.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'

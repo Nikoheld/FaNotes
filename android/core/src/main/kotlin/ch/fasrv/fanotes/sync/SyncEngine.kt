@@ -29,6 +29,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -106,6 +110,10 @@ internal fun adoptServerFileLimit(limit: Long?) {
 
 /** How often a cycle asks `GET /account` for the limit and the `.fanote` state. */
 private const val ACCOUNT_REFRESH_MS = 60L * 60_000L
+
+/** The least time between two statuses a collector of [SyncEngine.fileSyncStatuses] gets. */
+private const val FILE_STATUS_STEP_MS = 100L
+private const val DAMAGED_NOTE_MESSAGE = "Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen."
 private const val MAX_LOG = 120
 
 enum class SyncStatus { UNAVAILABLE, SIGNED_OUT, IDLE, SYNCING, OFFLINE, ERROR, PAUSED }
@@ -214,6 +222,9 @@ interface SyncHost {
     suspend fun vaultId(): String
     suspend fun scan(): List<SyncScanEntry>
     suspend fun read(path: String): ByteArray
+
+    /** Size and time of one file as [scan] lists it, or null when there is none. A host that can look at one file overrides it. */
+    suspend fun stat(path: String): SyncScanEntry? = scan().firstOrNull { it.path == path }
     suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry
 
     /**
@@ -347,6 +358,7 @@ private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner 
 
     override suspend fun scan(): List<SyncScanEntry> = local { inner.scan() }
     override suspend fun read(path: String): ByteArray = local { inner.read(path) }
+    override suspend fun stat(path: String): SyncScanEntry? = local { inner.stat(path) }
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
     override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = local { inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
     override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry = local { inner.writeVerified(path, open, size, sha256, mtimeMs) }
@@ -603,12 +615,107 @@ class SyncEngine(
 
     fun notifyLocalChange() {
         runCatching { options.onLocalChange() }
+        if (session != null && !leaving) localChangeSeq.incrementAndGet()
         if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
         debounce?.cancel()
         debounce = scope.launch {
             delay(LOCAL_DEBOUNCE_MS)
             syncNowOnEngine("local-change")
         }
+    }
+
+    /**
+     * Files the user just added (an upload, a share into the app). Like [notifyLocalChange], but the cycle starts at
+     * once: such a file is complete when it is reported, so there is no burst of saves to wait for.
+     */
+    fun notifyFilesAdded(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        runCatching { options.onLocalChange() }
+        if (session != null && !leaving) localChangeSeq.incrementAndGet()
+        if (memoryPaused || memoryCooling || session == null || !options.automatic()) return
+        debounce?.cancel()
+        debounce = null
+        scope.launch { syncNowOnEngine("local-change") }
+    }
+
+    /** Files being uploaded now: encrypted bytes sent and in total. Written from the transport's thread too. */
+    private val uploadingNow = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    /** Why the last attempt at a file did not upload it, for exactly the version (size, time) that was tried. */
+    private class UploadProblem(val size: Long, val mtimeMs: Long, val problem: FileSyncProblem, val message: String)
+
+    private val uploadProblems = java.util.concurrent.ConcurrentHashMap<String, UploadProblem>()
+
+    /** Archives the last push held back until the account uses `.fanote`. */
+    @Volatile private var heldArchives: Set<String> = emptySet()
+
+    /** Moves on with every change of a file's status that [state] does not show by itself. */
+    private val fileStatusTick = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+    private fun fileStatusMoved() = fileStatusTick.update { it + 1 }
+
+    private fun uploadSent(path: String, sent: Long, total: Long) {
+        // A late report of a transfer that ended already must not bring it back.
+        if (uploadingNow.computeIfPresent(path) { _, _ -> sent.coerceAtMost(total) to total } != null) fileStatusMoved()
+    }
+
+    private fun uploadProblem(entry: SyncScanEntry, problem: FileSyncProblem, message: String) {
+        uploadProblems[entry.path] = UploadProblem(entry.size, entry.mtimeMs, problem, message)
+    }
+
+    /**
+     * Whether the version of [path] on this device now is on the server: waiting, being sent (with bytes), done, or
+     * failed with the reason. It asks the engine's own records (what the server confirmed), never the network, so it
+     * also answers after a restart ([startIfNeeded] first). See [FileSyncStatus].
+     */
+    suspend fun fileSyncStatus(path: String): FileSyncStatus = onEngine { fileStatusOnEngine(path) }
+
+    /** [fileSyncStatus] of every path in [paths], now and after each change. Never completes; collect it while it is shown. */
+    fun fileSyncStatuses(paths: Collection<String>): kotlinx.coroutines.flow.Flow<Map<String, FileSyncStatus>> {
+        val wanted = paths.toSet()
+        // The log and the counters change `state` without moving a file; a fast upload reports often. A collector gets the
+        // latest status at most ten times a second, and only when it differs.
+        return kotlinx.coroutines.flow.combine(state, fileStatusTick) { _, _ -> }
+            .conflate()
+            .transform {
+                emit(onEngine { wanted.associateWith { path -> fileStatusOnEngine(path) } })
+                delay(FILE_STATUS_STEP_MS)
+            }
+            .distinctUntilChanged()
+    }
+
+    private suspend fun fileStatusOnEngine(raw: String): FileSyncStatus {
+        val path = raw.trim('/')
+        uploadingNow[path]?.let { (sent, total) -> return FileSyncStatus.Uploading(sent, total) }
+        val currentHost = host ?: return FileSyncStatus.Waiting(FileSyncWait.SIGNED_OUT)
+        if (!acceptsPath(path)) return FileSyncStatus.Failed(FileSyncProblem.NOT_SYNCED, "Diese Datei bleibt nur auf diesem Gerät.")
+        val local = try {
+            currentHost.stat(path)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return FileSyncStatus.Failed(FileSyncProblem.UNREADABLE, "Die Datei konnte nicht gelesen werden.")
+        } ?: return FileSyncStatus.Failed(FileSyncProblem.MISSING, "Die Datei ist nicht mehr auf diesem Gerät.")
+        val table = engineState
+        if (session == null || table == null) return FileSyncStatus.Waiting(FileSyncWait.SIGNED_OUT)
+        if (table.foreignVault != null) return FileSyncStatus.Waiting(FileSyncWait.PAUSED)
+        val base = table.files[path]
+        // The record of an upload the server answered (or of a version taken from it) names exactly this file.
+        if (base != null && base.revision > 0 && base.sha256.isNotEmpty() && base.size == local.size && base.mtimeMs == local.mtimeMs) {
+            return FileSyncStatus.Done(base.revision)
+        }
+        unicodeTwins[path]?.let { return FileSyncStatus.Failed(FileSyncProblem.DUPLICATE_NAME, unicodeTwinReason(it)) }
+        if (local.size > syncMaxFileBytes || refusedAsTooLarge(local)) return FileSyncStatus.Failed(FileSyncProblem.TOO_LARGE, syncFilesTooLargeMessage(listOf(path)))
+        uploadProblems[path]?.takeIf { it.size == local.size && it.mtimeMs == local.mtimeMs }?.let { return FileSyncStatus.Failed(it.problem, it.message) }
+        return FileSyncStatus.Waiting(
+            when {
+                pathBusy(path) -> FileSyncWait.BUSY
+                path in heldArchives -> FileSyncWait.FORMAT
+                state.value.status == SyncStatus.OFFLINE || failureStreak > 0 -> FileSyncWait.OFFLINE
+                memoryPaused || (!options.automatic() && state.value.status != SyncStatus.SYNCING) -> FileSyncWait.PAUSED
+                else -> FileSyncWait.QUEUED
+            },
+        )
     }
 
     /** The editor cleared this note on purpose. A blank file is not uploaded without it. */
@@ -700,6 +807,23 @@ class SyncEngine(
      * left to the periodic job instead of a chain of jobs that send nothing.
      */
     fun continueUploadsAfter(mark: Long): Boolean = hasPendingUploads() && uploadProgress() != mark
+
+    // Background jobs of the Kanti+ app: is anything unsynced, and did a cycle work.
+    private val localChangeSeq = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var syncedChangeSeq = 0L
+    @Volatile private var cycleStartSeq = 0L
+    private val cyclesOk = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * A local change was reported ([notifyLocalChange], [notifyFilesAdded]) that no cycle has carried through since, or a
+     * chunked upload or a delete is still open. Cheap (no scan); the apps ask it before they start a background job when
+     * they are left. Changes made before this process started are not known here (the periodic job covers those).
+     */
+    fun hasUnsyncedLocalChanges(): Boolean =
+        localChangeSeq.get() != syncedChangeSeq || hasPendingUploads() || engineState?.pendingDeletes?.isNotEmpty() == true
+
+    /** Counts the cycles that ended without an error; a job compares it around its cycle to see whether it worked. */
+    fun completedCycles(): Long = cyclesOk.get()
 
     /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
     fun recheckFanoteState() {
@@ -1043,6 +1167,7 @@ class SyncEngine(
         }
         stopRequested = false
         phase = "auth"
+        cycleStartSeq = localChangeSeq.get()
         publish(state.value.copy(status = SyncStatus.SYNCING, error = null, progress = null))
         try {
             runCycleBody(reason, manual)
@@ -1172,6 +1297,8 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
+            syncedChangeSeq = cycleStartSeq
+            cyclesOk.incrementAndGet()
             publish(
                 state.value.copy(
                     status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
@@ -1923,6 +2050,8 @@ class SyncEngine(
         if (held.isNotEmpty() || (converted.isNotEmpty() && !allowArchives)) {
             diagnostic("sync fanote held archives=${held.size} legacyDeletes=${converted.size}")
         }
+        heldArchives = held.mapTo(HashSet()) { it.path }
+        uploadProblems.keys.retainAll(present)
         val changed = candidates - held.toSet()
         abandonSettledUploads(table, byPath, changed.map { it.path }.toSet(), active)
         val deleted = missing.filter { isPendingDelete(table, it) }
@@ -1941,6 +2070,9 @@ class SyncEngine(
         runLimited(changed, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
             if (stopRequested) return@runLimited
+            uploadProblems.remove(entry.path)
+            uploadingNow[entry.path] = 0L to entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES
+            fileStatusMoved()
             try {
                 val result = uploadPath(entry, table, syncKeys, active, currentHost)
                 when (result) {
@@ -1954,7 +2086,17 @@ class SyncEngine(
                 diagnostic("sync upload ${if (error.transient) "deferred" else "skipped"} reason=budget deepCopyDepth=0")
             } catch (error: JsonLimitException) {
                 diagnostic("sync upload skipped depth=${error.depth} nodes=${error.nodes} deepCopyDepth=0")
+                uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
+            } catch (error: SyncApiError) {
+                // The server refused this one file. It must not keep every file after it from uploading, cycle after cycle:
+                // it is named with its reason and the rest goes on (`failures` in engine.ts).
+                if (cycleWide(error)) throw error
+                diagnostic("sync upload refused status=${error.status} rejected=${error.reason?.let(::safeLogToken) ?: "none"}")
+                uploadProblem(entry, FileSyncProblem.REFUSED, error.message ?: "Der Server hat die Datei abgelehnt.")
+                log("error", "“${entry.path}” was not uploaded: ${error.message}")
             } finally {
+                uploadingNow.remove(entry.path)
+                fileStatusMoved()
                 done += 1
                 publish(state.value.copy(pendingLocal = (total - done).coerceAtLeast(0), progress = SyncProgress("push", done, total)))
             }
@@ -1967,6 +2109,9 @@ class SyncEngine(
                     "deleted" -> deletes += 1
                     "conflict" -> conflicts += 1
                 }
+            } catch (error: SyncApiError) {
+                if (cycleWide(error)) throw error
+                log("error", "“$path” could not be deleted on the server: ${error.message}")
             } finally {
                 done += 1
                 publish(state.value.copy(progress = SyncProgress("push", done, total)))
@@ -2350,6 +2495,7 @@ class SyncEngine(
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“$path” does not fit in the account: ${error.message}")
+                    uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())
                     return "skipped"
                 }
                 if (error.tooLarge) {
@@ -2378,6 +2524,9 @@ class SyncEngine(
             }
         }
     }
+
+    /** Sign-in, format, network, rate-limit and server errors concern every file, so they end the cycle (`cycleWide` in engine.ts). */
+    private fun cycleWide(error: SyncApiError) = error.unauthorized || error.upgradeRequired || error.transient
 
     /** Raised when the server has no chunked upload (an older one): the file goes by PUT as before. */
     private class ChunkedUnavailable : Exception()
@@ -2418,7 +2567,7 @@ class SyncEngine(
         }
         val body = blob()
         return try {
-            api.upload(active, id, sentBase, meta, sha256Hex(body), body, blank, clear)
+            api.upload(active, id, sentBase, meta, sha256Hex(body), body, blank, clear) { sent -> uploadSent(path, sent, body.size.toLong()) }
         } catch (error: SyncApiError) {
             // Cloudflare's own HTML page: the body is too large for one request, not for the account. Send it in chunks.
             if (!(error.tooLarge && error.notJson) || !limits.chunked) throw error
@@ -2541,12 +2690,16 @@ class SyncEngine(
                 var gone = false
                 while (offset < pending.size) {
                     publishChunkProgress(path, offset, pending.size)
+                    uploadSent(path, offset, pending.size)
                     val length = minOf(chunkBytes.toLong(), pending.size - offset).toInt()
                     val chunk = gcm.range(plain, tag, offset, length)
                     try {
-                        val stored = api.sendChunk(active, id, pending.uploadId, offset, chunk).offset
+                        val from = offset
+                        val whole = pending.size
+                        val stored = api.sendChunk(active, id, pending.uploadId, offset, chunk) { sent -> uploadSent(path, from + sent, whole) }.offset
                         if (stored > offset) uploadProgressCount.incrementAndGet()
                         offset = stored
+                        uploadSent(path, offset, whole)
                         hashRetries = 0
                     } catch (error: SyncApiError) {
                         when {
@@ -2622,18 +2775,21 @@ class SyncEngine(
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
+            uploadProblem(entry, FileSyncProblem.UNREADABLE, "Die Datei konnte nicht gelesen werden.")
             return "skipped"
         }
         val kind = noteSyncKind(entry.path, raw)
         val baseEarly = table.files[entry.path]
         if (kind == NoteSyncKind.UNREADABLE) {
             log("warn", "“${entry.path}” could not be read, so it was not uploaded.")
+            uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
             abandonUpload(entry.path, table, active)
             return "skipped"
         }
         val identityBytes = identitySyncBytes(entry.path, raw)
         if (identityBytes == null) {
+            uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
             abandonUpload(entry.path, table, active)
             return "skipped"
@@ -2695,6 +2851,7 @@ class SyncEngine(
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")
+                    uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())
                     return "skipped"
                 }
                 if (error.tooLarge) {

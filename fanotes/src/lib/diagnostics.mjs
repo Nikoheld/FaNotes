@@ -132,7 +132,7 @@ export const describeError = (error, fallbackMessage = '', options = {}) => {
   }
   const msg = options.withMessage ? safeErrorMessage(message) : ''
   // The hash never sees free text: class, code and frames; without frames the (allow-listed) message tells errors apart.
-  const hash = hashText(`${name}|${code}|${frames.map((frame) => `${frame.file}:${frame.line}`).join('|')}${frames.length ? '' : `|${msg}`}`)
+  const hash = hashText(`${name}|${code}|${frames.map((frame) => `${frame.file}:${frame.line}${frame.col ? `:${frame.col}` : ''}`).join('|')}${frames.length ? '' : `|${msg}`}`)
   const described = { class: name, code, frames, hash }
   if (msg) described.msg = msg
   return described
@@ -217,6 +217,7 @@ export const buildDiagnosticsPayload = (input) => {
         ...(safeErrorMessage(entry.msg) ? { msg: safeErrorMessage(entry.msg) } : {}),
         frames: cleanBundleFrames(entry.frames),
         hash: entry.hash,
+        ...(ERROR_HASH.test(entry.template ?? '') ? { template: entry.template } : {}),
       }]
     })
   }

@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, NO_REAL_SYNC_HOST, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const { parseFamd } = require('../electron/famd.cjs')
@@ -26,8 +26,8 @@ const section = (name, run) => sections.push({ name, run })
 const soon = (check, what, timeout = 20_000) => until(check, what, timeout, 100).catch(() => false)
 
 // ---- Helpers ----
-const start = async (profile) => {
-  const app = launch(profile)
+const start = async (profile, args = []) => {
+  const app = launch(profile, args)
   const { browser, page } = await connect(app)
   return { app, browser, page }
 }
@@ -452,7 +452,7 @@ section('live', async () => {
   fs.writeFileSync(path.join(alice.vault, 'Gemeinsam.md'), ORIGINAL)
   const site = await startSite(alice.temporary)
   const apps = []
-  const open = async (profile) => { const session = await start(profile); apps.push(session); await routeSyncTo(session.page, site); await dismissNotices(session.page); return session }
+  const open = async (profile) => { const session = await start(profile, [NO_REAL_SYNC_HOST]); apps.push(session); await routeSyncTo(session.page, site); await dismissNotices(session.page); return session }
   const openSync = async (page) => {
     await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
     await page.keyboard.press('Control+,')

@@ -6,12 +6,15 @@ on:
   pull_request:
     paths:
       - 'fanotes/electron/diagnostics.cjs'
+      - 'fanotes/electron/main-lag.cjs'
+      - 'fanotes/electron/linux-bus-guard.cjs'
+      - 'fanotes/src/lib/errorIdentity.ts'
       - 'fanotes/src/lib/diagnostics*'
       - 'fanotes/src/components/DiagnosticsCard.tsx'
-      - 'fanotes/scripts/check-send-data.cjs'
-      - 'fanotes/scripts/check-diagnostics.mjs'
+      - 'fanotes/scripts/**'
       - 'fanotes-site/diagnostics-api.mjs'
       - 'fanotes-site/diagnostics.test.mjs'
+      - 'fanotes-site/scripts/diagnostics-report.mjs'
       - '.github/workflows/send-data.yml'
   workflow_dispatch:
 
@@ -39,4 +42,6 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run check:send-data
       - run: npm run check:diagnostics
+      - run: npm run check:test-run-flag
+      - run: node scripts/check-hung-session-services.mjs --no-app
       - run: node --test ../fanotes-site/diagnostics.test.mjs

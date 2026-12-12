@@ -4,6 +4,8 @@
 // Without the desktop bridge (web build) every record call does nothing.
 import { APP_VERSION } from './appVersion'
 import { diagnosticListeners } from './bugReport'
+import { templateHashOf } from './errorIdentity'
+import { fileErrorCode } from './fileErrors'
 import {
   COUNTER_NAME,
   DIAGNOSTICS_MAX_LOGS,
@@ -11,6 +13,7 @@ import {
   DIAGNOSTICS_PATH,
   buildDiagnosticsPayload,
   describeError,
+  hashText,
   isBenignError,
   identityFromPath,
   newInstallId,
@@ -62,7 +65,8 @@ const flushBuffers = () => {
 
 /** One main-thread stall (500 ms or more): its length and the fixed phase word. Nothing else. */
 export const recordStall = (ms: number, phase: string) => {
-  if (!consent.perf || !Number.isFinite(ms) || ms < 0) return
+  // A hidden window is slowed down by the system on purpose; nobody waits for it.
+  if (!consent.perf || !Number.isFinite(ms) || ms < 0 || (typeof document !== 'undefined' && document.hidden)) return
   bridge()?.record({ k: 'stall', ms: Math.round(ms), phase })
 }
 
@@ -90,6 +94,28 @@ const recordError = (error: unknown, kind: 'crash' | 'error', type = '', fallbac
   else if (kind === 'error' && consent.errors) bridge()?.record({ k: 'error', ...entry })
 }
 
+/**
+ * An error message the user saw. Its text can hold note names, so it stays here: what is recorded is which of the app's
+ * own sentences it was (see errorIdentity.ts), the errno when there is one, and the places in the app bundle that
+ * showed it. Two different errors differ; the same error about two notes is one error.
+ */
+export const recordShownError = async (message: string, shownAt: Error) => {
+  if (isBenignError(message)) return
+  const code = fileErrorCode(message) ?? ''
+  // The first frame is the toast function itself, the same for every error.
+  const frames = describeError(shownAt).frames.slice(1, 5)
+  const template = await templateHashOf(message)
+  const place = frames[0] ? `${frames[0].file}:${frames[0].line}:${frames[0].col ?? 0}` : ''
+  const entry = { class: 'Error', code, frames, hash: hashText(`shown|${code}|${template || place}`), ...(template ? { template } : {}) }
+  logs = [...logs, { ...entry, at: Date.now() }].slice(-DIAGNOSTICS_MAX_LOGS)
+  if (consent.errors) bridge()?.record({ k: 'error', ...entry })
+}
+
+/** A finished sync cycle, or one conflict (fixed words only, see syncDiagnostics.ts). */
+export const recordSync = (event: { k: 'sync-cycle'; count: number; error?: string } | ({ k: 'sync-conflict' } & Record<string, string | number>)) => {
+  if (consent.errors) bridge()?.record(event)
+}
+
 const install = () => {
   if (installed || typeof window === 'undefined') return
   installed = true
@@ -99,7 +125,8 @@ const install = () => {
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushBuffers() })
   diagnosticListeners.add((event) => {
     if (event.kind === 'tool' && event.tool) recordFeature(`tool.${event.tool.toLowerCase().replace(/[^a-z0-9]+/gu, '-').slice(0, 30)}`)
-    else if (event.kind === 'error' && event.message) recordError(null, 'error', '', event.message)
+    // Shown errors come through recordShownError, with their identity.
+    else if (event.kind === 'error' && event.message && !event.message.startsWith('toast-error-')) recordError(null, 'error', '', event.message)
   })
 }
 
