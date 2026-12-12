@@ -62,7 +62,7 @@ const device = (name, { automatic = true, vaultSync = true } = {}) => {
   const files = new Map()
   const state = new Map()
   const secrets = new Map()
-  const self = { name, files, applied: [], requests: [], hold: null, events: 0, settings: { automatic, vaultSync }, streams: [], busy: new Set(), dropEvents: false }
+  const self = { name, files, applied: [], requests: [], hold: null, events: 0, settings: { automatic, vaultSync, attachments: true }, streams: [], busy: new Set(), dropEvents: false }
   const wire = async (url, init = {}) => {
     const route = new URL(url).pathname.replace('/api/v1/sync', '')
     const method = init.method ?? 'GET'
@@ -94,7 +94,7 @@ const device = (name, { automatic = true, vaultSync = true } = {}) => {
   const engine = new SyncEngine(api)
   engine.attach(host, {
     platform: 'linux', deviceName: () => name, mergeBases: true,
-    automatic: () => self.settings.automatic, vaultSync: () => self.settings.vaultSync,
+    automatic: () => self.settings.automatic, vaultSync: () => self.settings.vaultSync, includeAttachments: () => self.settings.attachments,
     isPathBusy: (file) => self.busy.has(file),
     onApplied: (change) => self.applied.push({ ...change, at: Date.now() }), onConflict: () => undefined, onSignedOut: () => undefined,
   })
@@ -304,6 +304,22 @@ try {
     assert.ok(text('Bekannt.md').includes('Neu') && !laptop.files.has('Weg.md'))
     const both = [...laptop.files.keys()].filter((file) => file.startsWith('Gleich')).map(text).join('\n')
     assert.ok(both.includes('vom Laptop') && both.includes('vom Handy'), 'both versions are there')
+  })
+
+  await test('attachments turned on again: every file arrives, also the ones the skip list had no room for', async () => {
+    const { phone, laptop } = await pair('attach')
+    laptop.settings.attachments = false
+    for (let index = 0; index < 30; index += 1) phone.put(`Fotos/${index}.jpg`, bytesOf(60))
+    phone.put('Notiz.md', '# Notiz\n')
+    await phone.sync()
+    await until(() => laptop.files.has('Notiz.md'), 'the note arrives', 20_000)
+    await laptop.sync()
+    assert.equal(laptop.files.size, 1)
+    // The list holds 1,000 entries and drops the oldest beyond that (that many uploads would meet the rate limit here).
+    laptop.engine.state.skipped.splice(0, 12)
+    laptop.settings.attachments = true
+    await laptop.sync()
+    assert.equal(laptop.files.size, 31)
   })
 
   await test('a push sends new small files first', async () => {
