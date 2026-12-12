@@ -16,7 +16,7 @@ import java.net.URI
  *  - loginto / sign-in, loadAfterScript, anything else not listed below.
  * The pages in [LIGHT_READ_LABELS] are parsed from raw HTML by the server too (schulnetz-web.mjs get()).
  */
-val LIGHT_READ_LABELS = setOf("noten", "absenzen", "konto", "termine", "pruefungen", "pruefungen-wochen")
+val LIGHT_READ_LABELS = setOf("noten", "absenzen", "konto", "pruefungen", "pruefungen-wochen")
 
 /** Seconds a light fetch may take before the one fallback navigation starts. */
 const val LIGHT_FETCH_BUDGET_S = 15L

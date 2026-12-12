@@ -33,7 +33,7 @@ class LightReadTest {
         for (label in listOf("start", "stundenplan", "stundenplan-wochen", "stundenplan-typen", "scheduler", "ical")) {
             assertFalse(label in LIGHT_READ_LABELS, label)
         }
-        assertEquals(setOf("noten", "absenzen", "konto", "termine", "pruefungen", "pruefungen-wochen"), LIGHT_READ_LABELS)
+        assertEquals(setOf("noten", "absenzen", "konto", "pruefungen", "pruefungen-wochen"), LIGHT_READ_LABELS)
     }
 
     @Test

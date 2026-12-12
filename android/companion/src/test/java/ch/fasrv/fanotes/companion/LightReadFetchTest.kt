@@ -35,7 +35,7 @@ class LightReadFetchTest {
         minted += 1
         val transid = "%06x".format(minted)
         return "<html><body><h1>Seite $pageId</h1>" +
-            listOf("1", "21311", "21111", "21411", "22202", "22108", "21312")
+            listOf("1", "21311", "21111", "21411", "22202", "21312")
                 .joinToString("") { """<a href="index.php?pageid=$it&amp;id=$sessionId&amp;transid=$transid">Seite $it</a>""" } +
             "</body></html>"
     }
@@ -49,7 +49,6 @@ class LightReadFetchTest {
             fixtures && q["pageid"] == "21411" -> fixture("kontoauszug-5141.html")
             fixtures && q["pageid"] == "22202" -> fixture("stundenplan-5141.html")
             fixtures && q["pageid"] == "21312" -> fixture("pruefungsplan-5141.html")
-            fixtures && q["pageid"] == "22108" -> fixture("terminliste-5141.html")
             else -> menu(q["pageid"].orEmpty())
         }
         return LoadedPage(url, url, 200, body)
@@ -75,7 +74,7 @@ class LightReadFetchTest {
     @Test fun onlyTheLightPagesFetchAndTheStartAndTheTimetableNavigate() {
         val run = Run()
         read(run, light = true, fixtures = true)
-        assertEquals(listOf("21311", "21111", "21411", "22108", "21312", "21312"), pageIds(run.fetched))
+        assertEquals(listOf("21311", "21111", "21411", "21312", "21312"), pageIds(run.fetched))
         // The start page (first page of the read, sign-in) and the timetable page (rendered-DOM fallback) navigate.
         assertEquals(listOf("1", "22202"), pageIds(run.navigated))
         // The scheduler and iCal are the existing fetchDocument path, through the plain loader.
@@ -87,7 +86,7 @@ class LightReadFetchTest {
         val run = Run()
         read(run, light = false, fixtures = true)
         assertTrue(run.fetched.isEmpty())
-        assertEquals(listOf("1", "21311", "21111", "21411", "22108", "21312", "22202", "21312"), pageIds(run.navigated))
+        assertEquals(listOf("1", "21311", "21111", "21411", "21312", "22202", "21312"), pageIds(run.navigated))
     }
 
     @Test fun aFetchedReadParsesExactlyLikeANavigatedOne() {
@@ -102,7 +101,7 @@ class LightReadFetchTest {
         val bundle = read(run, light = true, fixtures = false)
         val requests = run.all.filter { it.contains("/index.php?") }
         // Without fixtures 22202 prints no scheduler transid, so it is opened a second time (navigated, as before).
-        assertEquals(listOf("1", "21311", "21111", "21411", "22108", "21312", "22202", "22202", "21312"), requests.map { query(it)["pageid"] })
+        assertEquals(listOf("1", "21311", "21111", "21411", "21312", "22202", "22202", "21312"), requests.map { query(it)["pageid"] })
         // Every page prints a fresh transid; each request after the first carries the one the page before printed,
         // whether that page was navigated or fetched.
         for ((index, url) in requests.withIndex().drop(1)) {
