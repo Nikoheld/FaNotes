@@ -5,13 +5,17 @@ name: Writing mode performance
 # the book and paste, plus open time and scroll frames. Fails only on a clear regression: a scenario's p95 (median
 # of 3 runs) above twice the baseline measured on these runners (scripts/fixtures/writing-perf-baseline.json).
 # The 16 ms budget in docs/WRITING_MODE.md is checked on a desktop, not here: shared runners are slower and noisier.
-# Runs on pull requests that touch the writing mode or the check; never builds a release.
+# Before it, the pagination check (check-writing-pagination-stable-electron.mjs) opens the same novel under CPU throttling.
+# Runs on pull requests that touch the writing mode or the checks; never builds a release.
 on:
   pull_request:
     paths:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/motion.css'
       - 'fanotes/scripts/check-writing-mode-perf-electron.mjs'
+      - 'fanotes/scripts/check-writing-pagination-stable-electron.mjs'
+      - 'fanotes/scripts/lib/writing-novel.mjs'
+      - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/fixtures/writing-perf-baseline.json'
       - '.github/workflows/writing-mode-perf.yml'
   workflow_dispatch:
@@ -50,6 +54,11 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      # The novel opened without and with CPU throttling (×4, ×6) in fresh apps: the same pages and line breaks every
+      # time, whether the fonts and hyphenation patterns load before the first layout or after it.
+      - name: Pagination at open does not depend on timing
+        timeout-minutes: 6
+        run: node scripts/check-writing-pagination-stable-electron.mjs --runs 4
       - name: Writing mode typing benchmark (3 runs, median)
         timeout-minutes: 20
         run: npm run check:writing-perf -- --runs 3 --json writing-perf.json --baseline scripts/fixtures/writing-perf-baseline.json --max-ratio 2

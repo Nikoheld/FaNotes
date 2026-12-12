@@ -6,8 +6,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import * as commands from '../editor/commands'
 import { WritingController, type EditKind } from '../editor/controller'
 import { blockAt, blockLength, caret, clampPos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Pos } from '../editor/doc'
-import { CanvasMeasurer, loadHyphenator, loadWritingFonts, hyphenatorFor, type Hyphenator } from '../layout/measure'
-import { LayoutCache, layoutManuscript } from '../layout/paginate'
+import { CanvasMeasurer, loadHyphenator, loadWritingFonts, type Hyphenator } from '../layout/measure'
+import { hyphenationLanguages, LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
 import { LANGUAGE_TYPOGRAPHY } from '../model/defaults'
 import { paragraphKey, titleKey, type FlowBlock } from '../model/flow'
 import { writerId } from '../model/ids'
@@ -60,6 +60,24 @@ type Props = {
 type FindState = { open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean; current: number }
 
 const NO_HIGHLIGHTS: Highlight[] = []
+/** How long the first layout of a story waits for its hyphenation patterns; past that it is laid out without and once more when they arrive. */
+const HYPHENATION_WAIT_MS = 3000
+
+/** The first line of every page and an FNV-1a digest of every line's paragraph and text range, page by page. */
+const layoutSignature = (layout: ManuscriptLayout) => {
+  let hash = 0x811c9dc5
+  const add = (text: string) => { for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) }
+  const firstLines = layout.pages.map((page) => {
+    add('|')
+    for (const placed of page.lines) {
+      const line = layout.layouts[placed.blockIndex].lines[placed.lineIndex]
+      add(`${placed.blockKey}:${line.from}-${line.to};`)
+    }
+    const first = page.lines[0]
+    return first ? layout.layouts[first.blockIndex].lines[first.lineIndex].pieces.map((piece) => piece.display).join('') : ''
+  })
+  return { firstLines, breaks: `${layout.pages.length}p-${(hash >>> 0).toString(16)}` }
+}
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
 export function WritingMode({ path, onClose, onSaved }: Props) {
@@ -130,7 +148,8 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
       try {
         if (!host) throw new Error(L('Geschichten werden in dieser Version nicht unterstützt.', 'Stories are not supported in this version.'))
         const [project] = await Promise.all([
-          loadProject(host, path, { recovered: L('Gefundene Szene', 'Recovered scene') }),
+          // The hyphenation patterns load while the scenes are read.
+          loadProject(host, path, { recovered: L('Gefundene Szene', 'Recovered scene') }, (manifest) => { if (manifest.page.hyphenate) void loadHyphenator(manifest.language).catch(() => null) }),
           loadWritingFonts().then(() => { if (alive) { measurer && (measurer as CanvasMeasurer).reset(); setFontsReady(true) } }),
         ])
         if (!alive) return
@@ -140,12 +159,22 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
         const saved = (() => { try { return JSON.parse(localStorage.getItem(`fanotes.writing.caret:${path}`) ?? 'null') as Pos | null } catch { return null } })()
         const next = new WritingController(makeDoc(project.manifest, project.scenes), writerId(), saved ? caret(saved) : undefined)
         if (recovery.recovered || recovery.retired || project.manifestChanged || recovery.manifest !== project.manifest) next.replaceDoc(doc, false)
+        // The first layout waits (briefly) for the hyphenation patterns it needs: laid out without them first, the book
+        // jumped to fewer pages a moment later (608 → 607 in the benchmark novel), and the page count read at open
+        // depended on timing. The fonts are awaited above.
+        const opened = next.state.doc
+        if (opened.manifest.page.hyphenate) {
+          const settled: Partial<Record<StoryLanguage, Hyphenator | null>> = {}
+          await Promise.race([
+            Promise.all(hyphenationLanguages(opened.manifest, opened.flow).map((language) => loadHyphenator(language).then((value) => { settled[language] = value }, () => { settled[language] = null }))),
+            new Promise((resolve) => setTimeout(resolve, HYPHENATION_WAIT_MS)),
+          ])
+          if (!alive) return
+          setHyphenators({ ...settled })
+        }
         setController(next)
         if (recovery.recovered) setNotice(L(`${recovery.recovered} Szene(n) mit ungesicherten Änderungen aus der letzten Sitzung wiederhergestellt.`, `Restored unsaved changes in ${recovery.recovered} scene(s) from the last session.`))
         if (project.missing.length) setNotice(L(`${project.missing.length} Szene(n) sind noch nicht auf diesem Gerät (Sync läuft?). Sie werden nicht verändert.`, `${project.missing.length} scene(s) are not on this device yet (still syncing?). They are left untouched.`))
-        const languages = new Set<StoryLanguage>([project.manifest.language])
-        await Promise.all([...languages].map((language) => loadHyphenator(language).catch(() => null)))
-        if (alive) setHyphenators(Object.fromEntries([...languages].map((language) => [language, hyphenatorFor(language)])))
       } catch (loadError) {
         if (alive) setError(loadError instanceof Error ? loadError.message : String(loadError))
       }
@@ -159,6 +188,23 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   // Word counts, the binder and the inspector follow the document with a short delay while typing.
   const slowDoc = useBurstThrottled(doc)
 
+  // ── Hyphenation patterns ───────────────────────────────────────────────
+  // Every language the layout hyphenates (the story's, and paragraphs set to another one) gets its patterns; the ones
+  // still loading at open, or new after a language change, arrive together in one state update (one more layout).
+  // A language is in `hyphenators` once its load finished (null: it failed, laid out without hyphenation).
+  const hyphenationKey = useMemo(() => (doc?.manifest.page.hyphenate ? hyphenationLanguages(doc.manifest, doc.flow).join(',') : ''), [doc])
+  useEffect(() => {
+    if (!hyphenationKey) return
+    let alive = true
+    const languages = hyphenationKey.split(',') as StoryLanguage[]
+    void Promise.all(languages.map((language) => loadHyphenator(language).then((value) => [language, value] as const, () => [language, null] as const))).then((entries) => {
+      if (!alive) return
+      setHyphenators((value) => (entries.every(([language, hyphenator]) => language in value && value[language] === hyphenator) ? value : { ...value, ...Object.fromEntries(entries) }))
+    })
+    return () => { alive = false }
+  }, [hyphenationKey])
+  const hyphenationSettled = !hyphenationKey || hyphenationKey.split(',').every((language) => language in hyphenators)
+
   // ── Layout ─────────────────────────────────────────────────────────────
   // The previous layout lets pagination restart at the changed page (see paginate.ts).
   const previousLayout = useRef<ReturnType<typeof layoutManuscript> | null>(null)
@@ -171,8 +217,18 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     return next
   }, [doc, measurer, fontsReady, cache, hyphenators])
   useEffect(() => {
-    if (layout) (window as unknown as { __fanotesWriting?: unknown }).__fanotesWriting = { stats: layout.stats, pages: layout.pages.length }
-  }, [layout])
+    if (!layout) return
+    const target = window as unknown as { __fanotesWriting?: unknown }
+    target.__fanotesWriting = {
+      stats: layout.stats,
+      pages: layout.pages.length,
+      /** The fonts and every needed hyphenation pattern are loaded and in this layout: it is the final one. */
+      settled: fontsReady && hyphenationSettled,
+      hyphenation: Object.keys(hyphenators).filter((language) => hyphenators[language as StoryLanguage]),
+      /** For checks (check-writing-pagination-stable-electron.mjs): the first line of every page and a digest of all line breaks. */
+      signature: () => layoutSignature(layout),
+    }
+  }, [layout, fontsReady, hyphenationSettled, hyphenators])
 
   // ── Autosave and journal ───────────────────────────────────────────────
   const save = useCallback(async () => {
@@ -1085,7 +1141,6 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     changeLanguage: (next: StoryLanguage) => {
       if (!controller || !doc) return
       controller.replaceDoc(makeDoc({ ...doc.manifest, language: next }, doc.scenes))
-      void loadHyphenator(next).then(() => setHyphenators((value) => ({ ...value, [next]: hyphenatorFor(next) })))
     },
     toggleReference: () => {
       if (!doc) return
