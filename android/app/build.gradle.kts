@@ -181,11 +181,14 @@ val writingBundle = tasks.register<Exec>("writingBundle") {
     val app = rootProject.file("../fanotes")
     workingDir = app
     commandLine("node", "scripts/build-android-writing.mjs")
+    // Read here, not in onlyIf: a running task may not use `project` with Gradle's configuration cache.
+    val pages = listOf("writing", "recognition").map { file("src/main/assets/writing/$it.html") }
+    val rebuild = project.hasProperty("fanotesWritingBundle")
+    val vite = File(app, "node_modules/vite")
     onlyIf {
-        val missing = !file("src/main/assets/writing/writing.html").exists() || !file("src/main/assets/writing/recognition.html").exists() || project.hasProperty("fanotesWritingBundle")
-        val canBuild = File(app, "node_modules/vite").exists()
-        if (missing && !canBuild) logger.warn("FaNotes: writing mode bundle missing and fanotes/node_modules not installed; the writing screen will show a \"not included in this build\" page.")
-        missing && canBuild
+        val missing = rebuild || pages.any { page -> !page.exists() }
+        if (missing && !vite.exists()) logger.warn("FaNotes: writing mode bundle missing and fanotes/node_modules not installed; the writing screen will show a \"not included in this build\" page.")
+        missing && vite.exists()
     }
 }
 tasks.named("preBuild") { dependsOn(writingBundle) }
