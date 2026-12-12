@@ -146,21 +146,20 @@ private sealed interface DayItem {
 /** A break that covers at least half an hour of 12:00 to 13:00 is the lunch break. */
 internal fun lunchBreak(from: Int, to: Int): Boolean = minOf(to, 13 * 60) - maxOf(from, 12 * 60) >= 30
 
-/** Adds free periods of 30 minutes or more and a now marker on today. Only between known lessons. */
-private fun dayItems(entries: List<AgendaEntry>, today: Boolean, clock: Int): List<DayItem> {
+/** Adds the free periods between lessons and exams ([freeBefore], when [gaps]) and a now marker on today. */
+private fun dayItems(entries: List<AgendaEntry>, today: Boolean, clock: Int, gaps: Boolean): List<DayItem> {
     val out = mutableListOf<DayItem>()
     // A running lesson is already marked "Jetzt"; a second now line would repeat it.
     val running = today && entries.any { e -> val s = clockMinutes(e.start); val f = clockMinutes(e.end); s != null && f != null && clock in s until f }
     var nowPlaced = !today || running
-    var lastEnd: Int? = null
+    val free = if (gaps) freeBefore(entries) else emptyMap()
     entries.forEachIndexed { index, entry ->
         val start = clockMinutes(entry.start)
         if (!nowPlaced && start != null && start > clock) {
             out += DayItem.Now("now:${entry.key}", "%02d:%02d".format(clock / 60, clock % 60)); nowPlaced = true
         }
-        if (lastEnd != null && start != null && entry.kind == AgendaKind.Lesson && start - lastEnd!! >= 30) out += DayItem.Gap("gap:${entry.key}", start - lastEnd!!, lunchBreak(lastEnd!!, start))
+        free[entry.key]?.let { (from, to) -> out += DayItem.Gap("gap:${entry.key}", to - from, lunchBreak(from, to)) }
         out += DayItem.Entry(entry, railPosition(index, entries.size))
-        if (entry.kind == AgendaKind.Lesson) clockMinutes(entry.end)?.let { lastEnd = maxOf(lastEnd ?: 0, it) }
     }
     return out
 }
@@ -209,8 +208,8 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
     val lessonTasks = remember(dayLessons, model.tasks, model.desk.courseAliases) {
         dayLessons.associate { it.key to tasksForLesson(it, model.tasks, dayLessons, model.desk.courseAliases) }.filterValues { it.isNotEmpty() }
     }
-    // The running or next lesson of today is raised in the list with its countdown (there is no hero card above it).
-    val focus = if (model.day == today && !model.planWeek) lessonFocus(dayLessons, clock) else null
+    // The running or next lesson or exam of today is raised in the list with its countdown (there is no hero card above it).
+    val focus = if (model.day == today && !model.planWeek) lessonFocus(dayAll, clock) else null
     val listState = rememberLazyListState()
     val dayKey = model.day.toString()
     // The last selected day and its scroll position are restored on purpose.
@@ -331,7 +330,7 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
                     if (unread) item(key = "partial:$day") { StatusLine(t(R.string.timetable_not_loaded), StateTone.Warning, Modifier.padding(vertical = 8.dp)) }
                     // Homework shown inside its lesson is not listed a second time.
                     val attached = if (lessonsVisible) attachedTaskIds(lessonTasks) else emptySet()
-                    val rows = dayItems(if (attached.isEmpty()) entries else entries.filter { it.task?.id !in attached }, day == today, clock)
+                    val rows = dayItems(if (attached.isEmpty()) entries else entries.filter { it.task?.id !in attached }, day == today, clock, gaps = lessonsVisible)
                     // contentType: a scrolled-out lesson row is reused for the next lesson row, not rebuilt from a gap or a heading.
                     items(rows, key = { row -> when (row) { is DayItem.Entry -> row.entry.key; is DayItem.Gap -> row.key; is DayItem.Now -> row.key } },
                         contentType = { row -> when (row) { is DayItem.Entry -> "entry"; is DayItem.Gap -> "gap"; is DayItem.Now -> "now" } }) { row ->
