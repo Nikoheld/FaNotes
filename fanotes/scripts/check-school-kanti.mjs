@@ -1,5 +1,6 @@
 // Kanti+ in the calendar: the diff behind the notifications, the cached refresh, the calendar mapping, and
 // (FANOTES_SCHOOL_DESKTOP=1) the real Electron app with a fake Kanti+ data source.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -480,6 +481,7 @@ try {
   // settings: the card shows while linked
   await page.getByRole('button', { name: 'Einstellungen öffnen' }).click()
   await page.getByRole('button', { name: /Konto & Sync/u }).first().click()
+  await page.locator('.sync-page-row[data-sync-page="school"]').click({ timeout: 10_000 }).catch(() => undefined)
   const card = await page.waitForSelector('#settings-school', { timeout: 10_000 }).catch(() => null)
   ok('the Kanti+ settings card shows while linked', Boolean(card))
   if (card) { await card.scrollIntoViewIfNeeded(); await pause(300) }

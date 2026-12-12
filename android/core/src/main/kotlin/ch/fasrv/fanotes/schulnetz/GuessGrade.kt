@@ -153,7 +153,7 @@ fun hiddenGradePortraitUrl(
     today: LocalDate,
     catalog: List<Celebrity> = CELEBRITIES,
 ): String? {
-    if (!guessGrades || change.category != "grade") return null
+    if (!guessGrades || change.category != "grade" || isUnreleasedChange(change)) return null
     val ids = change.linkIds()
     if (ids.size != 1) return null
     val value = mark ?: return null
@@ -206,7 +206,8 @@ fun publicGradeChangeId(id: String): String {
 }
 
 fun redactGradeChange(change: SchulnetzChange, snapshot: SchulnetzSnapshot): SchulnetzChange {
-    if (change.category != "grade") return change
+    // "Grade entered, not released yet" carries no mark: nothing to hide, nothing to reveal.
+    if (change.category != "grade" || isUnreleasedChange(change)) return change
     if (change.title.contains("Aufdecken")) return change.copy(id = publicGradeChangeId(change.id))
     val ids = change.linkIds()
     val grade = snapshot.grades.firstOrNull { gradeTargetId(it) in ids || it.id in ids }
@@ -231,7 +232,7 @@ fun prepareGradeNotifications(
 }
 
 fun newGradeTargetIds(changes: List<SchulnetzChange>): List<String> =
-    changes.filter { it.category == "grade" && !isNotificationProbe(it.id) }.flatMap { it.linkIds() }.filter { it.isNotBlank() }.distinct()
+    changes.filter { it.category == "grade" && !isNotificationProbe(it.id) && !isUnreleasedChange(it) }.flatMap { it.linkIds() }.filter { it.isNotBlank() }.distinct()
 
 fun gradesForAverages(grades: List<SchoolGrade>, hiddenTargetIds: Set<String>, guessGrades: Boolean): List<SchoolGrade> {
     if (!guessGrades || hiddenTargetIds.isEmpty()) return grades

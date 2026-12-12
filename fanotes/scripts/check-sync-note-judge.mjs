@@ -32,6 +32,7 @@ const { runNoteWork } = await vite.ssrLoadModule('/src/lib/sync/noteWorkClient.t
 const { judgeNote, canonicalNote } = await vite.ssrLoadModule('/src/lib/sync/noteJudge.ts')
 const { sha256Hex } = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
 const { fanoteBaseParts, buildFanoteBase } = await vite.ssrLoadModule('/src/lib/sync/fanoteMerge.ts')
+const { mergeNoteStrict } = await vite.ssrLoadModule('/src/lib/sync/autoMerge.ts')
 const core = store.core
 
 let seed = Number(process.env.JUDGE_SEED) || 20261212
@@ -170,6 +171,7 @@ assert.ok(noteWorkerStats.results > 100, `the worker did the work (${JSON.string
 
 // ── The other operations, here and there ──
 const big = (strokes, extra = []) => encode(famd.serializeFamd('# Heft\n\nZeile eins\n\nZeile zwei', { schema: 'fanotes-famd-v1', updatedAt: AT[0], worksheets: [], pageStats: { createdAt: AT[0], modifiedAt: AT[0] }, ink: { schemaVersion: 1, title: 'Heft', sourceWidth: 900, sourceHeight: 1273, updatedAt: AT[0], strokes: [...strokes, ...extra] } }, 'v2'))
+const noteWith = (markdown, strokes, blankFrame) => encode(famd.serializeFamd(markdown, { schema: 'fanotes-famd-v1', updatedAt: AT[0], worksheets: [], ink: { schemaVersion: 1, title: 'Heft', sourceWidth: blankFrame ? 1200 : 900, sourceHeight: 1273, updatedAt: AT[0], strokes } }, 'v2'))
 const line = (id, points = 60) => ({ id, color: '#112233', points: Array.from({ length: points }, (_, k) => ({ x: ((id * 7 + k) % 991) / 991, y: ((id * 13 + k) % 997) / 997, t: k * 8.3, pressure: 0.5, pointerType: 'pen' })) })
 const strokes = Array.from({ length: 2000 }, (_, id) => line(id))
 const canonical = (bytes) => famd.canonicalSyncBytes('a.famd', bytes)
@@ -184,10 +186,32 @@ const both = async (name, input, expect) => {
   if (expect) assert.ok(expect(there), `${name}: ${JSON.stringify(there).slice(0, 80)}`)
   return there
 }
-const merged = await both('mergeNote', { base, local, remote, raw }, (result) => result?.kind === 'merged')
-assert.deepEqual(famd.parseFamd(new TextDecoder().decode(merged.bytes)).payload.ink.strokes.map((item) => item.id).slice(-2), [90001, 90002], 'both strokes are in the merge')
-await both('mergeNote', { base, local: base, remote, raw }, (result) => result?.kind === 'remote')
-await both('mergeNote', { base: encode('x'), local, remote, raw }, (result) => result === null)
+const merged = await both('mergeNote', { base, local, remote, raw }, ({ result }) => result?.kind === 'merged')
+assert.deepEqual(famd.parseFamd(new TextDecoder().decode(merged.result.bytes)).payload.ink.strokes.map((item) => item.id).slice(-2), [90001, 90002], 'both strokes are in the merge')
+await both('mergeNote', { base, local: base, remote, raw }, ({ result }) => result?.kind === 'remote')
+await both('mergeNote', { base: encode('x'), local, remote, raw }, ({ result, reason }) => result === null && reason === 'payload-missing')
+// Random edits on both sides: the merge and the reason it gives up with (for the diagnostics) are those of the merge function itself.
+const reasons = new Map()
+for (let round = 0; round < 300; round += 1) {
+  const few = strokes.slice(0, 3)
+  const edit = (side) => {
+    const kind = int(0, 6)
+    const lines = ['eins', 'zwei', 'drei', 'vier', 'fünf', 'sechs']
+    if (kind === 1 || kind === 2) lines[Math.floor(random() * lines.length)] += ` ${side}`
+    const ink = kind === 3 || kind === 2 ? [...few, line(side === 'l' ? 90001 : 90002)] : kind === 4 ? few.map((item, index) => (index === Math.floor(random() * 2) ? { ...item, color: side === 'l' ? '#111111' : '#222222' } : item)) : kind === 6 ? [...few, few[side === 'l' ? 0 : 1]] : few
+    return canonical(noteWith(lines.join('\n'), ink, kind === 5 && random() < 0.5))
+  }
+  const start = canonical(noteWith(['eins', 'zwei', 'drei', 'vier', 'fünf', 'sechs'].join('\n'), few))
+  const [mine, theirs] = [edit('l'), edit('r')]
+  const why = {}
+  const direct = mergeNoteStrict(start, mine, theirs, why)
+  const { result, reason } = await both('mergeNote', { base: start, local: mine, remote: theirs, raw: mine })
+  assert.equal(reason, why.reason, 'the same reason')
+  assert.equal(result === null, direct === null, 'the same decision')
+  if (result) assert.ok(equalBytes(result.kind === 'remote' ? theirs : canonical(result.bytes), direct), 'the same merge')
+  reasons.set(result?.kind ?? reason, (reasons.get(result?.kind ?? reason) ?? 0) + 1)
+}
+assert.ok(['merged', 'remote', 'text-same-place', 'ink-strokes'].every((item) => reasons.has(item)), `every outcome came up: ${JSON.stringify([...reasons])}`)
 await both('sameNote', { local, remote }, (result) => result === false)
 await both('sameNote', { local: encode('a\r\nb'), remote: encode('a\nb') }, (result) => result === true)
 await both('keepStats', { downloaded: remote, local: raw }, (result) => result instanceof Uint8Array)
@@ -201,8 +225,8 @@ const packed = await both('fanoteBase', { parts }, (result) => result instanceof
 assert.ok(equalBytes(packed, buildFanoteBase(fa, 'a'.repeat(64))))
 assert.ok(Math.abs(packed.byteLength - parts.size) < 1000, `the size of a base is known before it is packed (${parts.size}, ${packed.byteLength})`)
 const fanoteMerge = { base: packed, baseSha256: 'a'.repeat(64), local: fb, remote: fc, generator: { app: 'FaNotes', version: '1', platform: 'linux' }, now: NOW }
-await both('mergeFanote', fanoteMerge, (result) => result?.kind === 'merged')
-await both('mergeFanote', { ...fanoteMerge, baseSha256: 'b'.repeat(64) }, (result) => result === null)
+await both('mergeFanote', fanoteMerge, ({ result }) => result?.kind === 'merged')
+await both('mergeFanote', { ...fanoteMerge, baseSha256: 'b'.repeat(64) }, ({ result, reason }) => result === null && reason === 'base-unusable')
 await both('sameFanote', { local: fb, remote: fc }, (result) => result === false)
 await both('mergeMeta', { base: encode('{"a":1,"b":1}'), local: encode('{"a":2,"b":1}'), remote: encode('{"a":1,"b":2}'), tie: { localMtimeMs: 2, remoteMtimeMs: 1, localDevice: 'a', remoteDevice: 'b' }, path: '.fanotes/settings.json' }, (result) => result?.asRemote === false)
 const record = { id: 'id1', revision: 4, sha256: 'c'.repeat(64) }

@@ -8,7 +8,7 @@ import type { CollectiveGrade, OwnGrade } from '../vault/files'
 import { dateLabel, markLabel } from '../lib/i18n'
 import { useKanti } from '../state'
 import { Banner, Button, Card, Dialog, Empty, Icon, IconButton, SectionLabel, Tag } from '../components/ui'
-import { MarkBadge } from './common'
+import { MarkBadge, UnreleasedStar } from './common'
 import { MarkTrend, ScaleBar } from '../components/charts'
 import { PASS_MARK } from '../lib/charts'
 import { changedTrack, lastVersion, removedTracks, seenLabel } from '../lib/gradeHistory'
@@ -19,7 +19,7 @@ export const Grades = () => {
   const { t, data, route } = kanti
   const vault = useVault()
   const { own } = vault
-  const all = useMemo(() => courseSummaries(data.snapshot?.grades || [], { book: own.book }), [data.snapshot, own.book])
+  const all = useMemo(() => courseSummaries(data.snapshot?.grades || [], { book: own.book, unreleased: data.snapshot?.unreleasedGrades }), [data.snapshot, own.book])
   // Archived subjects leave the list, the overall average and the promotion points (as in the app).
   const courses = useMemo(() => activeCourses(all), [all])
   const archived = all.filter((course) => course.archived)
@@ -68,7 +68,7 @@ export const Grades = () => {
             {courses.map((course) => (
               <button type="button" role="option" aria-selected={course.key === selected?.key} key={course.key} className={`course-row${course.key === selected?.key ? ' selected' : ''}`} onClick={() => open(course)}>
                 <span className="course-main">
-                  <span className="course-name">{colorDot(course.label, own.colors)}{courseAlias(course.label, own.desk.courseAliases)}{course.hidden ? <Icon name="eyeOff" size={14} /> : null}{course.marks.some((mark) => mark.own) ? <Tag tone="accent">{t.own}</Tag> : null}</span>
+                  <span className="course-name">{colorDot(course.label, own.colors)}{courseAlias(course.label, own.desk.courseAliases)}{course.hidden ? <Icon name="eyeOff" size={14} /> : null}{course.unreleased.length ? <UnreleasedStar label={t.unreleasedGrade} /> : null}{course.marks.some((mark) => mark.own) ? <Tag tone="accent">{t.own}</Tag> : null}</span>
                   <ScaleBar value={course.average} />
                 </span>
                 <span className="course-average tabular">{markLabel(course.average)}</span>
@@ -116,7 +116,7 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
   const [dialog, setDialog] = useState<Dialog | null>(null)
   // With what-if marks the subject page shows the scenario (the app's course page does the same).
   const course = useMemo(() => (own.hypothetical.some((extra) => extra.courseId === schoolCourse.key)
-    ? courseSummaries(data.snapshot?.grades || [], { book: own.book, hypothetical: own.hypothetical }).find((item) => item.key === schoolCourse.key) || schoolCourse
+    ? courseSummaries(data.snapshot?.grades || [], { book: own.book, hypothetical: own.hypothetical, unreleased: data.snapshot?.unreleasedGrades }).find((item) => item.key === schoolCourse.key) || schoolCourse
     : schoolCourse), [schoolCourse, own.book, own.hypothetical, data.snapshot])
   const scenario = course !== schoolCourse
   const decimals = own.desk.gradeDecimals
@@ -161,6 +161,18 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
           <span><small>{t.pluspunkte}</small><strong className={`tabular ${course.pluspunkte >= 0 ? 'positive' : 'negative'}`}>{course.promotion ? plusLabel(course.pluspunkte) : '–'}</strong></span>
         </div>
       </Card>
+      {course.unreleased.length ? (
+        <Card className="unreleased-card">
+          <ul>
+            {course.unreleased.map((entry) => (
+              <li key={`${entry.title}|${entry.date}`}>
+                <UnreleasedStar label={t.unreleasedGrade} />
+                <span>{entry.title ? t.unreleasedGradeNamed(entry.title) : t.unreleasedGrade}{entry.date ? <small className="muted tabular"> · {dateLabel(entry.date, language, { day: 'numeric', month: 'short', year: 'numeric' })}</small> : null}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
       {course.marks.some((mark) => mark.counted && !mark.hidden) ? (
         <Card className="trend-card">
           <SectionLabel>{t.gradeTrend}</SectionLabel>

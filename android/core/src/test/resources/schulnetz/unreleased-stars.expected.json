@@ -1,0 +1,31 @@
+{
+  "note": "Synthetic. Entries are {courseId,title,date}; ids are the change ids both sides must build. The course display name is not compared (the server keeps the course code in front of it).",
+  "rows": {
+    "page": "unreleased-stars-rows.html",
+    "entries": [
+      { "courseId": "MAT_K99Z_Demo", "title": "", "date": "" },
+      { "courseId": "DEU_K99Z_Demo", "title": "Lesetest", "date": "2026-11-20" },
+      { "courseId": "ENG_K99Z_Demo", "title": "Vocabulary Test", "date": "2026-11-13" },
+      { "courseId": "ENG_K99Z_Demo", "title": "Mündlich", "date": "" }
+    ],
+    "ids": [
+      "unreleased:MAT_K99Z_Demo:::2",
+      "unreleased:DEU_K99Z_Demo:2026-11-20:Lesetest:2",
+      "unreleased:ENG_K99Z_Demo:2026-11-13:Vocabulary Test:1",
+      "unreleased:ENG_K99Z_Demo::Mündlich:1"
+    ],
+    "marks": 6, "rowsWithoutMark": 2
+  },
+  "courses": {
+    "page": "unreleased-stars-courses.html",
+    "entries": [
+      { "courseId": "Gesch 2.1 (GF)", "title": "", "date": "" },
+      { "courseId": "Gesch 2.2 (GF)", "title": "Referat", "date": "2026-11-12" }
+    ],
+    "ids": [
+      "unreleased:Gesch 2.1 (GF):::1",
+      "unreleased:Gesch 2.2 (GF):2026-11-12:Referat:1"
+    ],
+    "marks": 5, "rowsWithoutMark": 1
+  }
+}

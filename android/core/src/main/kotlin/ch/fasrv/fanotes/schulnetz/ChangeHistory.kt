@@ -43,7 +43,7 @@ fun historyForDisplay(
     hiddenTargetIds: Set<String>,
     snapshot: SchulnetzSnapshot,
 ): List<SchulnetzChange> = history.map { change ->
-    if (!guessGrades || change.category != "grade") return@map change
+    if (!guessGrades || change.category != "grade" || isUnreleasedChange(change)) return@map change
     val ids = change.linkIds()
     if (ids.isEmpty() || ids.any { it in hiddenTargetIds }) redactGradeChange(change, snapshot) else change
 }

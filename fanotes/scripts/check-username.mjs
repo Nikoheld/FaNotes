@@ -26,7 +26,22 @@ try {
       assert.equal(search.settingsSearchTargetAvailable(id, false), false, `${id} does not exist signed out`)
       assert.equal(search.settingsSearchTargetAvailable(id, true), true)
     }
+    for (const id of ['settings-sync-options', 'settings-sync-security']) assert.equal(search.settingsSearchTargetAvailable(id, false), false, id)
     for (const id of ['settings-sync-account', 'settings-profile', 'settings-surface']) assert.equal(search.settingsSearchTargetAvailable(id, false), true, id)
+    // Konto & Sync: which sub-page a deep link opens, and what is shown when that page does not exist right now.
+    const { resolveSyncPage, syncPageForTarget } = await vite.ssrLoadModule('/src/lib/syncSettingsPages.ts')
+    const landing = { 'settings-sync-account': 'overview', 'settings-sync-status': 'overview', 'settings-sync-conflicts': 'overview', 'settings-sync-options': 'options', 'settings-sync-devices': 'devices', 'settings-sync-shares': 'shares', 'settings-profile': 'profile', 'settings-school': 'school', 'settings-sync-security': 'security', 'settings-sync-password': 'security', 'settings-sync-delete': 'security', 'settings-sync-failed': 'failed', 'settings-sync-log': 'log' }
+    for (const [target, page] of Object.entries(landing)) assert.equal(syncPageForTarget(target), page, target)
+    assert.equal(syncPageForTarget(undefined), 'overview')
+    const signedOut = { available: true, signedIn: false, schoolLinked: false, hasLog: false, foreignVault: false }
+    const all = { available: true, signedIn: true, schoolLinked: true, hasLog: true, foreignVault: true }
+    for (const page of ['options', 'devices', 'shares', 'security', 'failed', 'foreign', 'school', 'log']) {
+      assert.equal(resolveSyncPage(page, signedOut), 'overview', `${page} signed out`)
+      assert.equal(resolveSyncPage(page, all), page)
+    }
+    assert.equal(resolveSyncPage('profile', signedOut), 'profile', 'the public profile is reachable signed out')
+    assert.equal(resolveSyncPage('log', { ...signedOut, hasLog: true }), 'log')
+    assert.equal(resolveSyncPage('foreign', { ...all, foreignVault: false }), 'overview')
   }
   assert.deepEqual(names.shareIdentityFor(null, { deviceUsername: 'fabio.d' }), { name: 'fabio.d' }, 'a device name joins unverified')
   assert.equal(names.shareIdentityFor(null, {}), null)

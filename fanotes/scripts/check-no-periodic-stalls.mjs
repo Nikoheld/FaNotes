@@ -17,6 +17,7 @@
 //                                                  (IDLE_MAX_MS), then the use loop (USE_MAX_MS) until every note is
 //                                                  an archive; then the phases above run on the archive vault.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

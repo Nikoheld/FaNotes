@@ -982,15 +982,25 @@
         <item quantity="many">%d nouvelles notes – touche pour les afficher</item>
         <item quantity="other">%d nouvelles notes – touche pour les afficher</item>
     </plurals>
-    <plurals name="upload_done">
-        <item quantity="one">%d fichier envoyé</item>
-        <item quantity="many">%d fichiers envoyés</item>
-        <item quantity="other">%d fichiers envoyés</item>
+    <plurals name="upload_started">
+        <item quantity="one">Envoi de %d fichier en cours</item>
+        <item quantity="many">Envoi de %d fichiers en cours</item>
+        <item quantity="other">Envoi de %d fichiers en cours</item>
     </plurals>
-    <plurals name="upload_part_done">
-        <item quantity="one">%d envoyé</item>
-        <item quantity="many">%d envoyés</item>
-        <item quantity="other">%d envoyés</item>
+    <plurals name="upload_saved_local">
+        <item quantity="one">%d fichier enregistré sur ce téléphone. Connecte-toi pour l’envoyer.</item>
+        <item quantity="many">%d fichiers enregistrés sur ce téléphone. Connecte-toi pour les envoyer.</item>
+        <item quantity="other">%d fichiers enregistrés sur ce téléphone. Connecte-toi pour les envoyer.</item>
+    </plurals>
+    <plurals name="upload_part_started">
+        <item quantity="one">%d en cours d’envoi</item>
+        <item quantity="many">%d en cours d’envoi</item>
+        <item quantity="other">%d en cours d’envoi</item>
+    </plurals>
+    <plurals name="upload_part_saved_local">
+        <item quantity="one">%d enregistré sur ce téléphone</item>
+        <item quantity="many">%d enregistrés sur ce téléphone</item>
+        <item quantity="other">%d enregistrés sur ce téléphone</item>
     </plurals>
     <plurals name="upload_part_large">
         <item quantity="one">%d trop volumineux (plus de 96 MB)</item>
@@ -1191,6 +1201,19 @@
     <string name="problem_pending">En attente de lecture</string>
     <string name="doc_problem_pages">Pages %1$s</string>
     <string name="upload_files">Téléverser des fichiers</string>
+    <string name="upload_state_uploading">Envoi en cours</string>
+    <string name="upload_state_uploading_percent">Envoi en cours %1$d%%</string>
+    <string name="upload_state_done">Envoyé</string>
+    <string name="upload_state_waiting">En attente d’Internet</string>
+    <string name="upload_state_signed_out">Non envoyé : déconnecté</string>
+    <string name="upload_state_too_large">Non envoyé : trop volumineux pour le serveur</string>
+    <string name="upload_state_account_full">Non envoyé : stockage du compte plein</string>
+    <string name="upload_state_failed">Non envoyé</string>
+    <string name="upload_state_paused">Pas encore envoyé : synchro en pause</string>
+    <string name="upload_state_waiting_other">En attente de synchronisation</string>
+    <string name="upload_state_duplicate">Non envoyé : un autre fichier porte le même nom</string>
+    <string name="upload_state_unreadable">Non envoyé : le fichier est illisible</string>
+    <string name="upload_state_local_only">Reste sur ce téléphone</string>
     <string name="upload_here">Téléverser ici</string>
     <string name="upload_large_one">« %1$s » dépasse 96 MB et n’a pas été téléversé.</string>
     <string name="import_unreadable">Impossible de lire le fichier.</string>
@@ -2074,4 +2097,8 @@
     <string name="login_crashed_title">La page de connexion s’est arrêtée</string>
     <string name="login_crashed_body">Réessaie pour la recharger.</string>
     <string name="login_browser_note">Se connecter dans le navigateur ne connecte pas Kanti+ : réessaie ensuite ici.</string>
+    <string name="phrase_grade_entered">Note saisie</string>
+    <string name="frag_not_released">pas encore publiée</string>
+    <string name="grade_unreleased">Note pas encore publiée</string>
+    <string name="grade_unreleased_exam">Note pas encore publiée : %1$s</string>
 </resources>

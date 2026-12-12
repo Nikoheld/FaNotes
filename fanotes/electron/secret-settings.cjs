@@ -19,7 +19,8 @@ const { Buffer } = require('node:buffer')
 const ENCRYPTED_PREFIX = 'fanotes-secret-v1:'
 const FILE_PREFIX = 'fanotes-secret-file-v1:'
 
-function createSecretSettings({ safeStorage, keys, warn = () => {} }) {
+/** `blocked`: the keyring is known not to answer, so it must not be asked now (the call would freeze the app). */
+function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = () => false }) {
   /** key -> stored text read from disk this session. */
   const onDisk = new Map()
   /** keys whose stored value was read (or replaced) this session: an empty value now means "cleared". */
@@ -28,7 +29,7 @@ function createSecretSettings({ safeStorage, keys, warn = () => {} }) {
   const locked = new Set()
   let plaintextFound = false
 
-  const available = () => { try { return safeStorage.isEncryptionAvailable() } catch { return false } }
+  const available = () => { if (blocked()) return false; try { return safeStorage.isEncryptionAvailable() } catch { return false } }
   const toFile = (value) => `${FILE_PREFIX}${Buffer.from(value, 'utf8').toString('base64')}`
   const encode = (value) => {
     if (available()) {
@@ -84,6 +85,9 @@ function createSecretSettings({ safeStorage, keys, warn = () => {} }) {
       plaintextFound = false
       return result
     },
+
+    /** Whether `load()` would ask the system keyring. */
+    needsKeyring: () => [...onDisk].some(([key, stored]) => !settled.has(key) && stored.startsWith(ENCRYPTED_PREFIX)),
 
     /** Decodes the stored secrets. Returns { secrets, pending }: `pending` is true while a keyring is still missing. */
     load() {

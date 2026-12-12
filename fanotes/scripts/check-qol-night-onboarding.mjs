@@ -1,6 +1,7 @@
 // QoL night: empty states (empty vault, empty folder, search without results, palette, study, statistics).
 // Part 1 is static. Part 2 drives the real desktop app under Xvfb (FANOTES_QOL_ONBOARDING_DESKTOP=1, needs `vite build`,
 // xvfb-run and PLAYWRIGHT_CORE). Everything is synthetic, in a temp dir.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

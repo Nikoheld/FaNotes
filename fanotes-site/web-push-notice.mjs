@@ -34,6 +34,17 @@ const REAUTH = {
   },
 }
 
+/**
+ * The change feed holds German text. A grade the school has not released yet (id `unreleased:…`) is also worded in
+ * English for a browser that asked for it; every other notice stays as the feed has it.
+ */
+const unreleasedWords = (change, lang) => {
+  const title = clip(change.title, 120)
+  const body = clip(change.body, 400)
+  if (lang !== 'en' || !String(change.id || '').startsWith('unreleased:')) return { title, body }
+  return { title: 'Grade entered', body: clip(String(change.body ?? '').replace(/: noch nicht freigegeben$/u, ': not released yet'), 400) }
+}
+
 /** The notices of one push, newest grade first like the app's sealed payload. */
 export const noticesFor = (event, changes, lang = 'de') => {
   if (event === 'reauth' || event === 'reauth-soon') {
@@ -45,8 +56,7 @@ export const noticesFor = (event, changes, lang = 'de') => {
   const ordered = [...list.filter((change) => change.category === 'grade'), ...list.filter((change) => change.category !== 'grade')]
   const notices = ordered.slice(0, MAX_NOTICES).map((change) => ({
     id: clip(change.id, 120),
-    title: clip(change.title, 120),
-    body: clip(change.body, 400),
+    ...unreleasedWords(change, lang),
     path: noticePath(change),
   }))
   return { notices, more: ordered.length > notices.length }

@@ -7,7 +7,7 @@ import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { clientAddress, createDiagnosticsHandler, createDiagnosticsStore, scrubText, validateDiagnosticsPayload } from './diagnostics-api.mjs'
-import { aggregate, readRecords } from './scripts/diagnostics-report.mjs'
+import { aggregate, formatReport, readRecords, recurringInstalls } from './scripts/diagnostics-report.mjs'
 
 const ID = 'a'.repeat(32)
 const payload = (extra = {}) => ({ schemaVersion: 1, kind: 'daily', installId: ID, app: { version: '1.0.0', platform: 'linux' }, usage: { counters: { 'tool.pen': 5, 'Bad Name!': 9 }, errors: { 'TypeError|ENOENT|0123456789ab': 2, 'boom at /home/x/y/z.md': 9 }, perf: { startupMs: 1200 }, vault: { notes: 100, sizeMb: 50 } }, ...extra })
@@ -256,4 +256,68 @@ test('a huge comment of dotted or dashed filler cannot hold the event loop', () 
   assert.ok(Date.now() - started < 1500, `scrubText took ${Date.now() - started} ms`)
   // The linear regexes still redact what they did before.
   assert.equal(scrubText('mail me@example.com see https://x.example/y and Notes/a.md'), 'mail <email> see <url> and <path>')
+})
+
+const CONFLICT = { day: '2026-12-12', kind: 'md', size: 'under-10k', type: 'edit-edit', reason: 'text-same-place', base: 'present', baseAge: 'under-1d', localPlatform: 'linux', remotePlatform: 'android', note: 'open', first: 'no', outcome: 'copy', resolveTime: 'none', repeat: 2 }
+const opted = (extra) => ({ schemaVersion: 2, kind: 'batch', installId: ID, app: { version: '2026.12.2', platform: 'linux' }, ...extra })
+
+test('sync, conflict and update entries: fixed words and numbers pass, everything else is rejected', () => {
+  const day = { day: '2026-12-12', cycles: 40, conflicts: 3, merged: 1, copies: 2, resolved: 1, errors: { offline: 2 } }
+  const good = validateDiagnosticsPayload(opted({ sync: { days: [day], conflicts: [{ ...CONFLICT, appVersion: '2026.12.2' }] }, updates: { days: [{ day: '2026-12-12', downloaded: 1, installed: 1, failed: { checksum: 1 } }] } }))
+  assert.equal(good.ok, true, 'a batch with nothing but the new blocks is fine')
+  assert.deepEqual(good.record.sync, { days: [day], conflicts: [{ ...CONFLICT, appVersion: '2026.12.2' }] })
+  assert.deepEqual(good.record.updates, { days: [{ day: '2026-12-12', downloaded: 1, installed: 1, failed: { checksum: 1 } }] })
+
+  const secret = 'Scheidung.md'
+  const hash = '0123456789ab'
+  for (const field of Object.keys(CONFLICT).filter((key) => key !== 'repeat')) {
+    for (const wrong of [secret, hash, '', null, 5, { a: secret }, [CONFLICT[field]], undefined]) {
+      const result = validateDiagnosticsPayload(opted({ logs: [], sync: { days: [], conflicts: [{ ...CONFLICT, [field]: wrong }] } }))
+      assert.equal(result.record.sync, undefined, `${field}: ${JSON.stringify(wrong)} rejects the entry`)
+    }
+  }
+  for (const wrong of ['2026-12-12T10:11:12Z', '2026-13-01', '1970-01-01', 1_765_000_000_000]) assert.equal(validateDiagnosticsPayload(opted({ logs: [], sync: { conflicts: [{ ...CONFLICT, day: wrong }] } })).record.sync, undefined, 'no time finer than the day')
+  const extra = validateDiagnosticsPayload(opted({
+    sync: { path: secret, days: [{ ...day, [secret]: 4, id: hash, at: 1, errors: { offline: 1, [secret]: 2, __proto__: 3, constructor: 4 } }, { day: secret, cycles: 1 }, null, 'x'], conflicts: [{ ...CONFLICT, path: secret, id: hash, sha256: hash, at: 1_765_000_000_000, repeat: 4e9 }, secret, null] },
+    updates: { days: [{ day: '2026-12-12', downloaded: -4, installed: 'x', version: secret, failed: { [secret]: 1, checksum: 2 } }] },
+  }))
+  assert.deepEqual(extra.record.sync, { days: [{ ...day, errors: { offline: 1 } }], conflicts: [{ ...CONFLICT, repeat: 99 }] })
+  assert.deepEqual(extra.record.updates, { days: [{ day: '2026-12-12', failed: { checksum: 2 } }] })
+  assert.doesNotMatch(JSON.stringify(extra.record), /Scheidung|0123456789ab|constructor/)
+  assert.equal(validateDiagnosticsPayload(opted({ sync: { days: Array(500).fill(day), conflicts: Array(5000).fill(CONFLICT) } })).record.sync.conflicts.length, 60)
+  for (const broken of [null, [], 'x', 5, { days: 'x', conflicts: {} }]) assert.equal(validateDiagnosticsPayload(opted({ logs: [], sync: broken, updates: broken })).ok, true, 'a broken block is ignored, not an error')
+})
+
+test('start phases and freeze groups: known names only; older apps stay as they were', () => {
+  const perf = (startup, mainLag) => validateDiagnosticsPayload(opted({ perf: { startup: { sessions: 2, medianMs: 900, maxMs: 8100, ...startup }, stalls: { count: 0, maxMs: 0, p95Ms: 0, byPhase: {}, mainLag: { maxMs: 25100, p95Ms: 12, ...mainLag } } } })).record.perf
+  const old = perf({}, {})
+  assert.deepEqual(old.startup, { sessions: 2, medianMs: 900, maxMs: 8100 })
+  assert.deepEqual(old.stalls.mainLag, { maxMs: 25100, p95Ms: 12 })
+  const now = perf({ phases: { ready: 120, window: 7300, 'Scheidung.md': 1, shell: -1 }, slowest: { kind: 'boot', ready: 120, window: 7300, shell: 8100, path: '/home/x' } }, { lengths: { 'under-30s': 1, x: 1 }, ops: { keyring: 1, '/home/x': 1 }, paused: 3 })
+  assert.deepEqual(now.startup.phases, { ready: 120, window: 7300 })
+  assert.deepEqual(now.startup.slowest, { kind: 'boot', ready: 120, window: 7300, shell: 8100 })
+  assert.deepEqual(now.stalls.mainLag, { maxMs: 25100, p95Ms: 12, lengths: { 'under-30s': 1 }, ops: { keyring: 1 }, paused: 3 })
+})
+
+test('the report shows conflicts by version, kind and reason, and leaves one-day installs out on request', () => {
+  const at = Date.parse('2026-12-12T12:00:00Z')
+  const record = (installId, dayOffset, extra) => ({ ...validateDiagnosticsPayload({ ...opted(extra), installId }).record, receivedAt: at - dayOffset * 86_400_000 })
+  const days = (day, counts) => ({ days: [{ day, errors: {}, ...counts }] })
+  const steady = 'b'.repeat(32)
+  const once = 'c'.repeat(32)
+  const records = [
+    record(steady, 1, { sync: { ...days('2026-12-11', { cycles: 30, conflicts: 1, copies: 1 }), conflicts: [{ ...CONFLICT, appVersion: '2026.12.1' }] } }),
+    record(steady, 0, { sync: { ...days('2026-12-12', { cycles: 30, conflicts: 2, merged: 1, copies: 1 }), conflicts: [{ ...CONFLICT, kind: 'famd', reason: 'ink-frame' }, { ...CONFLICT, outcome: 'merged', reason: 'none' }, { ...CONFLICT, outcome: 'resolved-mine', resolveTime: 'under-1h' }] }, updates: { days: [{ day: '2026-12-12', installed: 1, failed: { timeout: 2 } }] }, perf: { startup: { sessions: 1, medianMs: 900, maxMs: 900, phases: { ready: 100, shell: 900 }, slowest: { kind: 'usual', ready: 100, shell: 900 } } } }),
+    record(once, 0, { usage: { counters: { 'tool.pen': 9 } } }),
+  ]
+  assert.deepEqual([...recurringInstalls(records)], [steady])
+  const report = aggregate(records, 0, { installs: recurringInstalls(records) })
+  assert.deepEqual([report.reports, report.installs, report.leftOut], [2, 1, { reports: 1, installs: 1 }])
+  assert.deepEqual(report.conflicts.cases, [['2026.12.1  md  edit-edit  text-same-place', 1], ['2026.12.2  famd  edit-edit  ink-frame', 1]])
+  assert.equal(report.sync.activeDays, 2)
+  assert.equal(report.sync.conflictsPerActiveDay, 1.5)
+  assert.deepEqual(report.updates, { downloaded: 0, installed: 1, failed: [['timeout', 2]] })
+  const text = formatReport(report, 30)
+  for (const line of [/left out: 1 reports of 1 installs/u, /ink-frame/u, /resolved-mine after under-1h/u, /start phases.*ready 100/u, /per active day: 1\.5 conflicts, 1 copies/u]) assert.match(text, line)
+  assert.equal(aggregate(records).reports, 3, 'without the filter everything counts')
 })

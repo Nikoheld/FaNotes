@@ -189,7 +189,7 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
   const files = new Map()
   let clock = 1_700_000_000_000
   const store = { state: new Map(), secrets: new Map() }
-  const device = { name, files, store, busy: new Set(), conflicts: [] }
+  const device = { name, files, store, busy: new Set(), conflicts: [], told: [] }
   const host = {
     async vaultId() { return device.vaultName ?? `vault-conflicts-${id}` },
     async scan() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
@@ -241,7 +241,7 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
     return response
   }
   device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl, apiOptions))
-  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, ...(vaultSync ? { vaultSync } : {}), isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => device.excluded ?? [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined })
+  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, ...(vaultSync ? { vaultSync } : {}), isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => device.excluded ?? [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined, onDiagnostic: (event) => { device.told.push(event); device.diagnostics?.(event) } })
   device.put = (path, text) => { clock += 1000; files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }) }
   device.text = (path) => (files.has(path) ? decoder.decode(files.get(path).bytes) : null)
   device.sync = async () => { await device.engine.syncNow('manual'); await device.engine.flushMergeBases(); const state = device.engine.getState(); assert.equal(state.status, 'idle', `${name}: ${state.error}`); return state }
@@ -818,6 +818,114 @@ await check('guard: a refused restore over a blank server copy keeps the shorten
   await b.sync()
   assert.equal(a.text('Notiz.md'), '# Notiz\n\nkurz\n', 'the shortened note is still the local one')
   assert.equal(b.text('Notiz.md'), '# Notiz\n\nkurz\n', 'and it reached the other device')
+})
+
+// ── What the opt-in diagnostics learn about a conflict ──────────────────
+const { createSyncDiagnostics } = await vite.ssrLoadModule('/src/lib/syncDiagnostics.ts')
+const { cleanConflict, SYNC_ERROR_WORDS } = (await import('node:module')).createRequire(import.meta.url)('../electron/diagnostics.cjs')
+/** The events the app would record for this device; `open` and the clock can be set. */
+const recordDiagnostics = (device, { version = '2026.12.1', storage = new Map() } = {}) => {
+  const run = { events: [], at: 1_760_000_000_000, state: 'closed', storage }
+  device.diagnostics = createSyncDiagnostics({
+    platform: 'linux', appVersion: version, noteState: () => run.state, now: () => run.at,
+    storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    record: (event) => run.events.push(event),
+  })
+  run.conflicts = () => run.events.filter((event) => event.k === 'sync-conflict')
+  return run
+}
+const PRIVATE = /Scheidung|Tagebuch|Anna|Laptop|Desktop|\.md|\.famd|\/|Konflikt|geheim/u
+
+await check('diagnostics: every way a conflict ends is told with its reason, in words the server accepts, without names', async () => {
+  const [a, b] = await world(['Laptop Anna', 'Desktop Anna'])
+  const seen = recordDiagnostics(b)
+  const clash = async (path, base, left, right) => {
+    a.put(path, base)
+    await a.sync(); await b.sync()
+    const mark = seen.events.length
+    for (const [device, text] of [[a, left], [b, right]]) {
+      if (text !== null) device.put(path, text)
+      else { device.files.delete(path); device.engine.markDeleted(path) }
+    }
+    await a.sync(); await b.sync(); await a.sync()
+    return seen.events.slice(mark).filter((event) => event.k === 'sync-conflict')
+  }
+  const lines = Array.from({ length: 12 }, (_, index) => `Zeile ${index}`)
+  const edited = (index, text) => lines.map((line, at) => (at === index ? text : line)).join('\n')
+
+  const [copied] = await clash('Tagebuch/Scheidung.md', '# N\n\nA\nB\n', '# N\n\nA geheim eins\nB\n', '# N\n\nA geheim zwei\nB\n')
+  assert.deepEqual([copied.kind, copied.type, copied.reason, copied.base, copied.outcome, copied.size, copied.localPlatform], ['md', 'edit-edit', 'text-same-place', 'present', 'copy', 'under-10k', 'linux'])
+  const [merged] = await clash('Merge.md', lines.join('\n'), edited(1, 'links'), edited(10, 'rechts'))
+  assert.deepEqual([merged.type, merged.reason, merged.outcome], ['edit-edit', 'none', 'merged'])
+  const [deletedThere] = await clash('Weg.md', 'alt\n', null, 'neu\n')
+  assert.deepEqual([deletedThere.type, deletedThere.outcome], ['edit-delete', 'kept-local'])
+  const [deletedHere] = await clash('Zurück.md', 'alt\n', 'neu\n', null)
+  assert.deepEqual([deletedHere.type, deletedHere.outcome], ['delete-edit', 'restored'])
+  const frame = (height, label) => famd('Text\n', [stroke('a'), ...(label ? [stroke(label)] : [])], { ink: { sourceHeight: height, strokes: [stroke('a'), ...(label ? [stroke(label)] : [])], updatedAt: STAMP } })
+  const [ink] = await clash('Tinte.famd', frame(432), frame(576, 'l'), frame(650, 'r'))
+  assert.deepEqual([ink.kind, ink.reason, ink.outcome], ['famd', 'ink-frame', 'copy'])
+  const [binary] = await clash('Bild.png', 'eins', 'zwei', 'drei')
+  assert.deepEqual([binary.kind, binary.reason, binary.outcome], ['attachment', 'not-mergeable', 'copy'])
+  for (const path of ['Neu.md']) { a.put(path, 'links neu\n'); b.put(path, 'rechts neu\n') }
+  const mark = seen.events.length
+  await a.sync(); await b.sync()
+  const created = seen.events.slice(mark).find((event) => event.k === 'sync-conflict')
+  assert.deepEqual([created.type, created.reason, created.base, created.baseAge, created.outcome], ['create-create', 'base-never', 'never', 'unknown', 'copy'])
+
+  for (const event of seen.conflicts()) {
+    const { k: _k, ...entry } = event
+    assert.ok(cleanConflict({ ...entry, day: '2026-12-12' }), `the whitelist knows every word of ${JSON.stringify(entry)}`)
+    assert.doesNotMatch(JSON.stringify(entry), PRIVATE)
+  }
+})
+
+await check('diagnostics: a repeated conflict is a count, a resolution names its side and its time, the first sync is marked', async () => {
+  const [a, b] = await world(['Laptop', 'Desktop'])
+  const storage = new Map()
+  recordDiagnostics(b, { version: '2026.12.0', storage })
+  a.put('R.md', 'A\n')
+  await a.sync(); await b.sync()
+  const seen = recordDiagnostics(b, { version: '2026.12.1', storage })
+  seen.state = 'open'
+  for (const round of [1, 2, 3]) {
+    a.put('R.md', `A links ${round}\n`)
+    b.put('R.md', `A rechts ${round}\n`)
+    await a.sync(); await b.sync()
+  }
+  assert.deepEqual(seen.conflicts().map((event) => event.repeat), [0, 1, 2], 'the same conflict again')
+  assert.deepEqual(seen.conflicts().map((event) => event.first), ['update', 'no', 'no'], 'the first sync of a new version')
+  assert.ok(seen.conflicts().every((event) => event.note === 'open'))
+  assert.doesNotMatch([...storage.values()].join(''), /R\.md|Konflikt/u, 'not even the local memory holds a name')
+  seen.at += 3 * 3_600_000
+  const groups = await b.engine.listConflicts()
+  assert.equal((await b.engine.resolveConflict(groups[0], 'copy', await fingerprints(b, groups[0]))).status, 'resolved')
+  assert.equal((await b.engine.resolveConflict(groups[1], 'original', await fingerprints(b, groups[1]))).status, 'resolved')
+  const resolved = seen.conflicts().slice(3)
+  // The copy holds what this device wrote: keeping it is "mine".
+  assert.deepEqual(resolved.map((event) => [event.outcome, event.resolveTime, event.reason]), [['resolved-mine', 'under-1d', 'text-same-place'], ['resolved-theirs', 'under-1d', 'text-same-place']])
+})
+
+await check('diagnostics: cycles are counted with a fixed error word, and a broken listener never disturbs a sync', async () => {
+  const [a] = await world(['Laptop'])
+  const seen = recordDiagnostics(a)
+  a.expired = () => false
+  a.hang = null
+  await a.sync()
+  assert.deepEqual(seen.events, [{ k: 'sync-cycle', count: 1 }], 'the first cycle of a session is told at once')
+  for (let cycle = 0; cycle < 3; cycle += 1) await a.sync()
+  assert.equal(seen.events.length, 1, 'quiet cycles wait')
+  const offline = a.engine.api
+  const changes = offline.changes
+  offline.changes = async () => { const { SyncApiError } = await vite.ssrLoadModule('/src/lib/sync/api.ts'); throw new SyncApiError(0, 'Keine Verbindung.') }
+  await a.engine.syncNow('manual')
+  offline.changes = changes
+  const [grouped, failed] = seen.events.slice(1)
+  assert.ok(grouped.count >= 3 && grouped.error === undefined, 'the quiet cycles come in one group')
+  assert.deepEqual(failed, { k: 'sync-cycle', count: 1, error: 'offline' }, 'another outcome is told at once')
+  assert.ok(seen.events.every((event) => event.error === undefined || SYNC_ERROR_WORDS.includes(event.error)))
+  a.diagnostics = () => { throw new Error('broken') }
+  a.put('X.md', 'x\n')
+  await a.sync()
 })
 
 console.log(`check-sync-conflicts: ok (${passed} checks)`)

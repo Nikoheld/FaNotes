@@ -2037,6 +2037,103 @@ class SyncEngineTest {
         }
     }
 
+    private fun phoneEngine(server: MemorySyncServer, host: SyncHost): SyncEngine {
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(
+                platform = "android-phone", deviceName = { "Kanti+" }, automatic = { true }, autoIntervalMs = 3_600_000L,
+                retryBackoffMs = listOf(20L, 20L, 20L),
+            ),
+        )
+        engine.attach(host)
+        return engine
+    }
+
+    /** Kanti+ upload: a file the user just added goes up without the debounce, and only then does the engine call it uploaded. */
+    @Test
+    fun anAddedFileGoesUpAtOnceAndCountsAsUploadedOnlyOnceTheServerHasIt() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Skript.docx", ByteArray(3_000) { it.toByte() }, 2_000)
+            assertTrue(engine.fileSyncStatus("Skript.docx") is FileSyncStatus.Waiting)
+            engine.notifyFilesAdded(listOf("Skript.docx"))
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            withTimeout(LOCAL_DEBOUNCE_MS - 500) { while (server.callCount { it.method == "PUT" } == 0) delay(5) }
+            withTimeout(10_000) { while (!(engine.state.value.status == SyncStatus.IDLE && engine.fileSyncStatus("Skript.docx") is FileSyncStatus.Done)) delay(5) }
+            assertFalse(engine.hasUnsyncedLocalChanges(), "the cycle carried the change through")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Offline: the change stays unsynced and no cycle counts as completed; online again it goes through. */
+    @Test
+    fun anUnsyncedChangeStaysKnownWhileOfflineAndClearsWhenACycleSucceeds() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(engine.hasUnsyncedLocalChanges())
+            val cycles = engine.completedCycles()
+            server.beforeRequestWith = { throw java.io.IOException("no network") }
+            host.put("Notiz.md", "# Notiz\n".encodeToByteArray(), 2_000)
+            engine.notifyFilesAdded(listOf("Notiz.md"))
+            delay(400)
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            assertEquals(cycles, engine.completedCycles(), "a failed cycle is not a completed one")
+            assertTrue(engine.fileSyncStatus("Notiz.md") is FileSyncStatus.Waiting)
+            server.beforeRequestWith = { }
+            engine.syncNow()
+            assertFalse(engine.hasUnsyncedLocalChanges())
+            assertTrue(engine.completedCycles() > cycles)
+            assertTrue(engine.fileSyncStatus("Notiz.md") is FileSyncStatus.Done)
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Several requests at once (two quick batches, the in-process cycle and background jobs) never run two cycles together. */
+    @Test
+    fun manyRequestsNeverRunTwoCyclesAtTheSameTime() = runBlocking {
+        val server = MemorySyncServer()
+        val inner = MemoryHost("vault")
+        val inScan = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val scans = java.util.concurrent.atomic.AtomicInteger()
+        val counting = object : SyncHost by inner {
+            override suspend fun scan(): List<SyncScanEntry> {
+                most.accumulateAndGet(inScan.incrementAndGet()) { a, b -> maxOf(a, b) }
+                scans.incrementAndGet()
+                try {
+                    delay(40)
+                    return inner.scan()
+                } finally {
+                    inScan.decrementAndGet()
+                }
+            }
+        }
+        val engine = phoneEngine(server, counting)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            val before = scans.get()
+            inner.put("A.docx", ByteArray(100), 2_000)
+            engine.notifyFilesAdded(listOf("A.docx"))
+            val jobs = (1..4).map { launch(kotlinx.coroutines.Dispatchers.Default) { engine.syncNow("local-change") } }
+            inner.put("B.docx", ByteArray(100), 2_000)
+            engine.notifyFilesAdded(listOf("B.docx"))
+            jobs.forEach { it.join() }
+            withTimeout(10_000) { while (!(engine.fileSyncStatus("A.docx") is FileSyncStatus.Done && engine.fileSyncStatus("B.docx") is FileSyncStatus.Done)) delay(5) }
+            assertEquals(1, most.get(), "one cycle at a time")
+            assertTrue(scans.get() > before)
+        } finally {
+            engine.close()
+        }
+    }
+
     /**
      * register/login schedule an immediate background cycle (schedule(0)) even when `automatic` is false.
      * Wait for that cycle to finish so it cannot interleave with the test's own syncNow() and the state it asserts.
@@ -3275,6 +3372,124 @@ class SyncEngineTest {
         b.syncNow()
         assertContentEquals(second, hostB.read("Bio/Skript.pdf"))
         assertEquals(SyncStatus.IDLE, b.state.value.status, b.state.value.error.orEmpty())
+    }
+
+    // --- "Is this file on the server yet?" (FileSyncStatus.kt) ---------------------------------------------------
+
+    @Test
+    fun aFilesStatusGoesFromWaitingOverTheBytesSentToDoneAndBackWhenItChanges() = chunkedPair {
+        val path = "Bio/Skript.pdf"
+        assertEquals(FileSyncProblem.MISSING, (a.fileSyncStatus(path) as FileSyncStatus.Failed).problem)
+        hostA.put(path, bigPdf(5_000, 40), 1_000)
+        assertEquals(FileSyncStatus.Waiting(FileSyncWait.QUEUED), a.fileSyncStatus(path))
+        val sent = java.util.Collections.synchronizedList(mutableListOf<FileSyncStatus>())
+        // The server sees the file's status as the app would while each chunk, and the last step, is on its way.
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" || request.url.endsWith("/complete")) sent += a.fileSyncStatus(path) }
+        a.syncNow()
+        server.beforeRequestWith = null
+        val bytes = sent.map { it as FileSyncStatus.Uploading }
+        assertEquals(listOf(0L, 700L, 1_400L, 2_100L, 2_800L, 3_500L, 4_200L, 4_900L, 5_028L), bytes.map { it.sentBytes }, "never ahead of what went out")
+        assertTrue(bytes.all { it.totalBytes == 5_028L })
+        val done = a.fileSyncStatus(path)
+        assertTrue(done is FileSyncStatus.Done && done.revision > 0, done.toString())
+        // A newer version of the same file is not the one on the server.
+        hostA.put(path, bigPdf(5_100, 41), 2_000)
+        assertEquals(FileSyncStatus.Waiting(FileSyncWait.QUEUED), a.fileSyncStatus(path))
+        a.syncNow()
+        assertTrue((a.fileSyncStatus(path) as FileSyncStatus.Done).revision > (done as FileSyncStatus.Done).revision)
+        assertEquals(FileSyncProblem.NOT_SYNCED, (a.fileSyncStatus("Bio/.versteckt.pdf") as FileSyncStatus.Failed).problem)
+    }
+
+    @Test
+    fun aFilesStatusIsKnownAgainAfterTheProcessWasKilled() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 42), 1_000)
+        a.syncNow()
+        a.close()
+        val restarted = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            assertEquals(FileSyncStatus.Waiting(FileSyncWait.SIGNED_OUT), restarted.fileSyncStatus("Bio/Skript.pdf"), "not started yet")
+            server.failTransport = true
+            assertTrue(restarted.startIfNeeded())
+            assertTrue(restarted.fileSyncStatus("Bio/Skript.pdf") is FileSyncStatus.Done, "answered without the network")
+        } finally {
+            restarted.close()
+        }
+    }
+
+    @Test
+    fun aFileThatCannotReachTheServerWaitsOfflineAndThenArrives() = chunkedPair {
+        hostA.put("Bio/Foto.jpg", ByteArray(900) { 7 }, 1_000)
+        server.failTransport = true
+        a.syncNow()
+        assertEquals(FileSyncStatus.Waiting(FileSyncWait.OFFLINE), a.fileSyncStatus("Bio/Foto.jpg"))
+        server.failTransport = false
+        a.syncNow()
+        assertTrue(a.fileSyncStatus("Bio/Foto.jpg") is FileSyncStatus.Done)
+    }
+
+    /**
+     * One file the server refuses (here a 400) used to end the cycle, and with it every upload after it, on every
+     * cycle: files added later never reached the other devices. Now it is named with its reason and the rest goes on.
+     */
+    @Test
+    fun oneRefusedFileDoesNotKeepTheOthersFromArriving() = chunkedPair {
+        val photos = (1..12).map { "Fotos/Bild $it.jpg" }
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        val refused = "Fotos/Bild 1.jpg"
+        val voll = "Fotos/Bild 2.jpg"
+        val gross = "Fotos/Bild 3.jpg"
+        server.answerWith = { request ->
+            fun answer(status: Int, text: String) = SyncHttpResponse(status, mapOf("content-type" to "application/json"), """{"error":"$text"}""".toByteArray())
+            when (if (request.method == "PUT") request.body?.size else null) {
+                600 + 28 -> answer(400, "Die Metadaten sind ungültig.")
+                601 + 28 -> answer(507, "Der Speicher ist voll.")
+                602 + 28 -> answer(413, "Zu gross.")
+                else -> null
+            }
+        }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        for (path in photos - setOf(refused, voll, gross)) assertTrue(a.fileSyncStatus(path) is FileSyncStatus.Done, path)
+        assertEquals(FileSyncStatus.Failed(FileSyncProblem.REFUSED, "Die Metadaten sind ungültig."), a.fileSyncStatus(refused))
+        assertEquals(FileSyncStatus.Failed(FileSyncProblem.QUOTA, "Der Speicher ist voll."), a.fileSyncStatus(voll))
+        assertEquals(FileSyncProblem.TOO_LARGE, (a.fileSyncStatus(gross) as FileSyncStatus.Failed).problem)
+        b.syncNow()
+        assertEquals(9, hostB.files.keys.count { it.startsWith("Fotos/") })
+        // The refusal is tried again by the next cycle, and the status follows.
+        server.answerWith = { null }
+        a.syncNow()
+        assertTrue(a.fileSyncStatus(refused) is FileSyncStatus.Done)
+        assertTrue(a.fileSyncStatus(voll) is FileSyncStatus.Done)
+    }
+
+    @Test
+    fun aSecondSpellingOfTheSameNameIsReportedAndNotSilentlyKeptBack() = chunkedPair {
+        val composed = "Bio/\u00dcbung.pdf"
+        val decomposed = "Bio/U\u0308bung.pdf"
+        hostA.put(composed, bigPdf(700, 43), 1_000)
+        a.syncNow()
+        hostA.put(decomposed, bigPdf(800, 44), 1_000)
+        a.syncNow()
+        assertTrue(a.fileSyncStatus(composed) is FileSyncStatus.Done)
+        assertEquals(FileSyncProblem.DUPLICATE_NAME, (a.fileSyncStatus(decomposed) as FileSyncStatus.Failed).problem)
+    }
+
+    @Test
+    fun addedFilesStartTheirUploadAtOnceAndTheFlowFollowsThem() = chunkedPair {
+        val path = "Bio/Skript.pdf"
+        val seen = java.util.Collections.synchronizedList(mutableListOf<FileSyncStatus>())
+        kotlinx.coroutines.coroutineScope {
+            val watcher = launch { a.fileSyncStatuses(listOf(path)).collect { seen += it.getValue(path) } }
+            hostA.put(path, bigPdf(900, 45), 1_000)
+            val before = System.nanoTime()
+            a.notifyFilesAdded(listOf(path))
+            withTimeout(LOCAL_DEBOUNCE_MS) { a.fileSyncStatuses(listOf(path)).first { it[path] is FileSyncStatus.Done } }
+            val took = (System.nanoTime() - before) / 1_000_000
+            assertTrue(took < LOCAL_DEBOUNCE_MS, "no debounce: $took ms")
+            withTimeout(2_000) { while (seen.lastOrNull() !is FileSyncStatus.Done) delay(10) }
+            watcher.cancelAndJoin()
+        }
+        assertEquals(seen.distinct(), seen.toList(), "only changes are emitted")
     }
 
     /**

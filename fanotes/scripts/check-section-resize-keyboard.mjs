@@ -16,6 +16,7 @@
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core
 // (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips part 2.
 //   FANOTES_SECTION_RESIZE_SHOTS=<dir>  save before/after screenshots there
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

@@ -26,6 +26,11 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import ch.fasrv.fanotes.sync.FileSyncProblem
+import ch.fasrv.fanotes.sync.FileSyncStatus
+import ch.fasrv.fanotes.sync.FileSyncWait
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,9 +99,46 @@ fun NoteRow(model: CompanionModel, node: VaultNode, onMore: (() -> Unit)? = null
             Text(shownName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val excerpt = noteExcerpt(node, preview)
             if (excerpt.isNotBlank()) Text(excerpt.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-            Text(meta, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            // A file the user added: what happens to it, until the server has it (see UploadWatch). Only this row reads
+            // its own status, so a progress step recomposes one row, not the list.
+            val watch = model.graph.uploadWatch
+            val upload by remember(node.path) { watch.states.map { it[node.path] }.distinctUntilChanged() }.collectAsState(watch.states.value[node.path])
+            if (node.kind == NoteKind.FOLDER || upload == null) Text(meta, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            else UploadStateLine(upload!!, onRetry = { watch.retry() })
         }
         if (onMore != null) ActionIcon(Icons.Outlined.MoreVert, t(R.string.actions_for, shownName), onClick = onMore)
+    }
+}
+
+/** The status of a file on its way to the server, in the row's meta line; what can change by asking again offers a retry. */
+@Composable
+private fun UploadStateLine(status: FileSyncStatus, onRetry: () -> Unit) {
+    val text = when (status) {
+        is FileSyncStatus.Uploading -> t(R.string.upload_state_uploading_percent, (status.fraction * 100).toInt())
+        is FileSyncStatus.Done -> t(R.string.upload_state_done)
+        is FileSyncStatus.Waiting -> when (status.reason) {
+            FileSyncWait.QUEUED -> t(R.string.upload_state_uploading)
+            FileSyncWait.OFFLINE -> t(R.string.upload_state_waiting)
+            FileSyncWait.SIGNED_OUT -> t(R.string.upload_state_signed_out)
+            FileSyncWait.PAUSED -> t(R.string.upload_state_paused)
+            FileSyncWait.BUSY, FileSyncWait.FORMAT -> t(R.string.upload_state_waiting_other)
+        }
+        is FileSyncStatus.Failed -> when (status.problem) {
+            FileSyncProblem.TOO_LARGE -> t(R.string.upload_state_too_large)
+            FileSyncProblem.QUOTA -> t(R.string.upload_state_account_full)
+            FileSyncProblem.DUPLICATE_NAME -> t(R.string.upload_state_duplicate)
+            FileSyncProblem.UNREADABLE -> t(R.string.upload_state_unreadable)
+            FileSyncProblem.NOT_SYNCED -> t(R.string.upload_state_local_only)
+            FileSyncProblem.MISSING, FileSyncProblem.REFUSED -> t(R.string.upload_state_failed)
+        }
+    }
+    val failed = status is FileSyncStatus.Failed || (status is FileSyncStatus.Waiting && (status.reason == FileSyncWait.PAUSED || status.reason == FileSyncWait.SIGNED_OUT))
+    val retry = (status is FileSyncStatus.Waiting && (status.reason == FileSyncWait.OFFLINE || status.reason == FileSyncWait.PAUSED)) ||
+        (status is FileSyncStatus.Failed && status.problem == FileSyncProblem.REFUSED)
+    val color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = color, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp, end = 8.dp).weight(1f, fill = false))
+        if (retry) TextButton(onClick = onRetry) { Text(t(R.string.try_again)) }
     }
 }
 

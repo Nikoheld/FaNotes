@@ -982,15 +982,25 @@
         <item quantity="many">%d nuovi voti – tocca per scoprirli</item>
         <item quantity="other">%d nuovi voti – tocca per scoprirli</item>
     </plurals>
-    <plurals name="upload_done">
-        <item quantity="one">%d file caricato</item>
-        <item quantity="many">%d file caricati</item>
-        <item quantity="other">%d file caricati</item>
+    <plurals name="upload_started">
+        <item quantity="one">Caricamento di %d file in corso</item>
+        <item quantity="many">Caricamento di %d file in corso</item>
+        <item quantity="other">Caricamento di %d file in corso</item>
     </plurals>
-    <plurals name="upload_part_done">
-        <item quantity="one">%d caricato</item>
-        <item quantity="many">%d caricati</item>
-        <item quantity="other">%d caricati</item>
+    <plurals name="upload_saved_local">
+        <item quantity="one">%d file salvato su questo telefono. Accedi per caricarlo.</item>
+        <item quantity="many">%d file salvati su questo telefono. Accedi per caricarli.</item>
+        <item quantity="other">%d file salvati su questo telefono. Accedi per caricarli.</item>
+    </plurals>
+    <plurals name="upload_part_started">
+        <item quantity="one">%d in caricamento</item>
+        <item quantity="many">%d in caricamento</item>
+        <item quantity="other">%d in caricamento</item>
+    </plurals>
+    <plurals name="upload_part_saved_local">
+        <item quantity="one">%d salvato su questo telefono</item>
+        <item quantity="many">%d salvati su questo telefono</item>
+        <item quantity="other">%d salvati su questo telefono</item>
     </plurals>
     <plurals name="upload_part_large">
         <item quantity="one">%d troppo grande (oltre 96 MB)</item>
@@ -1191,6 +1201,19 @@
     <string name="problem_pending">In attesa di lettura</string>
     <string name="doc_problem_pages">Pagine %1$s</string>
     <string name="upload_files">Carica file</string>
+    <string name="upload_state_uploading">Caricamento in corso</string>
+    <string name="upload_state_uploading_percent">Caricamento in corso %1$d%%</string>
+    <string name="upload_state_done">Caricato</string>
+    <string name="upload_state_waiting">In attesa di Internet</string>
+    <string name="upload_state_signed_out">Non caricato: sessione terminata</string>
+    <string name="upload_state_too_large">Non caricato: troppo grande per il server</string>
+    <string name="upload_state_account_full">Non caricato: spazio dell’account esaurito</string>
+    <string name="upload_state_failed">Non caricato</string>
+    <string name="upload_state_paused">Non ancora caricato: sincronizzazione in pausa</string>
+    <string name="upload_state_waiting_other">In attesa di sincronizzazione</string>
+    <string name="upload_state_duplicate">Non caricato: un altro file ha lo stesso nome</string>
+    <string name="upload_state_unreadable">Non caricato: il file non è leggibile</string>
+    <string name="upload_state_local_only">Resta su questo telefono</string>
     <string name="upload_here">Carica qui</string>
     <string name="upload_large_one">«%1$s» è più grande di 96 MB e non è stato caricato.</string>
     <string name="import_unreadable">Impossibile leggere il file.</string>
@@ -2074,4 +2097,8 @@
     <string name="login_crashed_title">La pagina di accesso si è interrotta</string>
     <string name="login_crashed_body">Riprova per ricaricarla.</string>
     <string name="login_browser_note">Accedere nel browser non collega Kanti+: poi riprova qui.</string>
+    <string name="phrase_grade_entered">Voto registrato</string>
+    <string name="frag_not_released">non ancora rilasciato</string>
+    <string name="grade_unreleased">Voto non ancora rilasciato</string>
+    <string name="grade_unreleased_exam">Voto non ancora rilasciato: %1$s</string>
 </resources>

@@ -28,7 +28,20 @@ fun adoptServerSnapshot(phone: SchulnetzSnapshot, server: SchulnetzSnapshot): Sc
             else -> fromPhone
         }
     }
-    val appointments = server.events.filterNot { it.isLesson() }.ifEmpty { phone.events.filterNot { it.isLesson() } }
+    // Appointments: of two copies that both say when a range answer replaced them, the newer wins, also when empty; a copy
+    // that says it wins over one that does not; neither says: the server's list unless it is empty.
+    val serverTermine = instantOf(server.termineFetchedAt)
+    val phoneTermine = instantOf(phone.termineFetchedAt)
+    val serverAppointments = server.events.filterNot { it.isLesson() }
+    val phoneAppointments = phone.events.filterNot { it.isLesson() }
+    val serverWinsAppointments = when {
+        serverTermine != null && phoneTermine != null -> !serverTermine.isBefore(phoneTermine)
+        serverTermine != null -> true
+        phoneTermine != null -> false
+        else -> serverAppointments.isNotEmpty()
+    }
+    val appointments = if (serverWinsAppointments) serverAppointments else phoneAppointments
+    val termineAt = if (serverWinsAppointments) server.termineFetchedAt.ifBlank { phone.termineFetchedAt } else phone.termineFetchedAt.ifBlank { server.termineFetchedAt }
     val serverGrades = server.gradeParser >= GRADE_PARSER_VERSION && server.trustedGradeRead() && server.grades.isNotEmpty()
     val mergedEvents = lessons + appointments
     return adoptAbsences(phone, server).copy(
@@ -38,6 +51,10 @@ fun adoptServerSnapshot(phone: SchulnetzSnapshot, server: SchulnetzSnapshot): Sc
         grades = if (serverGrades) keepGradeRead(phone.grades, server.grades, true) else phone.grades,
         gradesReadComplete = if (serverGrades) true else phone.gradesReadComplete,
         gradeParser = if (serverGrades) server.gradeParser else phone.gradeParser,
+        // The unreleased stars travel with the grades: whoever's grades are taken, theirs are taken. A copy without the
+        // list (older server) leaves the phone's.
+        unreleasedGrades = if (serverGrades) server.unreleasedGrades ?: phone.unreleasedGrades else phone.unreleasedGrades,
+        termineFetchedAt = termineAt,
         // The server's history (asked for with X-Kanti-Grades) wins; an older server sends none.
         gradeHistory = server.gradeHistory.ifEmpty { phone.gradeHistory },
         events = mergedEvents,

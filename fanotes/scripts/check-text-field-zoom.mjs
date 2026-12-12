@@ -3,6 +3,7 @@
 // visible (opacity, display, size) and inside the viewport.
 // Drives the real app (Electron under Xvfb) with a synthetic vault.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core; FANOTES_SKIP_BROWSER=1 skips it.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

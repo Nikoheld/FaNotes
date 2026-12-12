@@ -158,7 +158,9 @@ fun keepStoredRead(
 ): SchulnetzSnapshot {
     val trustedGrades = !blocked && okPages > 0 && gradesComplete
     val grades = keepGradeRead(previous?.grades.orEmpty(), next.grades, trustedGrades)
-    val guarded = (if (previous != null) keepAbsenceRead(previous, next) else next).copy(grades = grades, gradesReadComplete = trustedGrades)
+    // The stars are part of the grades page: replaced only when the grades are (same rule), else the stored list stays.
+    val unreleased = if (trustedGrades && next.unreleasedGrades != null) next.unreleasedGrades else previous?.unreleasedGrades
+    val guarded = (if (previous != null) keepAbsenceRead(previous, next) else next).copy(grades = grades, gradesReadComplete = trustedGrades, unreleasedGrades = unreleased)
     val prior = previous ?: return guarded
     val teachers = newerTeacherAbsences(next.teacherAbsences, prior.teacherAbsences)
     if (!blocked && okPages > 0 && !timetableFailed) return guarded.copy(teacherAbsences = teachers)
@@ -214,5 +216,7 @@ fun keepStoredRead(
         weekSpanEnd = weekSpanEnd,
         // A read that did not see the timetable page says nothing about hidden Agenda types.
         hiddenTypes = if (blocked || okPages == 0 || timetableFailed) prior.hiddenTypes else next.hiddenTypes,
+        // Appointments that came from a read that did not see the timetable carry no stamp of their own.
+        termineFetchedAt = if (blocked || okPages == 0 || timetableFailed) prior.termineFetchedAt else next.termineFetchedAt,
     )
 }

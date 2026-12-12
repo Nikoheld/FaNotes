@@ -3,6 +3,7 @@
 // worker (`noteWorker.ts`) when a file is big, and right here when it is small or the worker fails: the same code
 // either way, so the result never depends on where it ran. No DOM, no engine state, nothing is written from here.
 import { judgeNoteBytes, withLocalPageStats, type NoteSyncKind } from '../famd'
+import type { MergeWhy } from './conflictInfo'
 import { mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
@@ -51,6 +52,8 @@ export const equalBytes = (left: Uint8Array, right: Uint8Array) => {
   return true
 }
 
+/** What a three-way merge came to, and the fixed word for why it gave up. */
+type Merged = { result: { kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null; reason: string | undefined }
 type BaseRecord = { id: string; revision: number; sha256: string }
 
 export const noteWork = {
@@ -76,13 +79,15 @@ export const noteWork = {
 
   /**
    * The three-way merge of canonical versions. `remote`: the merge is the remote version. `merged`: what to write
-   * here, with the page statistics of `raw` (this device's file). Null: not provably lossless.
+   * here, with the page statistics of `raw` (this device's file). Null: not provably lossless. `reason`: what the
+   * merge left in its `MergeWhy` (for the diagnostics); it is returned, as an object filled in a worker stays there.
    */
-  mergeNote({ base, local, remote, raw }: { base: Uint8Array; local: Uint8Array; remote: Uint8Array; raw: Uint8Array }): { kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null {
-    const merged = mergeNoteStrict(base, local, remote)
-    if (!merged) return null
-    if (equalBytes(merged, remote)) return { kind: 'remote' }
-    return { kind: 'merged', bytes: new TextEncoder().encode(withLocalPageStats(text(merged), text(raw))) }
+  mergeNote({ base, local, remote, raw }: { base: Uint8Array; local: Uint8Array; remote: Uint8Array; raw: Uint8Array }): Merged {
+    const why: MergeWhy = {}
+    const merged = mergeNoteStrict(base, local, remote, why)
+    if (!merged) return { result: null, reason: why.reason }
+    if (equalBytes(merged, remote)) return { result: { kind: 'remote' }, reason: why.reason }
+    return { result: { kind: 'merged', bytes: new TextEncoder().encode(withLocalPageStats(text(merged), text(raw))) }, reason: why.reason }
   },
 
   /** The downloaded note with this device's page statistics; null when that is exactly `downloaded`. */
@@ -96,9 +101,12 @@ export const noteWork = {
   },
 
   /** `base` is the stored base of the archive with the hash `baseSha256`; null when it is not that. */
-  async mergeFanote({ base, baseSha256, local, remote, generator, now }: { base: Uint8Array; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number }): ReturnType<typeof mergeFanote> {
+  async mergeFanote({ base, baseSha256, local, remote, generator, now }: { base: Uint8Array; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number }): Promise<Merged> {
     const record = parseFanoteBase(base, baseSha256)
-    return record ? mergeFanote({ base: record, local, remote, generator, now: new Date(now) }) : null
+    if (!record) return { result: null, reason: 'base-unusable' }
+    const why: MergeWhy = {}
+    const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now) }, why)
+    return { result, reason: why.reason }
   },
 
   fanoteBase({ parts }: { parts: FanoteBaseParts }): Uint8Array | null {

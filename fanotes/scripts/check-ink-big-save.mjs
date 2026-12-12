@@ -6,6 +6,7 @@
 // must hold all restored strokes plus the new one. Scenarios: a v1 note of 312,000 points, a v2 note of 312,000 and
 // of 500,000 points. Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE);
 // FANOTES_SKIP_BROWSER=1 skips it. FANOTES_INK_BIG_ONLY=<name> runs one scenario. Synthetic vault only.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

@@ -7,6 +7,7 @@
 // Also reports how long the pen stayed off (board seen to ink painted). Needs a built renderer (`vite build`), xvfb-run
 // and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it. FANOTES_INK_OPEN_DRAW_LOAD=<n> starts n CPU
 // burners during the run. Synthetic vault only.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

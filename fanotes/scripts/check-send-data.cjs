@@ -145,6 +145,160 @@ const main = async () => {
   fs.rmSync(s.dir, { recursive: true, force: true })
 }
 
+// ---- 3c. Main-process freezes: sleep, clock jumps and hidden windows are none -------------------------------
+{
+  const clock = { mono: 1_000_000, wall: 1_700_000_000_000, worst: 12, visible: true }
+  const pass = (ms, slept = 0) => { clock.mono += ms; clock.wall += ms + slept }
+  const { createLagMonitor, lagOpOf, LAG_OPS } = require('../electron/main-lag.cjs')
+  const told = []
+  let paused = 0
+  let retracted = 0
+  const monitor = createLagMonitor({
+    histogram: () => ({ get max() { return clock.worst * 1e6 }, count: 5, percentile: () => 12e6, reset() { clock.worst = 12 }, disable() {} }),
+    mono: () => clock.mono, wall: () => clock.wall, visible: () => clock.visible,
+    onLag: (event) => told.push(event), onPaused: () => { paused += 1 }, onRetract: (events) => { retracted += events.length },
+  })
+  monitor.start()
+  const freeze = (ms, { slept = 0, op } = {}) => { pass(2000); monitor.look(); if (op) monitor.enter(op); pass(ms, slept); clock.worst = ms; monitor.look() }
+  freeze(300)
+  assert.deepEqual(told, [], 'a short delay is no freeze')
+  freeze(25_100, { op: 'keyring' })
+  assert.deepEqual(told.splice(0), [{ ms: 25_100, op: 'keyring' }], 'a real freeze counts, with what had begun')
+  freeze(900)
+  assert.deepEqual(told.splice(0), [{ ms: 900, op: 'none' }], 'an operation from long before is not blamed')
+  // Linux: the monotonic clock stands still in standby, the wall clock does not.
+  freeze(800, { slept: 3_600_000 })
+  assert.deepEqual([told.length, paused], [0, 1], 'a clock jump means sleep')
+  // Windows: both clocks run on; the system says so before.
+  monitor.suspend(); pass(40_000); clock.worst = 40_000; monitor.look(); monitor.resume()
+  assert.deepEqual([told.length, paused], [0, 2], 'between suspend and resume nothing counts')
+  clock.worst = 30_000; monitor.look()
+  assert.deepEqual([told.length, paused], [0, 3], 'nor right after the resume')
+  // The resume message can come late: what was counted a moment ago is taken back.
+  pass(60_000); freeze(20_000)
+  assert.equal(told.length, 1)
+  pass(500); monitor.resume()
+  assert.equal(retracted, 1)
+  pass(60_000); monitor.look(); told.length = 0
+  clock.visible = false; freeze(5_000)
+  assert.equal(told.length, 0, 'a hidden window freezes for nobody')
+  clock.visible = true; pass(5_000); clock.worst = 5_000; monitor.look()
+  assert.equal(told.length, 0, 'it was hidden when that began')
+  freeze(5_000)
+  assert.equal(told.length, 1)
+  freeze(400_000)
+  assert.equal(told.length, 1, 'six minutes are a standby that was not announced')
+  assert.equal(monitor.slept(100), false)
+  monitor.stop()
+  assert.equal(lagOpOf('fanotes:sync-read-secrets'), 'keyring')
+  assert.equal(lagOpOf('fanotes:Scheidung'), 'other', 'an unknown channel is never named')
+  assert.deepEqual(LAG_OPS, d.LAG_WORDS, 'the server knows every word')
+
+  // The service: lengths in groups, the longest one, and a renderer stall that ran into the sleep is dropped.
+  const histogram = { max: 0, count: 1, percentile: () => 12e6, reset() { this.max = 0 }, disable() {} }
+  const lagClock = { mono: 1_000_000, wall: 1_700_000_000_000 }
+  const s = makeService({ ...ON }, { lagHistogram: () => histogram, lagClocks: { mono: () => lagClock.mono, wall: () => lagClock.wall } })
+  s.service.applySettings(ON)
+  const block = (ms) => { for (const step of [2000, ms]) { lagClock.mono += step; lagClock.wall += step; if (step === ms) histogram.max = ms * 1e6; s.service.enter('window') } }
+  block(700); block(26_000); block(31_000)
+  lagClock.mono += 20_000; lagClock.wall += 20_000; s.service.enter('window')
+  s.service.suspend(); s.service.recordRenderer({ k: 'stall', ms: 90_000, phase: 'other' }); s.service.resume()
+  lagClock.mono += 60_000; lagClock.wall += 60_000
+  s.service.recordRenderer({ k: 'stall', ms: 600, phase: 'sync' })
+  s.service.flush()
+  const { mainLag, count } = s.service.preview().perf.stalls
+  assert.equal(count, 1, 'the stall across the sleep is no stall')
+  assert.deepEqual(mainLag, { maxMs: 31_000, p95Ms: 12, lengths: { 'under-1s': 1, 'under-30s': 1, 'over-30s': 1 }, ops: { window: 3 }, paused: 0 })
+  s.service.applySettings(OFF)
+  fs.rmSync(s.dir, { recursive: true, force: true })
+}
+
+// ---- 3d. The end of the OS session ends the helpers; that is no crash ---------------------------------------
+{
+  const s = makeService({ ...ON })
+  s.service.applySettings(ON)
+  const gone = (exitCode, type = 'GPU') => s.service.recordProcessGone('child-process-gone', { type, reason: exitCode === 9 ? 'crashed' : 'abnormal-exit', exitCode })
+  const count = () => (s.service.preview()?.crashes ?? []).reduce((sum, entry) => sum + entry.count, 0)
+  gone(9)
+  assert.equal(count(), 1, 'a real crash counts')
+  s.advance(60_000)
+  gone(1, 'Utility')
+  s.advance(1_000)
+  s.service.noteSessionEnd()
+  assert.equal(count(), 1, 'a helper that went a second before the shutdown message is taken back, the crash stays')
+  gone(1, 'Utility')
+  assert.equal(count(), 1, 'nothing counts while the session ends')
+  s.advance(3 * 60_000)
+  gone(0x40010004)
+  gone(1, 'Utility')
+  assert.equal(count(), 1, 'the exit code of a terminated session alone says it, too')
+  s.advance(3 * 60_000)
+  gone(9)
+  assert.equal(count(), 2, 'a cancelled shutdown does not hide later crashes')
+  fs.rmSync(s.dir, { recursive: true, force: true })
+}
+
+// ---- 3e. Sync, conflicts and updates: numbers per day and fixed words -----------------------------------------
+{
+  const { validateDiagnosticsPayload } = await import('../../fanotes-site/diagnostics-api.mjs')
+  const s = makeService({ ...ON })
+  s.service.applySettings(ON)
+  const words = { kind: 'md', size: 'under-10k', type: 'edit-edit', reason: 'text-same-place', base: 'present', baseAge: 'under-1d', localPlatform: 'linux', remotePlatform: 'android', note: 'open', first: 'no', outcome: 'copy', resolveTime: 'none' }
+  const conflict = (change = {}) => s.service.recordRenderer({ k: 'sync-conflict', ...words, repeat: 0, ...change })
+  s.service.recordRenderer({ k: 'sync-cycle', count: 15 })
+  s.service.recordRenderer({ k: 'sync-cycle', count: 1, error: 'offline' })
+  s.service.recordRenderer({ k: 'sync-cycle', count: 1, error: 'Scheidung.md' })
+  conflict({ path: 'Scheidung.md', id: HASH, at: 1 })
+  conflict({ outcome: 'merged', reason: 'none' })
+  conflict({ outcome: 'resolved-mine', resolveTime: 'under-1h' })
+  for (const field of Object.keys(words)) conflict({ [field]: 'Scheidung.md' })
+  for (const field of Object.keys(words)) conflict({ [field]: undefined })
+  s.service.recordUpdate('downloaded'); s.service.recordUpdate('installed'); s.service.recordUpdate('failed', 'checksum'); s.service.recordUpdate('failed', '/home/anna'); s.service.recordUpdate('anna')
+  const day = new Date(1_700_000_000_000).toISOString().slice(0, 10)
+  const payload = JSON.parse(JSON.stringify(s.service.preview()))
+  assert.deepEqual(payload.sync.days, [{ day, cycles: 17, conflicts: 2, merged: 1, copies: 1, resolved: 1, errors: { offline: 1, other: 1 } }])
+  assert.equal(payload.sync.conflicts.length, 3, 'an entry with a word that is not on the list is dropped whole')
+  assert.deepEqual(payload.sync.conflicts[0], { day, ...words, repeat: 0, appVersion: '2026.11.3' }, 'exactly the documented fields')
+  assert.deepEqual(payload.updates.days, [{ day, downloaded: 1, installed: 1, failed: { checksum: 1, unknown: 1 } }])
+  assert.doesNotMatch(JSON.stringify(payload), FORBIDDEN)
+  assert.deepEqual(payload.logs, [], 'an older server takes a batch with nothing else in it, too')
+  const accepted = validateDiagnosticsPayload(payload)
+  assert.deepEqual(accepted.record.sync, payload.sync, 'the server keeps exactly what the app sends')
+  assert.deepEqual(accepted.record.updates, payload.updates)
+
+  // The daily cap: entries stop, the counts go on.
+  for (let index = 0; index < 40; index += 1) conflict()
+  const capped = s.service.preview().sync
+  assert.equal(capped.conflicts.length, 20)
+  assert.equal(capped.days[0].conflicts, 42)
+  assert.equal(capped.days[0].omitted, 23)
+  // A failed upload keeps them; a later day is a day of its own; the switch deletes them.
+  s.state.status = 500
+  s.advance(26 * 3_600_000)
+  assert.equal((await s.service.send()).sent, false)
+  conflict()
+  assert.deepEqual(s.service.preview().sync.days.map((item) => item.conflicts), [42, 1])
+  s.service.applySettings({ ...ON, diagnosticsLogs: false })
+  assert.equal(s.service.preview()?.sync, undefined)
+  conflict()
+  s.service.recordUpdate('installed')
+  assert.equal(s.service.preview()?.sync, undefined, 'nothing is counted while "Fehlerdiagnose" is off')
+  assert.equal(s.service.preview()?.updates, undefined)
+  fs.rmSync(s.dir, { recursive: true, force: true })
+
+  // Start phases: the median of each, and the slowest start as it was.
+  const t = makeService({ ...ON })
+  t.service.applySettings(ON)
+  assert.deepEqual([t.service.startKind(1_000_000_000, '1'), t.service.startKind(1_000_060_000, '1'), t.service.startKind(1_000_000_000, '2'), t.service.startKind(1_900_000_000, '2')], ['boot', 'usual', 'update', 'boot'])
+  t.service.recordStartup(900, { ready: 101, window: 152, anna: 5 }, 'usual')
+  t.service.recordStartup(8100, { ready: 120, window: 7300 }, 'boot')
+  t.service.startPhase('vault', 8400)
+  const { startup } = t.service.preview().perf
+  assert.deepEqual(startup.slowest, { kind: 'boot', ready: 120, window: 7300, shell: 8100, vault: 8400 })
+  assert.deepEqual(Object.keys(startup.phases), ['ready', 'window', 'shell', 'vault'])
+  fs.rmSync(t.dir, { recursive: true, force: true })
+}
+
 // ---- 4. The off switch stops everything at once and deletes the queue --------------------------------------
 {
   const s = makeService({ ...ON })
@@ -244,7 +398,7 @@ const main = async () => {
   assert.deepEqual(payload.usage.vault, { notes: 100, sizeMb: 50 }, 'vault size is bucketed')
   assert.equal(payload.perf.penLatency.samples, 100)
   assert.ok(payload.perf.penLatency.p50 <= payload.perf.penLatency.p90 && payload.perf.penLatency.p90 <= payload.perf.penLatency.p99)
-  assert.deepEqual(payload.perf.startup, { sessions: 1, medianMs: 2300, maxMs: 2300 })
+  assert.deepEqual(payload.perf.startup, { sessions: 1, medianMs: 2300, maxMs: 2300, phases: { shell: 2310 }, slowest: { kind: 'usual', shell: 2310 } })
   assert.equal(payload.perf.memory.totalMb, 800)
   assert.doesNotMatch(JSON.stringify(payload), FORBIDDEN)
   // It really is what the server accepts.
@@ -380,6 +534,10 @@ const { validateDiagnosticsPayload } = await import('../../fanotes-site/diagnost
     'diagnostics.keepDiagnosticsVersion(',
     'diagnosticsService()?.applySettings(currentSettings)',
     'diagnosticsServiceInstance?.flush()',
+    'diagnosticsServiceInstance?.noteSessionEnd()',
+    'onOutcome: (outcome, reason) => diagnosticsService()?.recordUpdate(outcome, reason)',
+    "powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())",
+    "powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())",
   ]) assert.ok(mainSource.includes(needle), `main.cjs wires ${needle}`)
   assert.match(mainSource, /reportAnonymousDesktopAppOpen\(\) \{[^}]*policyFromSettings\(currentSettings\)\.usage/su, 'the launch counter follows the usage switch')
   const preload = fs.readFileSync(path.join(__dirname, '../electron/preload.cjs'), 'utf8')

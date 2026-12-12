@@ -5,6 +5,7 @@ import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
   Archive,
+  ArrowLeft,
   BarChart3,
   Bug,
   Brush,
@@ -72,6 +73,8 @@ import { getDetectedTablet, subscribeDetectedTablet } from '../lib/penBindingsRu
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
+import { SYNC_PAGE_TITLES, resolveSyncPage, syncPageForTarget, type SyncPage } from '../lib/syncSettingsPages'
+import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { McpSettingsSection } from './McpSettingsSection'
 import { OsSearchSettingsSection } from './OsSearchSettingsSection'
@@ -196,11 +199,14 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
   { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
-  { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status automatisch anhänge ordner ausgeschlossen verlauf handschrift' },
+  { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status notizen speicher belegt' },
+  { label: 'Sync-Optionen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-options', keywords: 'sync synchronisieren automatisch anhänge bilder ordner ausgeschlossen nur auf diesem gerät versionsverlauf handschriftmodell' },
+  { label: 'Konto & Sicherheit', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-security', keywords: 'sync konto abmelden e-mail adresse verschlüsselung ende-zu-ende sicherheit passwort benutzername' },
   { label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile', keywords: 'profil benutzername user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
   { label: 'Kanti+ Benachrichtigungen', detail: 'Konto & Sync', section: 'sync', target: 'settings-school', keywords: 'kanti schulnetz noten stundenplan prüfung ausfall vertretung benachrichtigung' },
   { label: 'Geräte', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte angemeldete devices laptop tablet abmelden gerätename name dieses geräts' },
   { label: 'Freigaben an Benutzer', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-shares', keywords: 'sync teilen freigabe benutzer blockiert profil' },
+  { label: 'Sync-Protokoll', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-log', keywords: 'sync protokoll log verlauf fehler meldungen' },
   { label: 'Passwort ändern', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel konto' },
   { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
@@ -527,6 +533,18 @@ export function SettingsModal({
   const desktopPreview = desktopTheme?.available ? desktopTheme.preview : null
   // The Profil page became part of Konto & Sync; the old name still opens it.
   const [active, setActive] = useState<SettingsSection>(initialSection === ('profile' as string) ? 'sync' : initialSection ?? lastSettingsSection ?? 'appearance')
+  // Konto & Sync is an overview plus sub-pages. The wanted page is kept apart from the one shown: a deep link to
+  // Kanti+ or a device list waits on the overview until that page exists.
+  const [wantedSyncPage, setWantedSyncPage] = useState<SyncPage>(() => syncPageForTarget(initialTarget))
+  const { linked: schoolLinked } = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
+  const signedIn = Boolean(syncState?.account)
+  const syncPage: SyncPage = active === 'sync' && syncEngine && syncState ? resolveSyncPage(wantedSyncPage, {
+    available: syncState.status !== 'unavailable',
+    signedIn,
+    schoolLinked,
+    hasLog: syncState.log.length > 0,
+    foreignVault: (syncState.foreignVault ?? null) !== null,
+  }) : 'overview'
   const [searchQuery, setSearchQuery] = useState('')
   const [trainingImportBusy, setTrainingImportBusy] = useState(false)
   const [trainingImportStatus, setTrainingImportStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
@@ -594,8 +612,12 @@ export function SettingsModal({
       window.setTimeout(() => node.classList.remove('setting-flash'), 1900)
     }))
   }
+  const openSection = (next: SettingsSection, target?: string) => {
+    setActive(next)
+    setWantedSyncPage(syncPageForTarget(target))
+  }
   const openSearchResult = (result: SettingsSearchItem) => {
-    setActive(result.section)
+    openSection(result.section, result.target)
     setSearchQuery('')
     revealTarget(result.target)
   }
@@ -623,8 +645,17 @@ export function SettingsModal({
   useEffect(() => { if (initialTarget) revealTarget(initialTarget) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // Keyboard: Ctrl+F jumps to the settings search, Escape first clears a search before it closes the dialog.
   // Listens on the document (capture) so it also works when focus was lost, e.g. after a reset button vanished.
+  // On a sub-page of Konto & Sync, Escape, Alt+← and the mouse's back button go to its overview.
   const searchQueryRef = useRef(searchQuery)
   searchQueryRef.current = searchQuery
+  const syncPageRef = useRef(syncPage)
+  syncPageRef.current = syncPage
+  const wasSignedIn = useRef(signedIn)
+  useEffect(() => {
+    // After signing out (or a session that ended) the next sign-in starts on the overview, not on the page left open.
+    if (wasSignedIn.current && !signedIn) setWantedSyncPage('overview')
+    wasSignedIn.current = signedIn
+  }, [signedIn])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'f') {
@@ -637,10 +668,27 @@ export function SettingsModal({
         event.stopPropagation()
         setSearchQuery('')
         searchInputRef.current?.focus()
+      } else if (syncPageRef.current !== 'overview' && !event.isComposing && (event.key === 'Escape' || (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'ArrowLeft'))) {
+        // A dialog above the settings keeps its own Escape.
+        const focused = document.activeElement
+        if (focused && focused !== document.body && !modalRef.current?.contains(focused)) return
+        event.preventDefault()
+        event.stopPropagation()
+        setWantedSyncPage('overview')
       }
     }
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button !== 3 || syncPageRef.current === 'overview') return
+      event.preventDefault()
+      event.stopPropagation()
+      setWantedSyncPage('overview')
+    }
     document.addEventListener('keydown', onKeyDown, true)
-    return () => document.removeEventListener('keydown', onKeyDown, true)
+    document.addEventListener('mouseup', onMouseUp, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('mouseup', onMouseUp, true)
+    }
   }, [])
   // Arrow keys walk the sidebar (pages or search results); Home/End jump to the ends. Pages open as focus moves.
   const handleNavKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -911,7 +959,7 @@ export function SettingsModal({
                   const item = SECTIONS.find((candidate) => candidate.id === sectionId)!
                   const Icon = item.icon
                   return (
-                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 ? `${item.label}, ${syncState?.openConflicts} offen` : item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
+                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 ? `${item.label}, ${syncState?.openConflicts} offen` : item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => openSection(item.id)}>
                       <Icon size={14} />
                       <span><b>{item.label}</b></span>
                       {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-hidden="true">{syncState?.openConflicts}</em>}
@@ -946,8 +994,15 @@ export function SettingsModal({
         <div className="settings-content">
           <header>
             <div className="settings-heading">
-              <span className="settings-heading-icon"><ActiveSectionIcon size={17} /></span>
-              <div><h2>{section.label}</h2><p>{section.description}{headingNote && <> · <span className="settings-heading-note">{headingNote}</span></>}</p></div>
+              {syncPage === 'overview'
+                ? <>
+                    <span className="settings-heading-icon"><ActiveSectionIcon size={17} /></span>
+                    <div><h2>{section.label}</h2><p>{section.description}{headingNote && <> · <span className="settings-heading-note">{headingNote}</span></>}</p></div>
+                  </>
+                : <>
+                    <button type="button" className="icon-button settings-back" aria-label="Zurück zu Konto & Sync" title="Zurück (Esc)" onClick={() => setWantedSyncPage('overview')}><ArrowLeft size={19} /></button>
+                    <div><h2>{SYNC_PAGE_TITLES[syncPage]}</h2><p>{section.label}</p></div>
+                  </>}
             </div>
             {pageChangedKeys.length > 0 && (
               <button
@@ -1509,7 +1564,7 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => openSection('experimental')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
                 : (
                   <>
                     <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>

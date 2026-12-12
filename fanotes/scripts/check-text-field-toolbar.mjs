@@ -9,6 +9,7 @@
 //     rendered box shows the formatting; the toolbar stays on screen at a narrow window.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE);
 // FANOTES_SKIP_BROWSER=1 skips it. FANOTES_QA_LANG=en runs the English UI.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

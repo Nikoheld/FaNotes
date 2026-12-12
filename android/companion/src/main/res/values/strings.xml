@@ -972,13 +972,21 @@
         <item quantity="one">%d new grade – tap to reveal</item>
         <item quantity="other">%d new grades – tap to reveal</item>
     </plurals>
-    <plurals name="upload_done">
-        <item quantity="one">%d file uploaded</item>
-        <item quantity="other">%d files uploaded</item>
+    <plurals name="upload_started">
+        <item quantity="one">%d file is uploading</item>
+        <item quantity="other">%d files are uploading</item>
     </plurals>
-    <plurals name="upload_part_done">
-        <item quantity="one">%d uploaded</item>
-        <item quantity="other">%d uploaded</item>
+    <plurals name="upload_saved_local">
+        <item quantity="one">%d file saved on this phone. Sign in to upload it.</item>
+        <item quantity="other">%d files saved on this phone. Sign in to upload them.</item>
+    </plurals>
+    <plurals name="upload_part_started">
+        <item quantity="one">%d uploading</item>
+        <item quantity="other">%d uploading</item>
+    </plurals>
+    <plurals name="upload_part_saved_local">
+        <item quantity="one">%d saved on this phone</item>
+        <item quantity="other">%d saved on this phone</item>
     </plurals>
     <plurals name="upload_part_large">
         <item quantity="one">%d too large (over 96 MB)</item>
@@ -1165,6 +1173,19 @@
     <string name="problem_pending">Waiting to be read</string>
     <string name="doc_problem_pages">Pages %1$s</string>
     <string name="upload_files">Upload files</string>
+    <string name="upload_state_uploading">Uploading</string>
+    <string name="upload_state_uploading_percent">Uploading %1$d%%</string>
+    <string name="upload_state_done">Uploaded</string>
+    <string name="upload_state_waiting">Waiting for internet</string>
+    <string name="upload_state_signed_out">Not uploaded: signed out</string>
+    <string name="upload_state_too_large">Not uploaded: too large for the server</string>
+    <string name="upload_state_account_full">Not uploaded: account storage is full</string>
+    <string name="upload_state_failed">Not uploaded</string>
+    <string name="upload_state_paused">Not uploaded yet: sync is paused</string>
+    <string name="upload_state_waiting_other">Waiting to be synced</string>
+    <string name="upload_state_duplicate">Not uploaded: another file has the same name</string>
+    <string name="upload_state_unreadable">Not uploaded: the file cannot be read</string>
+    <string name="upload_state_local_only">Stays on this phone</string>
     <string name="upload_here">Upload here</string>
     <string name="upload_large_one">“%1$s” is larger than 96 MB and was not uploaded.</string>
     <string name="import_unreadable">The file could not be read.</string>
@@ -2024,4 +2045,8 @@
     <string name="login_crashed_title">The sign-in page stopped</string>
     <string name="login_crashed_body">The page crashed. Try again to reload it.</string>
     <string name="login_browser_note">Signing in in the browser does not sign in Kanti+: after it, try again here.</string>
+    <string name="phrase_grade_entered">Grade entered</string>
+    <string name="frag_not_released">not released yet</string>
+    <string name="grade_unreleased">Grade not released yet</string>
+    <string name="grade_unreleased_exam">Grade not released yet: %1$s</string>
 </resources>

@@ -81,6 +81,9 @@ export interface TeacherAbsenceDay { day: string; absent: string[]; excursion: s
 export interface KontoLine { date: string; label: string; amount: string; balance: string }
 export interface SchoolHomework { id: string; title: string; description: string; dueDate: string; courseId: string; courseName: string }
 
+/** A grade the school has not released yet (a `*` on the grades page). [title] and [date] are blank when the star is at the course. */
+export interface UnreleasedGrade { courseId: string; course: string; title: string; date: string }
+
 export interface Snapshot {
   revision: number
   fetchedAt: string
@@ -88,6 +91,8 @@ export interface Snapshot {
   grades: SchoolGrade[]
   /** Earlier versions and removed grades; absent on a server without the history. */
   gradeHistory?: GradeTrack[]
+  /** The stars of the grades page, replaced with the grades; absent on a server without them. */
+  unreleasedGrades?: UnreleasedGrade[]
   events: AgendaEvent[]
   exams: AgendaEvent[]
   absences: SchoolAbsence[]
@@ -110,6 +115,8 @@ export interface Snapshot {
   examWeekFetched?: Record<string, string>
   weekSpanStart?: string
   weekSpanEnd?: string
+  /** When a good year answer last replaced the appointments. */
+  termineFetchedAt?: string
   /** Agenda types hidden in Schulnetz (0_stp, 5_trm, 1_pru) the last read could not see; their data is kept. */
   hiddenTypes?: string[]
 }

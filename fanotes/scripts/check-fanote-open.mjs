@@ -3,6 +3,7 @@
 // file association (package.json, installer.nsh), the Linux .desktop entry, the shared-mime-info file and its magic.
 // Pure Node on synthetic temp data; no Electron.
 // Run: node scripts/check-fanote-open.mjs
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, existsSync, statSync, mkdirSync, writeFileSync, symlinkSync, readdirSync } from 'node:fs'

@@ -39,6 +39,7 @@ export function ProfileSettingsCard({
   origin,
   account,
   authHeaders,
+  embedded = false,
 }: {
   settings: AppSettings
   onChange?: (settings: AppSettings) => void
@@ -47,6 +48,8 @@ export function ProfileSettingsCard({
   /** The signed-in account. Its username is the public name; without one only an earlier claimed name is left. */
   account?: AccountNameSource
   authHeaders?: () => Record<string, string> | null
+  /** On its own sub-page the page title names the card, so the card shows no title of its own. */
+  embedded?: boolean
 }) {
   const baseOrigin = origin ?? resolveProfileOrigin()
   const publicName = publicProfileNameFor(account, settings)
@@ -122,22 +125,11 @@ export function ProfileSettingsCard({
 
   return (
     <div id="settings-profile" className="setting-card">
-      <div className="setting-card-title"><Globe size={16} /><span>Öffentliche Aktivitätsübersicht</span></div>
-      <div className="setting-row">
-        <div className="setting-copy">
-          <span>Öffentliche Adresse</span>
-          <small>{savedName
-            ? <span data-i18n-ignore>{profilePath(savedName)}</span>
-            : accountName
-              ? 'Der Benutzername deines Kontos passt nicht zur öffentlichen Seite (Kleinbuchstaben, Ziffern, - und _, 3 bis 24 Zeichen).'
-              : 'Die Adresse ist der Benutzername deines Kontos. Melde dich an und lege einen Benutzernamen fest.'}</small>
-        </div>
-        <div className="setting-control">{savedName && <span data-i18n-ignore>{savedName}</span>}</div>
-      </div>
+      {!embedded && <div className="setting-card-title"><Globe size={16} /><span>Öffentliche Aktivitätsübersicht</span></div>}
       <div className="setting-row">
         <div className="setting-copy">
           <span>Die öffentliche Aktivitätsübersicht zeigen</span>
-          <small>Beitritt, Notizanzahl, Zeit in FaNotes und aktive Tage unter deinem Benutzernamen. Ohne gültigen Benutzernamen bleibt sie aus.</small>
+          <small>Beitritt, Notizanzahl, Zeit in FaNotes und aktive Tage, für alle sichtbar.</small>
         </div>
         <div className="setting-control">
           <button
@@ -152,6 +144,15 @@ export function ProfileSettingsCard({
             <span />
           </button>
         </div>
+      </div>
+      <div className="setting-row">
+        <div className="setting-copy">
+          <span>Öffentliche Adresse</span>
+          {!savedName && <small>{accountName
+            ? 'Der Benutzername deines Kontos passt nicht zur öffentlichen Seite (Kleinbuchstaben, Ziffern, - und _, 3 bis 24 Zeichen).'
+            : 'Die Adresse ist der Benutzername deines Kontos. Melde dich an und lege einen Benutzernamen fest.'}</small>}
+        </div>
+        {savedName && <div className="setting-control"><span className="sync-value selectable-text" data-i18n-ignore>{profilePath(savedName)}</span></div>}
       </div>
       {notice && <div className={`backup-notice is-${notice.kind}`} role="status"><span>{notice.text}</span></div>}
     </div>

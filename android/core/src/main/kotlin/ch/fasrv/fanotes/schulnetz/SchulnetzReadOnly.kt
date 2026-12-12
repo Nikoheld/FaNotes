@@ -31,7 +31,7 @@ private val REST_GET = setOf(
  * The Agenda (21200), the timetable views (22206) and the exports (1000/1001/1012) were allowed but never read; an
  * export without its form state is an HTTP 500. The server has the same list plus the iCal download (22250).
  */
-private val READ_PAGE_IDS = setOf("1", "21311", "21111", "21411", "22202", "22108", "21312")
+private val READ_PAGE_IDS = setOf("1", "21311", "21111", "21411", "22202", "21312")
 
 /**
  * The only query parameters a read sends to index.php. Table links carry more (numRows, sRow, sort, ffN, tblName,
