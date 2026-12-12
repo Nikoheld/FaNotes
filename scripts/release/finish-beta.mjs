@@ -272,7 +272,10 @@ const play = async (io, state, directory, commit) => {
   await Promise.all(todo.map((app) => upload(app, false)))
   if (todo.length) io.log(`Play: dry run ok for ${todo.map((app) => PACKAGE[app]).join(' and ')}.`)
   if (!commit) return
-  for (const app of todo) await upload(app, true)
+  // Two separate apps on Play. Let both uploads end, then report: a stopped command continues with what is missing.
+  const uploads = await Promise.allSettled(todo.map((app) => upload(app, true)))
+  const refused = uploads.filter((result) => result.status === 'rejected').map((result) => result.reason)
+  if (refused.length) throw refused.length === 1 ? refused[0] : new Stop(refused.map((error) => error.message).join('\n'))
   const after = parsePlayCheck(await io.playCheck())
   for (const app of APPS) if (playAction(after, app, state.apps[app].code) !== 'done') throw new Stop(`Play's internal track of ${PACKAGE[app]} does not show ${state.apps[app].code} after the upload.`)
   io.log(`Play: internal track has ${APPS.map((app) => `${PACKAGE[app]} ${state.apps[app].code}`).join(' and ')}.`)
