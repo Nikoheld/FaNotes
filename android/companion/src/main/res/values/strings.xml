@@ -384,7 +384,7 @@
     <string name="name">Name</string>
     <string name="navigation">Navigation</string>
     <string name="navigation_bar">Navigation bar</string>
-    <string name="needed_next_half_mark">Needed next: %1$s · half mark %2$s</string>
+    <string name="needed_at_least">You need at least a %1$s</string>
     <string name="new_event">New event</string>
     <string name="new_folder">New folder</string>
     <string name="new_grades_arrive_instantly_no_background_check">New grades arrive instantly. No background check while push is healthy.</string>
@@ -399,7 +399,7 @@
     <string name="next_pdf_page">Next PDF page</string>
     <string name="next_scheduled_check">Next scheduled check</string>
     <string name="next_week">Next week</string>
-    <string name="next_weight">Next weight</string>
+    <string name="next_weight">Weight of the test</string>
     <string name="no_absences_to_show">No absences to show</string>
     <string name="no_bundled_celebrity_for_this_age">No bundled celebrity for this age.</string>
     <string name="no_commitments">No commitments</string>
@@ -1357,6 +1357,8 @@
     <string name="grades_collective_sub">Partial tests as one mark</string>
     <string name="grades_whatif_sub">Local, your school data stays the same</string>
     <string name="grades_calc_sub">Another target average or weight</string>
+    <string name="grades_calc_weight">in the next test, weight %1$s</string>
+    <string name="grades_calc_half">A %1$s would bring you to %2$s.</string>
     <string name="grades_add_short">New</string>
     <string name="abs_hero_label">Absence points · %1$s</string>
     <string name="abs_semester">Semester %1$d</string>

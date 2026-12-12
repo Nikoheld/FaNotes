@@ -179,6 +179,19 @@ export const overallAverage = (courses: CourseSummary[]) =>
 export const wishFor = (course: CourseSummary, target: number, nextWeight: number) =>
   wunschnote(course.marks.filter((mark) => mark.counted && mark.mark != null).map((mark) => ({ mark: mark.mark as number, weight: mark.weight })), target, nextWeight)
 
+/**
+ * The answer of the Wunschnote card: the needed mark rounded UP to two decimals (a mark shown is always enough), and what
+ * the next half mark would give when that is another number. Null when the target is already met or out of reach.
+ */
+export const wishAnswer = (course: CourseSummary, target: number, nextWeight: number): { needed: number; half: number | null; after: number | null } | null => {
+  const wish = wishFor(course, target, nextWeight)
+  if (!wish.achievable || wish.alreadyMet || wish.needed == null) return null
+  const needed = Math.min(6, Math.ceil(wish.needed * 100 - 1e-6) / 100)
+  const half = wish.neededHalf != null && wish.neededHalf - needed > 1e-9 ? wish.neededHalf : null
+  const counted = course.marks.filter((mark) => mark.counted && mark.mark != null).map((mark) => ({ mark: mark.mark as number, weight: mark.weight }))
+  return { needed, half, after: half == null ? null : weightedAverage([...counted, { mark: half, weight: nextWeight }]) }
+}
+
 export const latestGrades = (grades: SchoolGrade[], count = 5) =>
   (grades || []).filter((grade) => !isSummaryGrade(grade) && (grade.mark != null || grade.hidden)).sort((left, right) => (right.date || '').localeCompare(left.date || '')).slice(0, count)
 
