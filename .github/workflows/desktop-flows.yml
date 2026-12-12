@@ -3,8 +3,7 @@ name: Desktop flows
 # Desktop features the QA reports could not cover, driven in the real app (Electron under Xvfb, temp profile,
 # synthetic vault) and verified on disk: PDF annotate/highlight/erase/undo and text fields, split view with a PDF
 # in either pane, the export dialog (PDF/Word/LaTeX/Markdown) and PDF import, version history restore, trash restore.
-# About two minutes. The account, share and "Sync attachments" flows (npm run check:desktop-flows:account) run a
-# local fanotes-site and take longer; run them locally when touching sync or shares.
+# The account, share and "Sync attachments" flows of the same script run in account-share.yml.
 on:
   pull_request:
     paths:

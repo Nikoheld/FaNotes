@@ -1,9 +1,11 @@
 // Shared harness for desktop flow checks: Electron under Xvfb with a temp profile, a synthetic vault,
 // playwright-core over CDP, and scripts/electron-test-stub.cjs standing in for the native dialogs.
 import './test-run.cjs'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { createServer as createTlsServer } from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -275,4 +277,43 @@ export const routeSyncTo = async (page, site) => {
       await route.abort('connectionrefused')
     }
   })
+}
+
+/**
+ * The same redirect at network level: a local TLS front stands in for the sync host, so responses stream and the app's
+ * push channel (GET /events) works as in production. routeSyncTo cannot do that: it answers a request only once its body
+ * is complete, which an event stream never is, so behind it the app polls every 90 s. Use one front per app; pass
+ * `front.args` to launch(). `setOnline(false)` cuts the app's connections and refuses new ones until it is switched on.
+ */
+export const startSyncFront = async (site, directory) => {
+  const key = path.join(directory, 'sync-front.key')
+  const cert = path.join(directory, 'sync-front.crt')
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${SYNC_HOST}`, '-addext', `subjectAltName=DNS:${SYNC_HOST}`, '-keyout', key, '-out', cert], { encoding: 'utf8' })
+  if (made.status !== 0) throw new Error(`openssl made no certificate: ${made.error?.message ?? made.stderr}`)
+  const target = new URL(site.origin)
+  const sockets = new Set()
+  let online = true
+  const server = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
+    const upstream = httpRequest({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers: request.headers }, (answer) => {
+      response.writeHead(answer.statusCode, answer.headers)
+      answer.pipe(response)
+      answer.on('error', () => response.destroy())
+    })
+    upstream.on('error', () => response.destroy())
+    response.on('close', () => upstream.destroy())
+    request.pipe(upstream)
+  })
+  server.on('connection', (socket) => {
+    if (!online) { socket.destroy(); return }
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => {})
+  })
+  server.on('tlsClientError', () => {})
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    args: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
+    setOnline: (value) => { online = value; if (!value) for (const socket of [...sockets]) socket.destroy() },
+    stop: () => new Promise((resolve) => { online = false; for (const socket of [...sockets]) socket.destroy(); server.close(resolve) }),
+  }
 }
