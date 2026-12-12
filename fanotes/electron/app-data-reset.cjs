@@ -2,14 +2,14 @@
 
 // "Reset app data" empties the profile folder but keeps what would lose more than settings (QA D-6): the sync
 // folder (account secret, device key — for a passwordless account the only key to its cloud data — and the sync
-// base state) and the linked folder paths of the vault. Kept entries move aside within the same parent folder
+// base state), the linked folder paths of the vault and work that could not be saved at a close (unsaved-work.cjs). Kept entries move aside within the same parent folder
 // (renames, no copies) and move back after the profile folder was recreated. A reset that stopped half-way is
 // finished on the next start by restoreKeptAppData, so a kept entry is never left behind or deleted.
 
 const fs = require('node:fs')
 const path = require('node:path')
 
-const KEPT_APP_DATA = ['sync', 'folder-locations.json']
+const KEPT_APP_DATA = ['sync', 'folder-locations.json', 'unsaved']
 
 const keepDirectoryFor = (userDataPath) => path.join(path.dirname(userDataPath), `${path.basename(userDataPath)}.reset-keep`)
 

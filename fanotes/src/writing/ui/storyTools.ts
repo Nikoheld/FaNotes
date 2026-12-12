@@ -2,7 +2,7 @@
 // progress and scene snapshots. Bible edits are written per entry (debounced),
 // progress at most every 20 s and on close, snapshots immediately.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { biblePath, type BibleEntry, type BibleKind } from '../model/bible'
+import { biblePath, serializeBibleEntry, type BibleEntry, type BibleKind } from '../model/bible'
 import { localDate, progressPath, rebaseProgress, recordProgress, wordsPerDay, type ProgressFile } from '../model/progress'
 import { makeSnapshot, snapshotPath, type Snapshot, type SnapshotReason } from '../model/snapshots'
 import type { Scene } from '../model/types'
@@ -56,7 +56,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
   // ── Bible ──
   const flushEntry = useCallback(async (id: string) => {
     const entry = pendingEntries.current.get(id)
-    if (!entry || !host) return
+    if (!entry || !host) return true
     pendingEntries.current.delete(id)
     const timer = timers.current.get(id)
     if (timer) window.clearTimeout(timer)
@@ -64,8 +64,12 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
     try {
       await writeBibleEntry(host, path, entry)
       callbacks.current.onWritten?.([biblePath(path, entry.kind, entry.id)])
+      return true
     } catch (error) {
+      // Still unsaved, unless it was edited again meanwhile: the next edit or the close writes it.
+      if (!pendingEntries.current.has(id)) pendingEntries.current.set(id, entry)
       callbacks.current.onError?.(error instanceof Error ? error.message : String(error))
+      return false
     }
   }, [host, path])
 
@@ -140,7 +144,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
    * `totalWords` follows the document with a delay while typing and may miss the last words.
    */
   const flush = useCallback(async (finalWords?: number, finalForeign?: number) => {
-    await Promise.all([...pendingEntries.current.keys()].map((id) => flushEntry(id)))
+    const saved = await Promise.all([...pendingEntries.current.keys()].map((id) => flushEntry(id)))
     if (finalWords !== undefined && bibleReady) {
       const incoming = finalForeign !== undefined && foreignSeen.current !== null ? finalForeign - foreignSeen.current : 0
       if (finalForeign !== undefined) foreignSeen.current = finalForeign
@@ -150,11 +154,16 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
     }
     if (progressWrite.current.timer !== null) { window.clearTimeout(progressWrite.current.timer); progressWrite.current.timer = null }
     if (progressWrite.current.latest) await writeOwnProgress(progressWrite.current.latest)
+    return saved.every(Boolean)
   }, [flushEntry, writeOwnProgress, bibleReady, ownProgress, writer])
 
   useEffect(() => () => { void flush() }, [flush])
 
+  /** Bible entries that are not on disk, as their files. */
+  const unsavedFiles = useCallback(() => [...pendingEntries.current.values()].map((entry) => ({ path: biblePath(path, entry.kind, entry.id), content: serializeBibleEntry(entry) })), [path])
+
   return {
+    unsavedFiles,
     bible,
     bibleReady,
     saveEntry,

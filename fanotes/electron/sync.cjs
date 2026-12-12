@@ -227,8 +227,8 @@ async function resolveLinked(linkedFolders, raw, { allowMissing = false } = {}) 
       if (info.isSymbolicLink()) throw new Error('Symbolische Links sind im Vault nicht erlaubt.')
       if (position < remainder.length - 1 && !info.isDirectory()) throw new Error('Ein Pfadbestandteil ist kein Ordner.')
     }
-    if (ok) return { target: cursor, relativePath: segments.join('/'), exists: true }
-    if (index === bases.length - 1 && allowMissing) return { target: path.join(bases[0], ...remainder), relativePath: segments.join('/'), exists: false }
+    if (ok) return { target: cursor, relativePath: segments.join('/'), exists: true, base }
+    if (index === bases.length - 1 && allowMissing) return { target: path.join(bases[0], ...remainder), relativePath: segments.join('/'), exists: false, base: bases[0] }
   }
   if (!allowMissing) {
     const error = new Error('ENOENT: no such file in the linked folder')
@@ -238,9 +238,26 @@ async function resolveLinked(linkedFolders, raw, { allowMissing = false } = {}) 
   return null
 }
 
-async function atomicWriteBytes(target, bytes, mtimeMs) {
+/**
+ * Creates the missing folders between `base` and `directory`, never `base` itself: when the vault folder is gone (an
+ * unplugged drive), a write has to fail. `mkdir -p` would put a new, almost empty vault in its place, which hides the
+ * real one and looks to the sync as if every other note had been deleted.
+ */
+async function makeFoldersInside(base, directory) {
+  const segments = path.relative(base, directory).split(path.sep).filter(Boolean)
+  if (segments.includes('..')) throw new Error('Der Pfad liegt außerhalb des Vaults.')
+  let cursor = base
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment)
+    await fsp.mkdir(cursor, { mode: 0o700 }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
+  }
+}
+
+/** `base`: the vault or linked folder the file belongs to, which has to exist. Without it (FaNotes' own data) every folder is created. */
+async function atomicWriteBytes(target, bytes, mtimeMs, base = null) {
   const directory = path.dirname(target)
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  if (base) await makeFoldersInside(base, directory)
+  else await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
   const temporary = path.join(directory, `.fanotes-${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`)
   let handle
   try {
@@ -450,7 +467,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
       const normalizedPath = normalizeRelative(relativePath).join('/')
       if (expect && FANOTE_PATH.test(normalizedPath)) await Promise.resolve().then(() => beforeArchiveWrite(root, normalizedPath)).catch(() => undefined)
       const written = await serialize(root, normalizedPath, async () => {
-        const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
+        const { target, relativePath: normalized, exists, base = root } = await locate(root, relativePath, { allowMissing: true, forChange: true })
         // Compare-and-swap: the engine decided on the bytes it read earlier; a save that landed since (the write
         // queue serialises it with this write) must not be replaced. Checked here, inside the queue, so nothing can
         // slip in between the check and the rename.
@@ -460,7 +477,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
           }
         }
         if (exists) await beforeReplace(root, normalized)
-        await atomicWriteBytes(target, bytes, Number(mtimeMs))
+        await atomicWriteBytes(target, bytes, Number(mtimeMs), base)
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
       })
@@ -587,4 +604,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative }

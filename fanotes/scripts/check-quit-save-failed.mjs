@@ -1,0 +1,570 @@
+// Closing FaNotes when a note cannot be saved (real Electron under Xvfb). Windows diagnostics 2026-12-12: nine aborted quits
+// in 2.5 minutes, because every failed save cancelled the close and only a toast said so. Now one dialog asks, the app can
+// always be closed, and the content waits in the profile until the next start puts it back (electron/unsaved-work.cjs).
+// Every section compares the bytes on disk: recovered text is complete, and a file changed meanwhile is never overwritten.
+// Windows' session end is simulated with its event; the signal route is the real one.
+// QUIT_ONLY=vault,story runs some sections; QUIT_SHOTS=<dir> saves pictures of the dialogs. Needs `vite build`, xvfb-run and
+// playwright-core (PLAYWRIGHT_CORE). Synthetic data only.
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, NO_REAL_SYNC_HOST, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+
+const require = createRequire(import.meta.url)
+const { parseFamd } = require('../electron/famd.cjs')
+const { convertFixtureVault, readNoteText } = await import('./lib/fanote-fixture.mjs')
+const { ok, failed, count } = createReporter()
+const only = new Set((process.env.QUIT_ONLY || '').split(',').filter(Boolean))
+const shots = process.env.QUIT_SHOTS || ''
+if (shots) fs.mkdirSync(shots, { recursive: true })
+const DIALOG = '.dialog-frame:has(#fanotes-unsaved-title), [aria-labelledby="fanotes-unsaved-title"]'
+const RECOVERY = '.dialog-frame:has(#fanotes-unsaved-recovery-title), [aria-labelledby="fanotes-unsaved-recovery-title"]'
+const sections = []
+const section = (name, run) => sections.push({ name, run })
+const soon = (check, what, timeout = 20_000) => until(check, what, timeout, 100).catch(() => false)
+
+// ---- Helpers ----
+const start = async (profile, args = []) => {
+  const app = launch(profile, args)
+  const { browser, page } = await connect(app)
+  return { app, browser, page }
+}
+/** The Electron main process (launch() starts xvfb-run around it). */
+const mainPid = (app) => {
+  const rows = execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line)).filter(Boolean)
+  const own = new Set([app.child.pid])
+  for (let grown = true; grown;) { grown = false; for (const [, pid, ppid] of rows) if (own.has(Number(ppid)) && !own.has(Number(pid))) { own.add(Number(pid)); grown = true } }
+  return Number(rows.find(([, pid, , args]) => own.has(Number(pid)) && args.includes('--remote-debugging-port') && !args.includes('--type=') && !args.includes('xvfb-run') && !args.startsWith('/bin/sh'))?.[1])
+}
+const command = (profile, name) => fs.appendFileSync(`${profile.dialogs}.commands`, `${name}\n`)
+/** Milliseconds until the app is gone, or false when it is still there after `timeout`. */
+const gone = async (app, timeout = 15_000) => {
+  app.ending = true
+  const began = Date.now()
+  const done = await soon(() => app.child.exitCode !== null || app.child.signalCode !== null, 'exit', timeout)
+  return done ? Date.now() - began : false
+}
+const dialogShown = (page, timeout = 20_000) => page.locator(DIALOG).first().waitFor({ state: 'visible', timeout }).then(() => true, () => false)
+/** Waits for the question. Without it nobody can get on: says whether the app can be closed at all, and ends the section. */
+const asks = async (label, { app, page }, profile) => {
+  const shown = await dialogShown(page)
+  ok(`${label}: the dialog asks`, shown)
+  if (shown) return
+  for (let attempt = 0; attempt < 2 && app.child.exitCode === null; attempt += 1) { command(profile, 'close'); await sleep(4000) }
+  const toasts = await page.locator('.toast').allInnerTexts().catch(() => [])
+  ok(`${label}: the app can be closed`, app.child.exitCode !== null, `still open after three attempts; on screen: ${toasts.join(' | ')}`)
+  throw new Error('no dialog')
+}
+const button = (page, scope, name) => page.locator(scope).first().getByRole('button', { name, exact: true })
+const type = async (page, text) => {
+  await page.locator('.cm-content').first().click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(text)
+  await soon(() => page.locator('.cm-content').first().textContent().then((content) => content.includes(text)), 'typed text')
+}
+/** A pen stroke across the visible middle of `target`; `row` moves it down so that strokes never overlap. */
+const draw = async (page, target, row = 0) => {
+  if (!await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
+  await page.waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 })
+  // The pen layer needs a moment after it opens. A second stroke comes at once: the app soon notices that the file is gone
+  // and takes the pen away.
+  if (!row) await sleep(800)
+  const box = await page.locator(target).first().boundingBox()
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  const left = Math.max(box.x, 300)
+  const x = left + (Math.min(box.x + box.width, size.width) - left) * 0.3
+  const y = Math.max(box.y, 120) + 230 + row * 60
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  for (let step = 1; step <= 14; step += 1) await page.mouse.move(x + step * 14, y + (step % 3))
+  await page.mouse.up()
+}
+const unplug = (profile) => fs.renameSync(profile.vault, `${profile.vault}-weg`)
+const plugIn = (profile) => fs.renameSync(`${profile.vault}-weg`, profile.vault)
+const read = (profile, relative) => { try { return fs.readFileSync(path.join(profile.vault, ...relative.split('/')), 'utf8') } catch { return null } }
+const batches = (profile) => { try { return fs.readdirSync(path.join(profile.userData, 'unsaved')).filter((name) => fs.existsSync(path.join(profile.userData, 'unsaved', name, 'batch.json'))) } catch { return [] } }
+/** What a stored batch holds, for messages of failed checks. */
+const storedItems = (profile, id) => JSON.parse(fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8')).items.map(({ kind, path: notePath, context }) => `${kind} ${notePath}${context ? ' (context)' : ''}`)
+const quitKeeping = async (app, page) => {
+  app.ending = true
+  await button(page, DIALOG, 'Ohne Speichern beenden').click()
+  return gone(app)
+}
+const restoreAll = async (page) => {
+  await page.locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 30_000 })
+  await button(page, RECOVERY, 'Wiederherstellen').click()
+  return page.locator(RECOVERY).first().waitFor({ state: 'hidden', timeout: 30_000 }).then(() => true, () => false)
+}
+const shoot = async (page, name) => { if (shots) { await sleep(500); await page.screenshot({ path: path.join(shots, `${name}.png`) }) } }
+/** A profile with one text note; `run` gets it and stop() happens whatever the result. */
+const withProfile = async (name, files, run, settings = {}) => {
+  const profile = createProfile(`quit-${name}-`, settings)
+  for (const [relative, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(profile.vault, relative)), { recursive: true })
+    fs.writeFileSync(path.join(profile.vault, relative), content)
+  }
+  const apps = []
+  const open = async () => { const session = await start(profile); apps.push(session); return session }
+  try { await run(profile, open) } catch (error) {
+    if (apps.length) console.log(`diagnostics: ${describeApp(apps.at(-1).app)}`)
+    throw error
+  } finally {
+    for (const { app, browser } of apps) await stop(app, browser)
+    profile.dispose()
+  }
+}
+const ORIGINAL = '# Notiz\n\nErster Satz äöü.\n'
+const ADDED = 'Ungespeichert: ß und 12 Wörter.'
+// The caret goes to the end of the last line, before its line break.
+const EXPECTED = `${ORIGINAL.trimEnd()}${ADDED}`
+// Byte for byte, apart from the one line break that a save may add at the end.
+const sameText = (left, right) => left === right || left === `${right}\n`
+
+// ---- Vault folder gone: X, cancel, Ctrl+Q, quit, reconnect, restore ----
+section('vault', () => withProfile('vault', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  unplug(profile)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('X with the vault gone', first, profile)
+  const dialog = first.page.locator(DIALOG).first()
+  const text = await dialog.innerText()
+  ok('the dialog names the note, the reason and the folder', text.includes('Notiz') && text.includes('Der Vault-Ordner ist nicht erreichbar') && text.includes(profile.vault), text.replace(/\s+/gu, ' '))
+  ok('its buttons stand in one row', (await dialog.locator('.confirm-dialog-actions button').evaluateAll((nodes) => new Set(nodes.map((node) => Math.round(node.getBoundingClientRect().top))).size)) === 1)
+  ok('trying again has the focus, quitting without saving has not', await soon(() => first.page.evaluate(() => document.activeElement?.textContent?.includes('Erneut versuchen')), 'focus', 3000))
+  ok('there is one dialog and no error toast beside it', await first.page.locator('[role="dialog"], [role="alertdialog"]').count() === 1 && await first.page.locator('.toast.error').count() === 0)
+  ok('the content is stored before anything is decided', batches(profile).length === 1)
+  await shoot(first.page, 'dialog-dark')
+  await button(first.page, DIALOG, 'Erneut versuchen').click()
+  ok('a failed retry says so', await soon(() => dialog.innerText().then((value) => value.includes('Auch der neue Versuch ist fehlgeschlagen')), 'retry message'))
+  await dialog.getByRole('button', { name: 'Abbrechen' }).last().click()
+  await first.page.locator(DIALOG).first().waitFor({ state: 'hidden', timeout: 5000 })
+  ok('cancel keeps the app and the typed text', first.app.child.exitCode === null && (await first.page.locator('.cm-content').first().textContent()).includes(ADDED))
+  command(profile, 'quit')
+  ok('Ctrl+Q (app.quit): the dialog asks again', await dialogShown(first.page))
+  ok('quitting without saving ends the app', await quitKeeping(first.app, first.page))
+  ok('the missing vault folder was not created again', !fs.existsSync(profile.vault))
+  ok('the content waits in the profile', batches(profile).length === 1, batches(profile).join())
+
+  plugIn(profile)
+  ok('the file is still the old one', read(profile, 'Notiz.md') === ORIGINAL)
+  const second = await open()
+  ok('the next start offers the changes', await second.page.locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false))
+  await shoot(second.page, 'recovery-dark')
+  ok('restoring finishes', await restoreAll(second.page))
+  ok('the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+  ok('no copy was made and the store is empty', fs.readdirSync(profile.vault).filter((name) => name.endsWith('.md')).length === 2 && batches(profile).length === 0)
+  ok('the open note shows it', await soon(() => second.page.locator('.cm-content').first().textContent().then((value) => value.includes(ADDED)), 'editor text'))
+  command(profile, 'close')
+  ok('closing afterwards asks nothing', await gone(second.app))
+  ok('closing afterwards changed nothing', sameText(read(profile, 'Notiz.md'), EXPECTED))
+}, { theme: 'dark' }))
+
+// ---- Read-only note: retry works, and leaving it keeps the content as a copy ----
+section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  if (process.getuid?.() === 0) { console.log('SKIP read-only section (root ignores file modes)'); return }
+  const file = path.join(profile.vault, 'Notiz.md')
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  fs.chmodSync(file, 0o444)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('read-only note', first, profile)
+  const text = await first.page.locator(DIALOG).first().innerText()
+  ok('the reason is the write protection', text.includes('Die Datei ist schreibgeschützt.'), text.replace(/\s+/gu, ' '))
+  await shoot(first.page, 'dialog-light')
+  fs.chmodSync(file, 0o644)
+  await button(first.page, DIALOG, 'Erneut versuchen').click()
+  ok('a retry that succeeds closes without another question', await gone(first.app))
+  ok('the note is saved completely', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+  ok('nothing is left in the store', batches(profile).length === 0)
+  const second = await open()
+  await sleep(2500)
+  ok('the next start offers nothing', await second.page.locator(RECOVERY).count() === 0)
+}, { theme: 'light' }))
+
+// ---- The file changed meanwhile: a copy, never an overwrite ----
+section('newer', () => withProfile('newer', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  unplug(profile)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('vault gone', first, profile)
+  ok('left without saving', await quitKeeping(first.app, first.page))
+  plugIn(profile)
+  const newer = `${ORIGINAL}Auf einem anderen Gerät weitergeschrieben.\n`
+  fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), newer)
+  const second = await open()
+  ok('restoring finishes', await restoreAll(second.page))
+  ok('the newer file is byte for byte untouched', read(profile, 'Notiz.md') === newer)
+  const copy = fs.readdirSync(profile.vault).find((name) => /^Notiz \(wiederhergestellt .*\)\.md$/u.test(name))
+  ok('the unsaved text is a copy beside it', Boolean(copy) && sameText(read(profile, copy), EXPECTED), copy)
+  ok('the store is empty', batches(profile).length === 0)
+}))
+
+// ---- Save a copy elsewhere ----
+section('copy', () => withProfile('copy', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  unplug(profile)
+  await type(first.page, ADDED)
+  profile.answerDialogs({})
+  command(profile, 'close')
+  await asks('vault gone', first, profile)
+  await button(first.page, DIALOG, 'Kopie speichern …').click()
+  await sleep(1000)
+  ok('a cancelled folder choice keeps the dialog', await first.page.locator(DIALOG).count() > 0 && first.app.child.exitCode === null)
+  profile.answerDialogs({ open: [profile.downloads] })
+  await button(first.page, DIALOG, 'Kopie speichern …').click()
+  ok('saving a copy closes the app', await gone(first.app))
+  const folder = fs.readdirSync(profile.downloads)[0]
+  const copied = folder ? fs.readFileSync(path.join(profile.downloads, folder, 'Notiz.md'), 'utf8') : null
+  ok('the copy holds exactly the typed text', sameText(copied, EXPECTED), JSON.stringify(copied))
+  ok('the content still waits for the next start', batches(profile).length === 1)
+}))
+
+// ---- Handwriting in a text note and on a PDF ----
+const inkSection = (name, note, target, companion) => section(name, () => withProfile(name, { [note]: note.endsWith('.pdf') ? makePdf() : ORIGINAL }, async (profile, open) => {
+  const strokes = () => { const source = read(profile, companion); return source ? parseFamd(source)?.payload?.ink?.strokes ?? [] : [] }
+  const first = await open()
+  await openFile(first.page, note.replace(/\.\w+$/u, ''))
+  if (note.endsWith('.pdf')) { await waitPdfRendered(first.page); await sleep(1200) }
+  await draw(first.page, target)
+  ok(`${name}: the first stroke is saved`, await soon(() => strokes().length === 1, 'first stroke'), strokes().length)
+  const before = read(profile, companion)
+  unplug(profile)
+  await draw(first.page, target, 1)
+  // The app notices that the file is gone and pauses the note: the stroke just drawn must stay in it.
+  await soon(() => first.page.locator('.external-banner.is-deleted').count(), 'paused', 8000)
+  await shoot(first.page, `${name}-paused`)
+  command(profile, 'close')
+  await asks(name, first, profile)
+  ok(`${name}: the app can be left`, await quitKeeping(first.app, first.page))
+  const stored = batches(profile).flatMap((id) => {
+    const directory = path.join(profile.userData, 'unsaved', id)
+    return JSON.parse(fs.readFileSync(path.join(directory, 'batch.json'), 'utf8')).items.map((item) => [item.kind, item.path, item.base, item.kind === 'ink' ? JSON.parse(JSON.parse(fs.readFileSync(path.join(directory, item.file), 'utf8')).drawingJson).strokes.length : item.context ? 'context' : 'unsaved'])
+  })
+  ok(`${name}: the second stroke is stored`, stored.some(([kind, , , strokeCount]) => kind === 'ink' && strokeCount === 2), JSON.stringify(stored))
+  plugIn(profile)
+  ok(`${name}: the file is still the old one`, read(profile, companion) === before)
+  const second = await open()
+  ok(`${name}: restoring finishes`, await restoreAll(second.page))
+  if (strokes().length !== 2) console.log('diagnostics: vault holds', fs.readdirSync(profile.vault).join(', '), '; stored were', JSON.stringify(stored))
+  ok(`${name}: the second stroke is in the file`, await soon(() => strokes().length === 2, 'second stroke', 8000), strokes().length)
+  ok(`${name}: the note beside it is complete`, note.endsWith('.pdf') ? fs.readFileSync(path.join(profile.vault, note)).equals(makePdf()) : (read(profile, note) ?? read(profile, companion)).includes('Erster Satz äöü.'))
+  ok(`${name}: the store is empty`, batches(profile).length === 0)
+  command(profile, 'close')
+  ok(`${name}: closing afterwards asks nothing`, await gone(second.app))
+  ok(`${name}: both strokes are still there`, strokes().length === 2, strokes().length)
+}))
+inkSection('ink', 'Notiz.md', '.unified-paper', 'Notiz.famd')
+inkSection('pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
+
+// ---- .fanote archive ----
+section('fanote', () => withProfile('fanote', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  await convertFixtureVault(profile.vault)
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  await sleep(1500)
+  unplug(profile)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('.fanote', first, profile)
+  ok('.fanote: the app can be left', await quitKeeping(first.app, first.page))
+  plugIn(profile)
+  const second = await open()
+  ok('.fanote: restoring finishes', await restoreAll(second.page))
+  command(profile, 'close')
+  ok('.fanote: closing afterwards asks nothing', await gone(second.app, 25_000))
+  const saved = await readNoteText(profile.vault, 'Notiz.md')
+  ok('.fanote: the archive holds exactly the typed text', sameText(saved, EXPECTED), JSON.stringify(saved))
+}, { experimentalFanoteFormat: true }))
+
+// ---- Story (writing mode) ----
+section('story', () => withProfile('story', { 'Deutsch/Notiz.md': ORIGINAL }, async (profile, open) => {
+  const directory = path.join(profile.vault, 'Deutsch', 'Neue Geschichte.story')
+  const scenes = () => { try { return fs.readdirSync(path.join(directory, 'scenes')).map((name) => fs.readFileSync(path.join(directory, 'scenes', name), 'utf8')).join('\n') } catch { return '' } }
+  const first = await open()
+  const folder = first.page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Deutsch' }).first()
+  await folder.hover()
+  await folder.locator('button[aria-haspopup="menu"]').click({ force: true })
+  await first.page.locator('.file-tree__context-menu button', { hasText: 'Neue Geschichte' }).click()
+  await first.page.locator('.wm-page').first().waitFor({ timeout: 60_000 })
+  await sleep(800)
+  await first.page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
+  await first.page.keyboard.type('Erster Absatz.')
+  ok('story: the first paragraph is saved', await soon(() => scenes().includes('Erster Absatz.'), 'scene saved'))
+  unplug(profile)
+  await first.page.keyboard.press('Enter')
+  await first.page.keyboard.type('Zweiter Absatz äöü.')
+  command(profile, 'close')
+  await asks('story', first, profile)
+  ok('story: the dialog names the story', (await first.page.locator(DIALOG).first().innerText()).includes('Neue Geschichte'))
+  ok('story: the app can be left', await quitKeeping(first.app, first.page))
+  plugIn(profile)
+  ok('story: the scene is still the old one', !scenes().includes('Zweiter Absatz'))
+  const second = await open()
+  ok('story: restoring finishes', await restoreAll(second.page))
+  ok('story: both paragraphs are in the scene file', await soon(() => scenes().includes('Erster Absatz.') && scenes().includes('Zweiter Absatz äöü.'), 'scene restored', 8000))
+  ok('story: the store is empty', batches(profile).length === 0)
+}))
+
+// ---- The OS ends the session: no dialog, no hang, nothing lost ----
+for (const route of ['sigterm', 'session-end']) section(route, () => withProfile(route, { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const end = (app) => (route === 'sigterm' ? process.kill(mainPid(app), 'SIGTERM') : command(profile, 'session-end'))
+  const saved = await open()
+  await openFile(saved.page, 'Notiz')
+  await type(saved.page, ADDED)
+  end(saved.app)
+  ok(`${route}: a vault that works is saved and the app ends`, await gone(saved.app, 9000))
+  ok(`${route}: the text is on disk`, sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+  ok(`${route}: nothing was stored for later`, batches(profile).length === 0)
+
+  fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), ORIGINAL)
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  unplug(profile)
+  await type(first.page, ADDED)
+  end(first.app)
+  const took = await gone(first.app, 9000)
+  ok(`${route}: with the vault gone the app still ends by itself`, took, `${took} ms`)
+  ok(`${route}: the content is stored`, batches(profile).length === 1)
+  plugIn(profile)
+  const second = await open()
+  ok(`${route}: restoring finishes`, await restoreAll(second.page))
+  ok(`${route}: the note holds exactly the typed text`, sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+
+  // The question is already on screen when the session ends.
+  unplug(profile)
+  await type(second.page, ' Noch etwas.')
+  command(profile, 'close')
+  await dialogShown(second.page)
+  end(second.app)
+  ok(`${route}: an open dialog does not hold up the end`, await gone(second.app, 9000))
+  const kept = batches(profile)
+  ok(`${route}: its content is stored`, kept.length === 1, `${kept.length} batches: ${JSON.stringify(kept.map((id) => storedItems(profile, id)))}`)
+  // A new, almost empty folder in its place would hide the real vault once the drive is back.
+  ok(`${route}: the missing vault folder is not created again`, !fs.existsSync(profile.vault), fs.existsSync(profile.vault) ? fs.readdirSync(profile.vault).join(', ') : '')
+}))
+
+// ---- A window that hangs ----
+section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const hang = async (page) => { void page.evaluate(() => { setTimeout(() => { for (;;) { /* hung */ } }, 50) }).catch(() => {}); await sleep(600) }
+  const file = path.join(profile.vault, 'Notiz.md')
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  unplug(profile)
+  await type(first.page, ADDED)
+  // The tab is paused because its file is gone; its text goes to the main process a second after the last key.
+  await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 20_000 })
+  await sleep(2500)
+  await hang(first.page)
+  process.kill(mainPid(first.app), 'SIGTERM')
+  const took = await gone(first.app, 9000)
+  ok('hung window: a session end still ends the app', took, `${took} ms`)
+  ok('hung window: the text of the paused tab is stored', batches(profile).length === 1)
+  plugIn(profile)
+  const second = await open()
+  ok('hung window: restoring finishes', await restoreAll(second.page))
+  ok('hung window: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+
+  // X on a hung window whose autosave failed before: the native question comes after its 12 s, and the app can be left.
+  if (process.getuid?.() === 0) return
+  fs.chmodSync(file, 0o444)
+  await type(second.page, ' Und mehr.')
+  await second.page.locator('.toast.error').first().waitFor({ timeout: 20_000 })
+  await hang(second.page)
+  profile.answerDialogs({ message: [1] })
+  command(profile, 'close')
+  ok('hung window: X asks natively after a while and the app can be left', await gone(second.app, 25_000))
+  fs.chmodSync(file, 0o644)
+  ok('hung window: the last failed save is stored', batches(profile).length === 1)
+  const third = await open()
+  ok('hung window: restoring finishes again', await restoreAll(third.page))
+  // Nobody can say any more what the note held before that edit, so it comes back as a copy.
+  const copy = fs.readdirSync(profile.vault).find((name) => /wiederhergestellt/u.test(name))
+  ok('hung window: that text is a copy beside the untouched note', Boolean(copy) && sameText(read(profile, copy), `${EXPECTED} Und mehr.`) && sameText(read(profile, 'Notiz.md'), EXPECTED), copy ? JSON.stringify(read(profile, copy)) : 'no copy')
+}))
+
+// ---- Restart into an update ----
+section('update', () => withProfile('update', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  process.env.FANOTES_TEST_UPDATER = path.join(profile.temporary, 'install.txt')
+  try {
+    const first = await open()
+    await openFile(first.page, 'Notiz')
+    unplug(profile)
+    await type(first.page, ADDED)
+    await first.page.evaluate(() => window.fanotes.installUpdate())
+    await asks('update', first, profile)
+    ok('update: nothing is installed before the answer', !fs.existsSync(process.env.FANOTES_TEST_UPDATER))
+    await first.page.locator(DIALOG).first().getByRole('button', { name: 'Abbrechen' }).last().click()
+    command(profile, 'close')
+    await dialogShown(first.page)
+    await first.page.locator(DIALOG).first().getByRole('button', { name: 'Abbrechen' }).last().click()
+    ok('update: cancel installs nothing', !fs.existsSync(process.env.FANOTES_TEST_UPDATER) && first.app.child.exitCode === null)
+    await first.page.evaluate(() => window.fanotes.installUpdate())
+    await dialogShown(first.page)
+    ok('update: leaving without saving ends the app', await quitKeeping(first.app, first.page))
+    ok('update: the new version is installed and started', fs.existsSync(process.env.FANOTES_TEST_UPDATER) && fs.readFileSync(process.env.FANOTES_TEST_UPDATER, 'utf8') === 'relaunch\n')
+    ok('update: the content waits for it', batches(profile).length === 1)
+  } finally { delete process.env.FANOTES_TEST_UPDATER }
+}))
+
+// ---- One of several windows: the subject book in its own window ----
+section('popout', () => withProfile('popout', { 'Mathe/Buch.pdf': makePdf(), 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const first = await open()
+  await first.page.evaluate(() => window.fanotes.writeSubjectBooks([{ subjectPath: 'Mathe', bookPath: 'Mathe/Buch.pdf', lastPage: 1 }]))
+  await first.page.evaluate(() => window.fanotes.openSubjectBookPopout('Mathe/Buch.pdf'))
+  const popout = await until(() => first.browser.contexts().flatMap((context) => context.pages()).find((page) => !page.isClosed() && page.url().includes('#subject-book=')), 'pop-out window', 20_000)
+  await waitPdfRendered(popout)
+  await sleep(1200)
+  const stroke = async (row = 0) => {
+    if (!await popout.locator('.lw-drawing-board.is-input-active').count()) await popout.locator('button[title="Notizen im Buch"]').click()
+    await popout.waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 })
+    await sleep(800)
+    const box = await popout.locator('[data-pdf-page="1"]').first().boundingBox()
+    const y = box.y + 160 + row * 60
+    await popout.mouse.move(box.x + box.width * 0.3, y)
+    await popout.mouse.down()
+    for (let step = 1; step <= 10; step += 1) await popout.mouse.move(box.x + box.width * (0.3 + step * 0.03), y + (step % 3))
+    await popout.mouse.up()
+  }
+  const strokes = () => { const source = read(profile, 'Mathe/Buch.famd'); return source ? parseFamd(source)?.payload?.ink?.strokes?.length ?? 0 : 0 }
+  await stroke()
+  ok('pop-out: a stroke is saved', await soon(() => strokes() === 1, 'pop-out stroke'), strokes())
+  unplug(profile)
+  await stroke(1)
+  await popout.evaluate(() => { window.fanotes.requestClose() })
+  ok('pop-out: closing it asks in its own window', await dialogShown(popout))
+  ok('pop-out: the main window shows no dialog', await first.page.locator(DIALOG).count() === 0)
+  await button(popout, DIALOG, 'Ohne Speichern schliessen').click().catch(() => {})
+  ok('pop-out: it closes, the app stays', await soon(() => popout.isClosed(), 'pop-out closed', 8000) && first.app.child.exitCode === null)
+  command(profile, 'close')
+  ok('pop-out: the main window closes without a question', await gone(first.app))
+  plugIn(profile)
+  const second = await open()
+  ok('pop-out: the next start restores the ink', await restoreAll(second.page) && await soon(() => strokes() === 2, 'ink restored', 8000), strokes())
+}))
+
+// ---- A live-shared note (two profiles, local fanotes-site) ----
+section('live', async () => {
+  const alice = createProfile('quit-live-a-')
+  const bob = createProfile('quit-live-b-')
+  fs.writeFileSync(path.join(alice.vault, 'Gemeinsam.md'), ORIGINAL)
+  const site = await startSite(alice.temporary)
+  const apps = []
+  const open = async (profile) => { const session = await start(profile, [NO_REAL_SYNC_HOST]); apps.push(session); await routeSyncTo(session.page, site); await dismissNotices(session.page); return session }
+  const openSync = async (page) => {
+    await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
+    await page.keyboard.press('Control+,')
+    await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+    await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
+  }
+  const register = async (page, name) => {
+    await openSync(page)
+    await page.locator('.sync-mode-switch button', { hasText: 'Konto erstellen' }).click()
+    const form = page.locator('form.sync-form').first()
+    await form.locator('input[type=text]').first().fill(name)
+    for (const index of [0, 1]) await form.locator('input[type=password]').nth(index).fill('correct horse battery staple')
+    await form.locator('button[type=submit]').click()
+    await until(() => page.locator('#settings-sync-account .sync-account-name').first().innerText().then((value) => value === name, () => false), `${name} signed in`, 120_000)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.settings-nav', { state: 'detached', timeout: 8000 })
+  }
+  try {
+    const a = await open(alice)
+    const b = await open(bob)
+    await Promise.all([register(a.page, 'alice.quit'), register(b.page, 'bob.quit')])
+    await a.page.locator('.file-tree__row', { hasText: 'Gemeinsam' }).first().click({ button: 'right' })
+    const shareItem = a.page.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first()
+    if (!await shareItem.isVisible()) await a.page.getByRole('menuitem', { name: 'Teilen', exact: true }).click()
+    await shareItem.click()
+    await a.page.locator('.share-user-dialog input[type=text]').fill('bob.quit')
+    await a.page.locator('.share-user-status strong', { hasText: 'bob.quit' }).waitFor({ timeout: 20_000 })
+    await a.page.locator('.share-user-dialog label', { hasText: 'Bearbeiten' }).locator('input').check()
+    await a.page.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
+    await a.page.locator('.share-user-list li', { hasText: 'bob.quit' }).first().waitFor({ timeout: 20_000 })
+    await until(async () => {
+      await b.page.keyboard.press('Control+p')
+      await b.page.keyboard.type('Jetzt synchronisieren')
+      await sleep(400)
+      await b.page.keyboard.press('Enter')
+      await sleep(1200)
+      const head = b.page.locator('.shared-with-me__head').first()
+      if (await head.count() && (await head.getAttribute('aria-expanded')) !== 'true') await head.click()
+      return b.page.locator('.shared-with-me__request').count()
+    }, 'bob sees the share', 60_000, 200)
+    await b.page.locator('.shared-with-me__request button', { hasText: 'Annehmen' }).first().click()
+    const find = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory() && !entry.name.startsWith('.')) { const hit = find(full); if (hit) return hit } else if (entry.name === 'Gemeinsam.md') return full } return null }
+    const file = await until(() => find(bob.vault), 'accepted note on disk', 60_000)
+    const relative = path.relative(bob.vault, file).split(path.sep).join('/')
+    await b.page.locator('.shared-with-me__item').first().click()
+    const row = b.page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Gemeinsam' }).first()
+    for (const folder of relative.split('/').slice(0, -1)) {
+      if (await row.isVisible()) break
+      await b.page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).last().click()
+      await row.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {})
+    }
+    await row.click()
+    await until(() => b.page.locator('.cm-content').first().textContent().then((value) => value.includes('Erster Satz')), 'shared note shown', 20_000)
+    await until(() => b.page.evaluate(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'true'), 'live note ready', 30_000)
+    await sleep(1500)
+    unplug(bob)
+    await type(b.page, ADDED)
+    command(bob, 'close')
+    await asks('live-shared', b, bob)
+    ok('live-shared: the app can be left', await quitKeeping(b.app, b.page))
+    ok('live-shared: the content is stored', batches(bob).length === 1)
+    plugIn(bob)
+    const again = await open(bob)
+    // The server may hand the text back first; then there is nothing left to offer.
+    const offered = await again.page.locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 12_000 }).then(() => true, () => false)
+    if (offered) ok('live-shared: restoring finishes', await restoreAll(again.page))
+    ok('live-shared: the text is on disk exactly once', await soon(() => sameText(read(bob, relative), EXPECTED), 'live text', 20_000), JSON.stringify(read(bob, relative)))
+    command(bob, 'close')
+    ok('live-shared: closing afterwards asks nothing', await gone(again.app))
+    ok('live-shared: the text is still complete', sameText(read(bob, relative), EXPECTED), JSON.stringify(read(bob, relative)))
+    ok('live-shared: alice loses nothing', fs.readFileSync(path.join(alice.vault, 'Gemeinsam.md'), 'utf8').startsWith(ORIGINAL.trimEnd()))
+  } catch (error) {
+    if (shots) for (const [index, { page }] of apps.entries()) await page.screenshot({ path: path.join(shots, `live-failure-${index}.png`) }).catch(() => {})
+    throw error
+  } finally {
+    for (const { app, browser } of apps) await stop(app, browser)
+    await site.stop()
+    alice.dispose()
+    bob.dispose()
+  }
+})
+
+// ---- The normal case stays silent ----
+section('normal', () => withProfile('normal', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const first = await open()
+  await openFile(first.page, 'Notiz')
+  let asked = false
+  const watch = setInterval(() => { void first.page.locator(DIALOG).count().then((value) => { asked ||= value > 0 }).catch(() => {}) }, 60)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  ok('normal close: the app ends', await gone(first.app))
+  clearInterval(watch)
+  ok('normal close: no dialog, everything on disk, nothing stored', !asked && sameText(read(profile, 'Notiz.md'), EXPECTED) && batches(profile).length === 0)
+  const second = await open()
+  await openFile(second.page, 'Notiz')
+  await sleep(1500)
+  unplug(profile)
+  command(profile, 'close')
+  ok('a note that was only read closes without a question even with the vault gone', await gone(second.app))
+  ok('nothing is stored then', batches(profile).length === 0)
+}))
+
+let broken = 0
+for (const { name, run } of sections) {
+  if (only.size && !only.has(name)) continue
+  console.log(`== ${name}`)
+  try { await run() } catch (error) { broken += 1; ok(`section ${name} ran to its end`, false, error?.stack ?? error) }
+}
+console.log(`quit-save-failed: ${count() - failed()}/${count()} passed${broken ? `, ${broken} section(s) aborted` : ''} (${os.platform()}, ${path.basename(root)})`)
+process.exit(failed() ? 1 : 0)

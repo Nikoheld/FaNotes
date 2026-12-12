@@ -12,6 +12,7 @@ on:
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-held-note-typing-electron.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
+      - 'fanotes/scripts/check-quit-save-failed.mjs'
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
@@ -293,6 +294,10 @@ jobs:
         run: npm run check:ink-stamps-electron || { echo "::warning::ink stamps check failed once; retrying"; npm run check:ink-stamps-electron; }
       - name: A picture keeps its place among the ink when sections fold, unfold and move (reopen, drag, undo after a section shift)
         run: npm run check:section-pictures-electron || { echo "::warning::section pictures check failed once; retrying"; npm run check:section-pictures-electron; }
+      - name: Closing when a save fails, part 1 (vault gone, read-only, newer file, normal close)
+        env:
+          QUIT_ONLY: vault,readonly,newer,normal
+        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }
 
   flows-c:
     runs-on: ubuntu-24.04
@@ -349,6 +354,10 @@ jobs:
         env:
           HELD_ROUNDS: '10'
         run: npm run check:held-note-typing
+      - name: Closing when a save fails, part 2 (handwriting, PDF ink, .fanote, story, pop-out window, live-shared note; dialog, recovery at the next start)
+        env:
+          QUIT_ONLY: ink,pdf,fanote,story,popout,live
+        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }
 
   flows-d:
     runs-on: ubuntu-24.04
@@ -399,6 +408,10 @@ jobs:
         run: npm run check:pdf-text-boxes-worksheet || { echo "::warning::pdf text boxes with worksheet check failed once; retrying"; npm run check:pdf-text-boxes-worksheet; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
+      - name: Closing when a save fails, part 3 (save a copy, hung window, update restart)
+        env:
+          QUIT_ONLY: copy,hung,update
+        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }
 
   flows-e:
     runs-on: ubuntu-24.04
@@ -465,3 +478,7 @@ jobs:
         run: npm run check:sync-arrival-desktop || { echo "::warning::sync arrival desktop check failed once; retrying"; npm run check:sync-arrival-desktop; }
       - name: Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)
         run: npm run check:account-sync-panel || { echo "::warning::account sync panel check failed once; retrying"; npm run check:account-sync-panel; }
+      - name: Closing when a save fails, part 4 (SIGTERM and session end never ask and never hang)
+        env:
+          QUIT_ONLY: sigterm,session-end
+        run: npm run check:quit-save-failed || { echo "::warning::quit save failed check failed once; retrying"; npm run check:quit-save-failed; }

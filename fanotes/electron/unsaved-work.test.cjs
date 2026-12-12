@@ -1,0 +1,201 @@
+'use strict'
+
+// Work that could not be saved at a close: capture of failed writes, the store in the profile, putting it back, and the
+// copy in a folder of the user's choice. The whole way through the real app is scripts/check-quit-save-failed.mjs.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, restoreBatch } = require('./unsaved-work.cjs')
+
+const temporary = (t) => {
+  const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-unsaved-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  return directory
+}
+const failure = (code) => Object.assign(new Error(`${code}: failed`), { code })
+const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `text\0${notePath}`, path: notePath, data: { content }, ...(base !== undefined ? { base } : {}), ...extra })
+const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
+
+/** A vault in memory with the handlers a restore uses. */
+const fakeVault = (files = {}, { readOnly = [] } = {}) => {
+  const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
+  const io = {
+    copyName: (stem) => `${stem} (wiederhergestellt)`,
+    noteExists: async (notePath) => notePath in vault.files,
+    readText: async (notePath) => { if (!(notePath in vault.files)) throw failure('ENOENT'); return vault.files[notePath] },
+    writeText: async (notePath, content) => { if (readOnly.includes(notePath)) throw failure('EACCES'); vault.files[notePath] = content },
+    readInk: async (notePath) => vault.ink[notePath] ?? null,
+    saveInk: async (payload) => { vault.ink[payload.noteRelativePath] = { id: payload.id, updatedAt: JSON.parse(payload.drawingJson).updatedAt }; return { id: payload.id } },
+    readInkRecord: async () => ({ title: 'T', drawingJson: JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', strokes: ['old'] }) }),
+    readSidePages: async (notePath) => vault.side[notePath] ?? null,
+    writeSidePages: async (notePath, source) => { vault.side[notePath] = source },
+    mergeTextFields: async (notePath, ops) => { vault.fields.push({ notePath, ops }) },
+    createNote: async (folder, name) => { const created = [folder, name].filter(Boolean).join('/'); assert.ok(!(created in vault.files)); vault.files[created] = ''; return created },
+    readPdf: async () => Buffer.from('%PDF'),
+    createPdf: async (folder, name) => { const created = [folder, name].filter(Boolean).join('/'); vault.files[created] = 'pdf'; return created },
+    readWorksheet: async (id) => vault.worksheets[id] ?? null,
+    saveWorksheet: async (document) => { vault.worksheets[document.id] = document },
+  }
+  return { vault, io }
+}
+
+test('the reason of a failed write is one of the fixed words', () => {
+  assert.equal(failureReason(failure('EACCES'), { vaultReachable: false }), 'vault-missing')
+  assert.equal(failureReason(failure('EACCES')), 'read-only')
+  assert.equal(failureReason(failure('EROFS')), 'read-only')
+  assert.equal(failureReason(failure('ENOSPC')), 'disk-full')
+  assert.equal(failureReason(failure('ENOENT')), 'missing')
+  assert.equal(failureReason(failure('EIO')), 'offline')
+  assert.equal(failureReason(new Error('etwas anderes')), 'other')
+  assert.equal(failureReason(null), 'slow')
+})
+
+test('failed writes are kept only while closing, and a later success clears them', async () => {
+  const capture = createWriteCapture((channel, args) => (channel === 'write' ? { kind: 'text', key: args[0], path: args[0], data: { content: args[1] } } : null))
+  assert.equal(capture.started('read', ['a']), null)
+  capture.settled(capture.started('write', ['a', '1']), failure('EACCES'))
+  assert.deepEqual(capture.items(), [], 'not closing: nothing is unsaved yet')
+  assert.equal(capture.items({ hung: true })[0].data.content, '1', 'a window that hangs later still has its last failed save kept')
+  capture.arm()
+  capture.settled(capture.started('write', ['a', '2']), failure('EACCES'))
+  assert.equal(capture.items()[0].data.content, '2')
+  assert.equal(capture.items()[0].error.code, 'EACCES')
+  const running = capture.started('write', ['a', '3'])
+  assert.equal(capture.items()[0].data.content, '3', 'a running write is the newest content')
+  capture.settled(running)
+  assert.deepEqual(capture.items({ hung: true }), [])
+  await capture.idle(50)
+})
+
+test('a batch survives, replaces the one of the same session and ignores damage', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  assert.equal(store.save({ vaultPath: '/v', items: [text('a.md', 'x', 'y', { context: true })] }), false, 'context alone is nothing to keep')
+  assert.equal(store.save({ vaultPath: '/v', items: [text('a.md', 'eins\r\näöü 😀', '')] }), true)
+  assert.equal(store.save({ vaultPath: '/v', items: [text('a.md', 'zwei', '')] }), true)
+  assert.equal(fs.readdirSync(directory).length, 1, 'one batch per session')
+  assert.deepEqual(store.list(), [], 'this session does not offer its own batch')
+  const later = createUnsavedStore({ directory })
+  const [batch] = later.list()
+  assert.equal(batch.items[0].data.content, 'zwei')
+  assert.equal(batch.items[0].base, '')
+  // A batch without its batch.json (the app was killed while writing) does not count.
+  fs.mkdirSync(path.join(directory, '20260101000000-aaaaaaaaaaaa'))
+  assert.equal(later.list().length, 1)
+  fs.writeFileSync(path.join(directory, batch.id, 'item-1.json'), '{"content":"falsch"}')
+  assert.deepEqual(later.read(batch.id).items, [], 'a damaged item is not restored')
+  later.remove('../..')
+  store.discardSession()
+  assert.deepEqual(later.list(), [])
+})
+
+test('a sealed batch stays when the same session saves again', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  store.save({ vaultPath: '/v', items: [text('a.md', 'eins', '')] })
+  store.sealSession()
+  store.save({ vaultPath: '/v', items: [text('b.md', 'zwei', '')] })
+  store.discardSession()
+  assert.deepEqual(createUnsavedStore({ directory }).list().map((batch) => batch.items[0].path), ['a.md'])
+})
+
+test('a profile that cannot be written is reported, not hidden', (t) => {
+  const directory = temporary(t)
+  fs.writeFileSync(path.join(directory, 'file'), '')
+  assert.equal(createUnsavedStore({ directory: path.join(directory, 'file') }).save({ vaultPath: '/v', items: [text('a.md', 'x', '')] }), false)
+})
+
+test('a note goes back in place only when its file is still the one it was based on', async () => {
+  const { vault, io } = fakeVault({ 'same.md': 'alt\n', 'newer.md': 'neuer Stand', 'done.md': 'fertig' })
+  const batch = { id: 'x', items: [text('same.md', 'alt\nneu', 'alt'), text('newer.md', 'ungespeichert', 'alter Stand'), text('done.md', 'fertig\n', 'x'), text('gone.md', 'noch da', 'x')] }
+  const { notes, left } = await restoreBatch(batch, io)
+  assert.deepEqual(notes.map((note) => note.outcome), ['restored', 'copy', 'unchanged', 'copy'])
+  assert.deepEqual(left, [])
+  assert.equal(vault.files['same.md'], 'alt\nneu')
+  assert.equal(vault.files['newer.md'], 'neuer Stand', 'the newer file is untouched')
+  assert.equal(vault.files['newer (wiederhergestellt).md'], 'ungespeichert')
+  assert.equal(vault.files['gone (wiederhergestellt).md'], 'noch da')
+})
+
+test('an unknown base never overwrites', async () => {
+  const { vault, io } = fakeVault({ 'a.md': 'auf der Platte' })
+  const { notes } = await restoreBatch({ id: 'x', items: [text('a.md', 'ungespeichert')] }, io)
+  assert.equal(notes[0].outcome, 'copy')
+  assert.equal(vault.files['a.md'], 'auf der Platte')
+})
+
+test('a note that is still read-only becomes a copy; a vault that fails keeps the item stored', async () => {
+  const locked = fakeVault({ 'a.md': 'alt' }, { readOnly: ['a.md'] })
+  const copied = await restoreBatch({ id: 'x', items: [text('a.md', 'neu', 'alt')] }, locked.io)
+  assert.equal(copied.notes[0].outcome, 'copy')
+  assert.equal(locked.vault.files['a (wiederhergestellt).md'], 'neu')
+  const broken = fakeVault({ 'a.md': 'alt' })
+  broken.io.writeText = async () => { throw failure('EIO') }
+  const kept = await restoreBatch({ id: 'x', items: [text('a.md', 'neu', 'alt')] }, broken.io)
+  assert.deepEqual(kept.notes[0], { path: 'a.md', outcome: 'kept', reason: 'offline' })
+  assert.equal(kept.left.length, 1)
+})
+
+test('handwriting: in place on the same version, as a copy with its own drawing on a newer one', async () => {
+  const old = '2026-01-01T00:00:00.000Z'
+  const mine = '2026-01-02T00:00:00.000Z'
+  const newer = '2026-01-03T00:00:00.000Z'
+  const first = fakeVault({ 'a.md': 'Text\n' })
+  assert.equal((await restoreBatch({ id: 'x', items: [ink('a.md', mine, null)] }, first.io)).notes[0].outcome, 'restored')
+  assert.equal(first.vault.ink['a.md'].updatedAt, mine)
+  assert.equal(first.vault.files['a.md'], 'Text\n<!-- fanotes-ink:ink-1 -->\n', 'the first ink adds its marker')
+  const second = fakeVault({ 'a.md': 'Text\n<!-- fanotes-ink:ink-1 -->\n' })
+  second.vault.ink['a.md'] = { id: 'ink-1', updatedAt: newer }
+  const result = await restoreBatch({ id: 'x', items: [ink('a.md', mine, old)] }, second.io)
+  assert.equal(result.notes[0].outcome, 'copy')
+  assert.equal(second.vault.ink['a.md'].updatedAt, newer, 'the newer ink is untouched')
+  const copy = second.vault.ink['a (wiederhergestellt).md']
+  assert.equal(copy.updatedAt, mine)
+  assert.notEqual(copy.id, 'ink-1')
+  assert.ok(second.vault.files['a (wiederhergestellt).md'].includes(copy.id))
+})
+
+test('a worksheet is replaced only in the version it was loaded with, stories are left to the window', async () => {
+  const { vault, io } = fakeVault()
+  vault.worksheets = { one: { id: 'one', updatedAt: 'a' }, two: { id: 'two', updatedAt: 'newer' } }
+  const sheet = (id) => ({ kind: 'worksheet', key: `worksheet\0${id}`, path: 'n.md', data: { document: { id, updatedAt: 'a', marks: [1] } } })
+  const story = { kind: 'story', key: 'story\0B.story/story.json', path: 'B.story/story.json', data: { content: '{}' } }
+  const result = await restoreBatch({ id: 'x', items: [sheet('one'), sheet('two'), story] }, io)
+  assert.deepEqual(result.notes.map((note) => note.outcome), ['restored', 'kept'])
+  assert.equal(vault.worksheets.two.marks, undefined)
+  assert.deepEqual(result.stories, [{ batch: 'x', key: story.key, path: story.path, content: '{}' }])
+  assert.equal(result.left.length, 2)
+})
+
+test('a batch whose content reached the disk after all is settled', async () => {
+  const { io, vault } = fakeVault({ 'a.md': 'neu\n', 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = 'seiten'
+  const side = { kind: 'sidePages', key: 's', path: 'b.pdf', data: { source: 'seiten' }, base: digest('x') }
+  assert.equal(await batchIsSettled({ items: [text('a.md', 'neu', 'alt'), side] }, io), true)
+  assert.equal(await batchIsSettled({ items: [text('a.md', 'anders', 'alt')] }, io), false)
+})
+
+test('a copy is written as ordinary files and never replaces anything', async (t) => {
+  const parent = temporary(t)
+  fs.mkdirSync(path.join(parent, 'FaNotes'))
+  const scene = { paragraphs: [{ runs: [{ text: 'Erster ' }, { text: 'Absatz' }] }, { deleted: true, runs: [{ text: 'weg' }] }] }
+  const directory = await exportBatch([
+    text('A/Notiz.md', 'eins äöü', ''),
+    text('B/notiz.md', 'zwei', ''),
+    ink('Blatt.pdf', '2026-01-01T00:00:00.000Z'),
+    { kind: 'story', key: 'a', path: 'Buch.story/scenes/s1.json', data: { content: JSON.stringify(scene) } },
+    { kind: 'story', key: 'b', path: 'Buch.story/../../boese.json', data: { content: 'x' } },
+    { kind: 'story', key: 'c', path: 'Buch.story/story.json', data: { content: 'eins' } },
+    { kind: 'story', key: 'd', path: 'Alt/Buch.story/story.json', data: { content: 'zwei' } },
+  ], parent, { folderName: 'FaNotes', serializeFamd: (markdown, payload) => JSON.stringify({ markdown, payload }), stripPayload: (value) => value, readPdf: async () => { throw failure('EIO') } })
+  assert.equal(directory, path.join(parent, 'FaNotes 2'))
+  assert.equal(fs.readFileSync(path.join(directory, 'Notiz.md'), 'utf8'), 'eins äöü')
+  assert.equal(fs.readFileSync(path.join(directory, 'notiz 2.md'), 'utf8'), 'zwei')
+  assert.ok(fs.existsSync(path.join(directory, 'Blatt.famd')))
+  assert.equal(fs.readFileSync(path.join(directory, 'Buch.txt'), 'utf8').trim(), 'Erster Absatz')
+  assert.equal(fs.readFileSync(path.join(directory, 'Buch.story', 'story.json'), 'utf8'), 'eins')
+  assert.equal(fs.readFileSync(path.join(directory, 'Buch 2.story', 'story.json'), 'utf8'), 'zwei')
+  assert.deepEqual(fs.readdirSync(parent).sort(), ['FaNotes', 'FaNotes 2'])
+})

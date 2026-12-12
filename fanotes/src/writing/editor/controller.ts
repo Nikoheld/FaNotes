@@ -184,6 +184,16 @@ export class WritingController {
     }
   }
 
+  /** The files a save would write now, complete and stamped like a save stamps them (for a close that cannot save). */
+  unsavedFiles(): { scenes: Scene[]; manifest: StoryManifest | null } {
+    return {
+      scenes: this.dirtyScenes().map((scene) => stampEdits(scene, this.savedScenes.get(scene.id) ?? null, this.writer)),
+      manifest: this.state.doc.manifest !== this.savedManifest
+        ? withRemovalTombstones(this.savedManifest, { ...this.state.doc.manifest, updatedAt: new Date().toISOString() })
+        : null,
+    }
+  }
+
   /** Writes what changed. Concurrent calls wait for the running save and then save again. */
   async save(storage: StorageAdapter): Promise<boolean> {
     while (this.saving) await this.saving

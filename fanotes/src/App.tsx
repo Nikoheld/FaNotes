@@ -181,6 +181,10 @@ import {
 } from './lib/pageStats'
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
+import { runCloseSavers, unsavedStoryFiles } from './lib/closeSavers'
+import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
+import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
+import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
 import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
@@ -1399,6 +1403,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const initialWorksheetLoadRef = useRef(true)
   const worksheetDirtyIdsRef = useRef(new Set<string>())
   const closeInProgressRef = useRef(false)
+  const closeGuardResetRef = useRef(() => { closeInProgressRef.current = false })
+  /** Handwriting that was not written because its note is gone from disk: a close keeps it. */
+  const heldInkRef = useRef(new Map<string, Record<string, unknown>>())
   const mutatingEntryPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
@@ -1975,6 +1982,8 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => { alive = false }
   }, [bootstrap?.vaultPath, bootstrap?.onboardingRequired])
 
+  /** Counts up when worksheet files of the open note changed on disk by a recovery. */
+  const [worksheetReloadToken, setWorksheetReloadToken] = useState(0)
   const activeWorksheetMarkerKey = activeTab ? noteWorksheetIds(activeTagSource).join('\0') : ''
   useEffect(() => {
     const requestId = ++worksheetLoadRequestRef.current
@@ -2025,7 +2034,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (startTimer !== null) window.clearTimeout(startTimer)
       if (idleId !== null) window.cancelIdleCallback(idleId)
     }
-  }, [activeTab?.path, activeWorksheetMarkerKey])
+  }, [activeTab?.path, activeWorksheetMarkerKey, worksheetReloadToken])
 
   useEffect(() => {
     const activeIds = new Set(worksheetSession.documents.map((document) => document.id))
@@ -2215,7 +2224,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       // A restart into the update that could not start: the app stays open, so a later close must work again.
       if (next.status === 'downloaded' && next.error && closeInProgressRef.current) {
-        closeInProgressRef.current = false
+        closeGuardResetRef.current()
         toast(`Das Update konnte nicht gestartet werden: ${next.error}`, 'error')
       }
       if (next.installNotCompleted && rolledBackNoteRef.current !== next.installNotCompleted.version) {
@@ -7046,42 +7055,109 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => window.clearTimeout(timer)
   }, [])
 
-  useEffect(() => window.fanotes?.onBeforeClose(() => {
-    if (closeInProgressRef.current) return
+  /** Text that is not on disk: waiting writes and paused tabs. The note in front goes along as the text to its unsaved ink. */
+  const unsavedNotes = useCallback((parked: ReadonlySet<string> = new Set()): CloseFailure => {
+    const tabs = new Map(tabsRef.current.map((tab) => [tab.path, tab]))
+    const held = Object.keys(tabHoldsRef.current).filter((path) => !parked.has(path))
+    const front = [activePathRef.current, splitPathRef.current].filter((path): path is string => Boolean(path))
+    const notes: CloseFailure['notes'] = []
+    for (const path of new Set([...pendingWrites.current.keys(), ...held, ...front])) {
+      const tab = tabs.get(path)
+      const content = stripFamdPayload(pendingWrites.current.get(path) ?? tab?.content ?? '')
+      const base = tab ? stripFamdPayload(tab.savedContent) : undefined
+      // Page statistics alone also wait as a write; nobody typed anything then.
+      const unsaved = (pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
+      notes.push({ path, content, base, unsaved })
+    }
+    return { activePath: activePathRef.current, notes, stories: unsavedStoryFiles() }
+  }, [tabHoldsRef])
+
+  // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
+  // copy in memory, in case this window hangs before the app is closed.
+  const pausedHandoverRef = useRef(false)
+  useEffect(() => {
+    const paused = Object.keys(tabHolds).length > 0
+    if (!window.fanotes?.unsaved || (!paused && !pausedHandoverRef.current)) return
+    const timer = window.setTimeout(() => {
+      pausedHandoverRef.current = paused
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+    }, 1_000)
+    return () => window.clearTimeout(timer)
+  }, [tabHolds, tabs, unsavedNotes])
+
+  /** Saves everything before the window closes. One part that fails never keeps the others from being written. */
+  const flushForClose = useCallback(async (): Promise<CloseFailure | null> => {
     // The sheet is still laid out. pagehide can run after the scroller has
     // collapsed, which used to store the top of the page.
     flushPaperViewMemory()
-    // Stop Main's watchdog while a deliberate renderer confirmation dialog is
-    // open; after confirmation requestClose below arms it again for the flush.
-    window.fanotes.cancelClose()
-    closeInProgressRef.current = true
-    window.fanotes.requestClose()
-    void flushDocumentLayers()
-      .then(async (documentLayersSaved) => {
-        const [notesSaved, settingsSaved] = documentLayersSaved
-          ? await Promise.all([flushPendingWrites(), flushSettings()])
-          : [false, false]
-        if (notesSaved && settingsSaved && documentLayersSaved) {
-          drawingDirtyRef.current = false
-          // The notes are saved without the removed pictures: finish their deletion instead of leaving the files behind.
-          await commitPendingWorksheetDeletes()
-          // The time since the last statistics write (best effort; never blocks quitting).
-          const activePath = activePathRef.current
-          if (activePath) flushPageStats(activePath, Date.now(), false)
-          await Promise.race([accountStatsRef.current?.flush().catch(() => undefined), new Promise((resolve) => { window.setTimeout(resolve, 1500) })])
-          window.fanotes.confirmClose()
-          return
-        }
-        closeInProgressRef.current = false
-        window.fanotes.cancelClose()
-        toast('Beenden abgebrochen: Deine Änderungen bleiben geöffnet und können erneut gespeichert werden.', 'error')
-      })
-      .catch((error) => {
-        closeInProgressRef.current = false
-        window.fanotes.cancelClose()
-        toast(error instanceof Error ? error.message : 'Beenden wurde wegen eines Speicherfehlers abgebrochen.', 'error')
-      })
-  }), [commitPendingWorksheetDeletes, flushDocumentLayers, flushPageStats, flushPendingWrites, flushSettings, toast])
+    // A file that is back (a drive was plugged in again) ends the pause of its tab.
+    await Promise.all(Object.keys(tabHoldsRef.current).map((path) => checkTabPathRef.current?.(path)))
+    const settings = flushSettings()
+    const savers = runCloseSavers()
+    const parts = { ink: true, worksheets: true, fields: true, done: false }
+    const layers = Promise.all([
+      flushDrawing().then((saved) => { parts.ink = saved }),
+      flushWorksheets().then((saved) => { parts.worksheets = saved }),
+      flushNoteTextFieldsRef.current().then((saved) => { parts.fields = saved }),
+    ]).then(() => { parts.done = true })
+    // The first ink of a note adds its marker to the text, so the text goes second. But it does not wait for ink that hangs.
+    await Promise.race([layers, new Promise((resolve) => { window.setTimeout(resolve, 3000) })])
+    const inkFirst = parts.done
+    const flushText = async () => await flushPendingWrites() || (await flushPendingWrites({ keepHeld: true }), false)
+    let notesSaved = await flushText()
+    await layers
+    if (!inkFirst) notesSaved = await flushText()
+    const { failed } = await savers
+    // Settings are written at every close; a failure only matters when one of them changed.
+    const settingsLost = !await settings && settingsPersistedRevisionRef.current < settingsRevisionRef.current
+    const parked = new Set<string>()
+    if (!notesSaved) for (const path of Object.keys(tabHoldsRef.current)) if (await parkHeldTabRef.current(path)) parked.add(path)
+    const unsaved = unsavedNotes(parked)
+    const active = activePathRef.current ?? ''
+    const layersFailed = !parts.ink || !parts.worksheets || !parts.fields
+    if (!layersFailed && !failed.length && !settingsLost && (notesSaved || !unsaved.notes.some((note) => note.unsaved))) return null
+    const gone = tabHoldsRef.current[active]?.kind === 'deleted' ? 'Diese Notiz wurde ausserhalb von FaNotes gelöscht.' : ''
+    return {
+      ...unsaved,
+      notes: notesSaved ? unsaved.notes.map((note) => ({ ...note, unsaved: false })) : unsaved.notes,
+      ink: parts.ink ? [] : [...heldInkRef.current.values()],
+      failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
+      settings: settingsLost,
+    }
+  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, tabHoldsRef, unsavedNotes])
+
+  const closeGuard = useCloseGuard({
+    flush: flushForClose,
+    snapshot: unsavedNotes,
+    inProgressRef: closeInProgressRef,
+    afterSaved: async () => {
+      drawingDirtyRef.current = false
+      // The notes are saved without the removed pictures: finish their deletion instead of leaving the files behind.
+      await commitPendingWorksheetDeletes()
+      // The time since the last statistics write (best effort; never blocks quitting).
+      const activePath = activePathRef.current
+      if (activePath) flushPageStats(activePath, Date.now(), false)
+      await Promise.race([accountStatsRef.current?.flush().catch(() => undefined), new Promise((resolve) => { window.setTimeout(resolve, 1500) })])
+    },
+  })
+  closeGuardResetRef.current = closeGuard.reset
+
+  const unsavedRecovery = useUnsavedRecovery({
+    ready: Boolean(bootstrap && !bootstrap.onboardingRequired),
+    toast,
+    onRestored: async (result) => {
+      await refreshTree().catch(() => undefined)
+      syncEngine.notifyLocalChange()
+      const restored = result.notes.filter((note) => note.outcome === 'restored').map((note) => note.path)
+      for (const path of restored) if (tabsRef.current.some((tab) => tab.path === path)) await reloadCleanTab(path, true)
+      if (activePathRef.current && restored.includes(activePathRef.current)) refreshNoteTextFieldsRef.current()
+      // Worksheets are read when their note opens: read the open note's again.
+      if (activePathRef.current && restored.includes(activePathRef.current)) {
+        setWorksheetSession((current) => ({ ...current, documents: [] }))
+        setWorksheetReloadToken((value) => value + 1)
+      }
+    },
+  })
 
   // In the browser there is no Main process to hold the window open: hand the
   // coalesced keystrokes to the app, start the writes, and let the browser ask
@@ -7488,6 +7564,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const notePath = notePathOverride ?? activePath
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
+      const { inkSummary: _summary, ...held } = payload
+      heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
     const { inkSummary, ...drawing } = payload
@@ -7495,6 +7573,7 @@ export default function App({ startupBootstrap }: AppProps) {
       ...drawing,
       noteRelativePath: notePath ?? undefined,
     })
+    if (notePath) heldInkRef.current.delete(notePath)
     // Both reads below parse the whole drawing on this thread (about 0.3 s each
     // on a 320k-sample note, after every autosave). Each now runs only when its
     // result is used: shared ink for a live share of this note, and the
@@ -10498,6 +10577,8 @@ export default function App({ startupBootstrap }: AppProps) {
           onCopied={(copied) => { if (!copied) toast('Kopieren wurde vom Browser blockiert.', 'error') }}
         />
       )}
+      {unsavedRecovery.offer && !whatsNew.openVersion && !closeGuard.summary && <UnsavedRecoveryDialog recovery={unsavedRecovery} />}
+      <UnsavedAtCloseDialog guard={closeGuard} />
       <ConfirmDialog
         open={Boolean(confirmRequest)}
         title={confirmRequest?.title}
@@ -10564,7 +10645,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
-      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.map((item) => <div className={`toast ${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}<button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button></div>)}</div>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}<button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button></div>)}</div>
       {toolbarDialog?.kind === 'customize' && (
         <Suspense fallback={null}>
           <ToolbarCustomizeDialog

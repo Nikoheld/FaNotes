@@ -209,19 +209,27 @@ export function usePdfSidePages(options: {
     const drawing = JSON.parse(payload.drawingJson) as Record<string, unknown>
     const live = layoutRef.current?.path === context.path ? layoutRef.current.measure() : null
     const split = splitPdfSideInk(drawing, live ?? context.layout, context.merged, context.path)
+    let sideError: unknown = null
     if (split.sideFingerprint !== context.lastSideFingerprint) {
-      // No file until a side page has ink; once written, an emptied page set is written too.
-      if (split.store.ink.length || context.fileExists) {
-        await window.fanotes.writePdfSidePages!(context.path, serializePdfSidePages(split.store))
-        context.fileExists = true
+      try {
+        // No file until a side page has ink; once written, an emptied page set is written too.
+        if (split.store.ink.length || context.fileExists) {
+          await window.fanotes.writePdfSidePages!(context.path, serializePdfSidePages(split.store))
+          context.fileExists = true
+        }
+        context.lastSideFingerprint = split.sideFingerprint
+      } catch (error) {
+        // The ink on the PDF is written (or at least handed over) all the same; the save as a whole has failed.
+        sideError = error ?? new Error('Die leeren PDF-Seiten konnten nicht gespeichert werden.')
       }
-      context.lastSideFingerprint = split.sideFingerprint
     }
     if (split.pdfFingerprint === context.lastPdfFingerprint) {
+      if (sideError) throw sideError
       return { id: context.pdfDocument?.id || payload.id || '', title: payload.title, updatedAt: new Date().toISOString(), imageRelativePath: '', dataRelativePath: '', markdown: '' }
     }
     const result = await optionsRef.current.saveDrawing({ ...payload, drawingJson: JSON.stringify(split.pdfDrawing) }, notePathOverride)
     context.lastPdfFingerprint = split.pdfFingerprint
+    if (sideError) throw sideError
     return result
   }, [])
 
