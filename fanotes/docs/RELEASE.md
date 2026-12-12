@@ -11,6 +11,9 @@ Google Play's internal test track, waits for the real update e2e and prints one 
 interrupted, run it again: without `--new` it continues where it stopped and never starts a second release. It stops with the reason
 on any failed or missing check and on any mismatch (files, checksums, release certificate, versionCode).
 
+Other jobs compete for the same 40 or so runners. `--make-room` pauses the running checks of pull requests before Alpha
+starts and starts them again when the release is verified or has stopped.
+
 | Command | What it does |
 | --- | --- |
 | `finish-beta.mjs --commit` | finishes the current release, or with `--run <id>` a given Alpha run |

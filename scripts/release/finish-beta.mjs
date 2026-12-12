@@ -21,7 +21,8 @@
 // Interrupted? Run the same command again: every step first looks at what is already done, and a finished release is
 // only reported; a second beta needs --new. Any mismatch stops with
 // the reason and changes nothing further. Options: --run <id>, --notes-dir <dir> (fanotes-de-DE.txt, fanotes-en-US.txt,
-// kantiplus-de-DE.txt, kantiplus-en-US.txt; without it notes.mjs writes them), --work <dir>, --skip-e2e.
+// kantiplus-de-DE.txt, kantiplus-en-US.txt; without it notes.mjs writes them), --work <dir>, --skip-e2e,
+// --make-room (with --start: pause the running checks of pull requests until the release is verified).
 
 import { execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -165,7 +166,7 @@ const jobsOf = (io, runId) => api(io, `actions/runs/${runId}/jobs?filter=latest&
 const isFailed = (job) => job.status === 'completed' && !['success', 'skipped', 'neutral'].includes(job.conclusion)
 
 /** Starts Alpha on a green main, exactly once: the intent is saved before the dispatch. */
-const start = async (io, state) => {
+const start = async (io, state, room) => {
   if (!state.dispatchedAt) {
     const active = api(io, 'actions/workflows/alpha.yml/runs?per_page=10').workflow_runs.find((run) => run.status !== 'completed')
     if (active) throw new Stop(`An Alpha run is already active: ${active.html_url}. Finish it with --run ${active.id}.`)
@@ -175,6 +176,7 @@ const start = async (io, state) => {
     const red = Object.entries(checks).filter(([, entry]) => entry.state === 'red')
     if (red.length) throw new Stop(`Not released: ${red.map(([name, entry]) => `${name} failed (${entry.url})`).join(', ')}`)
     if (!Object.values(checks).every((entry) => entry.state === 'green')) io.log('The release runs the checks that are not green next to the builds, and publishes only when they pass.')
+    if (room) makeRoom(io, state)
     state.dispatchedAt = new Date(io.now()).toISOString()
     io.save(state)
     io.gh('workflow', 'run', 'alpha.yml', '-R', REPOSITORY, '--ref', 'main')
@@ -311,15 +313,57 @@ const updateE2e = async (io, state) => {
   }
 }
 
-/** Runs every step that is not done yet. state is saved by io.save after each change. */
-export const finish = async (io, state, { start: mayStart = false, commit = false, e2e = true } = {}) => {
-  if (!state.runId) {
-    if (!mayStart && !state.dispatchedAt) throw new Stop('There is no release to finish. Use --run <id>, or --start to start one.')
-    if (mayStart && !state.dispatchedAt) checkNotes(io.notes(io.mainSha()))
-    await start(io, state)
+const runsNow = (io) => ['queued', 'in_progress', 'pending', 'waiting'].flatMap((status) => api(io, `actions/runs?event=pull_request&status=${status}&per_page=100`).workflow_runs)
+
+/**
+ * GitHub gives every job the same priority and runs about 40 at a time for this account, so a release waits behind open
+ * pull requests. --make-room cancels their running checks and starts them again once the release is verified or has
+ * stopped. Only runs of pull requests are touched, never those of main or of a release. The list is saved before the
+ * first cancel, so a repeated command still starts them again.
+ */
+export const makeRoom = (io, state) => {
+  const runs = runsNow(io).filter((run) => run.event === 'pull_request')
+  if (!runs.length) return
+  state.paused = [...new Set([...(state.paused ?? []), ...runs.map((run) => run.id)])]
+  io.save(state)
+  for (const run of runs) {
+    try { io.gh('run', 'cancel', String(run.id), '-R', REPOSITORY) } catch { /* it just ended */ }
   }
-  io.log(`Alpha: https://github.com/${REPOSITORY}/actions/runs/${state.runId}`)
-  const run = await waitForRelease(io, state)
+  io.log(`Made room: paused ${runs.length} runs of pull requests (${[...new Set(runs.map((run) => run.head_branch))].join(', ')}).`)
+}
+
+/** Starts the paused runs again; one whose branch has a newer commit or is gone is not needed any more. */
+export const giveBack = async (io, state) => {
+  let again = 0
+  for (const id of [...(state.paused ?? [])]) {
+    try {
+      let run = api(io, `actions/runs/${id}`)
+      for (let attempt = 0; attempt < 10 && run.status !== 'completed'; attempt += 1) { await io.sleep(6_000); run = api(io, `actions/runs/${id}`) }
+      const pull = api(io, `pulls?state=open&head=${REPOSITORY.split('/')[0]}:${encodeURIComponent(run.head_branch)}`).find((item) => item.head.sha === run.head_sha)
+      if (run.conclusion === 'cancelled' && pull) { io.gh('run', 'rerun', String(id), '-R', REPOSITORY); again += 1 }
+      state.paused = state.paused.filter((item) => item !== id)
+      io.save(state)
+    } catch (error) {
+      io.log(`Run ${id} could not be started again: ${String(error.stderr || error.message).trim().slice(0, 200)}. By hand: gh run rerun ${id} -R ${REPOSITORY}`)
+    }
+  }
+  if (again) io.log(`Started ${again} paused runs of pull requests again.`)
+}
+
+/** Runs every step that is not done yet. state is saved by io.save after each change. */
+export const finish = async (io, state, { start: mayStart = false, commit = false, e2e = true, room = false } = {}) => {
+  let run
+  try {
+    if (!state.runId) {
+      if (!mayStart && !state.dispatchedAt) throw new Stop('There is no release to finish. Use --run <id>, or --start to start one.')
+      if (mayStart && !state.dispatchedAt) checkNotes(io.notes(io.mainSha()))
+      await start(io, state, room)
+    }
+    io.log(`Alpha: https://github.com/${REPOSITORY}/actions/runs/${state.runId}`)
+    run = await waitForRelease(io, state)
+  } finally {
+    await giveBack(io, state)
+  }
   const { release, sha } = findRelease(io, run)
   state.version = release.tag_name.slice(1)
   state.sha = sha
@@ -454,7 +498,7 @@ export const lock = (file, { pid = process.pid, alive = (id) => { try { process.
 const main = async () => {
   const has = (name) => process.argv.includes(name)
   const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? '' : process.argv[index + 1] ?? '' }
-  const known = ['--start', '--new', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
+  const known = ['--start', '--new', '--make-room', '--commit', '--skip-e2e', '--run', '--notes-dir', '--work']
   for (const [index, value] of process.argv.slice(2).entries()) {
     if (value.startsWith('--') ? !known.includes(value) : !['--run', '--notes-dir', '--work'].includes(process.argv[index + 1])) throw new Stop(`Unknown option: ${value}`)
   }
@@ -475,7 +519,7 @@ const main = async () => {
   lock(path.join(HOST.work, 'lock'))
   fs.writeFileSync(current, `${key}\n`)
   const io = realIo(key, argument('--notes-dir'))
-  const result = await finish(io, state, { start: has('--start'), commit: has('--commit'), e2e: !has('--skip-e2e') })
+  const result = await finish(io, state, { start: has('--start'), commit: has('--commit'), e2e: !has('--skip-e2e'), room: has('--make-room') })
   fs.writeFileSync(path.join(io.work, 'log-entry.md'), `${result.entry}\n`)
   console.log(`\n${result.line}\n\n${result.entry}`)
   // The packages are on GitHub; only the state and the texts stay.
