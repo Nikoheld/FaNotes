@@ -143,17 +143,13 @@ test('without --commit nothing is published on Play', async () => {
   assert.ok(!w.did.includes('workflow run alpha.yml'))
 })
 
-test('checks: a red one stops, missing ones are started once, running ones are waited for', async () => {
+test('checks: a red one stops, others are left to the release itself', async () => {
   const red = world({ checks: [{ flows: 'red', updater: 'green', windows: 'green' }] })
   await assert.rejects(finish(red.io, {}, { start: true, commit: true }), /Not released: flows failed \(url\/flows\)/u)
   assert.deepEqual(red.did, [])
-  const missing = world({ checks: [{ flows: 'missing', updater: 'green', windows: 'green' }, { flows: 'missing', updater: 'green', windows: 'green' }, { flows: 'running', updater: 'green', windows: 'green' }, { flows: 'green', updater: 'green', windows: 'green' }] })
+  const missing = world({ checks: [{ flows: 'missing', updater: 'running', windows: 'green' }] })
   await finish(missing.io, {}, { start: true, commit: true })
-  assert.deepEqual(missing.did.slice(0, 2), ['workflow run desktop-flows.yml', 'workflow run alpha.yml'])
-  const moved = world({ checks: [{ flows: 'running' }, { flows: 'green' }] })
-  moved.io.sleep = async () => { moved.sha = 'c'.repeat(40) }
-  await assert.rejects(finish(moved.io, {}, { start: true, commit: true }), /main moved/u)
-  assert.deepEqual(moved.did, [])
+  assert.equal(missing.did[0], 'workflow run alpha.yml')
 })
 
 test('an interrupted start never dispatches twice', async () => {
@@ -209,4 +205,11 @@ test('update e2e: one rerun, then it stops; skipped without new desktop packages
   reused.release.assets = reused.release.assets.filter((asset) => !/update-windows/u.test(asset.name))
   await finish(reused.io, { runId: 1 }, { commit: true })
   assert.ok(!reused.did.includes('workflow run real-update-e2e.yml'))
+})
+
+test('an update e2e inside the Alpha run is waited for, not started again', async () => {
+  const jobs = ['Publish GitHub release', 'Verify the published release', 'Real update e2e / linux (quit)'].map((name) => ({ name: `Build the beta / ${name}`, status: 'completed', conclusion: 'success' }))
+  const w = world({ alphaJobs: [jobs, jobs, jobs] })
+  assert.match((await finish(w.io, { runId: 1 }, { commit: true })).line, /update e2e ok/u)
+  assert.ok(!w.did.includes('workflow run real-update-e2e.yml'))
 })
