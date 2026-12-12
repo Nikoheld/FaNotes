@@ -150,6 +150,13 @@ fun parseTerminliste(html: String): List<AgendaEvent> {
         if (header.none { it.contains("datum") || it.contains("termin") || it.contains("bezeichnung") }) continue
         val dateAt = header.indexOfFirst { it.contains("datum von") }.let { if (it >= 0) it else header.indexOfFirst { it.contains("datum") } }.coerceAtLeast(0)
         val titleAt = header.indexOfFirst { it.contains("beschreibung") || it.contains("bezeichnung") || it.contains("termin") || it.contains("text") }.let { if (it < 0) 1 else it }
+        // Schulnetz 5.14.1 (tblTerminliste): Wv, Datum von, Wb, Datum bis, von, bis, Ort, Beschreibung, Bemerkung, Kat., AB, r/w.
+        // Ort comes before Beschreibung there, so the column after the title is the Bemerkung, not the room.
+        val endDateAt = header.indexOf("datum bis")
+        val fromAt = header.indexOf("von")
+        val toAt = header.indexOf("bis")
+        val roomAt = header.indexOfFirst { it == "ort" || it == "raum" || it == "zimmer" }
+        val noteAt = header.indexOf("bemerkung")
         for (row in rows.drop(1)) {
             val cells = ownTexts(row, table)
             if (cells.size <= dateAt) continue
@@ -159,13 +166,15 @@ fun parseTerminliste(html: String): List<AgendaEvent> {
             if (!DATE.containsMatchIn(date) && !date.contains('-')) continue
             val title = cells.getOrNull(titleAt).orEmpty()
             if (title.isBlank()) continue
+            // The date cell reads "Mo, 16.11.2026"; the id keeps that raw text so stored rows keep their id.
+            val endDate = cells.getOrNull(endDateAt).orEmpty().takeIf { DATE.containsMatchIn(it) } ?: date
             events += AgendaEvent(
                 id = stableId("term", date, title),
-                start = date,
-                end = date,
+                start = terminStamp(date, cells.getOrNull(fromAt).orEmpty()),
+                end = terminStamp(endDate, cells.getOrNull(toAt).orEmpty()),
                 text = title,
-                comment = "",
-                room = cells.getOrElse(titleAt + 1) { "" },
+                comment = cells.getOrNull(noteAt).orEmpty(),
+                room = if (roomAt >= 0) cells.getOrElse(roomAt) { "" } else cells.getOrElse(titleAt + 1) { "" },
                 teachers = emptyList(),
                 courseId = "",
                 courseName = title,
@@ -177,6 +186,15 @@ fun parseTerminliste(html: String): List<AgendaEvent> {
         }
     }
     return events
+}
+
+private val TERMIN_CLOCK = Regex("""^([01]?\d|2[0-3]):([0-5]\d)$""")
+
+/** ISO day (and `THH:mm:00` when the von/bis cell has a time) from a Terminliste date cell such as "Mo, 16.11.2026". */
+private fun terminStamp(dateCell: String, clockCell: String): String {
+    val day = if (DATE.containsMatchIn(dateCell)) isoDate(dateCell) else dateCell
+    val clock = TERMIN_CLOCK.find(clockCell.trim()) ?: return day
+    return "${day}T${clock.groupValues[1].padStart(2, '0')}:${clock.groupValues[2]}:00"
 }
 
 fun readExamsPage(html: String): PageRead<List<AgendaEvent>> {

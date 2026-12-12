@@ -1328,6 +1328,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** The server's own sign-in state from its last status answer (or POST /refresh), and its error token. */
         const val SERVER_NEEDS_REAUTH_PREF = "server-needs-reauth"
         const val SERVER_LAST_ERROR_PREF = "server-last-error"
+        /** Pages schulNetz refused (loginto mode 1/6) and when: left out of the phone's own reads for a while (forbiddenPagesKept). */
+        const val FORBIDDEN_PAGES_PREF = "schulnetz-forbidden-pages"
+        /** Refusals in a row of the start and grades pages (pageRefused). */
+        const val PAGE_REFUSALS_PREF = "schulnetz-page-refusals"
         private const val EXIT_SEEN = "schulnetz-exit-seen"
 
         private fun exitReasonToken(reason: Int): String = when (reason) {
@@ -2068,8 +2072,16 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             schulnetzLog.info("refresh pages family=${SchulnetzBrowser.localAddressFamily()} signedOut=$signedOut lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} microsoftCookies=${microsoftCookieNames(slot)}")
             var current = readWebSession() ?: WebSession(baseUrl(), phpSessionCookie(baseUrl(), slot), "", "")
             val context = trail.snapshot()
-            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            val skipPages = forbiddenPagesNow()
+            if ("1" in skipPages) {
+                // Every sign-in opens the start page, and it was refused twice in a row: nothing is read until the pause ends.
+                schulnetzLog.info("refresh skipped reason=start-page-refused lockHeld=true")
+                return null
+            }
+            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             storeCaptures(bundle)
+            notePagesRead(bundle)
+            if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
             if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {
                 val kept = recoverOauth(previous, bundle)
                 signedInAgain()
@@ -2087,8 +2099,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     return null
                 }
                 current = silent
-                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot()) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
+                notePagesRead(bundle)
+                if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
                 if (bundle != null && bundle.oauthPage != null && bundle.okPages > 0) {
                     signedInAgain()
                     return keepLoaded(previous, bundle.snapshot)
@@ -2111,6 +2125,47 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 signedInAgain()
                 schulnetzLog.info("login required cleared okPages=${bundle.okPages} lockHeld=true")
             }
+            return keepLoaded(previous, bundle.snapshot).copy(readErrors = bundle.snapshot.readErrors.filter { it != "Bei Schulnetz neu anmelden" })
+        }
+
+        /** Pages schulNetz refused (loginto mode 1/6) that are still left out: `pageid:epochMillis` pairs. */
+        private fun forbiddenPagesKeptNow(): Map<String, Long> =
+            ch.fasrv.fanotes.schulnetz.forbiddenPagesKept(prefs.getString(FORBIDDEN_PAGES_PREF, "").orEmpty(), System.currentTimeMillis())
+
+        private fun forbiddenPagesNow(): Set<String> = forbiddenPagesKeptNow().keys
+
+        /** A page that was read is not refused any more. */
+        private fun notePagesRead(bundle: WebBundle?) {
+            val stored = prefs.getString(PAGE_REFUSALS_PREF, "").orEmpty()
+            if (bundle == null || stored.isEmpty()) return
+            prefs.edit().putString(PAGE_REFUSALS_PREF, ch.fasrv.fanotes.schulnetz.pageRefusalsText(ch.fasrv.fanotes.schulnetz.pageRefusalsKept(stored, bundle.pagesRead))).apply()
+        }
+
+        /**
+         * schulNetz refused [page] and logged it ("Ihre Aktion wurde aufgezeichnet"). It is left out of reads for a
+         * day; the start and grades pages are tried again by the next read and pause for an hour only when that is
+         * refused too (pageRefused).
+         */
+        private fun noteRefusal(page: String, detail: String) {
+            val refused = ch.fasrv.fanotes.schulnetz.pageRefused(
+                prefs.getString(FORBIDDEN_PAGES_PREF, "").orEmpty(), prefs.getString(PAGE_REFUSALS_PREF, "").orEmpty(), page, System.currentTimeMillis(),
+            )
+            prefs.edit()
+                .putString(FORBIDDEN_PAGES_PREF, ch.fasrv.fanotes.schulnetz.forbiddenPagesText(refused.forbidden))
+                .putString(PAGE_REFUSALS_PREF, ch.fasrv.fanotes.schulnetz.pageRefusalsText(refused.counts))
+                .apply()
+            schulnetzLog.info("schulnetz refused page=${page.ifBlank { "-" }} $detail skippedFor=${refused.pauseMs / 3_600_000}h lockHeld=true")
+        }
+
+        /**
+         * A refused page also signs the session out. No silent sign-in and no second try now: the next refresh signs
+         * in again (noteRefusal says what it leaves out). Nobody is asked to sign in.
+         */
+        private fun afterForbidden(previous: SchulnetzSnapshot, bundle: WebBundle): SchulnetzSnapshot? {
+            noteRefusal(bundle.forbiddenPage.orEmpty(), "okPages=${bundle.okPages}")
+            signedOut = true
+            keepDebug(bundle.debugHtml)
+            if (bundle.okPages == 0) return null
             return keepLoaded(previous, bundle.snapshot).copy(readErrors = bundle.snapshot.readErrors.filter { it != "Bei Schulnetz neu anmelden" })
         }
 
@@ -2200,6 +2255,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             schulnetzLog.info("silent login finished caller=$caller rule=${classified.rule} lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} final=${redactSchulnetzSecrets(url)}")
             keepDebug(html)
             if (classified.problem == SessionProblem.INTERACTIVE) return SilentAttempt(SilentOutcome.INTERACTIVE)
+            if (classified.problem == SessionProblem.FORBIDDEN) {
+                // The start page was refused: no verdict about the sign-in, so nobody is asked.
+                noteRefusal("1", "caller=$caller")
+                return SilentAttempt(SilentOutcome.UNSETTLED)
+            }
             if (classified.problem == SessionProblem.OAUTH_FAILED || !isLoggedInLanding(url, html)) return SilentAttempt(SilentOutcome.FAILED)
             val ids = sessionIdsFromPage(url, html) ?: extractWebSession(url, html, baseUrl())?.let {
                 ch.fasrv.fanotes.schulnetz.PageSessionIds(it.id, it.transid, "extract")
@@ -2389,6 +2449,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val previousId = readWebSession()?.id.orEmpty()
             saveWebSession(session)
             signedOut = false
+            // It also ends a pause of the start and grades pages: the user wants a read now.
+            val paused = forbiddenPagesKeptNow() - ch.fasrv.fanotes.schulnetz.GRADE_PAGES
+            prefs.edit().putString(FORBIDDEN_PAGES_PREF, ch.fasrv.fanotes.schulnetz.forbiddenPagesText(paused)).remove(PAGE_REFUSALS_PREF).apply()
             // The user's sign-in starts the silent history over.
             saveSilentState(SilentSignInState(lastAttemptAt = prefs.getLong(SILENT_AT, 0L)))
             schulnetzLog.info("visible login finished caller=activity lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} previousId=$previousId newId=${session.id}")

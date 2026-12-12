@@ -756,9 +756,8 @@ class WebSessionTest {
             <a href="index.php?pageid=22108&amp;sRow=25">25</a>
             <a href="index.php?pageid=22108&amp;sRow=50">50</a>
         """.trimIndent()
-        assertTrue(terminlisteNextUrl(page, AKSA_SCHULNETZ_BASE)!!.contains("sRow=25"))
-        assertTrue(terminlisteNextUrl(page, AKSA_SCHULNETZ_BASE, 25)!!.contains("sRow=50"))
-        assertEquals(null, terminlisteNextUrl(page, AKSA_SCHULNETZ_BASE, 50))
+        // Paging, sort and filter links save the user's table preferences in schulNetz: none of them is a read.
+        assertEquals(null, linkedPageUrl(page, "22108", AKSA_SCHULNETZ_BASE))
     }
 }
 
@@ -853,26 +852,6 @@ class ReadGuardTest {
         assertEquals("s1", kept.events.single().id)
         assertEquals("phy", kept.exams.single().id)
         assertEquals("2026-11-05T12:00:00Z", kept.weekFetched["2026-11-02"])
-    }
-
-    @Test
-    fun aRepeatedTerminlistePageAfterASessionChangeStops() {
-        fun page(session: String) = """
-            <table><tr><td>Datum</td><td>Bezeichnung</td></tr>
-            <tr><td>02.11.2026</td><td>Elternabend</td></tr></table>
-            <a href="index.php?pageid=22108&amp;id=$session&amp;sRow=25">25</a>
-            <a href="index.php?pageid=22108&amp;id=$session&amp;sRow=50">50</a>
-        """.trimIndent()
-        val first = page("oldsession1")
-        val again = page("abcff123")
-        assertTrue(terminlisteNextUrl(again, AKSA_SCHULNETZ_BASE)!!.contains("sRow=25"))
-        assertFalse(terminlisteHrefSkips("index.php?pageid=22108&id=abcff123&sRow=25"))
-        assertTrue(terminlisteHrefSkips("index.php?pageid=22108&sRow=0&ff=1"))
-        assertEquals(1, terminlistePagesFetched(listOf(first, again, again, again, again), AKSA_SCHULNETZ_BASE))
-        val next = terminlisteNextUrl(first, AKSA_SCHULNETZ_BASE)!!
-        assertTrue(terminlisteShouldFetch(next, 0, emptySet()))
-        assertFalse(terminlisteShouldFetch(next, 25, setOf(25)))
-        assertEquals(null, terminlisteNextUrl(again, AKSA_SCHULNETZ_BASE, 50))
     }
 
     @Test
