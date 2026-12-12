@@ -1213,6 +1213,16 @@ try {
       assert.match(pausedHtml, /sync-status-icon"><svg[^>]*lucide-clock/u, 'the pause has its own icon')
       assert.match(pausedHtml, /Sync pausiert – geht um 14:32 weiter · 1 Änderung von einem anderen Gerät wartet/u)
       assert.doesNotMatch(render({ status: 'idle' }), /is-paused|lucide-clock/u)
+      // Each problem is one line on the overview; without one there is no such card.
+      const account = { email: 'ada@example.com', accountId: 'a'.repeat(32), deviceId: 'd', username: 'ada', credential: 'password' }
+      const problems = (html) => html.match(/class="sync-problem"/gu)?.length ?? 0
+      assert.equal(problems(render({ account })), 0, 'no problem line while all is well')
+      assert.equal(problems(render({ account, failed: [{ path: 'a.md', reason: 'x' }], openConflicts: 2, foreignVault: 'bob', formatHeld: 1, error: 'Kaputt' })), 5)
+      assert.match(render({ account, foreignVault: 'bob' }), /Nur einschalten, wenn die Notizen auf diesem Gerät in dieses Konto gehören[\s\S]*belong to the account “bob”/u)
+      assert.match(render({ account, formatHeld: 2 }), /2 Notizen im neuen Format warten[\s\S]*Umwandeln/u)
+      assert.match(render({ account: { ...account, username: null } }), /Ohne Benutzernamen kann niemand direkt mit dir teilen[\s\S]*Benutzernamen festlegen/u, 'an account without a username can still set one')
+      assert.match(render({ account: { ...account, credential: 'device-key' } }), /Ohne Passwort verlierst du das Konto mit diesem Gerät[\s\S]*Ohne Passwort\/E-Mail ist dein Konto weg/u)
+      assert.match(render({ account, failed: [{ path: 'a.md', reason: 'Der Speicher des Kontos ist voll: x' }] }), /Speicher voll · [\s\S]*1 Datei nicht hochgeladen/u)
       assert.match(render({ status: 'idle', heldRemote: 2 }), /Synchron · 2 Änderungen von anderen Geräten warten/u)
     }
 
