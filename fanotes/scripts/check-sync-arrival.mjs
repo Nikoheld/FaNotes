@@ -329,11 +329,12 @@ try {
     phone.requests.length = 0
     phone.put('Alt.md', `# Alt\n\n${'geändert '.repeat(30)}\n`)
     phone.put('Film.mp4', bytesOf(10 * MiB))
-    for (let index = 0; index < 8; index += 1) phone.put(`Neu ${index}.jpg`, bytesOf(4000 + index))
+    for (let index = 0; index < 20; index += 1) phone.put(`Neu ${index}.jpg`, bytesOf(4000 + index))
     await phone.sync()
     const sizes = phone.requests.filter((item) => item.method === 'PUT').map((item) => item.size)
-    assert.equal(sizes[0], 4007 + 28, 'the newest first')
-    assert.ok(sizes.slice(0, 8).every((size) => size >= 4028 && size <= 4035), sizes.join(', '))
+    // Six uploads run side by side, so the newest is among the first ones on the wire, not always the very first.
+    assert.ok(sizes.slice(0, 6).includes(4019 + 28), `the newest first: ${sizes.join(', ')}`)
+    assert.ok(sizes.slice(0, 15).every((size) => size >= 4028 && size <= 4047), sizes.join(', '))
     assert.ok(sizes.at(-1) > 10 * MiB)
   })
   console.log('sync arrival: ok')

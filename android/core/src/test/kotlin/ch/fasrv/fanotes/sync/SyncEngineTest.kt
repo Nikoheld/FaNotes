@@ -3676,14 +3676,15 @@ class SyncEngineTest {
         hostA.put("Alt.md", "# Alt\n\nText\n".encodeToByteArray(), 1_000)
         a.syncNow()
         hostA.put("Alt.md", "# Alt\n\nMehr Text als vorher\n".encodeToByteArray(), 2_000)
-        for (index in 1..6) hostA.put("Neu $index.jpg", ByteArray(1_000 + index) { index.toByte() }, 3_000L + index)
+        for (index in 1..20) hostA.put("Neu $index.jpg", ByteArray(1_000 + index) { index.toByte() }, 3_000L + index)
         val order = java.util.Collections.synchronizedList(mutableListOf<Int>())
         server.beforeRequestWith = { request -> if (request.method == "PUT") order += request.body!!.size - 28 }
         a.syncNow()
         server.beforeRequestWith = null
-        assertEquals(7, order.size)
-        assertTrue(order.indexOfFirst { it < 1_000 } >= 3, "the edited old note comes after the new files: $order")
-        assertEquals(1_006, order.first(), "the newest first")
+        assertEquals(21, order.size)
+        assertTrue(order.indexOfFirst { it < 1_000 } >= 14, "the edited old note comes after the new files: $order")
+        // Uploads run side by side: the newest is among the first ones on the wire.
+        assertTrue(1_020 in order.take(6), "the newest first: $order")
     }
 
     /**
