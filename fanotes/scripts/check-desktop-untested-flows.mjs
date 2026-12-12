@@ -655,7 +655,7 @@ section('trash', async () => {
 // ---- Accounts with a password, shares, "Sync attachments" ---------------------------------------------------
 const PASSWORD = 'correct horse battery staple'
 const openSync = async (page) => {
-  if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
+  if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true, timeout: 2000 }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
   await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }
@@ -718,10 +718,11 @@ section('account', async () => {
       ok('a wrong password is refused with a clean German message and stays signed out', await waitNotice(page, /^Benutzername oder Passwort stimmen nicht\.$/u, 60_000) && (await signedInAs(page)) === null, await syncNotice(page))
       await accountForm(page, 'login', 'alice.test', PASSWORD)
       ok('the right password signs in again', await waitFor(async () => (await signedInAs(page)) === 'alice.test', 'signed in again', 90_000), await syncNotice(page))
-      // Cloud sync is off for new accounts; switch it on and push the note.
-      await page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').click()
+      // Cloud sync is off for a new account and on after signing in to an existing one (a click here would turn it off
+      // again while the first sync runs).
+      ok('signing in again turns cloud sync on', await waitFor(async () => (await page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').getAttribute('aria-checked')) === 'true', 'cloud sync on', 10_000))
       await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
-      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'usage shows a file', 60_000))
+      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'usage shows a file', 60_000), await textNow(page, '.sync-status-card'))
       ok('the server holds only ciphertext of the note', filesContaining(site.data, 'Von Gerät A').length === 0 && filesContaining(site.data, 'Geteilt').length === 0)
     }, { site })
 
