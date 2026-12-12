@@ -653,13 +653,16 @@ class SyncEngine(
     /** The express uploads running now ([uploadAdded]); a stop waits for them. */
     private val express = mutableListOf<kotlinx.coroutines.Job>()
 
-    /** Paths an express upload is sending: the cycle leaves them to it. */
-    private val expressPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Paths an express upload is sending, each completed when that upload ended. The cycle's push waits for it and sends
+     * the file itself if it failed, so a cycle that ends well carried the file ([hasUnsyncedLocalChanges], [completedCycles]).
+     */
+    private val expressPaths = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
 
     /**
      * The express lane: sends small files this device just got and the server has never seen from here. Everything that
      * needs a decision stays with the cycle that follows: a tracked file, an archive (the format gate), a data file, a
-     * name that clashes, and every refusal of the server.
+     * name that clashes, and every refusal of the server. [notifyFilesAdded] always asks for that cycle.
      */
     private suspend fun uploadAdded(paths: List<String>) {
         val currentHost = host ?: return
@@ -668,7 +671,6 @@ class SyncEngine(
         val active = session ?: return
         if (table.foreignVault != null) return
         fun current() = !leaving && !disposed && session === active && engineState === table
-        var left = false
         val entries = paths.mapNotNull { path ->
             if (!acceptsPath(path) || path.startsWith(".fanotes/") || ch.fasrv.fanotes.vault.isFanotePath(path)) return@mapNotNull null
             try {
@@ -684,13 +686,14 @@ class SyncEngine(
             if (!current() || pathBusy(path) || table.files[path] != null || uploadingNow.containsKey(path)) return@runLimited
             val id = fileIdFor(syncKeys, path)
             // The same name in another Unicode form is a twin: the push names it and syncs one of them.
-            if (table.files.values.any { it.id == id } || !expressPaths.add(path)) return@runLimited
+            if (table.files.values.any { it.id == id }) return@runLimited
+            val ended = kotlinx.coroutines.CompletableDeferred<Unit>()
+            if (expressPaths.putIfAbsent(path, ended) != null) return@runLimited
             uploadingNow[path] = 0L to entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES
             fileStatusMoved()
-            var sent = false
             try {
-                sent = uploadPath(entry, table, syncKeys, active, currentHost, decide = false) in setOf("uploaded", "unchanged")
-                if (sent && current()) persistState()
+                val result = uploadPath(entry, table, syncKeys, active, currentHost, decide = false)
+                if ((result == "uploaded" || result == "unchanged") && current()) persistState()
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -699,12 +702,10 @@ class SyncEngine(
             } finally {
                 uploadingNow.remove(path)
                 expressPaths.remove(path)
+                ended.complete(Unit)
                 fileStatusMoved()
             }
-            if (!sent) left = true
         }
-        // A cycle that passed this file by while it was being sent has to look at it again.
-        if (left && current()) scope.launch { syncNowOnEngine("local-change") }
     }
 
     /** Files being uploaded now: encrypted bytes sent and in total. Written from the transport's thread too. */
@@ -2146,10 +2147,16 @@ class SyncEngine(
         runLimited(changed, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
             if (stopRequested) return@runLimited
-            if (entry.path in expressPaths) {
-                // On its way already (notifyFilesAdded).
-                done += 1
-                return@runLimited
+            expressPaths[entry.path]?.let { express ->
+                // On its way already (notifyFilesAdded): this cycle is done only when the file is.
+                express.await()
+                if (stopRequested) return@runLimited
+                val sent = table.files[entry.path]
+                if (sent != null && sent.size == entry.size && sent.mtimeMs == entry.mtimeMs) {
+                    uploads += 1
+                    done += 1
+                    return@runLimited
+                }
             }
             uploadProblems.remove(entry.path)
             uploadingNow[entry.path] = 0L to entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES

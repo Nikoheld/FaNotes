@@ -2096,6 +2096,87 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * The background job of Kanti+ ends when a cycle ended and trusts [SyncEngine.hasUnsyncedLocalChanges]: a cycle that runs
+     * beside an express upload must not end (nor count) before that file is on the server.
+     */
+    @Test
+    fun aCycleEndsOnlyOnceTheExpressUploadBesideItIsThrough() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val sending = kotlinx.coroutines.CompletableDeferred<Unit>()
+            server.beforeRequestWith = { request ->
+                if (request.method == "PUT") {
+                    sending.complete(Unit)
+                    release.await()
+                }
+            }
+            val cycles = engine.completedCycles()
+            host.put("Blatt.pdf", ByteArray(2_000) { it.toByte() }, 2_000)
+            engine.notifyFilesAdded(listOf("Blatt.pdf"))
+            withTimeout(5_000) { sending.await() }
+            // What the background job does.
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) { engine.syncNow("local-change") }
+            delay(400)
+            assertTrue(job.isActive, "the job's cycle waits for the file")
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            assertEquals(cycles, engine.completedCycles())
+            release.complete(Unit)
+            withTimeout(5_000) { job.join() }
+            assertFalse(engine.hasUnsyncedLocalChanges())
+            assertTrue(engine.completedCycles() > cycles)
+            assertTrue(engine.fileSyncStatus("Blatt.pdf") is FileSyncStatus.Done)
+            assertEquals(1, server.callCount { it.method == "PUT" }, "sent once")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** The express upload fails: the cycle beside it sends the file itself, and nothing starts cycles in a loop. */
+    @Test
+    fun aFailedExpressUploadIsCarriedByTheCycleWithoutALoop() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = phoneEngine(server, host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            server.beforeRequestWith = { request ->
+                if (request.method == "PUT" && first.getAndSet(false)) {
+                    delay(200)
+                    throw java.io.IOException("connection reset")
+                }
+            }
+            val cycles = engine.completedCycles()
+            host.put("Blatt.pdf", ByteArray(2_000) { it.toByte() }, 2_000)
+            engine.notifyFilesAdded(listOf("Blatt.pdf"))
+            withTimeout(10_000) { while (engine.hasUnsyncedLocalChanges()) delay(5) }
+            assertTrue(engine.fileSyncStatus("Blatt.pdf") is FileSyncStatus.Done, "unsynced is false only once the file is there")
+            assertTrue(engine.completedCycles() > cycles)
+            // Offline for good: the change stays known, no cycle counts, and the engine does not spin.
+            val requests = java.util.concurrent.atomic.AtomicInteger()
+            server.beforeRequestWith = {
+                requests.incrementAndGet()
+                throw java.io.IOException("no network")
+            }
+            val done = engine.completedCycles()
+            host.put("Blatt 2.pdf", ByteArray(2_000) { 7 }, 3_000)
+            engine.notifyFilesAdded(listOf("Blatt 2.pdf"))
+            delay(1_000)
+            val settled = requests.get()
+            delay(1_000)
+            assertTrue(requests.get() - settled <= 1, "requests while offline: $settled, then ${requests.get()}")
+            assertTrue(engine.hasUnsyncedLocalChanges())
+            assertEquals(done, engine.completedCycles())
+        } finally {
+            engine.close()
+        }
+    }
+
     /** Several requests at once (two quick batches, the in-process cycle and background jobs) never run two cycles together. */
     @Test
     fun manyRequestsNeverRunTwoCyclesAtTheSameTime() = runBlocking {
