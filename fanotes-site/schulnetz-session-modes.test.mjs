@@ -67,9 +67,10 @@ test('every loginto mode of schulNetz 5.14.1 maps to its problem, by URL and by 
 
 test('the guard reads only the pages a read needs and never a table-preference or export link', () => {
   const page = (query) => `${BASE}/index.php?${query}&id=${SESSION_ID}&transid=a1b2c3`
-  for (const id of ['1', '21311', '21111', '21411', '22202', '21312', '22108']) assert.equal(schulnetzCallAllowed('GET', page(`pageid=${id}`)), true, id)
+  for (const id of ['1', '21311', '21111', '21411', '22202', '21312']) assert.equal(schulnetzCallAllowed('GET', page(`pageid=${id}`)), true, id)
   // Allowed before but never read; an export without its form state is an HTTP 500.
-  for (const id of ['21200', '22206', '1000', '1001', '1012', '99998', '9999', '23118']) assert.equal(schulnetzCallAllowed('GET', page(`pageid=${id}`)), false, id)
+  // The Terminliste (22108) is not read any more: its appointments come with the timetable's year answer.
+  for (const id of ['21200', '22206', '1000', '1001', '1012', '99998', '9999', '23118', '22108']) assert.equal(schulnetzCallAllowed('GET', page(`pageid=${id}`)), false, id)
   // Links on the Terminliste that schulNetz saves as the user's preferences (numRows, sRow, sort, column filters, toggles).
   for (const query of [
     'pageid=22108&numRows=1000000&sRow=0&tblName=tblTerminliste',
@@ -652,11 +653,11 @@ test('pace: 1 s for a background full read, 250 ms for a grade check and a pull,
   }
 })
 
-test('the largest read: 17 due weeks are 40 requests, 41 with the capture', async () => {
+test('the largest read: a year request fails, 17 due weeks follow: 42 requests, 43 with the capture', async () => {
   const state = { calls: [], times: [], transid: 0xb000, sessions: 1, dead: false }
   const read = await scrapeWithSession(BASE, { php: 'server-session', id: SESSION_ID, transid: 'a1b2c3', userAgent: 'KantiTest' }, fakeSchool(state), { icalShape: true, today: '2026-11-11', now: '2026-11-11T08:00:00.000Z' })
   assert.equal(read.problem, '')
   const weeks = (pageId) => state.calls.filter((url) => url.includes('scheduler_processor') && url.includes(`pageid=${pageId}`)).length
-  assert.deepEqual([weeks('22202'), weeks('21312')], [2 * WEEK_PROBE + 1 + WEEK_BATCH, 2 * WEEK_PROBE + 1 + WEEK_BATCH])
-  assert.equal(state.calls.length, 41)
+  assert.deepEqual([weeks('22202'), weeks('21312')], [2 * WEEK_PROBE + 1 + WEEK_BATCH + 1, 2 * WEEK_PROBE + 1 + WEEK_BATCH + 1])
+  assert.equal(state.calls.length, 43)
 })

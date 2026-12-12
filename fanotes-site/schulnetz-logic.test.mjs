@@ -1482,7 +1482,8 @@ test('a web scrape reads the whole current week and keeps a far lesson', async (
   assert.equal(schedulers.filter((url) => url.includes('min_date=2026-11-09') && url.includes('pageid=22202') && !url.includes('action=')).length, 1)
   assert.equal(schedulers.some((url) => url.includes('min_date=2026-10-26') && url.includes('pageid=22202')), true)
   assert.equal(schedulers.some((url) => url.includes('min_date=2026-08-17')), false)
-  assert.equal(schedulers.length, 18)
+  // Two year requests (lessons, exams) that answered nothing usable come first; then today's weeks one by one.
+  assert.equal(schedulers.length, 20)
   assert.equal(schedulerWeekLoaded('<data></data>'), false)
   assert.equal(schedulerWeekLoaded('<data><event id="e"></event></data>'), true)
   urls.length = 0
@@ -1506,7 +1507,7 @@ test('a web scrape reads the whole current week and keeps a far lesson', async (
   assert.equal(second.weekFetched['2026-12-07'], '2026-11-04T12:00:00Z')
   const secondSchedulers = urls.filter((url) => url.includes('scheduler_processor'))
   // Nine probe weeks plus a batch of far weeks: the planner follows the stored far lesson (7 Dec) eight weeks on.
-  assert.equal(secondSchedulers.length, (9 + WEEK_BATCH) * 2)
+  assert.equal(secondSchedulers.length, (9 + WEEK_BATCH) * 2 + 2)
   assert.equal(secondSchedulers.some((url) => url.includes('min_date=2026-11-02') && url.includes('pageid=22202')), true)
   assert.equal(secondSchedulers.some((url) => url.includes('min_date=2026-11-09') && url.includes('pageid=22202')), true)
   assert.equal(secondSchedulers.some((url) => url.includes('min_date=2026-12-07')), false)
@@ -1605,7 +1606,7 @@ test('an unmarked timetable still loads next week into the schedule', async () =
   assert.equal(schedulers.some((url) => url.includes('pageid=22202') && url.includes('min_date=2026-11-09') && url.includes('max_date=2026-11-16') && !url.includes('action=')), true)
   assert.equal(schedulers.some((url) => url.includes('min_date=2026-08-17') || url.includes('min_date=2027-')), false)
   // Nine probe weeks plus the weeks up to eight past the stored lesson (4 Nov): through 4 Jan.
-  assert.equal(schedulers.length, 13 * 2)
+  assert.equal(schedulers.length, 13 * 2 + 2)
   assert.equal(read.events.some((event) => event.id === 'next' && event.start === '2026-11-09T08:15:00'), true)
   assert.equal(read.events.some((event) => event.id === 'now'), true)
   assert.equal(read.events.some((event) => event.id === 'e1'), false)
@@ -1626,7 +1627,8 @@ test('an unmarked timetable still loads next week into the schedule', async () =
   const againWeeks = [...new Set(againSchedulers.map((url) => url.match(/min_date=([\d-]+)/u)[1]))]
   assert.equal(againWeeks.includes('2026-11-02'), true)
   assert.equal(againWeeks.includes('2026-11-09'), true)
-  assert.equal(againWeeks.filter((week) => week !== '2026-11-02' && week !== '2026-11-09').every((week) => !read.weekFetched[week] && week > '2026-11-30'), true)
+  // 2026-08-01 is the year request that answered nothing usable.
+  assert.equal(againWeeks.filter((week) => week !== '2026-11-02' && week !== '2026-11-09' && week !== '2026-08-01').every((week) => !read.weekFetched[week] && week > '2026-11-30'), true)
   assert.equal(againSchedulers.length, againWeeks.length * 2)
   assert.equal(again.events.some((event) => event.id === 'next'), true)
 })
@@ -2557,7 +2559,9 @@ test('a scrape reopens the timetable before its weeks and plans the school year 
       return { status: 200, headers: { get: () => '' }, text: async () => `<html><body><a href="index.php?pageid=1&id=abc&transid=t${page}">x</a></body></html>` }
     }
     const monday = text.match(/min_date=(\d{4}-\d{2}-\d{2})/)[1]
-    const body = text.includes('pageid=22202') && monday <= '2026-12-14' ? lessonXml(monday) : '<data></data>'
+    // A year request is not answered here: this is the week-by-week fallback.
+    const wide = Date.parse(text.match(/max_date=(\d{4}-\d{2}-\d{2})/)[1]) - Date.parse(monday) > 9 * 86400000
+    const body = !wide && text.includes('pageid=22202') && monday <= '2026-12-14' ? lessonXml(monday) : '<data></data>'
     return { status: 200, headers: { get: () => '' }, text: async () => body }
   }
   const session = { php: 'php', id: 'abc', transid: 't0', userAgent: 'test' }
@@ -2713,7 +2717,9 @@ test('a scrape loads every semester week with each page\'s printed transid and n
       let body = `<html><body>${['1', '21311', '21111', '21411', '21200', '22202', '22108', '21312'].map((p) => `<a href="index.php?pageid=${p}&amp;id=f1a2b3c4d5e6f708&amp;transid=d1e2f3">x</a>`).join('')}</body></html>`
       if (target.includes('scheduler_processor')) {
         body = empty
-        if (works && q.pageid === '22202' && q.transid === 'a1b2c3' && !['2026-12-21', '2026-12-28'].includes(q.min_date)) body = lessonXml(q.min_date)
+        // A year request is not answered here: this is the week-by-week fallback.
+        const wide = Date.parse(q.max_date) - Date.parse(q.min_date) > 9 * 86400000
+        if (works && !wide && q.pageid === '22202' && q.transid === 'a1b2c3' && !['2026-12-21', '2026-12-28'].includes(q.min_date)) body = lessonXml(q.min_date)
       } else if (q.pageid === '22202') body = fixture5141('stundenplan-5141.html')
       else if (q.pageid === '21312') body = fixture5141('pruefungsplan-5141.html')
       return { status: 200, headers: { get: () => '' }, text: async () => body }
@@ -2766,7 +2772,7 @@ test('a scheduler answer for another week never empties the requested week', asy
     const q = Object.fromEntries(new URL(target).searchParams)
     let body = `<html><body>${['1', '21311', '21111', '21411', '21200', '22202', '22108', '21312'].map((p) => `<a href="index.php?pageid=${p}&amp;id=f1a2b3c4d5e6f708&amp;transid=d1e2f3">x</a>`).join('')}</body></html>`
     // The scheduler ignores the requested range and always answers with the week of 9 November.
-    if (target.includes('scheduler_processor')) body = q.pageid === '22202' && q.transid === 'a1b2c3' ? lessonXml('2026-11-09') : "<?xml version='1.0' encoding='utf-8' ?><data></data>"
+    if (target.includes('scheduler_processor')) body = q.pageid === '22202' && q.transid === 'a1b2c3' && Date.parse(q.max_date) - Date.parse(q.min_date) <= 9 * 86400000 ? lessonXml('2026-11-09') : "<?xml version='1.0' encoding='utf-8' ?><data></data>"
     else if (q.pageid === '22202') body = fixture5141('stundenplan-5141.html')
     else if (q.pageid === '21312') body = fixture5141('pruefungsplan-5141.html')
     return { status: 200, headers: { get: () => '' }, text: async () => body }
