@@ -1801,6 +1801,10 @@
     <string name="commute_widget_loading_title">Loading connections</string>
     <string name="commute_widget_loading_body">Open Kanti+ to refresh.</string>
     <string name="commute_widget_offline">Offline</string>
+    <string name="commute_widget_trips_left">Saved trips have left · tap to update</string>
+    <string name="widget_samsung_sleep_title">Widgets not updating?</string>
+    <string name="widget_samsung_sleep_body">Samsung phones put apps you have not opened for a while to sleep, and their widgets stop. In the battery settings, under background usage limits, add Kanti+ to the never sleeping apps.</string>
+    <string name="widget_samsung_sleep_open">Open app info</string>
     <string name="widget_preview_l1">Mathematics</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Room 201</string>
     <string name="widget_preview_l2">Biology</string>

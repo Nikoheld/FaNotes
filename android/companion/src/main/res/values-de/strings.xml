@@ -1801,6 +1801,10 @@
     <string name="commute_widget_loading_title">Verbindungen laden</string>
     <string name="commute_widget_loading_body">Öffne Kanti+ zum Aktualisieren.</string>
     <string name="commute_widget_offline">Offline</string>
+    <string name="commute_widget_trips_left">Gespeicherte Verbindungen sind abgefahren · tippen zum Aktualisieren</string>
+    <string name="widget_samsung_sleep_title">Widgets werden nicht aktualisiert?</string>
+    <string name="widget_samsung_sleep_body">Samsung-Handys schicken Apps, die länger nicht geöffnet wurden, in den Schlafmodus – dann bleiben ihre Widgets stehen. Füge Kanti+ in den Akku-Einstellungen unter den Einschränkungen der Hintergrundnutzung zu den Apps hinzu, die nie schlafen.</string>
+    <string name="widget_samsung_sleep_open">App-Info öffnen</string>
     <string name="widget_preview_l1">Mathematik</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Raum 201</string>
     <string name="widget_preview_l2">Biologie</string>

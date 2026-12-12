@@ -1852,6 +1852,10 @@
     <string name="commute_widget_loading_title">Chargement des correspondances</string>
     <string name="commute_widget_loading_body">Ouvre Kanti+ pour actualiser.</string>
     <string name="commute_widget_offline">Hors ligne</string>
+    <string name="commute_widget_trips_left">Les trajets enregistrés sont partis · touche pour actualiser</string>
+    <string name="widget_samsung_sleep_title">Les widgets ne se mettent pas à jour ?</string>
+    <string name="widget_samsung_sleep_body">Les téléphones Samsung mettent en veille les apps que tu n’as pas ouvertes depuis un moment, et leurs widgets s’arrêtent. Dans les réglages de la batterie, sous les limites d’utilisation en arrière-plan, ajoute Kanti+ aux apps jamais en veille.</string>
+    <string name="widget_samsung_sleep_open">Ouvrir les infos de l’app</string>
     <string name="widget_preview_l1">Mathématiques</string>
     <string name="widget_preview_l1_detail">10:15–11:00 · Salle 201</string>
     <string name="widget_preview_l2">Biologie</string>
