@@ -84,7 +84,7 @@ internal fun inkColor(value: String): Int = inkColors[value] ?: run {
  * [scaleX]; ink y is shifted up by [offsetY] ink units and multiplied by [scaleY]. A thumbnail passes a [maxSegments]
  * limit, a page of a PDF draws every segment (0).
  */
-private fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStroke, scaleX: Float, scaleY: Float, offsetY: Double, paint: Paint, maxSegments: Int, offsetX: Double = 0.0) {
+internal fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStroke, scaleX: Float, scaleY: Float, offsetY: Double, paint: Paint, maxSegments: Int, offsetX: Double = 0.0) {
     val count = stroke.pointCount
     if (count == 0) return
     paint.style = Paint.Style.STROKE
@@ -202,25 +202,82 @@ suspend fun rasterizeInkPage(document: InkDocument, widthPx: Int, maxBytes: Long
     val height = (width * ratio).toInt().coerceIn(1, 32_000)
     try {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val scale = width / document.sourceWidth.toFloat().coerceAtLeast(1f)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-        document.strokes.forEach { stroke -> drawInkStroke(canvas, document, stroke, scale, scale, 0.0, paint, maxSegments = 0) }
-        if (boxes.isNotEmpty()) {
-            // The note's text boxes over the ink, where the desktop shows them on the sheet.
-            val surface = ch.fasrv.fanotes.desk.NoteTextFieldSurface.sheet(document.sourceWidth, document.sourceHeight)
-            val painter = TextBoxPainter()
-            canvas.save()
-            canvas.scale(scale, scale)
-            for (field in boxes) {
-                val box = surface.box(field) ?: continue
-                val layout = painter.layout(field, box.width.toFloat(), box.fontPx.toFloat(), (ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_MIN_HEIGHT_EM * box.fontPx).toFloat())
-                painter.draw(canvas, layout, field, box.left.toFloat(), box.top.toFloat(), 1f / scale, "", box.fontPx.toFloat())
-            }
-            canvas.restore()
-        }
+        InkSheetPainter(document, boxes).draw(Canvas(bitmap), inkSheetScale(document, width), 0.0, 0.0, width, height, cull = false)
         bitmap
     } catch (_: OutOfMemoryError) { null }
+}
+
+/** Bitmap px per sheet px when the sheet of [document] is drawn [widthPx] wide. */
+internal fun inkSheetScale(document: InkDocument, widthPx: Int): Float = widthPx / document.sourceWidth.toFloat().coerceAtLeast(1f)
+
+/**
+ * Draws a note sheet's strokes and, over them, its text boxes (where the desktop shows them on the sheet) into any
+ * region at any scale. The 1x read preview and every zoomed tile of the read view go through [draw], so strokes and
+ * boxes share one mapping at every zoom. Read only: it never changes [document]. Not thread-safe; one caller at a time.
+ */
+internal class InkSheetPainter(val document: InkDocument, private val boxes: List<ch.fasrv.fanotes.desk.NoteTextField>) {
+    private val grid by lazy { StrokeGrid.build(document.strokes, document.sourceWidth, document.sourceHeight) }
+    private val text = TextBoxPainter()
+    private class Placed(val field: ch.fasrv.fanotes.desk.NoteTextField, val box: ch.fasrv.fanotes.desk.NoteTextFieldBox, val layout: TextBoxPainter.BoxLayout)
+    private val placed: List<Placed> by lazy {
+        if (boxes.isEmpty()) emptyList() else {
+            val surface = ch.fasrv.fanotes.desk.NoteTextFieldSurface.sheet(document.sourceWidth, document.sourceHeight)
+            boxes.mapNotNull { field ->
+                val box = surface.box(field) ?: return@mapNotNull null
+                Placed(field, box, text.layout(field, box.width.toFloat(), box.fontPx.toFloat(), (ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_MIN_HEIGHT_EM * box.fontPx).toFloat()))
+            }
+        }
+    }
+
+    /**
+     * Draws the sheet at [scale] (bitmap px per sheet px) with the scaled point ([originX], [originY]) at the canvas
+     * origin. With [cull], only strokes and boxes that can reach the [width] x [height] region are drawn (the same
+     * pixels: the rest would land outside it); without, every stroke is drawn, as the whole-page preview always did.
+     */
+    fun draw(canvas: Canvas, scale: Float, originX: Double, originY: Double, width: Int, height: Int, cull: Boolean) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        val offsetX = originX / scale
+        val offsetY = originY / scale
+        // The region in sheet px, grown by two bitmap px for antialiasing (the grid already pads by the ribbon width).
+        val margin = 2.0 / scale
+        val left = offsetX - margin; val top = offsetY - margin
+        val right = offsetX + width / scale + margin; val bottom = offsetY + height / scale + margin
+        val strokes = document.strokes
+        if (cull) {
+            for (index in grid.query(left, top, right, bottom)) drawInkStroke(canvas, document, strokes[index], scale, scale, offsetY, paint, maxSegments = 0, offsetX = offsetX)
+        } else {
+            strokes.forEach { stroke -> drawInkStroke(canvas, document, stroke, scale, scale, offsetY, paint, maxSegments = 0, offsetX = offsetX) }
+        }
+        if (boxes.isEmpty()) return
+        canvas.save()
+        canvas.translate(-originX.toFloat(), -originY.toFloat())
+        canvas.scale(scale, scale)
+        for (item in placed) {
+            val box = item.box
+            if (cull) {
+                val reach = box.fontPx + margin
+                if (box.left + item.layout.width + reach < left || box.left - reach > right || box.top + item.layout.height + reach < top || box.top - reach > bottom) continue
+            }
+            text.draw(canvas, item.layout, item.field, box.left.toFloat(), box.top.toFloat(), 1f / scale, "", box.fontPx.toFloat())
+        }
+        canvas.restore()
+    }
+
+    /**
+     * Tile ([tx], [ty]) of the sheet drawn [levelWidth] px wide ([InkReadMath.TILE] px square, smaller at the right
+     * and bottom edges). Null outside the sheet or when memory runs out.
+     */
+    fun tile(levelWidth: Int, tx: Int, ty: Int): Bitmap? {
+        val levelHeight = InkReadMath.levelHeight(levelWidth, InkReadMath.ratio(document.sourceWidth, document.sourceHeight))
+        val w = InkReadMath.tileSize(tx, levelWidth)
+        val h = InkReadMath.tileSize(ty, levelHeight)
+        if (w <= 0 || h <= 0) return null
+        return try {
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            draw(Canvas(bitmap), inkSheetScale(document, levelWidth), tx.toDouble() * InkReadMath.TILE, ty.toDouble() * InkReadMath.TILE, w, h, cull = true)
+            bitmap
+        } catch (_: OutOfMemoryError) { null }
+    }
 }
 
 /** The power-of-two `inSampleSize` that brings an image of [width] x [height] within [maxSide] pixels on its longest side and [maxBytes] of ARGB_8888. */
