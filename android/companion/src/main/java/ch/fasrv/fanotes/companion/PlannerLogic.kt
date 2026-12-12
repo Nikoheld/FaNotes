@@ -191,32 +191,6 @@ fun lessonFocus(lessons: List<AgendaEntry>, clock: Int): LessonFocus? {
     return null
 }
 
-/** Counts for the week hero. [lessons] includes cancelled ones, as the mockup does ("34 Lektionen, 2 fallen aus"). */
-data class WeekCounts(val lessons: Int, val cancelled: Int, val substitutions: Int, val changed: Int, val exams: Int, val tasks: Int, val schoolDaysLeft: Int)
-
-fun weekCounts(agenda: Map<LocalDate, List<AgendaEntry>>, today: LocalDate): WeekCounts {
-    var lessons = 0; var cancelled = 0; var subs = 0; var changed = 0; var exams = 0; var tasks = 0; var left = 0
-    agenda.forEach { (day, entries) ->
-        val l = lessonsOf(entries)
-        lessons += l.size
-        l.forEach { entry ->
-            when (lessonChange(entry)) {
-                SegmentChange.Cancelled -> cancelled++
-                SegmentChange.Substitution -> subs++
-                SegmentChange.Changed -> changed++
-                SegmentChange.None -> Unit
-            }
-        }
-        exams += entries.count { it.kind == AgendaKind.Exam }
-        tasks += entries.count { it.kind == AgendaKind.Task && it.task?.done != true }
-        if (day > today && day.dayOfWeek.value < 6 && l.isNotEmpty()) left++
-    }
-    return WeekCounts(lessons, cancelled, subs, changed, exams, tasks, left)
-}
-
-/** Open tasks due on [day]. */
-fun openTasksDue(entries: List<AgendaEntry>): Int = entries.count { it.kind == AgendaKind.Task && it.task?.done != true }
-
 /** Open tasks and exams of the days, the number the "Fristen" filter shows. */
 fun deadlineCount(agenda: Map<LocalDate, List<AgendaEntry>>): Int =
     agenda.values.sumOf { day -> day.count { it.kind == AgendaKind.Exam || (it.kind == AgendaKind.Task && it.task?.done != true) } }

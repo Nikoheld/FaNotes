@@ -41,77 +41,12 @@ import ch.fasrv.fanotes.schulnetz.*
 import java.time.LocalDate
 
 /*
- * Planer, Tag: the hero of the day, lesson cards on a time column, the free-period and now lines.
+ * Planer, Tag: lesson cards on a time column (the running or next one raised), the free-period and now lines.
  * Spec: docs/redesign-2026-12/tabs/sheet-planer-tag.png (callouts 3 to 6).
  */
 
 private val TimeColumn = 46.dp
 private val CardShape = RoundedCornerShape(18.dp)
-
-/** Soft count chips of a day or week, wrapped so they never clip. */
-@Composable
-internal fun SummaryChips(chips: List<Pair<String, KitTone>>, modifier: Modifier = Modifier) {
-    if (chips.isEmpty()) return
-    FlowRow(modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // A pale underlay keeps accent chips visible on the accent-soft hero.
-        chips.forEach { (text, tone) -> Box(Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f), CircleShape)) { KitChip(text, tone, ChipStyle.Soft) } }
-    }
-}
-
-/** The day's hero: label, countdown chip, the day band, its footer and the counted changes. Lighter on other days (no countdown). */
-@Composable
-internal fun DayHero(model: CompanionModel, day: LocalDate, today: LocalDate, lessons: List<AgendaEntry>, dayEntries: List<AgendaEntry>, clock: Int, focus: LessonFocus?, onLesson: (AgendaEntry) -> Unit) {
-    val isToday = day == today
-    val aliases = model.desk.courseAliases
-    val band = remember(lessons, if (isToday) clock else -1, focus?.key, aliases) { dayBandModel(lessons, if (isToday) clock else -1, focus?.key) { courseAlias(it.title, aliases) } }
-    val chips = remember(lessons, dayEntries) {
-        val changes = dayChanges(lessons)
-        val subs = changes.count { it.change == SegmentChange.Substitution }
-        val cancelled = changes.count { it.change == SegmentChange.Cancelled }
-        val changed = changes.count { it.change == SegmentChange.Changed }
-        val exams = dayEntries.count { it.kind == AgendaKind.Exam }
-        val tasks = openTasksDue(dayEntries)
-        buildList {
-            if (subs > 0) add(tp(R.plurals.plan_chip_substitutions, subs, subs) to KitTone.Warning)
-            if (cancelled > 0) add(tp(R.plurals.plan_chip_cancelled, cancelled, cancelled) to KitTone.Danger)
-            if (changed > 0) add(tp(R.plurals.plan_chip_changed, changed, changed) to KitTone.Warning)
-            if (exams > 0) add(tp(R.plurals.plan_chip_exams, exams, exams) to KitTone.Warning)
-            if (tasks > 0) add(tp(R.plurals.plan_chip_tasks_due, tasks, tasks) to KitTone.Accent)
-        }
-    }
-    val countdown = focus?.takeIf { isToday }?.let {
-        when {
-            it.running -> t(R.string.plan_lesson_running, it.number, it.minutes)
-            it.minutes < 60 -> t(R.string.plan_lesson_in, it.number, it.minutes)
-            else -> t(R.string.plan_lesson_in_hours, it.number, (it.minutes + 30) / 60)
-        }
-    }
-    val label = if (isToday) t(R.string.plan_hero_today, formatSchoolDate(day, "EEEE")) else dateLabel(day)
-    val stacked = LocalDensity.current.fontScale > 1.15f
-    HeroCard {
-        HeroLabel(label, if (isToday && focus != null) HeroLead.Live else HeroLead.None, Modifier.semantics { heading() },
-            trailing = if (countdown != null && !stacked) ({ KitChip(countdown) }) else null)
-        if (countdown != null && stacked) KitChip(countdown, modifier = Modifier.padding(top = 4.dp))
-        if (band.segments.isNotEmpty()) {
-            val byKey = remember(lessons) { lessons.associateBy { it.key } }
-            KitDayBand(band, Modifier.padding(top = 12.dp)) { index -> byKey[band.segments[index].key]?.let(onLesson) }
-            if (band.end.isNotBlank()) {
-                val span = band.segments.first().start + "–" + band.end
-                val left = boldParts(tp(R.plurals.plan_lessons_span, band.segments.size, band.segments.size, span), band.segments.size.toString(), span)
-                val right = boldParts(t(R.string.hero_school_ends, band.end), band.end)
-                // Large text: one line each, so the times are never cut off.
-                if (stacked) { BandFooter(left, AnnotatedString("")); BandFooter(right, AnnotatedString(""), Modifier.padding(top = 0.dp)) } else BandFooter(left, right)
-            }
-        }
-        SummaryChips(chips)
-    }
-}
-
-/** A quiet date heading for a day without lessons or in the compact layout. */
-@Composable
-internal fun DayHeading(day: LocalDate, modifier: Modifier = Modifier) {
-    Text(dateLabel(day), style = MaterialTheme.typography.titleMedium, modifier = modifier.padding(top = 12.dp, bottom = 6.dp).semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
 
 /** Red diagonal hatching of a cancelled lesson. */
 internal fun Modifier.hatchedBackground(color: Color): Modifier = drawBehind {

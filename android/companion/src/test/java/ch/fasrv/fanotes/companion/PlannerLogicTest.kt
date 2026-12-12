@@ -173,16 +173,9 @@ class PlannerLogicTest {
         assertNull(lessonFocus(tuesday, 15 * 60))
     }
 
-    @Test fun weekCountsAndSchoolDaysLeft() {
-        val thursday = listOf(lesson("07:45", "08:30", "Deutsch", d = day.plusDays(2)))
+    @Test fun deadlinesCountOpenTasksAndExams() {
         val exam = AgendaEntry("exam", "Chemie", AgendaKind.Exam, day.plusDays(3), "08:35", "09:20")
-        val agenda = mapOf(day.minusDays(1) to listOf(lesson("07:45", "08:30", "Deutsch", d = day.minusDays(1))), day to tuesday + task("a") + task("b", done = true),
-            day.plusDays(2) to thursday, day.plusDays(3) to listOf(exam), day.plusDays(5) to listOf(lesson("08:00", "08:45", "Sport", d = day.plusDays(5))))
-        val c = weekCounts(agenda, day)
-        assertEquals(1 + 7 + 1 + 1, c.lessons)
-        assertEquals(1, c.cancelled); assertEquals(1, c.substitutions); assertEquals(1, c.exams); assertEquals(1, c.tasks)
-        // After Tuesday: Thursday has lessons; Friday only an exam; Saturday is not a school day.
-        assertEquals(1, c.schoolDaysLeft)
+        val agenda = mapOf(day to tuesday + task("a") + task("b", done = true), day.plusDays(3) to listOf(exam))
         assertEquals(2, deadlineCount(agenda))
     }
 
