@@ -3,7 +3,12 @@ import { VERSION_PATTERN, compareSemanticVersions, releaseVisibleOnChannel } fro
 
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/Nikoheld/FaNotes/releases'
 const GITHUB_REPOSITORY = 'Nikoheld/FaNotes'
-const CACHE_MS = 10 * 60 * 1000
+// The updater's release list comes from here, so a new release must show up soon. GitHub allows 60 anonymous
+// requests per hour: the list every 2 minutes and /latest every 10 stay at 36.
+const CACHE_MS = 2 * 60 * 1000
+const LATEST_MS = 10 * 60 * 1000
+// While GitHub fails, the last list is still good for this long.
+const KEEP_MS = 10 * 60 * 1000
 const FAILURE_MS = 60 * 1000
 const FILE_NAME_PATTERN = /^[\w.+-]{1,180}$/u
 const PACKAGE_FILE = Object.freeze({
@@ -14,6 +19,7 @@ const PACKAGE_FILE = Object.freeze({
 })
 
 let cachedReleases = null
+let cachedLatest = null
 let lastFailure = null
 // One lookup at a time: when the cache runs out, every download and feed request used to start its own two GitHub calls.
 let inflight = null
@@ -56,9 +62,14 @@ export const loadGithubReleases = async () => {
   const now = Date.now()
   if (cachedReleases && now - cachedReleases.at < CACHE_MS) return cachedReleases.releases
   // After a failed lookup, fail fast for a minute so downloads use the NAS fallback instead of waiting up to 12 s each.
-  if (lastFailure && now - lastFailure.at < FAILURE_MS) throw lastFailure.error
+  if (lastFailure && now - lastFailure.at < FAILURE_MS) return lastGood(now, lastFailure.error)
   inflight ??= fetchGithubReleases(now).finally(() => { inflight = null })
   return inflight
+}
+
+const lastGood = (now, error) => {
+  if (cachedReleases && now - cachedReleases.at < KEEP_MS) return cachedReleases.releases
+  throw error
 }
 
 const fetchGithubReleases = async (now) => {
@@ -74,21 +85,24 @@ const fetchGithubReleases = async (now) => {
     if (!listResponse.ok) throw new Error(`GitHub antwortet mit HTTP ${listResponse.status}.`)
     const listed = await listResponse.json()
     const releases = Array.isArray(listed) ? listed.slice() : []
-    try {
-      const latestResponse = await fetch(`${GITHUB_API_RELEASES}/latest`, { headers, signal: controller.signal })
-      if (latestResponse.ok) {
-        const latest = await latestResponse.json()
-        if (latest && typeof latest === 'object' && !Array.isArray(latest)) releases.push(latest)
+    if (!cachedLatest || now - cachedLatest.at >= LATEST_MS) {
+      try {
+        const latestResponse = await fetch(`${GITHUB_API_RELEASES}/latest`, { headers, signal: controller.signal })
+        if (latestResponse.ok) {
+          const latest = await latestResponse.json()
+          if (latest && typeof latest === 'object' && !Array.isArray(latest)) cachedLatest = { at: now, latest }
+        }
+      } catch {
+        // The first page still contains Stable when few prereleases were published.
       }
-    } catch {
-      // The first page still contains Stable when few prereleases were published.
     }
+    if (cachedLatest) releases.push(cachedLatest.latest)
     cachedReleases = { at: now, releases }
     lastFailure = null
     return releases
   } catch (error) {
     lastFailure = { at: now, error }
-    throw error
+    return lastGood(now, error)
   } finally {
     clearTimeout(timer)
   }
