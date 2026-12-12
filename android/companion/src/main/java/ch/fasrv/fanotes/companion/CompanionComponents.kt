@@ -461,15 +461,24 @@ fun SheetTitle(title: String, onClose: () -> Unit) {
 }
 
 /**
- * Keeps a scrolling sheet body from handing leftover scroll to the sheet. Material's sheet takes whatever the content cannot
- * use at its top edge and settles on it, so a quick fling that runs into the top closed the sheet. Content now stops at its
- * edge; the sheet is still dragged by its handle and header, tapped outside, the close button or Back.
+ * Keeps scrolling inside a sheet from closing it. Material's sheet takes the downward scroll and fling its content cannot use
+ * and settles on it, so a quick fling that ran into the top closed the sheet. Once the content has scrolled, it stops at its
+ * edge instead. A sheet whose content has not scrolled (a short one, or one just opened) can still be swiped away anywhere;
+ * the handle, a tap outside, the close button and Back always work.
  */
-fun Modifier.sheetScrollGuard(): Modifier = nestedScroll(SheetScrollGuard)
+@Composable
+fun Modifier.sheetScrollGuard(): Modifier = nestedScroll(remember { SheetScrollGuard() })
 
-private object SheetScrollGuard : NestedScrollConnection {
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = if (available.y > 0f) Offset(0f, available.y) else Offset.Zero
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+private class SheetScrollGuard : NestedScrollConnection {
+    private var scrolled = false
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (consumed.y != 0f) scrolled = true
+        return if (scrolled && available.y > 0f) Offset(0f, available.y) else Offset.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        if (scrolled && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
 }
 
 /** Bottom sheet frame shared by every sheet: raised surface, generous radius, keyboard-safe. */

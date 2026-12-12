@@ -56,11 +56,11 @@ class SheetFastScrollTest {
         }
     }
 
-    private fun show(guard: Boolean) {
+    private fun show(guard: Boolean, lines: Int = 60) {
         rule.setContent {
             Box(Modifier.nestedScroll(sheetStandIn)) {
                 Column(Modifier.fillMaxWidth().height(400.dp).then(if (guard) Modifier.sheetScrollGuard() else Modifier)) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).testTag("body")) { repeat(60) { Text("Line $it", Modifier.fillMaxWidth().height(48.dp)) } }
+                    Column(Modifier.verticalScroll(rememberScrollState()).testTag("body")) { repeat(lines) { Text("Line $it", Modifier.fillMaxWidth().height(48.dp)) } }
                 }
             }
         }
@@ -68,11 +68,9 @@ class SheetFastScrollTest {
     }
 
     private fun fast() {
-        rule.onNodeWithTag("body").performTouchInput { swipeDown(durationMillis = 40) }   // at the top already
-        rule.waitForIdle()
         repeat(2) { rule.onNodeWithTag("body").performTouchInput { swipeUp(durationMillis = 40) }; rule.waitForIdle() }
-        rule.onNodeWithTag("body").performTouchInput { swipeDown(durationMillis = 40) }   // mid-content, runs into the top
-        rule.waitForIdle()
+        // Mid-content into the top, and on at the top.
+        repeat(3) { rule.onNodeWithTag("body").performTouchInput { swipeDown(durationMillis = 40) }; rule.waitForIdle() }
         repeat(4) { rule.onNodeWithTag("body").performTouchInput { swipeUp(durationMillis = 40) }; rule.waitForIdle() }   // into the bottom
     }
 
@@ -86,6 +84,22 @@ class SheetFastScrollTest {
         show(guard = true); fast()
         assertEquals(0f, downScroll, 0f)
         assertEquals(0f, downFling, 0f)
+    }
+
+    /** A sheet that has not scrolled is still swiped away anywhere: the sheet gets the whole drag. */
+    @Test fun contentThatHasNotScrolledStillMovesTheSheet() {
+        show(guard = true)
+        rule.onNodeWithTag("body").performTouchInput { swipeDown(durationMillis = 200) }
+        rule.waitForIdle()
+        assertTrue("scroll $downScroll", downScroll > 0f)
+    }
+
+    @Test fun contentTooShortToScrollStillMovesTheSheet() {
+        show(guard = true, lines = 3)
+        repeat(2) { rule.onNodeWithTag("body").performTouchInput { swipeUp(durationMillis = 40) }; rule.waitForIdle() }
+        rule.onNodeWithTag("body").performTouchInput { swipeDown(durationMillis = 200) }
+        rule.waitForIdle()
+        assertTrue("scroll $downScroll", downScroll > 0f)
     }
 
     @Test fun anUpwardFlingStillReachesTheSheet() {
