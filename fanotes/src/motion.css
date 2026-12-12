@@ -56,9 +56,13 @@
 :root.motion-off *, :root.motion-off *::before, :root.motion-off *::after { animation-duration: .001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 
 /* A 0.001 ms duration still starts one transition per changed property on every element. A long PDF has thousands of
-   page boxes that all change on a zoom step, which froze the view for a moment: its pages and rail take none. The
-   writing mode's pages likewise: every keystroke moves the words after the caret, ~15 transitions per key. */
+   page boxes that all change on a zoom step, which froze the view for a moment: its pages and rail take none. */
 @media (prefers-reduced-motion: reduce) {
-  .pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar *, .wm-pages * { transition-property: none !important; }
+  .pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar * { transition-property: none !important; }
 }
-:root.motion-off :is(.pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar *, .wm-pages *) { transition-property: none !important; }
+:root.motion-off :is(.pdf-note-pages, .pdf-note-pages *, .pdf-note-sidebar *) { transition-property: none !important; }
+/* The writing mode's pages likewise: every keystroke moves the words after the caret, ~15 transitions per key. */
+@media (prefers-reduced-motion: reduce) {
+  .wm-pages * { transition-property: none !important; }
+}
+:root.motion-off .wm-pages * { transition-property: none !important; }
