@@ -13,6 +13,10 @@ on:
       - 'fanotes/src/lib/wordEditing.ts'
       - 'fanotes/src/lib/inkMarkers.ts'
       - 'fanotes/scripts/check-editor-ink-marker.mjs'
+      - 'fanotes/src/lib/outsideText.ts'
+      - 'fanotes/src/lib/textReplacement.ts'
+      - 'fanotes/src/lib/aiActions/diff.ts'
+      - 'fanotes/scripts/check-editor-outside-text.mjs'
       - 'fanotes/scripts/lib/vite-no-watch.mjs'
       - 'fanotes/src/lib/htmlToMarkdown.ts'
       - 'fanotes/src/lib/cmLinkOpening.ts'
@@ -112,6 +116,11 @@ jobs:
       - name: Dead keys and IME composition (list starts, table cell, next to the ink anchor)
         timeout-minutes: 3
         run: node scripts/check-editor-ime.mjs
+      - name: Text from outside while typing (caret, selection, undo, IME, late echoes of the app) and random texts
+        timeout-minutes: 3
+        run: |
+          node scripts/check-editor-outside-text.mjs
+          for seed in 5 31 87; do OUTSIDE_FUZZ_SEED=$seed FANOTES_SKIP_BROWSER=1 node scripts/check-editor-outside-text.mjs; done
       - name: Selection drag auto-scroll stops after every pointer is released
         timeout-minutes: 3
         run: node scripts/check-editor-drag-scroll.mjs

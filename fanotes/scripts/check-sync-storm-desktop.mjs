@@ -1,11 +1,12 @@
 // The production 409 storm in the real desktop app: a note is open in pen mode on this computer (its .famd is
-// "busy" for the sync engine) while another device of the same account draws on it. Every ink save here starts a
-// cycle; the old engine sent the same upload from the same stale base on every one of them and got 409 each time.
+// "busy" for the sync engine) while another device of the same account draws on it. A cycle runs after every stroke;
+// the old engine sent the same upload from the same stale base on every one of them and got 409 each time.
 //
 // Runs Electron under Xvfb (playwright-core over CDP, temp profile, synthetic vault) against fanotes-site/server.mjs
 // on a spare local port with temp data; the second device is the same engine (src/lib/sync/engine.ts) in this
 // process. The production server is never contacted. The refused uploads are counted from the local server's own
 // request log (the same journal lines as in production, with the anonymised file key).
+//   STORM_SECONDS=90  how long the note stays open
 //   STORM_BASELINE=1  only report the counts (for a run against an older build), do not assert.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import assert from 'node:assert/strict'
@@ -98,7 +99,7 @@ try {
   await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
   await page.keyboard.press('Control+,')
   await page.waitForSelector('.settings-nav', { timeout: 15_000 })
-  await page.locator('.settings-nav button[aria-label="Sync"]').first().click()
+  await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
   await page.locator('.sync-mode-switch button', { hasText: 'Anmelden' }).click()
   const form = page.locator('form.sync-form').first()
@@ -153,12 +154,15 @@ try {
     fs.writeFileSync(path.join(process.env.STORM_SHOTS, 'remote.famd'), tabletFiles.get('Heft.famd').bytes)
   }
 
-  // The desktop keeps drawing with the note open: every ink save starts a sync cycle 2.5 s later.
+  // The desktop keeps drawing with the note open. An ink save does not start a cycle by itself any more (the next one is
+  // the 60 s round); the window getting the focus does, so that many cycles meet the open note.
   const mark = serverLines().length
   const started = Date.now()
   while (Date.now() - started < OPEN_SECONDS * 1000) {
     await draw()
-    await sleep(5000)
+    await sleep(2500)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await sleep(2500)
   }
   await sleep(4000)
   const refusedWhileOpen = refusedUploads(mark)
@@ -179,7 +183,7 @@ try {
   await sleep(6000)
   await page.keyboard.press('Control+,')
   await page.waitForSelector('.settings-nav', { timeout: 15_000 })
-  await page.locator('.settings-nav button[aria-label="Sync"]').first().click()
+  await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
   await sleep(8000)
   await tabletSync()
@@ -194,6 +198,7 @@ try {
   report.strokesOnTablet = tabletFinal.length
   console.log(`sync storm (desktop): ${JSON.stringify(report)}`)
   if (!baseline) {
+    assert.ok(report.cyclesWhileOpen >= Math.floor(OPEN_SECONDS / 10), `cycles ran while the note was open (got ${report.cyclesWhileOpen})`)
     assert.ok(report.refusedWhileOpen <= 1, `at most one refused upload while the note is open (got ${report.refusedWhileOpen})`)
     assert.ok(report.refusedAfterClose <= 1, `at most one refused upload when it is closed (got ${report.refusedAfterClose})`)
     assert.ok(report.tabletStrokeOnDesktop, 'the tablet stroke reaches the desktop')

@@ -51,7 +51,7 @@ const diffTokens = (a: readonly string[], b: readonly string[]): Op[] => {
 }
 
 /** Line diff first (cheap, keeps unchanged paragraphs out of the word diff), then words inside changed blocks. */
-const diffOps = (before: string, after: string): Op[] => {
+export const diffOps = (before: string, after: string): Op[] => {
   const lineOps = diffTokens(splitLines(before), splitLines(after))
   const out: Op[] = []
   let index = 0
