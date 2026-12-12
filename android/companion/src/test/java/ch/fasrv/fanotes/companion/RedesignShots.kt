@@ -45,8 +45,8 @@ abstract class RedesignShotBase(private val suffix: String) {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    /** Renders the app after [setup]; [fontScale] 1.3 checks large text, [odd] uses the demo week with odd times (see [DemoWeek]). */
-    protected fun shot(name: String, dark: Boolean, fontScale: Float = 1f, odd: Boolean = false, setup: (CompanionModel) -> Unit) {
+    /** Renders the app after [setup]; [fontScale] 1.3 checks large text, [odd] uses the demo week with odd times (see [DemoWeek]); [act] taps or types before the picture. */
+    protected fun shot(name: String, dark: Boolean, fontScale: Float = 1f, odd: Boolean = false, act: () -> Unit = {}, setup: (CompanionModel) -> Unit) {
         val model = DemoWeek.buildModel(ApplicationProvider.getApplicationContext(), odd)
         model.lastSyncOk = System.currentTimeMillis() - 7 * 60_000L
         setup(model)
@@ -62,7 +62,8 @@ abstract class RedesignShotBase(private val suffix: String) {
         repeat(60) { rule.mainClock.advanceTimeByFrame(); idle(); Thread.sleep(5) }
         // The synthetic library has no server behind it; its failed reload must not put a banner into the shot.
         model.loadError = null
-        repeat(10) { rule.mainClock.advanceTimeByFrame(); idle() }
+        act()
+        repeat(30) { rule.mainClock.advanceTimeByFrame(); idle() }
         val bitmap = rule.onRoot().captureToImage().asAndroidBitmap()
         File(out).mkdirs()
         val large = if (fontScale > 1f) "-large" else ""

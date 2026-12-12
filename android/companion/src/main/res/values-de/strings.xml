@@ -384,7 +384,7 @@
     <string name="name">Name</string>
     <string name="navigation">Navigation</string>
     <string name="navigation_bar">Navigationsleiste</string>
-    <string name="needed_next_half_mark">Als Nächstes nötig: %1$s · halbe Note %2$s</string>
+    <string name="needed_at_least">Du brauchst mindestens eine %1$s</string>
     <string name="new_event">Neuer Termin</string>
     <string name="new_folder">Neuer Ordner</string>
     <string name="new_grades_arrive_instantly_no_background_check">Neue Noten kommen sofort. Keine Hintergrundprüfung, solange Push funktioniert.</string>
@@ -399,7 +399,7 @@
     <string name="next_pdf_page">Nächste PDF-Seite</string>
     <string name="next_scheduled_check">Nächste geplante Kontrolle</string>
     <string name="next_week">Nächste Woche</string>
-    <string name="next_weight">Nächstes Gewicht</string>
+    <string name="next_weight">Gewicht des Tests</string>
     <string name="no_absences_to_show">Keine Absenzen</string>
     <string name="no_bundled_celebrity_for_this_age">Für dieses Alter ist niemand hinterlegt.</string>
     <string name="no_commitments">Keine Termine</string>
@@ -1357,6 +1357,8 @@
     <string name="grades_collective_sub">Teilprüfungen zu einer Note</string>
     <string name="grades_whatif_sub">Lokal, deine Schuldaten bleiben gleich</string>
     <string name="grades_calc_sub">Anderer Wunschschnitt oder Gewicht</string>
+    <string name="grades_calc_weight">im nächsten Test mit Gewicht %1$s</string>
+    <string name="grades_calc_half">Mit einer %1$s kommst du auf %2$s.</string>
     <string name="grades_add_short">Neu</string>
     <string name="abs_hero_label">Absenzpunkte · %1$s</string>
     <string name="abs_semester">%1$d. Semester</string>

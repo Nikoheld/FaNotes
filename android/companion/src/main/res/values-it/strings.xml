@@ -386,7 +386,7 @@
     <string name="name">Nome</string>
     <string name="navigation">Navigazione</string>
     <string name="navigation_bar">Barra di navigazione</string>
-    <string name="needed_next_half_mark">Prossimo necessario: %1$s · mezzo voto %2$s</string>
+    <string name="needed_at_least">Ti serve almeno %1$s</string>
     <string name="new_event">Nuovo appuntamento</string>
     <string name="new_folder">Nuova cartella</string>
     <string name="new_grades_arrive_instantly_no_background_check">I nuovi voti arrivano subito. Nessun controllo in background finché il push funziona.</string>
@@ -401,7 +401,7 @@
     <string name="next_pdf_page">Pagina PDF successiva</string>
     <string name="next_scheduled_check">Prossimo controllo pianificato</string>
     <string name="next_week">Settimana prossima</string>
-    <string name="next_weight">Peso successivo</string>
+    <string name="next_weight">Peso del test</string>
     <string name="no_absences_to_show">Nessuna assenza</string>
     <string name="no_bundled_celebrity_for_this_age">Nessuno registrato per questa età.</string>
     <string name="no_commitments">Nessun appuntamento</string>
@@ -1390,6 +1390,8 @@
     <string name="grades_collective_sub">Verifiche parziali in un voto</string>
     <string name="grades_whatif_sub">Locale, i dati scolastici restano invariati</string>
     <string name="grades_calc_sub">Altra media desiderata o altro peso</string>
+    <string name="grades_calc_weight">nel prossimo test, peso %1$s</string>
+    <string name="grades_calc_half">Con %1$s arrivi a %2$s.</string>
     <string name="grades_add_short">Nuovo</string>
     <string name="abs_hero_label">Punti d’assenza · %1$s</string>
     <string name="abs_semester">Semestre %1$d</string>
