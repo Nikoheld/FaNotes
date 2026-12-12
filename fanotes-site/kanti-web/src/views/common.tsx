@@ -85,7 +85,7 @@ export const EntryDetails = ({ entry, t, language, onDone }: { entry: Entry; t: 
     <p className="details-kind">{kindLabel(entry, t)}</p>
     <h3 className={entry.cancelled ? 'struck' : ''}>{entry.title}</h3>
     <dl>
-      <dt>{t.date}</dt><dd>{dateLabel(entry.day, language, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</dd>
+      <dt>{t.date}</dt><dd>{dateLabel(entry.firstDay || entry.day, language, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}{entry.lastDay ? ` – ${dateLabel(entry.lastDay, language, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}` : ''}</dd>
       <dt>{t.time}</dt><dd className="tabular">{entry.start ? `${entry.start}${entry.end ? `–${entry.end}` : ''}` : t.allDay}</dd>
       {entry.room ? <><dt>{t.room}</dt><dd>{entry.room}</dd></> : null}
       {entry.teachers.length ? <><dt>{t.teachers}</dt><dd>{entry.teachers.join(', ')}</dd></> : null}
