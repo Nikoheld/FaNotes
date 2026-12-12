@@ -20,8 +20,8 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import {
-  NO_REAL_SYNC_HOST, captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
-  describeApp, root, routeSyncTo, sleep, startSite, startSyncFront, stop, until, waitPdfRendered,
+  captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
+  describeApp, root, sleep, startSite, startSyncFront, stop, until, waitPdfRendered,
 } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
@@ -49,14 +49,14 @@ const section = (name, run) => sections.push({ name, run })
 
 /** Runs `body` with a fresh app on a fresh profile and always cleans up. */
 const withApp = async (profile, body, { site = null } = {}) => {
-  const app = launch(profile, site ? [NO_REAL_SYNC_HOST] : [])
+  const net = site ? await startSyncFront(site, profile.temporary) : null
+  const app = launch(profile, net?.args)
   let browser = null
   let page = null
   try {
     const connected = await connect(app)
     page = connected.page
     browser = connected.browser
-    if (site) await routeSyncTo(connected.page, site)
     await dismissNotices(connected.page)
     await body(connected.page, app)
     // Settings and the session are written with a short delay: let them land before the app is stopped.
@@ -66,6 +66,7 @@ const withApp = async (profile, body, { site = null } = {}) => {
     throw error
   } finally {
     await stop(app, browser)
+    await net?.stop()
   }
 }
 
@@ -674,8 +675,10 @@ const accountForm = (page, mode, name, password, repeat = password) => (async ()
   if (mode === 'register') await form.locator('input[type=password]').nth(1).fill(repeat)
   await form.locator('button[type=submit]').click()
 })()
-const syncNotice = (page) => page.locator('.backup-notice').first().innerText().catch(() => '')
-const signedInAs = (page) => page.locator('#settings-sync-account .sync-account-name').first().innerText().catch(() => null)
+/** The text that is there now, else null. A locator would wait 30 s for a notice or a name that is rightly missing. */
+const textNow = (page, selector) => page.evaluate((query) => document.querySelector(query)?.innerText ?? null, selector).catch(() => null)
+const syncNotice = async (page) => await textNow(page, '.backup-notice') ?? ''
+const signedInAs = (page) => textNow(page, '#settings-sync-account .sync-account-name')
 /** Every file below `directory` that contains `needle` (as UTF-8 text). */
 const filesContaining = (directory, needle) => {
   const hits = []
@@ -718,7 +721,7 @@ section('account', async () => {
       // Cloud sync is off for new accounts; switch it on and push the note.
       await page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').click()
       await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
-      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await page.locator('.sync-status-card').innerText().catch(() => '')), 'usage shows a file', 60_000))
+      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'usage shows a file', 60_000))
       ok('the server holds only ciphertext of the note', filesContaining(site.data, 'Von Gerät A').length === 0 && filesContaining(site.data, 'Geteilt').length === 0)
     }, { site })
 
@@ -790,11 +793,12 @@ section('share', async () => {
     /** Waits until alice's open dialog shows exactly one entry in this state. Nobody touches alice's app meanwhile. */
     const aliceSees = (pattern, timeout = 10_000) => waitFor(async () => { const rows = await aliceRows(); return rows.length === 1 && pattern.test(rows[0].state) }, `alice sees ${pattern}`, timeout)
     const aliceButton = (label) => pageA.locator('.share-user-list li button', { hasText: label }).first()
-    const requests = async () => {
-      const head = pageB.locator('.shared-with-me__head').first()
-      if (await head.count() && (await head.getAttribute('aria-expanded')) !== 'true') await head.click()
-      return pageB.locator('.shared-with-me__request').allInnerTexts()
-    }
+    // Read in one step: the panel goes away with its last request, and a locator would then wait for it.
+    const requests = () => pageB.evaluate(() => {
+      const head = document.querySelector('.shared-with-me__head')
+      if (head && head.getAttribute('aria-expanded') !== 'true') head.click()
+      return [...document.querySelectorAll('.shared-with-me__request')].map((node) => node.querySelector('span')?.textContent ?? '')
+    })
     const bobHas = (name, timeout = 20_000) => waitFor(async () => { const list = await requests(); return list.length === 1 && list[0].includes(name) }, `bob sees the request for ${name}`, timeout)
     const bobClicks = (label) => pageB.locator('.shared-with-me__request button', { hasText: label }).first().click()
     const bobFiles = (name) => filesContaining(bob.vault, `Text von ${name}`).map((file) => path.relative(bob.vault, file))
@@ -919,7 +923,7 @@ section('attachments', async () => {
       await syncOverview(page)
       await toggle(page, 'Notizen in der Cloud synchronisieren').click()
       await syncNow(page)
-      await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await page.locator('.sync-status-card').innerText().catch(() => '')), 'uploaded', 60_000)
+      await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'uploaded', 60_000)
     }, { site })
     await withApp(second, async (page) => {
       await openSync(page)
