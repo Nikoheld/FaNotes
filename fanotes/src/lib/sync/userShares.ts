@@ -71,6 +71,8 @@ export type UserShareHooks = {
 const LOCAL_DEBOUNCE_MS = 1_500
 const SAFETY_REFRESH_MS = 90_000
 const RECONNECT_MIN_MS = 1_000
+/** The server's keep-alive comes every 30 s (20 s on older servers). */
+const STREAM_SILENCE_MS = 100_000
 const RECONNECT_MAX_MS = 30_000
 /** The per-file share limit when the server does not say (older servers): 50 MiB. */
 const DEFAULT_SHARE_MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -116,6 +118,19 @@ export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavai
 
 type Opened = { view: UserShareView; keys: SyncKeys; title: ShareTitle | null; raw: UserShareIncoming | UserShareOutgoing }
 
+/** The next piece of the stream, or an error when nothing at all came for `ms`. */
+const readWithin = async (reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) => {
+  let timer = 0
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => { timer = window.setTimeout(() => reject(new Error('The push channel went silent.')), ms) }),
+    ])
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 export class UserShareManager {
   private host: SyncHostApi | null = null
   private hooks: UserShareHooks = {}
@@ -132,6 +147,8 @@ export class UserShareManager {
   private removeOnline: (() => void) | null = null
   private abort: AbortController | null = null
   private reconnect = RECONNECT_MIN_MS
+  /** Starting the shares failed (offline at the start, for example): tried again by the safety timer. */
+  private startFailed = false
   private reconnectTimer: number | null = null
   private safetyTimer: number | null = null
   private localTimer: number | null = null
@@ -247,6 +264,7 @@ export class UserShareManager {
   private async begin() {
     if (!this.host || this.disposed) return
     const generation = ++this.generation
+    this.startFailed = false
     await this.end(false)
     this.generation = generation
     const session = this.engine.getSession()
@@ -257,7 +275,9 @@ export class UserShareManager {
       this.session = session
       this.identity = identity
       if (!identity) {
+        // No username, so no shares. The channel still says when another device of this account changed the vault.
         this.set({ ready: false, shares: [], blocked: [], error: null })
+        this.connect()
         return
       }
       const vaultId = await this.host.vaultId()
@@ -271,7 +291,13 @@ export class UserShareManager {
       this.connect()
       this.armSafetyTimer()
     } catch (error) {
-      if (generation === this.generation) this.set({ error: error instanceof Error ? error.message : 'Freigaben konnten nicht gestartet werden.' })
+      if (generation !== this.generation) return
+      this.set({ error: error instanceof Error ? error.message : 'Freigaben konnten nicht gestartet werden.' })
+      // Not a reason to miss what the account's other devices do. The shares are tried again with the safety timer.
+      this.session = session
+      this.startFailed = true
+      this.connect()
+      this.armSafetyTimer()
     }
   }
 
@@ -326,7 +352,6 @@ export class UserShareManager {
       try {
         const response = await this.api.openEvents(session, controller.signal)
         if (generation !== this.generation) return
-        this.reconnect = RECONNECT_MIN_MS
         this.set({ live: true })
         // Anything that happened while the channel was down is picked up now.
         void this.refresh()
@@ -336,8 +361,11 @@ export class UserShareManager {
         const decoder = new TextDecoder()
         let buffer = ''
         for (;;) {
-          const { done, value } = await reader.read()
+          // The server writes at least every HEARTBEAT: a longer silence is a dead connection (the laptop slept, the
+          // network changed) that would otherwise stay "open" for good while every event is lost.
+          const { done, value } = await readWithin(reader, STREAM_SILENCE_MS)
           if (done) break
+          this.reconnect = RECONNECT_MIN_MS
           buffer += decoder.decode(value, { stream: true })
           let index = buffer.indexOf('\n\n')
           while (index >= 0) {
@@ -352,6 +380,7 @@ export class UserShareManager {
         if (error instanceof SyncApiError && error.unauthorized) { void this.engine.sessionRejected(session); return }
       }
       if (generation !== this.generation || controller.signal.aborted) return
+      controller.abort()
       this.set({ live: false })
       this.reconnectTimer = window.setTimeout(() => { this.reconnectTimer = null; this.connect() }, this.reconnect)
       this.reconnect = Math.min(RECONNECT_MAX_MS, this.reconnect * 2)
@@ -363,7 +392,12 @@ export class UserShareManager {
     const dataText = /^data: (.*)$/mu.exec(block)?.[1]
     let data: { id?: string } | null = null
     try { data = dataText ? JSON.parse(dataText) as { id?: string } : null } catch { data = null }
-    if (type === 'shares') void this.refresh()
+    if (type === 'vault' || type === 'ready') {
+      // `ready` carries the revision too: what happened while the channel was down. A server without it is asked.
+      const revision = (data as { rev?: unknown } | null)?.rev
+      if (typeof revision === 'number') this.engine.remoteChanged(revision)
+      else if (type === 'ready') this.engine.remoteChanged(null)
+    } else if (type === 'shares') void this.refresh()
     else if (type === 'files' && data?.id) void this.syncShare(data.id)
     else if (type === 'live-room' && data?.id) {
       // The room of a note changed (another collaborator started it, or the owner rotated the key after a revoke).
@@ -383,6 +417,7 @@ export class UserShareManager {
     this.safetyTimer = window.setTimeout(() => {
       this.safetyTimer = null
       if (!this.session) return
+      if (this.startFailed) { void this.begin(); return }
       // With the channel open nothing needs polling. Without it, this keeps shares from going stale.
       if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem)) void this.refresh()
       this.armSafetyTimer()

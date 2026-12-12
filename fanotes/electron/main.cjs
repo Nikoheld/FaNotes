@@ -70,6 +70,7 @@ const worksheetDocument = require('./worksheet-document.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
 const { createKeyedQueue } = require('./keyed-queue.cjs')
 const { relocatePath } = require('./relocate-path.cjs')
+const { isListedTreeFile, treeExtension } = require('./tree-files.cjs')
 const { STORY_FOLDER, compareEntries, createTreeReader, entryFromStat } = require('./tree-reader.cjs')
 const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
@@ -725,8 +726,6 @@ const TREE_ASSET_EXTENSIONS = new Set([
   '.webm',
 ])
 const TREE_EXTENSIONS = new Set([...MARKDOWN_EXTENSIONS, ...TREE_ASSET_EXTENSIONS])
-/** Tree files: a known extension, and no Office owner/lock file (`~$Name.docx`, `.~lock.*`). */
-const isListedTreeFile = (name, extension) => (TREE_EXTENSIONS.has(extension) || extension === fanoteLayout.FANOTE_EXTENSION) && !(officeEngines.OFFICE_KINDS[extension] && officeEngines.isOfficeTempName(name))
 // Writing-mode projects: `Name.story/` folders with JSON files inside.
 const STORY_FILE = /^(.+\.story)\/((?:[A-Za-z0-9_-]{1,64}\/){0,3}[A-Za-z0-9_.-]{1,96}\.(?:json|md))$/iu
 const MAX_STORY_FILE_BYTES = 16 * 1024 * 1024
@@ -3671,9 +3670,9 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
       }
       cleaned.children = cleanCachedTreeEntries(entry.children ?? [], expectedPath, depth + 1, state)
     } else {
-      const extension = path.extname(entry.name).slice(1).toLocaleLowerCase('en-US')
-      if (!extension || (!TREE_EXTENSIONS.has(`.${extension}`) && extension !== 'story' && extension !== 'fanote')) throw new Error('Der Dateibaum-Cache enthält einen unbekannten Dateityp.')
-      cleaned.extension = extension
+      const extension = treeExtension(entry.name)
+      if (!isListedTreeFile(entry.name)) throw new Error('Der Dateibaum-Cache enthält einen unbekannten Dateityp.')
+      if (extension) cleaned.extension = extension
       if (entry.archivePath !== undefined) {
         // A note stored in an archive: same folder, same stem, `.fanote` (docs/FANOTE_FORMAT.md 2.7).
         const stem = extension === 'fanote' ? expectedPath : expectedPath.slice(0, expectedPath.length - extension.length - 1)
@@ -5551,9 +5550,10 @@ function registerIpcHandlers() {
         const oldExtension = path.extname(currentName).toLocaleLowerCase('en-US')
         const newExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
         // A typed suffix is an extension only when it is a known one; in "Kapitel 1.2" or "Dr. Meier" the dot belongs to the name.
-        if (!TREE_EXTENSIONS.has(newExtension)) desiredName += oldExtension
+        // A file of a type FaNotes does not know (`Abgabe.zip`) keeps its own.
+        if (newExtension !== oldExtension && !TREE_EXTENSIONS.has(newExtension)) desiredName += oldExtension
         const resultingExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
-        if (!TREE_EXTENSIONS.has(resultingExtension)) throw new Error('Dieser Dateityp wird nicht unterstützt.')
+        if (resultingExtension !== oldExtension && !TREE_EXTENSIONS.has(resultingExtension)) throw new Error('Dieser Dateityp wird nicht unterstützt.')
         // A text note keeps a text extension and a file (PDF, Office, picture, audio) does not become one: `X.md` renamed
         // to `X.docx` is no longer readable as a note, and `X.docx` renamed to `X.md` would be opened and saved as text.
         const textNote = MARKDOWN_EXTENSIONS.has(oldExtension)

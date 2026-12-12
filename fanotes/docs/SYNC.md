@@ -416,7 +416,8 @@ A recipient with 50 pending shares from unknown senders takes no more.
 **Push channel.** `GET /events` is a long-lived `text/event-stream` response (nginx already runs
 `/api/v1/sync/` with `proxy_buffering off` and a 300 s read timeout; the server sends a keep-alive
 comment every 20 s and also sets `X-Accel-Buffering: no`). Events are small hints: `shares` (the list
-changed: created, accepted, permission, revoked, left) and `files` (a share has new revisions). The
+changed: created, accepted, permission, revoked, left), `files` (a share has new revisions) and `vault`
+(`{"rev": N}`: another device of this account changed the vault; see "When a change reaches the other devices"). The
 desktop app keeps it open while it runs and reacts by fetching, so a share, an acceptance, a change or a
 revocation shows up at once; a missed event is repaired by a full listing on reconnect. Up to 4 streams
 per account; a stream ends when its session is signed out. A later live-collaboration feature can use

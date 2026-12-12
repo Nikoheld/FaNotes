@@ -517,8 +517,11 @@ printf '%%PDF-1.4\\n%% fake pdf from soffice with padding to look real enough ..
 {
   const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
   assert.match(main, /\.\.\.Object\.keys\(officeEngines\.OFFICE_KINDS\)/u, 'tree lists every Office format')
-  const treeSources = `${main}\n${fs.readFileSync(path.join(root, 'electron/tree-reader.cjs'), 'utf8')}`
-  assert.equal((treeSources.match(/isListedTreeFile\(/gu) ?? []).length, 4, 'every tree scan uses the temp-file filter')
+  const treeSource = fs.readFileSync(path.join(root, 'electron/tree-reader.cjs'), 'utf8')
+  assert.equal((treeSource.match(/isListedTreeFile\(/gu) ?? []).length, 4, 'every tree scan uses the temp-file filter')
+  const { isListedTreeFile } = await import('../electron/tree-files.cjs').then((module) => module.default ?? module)
+  for (const name of ['~$Aufsatz.docx', '.~lock.Aufsatz.odt#', '~WRL0001.doc', '.versteckt.docx']) assert.equal(isListedTreeFile(name), false, `${name} is not a document`)
+  assert.equal(isListedTreeFile('Aufsatz.docx'), true)
   assert.ok(!/TREE_EXTENSIONS\.has\((?:path\.extname|extensionWithDot)/u.test(main), 'no scan bypasses the filter')
   assert.match(main, /fanotes:import-office-document/u)
   const app = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
