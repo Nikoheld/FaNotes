@@ -15,6 +15,7 @@ import { createServer } from 'vite'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const siteRoot = fileURLToPath(new URL('../../fanotes-site/', import.meta.url))
+const chromiumPath = process.env.FANOTES_CHROMIUM || '/usr/bin/chromium'
 const scratch = process.env.FANOTES_PROFILE_SCRATCH || ''
 const writeScratch = (name, text) => {
   if (scratch) writeFileSync(join(scratch, name), text)
@@ -43,9 +44,13 @@ assert.match(viewerStyle, /data-appearance="light"/u)
 
 const serverSource = readFileSync(join(siteRoot, 'server.mjs'), 'utf8')
 const serviceSource = readFileSync(join(siteRoot, 'deploy', 'fanotes-site.service'), 'utf8')
-const profileRoute = serverSource.indexOf('handleProfileRequest(request, response, url)')
+// The server asks API_HANDLERS in order, before the guard that refuses every write method: the profile route has to be in
+// that list, and the loop has to come first. The real PUT requests below show the same on a running server.
+const apiHandlers = /^const API_HANDLERS = \[\n([\s\S]*?)\n\]$/mu.exec(serverSource)?.[1] ?? ''
+assert.match(apiHandlers, /^ {2}handleProfileRequest,$/mu, 'the profile route must be one of the API handlers')
+const handlerLoop = serverSource.indexOf('for (const handle of API_HANDLERS) if (await handle(request, response, url)) return')
 const getGuard = serverSource.indexOf('Nur GET und HEAD sind erlaubt.')
-assert.ok(profileRoute >= 0 && getGuard >= 0 && profileRoute < getGuard, 'profile route must run before the GET/HEAD guard')
+assert.ok(handlerLoop >= 0 && getGuard >= 0 && handlerLoop < getGuard, 'the API handlers (profile route) must run before the GET/HEAD guard')
 assert.match(serviceSource, /Environment=FANOTES_PROFILE_DIR=\/var\/lib\/fanotes-profiles/u)
 assert.match(serviceSource, /ReadWritePaths=\/var\/lib\/fanotes-profiles/u)
 
@@ -113,6 +118,7 @@ const waitForSite = async () => {
   throw new Error(`profile server did not listen\n${childOutput}`)
 }
 
+class LaunchError extends Error {}
 let chromium = null
 let chromiumProfile = ''
 
@@ -811,25 +817,9 @@ try {
   assert.ok(putStatuses.includes(200), 'the shipped client did not claim a username')
   assert.ok(putStatuses.includes(409), 'a second account was not refused')
   assert.ok(putStatuses.every((status) => status === 200 || status === 409), `local PUT statuses ${putStatuses.join(',')}`)
-  let hostStatus = 'error'
-  let hostError = ''
-  try {
-    const hostResponse = await fetch('https://fanotes.fasrv.ch/api/v1/profile', {
-      method: 'PUT',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schemaVersion: 1, action: 'claim', username: 'ab', ownerId: ownerA }),
-      signal: AbortSignal.timeout(8000),
-    })
-    hostStatus = String(hostResponse.status)
-  } catch (error) {
-    hostError = error instanceof Error ? error.message : String(error)
-  }
   const hostLog = [
     `local-status ${putStatuses[0]}`,
     `local-link ${claimed.link}`,
-    `host-status ${hostStatus}`,
-    'host-link none',
-    `host-error ${hostError}`,
   ].join('\n')
   writeScratch('profile-host.log', `${hostLog}\n`)
   console.log(hostLog)
@@ -896,28 +886,33 @@ function createCdp(socket, errors) {
   }
 }
 
-class LaunchError extends Error {}
-
 async function openViewer(link, expected) {
   const errors = []
   try {
-    const debugPort = 25000 + Math.floor(Math.random() * 10000)
     chromiumProfile = mkdtempSync(join(tmpdir(), 'fanotes-profile-chrome-'))
-    chromium = spawn('/usr/bin/chromium', [
+    chromium = spawn(chromiumPath, [
       '--headless=new',
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
       '--window-size=1280,860',
+      // The page speaks the browser's language; the expectations below are the German ones.
+      '--lang=de-CH',
+      '--accept-lang=de-CH,de',
       `--user-data-dir=${chromiumProfile}`,
-      `--remote-debugging-port=${debugPort}`,
+      '--remote-debugging-port=0',
       'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+      // Its socket directory is made below TMPDIR and has a 108 character limit.
+    ], { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: '/tmp' } })
+    chromium.on('error', () => { /* a missing browser is reported as a failed launch below */ })
+    const portFile = join(chromiumProfile, 'DevToolsActivePort')
     let socket
     const deadline = Date.now() + 20000
     while (Date.now() < deadline) {
-      if (chromium.exitCode !== null) throw new LaunchError(`Chromium exited ${chromium.exitCode}`)
+      if (chromium.pid === undefined) throw new LaunchError(`Chromium is missing (${chromiumPath})`)
+      if (chromium.exitCode !== null || chromium.signalCode !== null) throw new LaunchError(`Chromium exited ${chromium.exitCode ?? chromium.signalCode}`)
       try {
+        const debugPort = Number(readFileSync(portFile, 'utf8').split('\n')[0])
         const pages = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
         const page = pages.find((candidate) => candidate.type === 'page')
         if (page?.webSocketDebuggerUrl) {
@@ -943,6 +938,8 @@ async function openViewer(link, expected) {
     if (error instanceof LaunchError || (error instanceof Error && /Chromium|ECONNREFUSED|debugging/u.test(error.message))) {
       const message = error instanceof Error ? error.message : String(error)
       writeScratch('profile-view-launch.txt', `${message}\n`)
+      // In CI the browser half must run; a developer machine without Chromium may skip it.
+      if (process.env.FANOTES_CHROMIUM) throw error
       console.log(`profile-view launch failed: ${message}`)
       return { launched: false, text: '', errors, screenshot: null, cdp: null, socket: null }
     }

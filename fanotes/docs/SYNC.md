@@ -433,15 +433,20 @@ and times. Routes (all under `/api/v1/sync`, same bearer session):
 Spam control: a recipient accepts or declines the first share from anyone. People whose share the
 recipient accepted, and people the recipient shared with, are trusted and arrive already accepted. A
 blocked sender gets a normal answer and the share is recorded as declined; the recipient sees nothing.
+The owner learns that a share was declined and nothing more: a block, and every share sent after it, looks
+exactly like a decline (same status, same event, same words in the app). The owner can remove the entry or
+share again.
 A recipient with 50 pending shares from unknown senders takes no more.
 
 **Push channel.** `GET /events` is a long-lived `text/event-stream` response (nginx already runs
 `/api/v1/sync/` with `proxy_buffering off` and a 300 s read timeout; the server sends a keep-alive
-comment every 20 s and also sets `X-Accel-Buffering: no`). Events are small hints: `shares` (the list
-changed: created, accepted, permission, revoked, left), `files` (a share has new revisions) and `vault`
+comment every 30 s and also sets `X-Accel-Buffering: no`). Events are small hints: `shares` (the list
+changed: created, accepted, declined, permission, revoked, left), `files` (a share has new revisions) and `vault`
 (`{"rev": N}`: another device of this account changed the vault; see "When a change reaches the other devices"). The
 desktop app keeps it open while it runs and reacts by fetching, so a share, an acceptance, a change or a
-revocation shows up at once; a missed event is repaired by a full listing on reconnect. Up to 4 streams
+revocation shows up at once; a missed event is repaired by a full listing on reconnect. While a list of
+shares is on screen and the channel is down (a proxy that holds back event streams), the app asks for the
+listing every 5 s; otherwise it asks every 90 s. Up to 24 streams
 per account; a stream ends when its session is signed out. A later live-collaboration feature can use
 the same channel and the per-share `seq` change feed without a format change.
 

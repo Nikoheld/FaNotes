@@ -8,7 +8,9 @@
 //   rename       a text note keeps a text extension, an Office file keeps working and does not become a note
 //   history      version history restore; trash restore
 //   account      account WITH password: create, sign out, wrong password, sign in on a second profile
-//   share        share Decline and Block flows between two profiles, "Sync attachments" off
+//   share        shares between two profiles over the real push channel: what the owner sees after a decline, a block, an
+//                accept and a revoke, also with either side offline; share again, remove; the block list
+//   attachments  "Sync attachments" off and on
 // The native dialogs are answered by scripts/electron-test-stub.cjs. Account and share flows run
 // fanotes-site/server.mjs locally on a spare port (default 18996) with throwaway credentials and temp data;
 // the production server is never contacted. Needs a built renderer (`vite build`), xvfb-run and playwright-core
@@ -18,8 +20,8 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import {
-  NO_REAL_SYNC_HOST, captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
-  describeApp, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered,
+  captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile,
+  describeApp, root, sleep, startSite, startSyncFront, stop, until, waitPdfRendered,
 } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
@@ -47,14 +49,14 @@ const section = (name, run) => sections.push({ name, run })
 
 /** Runs `body` with a fresh app on a fresh profile and always cleans up. */
 const withApp = async (profile, body, { site = null } = {}) => {
-  const app = launch(profile, site ? [NO_REAL_SYNC_HOST] : [])
+  const net = site ? await startSyncFront(site, profile.temporary) : null
+  const app = launch(profile, net?.args)
   let browser = null
   let page = null
   try {
     const connected = await connect(app)
     page = connected.page
     browser = connected.browser
-    if (site) await routeSyncTo(connected.page, site)
     await dismissNotices(connected.page)
     await body(connected.page, app)
     // Settings and the session are written with a short delay: let them land before the app is stopped.
@@ -64,6 +66,7 @@ const withApp = async (profile, body, { site = null } = {}) => {
     throw error
   } finally {
     await stop(app, browser)
+    await net?.stop()
   }
 }
 
@@ -652,7 +655,7 @@ section('trash', async () => {
 // ---- Accounts with a password, shares, "Sync attachments" ---------------------------------------------------
 const PASSWORD = 'correct horse battery staple'
 const openSync = async (page) => {
-  if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
+  if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true, timeout: 2000 }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
   await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }
@@ -672,8 +675,10 @@ const accountForm = (page, mode, name, password, repeat = password) => (async ()
   if (mode === 'register') await form.locator('input[type=password]').nth(1).fill(repeat)
   await form.locator('button[type=submit]').click()
 })()
-const syncNotice = (page) => page.locator('.backup-notice').first().innerText().catch(() => '')
-const signedInAs = (page) => page.locator('#settings-sync-account .sync-account-name').first().innerText().catch(() => null)
+/** The text that is there now, else null. A locator would wait 30 s for a notice or a name that is rightly missing. */
+const textNow = (page, selector) => page.evaluate((query) => document.querySelector(query)?.innerText ?? null, selector).catch(() => null)
+const syncNotice = async (page) => await textNow(page, '.backup-notice') ?? ''
+const signedInAs = (page) => textNow(page, '#settings-sync-account .sync-account-name')
 /** Every file below `directory` that contains `needle` (as UTF-8 text). */
 const filesContaining = (directory, needle) => {
   const hits = []
@@ -713,10 +718,11 @@ section('account', async () => {
       ok('a wrong password is refused with a clean German message and stays signed out', await waitNotice(page, /^Benutzername oder Passwort stimmen nicht\.$/u, 60_000) && (await signedInAs(page)) === null, await syncNotice(page))
       await accountForm(page, 'login', 'alice.test', PASSWORD)
       ok('the right password signs in again', await waitFor(async () => (await signedInAs(page)) === 'alice.test', 'signed in again', 90_000), await syncNotice(page))
-      // Cloud sync is off for new accounts; switch it on and push the note.
-      await page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').click()
+      // Cloud sync is off for a new account and on after signing in to an existing one (a click here would turn it off
+      // again while the first sync runs).
+      ok('signing in again turns cloud sync on', await waitFor(async () => (await page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]').getAttribute('aria-checked')) === 'true', 'cloud sync on', 10_000))
       await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
-      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await page.locator('.sync-status-card').innerText().catch(() => '')), 'usage shows a file', 60_000))
+      ok('with cloud sync on, the note is uploaded (usage shows a file)', await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'usage shows a file', 60_000), await textNow(page, '.sync-status-card'))
       ok('the server holds only ciphertext of the note', filesContaining(site.data, 'Von Gerät A').length === 0 && filesContaining(site.data, 'Geteilt').length === 0)
     }, { site })
 
@@ -741,13 +747,14 @@ section('account', async () => {
 section('share', async () => {
   const alice = createProfile('flow-share-a-')
   const bob = createProfile('flow-share-b-')
-  fs.writeFileSync(path.join(alice.vault, 'Mappe.md'), '# Titel\n\nEins\n')
-  fs.writeFileSync(path.join(alice.vault, 'Zwei.md'), '# Zwei\n\nZwei\n')
-  fs.writeFileSync(path.join(alice.vault, 'Drei.md'), '# Drei\n\nDrei\n')
-  fs.writeFileSync(path.join(alice.vault, 'Vier.md'), '# Vier\n\nVier\n')
+  const notes = ['Mappe', 'Zwei', 'Drei', 'Vier', 'Offline']
+  for (const name of notes) fs.writeFileSync(path.join(alice.vault, `${name}.md`), `# ${name}\n\nText von ${name}\n`)
   const site = await startSite(alice.temporary)
-  const aliceApp = launch(alice, [NO_REAL_SYNC_HOST])
-  const bobApp = launch(bob, [NO_REAL_SYNC_HOST])
+  // One front per app: the push channel streams as in production, and each side can be taken offline on its own.
+  const aliceNet = await startSyncFront(site, alice.temporary)
+  const bobNet = await startSyncFront(site, bob.temporary)
+  const aliceApp = launch(alice, aliceNet.args)
+  const bobApp = launch(bob, bobNet.args)
   let aliceBrowser = null
   let bobBrowser = null
   try {
@@ -756,7 +763,6 @@ section('share', async () => {
     bobBrowser = b.browser
     const pageA = a.page
     const pageB = b.page
-    await Promise.all([routeSyncTo(pageA, site), routeSyncTo(pageB, site)])
     await Promise.all([dismissNotices(pageA), dismissNotices(pageB)])
     for (const [page, name] of [[pageA, 'alice.share'], [pageB, 'bob.share']]) {
       await openSync(page)
@@ -766,59 +772,98 @@ section('share', async () => {
     await Promise.all([closeSettings(pageA), closeSettings(pageB)])
 
     // "Teilen" is a collapsed group of the context menu.
-    const openShareDialog = async (page) => {
-      const choice = page.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first()
-      if (!(await choice.isVisible().catch(() => false))) await page.locator('.file-tree__context-menu button', { hasText: /^\s*Teilen\s*$/u }).first().click()
+    const openShareDialog = async (file) => {
+      await pageA.locator('.file-tree__row', { hasText: file }).first().click({ button: 'right' })
+      const choice = pageA.locator('[role=menuitem]', { hasText: 'Mit FaNotes-Benutzer teilen' }).first()
+      if (!(await choice.isVisible().catch(() => false))) await pageA.locator('.file-tree__context-menu button', { hasText: /^\s*Teilen\s*$/u }).first().click()
       await choice.click()
     }
+    const closeShareDialog = async () => {
+      await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
+      await pageA.locator('.share-user-dialog').waitFor({ state: 'detached', timeout: 5000 })
+    }
+    /** Opens the dialog for `file` and shares it with bob; the dialog stays open. */
     const shareWithBob = async (file) => {
-      await pageA.locator('.file-tree__row', { hasText: file }).first().click({ button: 'right' })
-      await openShareDialog(pageA)
+      await openShareDialog(file)
       await pageA.locator('.share-user-dialog input[type=text]').fill('bob.share')
       await pageA.locator('.share-user-status strong', { hasText: 'bob.share' }).waitFor({ timeout: 20_000 })
       await pageA.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
     }
-    const shareStatuses = async () => pageA.locator('.share-user-list li').allInnerTexts().catch(() => [])
-    const pull = async (page) => {
-      await page.keyboard.press('Control+p')
-      await page.keyboard.type('Jetzt synchronisieren')
-      await sleep(400)
-      await page.keyboard.press('Enter')
-      await sleep(800)
-    }
-    const pullBob = () => pull(pageB)
-    const pending = async () => {
-      const head = pageB.locator('.shared-with-me__head').first()
-      if (await head.count() && (await head.getAttribute('aria-expanded')) !== 'true') await head.click()
-      return pageB.locator('.shared-with-me__request').allInnerTexts()
-    }
-    const waitPending = async (count) => waitFor(async () => { await pullBob(); return (await pending()).length === count }, `bob sees ${count} pending`, 60_000)
+    const aliceRows = () => pageA.locator('.share-user-list li').evaluateAll((rows) => rows.map((row) => ({ state: row.querySelector('small')?.textContent ?? '', buttons: [...row.querySelectorAll('button')].map((button) => button.textContent.trim()) })))
+    const aliceState = async () => (await aliceRows()).map((row) => row.state).join(' / ')
+    /** Waits until alice's open dialog shows exactly one entry in this state. Nobody touches alice's app meanwhile. */
+    const aliceSees = (pattern, timeout = 10_000) => waitFor(async () => { const rows = await aliceRows(); return rows.length === 1 && pattern.test(rows[0].state) }, `alice sees ${pattern}`, timeout)
+    const aliceButton = (label) => pageA.locator('.share-user-list li button', { hasText: label }).first()
+    // Read in one step: the panel goes away with its last request, and a locator would then wait for it.
+    const requests = () => pageB.evaluate(() => {
+      const head = document.querySelector('.shared-with-me__head')
+      if (head && head.getAttribute('aria-expanded') !== 'true') head.click()
+      return [...document.querySelectorAll('.shared-with-me__request')].map((node) => node.querySelector('span')?.textContent ?? '')
+    })
+    const bobHas = (name, timeout = 20_000) => waitFor(async () => { const list = await requests(); return list.length === 1 && list[0].includes(name) }, `bob sees the request for ${name}`, timeout)
+    const bobClicks = (label) => pageB.locator('.shared-with-me__request button', { hasText: label }).first().click()
+    const bobFiles = (name) => filesContaining(bob.vault, `Text von ${name}`).map((file) => path.relative(bob.vault, file))
+    /** The notes bob can see; the app's own version history (.fanotes) keeps a snapshot of a note that sync removes. */
+    const bobNotes = (name) => bobFiles(name).filter((file) => !file.startsWith('.fanotes'))
 
-    // 1. Decline.
+    // 1. Decline while alice has the dialog open: she sees it without doing anything.
     await shareWithBob('Mappe')
-    ok('alice sends a share (it waits for acceptance)', await waitFor(async () => (await shareStatuses()).some((line) => /bob\.share/u.test(line) && /wartet/u.test(line)), 'pending in dialog', 20_000), (await shareStatuses()).join(' / '))
-    await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
-    ok('bob sees the request with the sender and the note name', await waitPending(1) && /alice\.share/u.test((await pending())[0] ?? ''), (await pending()).join(' | '))
-    await pageB.locator('.shared-with-me__request button', { hasText: 'Ablehnen' }).first().click()
-    ok('declining removes the request and puts nothing in bob\'s vault', await waitFor(async () => (await pending()).length === 0, 'request gone', 20_000) && !fs.readdirSync(bob.vault).some((name) => /Mappe/u.test(name)), fs.readdirSync(bob.vault).join(','))
+    ok('alice sends a share (it waits for acceptance)', await aliceSees(/wartet auf Annahme/u, 20_000), await aliceState())
+    ok('bob sees the request with the sender and the note name', await bobHas('Mappe') && /alice\.share/u.test((await requests())[0] ?? ''), (await requests()).join(' | '))
+    await bobClicks('Ablehnen')
+    const declinedAt = Date.now()
+    ok('alice sees the decline within 10 seconds', await aliceSees(/abgelehnt/u), `${await aliceState()} (${Date.now() - declinedAt} ms)`)
+    ok('declining removes the request and puts nothing in bob\'s vault', await waitFor(async () => (await requests()).length === 0, 'request gone', 20_000) && bobFiles('Mappe').length === 0, fs.readdirSync(bob.vault).join(','))
     ok('declined shares do not block the sender', (await pageB.locator('.shared-with-me__blocked, [data-blocked]').count()) === 0)
-    await pageA.locator('.file-tree__row', { hasText: 'Mappe' }).first().click({ button: 'right' })
-    await openShareDialog(pageA)
-    ok('alice sees the share as declined', await waitFor(async () => { await pull(pageA); return (await shareStatuses()).some((line) => /bob\.share/u.test(line) && /abgelehnt/u.test(line)) }, 'declined in dialog', 60_000), (await shareStatuses()).join(' / '))
-    await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
+    const declinedRow = JSON.stringify(await aliceRows())
+    ok('alice can share again or remove the entry, and is not offered to revoke what nobody took', declinedRow === JSON.stringify([{ state: 'hat die Freigabe abgelehnt', buttons: ['Erneut teilen', 'Entfernen'] }]), declinedRow)
 
-    // 2. Block: decline plus block; later shares from alice never reach bob.
+    // 2. Share again: one entry that waits again, and bob is asked again. This time alice is offline when he declines.
+    await aliceButton('Erneut teilen').click()
+    ok('sharing again replaces the declined entry with one that waits', await aliceSees(/wartet auf Annahme/u, 20_000), await aliceState())
+    ok('bob is asked again', await bobHas('Mappe'), (await requests()).join(' | '))
+    aliceNet.setOnline(false)
+    await bobClicks('Ablehnen')
+    await waitFor(async () => (await requests()).length === 0, 'second request gone')
+    await sleep(3000)
+    ok('offline, alice keeps the last known state', /wartet auf Annahme/u.test(await aliceState()), await aliceState())
+    aliceNet.setOnline(true)
+    ok('back online, alice sees the decline without doing anything', await aliceSees(/abgelehnt/u, 40_000), await aliceState())
+    await aliceButton('Entfernen').click()
+    ok('alice removes the declined entry', await waitFor(async () => (await aliceRows()).length === 0, 'entry gone'), await aliceState())
+    await closeShareDialog()
+    ok('removing it deletes the share on the server', fs.readdirSync(path.join(site.data, 'sync', 'user-shares')).length === 0)
+
+    // 3. Bob declines while he is offline: he is told it did not work, the request stays, and it works once he is back.
+    await shareWithBob('Offline')
+    ok('bob gets the next request', await bobHas('Offline'), (await requests()).join(' | '))
+    bobNet.setOnline(false)
+    await bobClicks('Ablehnen')
+    ok('a decline without a connection is reported', await waitFor(async () => (await pageB.locator('.toast.error').count()) > 0, 'error toast', 30_000))
+    ok('and the request stays', (await requests()).length === 1 && /wartet auf Annahme/u.test(await aliceState()), await aliceState())
+    bobNet.setOnline(true)
+    await bobClicks('Ablehnen')
+    ok('back online, declining works and alice sees it', await aliceSees(/abgelehnt/u), await aliceState())
+    await closeShareDialog()
+
+    // 4. Block: alice sees the same as after a plain decline, now and for every later share; nothing reaches bob.
     await shareWithBob('Zwei')
-    await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
-    ok('a second request arrives', await waitPending(1))
+    ok('another request arrives', await bobHas('Zwei'), (await requests()).join(' | '))
     await pageB.locator('.shared-with-me__request button[title^="Ablehnen und weitere"]').first().click()
-    ok('blocking removes the request', await waitFor(async () => (await pending()).length === 0, 'blocked request gone', 20_000))
+    ok('blocking removes the request', await waitFor(async () => (await requests()).length === 0, 'blocked request gone', 20_000))
+    await aliceSees(/abgelehnt/u)
+    ok('a block looks exactly like a decline to alice', JSON.stringify(await aliceRows()) === declinedRow, JSON.stringify(await aliceRows()))
+    await closeShareDialog()
     await shareWithBob('Drei')
-    await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
-    await sleep(2000)
-    ok('after a block a new share from alice does not reach bob', await (async () => { for (let round = 0; round < 3; round += 1) { await pullBob(); await sleep(1500) } return (await pending()).length === 0 })())
-    ok('bob\'s vault has none of the shared notes', !fs.readdirSync(bob.vault).some((name) => /Mappe|Zwei|Drei/u.test(name)), fs.readdirSync(bob.vault).join(','))
-    // The block list in the settings: unblock lets a new share through.
+    await aliceSees(/abgelehnt/u)
+    ok('a share sent after the block looks like a decline too', JSON.stringify(await aliceRows()) === declinedRow, JSON.stringify(await aliceRows()))
+    ok('nothing in alice\'s window mentions a block', !/blockier/iu.test(await pageA.locator('body').innerText()))
+    await closeShareDialog()
+    await sleep(3000)
+    ok('after a block a new share from alice does not reach bob', (await requests()).length === 0, (await requests()).join(' | '))
+    ok('bob\'s vault has none of the shared notes', notes.every((name) => bobFiles(name).length === 0), fs.readdirSync(bob.vault).join(','))
+
+    // 5. The block list in the settings: unblock lets a new share through. Accept, then revoke while bob is offline.
     await openSync(pageB)
     await openSyncPage(pageB, 'shares')
     const blockedRow = pageB.locator('.setting-row', { hasText: 'Blockiert' }).filter({ hasText: 'alice.share' })
@@ -827,13 +872,30 @@ section('share', async () => {
     ok('unblocking is confirmed and the list is empty again', await waitFor(async () => (await pageB.locator('.setting-row', { hasText: 'Blockiert' }).count()) === 0, 'unblocked'))
     await closeSettings(pageB)
     await shareWithBob('Vier')
-    await pageA.locator('.share-user-dialog button', { hasText: 'Schließen' }).last().click()
-    ok('after unblocking, a new share from alice reaches bob again', await waitPending(1) && /Vier/u.test((await pending())[0] ?? ''), (await pending()).join(' | '))
-    await pageB.locator('.shared-with-me__request button', { hasText: 'Annehmen' }).first().click()
-    ok('accepting puts the shared note into bob\'s vault with alice\'s text', await waitFor(() => filesContaining(bob.vault, 'Vier').length > 0, 'accepted note on disk', 60_000), fs.readdirSync(bob.vault).join(','))
+    ok('after unblocking, a new share from alice reaches bob again', await bobHas('Vier'), (await requests()).join(' | '))
+    await bobClicks('Annehmen')
+    ok('alice sees that bob accepted', await aliceSees(/darf lesen/u), await aliceState())
+    ok('accepting puts the shared note into bob\'s vault with alice\'s text', await waitFor(() => bobNotes('Vier').length > 0, 'accepted note on disk', 60_000), bobFiles('Vier').join(', '))
+    bobNet.setOnline(false)
+    await aliceButton('Widerrufen').click()
+    ok('alice revokes while bob is offline', await waitFor(async () => (await aliceRows()).length === 0, 'revoked'), await aliceState())
+    ok('offline, bob still has his copy', bobNotes('Vier').length > 0)
+    bobNet.setOnline(true)
+    ok('back online, the revoked copy leaves bob\'s vault', await waitFor(() => bobNotes('Vier').length === 0, 'copy removed', 60_000), bobFiles('Vier').join(', '))
+    await closeShareDialog()
+
+    // 6. The list in the settings says the same and lets alice clean up.
+    await openSync(pageA)
+    await openSyncPage(pageA, 'shares')
+    const listed = pageA.locator('#settings-sync-shares .setting-row', { hasText: 'bob.share' })
+    ok('the settings list the declined shares in the same words', (await listed.count()) === 3 && (await listed.locator('small').allInnerTexts()).every((text) => text === 'Hat die Freigabe abgelehnt'), (await listed.allInnerTexts()).join(' | '))
+    await listed.first().locator('button', { hasText: 'Entfernen' }).click()
+    ok('a declined share can be removed in the settings', await waitFor(async () => (await listed.count()) === 2, 'removed in settings'))
   } finally {
     await stop(bobApp, bobBrowser)
     await stop(aliceApp, aliceBrowser)
+    await aliceNet.stop()
+    await bobNet.stop()
     await site.stop()
     alice.dispose()
     bob.dispose()
@@ -862,7 +924,7 @@ section('attachments', async () => {
       await syncOverview(page)
       await toggle(page, 'Notizen in der Cloud synchronisieren').click()
       await syncNow(page)
-      await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await page.locator('.sync-status-card').innerText().catch(() => '')), 'uploaded', 60_000)
+      await waitFor(async () => /[1-9]\d* (Dateien|Datei|files|file)/u.test(await textNow(page, '.sync-status-card') ?? ''), 'uploaded', 60_000)
     }, { site })
     await withApp(second, async (page) => {
       await openSync(page)

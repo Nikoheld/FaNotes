@@ -332,6 +332,26 @@ test('first-time senders need approval; accepted senders are trusted; decline an
   targetEvents.close()
 })
 
+test('the owner learns of a decline at once, and cannot tell a block from it', async () => {
+  const owner = await register('decline_owner')
+  const person = await register('decline_person')
+  const ownerEvents = await openEvents(owner.session)
+  const answers = []
+  for (const block of [false, true]) {
+    const { json: { share: { id } } } = await call('POST', '/api/v1/sync/shares', { session: owner.session, body: shareBody('decline_person') })
+    assert.equal((await call('POST', `/api/v1/sync/shares/${id}/respond`, { session: person.session, body: { accept: false, block } })).status, 200)
+    const { data } = await ownerEvents.waitFor((event) => event.type === 'shares' && event.data.id === id && event.data.status !== 'pending')
+    const listed = (await call('GET', '/api/v1/sync/shares', { session: owner.session })).json.outgoing.find((share) => share.id === id)
+    assert.equal(listed.status, 'declined')
+    const { id: _event, ...event } = data
+    const { id: _share, createdAt, updatedAt, nameEnc, ownerKeyWrap, ...view } = listed
+    answers.push({ event, view })
+  }
+  assert.deepEqual(answers[0].event, { change: 'declined', status: 'declined', rev: 2 })
+  assert.deepEqual(answers[1], answers[0])
+  ownerEvents.close()
+})
+
 test('share creation is rate limited per sender', async () => {
   const sender = await register('flood_sender')
   const targets = []
