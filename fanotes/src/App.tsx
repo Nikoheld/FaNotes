@@ -2646,7 +2646,7 @@ export default function App({ startupBootstrap }: AppProps) {
       try {
         if (await window.fanotes.openOutside(path) === 'revealed') toast(uiFormat('FaNotes kann „{p1}“ nicht anzeigen. Die Datei ist im Dateimanager markiert.', 'FaNotes cannot show “{p1}”. The file is selected in the file manager.', { p1: fileName(path) }), 'info')
       } catch {
-        toast('Die Datei ließ sich nicht öffnen.', 'error')
+        toast('Die Datei lässt sich nicht öffnen.', 'error')
       }
       return false
     }
