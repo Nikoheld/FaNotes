@@ -23,9 +23,9 @@ const skipTour = async (page: Page) => {
 export const signIn = async (page: Page, email: string) => {
   await page.goto('/')
   await skipTour(page)
-  await page.locator('input[type=email]').fill(email)
+  await page.locator('input[autocomplete=username]').fill(email)
   await page.locator('input[type=password]').fill(PASSWORD)
-  await page.locator('form:has(input[type=email]) button[type=submit]').click()
+  await page.locator('form:has(input[autocomplete=username]) button[type=submit]').click()
   await expect(page.getByRole('heading', { name: 'Heute', exact: true }).first()).toBeVisible({ timeout: 20_000 })
 }
 
@@ -73,7 +73,7 @@ test('own data: the vault opens at sign-in, survives a reload and is wiped at si
   // Sign out: the sync session ends and IndexedDB is wiped.
   await page.goto('/einstellungen')
   await page.getByRole('button', { name: 'In diesem Browser abmelden' }).click()
-  await expect(page.locator('input[type=email]')).toBeVisible()
+  await expect(page.locator('input[autocomplete=username]')).toBeVisible()
   await expect.poll(() => vaultDatabases(page)).not.toContain('kanti-vault')
   expect(syncRequests).toContain('POST /api/v1/sync/logout')
   expect(problems).toEqual([])

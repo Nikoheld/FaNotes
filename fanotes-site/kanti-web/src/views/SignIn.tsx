@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../lib/api'
 import { deriveFromPassword, type SyncKdf } from '@sync/crypto'
-import { kdfSupported } from '../lib/auth'
+import { isPreviewLogin, kdfSupported } from '../lib/auth'
 import { useKanti } from '../state'
 import { useVault } from '../vault/store'
 import { Banner, Button, Card, Icon, Logo, type IconName } from '../components/ui'
@@ -114,6 +114,8 @@ const FaNotesLogin = () => {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submit = async () => {
+    // The preview account opens the demo in this browser; nothing is sent.
+    if (isPreviewLogin(email, password)) { setPassword(''); kanti.startDemo(); return }
     setBusy(true)
     setError('')
     try {
@@ -133,7 +135,7 @@ const FaNotesLogin = () => {
   }
   return (
     <form className="form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
-      <label className="field"><span className="field-label">{t.email}</span><input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <label className="field"><span className="field-label">{t.usernameOrEmail}</span><input type="text" inputMode="email" autoCapitalize="none" spellCheck={false} autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <label className="field"><span className="field-label">{t.password}</span><input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
       {error ? <Banner tone="danger" icon="warning">{error}</Banner> : null}
       <Button type="submit" icon="key" disabled={busy || !email || !password}>{busy ? t.signingIn : t.signIn}</Button>

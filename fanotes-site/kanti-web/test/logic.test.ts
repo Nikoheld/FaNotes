@@ -3,7 +3,7 @@ import { pbkdf2Sync, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { allEntries, examsInLessonSlots, nextCommitment, weekRange, weekState, weekDays } from '../src/lib/agenda'
 import { createApi } from '../src/lib/api'
-import { deriveAuthKey, kdfSupported } from '../src/lib/auth'
+import { deriveAuthKey, isPreviewLogin, kdfSupported } from '../src/lib/auth'
 import { demoSnapshot } from '../src/lib/demo'
 import { courseLabel, courseSummaries, overallAverage, plusLabel, promotionTotals, wishFor } from '../src/lib/grades'
 import { pickLanguage, STRINGS } from '../src/lib/i18n'
@@ -342,5 +342,15 @@ describe('removed half-class groups', () => {
     const monday = day(0)
     const sameDay = entries.filter((entry) => entry.day === monday)
     expect(sameDay.map((entry) => entry.title).sort()).toEqual(['Hbio_G26D', 'Hche_G26D'])
+  })
+})
+
+describe('preview account', () => {
+  it('opens only for dummy and dummy', () => {
+    expect(isPreviewLogin('dummy', 'dummy')).toBe(true)
+    expect(isPreviewLogin('Dummy ', 'dummy')).toBe(true)
+    expect(isPreviewLogin('dummy', 'dummy1')).toBe(false)
+    expect(isPreviewLogin('dummy', '')).toBe(false)
+    expect(isPreviewLogin('dummy@example.ch', 'dummy')).toBe(false)
   })
 })

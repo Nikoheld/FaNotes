@@ -24,3 +24,9 @@ export const deriveAuthKey = async (password: string, kdf: Kdf, subtle: SubtleCr
     bits.fill(0)
   }
 }
+
+/**
+ * The preview account for app review and for trying Kanti+: username "dummy", password "dummy". It opens the demo in this
+ * browser and is never sent to a server. No real account can have it: a FaNotes password has at least 10 characters.
+ */
+export const isPreviewLogin = (username: string, password: string): boolean => username.trim().toLowerCase() === 'dummy' && password === 'dummy'
