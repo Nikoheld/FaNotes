@@ -48,6 +48,8 @@ import {
   redactSecrets,
   schulnetzCallAllowed,
   cleanHiddenTypes,
+  agendaPendingKept,
+  agendaPendingWith,
   stripPhpSession,
   zurichToday,
   SESSION_LOST,
@@ -502,6 +504,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       // The phone that repairs a lost sign-in already knows about it: no second "sign in again" push
       // if these cookies do not work on the server either. A working read clears the flag.
       loginPushSent: existing?.needsReauth === true && existing?.loginPushSent === true,
+      // A type the server switched on for a read and could not switch off before the sign-in ended: still to do.
+      ...(existing?.baseUrl === baseUrl && plainObject(existing?.agendaPending) ? { agendaPending: existing.agendaPending } : {}),
       // Same for the silent asks: cookies that fail on the server too do not restart them at the shortest gap.
       ...(existing?.needsReauth === true && existing?.healAskedAt ? { healAskedAt: existing.healAskedAt, healAsks: Math.floor(Number(existing.healAsks) || 0) } : {}),
       settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
@@ -813,6 +817,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     else if (targetLink && guestLink) {
       await unionLedger(faAccountId, guestId)
       targetLink.fcmTokens = unionFcmTokens(targetLink, guestLink)
+      // The guest's reads stop here: a type they left switched on is this link's to switch off.
+      if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
       await saveLink(faAccountId, targetLink)
     }
     await copyCommuteFiles(guestId, faAccountId)
@@ -840,6 +846,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (guestLink) {
         guestLink.fcmTokens = isValidFcmToken(fcmToken) ? [fcmToken] : []
         guestLink.loginPushSent = false
+        // The FaNotes link keeps its own pending Agenda types; two readers must not both switch them back.
+        delete guestLink.agendaPending
         if (guestLink.mode === 'web') {
           // Microsoft cookies can open a fresh PHP session. Sharing the
           // FaNotes PHPSESSID would let one poll invalidate the other.
@@ -1632,12 +1640,32 @@ export const createSchulnetzRuntime = (options = {}) => {
     // Asked before every request: a pull-to-refresh that waits behind this account's background read speeds it up.
     const firstRead = !link.lastPollAt
     const gap = () => (gradesOnly || firstRead || readingNow.has(accountId) ? quickGapMs : requestGapMs)
-    const scrape = async (session, restoreAgenda = []) => {
+    // Agenda types a read switched on and has not seen off again (agendaPendingKept). Every save of this poll writes the
+    // same [link], and every other writer waits for the account's turn, so no save drops or brings back an entry.
+    const pendingAgenda = agendaPendingKept(link.agendaPending, nowMs)
+    for (const code of Object.keys(link.agendaPending || {})) {
+      if (!pendingAgenda[code]) log('warn', `agenda-toggle ${String(code).replace(/[^a-z0-9_]/gu, '').slice(0, 8)} pending expired ${accountId.slice(0, 8)}`)
+    }
+    const setPendingAgenda = (value) => {
+      if (value && Object.keys(value).length) link.agendaPending = value
+      else delete link.agendaPending
+    }
+    setPendingAgenda(pendingAgenda)
+    const agendaPending = async (codes) => {
+      const before = link.agendaPending
+      setPendingAgenda(agendaPendingWith(before, codes, now().getTime()))
+      try { await saveLink(accountId, link) } catch (error) {
+        setPendingAgenda(before)
+        throw error
+      }
+    }
+    const scrape = async (session) => {
       const stored = await readSnapshotFile(accountId)
       const agendaLog = []
       const read = pageCapture.read(stored, fetchImpl, (watched) => scrapeWithSession(baseUrl, { ...session, userAgent }, watched, {
         gradesOnly,
-        restoreAgenda,
+        restoreAgenda: Object.keys(link.agendaPending || {}),
+        agendaPending,
         agendaLog,
         skipPages,
         requestGapMs: gap,
@@ -1723,8 +1751,7 @@ export const createSchulnetzRuntime = (options = {}) => {
           cookies = renewed
         }
         await saveLink(accountId, link)
-        // A type the lost session switched on and could not switch off is switched off by this read (after a state check).
-        scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent }, scraped.agendaUnrestored || [])
+        scraped = await scrape({ php: established.php, id: established.id, transid: established.transid, userAgent })
         if (scraped.problem === 'microsoft') {
           link.needsReauth = true
           link.lastError = 'microsoft'
@@ -1826,9 +1853,10 @@ export const createSchulnetzRuntime = (options = {}) => {
         link.serverSession = sealToken(material, JSON.stringify({ php: serverSession.php, id: serverSession.id, transid: scraped.transid }))
       }
       if (scraped.sessionEnded) {
-        // The optional iCal capture ended the session after everything was read: the next poll opens a new one.
+        // The optional iCal capture, or a type switched back by a grade check, ended the session after everything was
+        // read: the next poll opens a new one.
         link.serverSession = null
-        log('info', `Sitzung nach iCal-Form beendet ${accountId.slice(0, 8)} grund=${scraped.sessionEnded}`)
+        log('info', `Sitzung nach dem Lesen beendet ${accountId.slice(0, 8)} grund=${scraped.sessionEnded}`)
       }
       link.lastError = ''
       link.needsReauth = false

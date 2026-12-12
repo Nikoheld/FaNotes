@@ -152,4 +152,24 @@ class HiddenTypesTest {
         assertEquals(listOf("0_stp"), keepStoredRead(prior, SchulnetzSnapshot(), blocked = true, timetableFailed = false).hiddenTypes)
         assertEquals(emptyList<String>(), keepStoredRead(prior, SchulnetzSnapshot(), blocked = false, timetableFailed = false).hiddenTypes)
     }
+
+    @Test fun pendingTypesKeepTheirTimeExpireAndDropJunk() {
+        val now = 1_800_000_000_000L
+        val stored = "0_stp:${now - 1000},5_trm:${now - AGENDA_PENDING_MS},1_pru:${now + 3_600_000},3_haa:$now,x:1,0_stp"
+        assertEquals(mapOf("0_stp" to now - 1000), agendaPendingKept(stored, now))
+        assertEquals("0_stp:${now - 1000},1_pru:$now", agendaPendingText(stored, listOf("1_pru", "0_stp", "3_haa"), now))
+        assertEquals("", agendaPendingText(stored, emptyList(), now))
+        assertEquals(emptyMap(), agendaPendingKept("", now))
+    }
+
+    @Test fun onlyAnExamThatIsListedNowhereAnyMoreHasVanished() {
+        fun exam(id: String, start: String, text: String) = AgendaEvent(id, start, start.take(11) + "10:45:00", text, "", "", emptyList(), "", text, "", "exam", "", text, "")
+        val weeks = setOf("2026-12-14")
+        val fed = exam("3", "2026-12-17T10:00:00", "Prüfung Besenflug")
+        assertEquals(listOf(fed), vanishedExams(listOf(fed), emptyList(), weeks))
+        assertEquals(emptyList(), vanishedExams(listOf(fed), listOf(fed.copy(id = "7")), weeks), "another position, the same exam")
+        assertEquals(emptyList(), vanishedExams(listOf(fed), emptyList(), setOf("2026-12-07")), "a week that was not replaced")
+        val own = exam("uid-1", "2026-12-17T10:00:00", "Prüfung Besenflug")
+        assertEquals(emptyList(), vanishedExams(listOf(own), listOf(own.copy(start = "2026-12-18T13:00:00", end = "2026-12-18T13:45:00")), weeks), "moved, not gone")
+    }
 }

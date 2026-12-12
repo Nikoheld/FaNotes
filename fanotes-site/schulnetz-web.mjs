@@ -2,7 +2,7 @@
 // A PHPSESSID is bound to the client IP, so this module always opens its own
 // session with the stored Microsoft SSO cookies and never replays a phone cookie.
 
-import { AGENDA_TOGGLE_CODES, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, readFailure, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
+import { AGENDA_TOGGLE_CODES, GRADE_PARSER_VERSION, TRANSIENT_HTTP, agendaPlanPage, agendaToggleAllowed, agendaToggleState, agendaToggleUrl, mentionsEventType, addDays, lessonCheckWeeks, isLesson, carryTimetableExams, vanishedExams, withVanishedExams, ownExams, confirmedLessonStamps, emptyWeekCountsAsRead, fallbackSchoolSpan, retryBackoffMs, schedulerTransid, withoutUnprovenEmptyReads, extractWebIds, findIcalUrl, icalBodyUsable, microsoftLoginHost, microsoftLoginRequired, mondaysBetween, overlayDated, overlayLessons, parseGradesHtml, parseIcs, parseSchedulerXml, parseWeekSpan, planWeekFetches, readFailure, redirectTargetAllowed, schedulerBodyUsable, schedulerFetchUrl, schedulerWeekLoaded, schoolHostAllowed, schulnetzCallAllowed, sessionDetail, spanOfEvents, stripPhpSession, tagErrorStage, weekMonday, zurichToday } from './schulnetz-logic.mjs'
 
 const atStage = (stage, read) => {
   try { return read() } catch (error) { throw tagErrorStage(stage, error) }
@@ -182,7 +182,9 @@ export const SCHOOL_QUICK_GAP_MS = 250
  * (forbidden): they are not asked for again. [options.requestGapMs] spaces the requests: a number, or a function asked
  * before each one, so a background read speeds up once someone waits for it. [options.icalShape] also opens the
  * timetable page's iCal link once, for an anonymized shape capture only: its content is never used and its failure
- * is never the read's ([sessionEnded] says when that answer ended the session).
+ * is never the read's ([sessionEnded] says when that answer ended the session). [options.agendaPending] stores the
+ * Agenda types this read is about to switch on, awaited before each switch, and again after each one seen off;
+ * without it nothing is ever switched on. [options.restoreAgenda] are the types an earlier read left stored there.
  */
 export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {}) => {
   const root = baseUrl.replace(/\/+$/u, '')
@@ -261,8 +263,8 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   /**
    * The only request of a read that changes something in schulNetz: one Agenda type toggle of page 22202 (its GET
    * flips a stored per-user preference). Never through get(): only a URL agendaToggleAllowed accepts for [page],
-   * one attempt, no retry here (a retry could flip it twice), redirects not followed. Returns { sent, page }:
-   * page is the 22202 page it answered with, else ''.
+   * one attempt, no retry here (a retry could flip it twice), redirects not followed. Returns { sent, page, late }:
+   * page is the 22202 page it answered with, else ''; late means no answer came, so it may still take effect.
    */
   const sendToggle = async (url, page) => {
     if (!agendaToggleAllowed(url, { html: page, sessionId: session.id, root })) return { sent: false, page: '' }
@@ -275,7 +277,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
         redirect: 'manual',
       })
     } catch {
-      return { sent: true, page: '' }
+      return { sent: true, page: '', late: true }
     }
     if (response.status < 200 || response.status >= 300) return { sent: true, page: '' }
     let body = ''
@@ -322,8 +324,17 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   const weekReadBefore = { ...weekRead }
   const examWeekFetched = { ...(options.examWeekFetched || {}) }
   let hiddenTypes = null
-  const agendaUnrestored = []
-  let restoreRan = false
+  // Types switched on and not yet seen off again, by this read or an earlier one: the caller's stored list.
+  const pending = new Set(AGENDA_TOGGLE_CODES.filter((code) => Array.isArray(options.restoreAgenda) && options.restoreAgenda.includes(code)))
+  const savePending = typeof options.agendaPending === 'function' ? () => options.agendaPending([...pending]) : null
+  // A toggle without an answer may take effect any time later: its type stays stored for the next read's look.
+  const lateToggles = new Set()
+  /** [code] was seen off on a 22202 page. If storing that fails, the next read sees it off again and clears it. */
+  const settled = async (code) => {
+    if (lateToggles.has(code) || !pending.delete(code) || !savePending) return
+    try { await savePending() } catch { agendaLog.push(`agenda-toggle ${code} pending save failed`) }
+  }
+  let sessionEnded = ''
   let lessonsSkipped = false
   let weekSpanStart = options.weekSpanStart || ''
   let weekSpanEnd = options.weekSpanEnd || ''
@@ -376,8 +387,10 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     // from the latest 22202 page after a state check there) and back off afterwards. A type it could not switch on
     // is "unread hidden": its stored data is kept and the planner says why. A grade check never toggles.
     const hiddenAtStart = AGENDA_TOGGLE_CODES.filter((code) => agendaToggleState(latestPlan, code) === 'off')
-    const mayToggle = !options.gradesOnly && plan.fetch.length > 0 && !pages.problem
-    const switchedOn = []
+    // Without a place to store what it switches on, a read that dies half way would leave the type on for good.
+    const fullScan = !options.gradesOnly && plan.fetch.length > 0 && !pages.problem
+    const mayToggle = fullScan && savePending !== null
+    for (const code of [...pending]) if (agendaToggleState(latestPlan, code) === 'off') await settled(code)
     const unreadHidden = new Set(mayToggle ? [] : hiddenAtStart)
     let stopped = false
     let lessonsUnread = false
@@ -385,6 +398,15 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     const weekFetchedBefore = { ...weekFetched }
     const hadLessons = (monday) => previousEvents.some((event) => isLesson(event) && weekMonday(String(event.start || '').slice(0, 10)) === monday)
     let rechecked = false
+    let looked = false
+    let switchedBack = false
+    // Types seen off on a 22202 page opened after the first lesson week, before this read switched anything back:
+    // another reader (the app) hid them meanwhile.
+    let hiddenMeanwhile = []
+    const lookForHidden = () => {
+      looked = true
+      hiddenMeanwhile = AGENDA_TOGGLE_CODES.filter((code) => agendaToggleState(latestPlan, code) === 'off')
+    }
     // The switching itself is inside the try: whatever fails after the first toggle, the restore runs.
     try {
       for (const code of mayToggle ? hiddenAtStart : []) {
@@ -392,9 +414,22 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
         // Every toggle is preceded by a state check on the latest page: a type shown meanwhile is not flipped.
         if (agendaToggleState(latestPlan, code) === 'on') continue
         const url = agendaToggleState(latestPlan, code) === 'off' ? agendaToggleUrl(latestPlan, code, root, session.id) : ''
+        if (url) {
+          // Stored first: whatever happens to this process from here on, a later read switches the type off again.
+          pending.add(code)
+          try { await savePending() } catch {
+            pending.delete(code)
+            unreadHidden.add(code)
+            stopped = true
+            agendaLog.push(`agenda-toggle ${code} on skipped pending save failed`)
+            continue
+          }
+        }
         const sent = url ? await sendToggle(url, latestPlan) : { sent: false, page: '' }
+        if (sent.late) lateToggles.add(code)
+        if (url && !sent.sent) await settled(code)
         // Whatever the answer says, a sent toggle may (still) take effect: the restore below looks at the state again.
-        if (sent.sent) { switchedOn.push(code); latestPlan = sent.page }
+        if (sent.sent) latestPlan = sent.page
         if (sent.page) pages['22202'] = sent.page
         // An answer that is not a 22202 page leaves the outcome open: read the plain page and look.
         else if (sent.sent && sessionUsable()) await reloadPlan()
@@ -428,6 +463,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
             lessonTransid = transid
             continue
           }
+          lookForHidden()
           if (agendaToggleState(latestPlan, '0_stp') === 'off') {
             lessonsUnread = true
             agendaLog.push('agenda-toggle 0_stp hidden meanwhile lessons kept')
@@ -452,15 +488,15 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
         }
       }
     } finally {
-      restoreRan = true
-      // Codes an earlier read of this poll switched on and could not switch off (its session was lost).
-      const restoreCodes = AGENDA_TOGGLE_CODES.filter((code) => switchedOn.includes(code) || (Array.isArray(options.restoreAgenda) && options.restoreAgenda.includes(code)))
-      // Back off, even when a week failed: only the codes this poll switched on, each after a state check on the
+      const restoreCodes = AGENDA_TOGGLE_CODES.filter((code) => pending.has(code))
+      switchedBack = restoreCodes.length > 0
+      const problemBefore = pages.problem
+      // Back off, even when a week failed: only the codes a read switched on, each after a state check on the
       // latest 22202 page, at most one retry, never a toggle of a type that already is what it was. The latest page
       // is read fresh first: another reader (the app) may have switched a type off during the weeks, and a flip
       // judged on the older page would switch it on again.
       if (restoreCodes.length && sessionUsable()) {
-        try { await reloadPlan() } catch { latestPlan = '' }
+        try { if (await reloadPlan()) lookForHidden() } catch { latestPlan = '' }
       }
       for (const code of restoreCodes) {
         let done = false
@@ -478,6 +514,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
             const url = state === 'on' ? agendaToggleUrl(latestPlan, code, root, session.id) : ''
             if (!url) break
             const sent = await sendToggle(url, latestPlan)
+            if (sent.late) lateToggles.add(code)
             if (sent.sent) latestPlan = sent.page
             if (sent.page) pages['22202'] = sent.page
             if (agendaToggleState(sent.page, code) === 'off') {
@@ -488,10 +525,13 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
             latestPlan = ''
           }
         }
-        if (!done) {
-          agendaUnrestored.push(code)
-          agendaLog.push(`agenda-toggle ${code} off failed`)
-        }
+        if (done) await settled(code)
+        else agendaLog.push(`agenda-toggle ${code} off failed`)
+      }
+      // A grade check has its grades by now: a session lost while switching back must not cost them.
+      if (options.gradesOnly && pages.problem && !problemBefore) {
+        if (pages.problem !== 'read-failed') sessionEnded = readFailure(pages)
+        for (const key of ['problem', 'problemMode', 'problemPage']) delete pages[key]
       }
     }
     if (lessonsUnread) {
@@ -506,7 +546,7 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
       Object.assign(weekRead, weekReadBefore)
     }
     // Only a full read that scanned the weeks says which types it could not see; otherwise the stored value stays.
-    if (mayToggle) hiddenTypes = [...new Set([...unreadHidden, ...(lessonsUnread ? ['0_stp'] : [])])].sort()
+    if (fullScan) hiddenTypes = [...new Set([...unreadHidden, ...(lessonsUnread ? ['0_stp'] : [])])].sort()
     lessonsSkipped = lessonsUnread
     const examTransid = plan.fetch.length && !pages.problem && !options.gradesOnly && !skip.has('21312') ? await reopen('21312') : transid
     const examEmpty = []
@@ -537,6 +577,22 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     const lessonEvents = Object.values(lessonWeeks).flat()
     events = overlayLessons(previousEvents, lessonEvents, new Set(Object.keys(lessonWeeks)))
     exams = carryTimetableExams(lessonEvents, overlayDated(previousExams, Object.values(examWeeks).flat(), new Set(Object.keys(examWeeks))))
+    // An exam only the timetable feed lists also goes missing when its type is hidden, or was hidden by another reader
+    // during this read. Only when one is missing, and no 22202 page was opened after the weeks yet, one plain look.
+    const vanished = pages.problem ? [] : vanishedExams(previousExams, exams, new Set(Object.keys(examWeeks)))
+    if (vanished.length) {
+      // After this read's own switching back, or a check that failed, a new look would say nothing about the weeks.
+      if (!looked && !rechecked && !switchedBack && !hiddenTypes?.length) {
+        try { if (await reloadPlan()) lookForHidden() } catch { /* unknown: the exams stay */ }
+      }
+      const hidden = [...new Set([...(hiddenTypes || []), ...hiddenMeanwhile])].sort()
+      // Hidden, or the look itself failed: missing proves nothing, the stored exams stay.
+      if (hidden.length || !looked) {
+        exams = withVanishedExams(exams, vanished)
+        if (fullScan) hiddenTypes = hidden
+        agendaLog.push(`hidden types=${hidden.join(',') || 'unknown'} exams kept=${vanished.length}`)
+      }
+    }
     // An empty answer proves a free week only when the scheduler returned lessons for some week
     // in this read, or the week is a holiday. Otherwise the week stays "not loaded".
     for (const monday of emptyWeeks) if (emptyWeekCountsAsRead(monday, schedulerGaveLessons, vacations)) weekRead[monday] = nowIso
@@ -576,7 +632,6 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
   // The timetable page's iCal download ("Diesen Plan im iCal-Format herunterladen", pageid 22250 with sicht=s). Its
   // format is not known yet, so it is only opened for the anonymized shape capture and its content is never used.
   let icalShapeRead = false
-  let sessionEnded = ''
   if (options.icalShape && !options.gradesOnly && !pages.problem && pages['22202'] && !skip.has('22250')) {
     const icalLink = findIcalPageLink(pages['22202'], root, session.id)
     if (icalLink) {
@@ -600,8 +655,8 @@ export const scrapeWithSession = async (baseUrl, session, fetchImpl, options = {
     lessonsRead: Boolean(options.gradesOnly && lessonCheck.length && !pages.problem && pages['22202'] && !lessonsSkipped),
     // Agenda types hidden in schulNetz that this read could not see (null: not known from this read, keep the stored).
     hiddenTypes,
-    // Types this read switched on and could not switch off again (its session was lost): the next read of the poll does.
-    agendaUnrestored: restoreRan ? agendaUnrestored : AGENDA_TOGGLE_CODES.filter((code) => Array.isArray(options.restoreAgenda) && options.restoreAgenda.includes(code)),
+    // Types still switched on by a read: stored through options.agendaPending, the next read switches them off.
+    agendaUnrestored: AGENDA_TOGGLE_CODES.filter((code) => pending.has(code)),
     agendaLog,
     grades: atStage('grades', () => parseGradesHtml(pages['21311'] || '')),
     gradeParser: GRADE_PARSER_VERSION,

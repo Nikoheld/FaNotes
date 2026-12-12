@@ -13,8 +13,10 @@ import org.junit.Test
 
 /** Two connections in one app must never read, overwrite or delete each other's stored state. */
 class ConnectionIsolationTest {
-    /** The app's preferences file, in memory. */
-    private class MemoryPrefs : SharedPreferences {
+    /** The app's preferences file, in memory. [failCommits] refuses to write, as a full disk does. */
+    internal class MemoryPrefs : SharedPreferences {
+        var failCommits = false
+        var commits = 0
         val values = linkedMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = values.toMutableMap()
         override fun getString(key: String, defValue: String?): String? = values[key] as? String ?: defValue
@@ -38,7 +40,8 @@ class ConnectionIsolationTest {
             override fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value }
             override fun remove(key: String) = apply { removed += key; pending.remove(key) }
             override fun clear() = apply { removed += values.keys }
-            override fun commit(): Boolean { apply(); return true }
+            // As on Android: a failed commit has changed the values in memory all the same.
+            override fun commit(): Boolean { apply(); if (failCommits) return false; commits += 1; return true }
             override fun apply() { removed.forEach { values.remove(it) }; values.putAll(pending) }
         }
     }
@@ -84,5 +87,28 @@ class ConnectionIsolationTest {
         assertEquals(7L, first.getLong("change-cursor", 0L))
         // The original slot never lists another connection's keys as its own.
         assertTrue(first.keys().isEmpty())
+    }
+
+    @Test fun pendingAgendaTypesBelongToOneConnectionAndExpire() {
+        val prefs = MemoryPrefs()
+        val clock = 1_800_000_000_000L
+        var now = clock
+        val first = AgendaPendingStore(SlotPrefs(prefs, PRIMARY_SLOT)) { now }
+        val other = AgendaPendingStore(SlotPrefs(prefs, "aaaaaa02")) { now }
+        assertTrue(first.store(setOf("1_pru")))
+        assertEquals("on disk at once, not later", 1, prefs.commits)
+        assertEquals(setOf("1_pru"), first.codes())
+        assertEquals(emptySet<String>(), other.codes())
+        // A second type keeps the first one's time.
+        now += 60_000
+        first.store(setOf("1_pru", "0_stp"))
+        assertEquals("0_stp:$now,1_pru:$clock", prefs.getString(CompanionGraph.AGENDA_PENDING_PREF, null))
+        now = clock + ch.fasrv.fanotes.schulnetz.AGENDA_PENDING_MS
+        assertEquals(setOf("0_stp"), first.codes())
+        assertTrue(first.store(emptySet()))
+        assertFalse(prefs.contains(CompanionGraph.AGENDA_PENDING_PREF))
+        prefs.failCommits = true
+        assertFalse(first.store(setOf("0_stp")))
+        assertEquals(emptySet<String>(), first.codes())
     }
 }

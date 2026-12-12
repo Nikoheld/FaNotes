@@ -110,6 +110,40 @@ fun agendaToggleUrl(html: String, code: String, baseUrl: String, sessionId: Stri
     return target.takeIf { agendaToggleAllowed(it, html, sessionId, baseUrl) }
 }
 
+/**
+ * A type a read switched on and has not yet seen off again is stored (`code:epochMillis`, joined by commas) before the
+ * toggle is sent, and every later read switches it back off. After this long it is dropped instead: the owner may
+ * have shown the type again on purpose by then. Server mirror: AGENDA_PENDING_MS (schulnetz-logic.mjs).
+ */
+const val AGENDA_PENDING_MS = 24L * 60 * 60 * 1000
+
+/** The stored pending types that still count at [now]. Anything malformed, expired or from the future is dropped. */
+fun agendaPendingKept(stored: String, now: Long): Map<String, Long> =
+    stored.split(',').mapNotNull { part ->
+        val code = part.substringBefore(':').trim()
+        val at = part.substringAfter(':', "").trim().toLongOrNull() ?: return@mapNotNull null
+        if (code !in AGENDA_TOGGLE_CODES || now - at >= AGENDA_PENDING_MS || at > now + 60_000) null else code to at
+    }.toMap()
+
+/** The text to store for exactly [codes]: a code that was pending keeps its time, a new one gets [now]. */
+fun agendaPendingText(stored: String, codes: Collection<String>, now: Long): String {
+    val kept = agendaPendingKept(stored, now)
+    return AGENDA_TOGGLE_CODES.filter { it in codes }.joinToString(",") { "$it:${kept[it] ?: now}" }
+}
+
+/**
+ * Stored exams of the [weeks] (Mondays) just replaced that [exams] no longer lists, neither by their own id nor at the
+ * same time. One that only the timetable feed lists also vanishes when its Agenda type is hidden.
+ */
+fun vanishedExams(previous: List<AgendaEvent>, exams: List<AgendaEvent>, weeks: Set<String>): List<AgendaEvent> {
+    val listed = distinctExams(exams)
+    return previous.filter { event ->
+        weekMondayKey(event.start) in weeks &&
+            !(event.id.isNotBlank() && !positionalScheduleId(event) && listed.any { it.id == event.id }) &&
+            distinctExams(listed + event).size > listed.size
+    }
+}
+
 /** A stored hiddenTypes list, cleaned: known code shape, unique, sorted. */
 fun cleanHiddenTypes(codes: Collection<String>): List<String> = codes.filter { EVENTTYPE_CODE.matches(it) }.toSortedSet().toList()
 

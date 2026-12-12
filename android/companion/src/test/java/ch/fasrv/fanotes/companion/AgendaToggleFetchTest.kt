@@ -1,8 +1,11 @@
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.AGENDA_PENDING_MS
 import ch.fasrv.fanotes.schulnetz.AgendaEvent
+import ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT
 import ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot
 import ch.fasrv.fanotes.schulnetz.WebSession
+import ch.fasrv.fanotes.schulnetz.diffSnapshots
 import ch.fasrv.fanotes.schulnetz.isLesson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,24 +77,45 @@ class AgendaToggleFetchTest {
             return "<html><body><h1>Seite $pageId</h1>$menu$plan$exams</body></html>"
         }
 
+        /** Exams only the timetable feed lists (type and title per week), and the exam plan's own ones. */
+        val feedExams = mutableMapOf<LocalDate, Pair<String, String>>()
+        val planExams = mutableMapOf<LocalDate, String>()
+
+        private fun exam(id: String, day: LocalDate, from: String, to: String, title: String, type: String) =
+            """<event id="$id"><start_date>$day $from</start_date><end_date>$day $to</end_date><text>$title</text><event_type>$type</event_type></event>"""
+
+        private fun examWeek(monday: LocalDate): String =
+            planExams[monday]?.let { "<?xml version='1.0' encoding='utf-8' ?><data>" + exam("P1", monday.plusDays(4), "08:15", "09:00", it, "1_pru") + "</data>" } ?: empty
+
         private fun week(monday: LocalDate): String = buildString {
             append("<?xml version='1.0' encoding='utf-8' ?><data>")
             if (agenda.getValue("0_stp")) {
                 append("""<event id="L1"><start_date>$monday 08:15</start_date><end_date>$monday 09:00</end_date><text>Zaubertrank</text><zimmerkuerzel>T3</zimmerkuerzel><event_type>0_stp</event_type></event>""")
                 append("""<event id="L2"><start_date>${monday.plusDays(1)} 10:00</start_date><end_date>${monday.plusDays(1)} 10:45</end_date><text>Sternkunde</text><zimmerkuerzel>S1</zimmerkuerzel><event_type>0_stp</event_type></event>""")
             }
+            feedExams[monday]?.let { (type, title) -> if (agenda.getValue(type)) append(exam("F9", monday.plusDays(3), "10:00", "10:45", title, type)) }
             if (agenda.getValue("5_trm")) append("""<event id="T1"><start_date>${monday.plusDays(2)} 14:00</start_date><end_date>${monday.plusDays(2)} 16:00</end_date><text>Waldlauf</text><event_type>5_trm</event_type></event>""")
             append("</data>")
         }
 
-        val loader: (String) -> LoadedPage = { url ->
+        /** The app is killed at this call: nothing after it happens, not even a finally block's requests. */
+        var killedAt: (String) -> Boolean = { false }
+        var killed = false
+        /** Pages that no longer load (a lost session answers loginto mode 5). */
+        var sessionLost: (String) -> Boolean = { false }
+
+        val loader: (String) -> LoadedPage = loader@{ url ->
+            if (killed || killedAt(url)) { killed = true; throw IllegalStateException("killed") }
             calls += url
             loaderCalls += url
             val q = query(url)
+            if (sessionLost(url)) return@loader LoadedPage(url, "$root/loginto.php?&mode=5&lang=de", 200, "<html><body>Inaktivitätslimit überschritten. Sie wurden abgemeldet.</body></html>")
             val body = when {
                 url.contains("scheduler_processor.php") -> {
                     if (q["pageid"] == "22202") onLessonWeek(++lessonWeeksAsked)
-                    if (q["pageid"] == lastPage && q["transid"] == lastTransid && q["pageid"] == "22202") week(LocalDate.parse(q.getValue("min_date"))) else empty
+                    val fresh = q["pageid"] == lastPage && q["transid"] == lastTransid
+                    val monday = LocalDate.parse(q.getValue("min_date"))
+                    if (fresh && q["pageid"] == "22202") week(monday) else if (fresh && q["pageid"] == "21312") examWeek(monday) else empty
                 }
                 else -> page(q["pageid"].orEmpty())
             }
@@ -103,7 +127,9 @@ class AgendaToggleFetchTest {
         }
 
         val toggler: (String) -> LoadedPage = toggler@{ url ->
+            if (killed) throw IllegalStateException("killed")
             calls += url
+            storedAtToggle += pending.codes()
             val q = query(url)
             val code = q.getValue("eventtype")
             toggles += Toggle(code, q["transid"].orEmpty(), if (lastPage == "22202") lastTransid else "")
@@ -124,10 +150,18 @@ class AgendaToggleFetchTest {
             LoadedPage(url, url, 200, page("22202"))
         }
 
-        fun read(previous: SchulnetzSnapshot? = null, toggles: Boolean = true, restoreAgenda: Set<String> = emptySet()): WebBundle {
+        val prefs = ConnectionIsolationTest.MemoryPrefs()
+        var clock = 1_800_000_000_000L
+        /** The store the app uses, on an in-memory preferences file. */
+        val pending = AgendaPendingStore(SlotPrefs(prefs, PRIMARY_SLOT)) { clock }
+        /** What was on disk when each toggle was sent. */
+        val storedAtToggle = mutableListOf<Set<String>>()
+
+        fun read(previous: SchulnetzSnapshot? = null, toggles: Boolean = true): WebBundle {
             val client = SchulnetzClient().apply { onMainThread = { false } }
             return client.fetchWeb(root, WebSession(root, "", sessionId, "e0e0e0"), loader, trace = { traces += it }, previous = previous,
-                today = today, fetchedNow = fetchedNow, toggler = if (toggles) toggler else null, restoreAgenda = restoreAgenda)
+                today = today, fetchedNow = fetchedNow, toggler = if (toggles) toggler else null,
+                restoreAgenda = pending.codes(), agendaPending = { if (killed) false else pending.store(it) })
         }
 
         fun lessonCalls() = calls.filter { it.contains("scheduler_processor.php") && query(it)["pageid"] == "22202" }
@@ -235,7 +269,10 @@ class AgendaToggleFetchTest {
         assertEquals("the unanswered switch-on and one switch back", 2, school.toggles.size)
         assertFalse(school.agenda.getValue("0_stp"))
         assertEquals(0, school.stale)
-        assertEquals(emptySet<String>(), bundle.agendaUnrestored)
+        assertEquals("an unanswered toggle could still take effect: the next read looks once more", setOf("0_stp"), school.pending.codes())
+        school.read(previous)
+        assertEquals(emptySet<String>(), school.pending.codes())
+        assertFalse(school.agenda.getValue("0_stp"))
     }
 
     @Test fun anotherReaderHidingTheTimetableMidReadLeavesTheLessons() {
@@ -249,12 +286,110 @@ class AgendaToggleFetchTest {
         assertEquals(listOf("0_stp"), bundle.snapshot.hiddenTypes)
     }
 
-    @Test fun aTypeLeftOnByALostSessionIsSwitchedOffByTheRetryRead() {
-        val school = School()
-        val bundle = school.read(previous, restoreAgenda = setOf("0_stp"))
-        assertEquals(listOf("0_stp"), school.toggles.map { it.code })
+    @Test fun everyTypeIsOnDiskBeforeItsToggleAndGoneAfterItWasSeenOff() {
+        val school = School("0_stp", "1_pru")
+        school.read(previous)
+        assertEquals(listOf(setOf("0_stp"), setOf("0_stp", "1_pru"), setOf("0_stp", "1_pru"), setOf("1_pru")), school.storedAtToggle)
+        assertEquals(emptySet<String>(), school.pending.codes())
+        assertFalse(school.prefs.contains(CompanionGraph.AGENDA_PENDING_PREF))
+    }
+
+    @Test fun nothingIsSwitchedOnWhenItCannotBeStoredFirst() {
+        val school = School("0_stp").apply { prefs.failCommits = true }
+        val bundle = school.read(previous)
+        assertTrue(school.toggles.isEmpty())
+        assertEquals(previous.events, bundle.snapshot.events.filter { it.isLesson() })
+        assertEquals(listOf("0_stp"), bundle.snapshot.hiddenTypes)
+    }
+
+    @Test fun anAppKilledAfterSwitchingOnSwitchesOffOnceWithTheNextRead() {
+        val school = School("1_pru").apply { killedAt = { it.contains("scheduler_processor.php") } }
+        school.read(previous)
+        assertEquals(listOf("1_pru"), school.toggles.map { it.code })
+        assertTrue("left switched on", school.agenda.getValue("1_pru"))
+        assertEquals(setOf("1_pru"), school.pending.codes())
+        school.killedAt = { false }
+        school.killed = false
+        val bundle = school.read(previous)
+        assertEquals(listOf("1_pru", "1_pru"), school.toggles.map { it.code })
+        assertFalse(school.agenda.getValue("1_pru"))
+        assertEquals(emptySet<String>(), school.pending.codes())
+        assertEquals(emptyList<String>(), bundle.snapshot.hiddenTypes)
+        // The read after it is a normal one: on for its scan and off again.
+        school.read(previous)
+        assertEquals(4, school.toggles.size)
+        assertFalse(school.agenda.getValue("1_pru"))
+        assertEquals(0, school.stale)
+    }
+
+    @Test fun aTypeLeftOnByTwoLostSessionsIsSwitchedOffByALaterRead() {
+        val school = School("0_stp")
+        school.sessionLost = { school.toggles.isNotEmpty() }
+        assertEquals(setOf("0_stp"), school.read(previous).agendaUnrestored)
+        // The retry after the silent sign-in loses its session too.
+        assertEquals(setOf("0_stp"), school.read(previous).agendaUnrestored)
+        assertEquals(1, school.toggles.size)
+        assertEquals(setOf("0_stp"), school.pending.codes())
+        school.sessionLost = { false }
+        school.clock += 5 * 3_600_000L
+        val bundle = school.read(previous)
+        assertEquals(listOf("0_stp", "0_stp"), school.toggles.map { it.code })
         assertFalse(school.agenda.getValue("0_stp"))
         assertTrue(school.lessonCalls().isNotEmpty())
         assertEquals(emptySet<String>(), bundle.agendaUnrestored)
+        assertEquals(emptySet<String>(), school.pending.codes())
+    }
+
+    @Test fun anExpiredEntryIsNeverSwitchedOffAndOneAlreadyOffIsClearedWithoutAToggle() {
+        val expired = School()
+        expired.pending.store(setOf("1_pru"))
+        expired.clock += AGENDA_PENDING_MS
+        expired.read(previous)
+        assertTrue(expired.toggles.isEmpty())
+        assertTrue(expired.agenda.getValue("1_pru"))
+
+        val off = School("1_pru")
+        off.pending.store(setOf("1_pru"))
+        off.read(previous, toggles = false)
+        assertTrue(off.toggles.isEmpty())
+        assertEquals(emptySet<String>(), off.pending.codes())
+    }
+
+    private fun planVisits(school: School) = school.pages.count { it == "22202" }
+
+    @Test fun anExamOnlyTheTimetableListsStaysWhenAnotherReaderHidesItsType() {
+        val monday = LocalDate.parse("2026-12-14")
+        for ((type, title) in listOf("1_pru" to "Prüfung Besenflug", "5_trm" to "Prüfung Waldkunde")) {
+            fun school() = School().apply { feedExams[monday] = type to title; planExams[monday] = "Prüfung Zaubertrank" }
+            val first = school()
+            val stored = first.read(previous).snapshot
+            assertEquals("nothing went missing: no extra request", 1, planVisits(first))
+            assertEquals(setOf(title, "Prüfung Zaubertrank"), stored.exams.map { it.text }.toSet())
+            val due = stored.copy(weekFetched = previous.weekFetched, weekRead = previous.weekRead)
+            val same = school()
+            val unchanged = same.read(due).snapshot
+            assertEquals("nothing went missing: no extra request", 1, planVisits(same))
+            // The server switched the type on for its scan and off again right before this read's third week.
+            val raced = school()
+            raced.onLessonWeek = { raced.agenda[type] = false }
+            val read = raced.read(due).snapshot
+            assertEquals("the plan page and one plain look", 2, planVisits(raced))
+            assertTrue(raced.toggles.isEmpty())
+            assertEquals(listOf(type), read.hiddenTypes)
+            assertEquals(stored.exams.toSet(), read.exams.toSet())
+            assertTrue(diffSnapshots(due, read, today = today).none { it.title.startsWith("Prüfung") })
+            assertTrue("visible again: nothing new", diffSnapshots(read, unchanged, today = today).none { it.title.startsWith("Prüfung") })
+        }
+    }
+
+    @Test fun anExamThatIsReallyGoneIsRemovedAfterOneLook() {
+        val monday = LocalDate.parse("2026-12-14")
+        val full = School().apply { feedExams[monday] = "1_pru" to "Prüfung Besenflug"; planExams[monday] = "Prüfung Zaubertrank" }
+        val stored = full.read(previous).snapshot.copy(weekFetched = previous.weekFetched, weekRead = previous.weekRead)
+        val gone = School().apply { planExams[monday] = "Prüfung Zaubertrank" }
+        val read = gone.read(stored).snapshot
+        assertEquals(2, planVisits(gone))
+        assertEquals(listOf("Prüfung Zaubertrank"), read.exams.map { it.text })
+        assertEquals(emptyList<String>(), read.hiddenTypes)
     }
 }

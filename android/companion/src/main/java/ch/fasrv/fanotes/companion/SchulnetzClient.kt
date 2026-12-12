@@ -151,7 +151,7 @@ data class WebBundle(
     val captures: Map<String, String> = emptyMap(),
     /** The page schulNetz refused in this read (loginto mode 1/6); it is left out of reads for a while. */
     val forbiddenPage: String? = null,
-    /** Agenda types this read switched on and could not switch off again (its session was lost); the retry read does. */
+    /** Agenda types still switched on by a read; they are stored (agendaPending) and the next read switches them off. */
     val agendaUnrestored: Set<String> = emptySet(),
     /** The pages this read opened, also when a later one failed. */
     val pagesRead: Set<String> = emptySet(),
@@ -358,6 +358,12 @@ class SchulnetzClient(
         toggler: ((String) -> LoadedPage)? = null,
         /** Types an earlier read of this refresh switched on and could not switch off (its session was lost). */
         restoreAgenda: Set<String> = emptySet(),
+        /**
+         * Stores the Agenda types that are switched on or about to be, before each switch and after each one seen off.
+         * True once it is on disk. Without it, or when it fails, nothing is switched on: a read killed half way would
+         * leave the type on for good.
+         */
+        agendaPending: ((Set<String>) -> Boolean)? = null,
     ): WebBundle {
         val root = baseUrl.trimEnd('/')
         var id = session.id
@@ -555,8 +561,18 @@ class SchulnetzClient(
         var lessonsUnread = false
         /** Hidden types this read could not see; null when this read does not decide them (the stored value stays). */
         var hiddenRead: List<String>? = null
-        val agendaUnrestored = linkedSetOf<String>()
-        var restoreRan = false
+        // Types switched on and not yet seen off again, by this read or an earlier one: the caller's stored list.
+        val pending = AGENDA_TOGGLE_CODES.filterTo(linkedSetOf()) { it in restoreAgenda }
+        // A toggle without an answer may take effect any time later: its type stays stored for the next read's look.
+        val lateToggles = mutableSetOf<String>()
+        // Types seen off on a 22202 page opened after the first lesson week, before this read switched anything back:
+        // another reader (the server) hid them meanwhile.
+        var hiddenMeanwhile = emptyList<String>()
+        var looked = false
+        var rechecked = false
+        var switchedBack = false
+        /** One plain look at 22202 for [hiddenMeanwhile]; null when this read has no usable page. */
+        var lookAgain: (() -> Unit)? = null
         if (canFetch && !callerMain) {
             // Schulnetz mints a new transid with every page and prints it into that page's links and
             // its own scheduler call (loadStundenplanReal). The scheduler answers only with that fresh
@@ -592,12 +608,15 @@ class SchulnetzClient(
                     return false to ""
                 }
                 trace("request agenda-toggle page=22202 $context")
+                val code = AGENDA_TOGGLE_CODES.first { url.endsWith("eventtype=$it") || url.contains("eventtype=$it&") }
                 val loaded = try {
                     send(url)
                 } catch (error: Exception) {
+                    lateToggles += code
                     trace("exception agenda-toggle ${error.javaClass.simpleName} $context")
                     return true to ""
                 }
+                if (loaded.status == 0) lateToggles += code
                 val planPage = loaded.error == null && loaded.status in 200..299 &&
                     classifySchulnetzPage(loaded.finalUrl.ifBlank { url }, loaded.body).problem == SessionProblem.NONE && agendaPlanPage(loaded.body)
                 trace("result agenda-toggle status=${loaded.status} plan=$planPage bytes=${loaded.body.length} $context")
@@ -605,6 +624,17 @@ class SchulnetzClient(
                 adopt(loaded)
                 return true to loaded.body
             }
+            fun savePending(): Boolean = agendaPending != null && runCatching { agendaPending(pending.toSet()) }.getOrDefault(false)
+            /** [code] was seen off on a 22202 page. If storing that fails, the next read sees it off again and clears it. */
+            fun settled(code: String) {
+                if (code in lateToggles || !pending.remove(code)) return
+                if (!savePending()) trace("agenda-toggle $code pending save failed $context")
+            }
+            fun lookForHidden() {
+                looked = true
+                hiddenMeanwhile = AGENDA_TOGGLE_CODES.filter { agendaToggleState(latestPlan, it) == AgendaToggleState.OFF }
+            }
+            lookAgain = { if (sessionUsable() && runCatching { reloadPlan() }.getOrDefault(false)) lookForHidden() }
             // The timetable page was the last page opened, so the transid it printed is still the fresh one.
             val printed = schedulerTransid(planHtml, "22202")
             trace("scheduler transid page=22202 source=${if (printed != null) "page-scheduler" else "session"} $context")
@@ -613,13 +643,12 @@ class SchulnetzClient(
             // 22202 page after a state check there) and back off afterwards. A type that could not be switched on is
             // "unread hidden": its stored data is kept and the planner says why.
             val hiddenAtStart = AGENDA_TOGGLE_CODES.filter { agendaToggleState(latestPlan, it) == AgendaToggleState.OFF }
-            val mayToggle = toggler != null && plan.fetch.isNotEmpty() && sessionUsable()
-            val switchedOn = mutableListOf<String>()
+            val mayToggle = toggler != null && agendaPending != null && plan.fetch.isNotEmpty() && sessionUsable()
+            for (code in pending.toList()) if (agendaToggleState(latestPlan, code) == AgendaToggleState.OFF) settled(code)
             val unreadHidden = if (mayToggle) linkedSetOf() else hiddenAtStart.toCollection(linkedSetOf())
             var stopped = false
             var toggled = false
             val storedLessonWeeks = previous?.events.orEmpty().filter { it.isLesson() }.mapNotNullTo(HashSet()) { weekMondayKey(it.start) }
-            var rechecked = false
             // The switching itself is inside the try: whatever fails after the first toggle, the restore runs.
             try {
                 for (code in if (mayToggle) hiddenAtStart else emptyList()) {
@@ -627,9 +656,21 @@ class SchulnetzClient(
                     // A type shown meanwhile is not flipped.
                     if (agendaToggleState(latestPlan, code) == AgendaToggleState.ON) continue
                     val url = if (agendaToggleState(latestPlan, code) == AgendaToggleState.OFF) agendaToggleUrl(latestPlan, code, root, id) else null
+                    if (url != null) {
+                        // Stored first: whatever happens to this process from here on, a later read switches the type off again.
+                        pending += code
+                        if (!savePending()) {
+                            pending -= code
+                            unreadHidden += code
+                            stopped = true
+                            trace("agenda-toggle $code on skipped pending save failed $context")
+                            continue
+                        }
+                    }
                     val (sent, page) = if (url != null) sendToggle(url, latestPlan) else false to ""
+                    if (url != null && !sent) settled(code)
                     // Whatever the answer says, a sent toggle may (still) take effect: the restore below looks at the state again.
-                    if (sent) { switchedOn += code; latestPlan = page; toggled = true }
+                    if (sent) { latestPlan = page; toggled = true }
                     // An answer that is not a 22202 page leaves the outcome open: read the plain page and look.
                     if (sent && page.isEmpty() && sessionUsable()) reloadPlan()
                     if (agendaToggleState(latestPlan, code) == AgendaToggleState.ON) {
@@ -667,6 +708,7 @@ class SchulnetzClient(
                             lessonTransid = transid
                             continue
                         }
+                        lookForHidden()
                         if (agendaToggleState(latestPlan, "0_stp") == AgendaToggleState.OFF) {
                             lessonsUnread = true
                             trace("agenda-toggle 0_stp hidden meanwhile lessons kept $context")
@@ -681,12 +723,12 @@ class SchulnetzClient(
                     }
                 }
             } finally {
-                restoreRan = true
-                val restoreCodes = AGENDA_TOGGLE_CODES.filter { it in switchedOn || it in restoreAgenda }
-                // Back off, even when a week failed: only the codes this refresh switched on, each after a state check
+                val restoreCodes = AGENDA_TOGGLE_CODES.filter { it in pending }
+                switchedBack = restoreCodes.isNotEmpty()
+                // Back off, even when a week failed: only the codes a read switched on, each after a state check
                 // on a freshly read 22202 page (the server may have switched a type off meanwhile), at most one retry,
                 // never a toggle of a type that already is what it was.
-                if (restoreCodes.isNotEmpty() && sessionUsable()) runCatching { reloadPlan() }.onFailure { latestPlan = "" }
+                if (restoreCodes.isNotEmpty() && sessionUsable()) runCatching { if (reloadPlan()) lookForHidden() }.onFailure { latestPlan = "" }
                 for (code in restoreCodes) {
                     var done = false
                     var attempt = 0
@@ -710,10 +752,7 @@ class SchulnetzClient(
                             trace("agenda-toggle $code off ok $context")
                         }
                     }
-                    if (!done) {
-                        agendaUnrestored += code
-                        trace("agenda-toggle $code off failed $context")
-                    }
+                    if (done) settled(code) else trace("agenda-toggle $code off failed $context")
                 }
             }
             if (lessonsUnread) {
@@ -838,13 +877,31 @@ class SchulnetzClient(
         }
         if (termine.value.isNotEmpty()) events = mergeById(events, termine.value)
         // An exam listed both in the timetable and in the overview is one exam.
-        val examEvents = dedupeExams(mergeExamsById(
+        var examEvents = dedupeExams(mergeExamsById(
             mergeExamsById(
                 overlayDated(previous?.exams.orEmpty(), examWeeks.values.flatten(), examWeeks.keys.map { it.toString() }.toSet()),
                 lessonWeeks.values.flatten().filter { it.isExamLike() },
             ),
             icalExams,
         ))
+        // An exam only the timetable feed lists also goes missing when its type is hidden, or was hidden by another reader
+        // during this read. Only when one is missing, and no 22202 page was opened after the weeks yet, one plain look.
+        val vanished = if (timetableFailed || sawSessionProblem || oauthPage != null) emptyList()
+        else ch.fasrv.fanotes.schulnetz.vanishedExams(previous?.exams.orEmpty(), examEvents, examWeeks.keys.map { it.toString() }.toSet())
+        // A week whose timetable this read did not ask for says nothing about its exams either.
+        val (asked, unasked) = vanished.partition { weekMondayKey(it.start) in plan.fetch.map { week -> week.toString() } }
+        if (asked.isNotEmpty()) {
+            // After this read's own switching back, or a check that failed, a new look would say nothing about the weeks.
+            if (!looked && !rechecked && !switchedBack && hiddenRead.isNullOrEmpty()) lookAgain?.invoke()
+            val hidden = (hiddenRead.orEmpty() + hiddenMeanwhile).toSortedSet().toList()
+            // Hidden, or the look itself failed: missing proves nothing, the stored exams stay.
+            if (hidden.isNotEmpty() || !looked) {
+                examEvents = dedupeExams(examEvents + asked)
+                if (hiddenRead != null) hiddenRead = hidden
+                trace("hidden types=${hidden.joinToString(",").ifBlank { "unknown" }} exams kept=${asked.size} $context")
+            }
+        }
+        if (unasked.isNotEmpty()) examEvents = dedupeExams(examEvents + unasked)
         val messages = startMessages(pages["1"].orEmpty(), previous, sawSessionProblem)
         if (events.isEmpty() && planHtml.length > 1000 && !planHtml.contains("dhx_cal_container") && !timetableFailed) {
             errors += "Stundenplan: Seite geladen, aber nicht lesbar"
@@ -894,8 +951,7 @@ class SchulnetzClient(
             else -> SessionProblem.NONE
         }
         val reported = if (problem == SessionProblem.INTERACTIVE) snapshot.copy(readErrors = listOf("Bei Schulnetz neu anmelden")) else snapshot
-        val unrestored = if (restoreRan) agendaUnrestored else AGENDA_TOGGLE_CODES.filter { it in restoreAgenda }.toSet()
-        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, unrestored, pages.filterValues { it.isNotBlank() }.keys.toSet())
+        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, pending.toSet(), pages.filterValues { it.isNotBlank() }.keys.toSet())
     }
 
     private fun startMessages(startHtml: String, previous: SchulnetzSnapshot?, failed: Boolean = false): List<ch.fasrv.fanotes.schulnetz.SchoolMessage> {

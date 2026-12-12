@@ -565,6 +565,20 @@ const examMergeKey = (event) => (positionalScheduleId(event) ? `${cleanSchulnetz
 export const carryTimetableExams = (events, exams) => distinctExams(mergeEventsById(exams || [], (events || []).filter(isExamLike), examMergeKey))
 
 /**
+ * Stored exams of the [weeks] (Mondays) just replaced that [exams] no longer lists, neither by their own id nor at
+ * the same time. One that only the timetable feed lists also vanishes when its Agenda type is hidden.
+ */
+export const vanishedExams = (previousExams, exams, weeks) => {
+  const listed = exams || []
+  return (previousExams || []).filter((event) => weeks.has(weekMondayKey(event.start)) &&
+    !(event.id && !positionalScheduleId(event) && listed.some((other) => other.id === event.id)) &&
+    distinctExams([...listed, event]).length > distinctExams(listed).length)
+}
+
+/** [vanished] exams stay stored next to [exams]. */
+export const withVanishedExams = (exams, vanished) => distinctExams([...(exams || []), ...vanished])
+
+/**
  * Course identity of a Schulnetz course label. A label starts with the subject, then a group part
  * (a class group such as `G24a`, or a group number such as `2.3`), then optionally a teacher. Both
  * `_` and a space separate the parts (`Sub_G24a_Teach`, `Subj 2.3`). Anything without a group part
@@ -2458,6 +2472,27 @@ export const extractWebIds = (url, html) => {
 /** The types a read may switch on for its scan and back off afterwards, in the order they are switched. */
 export const AGENDA_TOGGLE_CODES = Object.freeze(['0_stp', '5_trm', '1_pru'])
 const EVENTTYPE_CODE = /^\d_[a-z]{3}$/u
+/**
+ * A type a read switched on and has not yet seen off again is stored ({ code: ISO time of the switch }) before the
+ * toggle is sent, and every later read switches it back off. After this long it is dropped instead: the owner may
+ * have shown the type again on purpose by then.
+ */
+export const AGENDA_PENDING_MS = 24 * 60 * 60 * 1000
+
+/** The stored pending types that still count at [nowMs]. Anything malformed, expired or from the future is dropped. */
+export const agendaPendingKept = (stored, nowMs) => {
+  const source = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+  return Object.fromEntries(AGENDA_TOGGLE_CODES.filter((code) => {
+    const time = Date.parse(String(source[code] || ''))
+    return Number.isFinite(time) && nowMs - time < AGENDA_PENDING_MS && time <= nowMs + 60_000
+  }).map((code) => [code, String(source[code])]))
+}
+
+/** The same with exactly [codes]: a code that was pending keeps its time, a new one gets [nowMs]. */
+export const agendaPendingWith = (stored, codes, nowMs) => {
+  const kept = agendaPendingKept(stored, nowMs)
+  return Object.fromEntries(AGENDA_TOGGLE_CODES.filter((code) => codes.includes(code)).map((code) => [code, kept[code] || new Date(nowMs).toISOString()]))
+}
 const ANCHOR_TAG = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>/giu
 const attributeOf = (attrs, name) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'iu').exec(attrs)
 const decodeAmp = (value) => String(value || '').replace(/&amp;/giu, '&').replace(/&#0*38;/gu, '&').replace(/&#x0*26;/giu, '&')
