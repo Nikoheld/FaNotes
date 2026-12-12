@@ -63,6 +63,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -455,6 +460,27 @@ fun SheetTitle(title: String, onClose: () -> Unit) {
     }
 }
 
+/**
+ * Keeps scrolling inside a sheet from closing it. Material's sheet takes the downward scroll and fling its content cannot use
+ * and settles on it, so a quick fling that ran into the top closed the sheet. Once the content has scrolled, it stops at its
+ * edge instead. A sheet whose content has not scrolled (a short one, or one just opened) can still be swiped away anywhere;
+ * the handle, a tap outside, the close button and Back always work.
+ */
+@Composable
+fun Modifier.sheetScrollGuard(): Modifier = nestedScroll(remember { SheetScrollGuard() })
+
+private class SheetScrollGuard : NestedScrollConnection {
+    private var scrolled = false
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (consumed.y != 0f) scrolled = true
+        return if (scrolled && available.y > 0f) Offset(0f, available.y) else Offset.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        if (scrolled && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+}
+
 /** Bottom sheet frame shared by every sheet: raised surface, generous radius, keyboard-safe. */
 @Composable
 fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -464,7 +490,7 @@ fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composabl
         containerColor = LocalCompanionSemantics.current.raised,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight(0.92f) else Modifier).sheetKeyboardPadding().padding(horizontal = Space.page).padding(bottom = if (full) 0.dp else Space.xl), content = content)
+        Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight(0.92f) else Modifier).sheetScrollGuard().sheetKeyboardPadding().padding(horizontal = Space.page).padding(bottom = if (full) 0.dp else Space.xl), content = content)
     }
 }
 

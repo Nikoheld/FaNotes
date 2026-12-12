@@ -79,7 +79,7 @@ fun GradeRevealSheet(model: CompanionModel) {
         containerColor = LocalCompanionSemantics.current.raised,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).sheetKeyboardPadding().padding(horizontal = Space.page)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).sheetScrollGuard().sheetKeyboardPadding().padding(horizontal = Space.page)) {
             SheetTitle(
                 if (grade == null) t(R.string.new_mark) else t(R.string.new_mark_in, courseAlias(grade.courseLabel, model.desk.courseAliases)),
                 model::dismissReveal,
