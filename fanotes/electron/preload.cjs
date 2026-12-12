@@ -226,7 +226,7 @@ const api = Object.freeze({
   selectVault: () => invoke(CHANNELS.selectVault),
   getCachedTree: () => invoke(CHANNELS.getCachedTree),
   getFastTree: () => invoke(CHANNELS.getFastTree),
-  getTree: (options) => invoke(CHANNELS.getTree, options?.fromWatcher === true ? { fromWatcher: true } : undefined),
+  getTree: (options) => invoke(CHANNELS.getTree, options?.fromWatcher === true ? { fromWatcher: true } : options?.shown === true ? { shown: true } : undefined),
   readFile: (relativePath) => invoke(CHANNELS.readFile, relativePath),
   writeFile: (relativePath, content) => invoke(CHANNELS.writeFile, relativePath, content),
   handwritingLearning: (op, value) => invoke(CHANNELS.handwritingLearning, op, value),

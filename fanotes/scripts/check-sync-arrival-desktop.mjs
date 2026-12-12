@@ -203,6 +203,17 @@ try {
     await arrive('JPG 50 MB', [{ path: 'Gross.jpg', size: 50 * MB }], null)
     await arrive('ZIP 150 MB', [{ path: 'Riesig.zip', size: 150 * MB, head: 'PK' }], null)
   }
+  // A file another program puts into the vault, while something else in the app (the search, the statistics) reads the
+  // tree before the watcher looked: it was taken for shown and never appeared.
+  const dropped = path.join(profile.vault, 'Vom Explorer.pdf')
+  fs.copyFileSync(pick(50 * 1024, PDF), dropped)
+  for (let round = 0; round < 8; round += 1) {
+    await page.evaluate(() => window.fanotes.getTree())
+    await sleep(200)
+  }
+  const droppedShown = await until(() => rowShown('Vom Explorer.pdf'), 'the file shows up', 15_000).then(() => true, () => false)
+  console.log(`a file put into the vault folder while the app reads the tree: ${droppedShown ? 'shown' : 'never'}`)
+  if (!baseline) assert.ok(droppedShown, 'a file put into the vault folder shows up')
   if (!baseline) {
     // A click on a file FaNotes cannot show: its default app, or only the folder for a type that could be a program.
     const outside = () => (fs.existsSync(profile.external) ? fs.readFileSync(profile.external, 'utf8').split('\n') : [])

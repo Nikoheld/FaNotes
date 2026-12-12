@@ -5141,8 +5141,10 @@ function registerIpcHandlers() {
     // NAS/disk traversal. Refreshing it must never delay the live tree result.
     setImmediate(() => { void writeTreeCache(root, entries) })
     ensureVaultWatch(root)
-    // What the renderer shows is the watcher's baseline: a later change back to the earlier state is then a change.
-    if (vaultWatcherRoot === root) vaultWatcher?.adopt(entries)
+    // What the sidebar shows is the watcher's baseline: a later change back to the earlier state is then a change.
+    // Only a tree that is shown: the document search, the statistics and the sharing pages ask too, and a new file they
+    // saw first would never be reported to the sidebar.
+    if (vaultWatcherRoot === root && (options?.shown === true || options?.fromWatcher === true)) vaultWatcher?.adopt(entries)
     // A change adopted here never reaches the watcher's diff: an open archive copy checks its file now (one lstat
     // each) and reloads if sync or another program replaced it.
     if (fanoteVaultInstance) void fanoteVaultInstance.checkArchives(root).catch(() => {})

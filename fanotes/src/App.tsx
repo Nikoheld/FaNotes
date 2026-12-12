@@ -2291,7 +2291,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const sync = treeSyncRef.current!
     const ticket = sync.begin()
-    const nextTree = await window.fanotes.getTree()
+    const nextTree = await window.fanotes.getTree({ shown: true })
     if (session !== vaultSessionGenerationRef.current) return treeRef.current
     // A request issued after this one may already have been applied: keep that one.
     const applied = sync.accept(ticket, nextTree)
@@ -2938,7 +2938,7 @@ export default function App({ startupBootstrap }: AppProps) {
           const preferredStartNote = () => preferredVaultNote(loadWorkspaceMemory(data.vaultPath), launchedSettings.lastOpenNotePath)
           const loadFreshTree = async () => {
             const freshTicket = sync.begin()
-            let nextTree = await window.fanotes.getTree()
+            let nextTree = await window.fanotes.getTree({ shown: true })
             if (!alive) return
             let nextNote = chooseRestoredNote(
               preferredStartNote(),
@@ -2951,7 +2951,7 @@ export default function App({ startupBootstrap }: AppProps) {
               const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
               if (!alive) return
               const createdTicket = sync.begin()
-              nextTree = await window.fanotes.getTree()
+              nextTree = await window.fanotes.getTree({ shown: true })
               sync.accept(createdTicket, nextTree)
               nextNote = created.relativePath
             }
@@ -3032,12 +3032,12 @@ export default function App({ startupBootstrap }: AppProps) {
     setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(data.settings) })
     const onboardingSync = treeSyncRef.current!
     let onboardingTicket = onboardingSync.begin()
-    let initialTree = await window.fanotes.getTree()
+    let initialTree = await window.fanotes.getTree({ shown: true })
     let initialNote = startNoteAfterOnboarding(initialTree, firstNote)
     if (!initialNote) {
       const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
       onboardingTicket = onboardingSync.begin()
-      initialTree = await window.fanotes.getTree()
+      initialTree = await window.fanotes.getTree({ shown: true })
       initialNote = created.relativePath
     }
     onboardingSync.accept(onboardingTicket, initialTree)
