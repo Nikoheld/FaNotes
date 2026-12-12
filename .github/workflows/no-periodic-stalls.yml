@@ -35,6 +35,10 @@ on:
       - 'fanotes/src/lib/sync/userShares.ts'
       - 'fanotes/electron/page-stats-local.cjs'
       - 'fanotes/src/components/MarkdownEditor.tsx'
+      - 'fanotes/src/lib/outsideText.ts'
+      - 'fanotes/src/lib/useExternalTabChanges.ts'
+      - 'fanotes/scripts/check-typing-during-sync.mjs'
+      - 'fanotes/scripts/check-sync-storm-desktop.mjs'
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/scripts/check-no-periodic-stalls.mjs'
@@ -59,7 +63,8 @@ concurrency:
 jobs:
   # Three parts run in parallel (each starts its own app with its own temp profile, so nothing is shared between them):
   # sync: the sync, housekeeping and profiling checks, then typing with autosave in the Markdown vault;
-  # idle: typing into a .fanote note, then the idle/use/heap stall check on the Markdown vault;
+  # idle: typing into a .fanote note, typing and drawing in an open note that changes on another device, then the
+  #   idle/use/heap stall check on the Markdown vault;
   # convert: the stall check while the big legacy vault converts to .fanote (the longest single check).
   desktop:
     name: desktop (${{ matrix.part }})
@@ -157,6 +162,19 @@ jobs:
           FANOTES_AUTOSAVE_STALLS_NOTES: '1500'
           FANOTES_AUTOSAVE_STALLS_FANOTE: '1'
         run: npm run check:autosave-main-stalls || { echo "::warning::autosave stall check failed once; retrying"; npm run check:autosave-main-stalls; }
+      # The tablet changes the open note and big notes beside it while the user types (.fanote and .famd, both panes).
+      - name: Typing during a sync (caret, selection, scroll position and undo stay, no key lost or moved)
+        if: matrix.part == 'idle'
+        timeout-minutes: 16
+        env:
+          TYPING_SYNC_ROUNDS: '8'
+        run: npm run check:typing-during-sync || { echo "::warning::typing during sync check failed once; retrying"; npm run check:typing-during-sync; }
+      - name: A note open in pen mode that another device changed is not uploaded again and again (409 storm)
+        if: matrix.part == 'idle'
+        timeout-minutes: 8
+        env:
+          STORM_SECONDS: '45'
+        run: npm run check:sync-storm-desktop || { echo "::warning::sync storm check failed once; retrying"; npm run check:sync-storm-desktop; }
       - name: No periodic stalls
         if: matrix.part == 'idle'
         timeout-minutes: 14
