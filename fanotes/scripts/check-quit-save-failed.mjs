@@ -85,6 +85,8 @@ const unplug = (profile) => fs.renameSync(profile.vault, `${profile.vault}-weg`)
 const plugIn = (profile) => fs.renameSync(`${profile.vault}-weg`, profile.vault)
 const read = (profile, relative) => { try { return fs.readFileSync(path.join(profile.vault, ...relative.split('/')), 'utf8') } catch { return null } }
 const batches = (profile) => { try { return fs.readdirSync(path.join(profile.userData, 'unsaved')).filter((name) => fs.existsSync(path.join(profile.userData, 'unsaved', name, 'batch.json'))) } catch { return [] } }
+/** What a stored batch holds, for messages of failed checks. */
+const storedItems = (profile, id) => JSON.parse(fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8')).items.map(({ kind, path: notePath, context }) => `${kind} ${notePath}${context ? ' (context)' : ''}`)
 const quitKeeping = async (app, page) => {
   app.ending = true
   await button(page, DIALOG, 'Ohne Speichern beenden').click()
@@ -343,7 +345,10 @@ for (const route of ['sigterm', 'session-end']) section(route, () => withProfile
   await dialogShown(second.page)
   end(second.app)
   ok(`${route}: an open dialog does not hold up the end`, await gone(second.app, 9000))
-  ok(`${route}: its content is stored`, batches(profile).length === 1)
+  const kept = batches(profile)
+  ok(`${route}: its content is stored`, kept.length === 1, `${kept.length} batches: ${JSON.stringify(kept.map((id) => storedItems(profile, id)))}`)
+  // A new, almost empty folder in its place would hide the real vault once the drive is back.
+  ok(`${route}: the missing vault folder is not created again`, !fs.existsSync(profile.vault), fs.existsSync(profile.vault) ? fs.readdirSync(profile.vault).join(', ') : '')
 }))
 
 // ---- A window that hangs ----

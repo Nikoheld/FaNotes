@@ -176,7 +176,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -6388,8 +6388,8 @@ function registerIpcHandlers() {
     if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_RECOGNITION_MODEL_BYTES) {
       throw new Error('Das Handschriftmodell ist ungültig oder zu groß.')
     }
-    const { target } = await resolveVaultPath(RECOGNITION_MODEL_RELATIVE, { allowMissing: true, allowInternal: true, expected: 'file' })
-    await fsp.mkdir(path.dirname(target), { recursive: true })
+    const { root, target } = await resolveVaultPath(RECOGNITION_MODEL_RELATIVE, { allowMissing: true, allowInternal: true, expected: 'file' })
+    await makeFoldersInside(root, path.dirname(target))
     // Every start publishes the model with a new `exportedAt`; unchanged samples are not a new version for sync.
     await writeDataFileIfChanged(target, content, { ignored: ['exportedAt'], maxBytes: MAX_RECOGNITION_MODEL_BYTES })
     const info = await fsp.stat(target)
