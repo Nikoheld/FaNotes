@@ -65,12 +65,18 @@ export type UserShareHooks = {
   onIncoming?: (share: UserShareView) => void
   /** A share this device had was revoked or left. */
   onGone?: (share: UserShareView, why: 'revoked' | 'left') => void
+  /** Somebody declined a share of this account. A block looks the same: the server tells the owner nothing more. */
+  onDeclined?: (share: UserShareView) => void
   now?: () => number
 }
 
 const LOCAL_DEBOUNCE_MS = 1_500
 const SAFETY_REFRESH_MS = 90_000
+/** How often an open list of shares asks the server while the push channel is down. */
+const WATCH_POLL_MS = 5_000
 const RECONNECT_MIN_MS = 1_000
+/** The server's keep-alive comes every 30 s (20 s on older servers). */
+const STREAM_SILENCE_MS = 100_000
 const RECONNECT_MAX_MS = 30_000
 /** The per-file share limit when the server does not say (older servers): 50 MiB. */
 const DEFAULT_SHARE_MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -116,6 +122,19 @@ export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavai
 
 type Opened = { view: UserShareView; keys: SyncKeys; title: ShareTitle | null; raw: UserShareIncoming | UserShareOutgoing }
 
+/** The next piece of the stream, or an error when nothing at all came for `ms`. */
+const readWithin = async (reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) => {
+  let timer = 0
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => { timer = window.setTimeout(() => reject(new Error('The push channel went silent.')), ms) }),
+    ])
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 export class UserShareManager {
   private host: SyncHostApi | null = null
   private hooks: UserShareHooks = {}
@@ -132,6 +151,8 @@ export class UserShareManager {
   private removeOnline: (() => void) | null = null
   private abort: AbortController | null = null
   private reconnect = RECONNECT_MIN_MS
+  /** Starting the shares failed (offline at the start, for example): tried again by the safety timer. */
+  private startFailed = false
   private reconnectTimer: number | null = null
   private safetyTimer: number | null = null
   private localTimer: number | null = null
@@ -247,6 +268,7 @@ export class UserShareManager {
   private async begin() {
     if (!this.host || this.disposed) return
     const generation = ++this.generation
+    this.startFailed = false
     await this.end(false)
     this.generation = generation
     const session = this.engine.getSession()
@@ -257,7 +279,9 @@ export class UserShareManager {
       this.session = session
       this.identity = identity
       if (!identity) {
+        // No username, so no shares. The channel still says when another device of this account changed the vault.
         this.set({ ready: false, shares: [], blocked: [], error: null })
+        this.connect()
         return
       }
       const vaultId = await this.host.vaultId()
@@ -271,7 +295,13 @@ export class UserShareManager {
       this.connect()
       this.armSafetyTimer()
     } catch (error) {
-      if (generation === this.generation) this.set({ error: error instanceof Error ? error.message : 'Freigaben konnten nicht gestartet werden.' })
+      if (generation !== this.generation) return
+      this.set({ error: error instanceof Error ? error.message : 'Freigaben konnten nicht gestartet werden.' })
+      // Not a reason to miss what the account's other devices do. The shares are tried again with the safety timer.
+      this.session = session
+      this.startFailed = true
+      this.connect()
+      this.armSafetyTimer()
     }
   }
 
@@ -326,7 +356,6 @@ export class UserShareManager {
       try {
         const response = await this.api.openEvents(session, controller.signal)
         if (generation !== this.generation) return
-        this.reconnect = RECONNECT_MIN_MS
         this.set({ live: true })
         // Anything that happened while the channel was down is picked up now.
         void this.refresh()
@@ -336,8 +365,11 @@ export class UserShareManager {
         const decoder = new TextDecoder()
         let buffer = ''
         for (;;) {
-          const { done, value } = await reader.read()
+          // The server writes at least every HEARTBEAT: a longer silence is a dead connection (the laptop slept, the
+          // network changed) that would otherwise stay "open" for good while every event is lost.
+          const { done, value } = await readWithin(reader, STREAM_SILENCE_MS)
           if (done) break
+          this.reconnect = RECONNECT_MIN_MS
           buffer += decoder.decode(value, { stream: true })
           let index = buffer.indexOf('\n\n')
           while (index >= 0) {
@@ -352,6 +384,7 @@ export class UserShareManager {
         if (error instanceof SyncApiError && error.unauthorized) { void this.engine.sessionRejected(session); return }
       }
       if (generation !== this.generation || controller.signal.aborted) return
+      controller.abort()
       this.set({ live: false })
       this.reconnectTimer = window.setTimeout(() => { this.reconnectTimer = null; this.connect() }, this.reconnect)
       this.reconnect = Math.min(RECONNECT_MAX_MS, this.reconnect * 2)
@@ -363,7 +396,12 @@ export class UserShareManager {
     const dataText = /^data: (.*)$/mu.exec(block)?.[1]
     let data: { id?: string } | null = null
     try { data = dataText ? JSON.parse(dataText) as { id?: string } : null } catch { data = null }
-    if (type === 'shares') void this.refresh()
+    if (type === 'vault' || type === 'ready') {
+      // `ready` carries the revision too: what happened while the channel was down. A server without it is asked.
+      const revision = (data as { rev?: unknown } | null)?.rev
+      if (typeof revision === 'number') this.engine.remoteChanged(revision)
+      else if (type === 'ready') this.engine.remoteChanged(null)
+    } else if (type === 'shares') void this.refresh()
     else if (type === 'files' && data?.id) void this.syncShare(data.id)
     else if (type === 'live-room' && data?.id) {
       // The room of a note changed (another collaborator started it, or the owner rotated the key after a revoke).
@@ -383,6 +421,7 @@ export class UserShareManager {
     this.safetyTimer = window.setTimeout(() => {
       this.safetyTimer = null
       if (!this.session) return
+      if (this.startFailed) { void this.begin(); return }
       // With the channel open nothing needs polling. Without it, this keeps shares from going stale.
       if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem)) void this.refresh()
       this.armSafetyTimer()
@@ -415,6 +454,32 @@ export class UserShareManager {
       }
     })
     return this.refreshing
+  }
+
+  /**
+   * A list of shares is on screen: look now, and keep looking while the push channel is down (a proxy that holds back
+   * event streams, a reconnect that waits), so an answer shows within seconds. Returns the function that ends it.
+   */
+  watch(): () => void {
+    void this.refresh()
+    let asking = false
+    const timer = window.setInterval(() => {
+      // One question at a time: a server that does not answer must not collect requests.
+      if (asking || this.snapshot.live) return
+      asking = true
+      void this.refreshIfChanged().finally(() => { asking = false })
+    }, WATCH_POLL_MS)
+    return () => window.clearInterval(timer)
+  }
+
+  /** Only the listing, so polling does not scan the vault: a full refresh follows when a share changed. */
+  private async refreshIfChanged() {
+    const session = this.session
+    if (!session || this.refreshing) return
+    const listing = await this.api.listShares(session).catch(() => null)
+    if (!listing || session !== this.session) return
+    const listed = [...listing.outgoing, ...listing.incoming]
+    if (listed.length !== this.opened.size || listed.some((raw) => this.opened.get(raw.id)?.raw.rev !== raw.rev)) void this.refresh()
   }
 
   private async open(raw: UserShareIncoming | UserShareOutgoing): Promise<Opened> {
@@ -474,6 +539,7 @@ export class UserShareManager {
       const removedFiles: string[] = []
       for (const [id, entry] of previous) {
         const current = next.get(id)
+        if (entry.view.role === 'owner' && entry.view.status === 'pending' && current?.view.status === 'declined') this.hooks.onDeclined?.(current.view)
         const ended = !current || (entry.view.role === 'recipient' && current.view.status !== 'accepted' && entry.view.status === 'accepted')
         if (!ended || entry.view.role !== 'recipient') continue
         removedFiles.push(...await this.dropLocalCopy(id))
@@ -1017,8 +1083,11 @@ export class UserShareManager {
     return { ...found, fingerprint: await keyFingerprint(found.publicKey) }
   }
 
-  /** Shares a vault note or folder with a user. The files go up right away and appear on the other side at once. */
-  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission }) {
+  /**
+   * Shares a vault note or folder with a user. The files go up right away and appear on the other side at once.
+   * `replaces`: an ended share (declined, left) that this one takes the place of.
+   */
+  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string }) {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
@@ -1035,6 +1104,8 @@ export class UserShareManager {
       nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path }),
     })
     shareKey.fill(0)
+    // Left over when this fails: the old entry stays in the list and can be removed there.
+    if (options.replaces) await this.api.removeShare(session, options.replaces).catch(() => undefined)
     await this.refresh()
     await this.syncShare(created.share.id)
     return created.share.id
@@ -1042,7 +1113,13 @@ export class UserShareManager {
 
   async respond(id: string, accept: boolean, block = false) {
     if (!accept) this.selfInitiated.add(id)
-    await this.api.respondShare(this.requireSession(), id, { accept, block })
+    try {
+      await this.api.respondShare(this.requireSession(), id, { accept, block })
+    } catch (error) {
+      // Nothing happened on the server: when the owner ends this share later, that is news again.
+      this.selfInitiated.delete(id)
+      throw error
+    }
     await this.refresh()
   }
 
@@ -1066,7 +1143,12 @@ export class UserShareManager {
       if (!rotated) rotated = await this.rotateRoomsBefore(session, id).then(() => true, () => false)
     }
     this.closeLive(id)
-    await this.api.removeShare(this.requireSession(), id)
+    try {
+      await this.api.removeShare(this.requireSession(), id)
+    } catch (error) {
+      this.selfInitiated.delete(id)
+      throw error
+    }
     await this.refresh()
     return rotated
   }

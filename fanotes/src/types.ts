@@ -869,8 +869,11 @@ export type FaNotesApi = {
   selectVault: () => Promise<BootstrapData | null>
   getCachedTree: () => Promise<VaultEntry[] | null>
   getFastTree: () => Promise<VaultEntry[]>
-  /** `fromWatcher`: reuse the vault walk the file watcher just did (desktop). */
-  getTree: (options?: { fromWatcher?: boolean }) => Promise<VaultEntry[]>
+  /**
+   * `fromWatcher`: reuse the vault walk the file watcher just did (desktop). `shown`: the caller puts this tree in the
+   * sidebar. Without it a file that is new in the answer is still reported to the sidebar by the watcher.
+   */
+  getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
   readFile: (relativePath: string) => Promise<string>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
@@ -1155,6 +1158,8 @@ export type FaNotesApi = {
   installUpdateOnQuit?: (requested?: boolean) => Promise<UpdateState>
   onUpdateState: (callback: (state: UpdateState) => void) => () => void
   revealInFolder: (relativePath: string) => Promise<void>
+  /** Desktop: a vault file FaNotes cannot show, in its default app; a type that could run code is only shown in its folder. */
+  openOutside?: (relativePath: string) => Promise<'opened' | 'revealed'>
   /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
   showFanoteContents?: (relativePath: string) => Promise<void>
   /** Desktop only: packs the open working copy of a `.fanote` (its vault path), so the archive holds every saved edit. */

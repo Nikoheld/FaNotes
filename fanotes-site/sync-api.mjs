@@ -27,7 +27,7 @@ import { constants as fsConstants, promises as fs } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { languageForRequest, localizeText } from './i18n.mjs'
 import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
-import { handleUserShareRoute, pushToAccount, removeAccountShares, userShareLimits } from './user-shares.mjs'
+import { announceVaultRevision, handleUserShareRoute, pushToAccount, removeAccountShares, userShareLimits } from './user-shares.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
 import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
@@ -720,7 +720,7 @@ const adoptWrittenLine = async (table, handle, offset, entry, line) => {
   return true
 }
 
-const appendChange = async (accountId, table, entry) => {
+const appendChange = async (accountId, table, entry, { by = entry.deviceId } = {}) => {
   // Tests set this so a failed log write cannot publish a revision. Production
   // leaves it unset. A thrown error here must leave the in-memory table as it was.
   if (process.env.FANOTES_SYNC_APPEND_FAIL === '1') throw new Error('change log was not written')
@@ -784,6 +784,8 @@ const appendChange = async (accountId, table, entry) => {
   if (table.logBytes > COMPACT_LOG_BYTES) {
     try { await compactTable(accountId, table) } catch (error) { console.warn('Sync log compaction failed:', error?.message ?? error) }
   }
+  // The other devices of the account pull now instead of at their next poll. `by` wrote it and knows already.
+  announceVaultRevision(accountId, by, entry.revision)
 }
 
 const compactTable = async (accountId, table) => {
@@ -1914,7 +1916,8 @@ const retainPreviousBlob = async (accountId, fileId, current, nextSize, move) =>
 // durable. The change log names the file only after the directory is synced.
 const recordLiveBlob = async (accountId, table, entry) => {
   await syncDirectory(safeJoin(accountDirectory(accountId), 'blobs'))
-  await appendChange(accountId, table, entry)
+  // The server repaired its own record: no device knows this revision yet, the one named in it included.
+  await appendChange(accountId, table, entry, { by: null })
 }
 
 /** Hash of the archived copy a restore of the newest revision would publish. */
@@ -3176,6 +3179,7 @@ export const handleSyncRequest = async (request, response, url) => {
           sendJson: (status, body, extra) => sendJson(request, response, status, body, extra),
           baseHeaders: () => baseHeaders(request),
           loadAccountById,
+          vaultRevision: async (accountId) => (await loadTable(accountId)).revision,
           loadAccountByUsername: async (name) => { try { return await loadAccountByUsername(parseUsername(name, { allowReserved: true }).key) } catch { return null } },
           syncRoot,
           safeJoin,

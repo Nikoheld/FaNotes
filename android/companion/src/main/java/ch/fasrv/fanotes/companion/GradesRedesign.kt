@@ -448,8 +448,17 @@ fun CourseScreen(model: CompanionModel) {
                     val goal = parseMarkField(target)
                     val factor = parseWeightField(weight)
                     if (goal != null && factor != null) {
-                        val result = wunschnote(countingMarks(scenario.marks), goal, factor)
-                        Text(when { result.alreadyMet -> t(R.string.your_current_scenario_already_reaches_this_targe); !result.achievable -> t(R.string.this_target_cannot_be_reached_with_one_mark_at_t); else -> t(R.string.needed_next_half_mark, uiMark(result.needed, decimals), uiMark(result.neededHalf, decimals)) }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp))
+                        val counted = countingMarks(scenario.marks)
+                        val result = wunschnote(counted, goal, factor)
+                        val needed = result.needed?.takeIf { result.achievable && !result.alreadyMet }?.let { atLeastMark(it, decimals) }
+                        Text(when { result.alreadyMet -> t(R.string.your_current_scenario_already_reaches_this_targe); needed == null -> t(R.string.this_target_cannot_be_reached_with_one_mark_at_t); else -> t(R.string.needed_at_least, uiMark(needed, decimals)) }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 16.dp))
+                        if (needed != null) {
+                            Text(t(R.string.grades_calc_weight, uiMark(factor)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                            // Tests are often marked in half steps: what the next half mark would give, only when it is another number.
+                            val half = result.neededHalf?.takeIf { it - needed > 1e-9 }
+                            val after = half?.let { weightedAverage(counted + WeightedMark(it, factor)) }
+                            if (half != null && after != null) Text(t(R.string.grades_calc_half, uiMark(half, decimals), uiAverage(after)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                        }
                         if (model.desk.showPluspunkte && course.promotion && result.pluspunkteAfter != null) Text(t(R.string.promotion_points_3, uiPlus(result.pluspunkteBefore ?: 0.0), uiPlus(result.pluspunkteAfter ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     } else Text(t(R.string.enter_an_average_from_1_6_and_a_positive_weight), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
                 }

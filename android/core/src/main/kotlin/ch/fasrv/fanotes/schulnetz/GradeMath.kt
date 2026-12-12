@@ -238,6 +238,12 @@ fun promotionTotals(courses: List<CourseSummary>): PromotionTotals {
 fun overallAverage(courses: List<CourseSummary>): Double? =
     weightedAverage(courses.filterNot { isSportCourse(it.label) }.flatMap { countingMarks(it.marks) })
 
+/** [needed] rounded UP to [decimals], so the mark shown is never one that just misses the target. */
+fun atLeastMark(needed: Double, decimals: Int = 2): Double {
+    if (!needed.isFinite()) return needed
+    return BigDecimal.valueOf(needed).setScale(9, RoundingMode.HALF_UP).setScale(decimals.coerceIn(0, 2), RoundingMode.CEILING).toDouble().coerceIn(MIN_MARK, MAX_MARK)
+}
+
 /**
  * Mark required on the next exam so the weighted average becomes [target].
  * Weights of existing marks stay as they are. A result above 6 cannot be reached.
@@ -270,7 +276,7 @@ fun wunschnote(current: List<WeightedMark>, target: Double, nextWeight: Double):
     }
     val half = ceil(needed * 2.0 - 1e-9) / 2.0
     val shown = half.coerceIn(MIN_MARK, MAX_MARK)
-    return WishResult(needed, shown, achievable = true, alreadyMet = false, reason = "", pluspunkteBefore = before, pluspunkteAfter = withMark(shown))
+    return WishResult(needed, shown, achievable = true, alreadyMet = false, reason = "", pluspunkteBefore = before, pluspunkteAfter = withMark(atLeastMark(needed)))
 }
 
 fun formatMark(value: Double?, decimals: Int = 2): String {

@@ -332,6 +332,26 @@ test('first-time senders need approval; accepted senders are trusted; decline an
   targetEvents.close()
 })
 
+test('the owner learns of a decline at once, and cannot tell a block from it', async () => {
+  const owner = await register('decline_owner')
+  const person = await register('decline_person')
+  const ownerEvents = await openEvents(owner.session)
+  const answers = []
+  for (const block of [false, true]) {
+    const { json: { share: { id } } } = await call('POST', '/api/v1/sync/shares', { session: owner.session, body: shareBody('decline_person') })
+    assert.equal((await call('POST', `/api/v1/sync/shares/${id}/respond`, { session: person.session, body: { accept: false, block } })).status, 200)
+    const { data } = await ownerEvents.waitFor((event) => event.type === 'shares' && event.data.id === id && event.data.status !== 'pending')
+    const listed = (await call('GET', '/api/v1/sync/shares', { session: owner.session })).json.outgoing.find((share) => share.id === id)
+    assert.equal(listed.status, 'declined')
+    const { id: _event, ...event } = data
+    const { id: _share, createdAt, updatedAt, nameEnc, ownerKeyWrap, ...view } = listed
+    answers.push({ event, view })
+  }
+  assert.deepEqual(answers[0].event, { change: 'declined', status: 'declined', rev: 2 })
+  assert.deepEqual(answers[1], answers[0])
+  ownerEvents.close()
+})
+
 test('share creation is rate limited per sender', async () => {
   const sender = await register('flood_sender')
   const targets = []
@@ -359,4 +379,71 @@ test('deleting an account revokes its shares at once and frees the username', as
   // The freed username can be taken again.
   assert.equal((await register('gone_owner')).result.status, 201)
   events.close()
+})
+
+// ── "The vault changed" for the account's other devices ──
+const putVaultFile = (session, id, base, bytes) => call('PUT', `/api/v1/sync/files/${id}`, {
+  session,
+  raw: bytes,
+  headers: { 'Content-Type': 'application/octet-stream', 'If-Match': String(base), 'X-FaNotes-Meta': b64(40), 'X-FaNotes-Sha256': sha(bytes) },
+})
+const secondDevice = async (username, authKey) => {
+  const login = await call('POST', '/api/v1/sync/login', { body: { username, authKey, device: { name: 'Laptop', platform: 'linux' } } })
+  assert.equal(login.status, 200)
+  return { accountId: login.json.accountId, token: login.json.token }
+}
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const vaultEventsOf = (stream) => stream.events.filter((event) => event.type === 'vault')
+
+test('a committed change reaches the other devices of the account as an event with the revision only', async () => {
+  const phone = await register('vault_push')
+  const laptop = await secondDevice('vault_push', phone.authKey)
+  const stranger = await register('vault_push_other')
+  const [onPhone, onLaptop, onStranger] = await Promise.all([openEvents(phone.session), openEvents(laptop), openEvents(stranger.session)])
+  await Promise.all([onPhone, onLaptop, onStranger].map((stream) => stream.waitFor((event) => event.type === 'ready')))
+
+  const id = fileId()
+  const started = Date.now()
+  const put = await putVaultFile(phone.session, id, 0, randomBytes(500))
+  assert.equal(put.status, 200)
+  const event = await onLaptop.waitFor((candidate) => candidate.type === 'vault')
+  assert.ok(Date.now() - started < 1000, 'the event goes out with the commit')
+  assert.deepEqual(event.data, { rev: put.json.revision }, 'nothing but the revision')
+
+  // A delete counts as a change too.
+  await sleepMs(1200)
+  const gone = await call('DELETE', `/api/v1/sync/files/${id}`, { session: phone.session, headers: { 'If-Match': String(put.json.revision), 'X-FaNotes-Delete': '1' } })
+  assert.equal(gone.status, 200)
+  await onLaptop.waitFor((candidate) => candidate.type === 'vault' && candidate.data.rev === gone.json.revision)
+
+  // A refused write commits nothing and says nothing.
+  await sleepMs(1200)
+  const before = vaultEventsOf(onLaptop).length
+  assert.equal((await putVaultFile(phone.session, id, 999, randomBytes(50))).status, 409)
+  await sleepMs(200)
+  assert.equal(vaultEventsOf(onLaptop).length, before)
+  assert.equal(vaultEventsOf(onPhone).length, 0, 'the device that wrote it is not told')
+  assert.equal(vaultEventsOf(onStranger).length, 0, 'no other account is told')
+  for (const stream of [onPhone, onLaptop, onStranger]) stream.close()
+})
+
+test('a burst of changes becomes a few events, and the last revision is among them', async () => {
+  const phone = await register('vault_burst')
+  const laptop = await secondDevice('vault_burst', phone.authKey)
+  const stream = await openEvents(laptop)
+  await stream.waitFor((event) => event.type === 'ready')
+  const started = Date.now()
+  let last = 0
+  for (let index = 0; index < 40; index += 1) last = (await putVaultFile(phone.session, fileId(), 0, randomBytes(100))).json.revision
+  const seconds = (Date.now() - started) / 1000
+  await stream.waitFor((event) => event.type === 'vault' && event.data.rev === last, 3000)
+  const count = vaultEventsOf(stream).length
+  assert.ok(count <= Math.ceil(seconds) + 2, `${count} events for 40 changes in ${seconds.toFixed(1)} s`)
+  // The laptop's own change goes to the phone side only.
+  await sleepMs(1200)
+  const settled = vaultEventsOf(stream).length
+  await putVaultFile(laptop, fileId(), 0, randomBytes(100))
+  await sleepMs(300)
+  assert.equal(vaultEventsOf(stream).length, settled)
+  stream.close()
 })
