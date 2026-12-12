@@ -445,4 +445,15 @@ class AgendaToggleFetchTest {
         val bare = none.read(previous).snapshot
         assertEquals(fetchedNow, bare.termineFetchedAt)
     }
+
+    @Test fun thePlanIsOpenedAgainOnlyWhenAStoredAppointmentIsMissing() {
+        fun visits(stored: List<AgendaEvent>): Int {
+            val school = School().apply { rangeAnswers = true }
+            assertEquals(fetchedNow, school.read(previous.copy(events = previous.events + stored)).snapshot.termineFetchedAt)
+            return planVisits(school)
+        }
+        val nothingStored = visits(emptyList())
+        assertEquals(nothingStored, visits(listOf(appointment("T1", "2026-12-16", "Waldlauf"))))
+        assertEquals(nothingStored + 1, visits(listOf(appointment("trm1", "2026-12-18", "Skitag"))))
+    }
 }

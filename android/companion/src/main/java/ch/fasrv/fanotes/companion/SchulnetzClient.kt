@@ -1001,13 +1001,19 @@ class SchulnetzClient(
         val termineSpan = rangeSpanUsed
         if (termineRead != null && termineSpan != null) {
             // Another reader (the server) may hide the Termine type while this one reads, which this read cannot tell from
-            // an empty answer: look once. Hidden meanwhile, or an empty list although appointments are stored in the range:
-            // that says nothing about the appointments, they stay (and so does their stamp).
-            if (!looked && !rechecked && !switchedBack && hiddenRead.isNullOrEmpty()) lookAgain?.invoke()
-            val storedInRange = previous?.events.orEmpty().any { event ->
+            // appointments that are gone. Only when a stored one is missing, one plain look at the page (as for the exams):
+            // hidden meanwhile, the look failed, or no appointment at all says nothing about them, so they stay (and so
+            // does their stamp). A read that finds every stored appointment opens no further page.
+            val storedInRange = previous?.events.orEmpty().filter { event ->
                 !event.isLesson() && !event.isExamLike() && eventDate(eventDay(event))?.let { !it.isBefore(termineSpan.start) && !it.isAfter(termineSpan.end) } == true
             }
-            if ("5_trm" in hiddenMeanwhile || (termineRead.isEmpty() && storedInRange)) termineRead = null
+            val readIds = termineRead.mapTo(HashSet()) { it.id }
+            var unknown = termineRead.isEmpty() && storedInRange.isNotEmpty()
+            if (!unknown && storedInRange.any { it.id !in readIds } && !looked && !rechecked && !switchedBack && hiddenRead.isNullOrEmpty()) {
+                lookAgain?.invoke()
+                unknown = !looked
+            }
+            if (unknown || "5_trm" in hiddenMeanwhile) termineRead = null
         }
         if (termineRead != null && termineSpan != null && canFetch && !timetableFailed) {
             events = ch.fasrv.fanotes.schulnetz.replaceAppointments(events, termineRead, termineSpan)
