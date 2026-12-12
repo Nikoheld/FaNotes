@@ -332,8 +332,9 @@ const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.no
   persist: createReleaseListStore(RELEASE_STATE_DIR, { fs, join }),
 })
 
-// The updater's release list: one GitHub lookup per TTL for every client, the last good list kept while GitHub fails.
-const releaseFeedCache = createReleaseCache(async () => buildReleaseFeed(await loadGithubReleases()), 5 * 60 * 1000, Date.now)
+// The updater's release list, the last good one kept while GitHub fails. loadGithubReleases decides how often GitHub is
+// asked (every 2 minutes); this cache only saves rebuilding the answer, so a new release shows up within 2.5 minutes.
+const releaseFeedCache = createReleaseCache(async () => buildReleaseFeed(await loadGithubReleases()), 30 * 1000, Date.now)
 
 const discoverRelease = async () => {
   const { linux, windows } = await releaseCache.get()
