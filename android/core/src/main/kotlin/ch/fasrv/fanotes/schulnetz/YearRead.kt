@@ -170,10 +170,27 @@ fun isUnreleasedChange(change: SchulnetzChange): Boolean = change.category == "g
  * "none". A course whose star only moves between the course and one of its exams is not news; a further exam with its own
  * star in a course that had exam stars is.
  */
+/**
+ * The courseKey of the grades a star belongs to. The Kurs/Durchschnitt page lists the whole bold course code for a star
+ * but the grades keep its first word as their id; the notice and the Noten screen find the course by the grades' key.
+ */
+fun gradeCourseKeyOf(star: UnreleasedGrade, grades: List<SchoolGrade>): String =
+    grades.firstOrNull { it.courseKey == star.courseId }?.courseKey
+        ?: grades.firstOrNull { it.course == star.course && it.courseKey == star.courseId.substringBefore(' ') }?.courseKey
+        ?: star.courseId
+
+/** The unreleased stars with their course id as the grades of the same course carry it. */
+fun SchulnetzSnapshot.starsByGradeKey(): List<UnreleasedGrade> =
+    unreleasedGrades.orEmpty().map { it.copy(courseId = gradeCourseKeyOf(it, grades)) }
+
 fun unreleasedChanges(previous: SchulnetzSnapshot, next: SchulnetzSnapshot): List<SchulnetzChange> {
     val before = previous.unreleasedGrades ?: return emptyList()
     val after = next.unreleasedGrades ?: return emptyList()
-    val marks = next.grades.withoutSummaryGrades().filter { it.mark != null }.groupingBy { it.courseKey }.eachCount()
+    val withMarks = next.grades.withoutSummaryGrades().filter { it.mark != null }
+    // The grades of a Kurs/Durchschnitt page carry the first word of the course code as their id, its stars the whole code.
+    fun marksOf(entry: UnreleasedGrade) = withMarks.count {
+        it.courseKey == entry.courseId || (it.course == entry.course && it.courseKey == entry.courseId.substringBefore(' '))
+    }
     val out = mutableListOf<SchulnetzChange>()
     for (entry in after) {
         val had = before.filter { it.courseId == entry.courseId }
@@ -188,7 +205,7 @@ fun unreleasedChanges(previous: SchulnetzSnapshot, next: SchulnetzSnapshot): Lis
         val course = entry.course.ifBlank { entry.courseId }
         val body = (if (entry.title.isBlank()) course else "$course · ${entry.title}") + ": noch nicht freigegeben"
         out += linkedChange(
-            id = unreleasedChangeId(entry, marks[entry.courseId] ?: 0),
+            id = unreleasedChangeId(entry, marksOf(entry)),
             category = "grade",
             title = "Note eingetragen",
             body = body,

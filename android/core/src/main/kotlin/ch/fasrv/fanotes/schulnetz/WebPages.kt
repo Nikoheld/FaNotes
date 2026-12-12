@@ -288,12 +288,13 @@ fun scanCourseTable(html: String): GradesScan {
     val stars = mutableListOf<UnreleasedGrade>()
     var course = ""
     var courseId = ""
+    var starCourseId = ""
     var average: Double? = null
     var courseStar = false
     var examStars = mutableListOf<UnreleasedGrade>()
     fun closeCourse() {
         if (course.isNotBlank()) {
-            if (examStars.isNotEmpty()) stars += examStars else if (courseStar) stars += UnreleasedGrade(courseId, course)
+            if (examStars.isNotEmpty()) stars += examStars else if (courseStar) stars += UnreleasedGrade(starCourseId, course)
         }
         courseStar = false
         examStars = mutableListOf()
@@ -303,7 +304,7 @@ fun scanCourseTable(html: String): GradesScan {
         if (nested != null) {
             if (course.isNotBlank()) {
                 grades += examsFrom(nested, course, courseId, average)
-                examStars += starredExams(nested, course, courseId)
+                examStars += starredExams(nested, course, starCourseId)
                 if (detailHasLooseStar(nested)) courseStar = true
             }
             continue
@@ -317,7 +318,11 @@ fun scanCourseTable(html: String): GradesScan {
         }
         closeCourse()
         course = name
+        // The grades keep the first word as their courseId (changing it would re-announce marks); the stars and their
+        // notice use the whole bold course code, as the server does: the first word alone is "Kurs" for every such course.
+        val bold = ownCells(row, table).firstOrNull()?.selectFirst("b, strong")?.let { withoutStar(clean(it.text())) }.orEmpty()
         courseId = name.substringBefore(' ').ifBlank { name }
+        starCourseId = bold.ifBlank { name }
         val avgText = cells.getOrNull(1).orEmpty()
         average = if (avgText.isBlank() || avgText == "--") null else number(avgText)
         courseStar = cellsHaveStar(ownCells(row, table))

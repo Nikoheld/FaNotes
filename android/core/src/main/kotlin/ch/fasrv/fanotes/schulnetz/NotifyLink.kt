@@ -189,7 +189,10 @@ fun routeNotify(link: NotifyLink, snapshot: SchulnetzSnapshot, zone: ZoneId = Zo
         "home" -> NotifyRoute(tab = "Heute", section = "Menu")
         "commute" -> NotifyRoute(tab = "Heute", section = "Pendeln", highlightIds = link.ids)
         "grade" -> routeGrades(link, snapshot)
-        "unreleased" -> NotifyRoute(tab = "Noten", section = "Menu", courseId = link.courseId)
+        "unreleased" -> NotifyRoute(
+            tab = "Noten", section = "Menu",
+            courseId = snapshot.unreleasedGrades.orEmpty().firstOrNull { it.courseId == link.courseId }?.let { gradeCourseKeyOf(it, snapshot.grades) } ?: link.courseId,
+        )
         "timetable" -> routeLesson(link, snapshot, zone)
         "exam" -> routeExam(link, snapshot, zone)
         "deadline", "absence" -> routeAbsence(link, snapshot)

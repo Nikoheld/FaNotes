@@ -89,10 +89,20 @@ class TimetableWeeksFetchTest {
         reusedIds: Boolean = false,
         answersWeek: LocalDate? = null,
         gradesPage: Boolean = false,
+        range: String = "good",
     ): SchulnetzSnapshot {
-        val loader: (String) -> LoadedPage = { url ->
+        val loader: (String) -> LoadedPage = loader@{ url ->
             recorder.requests += url
             val q = query(url)
+            val isYear = url.contains("scheduler_processor.php") && java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(q.getValue("min_date")), LocalDate.parse(q.getValue("max_date"))) > 7
+            // The year request of the lesson plan, damaged in one of the ways the real answer can be.
+            if (isYear && q["pageid"] == "22202" && range != "good") {
+                return@loader when (range) {
+                    "http" -> LoadedPage(url, url, 500, "")
+                    "cut" -> LoadedPage(url, url, 200, lessonsRange(LocalDate.parse(q.getValue("min_date")), LocalDate.parse(q.getValue("max_date")), false).removeSuffix("</data>").take(3000))
+                    else -> LoadedPage(url, url, 200, "<?xml version='1.0' encoding='utf-8' ?><data></data>")
+                }
+            }
             val body = when {
                 url.contains("scheduler_processor.php") -> {
                     val min = LocalDate.parse(q.getValue("min_date"))
@@ -226,6 +236,24 @@ class TimetableWeeksFetchTest {
         val broken = read(Recorder(), schedulerWorks = false, previous = previous)
         assertEquals(previous.events.map { it.id }.toSet(), broken.events.filter { !it.isLesson() }.map { it.id }.toSet())
         assertEquals("", broken.termineFetchedAt)
+    }
+
+    @Test fun aYearAnswerThatCannotBeUsedFallsBackToTheWeeksAndWipesNothing() {
+        val stored = SchulnetzSnapshot(fetchedAt = "2026-11-05T12:00:00Z", termineFetchedAt = "2026-11-05T12:00:00Z",
+            events = read(Recorder()).events.filter { !it.isLesson() })
+        for (kind in listOf("cut", "http", "nolessons")) {
+            val recorder = Recorder()
+            val snapshot = read(recorder, previous = stored, range = kind)
+            val lessonCalls = recorder.requests.filter { it.contains("scheduler_processor.php") && query(it)["pageid"] == "22202" }
+            assertTrue(kind, lessonCalls.count { java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(query(it).getValue("min_date")), LocalDate.parse(query(it).getValue("max_date"))) > 7 } == 1)
+            assertTrue("$kind: the weeks are asked one by one", lessonCalls.size > 5)
+            val taught = snapshot.events.filter { it.isLesson() }.mapNotNull { weekMondayKey(it.start) }.toSet()
+            assertTrue(kind, "2026-11-16" in taught && "2026-12-07" in taught)
+            // No year answer: the stored appointments stay and their stamp is not renewed.
+            assertEquals(kind, stored.events.map { it.id }.toSet(), snapshot.events.filter { !it.isLesson() }.map { it.id }.toSet())
+            assertEquals(kind, "2026-11-05T12:00:00Z", snapshot.termineFetchedAt)
+            assertTrue(kind, snapshot.exams.any { it.start.startsWith("2026-11-18") })
+        }
     }
 
     @Test fun aBareEmptyAnswerNeverMarksAWeekAsChecked() {

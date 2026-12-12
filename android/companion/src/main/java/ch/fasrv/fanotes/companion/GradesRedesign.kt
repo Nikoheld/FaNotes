@@ -141,7 +141,7 @@ fun GradesScreen(model: CompanionModel) {
     val courses = remember(official, model.desk.gradeSort, model.highlightIds, query, model.desk.courseAliases) {
         sortCourses(official, model.desk.gradeSort).sortedBy { if (it.marks.any { mark -> mark.targetId in model.highlightIds }) 0 else 1 }.filter { courseAlias(it.label, model.desk.courseAliases).contains(query, true) }
     }
-    val stars = model.snapshot.unreleasedGrades.orEmpty()
+    val stars = remember(model.snapshot) { model.snapshot.starsByGradeKey() }
     val starred = remember(stars) { stars.mapTo(HashSet()) { it.courseId } }
     // Courses with a star and no visible mark yet are not in the averages; they only get a row of their own.
     val waitingOnly = remember(stars, official, archived, query, model.desk.courseAliases) {
@@ -301,7 +301,7 @@ private fun ScenarioRow(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 fun CourseScreen(model: CompanionModel) {
     val official = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook) }
     val course = official.firstOrNull { it.courseId == model.focusCourseId }
-    val courseStars = model.snapshot.unreleasedGrades.orEmpty().filter { it.courseId == model.focusCourseId }
+    val courseStars = model.snapshot.starsByGradeKey().filter { it.courseId == model.focusCourseId }
     if (course == null && courseStars.isNotEmpty()) {
         // A grade that is not released yet and no visible mark: the course has nothing to calculate, only the notice.
         val label = courseAlias(courseStars.first().course.ifBlank { courseStars.first().courseId }, model.desk.courseAliases)

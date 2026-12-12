@@ -145,6 +145,19 @@ class YearReadTest {
         assertEquals(listOf("2026-12-14"), eventsByLocalDay(listOf(timed)).keys.map { it.toString() })
     }
 
+    @Test fun aMultiDayAppointmentIsOneWidgetRowPerDayAndNeverALesson() {
+        val zone = ZoneId.of("Europe/Zurich")
+        val trip = termineFromRange(parseSchedulerXml(answer(event(0, "trm8", "5_trm", "2026-12-14 00:00:00", "2026-12-17 00:00:00", "Skilager")))).single()
+        val lesson = lessons(true).first()
+        fun rowsAt(day: String) = widgetRowsOf(listOf(trip), java.time.Instant.parse("${day}T06:00:00Z"), zone).filter { !it.heading && it.day == LocalDate.parse(day) }
+        assertEquals(listOf("Skilager"), rowsAt("2026-12-14").map { it.title })
+        assertEquals(listOf("Skilager"), rowsAt("2026-12-15").map { it.title })
+        assertEquals(listOf("Skilager"), rowsAt("2026-12-16").map { it.title })
+        assertEquals(emptyList(), rowsAt("2026-12-17"))
+        assertEquals(emptyList(), upcomingLessons(listOf(trip).filter { it.isLesson() }, java.time.Instant.parse("2026-12-14T06:00:00Z"), zone))
+        assertTrue(trip.isFeedAppointment() && !trip.isLesson() && !trip.isExamLike() && lesson.isLesson())
+    }
+
     // --- range ---------------------------------------------------------------------------------------------------------
 
     @Test fun theSchoolYearRunsFromAugustToJulyAndIsWidenedToTheSemesterSpan() {
@@ -320,9 +333,9 @@ class YearReadTest {
     @Test fun theKursDurchschnittLayoutIsScannedToo() {
         // No star: hidden form text, scripts and the legend are no star.
         assertEquals(emptyList(), parseUnreleasedGrades(tablePage("<td>5.0</td><td></td>")))
-        assertEquals(listOf(UnreleasedGrade("Mat", "Mat 2.3 (abc) Mathematik")), parseUnreleasedGrades(tablePage("<td>5.0 *</td><td></td>")))
+        assertEquals(listOf(UnreleasedGrade("Mat 2.3 (abc)", "Mat 2.3 (abc) Mathematik")), parseUnreleasedGrades(tablePage("<td>5.0 *</td><td></td>")))
         val exam = parseUnreleasedGrades(tablePage("<td>5.0</td><td></td>", "<tr><td>01.11.2026</td><td>Test 1</td><td>5</td><td>1</td></tr><tr><td>15.11.2026</td><td>Test 2</td><td>*</td><td>1</td></tr>"))
-        assertEquals(listOf(UnreleasedGrade("Mat", "Mat 2.3 (abc) Mathematik", "Test 2", "2026-11-15")), exam)
+        assertEquals(listOf(UnreleasedGrade("Mat 2.3 (abc)", "Mat 2.3 (abc) Mathematik", "Test 2", "2026-11-15")), exam)
         val clean = parseSchulnetzCourseTable(tablePage("<td>5.0</td><td></td>"))
         val starred = parseSchulnetzCourseTable(tablePage("<td>5.0 *</td><td></td>"))
         assertEquals(clean.map { it.id to it.courseGrade }, starred.map { it.id to it.courseGrade })

@@ -68,6 +68,7 @@ import ch.fasrv.fanotes.schulnetz.redactSchulnetzSecrets
 import ch.fasrv.fanotes.schulnetz.schedulerTransid
 import ch.fasrv.fanotes.schulnetz.sessionIdsFromPage
 import ch.fasrv.fanotes.schulnetz.startPageUrl
+import ch.fasrv.fanotes.schulnetz.eventDay
 import ch.fasrv.fanotes.schulnetz.isExamLike
 import ch.fasrv.fanotes.schulnetz.isLesson
 import ch.fasrv.fanotes.schulnetz.parseIcs
@@ -590,13 +591,10 @@ class SchulnetzClient(
         /** One plain look at 22202 for [hiddenMeanwhile]; null when this read has no usable page. */
         var lookAgain: (() -> Unit)? = null
         val spanWeekKeys: Set<String>? = knownSpan?.let { span -> mondaysBetween(span.start, span.end).mapTo(HashSet()) { it.toString() } }
-        /** The request for the due weeks: the school year when a far week is due, else just the near weeks in one answer. */
-        fun rangeFor(fetchWeeks: List<java.time.LocalDate>): Pair<Boolean, WeekSpan> {
-            val current = weekMonday(today)
-            val far = fetchWeeks.any { Math.abs(java.time.temporal.ChronoUnit.DAYS.between(current, it)) / 7 > 1 }
-            return if (far) true to ch.fasrv.fanotes.schulnetz.schoolYearRange(today, knownSpan ?: planSpan)
-            else false to WeekSpan(fetchWeeks.min(), fetchWeeks.max().plusDays(6))
-        }
+        /** The request for the due weeks: always the school year, as on the server (one request, the Termine with it). */
+        @Suppress("UNUSED_PARAMETER")
+        fun rangeFor(fetchWeeks: List<java.time.LocalDate>): Pair<Boolean, WeekSpan> =
+            true to ch.fasrv.fanotes.schulnetz.schoolYearRange(today, knownSpan ?: planSpan)
         /** A week outside the page's semester span is never stamped (the next semester is not published). */
         fun spanStampable(monday: java.time.LocalDate, year: Boolean) = !year || spanWeekKeys == null || monday.toString() in spanWeekKeys
         /** An empty week proves a free week only inside the span (a near read has no further weeks than the planned ones). */
@@ -999,8 +997,18 @@ class SchulnetzClient(
         // The school-year answer holds every appointment of the range: it replaces the stored ones (the old Terminliste rows
         // included) from its start to its end. Without such an answer the stored appointments stay as they are.
         var termineAt = previous?.termineFetchedAt.orEmpty()
-        val termineRead = rangeTermine
+        var termineRead = rangeTermine
         val termineSpan = rangeSpanUsed
+        if (termineRead != null && termineSpan != null) {
+            // Another reader (the server) may hide the Termine type while this one reads, which this read cannot tell from
+            // an empty answer: look once. Hidden meanwhile, or an empty list although appointments are stored in the range:
+            // that says nothing about the appointments, they stay (and so does their stamp).
+            if (!looked && !rechecked && !switchedBack && hiddenRead.isNullOrEmpty()) lookAgain?.invoke()
+            val storedInRange = previous?.events.orEmpty().any { event ->
+                !event.isLesson() && !event.isExamLike() && eventDate(eventDay(event))?.let { !it.isBefore(termineSpan.start) && !it.isAfter(termineSpan.end) } == true
+            }
+            if ("5_trm" in hiddenMeanwhile || (termineRead.isEmpty() && storedInRange)) termineRead = null
+        }
         if (termineRead != null && termineSpan != null && canFetch && !timetableFailed) {
             events = ch.fasrv.fanotes.schulnetz.replaceAppointments(events, termineRead, termineSpan)
             termineAt = fetchedNow
