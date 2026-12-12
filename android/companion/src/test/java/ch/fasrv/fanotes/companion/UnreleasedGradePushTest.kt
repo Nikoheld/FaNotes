@@ -47,7 +47,7 @@ class UnreleasedGradePushTest {
         CompanionAlerts.show(app, fromServer)
         val shown = posted(app)
         assertEquals(1, shown.size)
-        assertEquals("Note eingetragen", shadowOf(shown.single()).contentTitle.toString())
+        assertEquals("Grade entered", shadowOf(shown.single()).contentTitle.toString())
         assertEquals("schulnetz-grade", shown.single().channelId)
     }
 

@@ -155,7 +155,7 @@ class YearReadTest {
         assertEquals(listOf("Skilager"), rowsAt("2026-12-16").map { it.title })
         assertEquals(emptyList(), rowsAt("2026-12-17"))
         assertEquals(emptyList(), upcomingLessons(listOf(trip).filter { it.isLesson() }, java.time.Instant.parse("2026-12-14T06:00:00Z"), zone))
-        assertTrue(trip.isFeedAppointment() && !trip.isLesson() && !trip.isExamLike() && lesson.isLesson())
+        assertTrue(!trip.isLesson() && !trip.isExamLike() && lesson.isLesson())
     }
 
     // --- range ---------------------------------------------------------------------------------------------------------

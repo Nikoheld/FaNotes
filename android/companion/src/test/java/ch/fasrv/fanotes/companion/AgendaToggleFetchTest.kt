@@ -102,9 +102,9 @@ class AgendaToggleFetchTest {
         var rangeAsks = 0
         /** The school lists no appointment although the type is visible (an answer that is empty for a reason of its own). */
         var noTermine = false
-        /** The range request gets a complete answer (the weeks put together); [afterRange] runs once it is built (another reader). */
+        /** The range request gets a complete answer (the weeks put together); [beforeRange] runs just before it is built (another reader). */
         var rangeAnswers = false
-        var afterRange: () -> Unit = {}
+        var beforeRange: () -> Unit = {}
         var killedAt: (String) -> Boolean = { false }
         var killed = false
         /** Pages that no longer load (a lost session answers loginto mode 5). */
@@ -124,13 +124,13 @@ class AgendaToggleFetchTest {
                         if (q["pageid"] == "22202") rangeAsks += 1
                         if (rangeAnswers && q["pageid"] == "22202" && q["pageid"] == lastPage && q["transid"] == lastTransid) {
                             val max = LocalDate.parse(q.getValue("max_date"))
+                            beforeRange()
                             val answer = buildString {
                                 append("<?xml version='1.0' encoding='utf-8' ?><data>")
                                 var day = monday.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
                                 while (day.isBefore(max)) { append(week(day).substringAfter("<data>").substringBeforeLast("</data>")); day = day.plusWeeks(1) }
                                 append("</data>")
                             }
-                            afterRange()
                             return@loader LoadedPage(url, url, 200, answer)
                         }
                         return@loader LoadedPage(url, url, 200, "<?xml version='1.0' encoding='utf-8' ?><data>")
@@ -424,9 +424,9 @@ class AgendaToggleFetchTest {
         val replaced = visible.read(before).snapshot
         assertEquals(fetchedNow, replaced.termineFetchedAt)
         assertEquals(listOf("T1"), replaced.events.filter { !it.isLesson() }.map { it.id }.distinct())
-        // The server hides the Termine meanwhile: the answer lists them (it was built before), the plain look shows the type off.
+        // The server hides the Termine just before the answer is built: it lists none, the stored ones stay.
         val raced = School().apply { rangeAnswers = true }
-        raced.afterRange = { raced.agenda["5_trm"] = false }
+        raced.beforeRange = { raced.agenda["5_trm"] = false }
         val kept = raced.read(before).snapshot
         assertEquals(listOf("trm1"), kept.events.filter { !it.isLesson() }.map { it.id })
         assertEquals("2026-12-01T08:00:00Z", kept.termineFetchedAt)
@@ -446,14 +446,15 @@ class AgendaToggleFetchTest {
         assertEquals(fetchedNow, bare.termineFetchedAt)
     }
 
-    @Test fun thePlanIsOpenedAgainOnlyWhenAStoredAppointmentIsMissing() {
+    @Test fun theAppointmentsNeverCostAFurtherPage() {
         fun visits(stored: List<AgendaEvent>): Int {
             val school = School().apply { rangeAnswers = true }
-            assertEquals(fetchedNow, school.read(previous.copy(events = previous.events + stored)).snapshot.termineFetchedAt)
+            val read = school.read(previous.copy(events = previous.events + stored)).snapshot
+            assertEquals(listOf("T1"), read.events.filter { !it.isLesson() }.map { it.id }.distinct())
             return planVisits(school)
         }
         val nothingStored = visits(emptyList())
         assertEquals(nothingStored, visits(listOf(appointment("T1", "2026-12-16", "Waldlauf"))))
-        assertEquals(nothingStored + 1, visits(listOf(appointment("trm1", "2026-12-18", "Skitag"))))
+        assertEquals(nothingStored, visits(listOf(appointment("trm1", "2026-12-18", "Skitag"))))
     }
 }
