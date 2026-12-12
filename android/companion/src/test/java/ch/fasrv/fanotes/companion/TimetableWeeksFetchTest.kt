@@ -174,6 +174,7 @@ class TimetableWeeksFetchTest {
         val bundle = client.fetchWeb(root, WebSession(root, "", sessionId, "e0e0e0"), loader, today = today, fetchedNow = fetchedNow)
         assertEquals(SessionProblem.FORBIDDEN, bundle.problem)
         assertEquals("21411", bundle.forbiddenPage)
+        assertEquals(setOf("1", "21311", "21111"), bundle.pagesRead)
         assertEquals(1, requests.count { it.contains("pageid=21411") })
         assertTrue("nothing after the refused page", requests.none { it.contains("pageid=22108") || it.contains("pageid=22202") })
         // The next read leaves the page out and reads the rest.

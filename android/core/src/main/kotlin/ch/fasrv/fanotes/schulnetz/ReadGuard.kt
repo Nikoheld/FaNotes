@@ -82,6 +82,16 @@ fun exitUnclean(token: String): Boolean = token in setOf(
 const val FORBIDDEN_PAGE_MS = 24L * 60 * 60 * 1000
 
 /**
+ * The start page (a sign-in lands on it) and the grades page carry the grade promise, so one refusal never leaves
+ * them out: it only drops the session. Refused again on the fresh one, they pause for an hour. Same as the server.
+ */
+val GRADE_PAGES = setOf("1", "21311")
+const val GRADE_PAGE_PAUSE_MS = 60L * 60 * 1000
+const val GRADE_PAGE_REFUSALS = 2
+
+private fun forbiddenPauseMs(page: String): Long = if (page in GRADE_PAGES) GRADE_PAGE_PAUSE_MS else FORBIDDEN_PAGE_MS
+
+/**
  * The refused pages still left out at [now], from their stored text (`pageid:epochMillis` joined by commas).
  * Anything malformed, expired or from the future is dropped.
  */
@@ -89,10 +99,37 @@ fun forbiddenPagesKept(stored: String, now: Long): Map<String, Long> =
     stored.split(',').mapNotNull { part ->
         val page = part.substringBefore(':').trim()
         val at = part.substringAfter(':', "").trim().toLongOrNull() ?: return@mapNotNull null
-        if (!page.matches(Regex("""\d{1,6}""")) || now - at >= FORBIDDEN_PAGE_MS || at > now + 60_000) null else page to at
+        if (!page.matches(Regex("""\d{1,6}""")) || now - at >= forbiddenPauseMs(page) || at > now + 60_000) null else page to at
     }.toMap()
 
 fun forbiddenPagesText(pages: Map<String, Long>): String = pages.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+/** Refusals in a row per grade page (`pageid:count` joined by commas), without the pages a read opened ([pagesRead]). */
+fun pageRefusalsKept(stored: String, pagesRead: Set<String> = emptySet()): Map<String, Int> =
+    stored.split(',').mapNotNull { part ->
+        val page = part.substringBefore(':').trim()
+        val count = part.substringAfter(':', "").trim().toIntOrNull() ?: return@mapNotNull null
+        if (page !in GRADE_PAGES || count <= 0 || page in pagesRead) null else page to count
+    }.toMap()
+
+fun pageRefusalsText(counts: Map<String, Int>): String = counts.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+/** What is stored after a refusal: the pages left out, the refusals in a row, and how long this page pauses (0: not). */
+data class PageRefusal(val forbidden: Map<String, Long>, val counts: Map<String, Int>, val pauseMs: Long)
+
+/**
+ * schulNetz refused [page]. A grade page is left out from its second refusal in a row on, and again after each pause
+ * that ends with another one; every other page at once. Server mirror: pageRefused (schulnetz-logic.mjs).
+ */
+fun pageRefused(forbidden: String, refusals: String, page: String, now: Long): PageRefusal {
+    val kept = forbiddenPagesKept(forbidden, now)
+    val counts = pageRefusalsKept(refusals)
+    if (!page.matches(Regex("""\d{1,6}"""))) return PageRefusal(kept, counts, 0)
+    if (page !in GRADE_PAGES) return PageRefusal(kept + (page to now), counts, FORBIDDEN_PAGE_MS)
+    val count = minOf(99, (counts[page] ?: 0) + 1)
+    if (count < GRADE_PAGE_REFUSALS) return PageRefusal(kept, counts + (page to count), 0)
+    return PageRefusal(kept + (page to now), counts + (page to count), GRADE_PAGE_PAUSE_MS)
+}
 
 /** Headers are never subjects, even when a permissive fallback found numeric cells below them. */
 fun placeholderCourse(value: String): Boolean {

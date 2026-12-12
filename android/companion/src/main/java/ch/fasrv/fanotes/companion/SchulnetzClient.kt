@@ -153,6 +153,8 @@ data class WebBundle(
     val forbiddenPage: String? = null,
     /** Agenda types this read switched on and could not switch off again (its session was lost); the retry read does. */
     val agendaUnrestored: Set<String> = emptySet(),
+    /** The pages this read opened, also when a later one failed. */
+    val pagesRead: Set<String> = emptySet(),
 )
 
 data class SchulnetzLinkState(
@@ -893,7 +895,7 @@ class SchulnetzClient(
         }
         val reported = if (problem == SessionProblem.INTERACTIVE) snapshot.copy(readErrors = listOf("Bei Schulnetz neu anmelden")) else snapshot
         val unrestored = if (restoreRan) agendaUnrestored else AGENDA_TOGGLE_CODES.filter { it in restoreAgenda }.toSet()
-        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, unrestored)
+        return WebBundle(reported, problem, debug, WebSession(root, "", id, transid), okPages, oauthPage, captured, forbiddenPage, unrestored, pages.filterValues { it.isNotBlank() }.keys.toSet())
     }
 
     private fun startMessages(startHtml: String, previous: SchulnetzSnapshot?, failed: Boolean = false): List<ch.fasrv.fanotes.schulnetz.SchoolMessage> {

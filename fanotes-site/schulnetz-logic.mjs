@@ -2121,6 +2121,14 @@ export const readFailure = (scraped) => {
 
 /** How long a page schulNetz refused (loginto mode 1/6) is left out of the reads. */
 export const FORBIDDEN_PAGE_MS = 24 * 60 * 60 * 1000
+/**
+ * The start page (a sign-in lands on it) and the grades page carry the 10-minute grade promise, so one refusal never
+ * leaves them out: it only drops the session. Refused again on the fresh one, they pause for an hour.
+ */
+export const GRADE_PAGES = new Set(['1', '21311'])
+export const GRADE_PAGE_PAUSE_MS = 60 * 60 * 1000
+export const GRADE_PAGE_REFUSALS = 2
+const forbiddenPauseMs = (page) => (GRADE_PAGES.has(page) ? GRADE_PAGE_PAUSE_MS : FORBIDDEN_PAGE_MS)
 
 /** The refused pages ({ pageid: ISO time }) that are still left out at [nowMs]. Anything malformed is dropped. */
 export const forbiddenPagesKept = (stored, nowMs) => {
@@ -2128,12 +2136,31 @@ export const forbiddenPagesKept = (stored, nowMs) => {
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return kept
   for (const [page, at] of Object.entries(stored)) {
     const time = Date.parse(String(at || ''))
-    if (/^\d{1,6}$/u.test(page) && Number.isFinite(time) && nowMs - time < FORBIDDEN_PAGE_MS && time <= nowMs + 60_000) kept[page] = String(at)
+    if (/^\d{1,6}$/u.test(page) && Number.isFinite(time) && nowMs - time < forbiddenPauseMs(page) && time <= nowMs + 60_000) kept[page] = String(at)
   }
   return kept
 }
 
 export const forbiddenPagesNow = (stored, nowMs) => Object.keys(forbiddenPagesKept(stored, nowMs))
+
+/** Refusals in a row per grade page ({ page: count }), without the pages a read opened ([pagesRead]). */
+export const pageRefusalsKept = (stored, pagesRead = []) => Object.fromEntries(Object.entries(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {})
+  .filter(([page, count]) => GRADE_PAGES.has(page) && Number.isInteger(count) && count > 0 && !pagesRead.includes(page)))
+
+/**
+ * schulNetz refused [page]: the pages left out from now on and the refusals in a row. A grade page is left out from
+ * its second refusal on, and again after each pause that ends with another one; every other page at once.
+ * Kotlin mirror: pageRefused (ReadGuard.kt).
+ */
+export const pageRefused = ({ forbiddenPages, pageRefusals } = {}, page, nowMs) => {
+  const kept = forbiddenPagesKept(forbiddenPages, nowMs)
+  const counts = pageRefusalsKept(pageRefusals)
+  if (!/^\d{1,6}$/u.test(String(page))) return { forbiddenPages: kept, pageRefusals: counts, pauseMs: 0 }
+  if (GRADE_PAGES.has(page)) counts[page] = Math.min(99, (counts[page] || 0) + 1)
+  const pauseMs = GRADE_PAGES.has(page) && counts[page] < GRADE_PAGE_REFUSALS ? 0 : forbiddenPauseMs(page)
+  if (pauseMs) kept[page] = new Date(nowMs).toISOString()
+  return { forbiddenPages: kept, pageRefusals: counts, pauseMs }
+}
 
 /** The iCal shape is captured at most this often (a full download of the timetable, about 300 KB). */
 export const ICAL_SHAPE_MS = 7 * 24 * 60 * 60 * 1000
