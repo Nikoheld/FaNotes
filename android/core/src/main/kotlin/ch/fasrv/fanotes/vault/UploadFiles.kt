@@ -45,7 +45,7 @@ fun uploadNameParts(fileName: String): Pair<String, String> {
     val rawExtension = if (dot > 0) base.substring(dot + 1).filter { it.isLetterOrDigit() && it.code < 128 }.take(12) else ""
     val rawStem = if (dot > 0) base.substring(0, dot) else base
     val extension = if (rawExtension.isEmpty()) "" else ".$rawExtension"
-    val stem = takeUtf8Bytes(safeNoteName(rawStem.ifBlank { "File" }), MAX_NAME_BYTES - extension.length - 8).ifBlank { "File" }
+    val stem = takeUtf8Bytes(safeNoteName(rawStem.ifBlank { "File" }), MAX_NAME_BYTES - extension.length - 8).trimEnd(' ', '.').ifBlank { "File" }
     return stem to extension
 }
 

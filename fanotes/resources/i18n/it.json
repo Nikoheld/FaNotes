@@ -3417,6 +3417,7 @@
   "FaNotes installiert Updates benutzersicher unter ~/.local.": "FaNotes installa gli aggiornamenti in modo sicuro per l’utente in ~/.local.",
   "FaNotes ist abgestürzt": "FaNotes si è chiuso inaspettatamente",
   "FaNotes ist noch nicht bereit.": "FaNotes non è ancora pronto.",
+  "FaNotes kann „{p1}“ nicht anzeigen. Die Datei ist im Dateimanager markiert.": "FaNotes non può mostrare «{p1}». Il file è selezionato nel gestore file.",
   "FaNotes konnte nicht gestartet werden": "Impossibile avviare FaNotes",
   "FaNotes konnte nicht gestartet werden:": "Impossibile avviare FaNotes:",
   "FaNotes konnte nicht gestartet werden.": "Impossibile avviare FaNotes.",

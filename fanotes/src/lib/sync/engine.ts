@@ -123,7 +123,7 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -224,6 +224,15 @@ const LOCAL_DEBOUNCE_MS = 2_500
 /** How often an otherwise unchanged sync state is written again, only to move `lastSyncAt` and `cursor`. */
 const LAST_SYNC_WRITE_MS = 5 * 60_000
 const OFFLINE_RETRY_MS = 30_000
+/** After the server said another device changed the vault: this long for the rest of a burst, then the sync runs. */
+const REMOTE_DEBOUNCE_MS = 250
+/** A vault that takes long to look through is not looked through back to back while another device keeps writing. */
+const REMOTE_DEBOUNCE_MAX_MS = 3_000
+/** Up to this size a file counts as small: small ones go first, and are fetched beside a running big transfer. */
+const SMALL_FILE_BYTES = 8 * 1024 * 1024
+/** Files that arrived while a pull still runs are shown after this long, then in growing steps (a first sync brings thousands). */
+const APPLIED_FIRST_MS = 300
+const APPLIED_MAX_MS = 10_000
 /**
  * A logout, vault switch or sign-in first lets the file in flight finish. A transfer that is still running after
  * this long (a hung server, a large file on a slow line) is aborted, so the user is not kept waiting. That is safe:
@@ -434,6 +443,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(-500) : [],
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
+      ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
@@ -1335,6 +1345,8 @@ export class SyncEngine {
     this.stopRequested = true
     this.queued = false
     if (this.debounce !== null) window.clearTimeout(this.debounce)
+    if (this.remoteTimer !== null) window.clearTimeout(this.remoteTimer)
+    this.remoteTimer = null
     this.debounce = null
     if (this.inFlight && this.snapshot.status === 'syncing') this.setState({ status: 'stopping' })
   }
@@ -1381,6 +1393,8 @@ export class SyncEngine {
     this.requestStop()
     if (this.timer !== null) window.clearTimeout(this.timer)
     if (this.debounce !== null) window.clearTimeout(this.debounce)
+    if (this.remoteTimer !== null) window.clearTimeout(this.remoteTimer)
+    this.remoteTimer = null
     for (const remove of this.windowListeners) remove()
     this.windowListeners = []
     // Listeners (the conflict queue) learn that this engine is gone.
@@ -1399,6 +1413,8 @@ export class SyncEngine {
     this.state = parseState(await this.host.readState(this.vaultId), secrets.accountId)
     // A new session starts without the previous one's pause and without its unreadable-file reports.
     this.throttledUntil = 0
+    this.remoteSeen = 0
+    this.remoteUnknown = false
     this.needsReconcile = true
     this.failures.clear()
     this.unsupportedNames.clear()
@@ -1952,6 +1968,8 @@ export class SyncEngine {
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = null
     if (this.debounce !== null) window.clearTimeout(this.debounce)
+    if (this.remoteTimer !== null) window.clearTimeout(this.remoteTimer)
+    this.remoteTimer = null
     this.debounce = null
     // The sign-in leaves the disk first: a restart (or a reload) while the cleanup below runs, or a step of it that
     // fails, must not bring back a session the server refuses, and with it a round of refused requests on every start.
@@ -2280,6 +2298,132 @@ export class SyncEngine {
     return this.waitIdle()
   }
 
+  // ── Another device changed something ────────────────────────────────────
+
+  private remoteTimer: number | null = null
+  /** The highest revision the push channel named, and whether it only said "something may have changed". */
+  private remoteSeen = 0
+  private remoteUnknown = false
+  /** How long the last listing of the vault took. */
+  private scanMs = 0
+
+  /**
+   * The push channel says the vault has `revision` now (null: the channel was down, something may have changed): pull
+   * at once instead of at the next poll. Same rules as every automatic sync (automatic sync off, cloud sync off, a
+   * server pause); a note being typed or drawn in is put off by the pull itself.
+   */
+  remoteChanged(revision: number | null = null) {
+    if (!this.session || !this.state || this.disposed || !this.options?.automatic() || !this.vaultSyncOn()) return
+    if (revision === null) this.remoteUnknown = true
+    else if (revision <= this.state.cursor) return
+    else this.remoteSeen = Math.max(this.remoteSeen, revision)
+    if (this.inFlight) void this.expressPull()
+    if (this.remoteTimer !== null) return
+    // A vault that takes long to list is not listed back to back while another device keeps writing.
+    const delay = Math.min(REMOTE_DEBOUNCE_MAX_MS, Math.max(REMOTE_DEBOUNCE_MS, this.scanMs * 4))
+    this.remoteTimer = window.setTimeout(() => {
+      this.remoteTimer = null
+      // A cycle that ran meanwhile may have brought it already.
+      if (!this.remoteUnknown && this.state && this.remoteSeen <= this.state.cursor) return
+      this.remoteUnknown = false
+      if (this.options?.automatic()) void this.syncNow('remote')
+    }, delay)
+  }
+
+  /**
+   * The express lane: while a cycle moves big files (`besideTransfers`), small files other devices added meanwhile are
+   * fetched beside it. Only a file this device has never seen is taken: no base, no file of that name here, nothing
+   * the running cycle works on. Edits, deletes, notes that replace others and everything that needs a decision wait for
+   * the next pull; the cursor stays where it is, so that pull looks at every entry again.
+   */
+  private expressOpen = false
+  private expressWanted = false
+  private expressRun: Promise<void> | null = null
+  /** The change list is known up to here (the running pull's list, or what the express lane looked at). */
+  private expressSince = 0
+
+  private async besideTransfers(bytes: number, transfers: () => Promise<void>) {
+    if (bytes <= SMALL_FILE_BYTES) return transfers()
+    let poll: number | null = null
+    // A server without the push event (or a channel that is down) is asked at the poll's pace.
+    const arm = () => { poll = window.setTimeout(() => { void this.expressPull(); arm() }, AUTO_INTERVAL_MS) }
+    this.expressOpen = true
+    arm()
+    if (this.expressWanted) void this.expressPull()
+    try {
+      await transfers()
+    } finally {
+      this.expressOpen = false
+      if (poll !== null) window.clearTimeout(poll)
+      await this.expressRun
+    }
+  }
+
+  private expressPull(): Promise<void> {
+    this.expressWanted = true
+    if (!this.expressOpen) return Promise.resolve()
+    this.expressRun ??= (async () => {
+      try {
+        while (this.expressWanted && this.expressOpen && !this.stopRequested) {
+          this.expressWanted = false
+          await this.fetchNewSmallFiles()
+        }
+      } catch {
+        // The next pull meets the same error and reports it.
+      } finally {
+        this.expressRun = null
+      }
+    })()
+    return this.expressRun
+  }
+
+  private async fetchNewSmallFiles() {
+    const { session, state, keys } = this
+    if (!session || !state || !keys || !this.host) return
+    let since = Math.max(state.cursor, this.expressSince)
+    const listed: SyncRemoteEntry[] = []
+    for (let page = 0; page < 20; page += 1) {
+      const changes = await this.api.changes(session, since)
+      listed.push(...changes.entries)
+      since = changes.nextSince
+      if (!changes.more) break
+    }
+    const idIndex = new Map(Object.entries(state.files).map(([path, base]) => [base.id, path]))
+    const waiting = new Set(state.skipped.map((entry) => entry.id))
+    const ownFold = this.foldsCase() && !this.foldIndex
+    if (ownFold) this.foldIndex = new Map(Object.entries(state.files).map(([path, base]) => [this.foldedPath(path), { path, id: base.id }]))
+    const written: string[] = []
+    const writers = new Set<string>()
+    try {
+      for (const entry of listed) {
+        if (!this.expressOpen || this.stopRequested || this.state !== state) return
+        if (entry.deleted || !entry.meta || !entry.sha256 || Number(entry.size) > SMALL_FILE_BYTES || idIndex.has(entry.id) || waiting.has(entry.id)) continue
+        const path = await decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
+        if (!path || !this.acceptsPath(path) || state.files[path] || path.startsWith(`${INTERNAL_DIRECTORY}/`) || /\.story\//iu.test(path)) continue
+        // A note archive that takes over a legacy note arrives together with that note's delete.
+        if (isFanoteSyncPath(path) && Object.keys(state.files).some((tracked) => replacedByArchive(tracked, new Set([path])))) continue
+        if (await this.exists(path)) continue
+        const { result } = await this.applyRemote(entry, idIndex)
+        if (result !== 'written' && result !== 'conflict') continue
+        written.push(path)
+        this.accountStale = true
+        if (entry.deviceId && entry.deviceId !== session.deviceId) writers.add(entry.deviceId)
+      }
+      this.expressSince = since
+    } finally {
+      if (ownFold) this.foldIndex = null
+      this.tellApplied(written, [], writers)
+    }
+  }
+
+  /** The app shows what arrived: the file tree, open tabs, the name of the device it came from. */
+  private tellApplied(written: string[], removed: string[], writers: ReadonlySet<string>) {
+    if (!written.length && !removed.length) return
+    const devices = this.snapshot.info?.devices ?? []
+    const from = [...writers].map((id) => devices.find((device) => device.id === id)?.name).filter((name): name is string => Boolean(name))
+    this.options?.onApplied?.({ written, removed, ...(from.length ? { from } : {}) })
+  }
+
   private async runCycle(reason: string) {
     if (!this.session || !this.host || !this.state || !this.keys) return
     // A cycle starts outside a pause, or as its end: the server's window is over. What this cycle meets decides
@@ -2321,7 +2465,7 @@ export class SyncEngine {
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
       this.diagnose({ event: 'cycle', ...(this.failures.size ? { error: 'files-left' } : {}) })
-      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
+      if ((reason !== 'timer' && reason !== 'remote') || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
@@ -2417,7 +2561,14 @@ export class SyncEngine {
     for (const entry of this.state.skipped) {
       if (!seen.has(entry.id)) pending.push(entry)
     }
+    this.expressSince = since
+    this.expressWanted = false
     if (!pending.length) return 0
+    // Small files first: a note or a sheet does not wait behind a video. The order does not matter to the cursor (it
+    // stops before the first entry that is still open) nor to renames (both halves ran side by side before, too).
+    const big = (entry: SyncRemoteEntry) => !entry.deleted && Number(entry.size) > SMALL_FILE_BYTES
+    const order = [...pending.filter((entry) => !big(entry)), ...pending.filter(big)]
+    const bigBytes = pending.reduce((sum, entry) => sum + (big(entry) ? Number(entry.size) : 0), 0)
     this.setState({ progress: { phase: 'pull', done: 0, total: pending.length } })
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
     // A `.fanote` that is open keeps its edits in a working copy; the host packs the settled ones into the archive when
@@ -2434,8 +2585,21 @@ export class SyncEngine {
       this.foldIndex = new Map()
       for (const [path, base] of Object.entries(this.state.files)) if (!this.foldIndex.has(this.foldedPath(path))) this.foldIndex.set(this.foldedPath(path), { path, id: base.id })
     }
+    // What is on disk is shown while the rest still arrives. The steps grow: a first sync brings thousands of files.
+    let showTimer: number | null = null
+    let showAfter = APPLIED_FIRST_MS
+    const show = () => {
+      if (showTimer !== null) window.clearTimeout(showTimer)
+      showTimer = null
+      this.tellApplied(written.splice(0), removed.splice(0), writers)
+    }
+    const showSoon = () => {
+      if (showTimer !== null) return
+      showTimer = window.setTimeout(show, showAfter)
+      showAfter = Math.min(APPLIED_MAX_MS, showAfter * 2)
+    }
     try {
-      await runLimited(pending, PULL_CONCURRENCY, async (entry) => {
+      await this.besideTransfers(bigBytes, () => runLimited(order, PULL_CONCURRENCY, async (entry) => {
         this.checkStop()
         const { result, path, unreadable } = await this.applyRemote(entry, idIndex).catch((error: unknown): RemoteOutcome => {
           // Sign-in and network errors end the cycle. One damaged or undecryptable
@@ -2452,6 +2616,7 @@ export class SyncEngine {
           if (entry.deviceId && entry.deviceId !== this.session?.deviceId) writers.add(entry.deviceId)
         }
         if (result === 'removed' && path) removed.push(path)
+        if (written.length || removed.length) showSoon()
         // A change to a note that is open with unsaved edits, or to a file that cannot be read here, is put
         // off: it waits on the skip list and is tried again on every pull, while the cursor moves on. Holding
         // the cursor back instead would list everything after it again on every cycle, for as long as the
@@ -2463,7 +2628,7 @@ export class SyncEngine {
         unfinished.delete(entry)
         done += 1
         this.setState({ progress: { phase: 'pull', done, total: pending.length } })
-      })
+      }))
       completed = true
     } finally {
       this.foldIndex = null
@@ -2483,11 +2648,7 @@ export class SyncEngine {
       } catch (error) {
         if (completed) throw error
       } finally {
-        if (written.length || removed.length) {
-          const devices = this.snapshot.info?.devices ?? []
-          const from = [...writers].map((id) => devices.find((device) => device.id === id)?.name).filter((name): name is string => Boolean(name))
-          this.options?.onApplied?.({ written, removed, ...(from.length ? { from } : {}) })
-        }
+        show()
       }
     }
     return conflicts
@@ -2505,6 +2666,11 @@ export class SyncEngine {
     // A folder that syncs again gets the server's notes it missed meanwhile (also ones deleted here while it was
     // kept local): one pull from the start. Notes tracked elsewhere are at their revision already and stay as they are.
     if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes, this.foldsCase()))) this.state.cursor = 0
+    // The same for pictures and other files: while the setting is off they wait on the skip list, and what did not fit
+    // there (MAX_SKIPPED) never arrived once it was on again. A state from before this mark with a full list is listed once.
+    const withoutAttachments = this.options?.includeAttachments?.() === false
+    if (!withoutAttachments && (this.state.withoutAttachments || (this.state.withoutAttachments === undefined && this.state.skipped.length >= MAX_SKIPPED))) this.state.cursor = 0
+    this.state.withoutAttachments = withoutAttachments
     if (prefixes.length) this.state.excluded = prefixes
     else delete this.state.excluded
     if (!prefixes.length) return
@@ -3113,7 +3279,9 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
     await this.refreshOfflineFolders()
+    const scanStarted = Date.now()
     let scanned = await this.host.scan()
+    this.scanMs = Date.now() - scanStarted
     const leftovers = await this.mergeLeftoverMetaCopies(new Set(scanned.filter((entry) => this.acceptsPath(entry.path)).map((entry) => entry.path)))
     if (leftovers.written.length || leftovers.removed.length) {
       scanned = await this.host.scan()
@@ -3239,7 +3407,12 @@ export class SyncEngine {
       })
     }
 
-    await runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
+    // New small files first, the newest of them in front: what was just added does not wait behind a big upload.
+    const rank = (entry: SyncScanEntry) => (entry.size > SMALL_FILE_BYTES ? 2 : this.state?.files[entry.path] ? 1 : 0)
+    const ranks = new Map(changed.map((entry) => [entry, rank(entry)]))
+    changed.sort((left, right) => ranks.get(left)! - ranks.get(right)! || (ranks.get(left) === 0 ? right.mtimeMs - left.mtimeMs : 0))
+    const bigBytes = changed.reduce((sum, entry) => sum + (entry.size > SMALL_FILE_BYTES ? entry.size : 0), 0)
+    await this.besideTransfers(bigBytes, () => runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
       try {
         this.checkStop()
         const outcome = await this.uploadPath(entry)
@@ -3263,7 +3436,7 @@ export class SyncEngine {
       } finally {
         tick()
       }
-    }, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET })
+    }, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET }))
     // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
     for (const [oldPath, newPath] of renames) {

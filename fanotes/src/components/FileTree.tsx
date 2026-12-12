@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from 'react'
 import { colorSwatchName } from '../lib/colorNames'
-import { isImageDocumentPath, officeKindOfPath } from '../lib/officeFiles'
+import { isForeignFilePath, isImageDocumentPath, officeKindOfPath } from '../lib/officeFiles'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
 import { uiText, uiFormat } from '../i18n'
 import {
@@ -237,6 +237,11 @@ function isPdfEntry(entry: VaultEntry) {
   return entry.kind === 'file' && /\.pdf$/i.test(entry.name)
 }
 
+/** A file FaNotes has no view for (a ZIP, a text file, a HEIC photo, no extension): it is listed and opens outside. */
+function isForeignEntry(entry: VaultEntry) {
+  return entry.kind === 'file' && isForeignFilePath(entry.name)
+}
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Umbenennen fehlgeschlagen.'
 }
@@ -391,7 +396,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
                 <Presentation className="file-tree__office is-powerpoint" size={16} />
               ) : officeKindOf(entry) === 'excel' ? (
                 <FileSpreadsheet className="file-tree__office is-excel" size={16} />
-              ) : isPdfEntry(entry) ? (
+              ) : isPdfEntry(entry) || isForeignEntry(entry) ? (
                 <File size={16} />
               ) : isImageEntry(entry) ? (
                 <FileImage size={16} />
@@ -1596,7 +1601,7 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
-          {contextMenu.entry.kind === 'file' && onOpenInSplit && (
+          {contextMenu.entry.kind === 'file' && !isForeignEntry(contextMenu.entry) && onOpenInSplit && (
             <>
               <span className="file-tree__menu-label">Öffnen</span>
               <button
@@ -1623,7 +1628,7 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
-          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !(onOfficeShowPdf && isImageEntry(contextMenu.entry)) && (
+          {contextMenu.entry.kind === 'file' && !isForeignEntry(contextMenu.entry) && onTogglePin && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !(onOfficeShowPdf && isImageEntry(contextMenu.entry)) && (
             <button
               onClick={() => {
                 const path = contextMenu.entry.relativePath
@@ -1702,7 +1707,7 @@ export const FileTree = memo(function FileTree({
           {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath || onShowContents) && (
             <>
               <span className="file-tree__menu-label">Kopieren</span>
-              {contextMenu.entry.kind === 'file' && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
+              {contextMenu.entry.kind === 'file' && !isForeignEntry(contextMenu.entry) && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
                 <button
                   onClick={() => {
                     const path = contextMenu.entry.relativePath
@@ -1744,7 +1749,7 @@ export const FileTree = memo(function FileTree({
                   Ordner als ZIP exportieren
                 </button>
               )}
-              {contextMenu.entry.kind === 'file' && onCopyWikiLink && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && (
+              {contextMenu.entry.kind === 'file' && !isForeignEntry(contextMenu.entry) && onCopyWikiLink && !officeKindOf(contextMenu.entry) && !isHtmlEntry(contextMenu.entry) && (
                 <button
                   onClick={() => {
                     const path = contextMenu.entry.relativePath

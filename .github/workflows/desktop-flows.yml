@@ -16,6 +16,7 @@ on:
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
       - 'fanotes/scripts/check-sync-stop-desktop.mjs'
+      - 'fanotes/scripts/check-sync-arrival-desktop.mjs'
       - 'fanotes/scripts/check-account-sync-panel-electron.mjs'
       - 'fanotes/scripts/lib/account-panel.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
@@ -446,5 +447,7 @@ jobs:
           npm run check:zoom-max-migration
       - name: Logout and switching sync off stop after the files in flight; switching on again uploads every file once (local fanotes-site)
         run: npm run check:sync-stop-desktop || { echo "::warning::sync stop desktop check failed once; retrying"; npm run check:sync-stop-desktop; }
+      - name: A file added on another device stands in the file tree within seconds, whatever its type (local fanotes-site)
+        run: npm run check:sync-arrival-desktop || { echo "::warning::sync arrival desktop check failed once; retrying"; npm run check:sync-arrival-desktop; }
       - name: Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)
         run: npm run check:account-sync-panel || { echo "::warning::account sync panel check failed once; retrying"; npm run check:account-sync-panel; }

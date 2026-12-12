@@ -235,7 +235,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
             name: directoryEntry.name,
             relativePath: logicalChild,
             kind: 'file',
-            extension: extensionWithDot.slice(1),
+            ...(extensionWithDot ? { extension: extensionWithDot.slice(1) } : {}),
           })
           continue
         }
