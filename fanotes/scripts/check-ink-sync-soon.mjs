@@ -341,6 +341,9 @@ const run = async (kind) => {
         await Promise.all([tabletSync(), (async () => { for (let turn = 0; turn < 5; turn += 1) { await draw(); await sleep(2500) } })()])
         expected += 6
         await sleep(6000)
+        // No common version is stored of an archive with more than 6 MB of text (fanoteMerge.ts): it is kept twice instead.
+        const tooBig = fanote && Buffer.byteLength(famd.serializeFamd(note.markdown, note.payload, 'v2')) > 6 * 1024 * 1024
+        const here = async (name) => strokesOf(fs.readFileSync(path.join(profile.vault, name)))
         // A note that another device changed meanwhile waits until it is left (it is busy in pen mode), then it is merged.
         await pen.click()
         await openFile(page, 'Andere')
@@ -348,13 +351,17 @@ const run = async (kind) => {
           await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
           await sleep(1500)
           await tabletSync()
+          const mine = await here(file)
+          if (tooBig) {
+            const kept = [...mine, ...(await Promise.all(copies().map(here))).flat()]
+            return copies().length === 1 && new Set(kept.map((stroke) => stroke.id)).size === expected && kept.some((stroke) => stroke.color === TABLET_COLOR)
+          }
           const there = await strokesOf(tabletFiles.get(file).bytes)
-          const here = await strokesOf(fs.readFileSync(path.join(profile.vault, file)))
-          return there.length === expected && here.length === expected && here.some((stroke) => stroke.color === TABLET_COLOR)
+          return there.length === expected && mine.length === expected && mine.some((stroke) => stroke.color === TABLET_COLOR)
         }, 'both devices agree', 90_000).catch(() => false)
         const refused = front.uploads.filter((upload) => upload.status === 409).length - refusedBefore
         rows.push({ note: label, phase: 'both', refused, copies: copies().length })
-        ok(`${label}: the other device draws in the open note: one note with every stroke`, agreed && !copies().length, `${(await strokesOf(tabletFiles.get(file).bytes)).length} of ${expected} strokes, ${refused} refused, ${copies().length} copies`)
+        ok(`${label}: the other device draws in the open note: ${tooBig ? 'too big to merge, every stroke is kept' : 'one note with every stroke'}`, agreed && copies().length === (tooBig ? 1 : 0), `${(await strokesOf(tabletFiles.get(file).bytes)).length} of ${expected} strokes, ${refused} refused, ${copies().length} copies`)
       } else await pen.click()
       await sleep(1000)
     }
