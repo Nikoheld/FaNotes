@@ -12,6 +12,10 @@ export interface Entry {
   key: string
   kind: EntryKind
   day: string
+  /** The last day of an appointment that runs over several days. */
+  lastDay?: string
+  /** Set on the later days of such an appointment ([onEveryDay]): the day it began. */
+  firstDay?: string
   start: string
   end: string
   title: string
@@ -39,10 +43,13 @@ const toEntry = (event: AgendaEvent, kind = kindOf(event)): Entry => {
   const day = eventDate(event.start)
   const start = schulnetzClock(event.start)
   const end = schulnetzClock(event.end)
+  // Only an appointment without a clock runs over days: its stored end is its last day (as the app reads it).
+  const last = kind === 'appointment' && !end ? eventDate(event.end) : ''
   return {
     key: `${kind}:${event.id}:${event.start}`,
     kind,
     day,
+    ...(last > day ? { lastDay: last } : {}),
     start: start === '00:00' && (!end || end === '00:00' || end === '23:59') ? '' : start,
     end: end === '00:00' || end === '23:59' ? '' : end,
     title: kind === 'exam' ? examTitle(event) : eventLabel(event),
@@ -138,6 +145,20 @@ export const allEntries = (snapshot: Snapshot | null): Entry[] => {
 
 export const compareEntries = (left: Entry, right: Entry) =>
   left.day.localeCompare(right.day) || (left.start || '00:00').localeCompare(right.start || '00:00') || left.title.localeCompare(right.title)
+
+/** At most this many days of one appointment are drawn, so a wrong end date cannot fill the year. */
+const MAX_DAYS = 61
+
+/** Every entry on each of its days: an appointment over several days appears once per day, everything else as it is. */
+export const onEveryDay = (entries: Entry[]): Entry[] => {
+  if (!entries.some((entry) => entry.lastDay)) return entries
+  return entries.flatMap((entry) => {
+    if (!entry.lastDay) return [entry]
+    const out = [entry]
+    for (let day = addDays(entry.day, 1); day <= entry.lastDay && out.length < MAX_DAYS; day = addDays(day, 1)) out.push({ ...entry, day, firstDay: entry.day, key: `${entry.key}:${day}` })
+    return out
+  }).sort(compareEntries)
+}
 
 export const byDay = (entries: Entry[]): Map<string, Entry[]> => {
   const map = new Map<string, Entry[]>()
