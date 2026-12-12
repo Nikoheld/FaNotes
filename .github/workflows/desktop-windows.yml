@@ -18,13 +18,27 @@ on:
       - 'fanotes/src/lib/homeworkStore.ts'
       - 'fanotes/package-lock.json'
       - '.github/workflows/desktop-windows.yml'
+  # On main by itself, so a release only has to read the result (scripts/release/checks.mjs, which holds the same
+  # list). A newer push cancels the run of the older commit.
+  push:
+    branches: [main]
+    paths:
+      - 'fanotes/**'
+      - '!fanotes/docs/**'
+      - '!fanotes/*.md'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'fanotes-site/*.mjs'
+      - '!fanotes-site/*.test.mjs'
+      - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: desktop-windows-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

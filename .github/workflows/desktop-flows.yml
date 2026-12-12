@@ -104,13 +104,27 @@ on:
       - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/lib/runner-speed.mjs'
       - '.github/workflows/desktop-flows.yml'
+  # On main by itself, so a release only has to read the result (scripts/release/checks.mjs, which holds the same
+  # list). A newer push cancels the run of the older commit.
+  push:
+    branches: [main]
+    paths:
+      - 'fanotes/**'
+      - '!fanotes/docs/**'
+      - '!fanotes/*.md'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'fanotes-site/*.mjs'
+      - '!fanotes-site/*.test.mjs'
+      - '.github/workflows/desktop-flows.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: desktop-flows-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # Five shards run in parallel; every check starts its own app with its own temp profile, so a check runs the same in any

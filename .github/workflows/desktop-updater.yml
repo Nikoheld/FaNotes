@@ -37,10 +37,28 @@ on:
       - 'fanotes/scripts/stage-enhanced-math-runtime.cjs'
       - 'fanotes/scripts/fixtures/updater/**'
       - '.github/workflows/desktop-updater.yml'
+  # On main by itself, so a release only has to read the result (scripts/release/checks.mjs, which holds the same
+  # list). A newer push cancels the run of the older commit.
+  push:
+    branches: [main]
+    paths:
+      - 'fanotes/**'
+      - '!fanotes/docs/**'
+      - '!fanotes/*.md'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'fanotes-site/*.mjs'
+      - '!fanotes-site/*.test.mjs'
+      - '.github/workflows/desktop-updater.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: desktop-updater-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:

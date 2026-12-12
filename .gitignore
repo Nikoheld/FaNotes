@@ -3,6 +3,7 @@ node_modules
 /target/
 dist/
 release/
+!/scripts/release/
 *.tsbuildinfo
 vite.config.js
 vite.config.d.ts
