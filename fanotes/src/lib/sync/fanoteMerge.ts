@@ -19,6 +19,7 @@ import {
 } from '../fanote'
 import { logicalFamdBytes } from '../famd'
 import { mergeNoteStrict, sameNoteContent } from './autoMerge'
+import type { MergeWhy } from './conflictInfo'
 
 /** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
 const MERGEABLE = new Set([ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES])
@@ -157,12 +158,15 @@ export type FanoteMergeInput = {
  * one already (no merge needed). Null: something cannot be merged losslessly (an entry changed differently on
  * both sides, a deletion against an edit, another kind, an archive this build cannot edit): keep both archives.
  */
-export const mergeFanote = async (input: FanoteMergeInput): Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null> => {
+export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null> => {
   try {
     const { base, local, remote } = input
+    why.reason = 'archive-unreadable'
     const left = openFanote(local)
     const right = openFanote(remote)
+    why.reason = 'archive-kind'
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
+    why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
     const rightPrints = fingerprintsOf(right)
     const names = new Set([...Object.keys(base.fingerprints), ...leftPrints.keys(), ...rightPrints.keys()])
@@ -199,8 +203,9 @@ export const mergeFanote = async (input: FanoteMergeInput): Promise<{ kind: 'mer
           merged.set(name, mineBytes)
           continue
         }
-        const result = mergeNoteStrict(baseBytes, mineBytes, theirBytes)
+        const result = mergeNoteStrict(baseBytes, mineBytes, theirBytes, why)
         if (!result) return null
+        why.reason = 'archive-entry'
         fromLocal.add(name)
         merged.set(name, result)
       } else {
@@ -208,6 +213,7 @@ export const mergeFanote = async (input: FanoteMergeInput): Promise<{ kind: 'mer
       }
     }
     // Every entry came from the remote archive (or is identical there): everything this device had is in it already.
+    why.reason = 'check-failed'
     if (fromLocal.size === 0 && [...merged.keys()].length === rightPrints.size) return { kind: 'remote' }
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
     const previewFrom = left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview ? { archive: left, bytes: local } : right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview ? { archive: right, bytes: remote } : null

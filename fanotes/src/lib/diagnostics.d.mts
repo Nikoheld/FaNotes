@@ -1,7 +1,7 @@
 export type DiagnosticsConsent = { usage?: boolean; logs?: boolean }
 export type DiagnosticsContext = { homeDir?: string; vaultPath?: string; userName?: string }
 export type DiagnosticsFrame = { file: string; line: number; col?: number }
-export type DescribedError = { class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string }
+export type DescribedError = { class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string; /** Which of the app's own sentences was shown (hash of its German source). */ template?: string }
 export type DiagnosticsPayload = {
   schemaVersion: 1
   kind: 'daily' | 'report'
@@ -17,7 +17,7 @@ export type DiagnosticsPayload = {
   logs?: DiagnosticsLogEntry[]
   comment?: string
 }
-export type DiagnosticsLogEntry = { at: number; class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string }
+export type DiagnosticsLogEntry = { at: number; class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string; template?: string }
 export const DIAGNOSTICS_SCHEMA: 1
 export const DIAGNOSTICS_PATH: string
 export const DIAGNOSTICS_ORIGIN: string

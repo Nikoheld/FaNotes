@@ -4,6 +4,7 @@
 // add-on hardening (AD1-AD5). The AD1/AD2 part also runs a real module worker from a blob: URL in Electron on a
 // file:// page under Xvfb (skipped without Electron or xvfb-run unless FANOTES_CHECK_REQUIRE_ELECTRON=1).
 // Everything is synthetic, in a temp dir.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'

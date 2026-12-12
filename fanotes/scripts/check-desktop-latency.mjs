@@ -8,6 +8,7 @@
 //   FANOTES_LATENCY_PROFILE=<dir>                          save a CPU profile for every click above 300 ms
 //   FANOTES_LATENCY_HEAP=<dir>                             save heap snapshots (after warm-up, after opening notes, after rebuild)
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

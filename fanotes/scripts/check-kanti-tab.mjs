@@ -1,6 +1,7 @@
 // The Kanti+ tab: the view helpers (today, exams, week grid) and (FANOTES_KANTI_DESKTOP=1) the real Electron app
 // with a fake Kanti+ data source: the ribbon button only while linked, every section from a fake snapshot, the averages,
 // a lesson click that opens its day note, and a grade notification that opens Noten once (later ribbon clicks open Heute).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'

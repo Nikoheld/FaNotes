@@ -266,6 +266,7 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  * @param {() => Promise<string>} deps.vaultRoot  resolves the active vault root
  * @param {string} deps.userDataDirectory
  * @param {import('electron').SafeStorage} deps.safeStorage
+ * @param {() => Promise<boolean>} [deps.keyringReady] false: the keyring does not answer and must not be asked (the call would block)
  * @param {(absolutePath: string) => Promise<void>} [deps.trashItem]
  * @param {() => Record<string, string[]>} [deps.folderLocations]  linked folders of the active vault (logical folder -> real folders)
  * @param {(root: string, relativePath: string, operation: () => Promise<any>) => Promise<any>} [deps.serialize]
@@ -301,7 +302,7 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, beforeArchiveWrite = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, beforeArchiveWrite = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -523,7 +524,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
         throw error
       }
       if (raw.startsWith(SECRETS_PREFIX_ENCRYPTED)) {
-        if (!encryptionAvailable()) throw new Error('Die Sync-Anmeldung ist mit dem Schlüsselbund dieses Systems geschützt, der gerade nicht verfügbar ist.')
+        if (!await keyringReady() || !encryptionAvailable()) throw new Error('Die Sync-Anmeldung ist mit dem Schlüsselbund dieses Systems geschützt, der gerade nicht verfügbar ist.')
         return safeStorage.decryptString(Buffer.from(raw.slice(SECRETS_PREFIX_ENCRYPTED.length), 'base64'))
       }
       if (raw.startsWith(SECRETS_PREFIX_LOCAL)) {
@@ -545,7 +546,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       }
       if (typeof json !== 'string' || json.length > 64 * 1024) throw new Error('Die Sync-Anmeldedaten sind ungültig.')
       let encoded = null
-      if (encryptionAvailable()) {
+      if (await keyringReady() && encryptionAvailable()) {
         try {
           encoded = `${SECRETS_PREFIX_ENCRYPTED}${safeStorage.encryptString(json).toString('base64')}`
         } catch {

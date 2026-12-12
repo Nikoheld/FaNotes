@@ -9,6 +9,7 @@
 //   node scripts/check-desktop-memory.mjs          (skips without xvfb, dist/, playwright, or the OCR model)
 //   FANOTES_MEMORY_REPORT=1                        print the numbers
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

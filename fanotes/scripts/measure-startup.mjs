@@ -7,6 +7,7 @@
 // Phases, in ms after spawn: target (CDP page target exists), fcp (first contentful paint),
 // ribbon (navigation toolbar), tree (first vault entries in the sidebar), editor (last note's
 // CodeMirror content). Prints one JSON line per run and a median row.
+import './lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'

@@ -5,6 +5,7 @@
 //   - "Als PDF-Notiz geöffnet" shows once per conversion; .docx context menu "Zugehöriges PDF zeigen" / "Neu umwandeln"
 // Part 1 is static and always runs. Part 2 drives the real desktop app under Xvfb and needs `vite build`, xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE); it runs only with FANOTES_QOL_TREE_DESKTOP=1. Everything is synthetic, in a temp dir.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

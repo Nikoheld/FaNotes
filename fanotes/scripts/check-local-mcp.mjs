@@ -4,6 +4,7 @@
 // path traversal, excluded folders, bad token / Host / Origin and size limits.
 // The homework and calendar files are written with the app's own serializers,
 // so the Node reader in electron/ stays in step with the renderer.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'

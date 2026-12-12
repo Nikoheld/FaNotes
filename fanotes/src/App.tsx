@@ -334,8 +334,9 @@ import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPa
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
 import { flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
-import { configureDiagnostics, recordFeature, setDiagnosticsVault } from './lib/diagnosticsClient'
+import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
+import { createSyncDiagnostics } from './lib/syncDiagnostics'
 import { SendDataNotice } from './components/SendDataNotice'
 import {
   collectSendDataNutzerdaten,
@@ -2040,6 +2041,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const message = kind === 'error' ? sanitizeToastMessage(rawMessage) : rawMessage
     // Error toasts feed the opt-in diagnostics: a hash and a count, never the text itself.
     if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message: `toast-error-${sendDataBodyHash(message)}` })
+    if (kind === 'error') void recordShownError(rawMessage, new Error())
     const id = ++toastCounter.current
     // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
     setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
@@ -3849,8 +3851,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (reopen) await openNote(reopen)
   }, [openNote, reloadCleanTab, syncPathNotes])
 
-  const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
-  syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
+  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
+  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
 
   // Desktop: link shares carry PDF notes, handwriting pages and pictures (their files are uploaded once by hash).
   useEffect(() => {
@@ -3923,6 +3925,15 @@ export default function App({ startupBootstrap }: AppProps) {
       },
       onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
+      onDiagnostic: createSyncDiagnostics({
+        platform: window.fanotes.platform,
+        appVersion: APP_VERSION,
+        noteState: (path) => {
+          if (syncDepsRef.current.isSyncPathBusy(path)) return 'editing'
+          const notes = new Set(syncDepsRef.current.syncPathNotes(path).map((item) => item.notePath))
+          return tabsRef.current.some((tab) => notes.has(tab.path)) ? 'open' : 'closed'
+        },
+      }),
     })
     if (window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview') {
       // Shares between users (desktop): the push channel opens once the sync engine has an account.

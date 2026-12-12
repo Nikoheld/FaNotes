@@ -1250,6 +1250,8 @@ function createUpdateManager({
   resourcesPath = process.resourcesPath,
   appImagePath = process.env.APPIMAGE,
   publicKeyPemOverride = null,
+  // For the opt-in diagnostics: ('downloaded' | 'installed' | 'failed', reason code). Counted there, never stored here.
+  onOutcome = () => {},
   expectedKeyId = EXPECTED_KEY_ID,
   // electron-builder's portable launcher names the .exe it was started from.
   portableExecutable = process.env.PORTABLE_EXECUTABLE_FILE,
@@ -1478,6 +1480,8 @@ function createUpdateManager({
    * roll back on every start. Only the app consumes the file (the note is for
    * the next start); the background run just learns about failures.
    */
+  const reportOutcome = (outcome, reason) => { try { onOutcome(outcome, reason) } catch { /* counting never disturbs an update */ } }
+
   const readInstallResult = async ({ consume }) => {
     let raw
     try {
@@ -1499,6 +1503,10 @@ function createUpdateManager({
     if (consume || !result) await fsp.rm(installResultPath, { force: true }).catch(() => {})
     if (!isPlainObject(result) || !VERSION_PATTERN.test(result.version || '')) return
     const at = typeof result.at === 'string' && Number.isFinite(Date.parse(result.at)) ? result.at : null
+    if (consume) {
+      if (result.ok === true) { if (result.version === currentVersion) reportOutcome('installed') }
+      else if (result.ok === false && (result.version !== currentVersion || result.reason === 'installed-self-test-failed')) reportOutcome('failed', String(result.reason || 'unknown'))
+    }
     if (result.ok === true && result.version === currentVersion) {
       if (consume) {
         state = {
@@ -1554,6 +1562,7 @@ function createUpdateManager({
     // The background run records the failure; the app shows it once and clears the attempt.
     if (!consume) return
     if (INSTALL_NOT_COMPLETED_REASONS.has(failedInstall.reason)) {
+      reportOutcome('failed', failedInstall.reason)
       state = { ...state, installNotCompleted: { version: attempt.version, reason: failedInstall.reason, message: describeInstallFailure(failedInstall.reason), at } }
     }
     await fsp.rm(installAttemptPath, { force: true }).catch(() => {})
@@ -2291,6 +2300,7 @@ function createUpdateManager({
             sizeBytes: installInfo.sizeBytes,
             usedDelta: Boolean(delta),
           })
+          reportOutcome('downloaded')
           return emit({
             status: 'downloaded',
             downloadedBytes: staged.transferInfo.sizeBytes,
@@ -2303,6 +2313,7 @@ function createUpdateManager({
         } catch (error) {
           downloadedDelta = null
           const diagnosis = await failUpdate('download', packageInfo?.url, error)
+          if (!downloadCancelled) reportOutcome('failed', diagnosis.kind === 'unknown' && /SHA-256/u.test(String(error?.message)) ? 'checksum' : diagnosis.kind)
           if (!downloadCancelled && settings().autoDownloadUpdates) scheduleRetry('download')
           return emit({ status: 'error', failedPhase: 'download', error: diagnosis.message, block: publicUpdateBlock(diagnosis) })
         }
@@ -2512,6 +2523,7 @@ function createUpdateManager({
       await fsp.rm(installAttemptPath, { force: true }).catch(() => {})
       if (error?.code === 'FANOTES_HELPER_DID_NOT_START') {
         logger.warn(`Der Installationshelfer für ${plan.version} hat sich nicht gemeldet.`)
+        reportOutcome('failed', 'helper-did-not-start')
         failedInstall = { version: plan.version, reason: 'helper-did-not-start', at: new Date().toISOString() }
         // This session can still start it from the settings; later starts do not adopt it.
         if (pendingInstall?.version === plan.version) pendingInstall = null

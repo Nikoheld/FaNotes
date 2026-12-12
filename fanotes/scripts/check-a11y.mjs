@@ -6,6 +6,7 @@
 //   FANOTES_A11Y_REPORT=1 ...                         print every violation node
 // Needs a built renderer (`vite build`), xvfb-run, playwright-core (PLAYWRIGHT_CORE) and axe-core
 // (AXE_CORE, default: node_modules/axe-core, else the shared tools copy). Skips when something is missing.
+import './lib/test-run.cjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'

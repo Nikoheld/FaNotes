@@ -16,6 +16,7 @@
 //
 // FANOTES_CHECK_CSP_REQUIRE_ELECTRON=1 turns a missing Electron/display into a failure instead of a skip.
 
+require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')

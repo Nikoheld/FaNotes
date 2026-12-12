@@ -1,6 +1,7 @@
 // Night QoL "export & print", desktop part: drives the real app under Xvfb with a synthetic vault (temp dir) and checks the
 // Ctrl+Shift+X export dialog (file name, Enter, landscape PDF) and the folder ZIP export. Needs `vite build`, xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE); runs only with FANOTES_QOL_EXPORT_DESKTOP=1. Set FANOTES_QA_SHOT_DIR for screenshots.
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
