@@ -363,7 +363,7 @@ private fun ConnectionPicker(route: Route, weekday: Int, loadConnections: suspen
         } catch (error: CancellationException) { throw error } catch (_: Exception) { PickerLoad.Failed }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Space.page).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().sheetScrollGuard().verticalScroll(rememberScrollState()).padding(horizontal = Space.page).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(t(R.string.commute_pin_picker_title), style = MaterialTheme.typography.headlineSmall)
             Text(t(R.string.commute_pin_picker_day, weekdayName(weekday), commutePinDayText(date.toString())), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(LocalCompanionSemantics.current.sunken, MaterialTheme.shapes.medium).clickable(role = Role.Button) { editingTime = true }.padding(horizontal = 16.dp),

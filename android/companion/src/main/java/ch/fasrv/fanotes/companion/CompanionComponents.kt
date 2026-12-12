@@ -63,6 +63,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -455,6 +460,18 @@ fun SheetTitle(title: String, onClose: () -> Unit) {
     }
 }
 
+/**
+ * Keeps a scrolling sheet body from handing leftover scroll to the sheet. Material's sheet takes whatever the content cannot
+ * use at its top edge and settles on it, so a quick fling that runs into the top closed the sheet. Content now stops at its
+ * edge; the sheet is still dragged by its handle and header, tapped outside, the close button or Back.
+ */
+fun Modifier.sheetScrollGuard(): Modifier = nestedScroll(SheetScrollGuard)
+
+private object SheetScrollGuard : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = if (available.y > 0f) Offset(0f, available.y) else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = if (available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+}
+
 /** Bottom sheet frame shared by every sheet: raised surface, generous radius, keyboard-safe. */
 @Composable
 fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -464,7 +481,7 @@ fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composabl
         containerColor = LocalCompanionSemantics.current.raised,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight(0.92f) else Modifier).sheetKeyboardPadding().padding(horizontal = Space.page).padding(bottom = if (full) 0.dp else Space.xl), content = content)
+        Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight(0.92f) else Modifier).sheetScrollGuard().sheetKeyboardPadding().padding(horizontal = Space.page).padding(bottom = if (full) 0.dp else Space.xl), content = content)
     }
 }
 
