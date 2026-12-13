@@ -1,5 +1,20 @@
 # Änderungsverlauf
 
+## 2026.12.1
+
+- Neues Notizformat .fanote: eine Datei pro Notiz, automatisch umgewandelt, mit Backup und Rückgängig
+- Werkzeugleisten anpassen, auch pro Ordner, mit passenden Profilen für Schulfächer
+- PDF in eine bestehende Notiz einfügen, Formularfelder in PDFs ausfüllen, HTML-Dateien öffnen
+- Neues Lasso: drehen, spiegeln und mit acht Griffen skalieren, auch Figuren aus der Bibliothek
+- Neue Werkzeuge Füllen und Mittelpunkt, Konstruktionsebenen, klareres Lineal und Geodreieck
+- Formatieren wie in Word, neuer Tabellen-Editor auf Desktop und Android
+- Bessere Handschrifterkennung bei Zeilen, Wortabständen und Formeln
+- Sync: weniger Konfliktkopien, Handschrift nach wenigen Sekunden auf den anderen Geräten, Dateien bis 1 GB, 15 GB pro Konto
+- Ein Dialog für Backups und frühere Versionen
+- FaNotes gibt es jetzt auch auf Französisch und Italienisch
+- Kanti+: neue Gestaltung, Planer mit richtigen Uhrzeiten, Hochladen im Hintergrund
+- Schnelleres Öffnen von Notizen mit Handschrift und sehr viele Fehlerkorrekturen
+
 ## 2026.12.1-beta.11
 
 - One command finishes a beta, and the update e2e plans itself (#2020)
