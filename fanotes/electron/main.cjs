@@ -2853,6 +2853,10 @@ function fanoteConversionHooks() {
   }
 }
 
+/** Handwriting that has waited this long is packed for a sync even while someone writes on (`packSettled`). */
+const LONG_WRITING_MS = 10_000
+let lastTextSaveAt = 0
+
 /**
  * Hooks of the sync host (`createSyncHost` in sync.cjs) for archives: settled edits are packed before a scan, and an
  * archive the sync wrote or removed reloads (clean) or waits to merge (dirty) in its open working copy at once,
@@ -2864,7 +2868,10 @@ function fanoteSyncHooks() {
     await fanoteVaultInstance.archiveChanged(currentVaultPath, await fanoteArchiveAbsolute(currentVaultPath, relativePath, { allowMissing: true }))
   }
   return {
-    beforeScan: async (root) => { if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root) },
+    beforeScan: async (root) => {
+      const typing = Date.now() - lastTextSaveAt < LONG_WRITING_MS
+      if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root, 2_000, typing ? Infinity : LONG_WRITING_MS)
+    },
     // A pull is about to replace this archive: whatever its working copy holds is packed first, so the write's
     // compare-and-swap refuses (the engine then merges the two edits instead of the pack ending in a conflict copy).
     beforeArchiveWrite: async (root, relativePath) => {
@@ -4631,6 +4638,7 @@ function handle(channel, listener) {
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
       if (savesNoteLayer(channel, args)) noteLayerSaved()
+      else if (channel === IPC.writeFile) lastTextSaveAt = Date.now()
       return result
     } catch (error) {
       writeCapture.settled(write, error ?? new Error('unknown'))

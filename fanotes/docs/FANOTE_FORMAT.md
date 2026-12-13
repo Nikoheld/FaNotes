@@ -534,7 +534,7 @@ Desktop and Android use the same values.
 | Each edit | written to the working copy (today's autosave cadence and debounce, unchanged) |
 | 10 s without edits | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
 | Continuous editing | pack at least every 2 min (≤ 32 MiB stored data) or every 10 min (larger) |
-| Scan of a sync cycle (desktop) | pack copies of at most 32 MiB not edited for 2 s, or with edits older than 10 s. Saved ink starts a cycle soon after the pen rests (SYNC.md) |
+| Scan of a sync cycle (desktop) | pack copies of at most 32 MiB not edited for 2 s, or, unless text was saved in the last 10 s, with edits older than 10 s. Saved ink starts a cycle soon after the pen rests (SYNC.md) |
 | Note closed, or another note takes its place | render the preview if stale (10 s budget), then pack |
 | Before rename, move, trash, share, export or "Inhalt anzeigen" of the note | pack (no preview wait) |
 | App quit, window close, logout, system suspend (`powerMonitor`), vault switch | pack every dirty session. The desktop holds the quit for up to 15 s in total (a hard limit, also when one pack hangs); previews only if time remains. A copy not packed in time stays on disk and is packed by the crash recovery at the next start |

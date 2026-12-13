@@ -347,10 +347,11 @@ class FanoteVault {
 
   /**
    * Before a sync scan: pack the small working copies whose last edit is at least `minIdleMs` old, so the scan
-   * uploads the edit now instead of the archive from before it (and again after the idle pack). A copy that has waited
-   * for `maxDirtyMs` is packed even if it was just edited: someone who writes on without a pause is synced too.
+   * uploads the edit now instead of the archive from before it (and again after the idle pack). With `maxDirtyMs`,
+   * a copy that has waited this long is packed even if it was just edited: someone who writes by hand without a pause is
+   * synced too. Not for typed text: a pack under the typist lets the next pull replace the copy the editor is based on.
    */
-  async packSettled(root, minIdleMs = 2_000, maxDirtyMs = 10_000) {
+  async packSettled(root, minIdleMs = 2_000, maxDirtyMs = Infinity) {
     const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return []
     const results = []

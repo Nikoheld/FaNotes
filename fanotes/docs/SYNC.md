@@ -120,7 +120,8 @@ whole note, so they do not use the 2.5 s of text:
   later cycle, at the latest the regular round. "Jetzt synchronisieren" sends both at once.
 
 The scan of a cycle packs the open `.fanote` working copies first (`packSettled`): those not edited for 2 s, and those
-with edits older than 10 s even while someone writes. Archives with more than 32 MB of stored files are left to the idle
+with edits older than 10 s even while someone writes by hand. Typed text waits for its pause (no text save for 10 s):
+a pack under the typist would let the next pull replace the copy the editor is based on. Archives with more than 32 MB of stored files are left to the idle
 pack (60 s without an edit, at the latest 10 min). A pack made for a running cycle starts no further cycle; idle packs
 follow the pace above.
 
