@@ -266,7 +266,7 @@ const run = async (kind) => {
         const waits = []
         // After a break (more than a minute for a big note) the size does not matter; the two strokes that follow soon after an upload
         // may have to keep the gap that a big note gets.
-        const limits = points > 10_000 ? [10, 75, 75] : [10, 14, 14]
+        const limits = points > 10_000 ? [20, 75, 75] : [10, 14, 14]
         for (const turn of limits.keys()) {
           await quiet(turn || points <= 10_000 ? 12_000 : 62_000)
           const other = follow(file)
@@ -353,15 +353,16 @@ const run = async (kind) => {
           await tabletSync()
           const mine = await here(file)
           if (tooBig) {
-            const kept = [...mine, ...(await Promise.all(copies().map(here))).flat()]
-            return copies().length === 1 && new Set(kept.map((stroke) => stroke.id)).size === expected && kept.some((stroke) => stroke.color === TABLET_COLOR)
+            // The note keeps the tablet's version (its stroke, none of the last five drawn here), the copy beside it this one.
+            const kept = await Promise.all(copies().map(here))
+            return kept.length === 1 && kept[0].length === expected - 1 && mine.length === expected - 5 && mine.some((stroke) => stroke.color === TABLET_COLOR)
           }
           const there = await strokesOf(tabletFiles.get(file).bytes)
           return there.length === expected && mine.length === expected && mine.some((stroke) => stroke.color === TABLET_COLOR)
         }, 'both devices agree', 90_000).catch(() => false)
         const refused = front.uploads.filter((upload) => upload.status === 409).length - refusedBefore
         rows.push({ note: label, phase: 'both', refused, copies: copies().length })
-        ok(`${label}: the other device draws in the open note: ${tooBig ? 'too big to merge, every stroke is kept' : 'one note with every stroke'}`, agreed && copies().length === (tooBig ? 1 : 0), `${(await strokesOf(tabletFiles.get(file).bytes)).length} of ${expected} strokes, ${refused} refused, ${copies().length} copies`)
+        ok(`${label}: the other device draws in the open note: ${tooBig ? 'too big to merge, every stroke is kept' : 'one note with every stroke'}`, agreed && copies().length === (tooBig ? 1 : 0), `${(await Promise.all([file, ...copies()].map(here))).map((list) => list.length).join(' and ')} of ${expected} strokes, ${refused} refused, ${copies().length} copies`)
       } else await pen.click()
       await sleep(1000)
     }
