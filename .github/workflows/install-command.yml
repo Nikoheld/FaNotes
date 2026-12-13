@@ -1,0 +1,91 @@
+name: Install command
+
+# The one-command install of the website (fanotes-site/public/install.sh and install.ps1), run for real: a fresh Ubuntu
+# (no FUSE 2, AppArmor limits the sandbox) and a fresh Windows get the newest published release, and the app starts.
+# The scripts come from this commit; the packages come from the live download addresses.
+on:
+  pull_request:
+    paths:
+      - 'fanotes-site/public/install.sh'
+      - 'fanotes-site/public/install.ps1'
+      - '.github/workflows/install-command.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-command-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: fanotes-site/public
+      - name: A machine like a new Ubuntu desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          if ldconfig -p | grep 'libfuse\.so\.2 '; then sudo apt-get remove -y -qq libfuse2t64; fi
+      - name: Install
+        run: cat fanotes-site/public/install.sh | bash
+      - name: The app starts with its sandbox and stays open
+        run: |
+          set -euo pipefail
+          xvfb-run -a "$HOME/.local/bin/fanotes" > app.log 2>&1 &
+          sleep 30
+          cat app.log
+          pgrep -af 'fanotes.*--type=renderer' | head -n 2 | cut -c1-200
+          ! pgrep -af -- '--type=.*--no-sandbox'
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+      - name: Installing again changes nothing, uninstalling removes it
+        run: |
+          set -euo pipefail
+          cat fanotes-site/public/install.sh | bash | tee again.log
+          grep -q 'already installed and up to date' again.log
+          cat fanotes-site/public/install.sh | bash -s -- --uninstall
+          test ! -e "$HOME/.local/opt/FaNotes/FaNotes.AppImage"
+          test ! -e "$HOME/.local/bin/fanotes"
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: fanotes-site/public
+      - name: Install with the command from the page (Windows PowerShell 5.1, started from cmd)
+        shell: cmd
+        run: |
+          start /b node -e "require('http').createServer((q,r)=>{r.setHeader('Content-Type','text/plain; charset=utf-8');r.end(require('fs').readFileSync('fanotes-site/public/install.ps1'))}).listen(8123)"
+          powershell -c "Start-Sleep 2; $PSVersionTable.PSVersion.ToString(); irm http://127.0.0.1:8123/install.ps1 | iex"
+      - name: The app starts and stays open
+        shell: powershell
+        run: |
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'FaNotes.lnk'
+          if (-not (Test-Path $link)) { throw 'No Start menu entry' }
+          Start-Process $link
+          Start-Sleep 30
+          $running = @(Get-Process FaNotes)
+          "$($running.Count) processes, $($running[0].Path)"
+          $running | Stop-Process -Force
+      - name: Installing again changes nothing, and a newer beta stays
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Get-Content -Raw fanotes-site/public/install.ps1
+          $first = ($script | iex 6>&1 | Out-String)
+          $first
+          if ($first -notmatch 'already installed and up to date') { throw 'It installed again' }
+          $key = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -match '^FaNotes' } | Select-Object -First 1
+          Set-ItemProperty $key.PSPath DisplayVersion '2099.1.1-beta.2'
+          $second = ($script | iex 6>&1 | Out-String)
+          $second
+          if ($second -notmatch '2099\.1\.1-beta\.2 is already installed') { throw 'A beta would be replaced' }

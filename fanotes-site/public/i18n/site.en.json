@@ -188,5 +188,11 @@
  "und unter Linux mit": "and on Linux with",
  "von Hand": "handwritten",
  "x86_64, auf Arch ausgerichtet": "x86_64, built for Arch",
- "Öffne die Datei im": "Open the file in the"
+ "Öffne die Datei im": "Open the file in the",
+ "Oder mit einem Befehl installieren:": "Or install it with one command:",
+ "Mit einem Befehl installieren": "Install with one command",
+ "PowerShell oder Eingabeaufforderung": "PowerShell or Command Prompt",
+ "Lädt die neueste Version, prüft sie und installiert sie in deinem Benutzerkonto. Administratorrechte sind nicht nötig.": "Downloads the newest version, checks it and installs it for your user account. No administrator rights needed.",
+ "Lädt die neueste Version, prüft sie und richtet einen Menüeintrag und den Befehl fanotes ein. Fehlt FUSE 2 oder unter Ubuntu eine Sandbox-Regel, erledigt das Skript das mit sudo.": "Downloads the newest version, checks it and sets up a menu entry and the fanotes command. If FUSE 2 or, on Ubuntu, a sandbox rule is missing, the script adds it with sudo.",
+ "Skript ansehen": "View the script"
 }

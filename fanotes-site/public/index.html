@@ -83,10 +83,10 @@
     <link rel="preload" href="/assets/fonts/newsreader-latin-wght.v5-3-0.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/atkinson-hyperlegible-next-latin-wght.v5-3-0.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fanotes-base.css?v=20261108.1" />
-    <link rel="stylesheet" href="/fanotes-site.css?v=20261108.1" />
+    <link rel="stylesheet" href="/fanotes-site.css?v=20261213.1" />
     <script src="/fanotes-boot.js?v=20261108.1"></script>
-    <script src="/fanotes-i18n.js?v=20261208.1" data-catalog="/i18n/site.en.json?v=20261108.1"></script>
-    <script src="/fanotes-site.js?v=20261108.1" defer></script>
+    <script src="/fanotes-i18n.js?v=20261208.1" data-catalog="/i18n/site.en.json?v=20261213.1"></script>
+    <script src="/fanotes-site.js?v=20261213.1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Zum Inhalt springen</a>
@@ -141,6 +141,13 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14" /></svg>
                   Desktop-App laden
                 </a>
+              </div>
+              <div class="quick-install" data-quick-install hidden>
+                <p id="quick-install-label">Oder mit einem Befehl installieren:</p>
+                <div class="quick-install-line">
+                  <code id="cmd-quick" tabindex="0" aria-labelledby="quick-install-label" data-i18n-ignore></code>
+                  <button type="button" class="copy-btn" data-copy="cmd-quick">Kopieren</button>
+                </div>
               </div>
               <ul class="hero-facts">
                 <li>Windows, Linux und Browser</li>
@@ -399,6 +406,15 @@
 
           <div class="platform-panel" id="panel-windows" role="region" aria-labelledby="heading-windows" data-platform-panel="windows">
             <h3 class="platform-heading" id="heading-windows">Windows <span>10 und 11, x64</span></h3>
+            <div class="install install-one">
+              <h4>Mit einem Befehl installieren</h4>
+              <div class="command" data-command>
+                <div class="command-head"><span>PowerShell oder Eingabeaufforderung</span><button type="button" class="copy-btn" data-copy="cmd-install-windows">Kopieren</button></div>
+                <pre tabindex="0"><code id="cmd-install-windows" data-i18n-ignore>powershell -c "irm https://fanotes.fasrv.ch/install.ps1 | iex"</code></pre>
+              </div>
+              <p class="install-alt">Lädt die neueste Version, prüft sie und installiert sie in deinem Benutzerkonto. Administratorrechte sind nicht nötig.</p>
+              <a class="text-link" href="/install.ps1">Skript ansehen</a>
+            </div>
             <div class="package-grid">
               <article class="package is-recommended">
                 <p class="package-badge">Empfohlen</p>
@@ -442,6 +458,15 @@
 
           <div class="platform-panel" id="panel-linux" role="region" aria-labelledby="heading-linux" data-platform-panel="linux">
             <h3 class="platform-heading" id="heading-linux">Linux <span>x86_64, auf Arch ausgerichtet</span></h3>
+            <div class="install install-one">
+              <h4>Mit einem Befehl installieren</h4>
+              <div class="command" data-command>
+                <div class="command-head"><span>Terminal</span><button type="button" class="copy-btn" data-copy="cmd-install-linux">Kopieren</button></div>
+                <pre tabindex="0"><code id="cmd-install-linux" data-i18n-ignore>curl -fsSL https://fanotes.fasrv.ch/install.sh | bash</code></pre>
+              </div>
+              <p class="install-alt">Lädt die neueste Version, prüft sie und richtet einen Menüeintrag und den Befehl fanotes ein. Fehlt FUSE 2 oder unter Ubuntu eine Sandbox-Regel, erledigt das Skript das mit sudo.</p>
+              <a class="text-link" href="/install.sh">Skript ansehen</a>
+            </div>
             <div class="package-grid">
               <article class="package is-recommended">
                 <p class="package-badge">Empfohlen</p>
