@@ -70,12 +70,13 @@ fun GradeRevealSheet(model: CompanionModel) {
         countUp = motion > 0f
         step = "shown"
     }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
-        onDismissRequest = {
+        onDismissRequest = dismissWhenHidden(sheetState) {
             if (countUp && !settled) commitReveal()
             model.dismissReveal()
         },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
         containerColor = LocalCompanionSemantics.current.raised,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
