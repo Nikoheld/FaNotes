@@ -265,7 +265,7 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
         // Row 3, day view only: the slim week strip. The week grid already shows every day.
         if (!compact && !model.planWeek) {
             val stripDays = remember(days, agenda, model.desk.showWeekend, model.day) { days.filter { it.dayOfWeek.value < 6 || model.desk.showWeekend || agenda[it].orEmpty().isNotEmpty() || it == model.day } }
-            WeekStrip(stripDays, model.day, today, marks, coverage) { model.day = it; model.planWeek = false }
+            WeekStrip(stripDays, model.day, today, marks, coverage, onWeek = { model.day = model.day.plusWeeks(it.toLong()) }) { model.day = it; model.planWeek = false }
         }
         HorizontalDivider(color = LocalCompanionSemantics.current.hairline)
         // weight keeps the list in the space under the week header. fillMaxSize alone

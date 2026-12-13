@@ -1,7 +1,11 @@
 package ch.fasrv.fanotes.companion
 
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -10,20 +14,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ch.fasrv.fanotes.schulnetz.WeekCoverage
 import java.time.LocalDate
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /*
  * Parts of the compact Planer header: the small Stundenplan | Aufgaben tabs with the open-task badge, the Tag | Woche
@@ -89,17 +106,58 @@ internal fun MiniSegments(options: List<Pair<String, String>>, selected: String,
 }
 
 /**
+ * What letting go of the week strip does: 1 the next week (pulled to the left), -1 the previous one, 0 back to its place.
+ * A pull of [distance] is enough, or a quick flick of [fling] px per second in the same direction; a flick back cancels.
+ */
+internal fun weekSwipe(drag: Float, velocity: Float, distance: Float, fling: Float): Int {
+    val direction = if (drag < 0f) 1 else if (drag > 0f) -1 else return 0
+    val along = -velocity * direction
+    return when {
+        along >= fling -> direction
+        along <= -fling -> 0
+        kotlin.math.abs(drag) >= distance -> direction
+        else -> 0
+    }
+}
+
+/**
  * The days of the week as one slim row of 48 dp tiles (day view only; the week grid shows the days itself): weekday and number on one
  * line, or tightly stacked when the tiles are narrow, the chosen day filled with ink, today outlined in the accent, past days muted,
  * small markers under the date (a dot per day with entries, amber for a substitution, red for a cancellation, an amber diamond
- * for an exam) and a warning ring when the day's week was not read.
+ * for an exam) and a warning ring when the day's week was not read. The strip follows a finger sideways: to the left opens the
+ * next week, to the right the previous one ([onWeek] gets 1 or -1); TalkBack has the same as actions on each day.
  */
 @Composable
-internal fun WeekStrip(days: List<LocalDate>, chosenDay: LocalDate, today: LocalDate, marks: Map<LocalDate, DayMarks>, coverage: Map<LocalDate, WeekCoverage>, onPick: (LocalDate) -> Unit) {
+internal fun WeekStrip(days: List<LocalDate>, chosenDay: LocalDate, today: LocalDate, marks: Map<LocalDate, DayMarks>, coverage: Map<LocalDate, WeekCoverage>, onWeek: (Int) -> Unit, onPick: (LocalDate) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val s = LocalCompanionSemantics.current
     val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = Space.page - 4.dp, end = Space.page - 4.dp, bottom = 6.dp)) {
+    val density = LocalDensity.current
+    val settleSpec = LocalKantiMotion.current.let { it.spec<Float>(it.short) }
+    val scope = rememberCoroutineScope()
+    val changeWeek by rememberUpdatedState(onWeek)
+    var pull by remember { mutableFloatStateOf(0f) }
+    var settling by remember { mutableStateOf<Job?>(null) }
+    val actions = listOf(
+        CustomAccessibilityAction(t(R.string.next_week)) { changeWeek(1); true },
+        CustomAccessibilityAction(t(R.string.previous_week)) { changeWeek(-1); true },
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds()) {
+    val width = constraints.maxWidth.toFloat()
+    BoxWithConstraints(Modifier.fillMaxWidth().draggable(rememberDraggableState { pull = (pull + it).coerceIn(-width, width) }, Orientation.Horizontal,
+        onDragStarted = { settling?.cancel() },
+        onDragStopped = { velocity ->
+            val direction = with(density) { weekSwipe(pull, velocity, 56.dp.toPx(), 400.dp.toPx()) }
+            settling = scope.launch {
+                if (direction != 0) {
+                    animate(pull, -direction * width, animationSpec = settleSpec) { value, _ -> pull = value }
+                    // The new week comes in from the side the finger pulled from.
+                    changeWeek(direction)
+                    pull = direction * width
+                }
+                animate(pull, 0f, animationSpec = settleSpec) { value, _ -> pull = value }
+            }
+        }).graphicsLayer { translationX = pull }.padding(start = Space.page - 4.dp, end = Space.page - 4.dp, bottom = 6.dp)) {
         val gap = 6.dp
         val tile = (maxWidth - gap * (days.size - 1).coerceAtLeast(0)) / days.size.coerceAtLeast(1)
         // "Mo 14" in one line needs about 52 dp at normal text; narrower tiles stack the weekday over the number.
@@ -130,7 +188,7 @@ internal fun WeekStrip(days: List<LocalDate>, chosenDay: LocalDate, today: Local
                     .alpha(if (day < today && !chosen) 0.55f else 1f)
                     .clip(shape)
                     .selectable(chosen, onClick = { onPick(day) }, role = Role.Tab)
-                    .clearAndSetSemantics { contentDescription = label; this.selected = chosen }
+                    .clearAndSetSemantics { contentDescription = label; this.selected = chosen; customActions = actions }
                     .background(if (chosen) scheme.onSurface else scheme.surface)
                     .then(if (day == today && !chosen) Modifier.border(1.5.dp, scheme.primary, shape) else Modifier)
                     .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -159,5 +217,6 @@ internal fun WeekStrip(days: List<LocalDate>, chosenDay: LocalDate, today: Local
                 }
             }
         }
+    }
     }
 }

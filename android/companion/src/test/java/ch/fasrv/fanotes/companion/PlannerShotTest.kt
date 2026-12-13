@@ -1,6 +1,9 @@
 package ch.fasrv.fanotes.companion
 
 import android.app.Application
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
 import org.junit.Test
 import org.robolectric.annotation.Config
 
@@ -25,7 +28,12 @@ abstract class PlannerShotBase(suffix: String) : RedesignShotBase(suffix) {
 }
 
 @Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h879dp-xhdpi")
-class PlannerShotTest : PlannerShotBase("")
+class PlannerShotTest : PlannerShotBase("") {
+    /** The date row half way to the next week, the finger still down. */
+    @Test fun daySwipe() = shot("planer-tag-wischen", dark = false, act = {
+        rule.onNodeWithContentDescription(dateLabel(DemoWeek.today), substring = true).performTouchInput { down(center); repeat(12) { moveBy(Offset(-25f, 0f)) } }
+    }) { it.selectNav("planner"); it.planWeek = false }
+}
 
 @Config(sdk = [34], application = Application::class, qualifiers = "w412dp-h2400dp-xhdpi")
 class PlannerShotFullTest : PlannerShotBase("-full")
