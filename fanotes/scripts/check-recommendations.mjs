@@ -202,10 +202,14 @@ try {
   assert.equal(pkg.scripts['dist:mac'], undefined)
   assert.equal(pkg.scripts['dist:mac:ci'], undefined)
   const releaseWorkflow = read('../.github/workflows/release.yml')
-  assert.equal(releaseWorkflow.includes('macos-14'), false)
-  assert.equal(releaseWorkflow.includes('dist:mac'), false)
-  // The publish job waits for the plan and for every platform build, the Android companion included.
-  assert.match(releaseWorkflow, /needs: \[platform-plan, linux, windows, android, android-companion\]/)
+  const buildWorkflow = read('../.github/workflows/release-build.yml')
+  for (const workflow of [releaseWorkflow, buildWorkflow]) {
+    assert.equal(workflow.includes('macos-14'), false)
+    assert.equal(workflow.includes('dist:mac'), false)
+  }
+  // Publishing waits for the build, whose last job waits for the plan and every platform, the Android companion included.
+  assert.match(buildWorkflow, /needs: \[plan, linux, windows, android, android-companion,/)
+  assert.match(releaseWorkflow, /needs: \[version, build\]/)
   assert.match(read('src/lib/addons/protocol.ts'), /'ink.write': 'ink:write'/)
   assert.match(read('src/lib/addons/protocol.ts'), /'recognition.run': 'recognition'/)
   assert.match(read('src/lib/addons/protocol.ts'), /'calendar.write': 'calendar:write'/)

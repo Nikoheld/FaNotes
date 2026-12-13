@@ -528,6 +528,20 @@ await test('vault mount: logical paths resolve into the working copy; sync hooks
   const settled = await mount.packSettled(vault, 2_000)
   assert.equal(settled.length, 1)
   assert.equal(await (await readArchive(file)).readText('note.md'), '# Zelle\n\nKern\n')
+  // Someone who writes by hand without a pause is synced too: a copy with edits older than 10 s is packed though it was
+  // just edited. Typed text (no third argument) waits for its pause.
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nKern, 1\n'))
+  clock += 9_000
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nKern, 12\n'))
+  assert.deepEqual(await mount.packSettled(vault, 2_000, 10_000), [])
+  clock += 1_500
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nKern\n\n\n'))
+  assert.deepEqual(await mount.packSettled(vault, 2_000), [])
+  assert.equal((await mount.packSettled(vault, 2_000, 10_000)).length, 1)
+  assert.equal(await (await readArchive(file)).readText('note.md'), '# Zelle\n\nKern\n\n\n')
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nKern\n'))
+  clock += 2_500
+  await mount.packSettled(vault, 2_000)
   // The sync wrote a newer archive: the clean working copy reloads at once.
   await new Promise((resolve) => setTimeout(resolve, 20))
   await makeArchive(file, { entries: { 'note.md': utf8('# Zelle\n\nKern und Membran\n') } })

@@ -101,10 +101,29 @@ Limits: 1 GiB per file (files above 16 MiB upload in chunks of at most 90 MiB), 
 ## The sync cycle
 
 The engine runs a cycle right after sign-in, 2.5 s after a local change is reported
-(`syncEngine.notifyLocalChange()` from save and tree refresh), every 60 s while automatic
-sync is on, when the window regains focus or comes back online, at once when the server says that another
-device changed the vault (below), and on demand (palette → "Jetzt synchronisieren", or the button in
-Settings → Konto & Sync).
+(`syncEngine.notifyLocalChange()` from text saves and tree refresh), a few seconds after the pen rests (next
+paragraph), every 60 s while automatic sync is on, when the window regains focus or comes back online, at once when
+the server says that another device changed the vault (below), and on demand (palette → "Jetzt synchronisieren", or
+the button in Settings → Konto & Sync).
+
+**When handwriting starts a sync** (desktop, `src/lib/sync/inkPace.ts`). The main process reports every save of ink, a
+text box, a highlight, pages beside a PDF or a worksheet to the main window (`noteLayerSaved` in `main.cjs`), also
+those of a book in its own window, and `syncEngine.notifyInkSaved()` times the cycle. Each of these saves rewrites the
+whole note, so they do not use the 2.5 s of text:
+
+- 3 s after the last ink save (which follows the last stroke by 0.9 s, `inkAutosave.ts`): the pen rests.
+- While someone writes on without such a pause, 30 s after the first save that waits.
+- Never sooner after the last upload of notes than its size at 8 MB per minute, at least 10 s and at most 60 s (the
+  regular round sends the note by then anyway). Counted from the end of the upload, so a slow line gets a pause too.
+- The drawing record of a note (`.fanotes/assets/<id>.json`, the same strokes as plain JSON, up to ten times the size of
+  the packed note) keeps a gap of its own by the same rule: the note goes up without it, the record follows with a
+  later cycle, at the latest the regular round. "Jetzt synchronisieren" sends both at once.
+
+The scan of a cycle packs the open `.fanote` working copies first (`packSettled`): those not edited for 2 s, and
+those with edits older than 10 s even while someone writes by hand. Typed text waits for its pause (no text save for
+10 s): a pack under the typist would let the next pull replace the copy the editor is based on. Archives with more
+than 32 MB of stored files are left to the idle pack (60 s without an edit, at the latest 10 min). A pack made for a
+running cycle starts no further cycle; idle packs follow the pace above.
 
 **When a change reaches the other devices.** After every committed upload, delete or restore the server sends
 `event: vault` with `{"rev": N}` (the revision, nothing else) over the open `GET /events` streams of the account's

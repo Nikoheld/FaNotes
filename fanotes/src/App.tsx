@@ -1122,9 +1122,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const syncState = useSyncExternalStore(syncEngine.subscribe, syncEngine.getState, syncEngine.getState)
   const syncAccountId = syncState.account?.accountId ?? null
   // Account statistics (src/lib/accountStats.ts): this device's file in `.fanotes/stats/`, synced with the vault.
+  // Nobody waits for them. At the pace of ink saves they do not send a big note again while someone writes in it.
   const accountStats = useMemo(() => {
     if (typeof window.fanotes?.writeAccountStats !== 'function') return null
-    const store = createAccountStatsStore({ host: () => window.fanotes, onWritten: () => syncEngine.notifyLocalChange() })
+    const store = createAccountStatsStore({ host: () => window.fanotes, onWritten: () => syncEngine.notifyInkSaved() })
     setAccountStatsStore(store)
     return store
   }, [])
@@ -8150,8 +8151,11 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
 
+  // Ink and the other layers of a note, saved in any window (a book in its own window has no sync of its own).
+  useEffect(() => window.fanotes?.onNoteLayerSaved?.(() => syncEngine.notifyInkSaved()), [])
+
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
-  useEffect(() => window.fanotes?.onFanoteArchiveWritten?.(() => syncEngine.notifyLocalChange()), [])
+  useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
   useEffect(() => {
     if (!window.fanotes?.onFanotePreviewRequest) return undefined
     let dispose: (() => void) | null = null

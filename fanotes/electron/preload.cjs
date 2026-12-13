@@ -211,6 +211,7 @@ const CHANNELS = Object.freeze({
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
+  noteLayerSaved: 'fanotes:note-layer-saved',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
@@ -432,6 +433,12 @@ const api = Object.freeze({
     const listener = (_event, change) => callback(change)
     ipcRenderer.on(CHANNELS.fanoteArchiveWritten, listener)
     return () => ipcRenderer.removeListener(CHANNELS.fanoteArchiveWritten, listener)
+  },
+  onNoteLayerSaved: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = () => callback()
+    ipcRenderer.on(CHANNELS.noteLayerSaved, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.noteLayerSaved, listener)
   },
   onFanotePreviewRequest: (callback) => {
     if (typeof callback !== 'function') return () => {}

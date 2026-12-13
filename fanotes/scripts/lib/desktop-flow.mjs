@@ -284,6 +284,8 @@ export const routeSyncTo = async (page, site) => {
  * push channel (GET /events) works as in production. routeSyncTo cannot do that: it answers a request only once its body
  * is complete, which an event stream never is, so behind it the app polls every 90 s. Use one front per app; pass
  * `front.args` to launch(). `setOnline(false)` cuts the app's connections and refuses new ones until it is switched on.
+ * `uploads` lists what the app sent of files (whole, or the chunks of a big one): when its answer came, the status and
+ * the size; `id` names the file, `file` is true for the request that completes it.
  */
 export const startSyncFront = async (site, directory) => {
   const key = path.join(directory, 'sync-front.key')
@@ -292,9 +294,11 @@ export const startSyncFront = async (site, directory) => {
   if (made.status !== 0) throw new Error(`openssl made no certificate: ${made.error?.message ?? made.stderr}`)
   const target = new URL(site.origin)
   const sockets = new Set()
+  const uploads = []
   let online = true
   const server = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
     const upstream = httpRequest({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers: request.headers }, (answer) => {
+      if (['PUT', 'PATCH', 'POST'].includes(request.method) && /\/files\//u.test(request.url)) uploads.push({ at: Date.now(), status: answer.statusCode, bytes: Number(request.headers['content-length']) || 0, id: /\/files\/([^/?]+)/u.exec(request.url)[1], file: request.method === 'PUT' || request.url.endsWith('/complete') })
       response.writeHead(answer.statusCode, answer.headers)
       answer.pipe(response)
       answer.on('error', () => response.destroy())
@@ -313,6 +317,7 @@ export const startSyncFront = async (site, directory) => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   return {
     args: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
+    uploads,
     setOnline: (value) => { online = value; if (!value) for (const socket of [...sockets]) socket.destroy() },
     stop: () => new Promise((resolve) => { online = false; for (const socket of [...sockets]) socket.destroy(); server.close(resolve) }),
   }
