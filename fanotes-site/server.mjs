@@ -25,7 +25,7 @@ import { createWebPush } from './web-push.mjs'
 import { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } from './kanti-web-api.mjs'
 import { languageForRequest, localizeExactText, localizeResponse } from './i18n.mjs'
 import { createAnalyticsService } from './analytics.mjs'
-import { loadGithubReleases, pickGithubPackage } from './github-release.mjs'
+import { describeGithubRelease, loadGithubReleases, pickGithubPackage } from './github-release.mjs'
 import { startSystemdWatchdog } from './systemd-notify.mjs'
 import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
@@ -106,6 +106,9 @@ const MIME_TYPES = new Map([
   ['.json', 'application/json; charset=utf-8'],
   ['.mjs', 'text/javascript; charset=utf-8'],
   ['.png', 'image/png'],
+  // The install commands (install.sh, install.ps1): shown in a browser, read as text by PowerShell.
+  ['.ps1', 'text/plain; charset=utf-8'],
+  ['.sh', 'text/plain; charset=utf-8'],
   ['.svg', 'image/svg+xml; charset=utf-8'],
   ['.txt', 'text/plain; charset=utf-8'],
   ['.wasm', 'application/wasm'],
@@ -336,8 +339,38 @@ const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.no
 // asked (every 2 minutes); this cache only saves rebuilding the answer, so a new release shows up within 2.5 minutes.
 const releaseFeedCache = createReleaseCache(async () => buildReleaseFeed(await loadGithubReleases()), 30 * 1000, Date.now)
 
+/** The release the download buttons lead to (GitHub), in the form of the share's releases; null when GitHub has none. */
+const githubRelease = async () => {
+  let release = null
+  try {
+    release = describeGithubRelease(await loadGithubReleases())
+  } catch (error) {
+    console.warn('GitHub-Release konnte nicht gelesen werden:', error?.message ?? error)
+  }
+  if (!release) return null
+  const changes = release.changes.length ? release.changes : await changelogFor(release.version)
+  const platform = (name, kinds) => {
+    const config = RELEASE_PLATFORMS[name]
+    return {
+      product: 'FaNotes',
+      version: release.version,
+      platform: config.label,
+      manifestPlatform: config.manifestPlatform,
+      releasedAt: release.releasedAt,
+      packages: Object.fromEntries(Object.entries(kinds).map(([kind, download]) => [kind, { kind, ...config.files[kind], ...release.packages[download] }])),
+      checksumsUrl: '/download/checksums',
+      installGuideUrl: config.installGuideUrl,
+      changes,
+    }
+  }
+  return {
+    linux: platform('linux', { appimage: 'appimage', portable: 'portable' }),
+    windows: platform('windows', { installer: 'windows-installer', portable: 'windows-portable' }),
+  }
+}
+
 const discoverRelease = async () => {
-  const { linux, windows } = await releaseCache.get()
+  const { linux, windows } = await githubRelease() ?? await releaseCache.get()
   return {
     product: 'FaNotes',
     version: linux.version,
@@ -490,7 +523,7 @@ const countDownload = async (request, artifact, version) => {
 }
 
 const releaseDownload = async (request, response, kind, channel = 'stable') => {
-  if (PACKAGE_DOWNLOAD_KINDS.has(kind)) {
+  if (PACKAGE_DOWNLOAD_KINDS.has(kind) || kind === 'checksums') {
     let redirect = null
     try {
       redirect = pickGithubPackage(await loadGithubReleases(), channel, kind)
@@ -498,7 +531,7 @@ const releaseDownload = async (request, response, kind, channel = 'stable') => {
       console.warn('GitHub-Release konnte nicht gelesen werden:', error?.message ?? error)
     }
     if (redirect) {
-      await countDownload(request, kind, redirect.version)
+      if (kind !== 'checksums') await countDownload(request, kind, redirect.version)
       response.writeHead(302, {
         Location: redirect.url,
         'Cache-Control': 'no-store',

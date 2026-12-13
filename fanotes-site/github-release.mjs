@@ -16,6 +16,8 @@ const PACKAGE_FILE = Object.freeze({
   portable: (version) => `FaNotes-${version}-x86_64.tar.gz`,
   'windows-installer': (version) => `FaNotes-Setup-${version}-x64.exe`,
   'windows-portable': (version) => `FaNotes-Portable-${version}-x64.exe`,
+  // The checksums of the same release the packages above come from.
+  checksums: () => 'SHA256SUMS',
 })
 
 let cachedReleases = null
@@ -54,6 +56,30 @@ export const pickGithubPackage = (releases, channel, kind) => {
     if (!best || compareSemanticVersions(tagVersion, best.version) > 0) best = { version: tagVersion, fileName, url }
   }
   return best
+}
+
+/**
+ * What the download page shows about the release its buttons lead to: version, sizes, SHA-256, date and notes. Null when
+ * no release has every desktop package.
+ */
+export const describeGithubRelease = (releases, channel = 'stable') => {
+  const version = pickGithubPackage(releases, channel, 'appimage')?.version
+  const item = version && releases.find((entry) => entry?.tag_name === `v${version}` && entry.draft !== true && Array.isArray(entry.assets))
+  if (!item) return null
+  const packages = {}
+  for (const kind of ['appimage', 'portable', 'windows-installer', 'windows-portable']) {
+    const fileName = PACKAGE_FILE[kind](version)
+    const asset = item.assets.find((entry) => entry?.name === fileName)
+    if (!asset || !Number.isSafeInteger(asset.size) || asset.size <= 0) return null
+    packages[kind] = { fileName, sizeBytes: asset.size, sha256: /^sha256:([a-f0-9]{64})$/u.exec(asset.digest ?? '')?.[1] ?? null }
+  }
+  const publishedAt = new Date(item.published_at ?? '')
+  return {
+    version,
+    releasedAt: Number.isNaN(publishedAt.getTime()) ? null : publishedAt.toISOString(),
+    packages,
+    changes: String(item.body ?? '').split(/\r?\n/u).map((line) => /^[-*]\s+(.+)$/u.exec(line.trim())?.[1]).filter(Boolean).slice(0, 10),
+  }
 }
 
 export const loadGithubReleases = async () => {

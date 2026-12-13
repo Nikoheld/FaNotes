@@ -188,5 +188,11 @@
   "Windows, Linux und Browser": "Windows, Linux et navigateur",
   "x86_64, auf Arch ausgerichtet": "x86_64, conçu pour Arch",
   "Zum Inhalt springen": "Aller au contenu",
-  "Zur Startseite": "Vers l’accueil"
+  "Zur Startseite": "Vers l’accueil",
+  "Oder mit einem Befehl installieren:": "Ou installer avec une seule commande :",
+  "Mit einem Befehl installieren": "Installer avec une seule commande",
+  "PowerShell oder Eingabeaufforderung": "PowerShell ou invite de commandes",
+  "Lädt die neueste Version, prüft sie und installiert sie in deinem Benutzerkonto. Administratorrechte sind nicht nötig.": "Télécharge la dernière version, la vérifie et l’installe dans ton compte utilisateur. Aucun droit d’administrateur n’est nécessaire.",
+  "Lädt die neueste Version, prüft sie und richtet einen Menüeintrag und den Befehl fanotes ein. Fehlt FUSE 2 oder unter Ubuntu eine Sandbox-Regel, erledigt das Skript das mit sudo.": "Télécharge la dernière version, la vérifie et configure une entrée de menu et la commande fanotes. S’il manque FUSE 2 ou, sous Ubuntu, une règle de sandbox, le script l’ajoute avec sudo.",
+  "Skript ansehen": "Voir le script"
 }

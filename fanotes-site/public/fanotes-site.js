@@ -154,6 +154,16 @@ if (tablist && tabs.length && panels.size) {
   selectPlatform(prefersLinux ? 'linux' : 'windows')
 }
 
+// ---------- One-command install in the hero: only on the systems it works on ----------
+
+const quickInstall = document.querySelector('[data-quick-install]')
+const quickSystem = /Android|CrOS/u.test(navigator.userAgent) ? '' : /Windows NT/u.test(navigator.userAgent) ? 'windows' : /Linux/u.test(navigator.userAgent) ? 'linux' : ''
+const quickCommand = quickSystem && document.getElementById(`cmd-install-${quickSystem}`)
+if (quickInstall && quickCommand) {
+  document.getElementById('cmd-quick').textContent = quickCommand.textContent
+  quickInstall.hidden = false
+}
+
 // ---------- Copy buttons ----------
 
 const copyStatus = document.querySelector('[data-copy-status]')
