@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
-import { RELEASE_CERT, Stop, checkAssets, checkNotes, finish, parsePlayCheck, playAction } from './finish-beta.mjs'
+import { RELEASE_CERT, Stop, checkAssets, checkNotes, chooseRelease, finish, lock, parsePlayCheck, playAction } from './finish-beta.mjs'
 
 const VERSION = '2026.12.1-beta.11'
 const OLD = '2026.12.1-beta.10'
@@ -85,13 +88,17 @@ const world = (change = {}) => {
       if (path.startsWith('actions/runs/2/jobs')) return { jobs: [job('linux (quit)', 'failure')] }
       if (path.startsWith('releases?')) return [w.release]
       if (path.startsWith('compare/')) return { status: 'ahead', commits: [{ sha: 'b'.repeat(40) }] }
+      if (path.startsWith('actions/runs?event=pull_request&status=')) return { workflow_runs: w.pullRuns?.[/status=(\w+)/u.exec(path)[1]] ?? [] }
+      const paused = Object.values(w.pullRuns ?? {}).flat().find((run) => path === `actions/runs/${run.id}`)
+      if (paused) return { status: 'completed', conclusion: did.includes(`run cancel ${paused.id}`) ? 'cancelled' : 'success', ...paused }
+      if (path.startsWith('pulls?state=open&head=')) return w.pulls.filter((pull) => path.endsWith(`:${pull.head.ref}`))
       throw new Error(`unexpected ${path}`)
     },
     gh: (...args) => {
       did.push(args.slice(0, 3).join(' '))
       if (args[2] === 'alpha.yml') w.runs = [{ id: 1, status: 'queued', created_at: new Date(w.clock).toISOString() }]
       if (args[2] === 'real-update-e2e.yml') w.e2eRuns = [{ id: 2, display_title: `Real update e2e ${VERSION}`, run_attempt: 1 }]
-      if (args[1] === 'rerun') w.e2eRuns[0].run_attempt += 1
+      if (args[1] === 'rerun' && args[2] === '2') w.e2eRuns[0].run_attempt += 1
     },
     mainSha: () => w.sha,
     checks: async () => Object.fromEntries(Object.entries(w.checks.length > 1 ? w.checks.shift() : w.checks[0]).map(([name, state]) => [name, { state, url: `url/${name}` }])),
@@ -143,17 +150,13 @@ test('without --commit nothing is published on Play', async () => {
   assert.ok(!w.did.includes('workflow run alpha.yml'))
 })
 
-test('checks: a red one stops, missing ones are started once, running ones are waited for', async () => {
+test('checks: a red one stops, others are left to the release itself', async () => {
   const red = world({ checks: [{ flows: 'red', updater: 'green', windows: 'green' }] })
   await assert.rejects(finish(red.io, {}, { start: true, commit: true }), /Not released: flows failed \(url\/flows\)/u)
   assert.deepEqual(red.did, [])
-  const missing = world({ checks: [{ flows: 'missing', updater: 'green', windows: 'green' }, { flows: 'missing', updater: 'green', windows: 'green' }, { flows: 'running', updater: 'green', windows: 'green' }, { flows: 'green', updater: 'green', windows: 'green' }] })
+  const missing = world({ checks: [{ flows: 'missing', updater: 'running', windows: 'green' }] })
   await finish(missing.io, {}, { start: true, commit: true })
-  assert.deepEqual(missing.did.slice(0, 2), ['workflow run desktop-flows.yml', 'workflow run alpha.yml'])
-  const moved = world({ checks: [{ flows: 'running' }, { flows: 'green' }] })
-  moved.io.sleep = async () => { moved.sha = 'c'.repeat(40) }
-  await assert.rejects(finish(moved.io, {}, { start: true, commit: true }), /main moved/u)
-  assert.deepEqual(moved.did, [])
+  assert.equal(missing.did[0], 'workflow run alpha.yml')
 })
 
 test('an interrupted start never dispatches twice', async () => {
@@ -209,4 +212,68 @@ test('update e2e: one rerun, then it stops; skipped without new desktop packages
   reused.release.assets = reused.release.assets.filter((asset) => !/update-windows/u.test(asset.name))
   await finish(reused.io, { runId: 1 }, { commit: true })
   assert.ok(!reused.did.includes('workflow run real-update-e2e.yml'))
+})
+
+test('an update e2e inside the Alpha run is waited for, not started again', async () => {
+  const jobs = ['Publish GitHub release', 'Verify the published release', 'Real update e2e / linux (quit)'].map((name) => ({ name: `Build the beta / ${name}`, status: 'completed', conclusion: 'success' }))
+  const w = world({ alphaJobs: [jobs, jobs, jobs] })
+  assert.match((await finish(w.io, { runId: 1 }, { commit: true })).line, /update e2e ok/u)
+  assert.ok(!w.did.includes('workflow run real-update-e2e.yml'))
+})
+
+test('a repeated command never starts a second beta', () => {
+  const now = 7
+  const call = (options) => chooseRelease({ start: true, commit: true, fresh: false, run: '', key: '', state: null, now, ...options })
+  assert.deepEqual(call({}), { key: 'start-7', state: {} })
+  const going = { dispatchedAt: 'x', runId: 1, version: '2026.12.1-beta.11' }
+  assert.equal(call({ key: 'start-1', state: going }).state, going)
+  const done = { ...going, done: true }
+  assert.deepEqual(call({ key: 'start-1', state: done }), { key: 'start-1', state: done, finished: true })
+  assert.deepEqual(call({ key: 'start-1', state: done, fresh: true }), { key: 'start-7', state: {} })
+  assert.throws(() => call({ key: 'start-1', state: going, fresh: true }), /not finished/u)
+  assert.deepEqual(call({ key: 'start-1', state: { checkedSha: 'a' } }), { key: 'start-7', state: {} }, 'stopped before Alpha')
+  assert.throws(() => call({ commit: false }), /needs --commit/u)
+  assert.throws(() => call({ run: '5' }), /do not go together/u)
+  assert.throws(() => call({ start: false, fresh: true }), /belongs to --start/u)
+  assert.throws(() => call({ start: false }), /no release to finish/u)
+  assert.deepEqual(call({ start: false, commit: false, run: '5', key: 'run-5' }), { key: 'run-5', state: { runId: 5 }, finished: false })
+  assert.equal(call({ start: false, run: '5', key: 'run-5', state: done }).finished, false, '--run checks a finished release again')
+})
+
+test('only one finish-beta runs at a time', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'finish-beta-')), 'lock')
+  fs.writeFileSync(file, '4242')
+  assert.throws(() => lock(file, { alive: () => true }), /already running \(process 4242\)/u)
+  lock(file, { alive: () => false })
+  assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid))
+  fs.rmSync(path.dirname(file), { recursive: true })
+})
+
+const busy = () => ({
+  pullRuns: {
+    queued: [{ id: 11, event: 'pull_request', head_branch: 'a', head_sha: 'a1' }, { id: 12, event: 'pull_request', head_branch: 'b', head_sha: 'b1' }],
+    in_progress: [{ id: 13, event: 'pull_request', head_branch: 'c', head_sha: 'c1' }, { id: 14, event: 'push', head_branch: 'main', head_sha: 'm' }],
+  },
+  pulls: [{ head: { ref: 'a', sha: 'a1' } }, { head: { ref: 'b', sha: 'b2' } }],
+})
+
+test('--make-room pauses pull request runs before Alpha and starts the current ones again after it', async () => {
+  const w = world(busy())
+  const state = {}
+  await finish(w.io, state, { start: true, commit: true, room: true })
+  const runs = w.did.filter((entry) => /^run (cancel|rerun)|alpha/u.test(entry))
+  // b has a newer commit and c is closed: only a's run is still wanted. Run 14 belongs to main.
+  assert.deepEqual(runs, ['run cancel 11', 'run cancel 12', 'run cancel 13', 'workflow run alpha.yml', 'run rerun 11'])
+  assert.deepEqual(state.paused, [])
+})
+
+test('--make-room gives the runners back when the release fails, and nothing is paused without it', async () => {
+  const failed = world({ ...busy(), alphaJobs: [[{ name: 'Build the beta / Linux', status: 'completed', conclusion: 'failure', html_url: 'x' }]] })
+  await assert.rejects(finish(failed.io, {}, { start: true, commit: true, room: true }), /Alpha failed/u)
+  assert.ok(failed.did.includes('run rerun 11'))
+  const red = world({ ...busy(), checks: [{ flows: 'red' }] })
+  await assert.rejects(finish(red.io, {}, { start: true, commit: true, room: true }), /Not released/u)
+  const plain = world(busy())
+  await finish(plain.io, {}, { start: true, commit: true })
+  for (const w of [red, plain]) assert.ok(!w.did.some((entry) => entry.startsWith('run cancel')))
 })

@@ -19,17 +19,51 @@ const run = (sha, extra = {}) => ({ id: sha, head_sha: sha, event: 'push', head_
 const jobs = (check, conclusion = 'success', over = {}) => check.jobs.map((name) => ({ name, status: 'completed', conclusion: over[name] ?? conclusion }))
 const flows = CHECKS.flows
 
-for (const [name, check] of Object.entries(CHECKS)) {
-  test(`${name}: the workflow's push filter and jobs match this list`, () => {
-    const text = workflow(check.workflow)
-    const push = /\n {2}push:\n {4}branches: \[main\]\n {4}paths:\n((?: {6}- .*\n)+)/u.exec(text)
-    assert.ok(push, 'push trigger on main with a path list')
-    const listed = [...push[1].matchAll(/- '([^']+)'/gu)].map((match) => match[1])
-    assert.deepEqual(listed, [...check.paths, `.github/workflows/${check.workflow}`])
+for (const file of new Set(Object.values(CHECKS).map((check) => check.workflow))) {
+  test(`${file}: the push filter and the jobs match this list`, () => {
+    const checks = Object.values(CHECKS).filter((check) => check.workflow === file)
+    const text = workflow(file)
+    const push = /\n {2}push:\n {4}branches: \[main\]\n( {4}paths:\n((?: {6}- .*\n)+))?/u.exec(text)
+    assert.ok(push, 'runs on every push to main')
+    if (push[1]) {
+      const listed = [...push[2].matchAll(/- '([^']+)'/gu)].map((match) => match[1])
+      assert.ok(listed.includes(`.github/workflows/${file}`))
+      const filter = { workflow: file, paths: listed }
+      // Whatever a check depends on must start the workflow.
+      for (const check of checks) for (const path of check.paths) assert.ok(listed.includes(path), path)
+      for (const sample of ['fanotes/src/App.tsx', 'src/lib/handGestures.ts', 'android/app/src/main/A.kt', 'android/core/src/main/B.kt', 'android/build.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'fanotes-site/server.mjs', 'fanotes/scripts/android-version-code.mjs', 'package-lock.json']) {
+        if (checks.some((check) => affects(check, sample))) assert.equal(affects(filter, sample), true, sample)
+      }
+    }
     const section = text.slice(text.indexOf('\njobs:\n'))
-    assert.deepEqual([...section.matchAll(/^ {2}([\w-]+):$/gmu)].map((match) => match[1]).sort(), [...check.jobs].sort())
+    const jobs = [...section.matchAll(/^ {2}([\w-]+):\n((?: {4}.*\n|\n| {2}#.*\n)*)/gmu)].flatMap(([, id, body]) => {
+      const name = /^ {4}name: (.+)$/mu.exec(body)?.[1] ?? id
+      const shards = /^ {8}shard: \[(.*)\]$/mu.exec(body)?.[1].split(', ')
+      return shards ? shards.map((shard) => `${name} (${shard})`) : [name]
+    })
+    const helpers = jobs.filter((name) => / paths$/u.test(name))
+    assert.deepEqual(jobs.filter((name) => !helpers.includes(name)).sort(), checks.flatMap((check) => check.jobs).sort())
+    // A release calls it for its own commit: never cancelled by a push to main, and never checking out main instead.
+    assert.match(text, /\n {2}workflow_call:\n {4}inputs:\n {6}sha:/u)
+    assert.match(text, /\n {2}group: [\w-]+-\$\{\{ inputs\.sha && format\('release-\{0\}', github\.run_id\)/u)
+    const checkouts = [...section.matchAll(/uses: actions\/checkout@v5\n(.*)\n(.*)\n/gu)]
+    assert.ok(checkouts.every(([, first, second]) => second.includes('ref: ${{ inputs.sha || github.sha }}') || first.includes("github.event_name == 'push' && !inputs.sha")))
   })
 }
+
+test('desktop flows: every check runs in exactly one shard', async () => {
+  const { CHECKS: list, divide, runChecks } = await import('../../fanotes/scripts/run-desktop-flows.mjs')
+  for (const count of [1, 5, 8, 200]) assert.deepEqual(divide(list, count).flatMap((shard) => shard.checks.map((check) => check.name)).sort(), list.map((check) => check.name).sort())
+  const times = divide(list, 8).map((shard) => shard.seconds)
+  assert.ok(Math.max(...times) - Math.min(...times) < 60, times.join())
+  assert.equal(new Set(list.map((check) => check.name)).size, list.length)
+  assert.deepEqual(list.map((check) => check.name.toLowerCase()), list.map((check) => check.name.toLowerCase()).sort(), 'sorted by name')
+  assert.ok(list.every((check) => check.run && check.seconds > 0))
+  const scripts = JSON.parse(fs.readFileSync(new URL('../../fanotes/package.json', import.meta.url), 'utf8')).scripts
+  for (const check of list) for (const [, name] of check.run.matchAll(/npm run ([\w:-]+)/gu)) assert.ok(scripts[name], name)
+  const results = runChecks(list.slice(0, 3), { start: (check) => check !== list[0], log: () => {} })
+  assert.deepEqual(results.map((item) => item.ok), [false, true, true], 'a failed check does not stop the others')
+})
 
 test('path rules: docs and other apps do not matter, app and server code does', () => {
   for (const file of ['fanotes/src/App.tsx', 'fanotes/electron/main.cjs', 'src/lib/handGestures.ts', 'package-lock.json', 'fanotes-site/server.mjs', '.github/workflows/desktop-flows.yml']) assert.equal(affects(flows, file), true, file)
@@ -55,9 +89,9 @@ test('green, red, running and missing', async () => {
   const ask = (runs, byRun) => checkState(flows, 'c', { runs, jobsOf: async (entry) => byRun[entry.id] ?? [], git, repository }).then((value) => value.state)
   assert.equal(await ask([run('b')], { b: jobs(flows) }), 'green', 'docs after the tested commit')
   assert.equal(await ask([run('a')], { a: jobs(flows) }), 'missing', 'code changed since the tested commit')
-  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows-c': 'failure' }) }), 'red')
-  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows-c': 'timed_out' }) }), 'red')
-  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows-c': 'skipped' }) }), 'missing', 'a skipped shard is not a pass')
+  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows (3)': 'failure' }) }), 'red')
+  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows (3)': 'timed_out' }) }), 'red')
+  assert.equal(await ask([run('b')], { b: jobs(flows, 'success', { 'flows (3)': 'skipped' }) }), 'missing', 'a skipped shard is not a pass')
   assert.equal(await ask([run('b')], { b: jobs(flows).slice(1) }), 'missing', 'a shard that does not exist is not a pass')
   assert.equal(await ask([run('b', { status: 'in_progress' })], {}), 'running')
   const c = run('c', { id: 'c' })
@@ -78,7 +112,7 @@ test('only runs of our own main count', async () => {
 test('the overall result is green only when every check is', async () => {
   const git = history({ a: [] })
   const api = (path) => (path.includes('/workflows/') ? { workflow_runs: path.includes('windows') ? [] : [run('a', { html_url: 'u' })] } : { jobs: [...jobs(CHECKS.flows), ...jobs(CHECKS.updater)] })
-  const result = await releaseChecks('a', { repository, api, git })
+  const result = await releaseChecks('a', { repository, api, git, names: ['flows', 'updater', 'windows'] })
   assert.deepEqual(Object.fromEntries(Object.entries(result).map(([name, entry]) => [name, entry.state])), { flows: 'green', updater: 'green', windows: 'missing' })
   assert.equal(exitCode(result), 1)
   assert.equal(exitCode({ x: { state: 'green' }, y: { state: 'running' } }), 3)

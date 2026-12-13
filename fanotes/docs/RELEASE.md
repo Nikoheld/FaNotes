@@ -3,13 +3,16 @@
 One command on the release host, from a checkout of current `main`:
 
 ```
-node scripts/release/finish-beta.mjs --start --commit --notes-dir <dir with the four Play texts>
+node scripts/release/finish-beta.mjs --start --new --commit --notes-dir <dir with the four Play texts>
 ```
 
-It waits for green checks on `main`, starts **Alpha**, checks the published files, uploads both apps to Google
-Play's internal test track, waits for the real update e2e and prints one summary line and a log entry. If it was
-interrupted, run it again: it continues where it stopped and never starts a second release. It stops with the reason
+It stops if a release check is red on `main`, starts **Alpha**, checks the published files, uploads both apps to
+Google Play's internal test track, waits for the real update e2e and prints one summary line and a log entry. If it was
+interrupted, run it again: without `--new` it continues where it stopped and never starts a second release. It stops with the reason
 on any failed or missing check and on any mismatch (files, checksums, release certificate, versionCode).
+
+Other jobs compete for the same 40 or so runners. `--make-room` pauses the running checks of pull requests before Alpha
+starts and starts them again when the release is verified or has stopped.
 
 | Command | What it does |
 | --- | --- |
@@ -20,10 +23,24 @@ on any failed or missing check and on any mismatch (files, checksums, release ce
 
 All in `scripts/release/`. Without `--notes-dir` the texts of `notes.mjs` are used as they are.
 
+## The workflows
+
+- **Alpha** (`alpha.yml`): stops on a red check, writes the version, tags, calls **Release**.
+- **Release** (`release.yml`): `release-build.yml`, then publishing, "Verify the published release" and the update e2e
+  at the same time. Also for stables (`version.yml`) and pushed tags.
+- **Release build** (`release-build.yml`): plan, platform builds, missing release checks. Its last job is only green
+  when every platform is built (betas: or reused) and every check is green; publishing needs it.
+- **Release dry run** (`release-dry-run.yml`): the same build with throwaway keys and a read-only token. Runs on pull
+  requests that change the release workflows, or by hand.
+
+A beta may take compiled classes and R8 output of identical inputs from the Gradle cache that only runs on `main`
+write; packaging and signing never come from it. A stable release compiles everything and runs every check itself.
+
 ## Release checks
 
-Desktop flows, the updater and the Windows checks run on every push to `main` that touches the desktop app, so a
-release normally only reads their result. When adding a shard or a path, change the workflow and `CHECKS` in
+Desktop flows, the updater, the Windows checks, the Android and Kanti+ tests and the server tests run on every push to
+`main` that touches what they cover, so a beta normally only reads their result (`checks.mjs`). What is not green yet
+runs next to the builds. When adding a shard or a path, change the workflow and `CHECKS` in
 `checks.mjs`; a test keeps them equal.
 
 ## Notes in pull requests

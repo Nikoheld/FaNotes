@@ -23,7 +23,9 @@ const releases = await response.json()
 if (!Array.isArray(releases)) throw new Error('GitHub returned an invalid release list.')
 
 // Unpublished beta tags still reserve their version after a failed build.
-const reservedBetas = execFileSync('git', ['tag', '--list', 'v*-beta.*'], { encoding: 'utf8' }).trim().split('\n')
+// Asked from the server: a runner's checkout has no tags.
+const reservedBetas = execFileSync('git', ['ls-remote', '--tags', '--refs', 'origin', 'v*-beta.*'], { encoding: 'utf8' })
+  .trim().split('\n').map((line) => line.split('refs/tags/')[1]).filter(Boolean)
 
 const prefix = `v${year}.${month}.`
 const monthly = releases.filter((release) => typeof release.tag_name === 'string' && release.tag_name.startsWith(prefix))

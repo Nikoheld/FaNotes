@@ -1,0 +1,90 @@
+name: Release dry run
+
+# Rehearses a release when its workflows change, or by hand: the whole release-build.yml (throwaway signing keys, no
+# secret is passed) and the steps between build and publishing. It cannot release anything: the token can only read,
+# and nothing here tags, publishes or uploads to a store.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-build.yml'
+      - '.github/workflows/release-dry-run.yml'
+      - 'scripts/release/gate.mjs'
+      - 'scripts/release/*.sh'
+      - 'fanotes/scripts/write-update-manifests.mjs'
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: 'auto: also run the release checks that are not green on main; none: builds only'
+        type: choice
+        options: [none, auto, all]
+        default: none
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: release-dry-run-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: fanotes/scripts
+      - id: version
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./fanotes/package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      sha: ${{ github.sha }}
+      dry_run: true
+      checks: ${{ inputs.checks || 'none' }}
+
+  assemble:
+    name: Assemble without publishing
+    needs: [version, build]
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            fanotes/electron
+            fanotes/scripts
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: dist-artifacts
+          merge-multiple: true
+      - name: Sign manifests with a throwaway key and list the release
+        working-directory: fanotes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REUSED_PLATFORMS: ${{ needs.build.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          FANOTES_UPDATE_SIGNING_KEY="$(openssl genpkey -algorithm ed25519)" node scripts/write-update-manifests.mjs --dir "$GITHUB_WORKSPACE/dist-artifacts" --version "$VERSION"
+          cd "$GITHUB_WORKSPACE/dist-artifacts"
+          sha256sum -c SHA256SUMS
+          ls -l | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$(ls | wc -l)" -eq 13

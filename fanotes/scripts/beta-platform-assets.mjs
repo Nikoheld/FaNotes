@@ -41,7 +41,7 @@ function versionIndependent(file, data) {
 function affects(platform, file) {
   // The Tauri shell was removed on 2026-12-08 and never shipped: deleting it changes no build.
   if (file.startsWith('fanotes/src-tauri/')) return false
-  if (documentation.test(file) || file.startsWith('.github/') ||
+  if (documentation.test(file) || file.startsWith('.github/') || file.startsWith('scripts/') ||
       /^fanotes\/scripts\/(?:check-|beta-platform-assets\.mjs$|next-beta-version\.mjs$|write-update-manifests\.mjs$)/u.test(file)) return false
   if (desktop(platform)) {
     if (file.startsWith('android/') || file.startsWith('fanotes-site/')) return false

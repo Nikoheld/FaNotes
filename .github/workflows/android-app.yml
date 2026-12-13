@@ -7,50 +7,86 @@ name: Android app
 # - build: only when the tablet app can be affected (the paths in the "changes" job): both builds (the GitHub
 #   sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks, the versionCode unit test,
 #   the PDF scrolling guard (app: PdfPageStoreTest) and the app's start-up and save tests (ViewModelStartupTest).
-# Release signing and publishing only happen in release.yml, which builds from scratch (no Gradle or build cache).
+# Release signing and publishing only happen in release-build.yml and release.yml.
 on:
   pull_request:
-  # Runs on main as well, only to write the Gradle caches that pull request runs read (Maven Central rate-limits
-  # uncached runners with HTTP 429). The build cache in them holds compiled classes and dex, never test results.
+  # On main by itself, so a release only has to read the result (scripts/release/checks.mjs holds the same paths), and
+  # to write the Gradle caches that pull requests and beta builds read (Maven Central rate-limits uncached runners with
+  # HTTP 429). The build cache in them holds compiled classes, dex and R8 output, never test results.
   push:
     branches: [main]
     paths:
-      - 'android/app/**'
+      - 'fanotes/**'
+      - '!fanotes/docs/**'
+      - '!fanotes/*.md'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'fanotes-site/*.mjs'
+      - '!fanotes-site/*.test.mjs'
       - 'android/core/**'
       - 'android/*.kts'
+      - 'android/*.properties'
       - 'android/gradle/**'
+      - 'android/gradlew'
+      - '!android/*.md'
+      - 'android/app/**'
+      - 'fanotes/scripts/android-version-code.mjs'
+      - 'fanotes/scripts/check-android-play-bundle.mjs'
       - '.github/workflows/android-app.yml'
   workflow_dispatch:
+  # release-build.yml runs this for a release commit that is not green on main yet.
+  workflow_call:
+    inputs:
+      sha:
+        description: Commit to check
+        required: true
+        type: string
 
 concurrency:
-  group: android-app-${{ github.event.pull_request.number || github.ref }}
+  # A release's run has its own group: no push to main may cancel it.
+  group: android-app-${{ inputs.sha && format('release-{0}', github.run_id) || github.event.pull_request.number || github.ref }}
   # Only a newer push to the same pull request cancels a run; runs on main finish, so their cache gets written.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  # The "changes" job lists the pull request's files.
+  # The "changes" job lists the pull request's files, or on main the earlier runs.
   pull-requests: read
+  actions: read
 
 jobs:
   changes:
     # The tablet app's paths (what the old pull_request paths filter listed, without the sync and fixture files
-    # that only the core tests read: those run on every pull request now). Push and manual runs build everything.
+    # that only the core tests read: those run on every pull request now). Manual runs and releases build everything; runs on main
+    # build the app when it changed since its last green run.
     name: Tablet app paths
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       app: ${{ steps.paths.outputs.app }}
     steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'push' && !inputs.sha
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts/release
       - id: paths
         env:
+          RELEASE: ${{ inputs.sha }}
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           PATTERN: '^(android/(app|core|gradle)/|android/[^/]+\.(kts|properties)$|android/gradlew|fanotes/scripts/(android-version-code|set-version|check-android-version-code|check-android-play-bundle|write-update-manifests|beta-platform-assets|verify-published-release|check-release-publish)\.mjs$|\.github/workflows/(android-app|release)\.yml$)'
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request ]; then echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" = push ] && [ -z "$RELEASE" ]; then
+            # On main: only when the tablet app changed since its last green run (a failed lookup builds).
+            if node scripts/release/checks.mjs --sha "$GITHUB_SHA" --only app; then app=false; else app=true; fi
+            echo "app=$app" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$EVENT" != pull_request ] || [ -n "$RELEASE" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           # The list stops at 3000 files; a failed or truncated list builds everything.
           if ! files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename')" || [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ]; then
             echo "::warning::Could not list the pull request's files; building the tablet app."
@@ -68,6 +104,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -87,6 +125,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -105,7 +145,7 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Gradle settings for CI
-        # CI only (release.yml has none of this): the runner's cores and memory, and the build cache, which
+        # The runner's cores and memory, and the build cache, which
         # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
         run: |
           cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
@@ -139,6 +179,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -174,18 +216,32 @@ jobs:
           yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
           "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Build as the next beta (main only)
+        # The version is an input of the R8 step. Built with the version the next beta will get, its output is in the
+        # build cache when that beta is built. Only this runner's files change.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if version="$(node fanotes/scripts/next-beta-version.mjs)"; then node fanotes/scripts/set-version.mjs --version "$version" --notes x
+          else echo "::warning::The next beta version is unknown; building as the current one."; fi
       - name: App start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
         working-directory: android
+        env:
+          # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request runners.
+          # Runs on main do it, so its tools and results are cached for the release build, which always runs it.
+          LINT: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
           chmod +x gradlew
+          skip=(-x writingBundle)
+          if [ "$LINT" != true ]; then skip+=(-x lintVitalGithubRelease -x lintVitalPlayRelease); fi
           version="$(node -p "require('../fanotes/package.json').version")"
           version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
           # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
           for attempt in 1 2 3 4; do
-            # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request
-            # runners; the release build still runs it. The core tests run in the core job.
-            if ./gradlew :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -x writingBundle -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            # The core tests run in the core job.
+            if ./gradlew :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' :app:assembleGithubRelease :app:bundlePlayRelease "${skip[@]}" -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))
