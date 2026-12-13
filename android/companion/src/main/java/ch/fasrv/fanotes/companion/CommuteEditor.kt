@@ -362,7 +362,8 @@ private fun ConnectionPicker(route: Route, weekday: Int, loadConnections: suspen
             if (trips.isEmpty() && shown.isNotEmpty()) PickerLoad.Done(shown, emptyPage = true).also { } else PickerLoad.Done(trips).also { shown = trips }
         } catch (error: CancellationException) { throw error } catch (_: Exception) { PickerLoad.Failed }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = dismissWhenHidden(sheetState, onDismiss), sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().sheetScrollGuard().verticalScroll(rememberScrollState()).padding(horizontal = Space.page).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(t(R.string.commute_pin_picker_title), style = MaterialTheme.typography.headlineSmall)
             Text(t(R.string.commute_pin_picker_day, weekdayName(weekday), commutePinDayText(date.toString())), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

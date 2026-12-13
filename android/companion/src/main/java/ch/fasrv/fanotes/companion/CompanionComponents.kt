@@ -481,12 +481,21 @@ private class SheetScrollGuard : NestedScrollConnection {
         if (scrolled && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
 }
 
+/**
+ * The onDismissRequest of every bottom sheet: [onDismiss] runs only when [state] really went down. Material counts a sheet as
+ * hidden until its opening animation has ended, and lifting the finger settles the sheet twice; the second settle cancels the
+ * first, whose end then reads "hidden" and asks to close. So a flick up right after opening made the sheet vanish. Back, a tap
+ * outside, the handle and a swipe down all hide the sheet first, so they close it as before.
+ */
+internal fun dismissWhenHidden(state: SheetState, onDismiss: () -> Unit): () -> Unit = { if (state.targetValue == SheetValue.Hidden) onDismiss() }
+
 /** Bottom sheet frame shared by every sheet: raised surface, generous radius, keyboard-safe. */
 @Composable
 fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = full)
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = full),
+        onDismissRequest = dismissWhenHidden(state, onDismiss),
+        sheetState = state,
         containerColor = LocalCompanionSemantics.current.raised,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
