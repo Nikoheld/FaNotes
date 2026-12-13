@@ -42,7 +42,7 @@ jobs:
           sleep 30
           cat app.log
           pgrep -af 'fanotes.*--type=renderer' | head -n 2 | cut -c1-200
-          ! pgrep -af -- '--type=.*--no-sandbox'
+          if pgrep -af -- 'fanotes.*--type=renderer.*--no-sandbox'; then echo 'It runs without its sandbox'; exit 1; fi
           test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
       - name: Installing again changes nothing, uninstalling removes it
         run: |

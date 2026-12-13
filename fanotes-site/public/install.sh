@@ -122,7 +122,7 @@ has_fuse2() {
 fuse_command() {
   if command -v apt-get >/dev/null 2>&1; then
     # Ubuntu 24.04 and Debian 13 renamed the package.
-    if apt-cache show libfuse2t64 >/dev/null 2>&1; then echo 'apt-get install -y libfuse2t64'; else echo 'apt-get install -y libfuse2'; fi
+    if apt-cache show libfuse2t64 >/dev/null 2>&1; then echo 'apt-get install -y -qq libfuse2t64'; else echo 'apt-get install -y -qq libfuse2'; fi
   elif command -v pacman >/dev/null 2>&1; then echo 'pacman -S --needed --noconfirm fuse2'
   elif command -v dnf >/dev/null 2>&1; then echo 'dnf install -y fuse-libs'
   elif command -v zypper >/dev/null 2>&1; then echo 'zypper --non-interactive install libfuse2'
