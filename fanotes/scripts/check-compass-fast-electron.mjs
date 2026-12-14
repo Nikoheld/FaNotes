@@ -81,14 +81,14 @@ try {
 
   await page.locator('.lw-ink-more button').first().click()
   await page.getByRole('menuitem', { name: 'Zirkel' }).first().click()
-  await page.waitForSelector('.lw-compass-needle-dot', { timeout: 10_000 })
+  await page.waitForSelector('.lw-compass-needle-ring', { timeout: 10_000 })
   await sleep(600)
   const centreOf = (selector) => page.evaluate((sel) => {
     const r = document.querySelector(sel).getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
   }, selector)
-  const needle = await centreOf('.lw-compass-needle-dot')
-  const lead = await centreOf('.lw-compass-lead-dot')
+  const needle = await centreOf('.lw-compass-needle-ring')
+  const lead = await centreOf('.lw-compass-lead-ring')
   const screenRadius = Math.hypot(lead.x - needle.x, lead.y - needle.y)
   const pencilAngle = Math.atan2(lead.y - needle.y, lead.x - needle.x)
   check('the compass is on the page with a usable radius', screenRadius > 60, `${screenRadius}`)
@@ -154,7 +154,8 @@ try {
   check('a fast full circle is stored', (await readStrokes(before + 3)).length === before + 3, JSON.stringify(b))
   check('every point of the full circle lies on the circle', b.maxOffPx < 0.25, JSON.stringify(b))
   check('the full circle has no chord gap of 0.5 px or more', b.maxSagittaPx < 0.5, JSON.stringify(b))
-  check('the full circle turns 380° counter-clockwise', Math.abs(b.sweepDeg + 380) < 3 && b.reversals === 0, JSON.stringify(b))
+  // A turn past 94 % closes to one clean circle (360°), whichever way round it was drawn.
+  check('the full circle closes to one turn without turning back', Math.abs(Math.abs(b.sweepDeg) - 360) < 3 && b.reversals === 0, JSON.stringify(b))
   await shot('02-fast-circle')
   console.log(JSON.stringify({ radiusPx, arc: a, circle: b }))
 } finally {

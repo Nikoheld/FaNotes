@@ -394,7 +394,9 @@ export const sampleCompassArc = (
       y: pose.y + Math.sin(toAngle) * ry,
     }]
   }
-  const steps = Math.max(1, Math.ceil(Math.abs(delta) / stepRad))
+  // A chord of the stored polyline leaves the true circle by at most 0.008 mm, so crossings read off it are exact to the millimetre.
+  const step = Math.min(stepRad, Math.sqrt(8 * 0.008 / Math.max(1, pose.radiusMm)))
+  const steps = Math.max(1, Math.ceil(Math.abs(delta) / step))
   const points: CompassSample[] = []
   for (let index = 1; index <= steps; index += 1) {
     const angle = fromAngle + delta * (index / steps)

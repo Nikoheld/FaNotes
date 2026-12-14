@@ -115,7 +115,7 @@ import { ConstructionLayersPanel, layerLabel } from './ConstructionLayersPanel'
 import { midpointMarkSegments, midpointMarkWidth, midpointOf, snapMidpointTap } from '../lib/inkMidpoint'
 import { ART_COLOR_CHOICES, PEN_COLOR_CHOICES, QUICK_ART_COLOR_CHOICES, migratePenColor, migrateRecentColors } from '../lib/inkPalette'
 import { mountPenPointer } from '../lib/penPointer'
-import { clampPaperSquareMm } from '../lib/paperSquare'
+import { clampPaperSquareMm, paperSquareStyleMm } from '../lib/paperSquare'
 import { beautifyInk, beautifyPaperStep, blendStrokePoints, isBeautifyCandidate, normalizeBeautifyStrength } from '../lib/inkBeautify'
 import { pdfFromRgbaPages, type CanvasPdfPage } from '../lib/canvasPdf'
 import type { NoteExportOptions } from '../lib/noteExport/types'
@@ -481,8 +481,11 @@ import {
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
+import { detentRadiusMm } from '../lib/compassSnap'
 import {
+  MM_PER_INCH,
   asCompassPose,
+  clampCompassRadius,
   clearThroughPoints,
   compassArcFill,
   compassCentreMarkSegments,
@@ -8408,6 +8411,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return true
   }, [draftingPoseOf, pointFromEvent, setDraftingPose, updateDraftingPick])
 
+  /** Ink the compass needle and pencil snap to: the strokes as they are right now. */
+  const compassSnapInk = useCallback(() => strokesRef.current, [])
+
   /** Arrow keys nudge, Q/E turn, F flips — for the tool touched last. */
   const handleDraftingKey = useCallback((event: React.KeyboardEvent): boolean => {
     const kind = activeDraftingKindRef.current
@@ -8444,7 +8450,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       else toggleDraftingPick(kind)
       return true
     }
-    if ((key === 'q' || key === 'e') && kind !== 'compass') {
+    if (kind === 'compass') {
+      const current = asCompassPose(pose)
+      const unit = draftingSettingsRef.current.unit
+      if (key === 'enter' || key === ' ') {
+        // The whole circle, like the tap on it.
+        event.preventDefault()
+        handleCompassDraw({ type: 'circle', pose: current })
+        return true
+      }
+      if (key === '+' || key === '=' || key === '-' || key === '_') {
+        // One whole millimetre (1/16 inch) per press, Shift: ten (a quarter inch).
+        event.preventDefault()
+        if (pose.pinned) return true
+        const step = (unit === 'in' ? MM_PER_INCH / 16 * (event.shiftKey ? 4 : 1) : event.shiftKey ? 10 : 1) * (key === '+' || key === '=' ? 1 : -1)
+        const next = detentRadiusMm(current.radiusMm + step, unit)
+        setDraftingPose(kind, { ...current, radiusMm: clampCompassRadius(next) })
+        return true
+      }
+    }
+    if (key === 'q' || key === 'e') {
       event.preventDefault()
       if (pose.pinned || pose.parallel) return true
       const settingsStep = draftingSettingsRef.current.angleStep
@@ -8460,7 +8485,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return true
     }
     return false
-  }, [draftingPoseOf, parallelTools, setDraftingPose, stepParallelShift, toggleDraftingPick, toggleParallelShift])
+  }, [draftingPoseOf, handleCompassDraw, parallelTools, setDraftingPose, stepParallelShift, toggleDraftingPick, toggleParallelShift])
 
   /**
    * Hard-stop any in-progress pen/mouse stroke and scrub leftover pointer capture.
@@ -12025,7 +12050,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     ruler: { icon: Ruler, label: 'Lineal', title: 'Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen', active: Boolean(rulerPose), onClick: () => toggleDraftingTool('ruler') },
     textToHandwriting: inkMode === 'writing' && tool === 'pen' ? { icon: Type, label: 'Text → Handschrift', title: 'Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen', active: textToHandwritingOpen, onClick: openTextToHandwriting } : null,
     setSquare: { icon: Triangle, label: 'Geodreieck', title: 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', active: Boolean(setSquarePose), onClick: () => toggleDraftingTool('setSquare') },
-    compass: { icon: Compass, label: 'Zirkel', title: 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', active: Boolean(compassPose), onClick: () => toggleDraftingTool('compass') },
+    compass: { icon: Compass, label: 'Zirkel', title: 'Zirkel: Nadel versetzen, Punkt am Kreis ziehen stellt den Radius, auf dem Kreis ziehen zeichnet einen Bogen, antippen einen ganzen Kreis', active: Boolean(compassPose), onClick: () => toggleDraftingTool('compass') },
     graph: { icon: ChartSpline, label: 'Funktionsgraph einfügen', title: 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', active: graphPanelOpen, onClick: toggleGraphPanel },
     midpoint: { icon: Diameter, label: 'Mittelpunkt', title: 'Mittelpunkt: zwei Punkte antippen, die Mitte wird markiert', active: tapTool === 'midpoint', onClick: toggleMidpoint },
     constructionMode: { icon: PencilRuler, label: 'Konstruktionsmodus', title: 'Konstruktionsmodus: Alles, was du mit dem Stift zeichnest, wird in der Konstruktionsfarbe gezeichnet', active: draftingSettings.constructionMode, toggle: true, onClick: () => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode }) },
@@ -13200,6 +13225,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   setDraftingPose(kind, pose)
                 }}
                 onCompassDraw={handleCompassDraw}
+                snapInk={compassSnapInk}
+                hideConstruction={!draftingSettings.showConstruction}
+                gridMm={paperSquareStyleMm(paperStyle, settings.paperSquareMm)}
                 onActivate={activateDraftingTool}
                 parallelTools={parallelTools}
                 pickKind={draftingPick?.kind ?? null}
@@ -13842,38 +13870,34 @@ const drawingBoardStyles = `
 .lw-drafting-pin{pointer-events:none}
 .lw-drafting-pin-bg{fill:#c45b2d;stroke:#fff;stroke-width:1.2}
 .lw-drafting-pin-icon{fill:#fff}
-.lw-drafting-compass-ghost{fill:none;stroke:#1e6fd6;stroke-width:calc(1.35px * var(--lw-draft-chrome));stroke-dasharray:5 4;opacity:.5;pointer-events:none}
-.lw-drafting-centre-mark{fill:none;stroke:#1e6fd6;stroke-width:calc(1.2px * var(--lw-draft-chrome));opacity:.7;pointer-events:none}
-.lw-drafting-compass-arc{fill:none;stroke:#1ea86a;stroke-width:calc(2.6px * var(--lw-draft-chrome));stroke-linecap:round;pointer-events:none}
-.lw-drafting-compass-arc.is-halo{stroke:#fff;stroke-width:calc(6px * var(--lw-draft-chrome));opacity:.85}
-.lw-drafting-compass-ray{stroke:#1ea86a;stroke-width:calc(1px * var(--lw-draft-chrome));stroke-dasharray:2 3;opacity:.7;pointer-events:none}
-.lw-drafting-compass-start{fill:#fff;stroke:#1ea86a;stroke-width:1.6;pointer-events:none}
-.lw-compass-body{--c-edge:#2a3348;--c-steel:#d4dbe7;--c-steel-dark:#7c879b;--c-sheen:rgba(255,255,255,.75)}
-.lw-compass-body path,.lw-compass-body circle.lw-compass-hinge{stroke:var(--c-edge);stroke-linejoin:round;pointer-events:none}
-.lw-compass-steel{fill:var(--c-steel)}
-.lw-compass-steel-dark{fill:var(--c-steel-dark)}
-.lw-compass-clamp{fill:#aab4c6}
-.lw-compass-wood{fill:#e6c394}
-.lw-compass-lead{fill:#1a1f2a}
-.lw-compass-sheen{stroke:var(--c-sheen);stroke-linecap:round;pointer-events:none}
-.lw-compass-span{stroke:rgba(30,111,214,.4);stroke-width:calc(1.1px * var(--lw-draft-chrome));stroke-dasharray:3 3;pointer-events:none}
-.lw-compass-span-tick{stroke:rgba(30,111,214,.55);stroke-width:calc(.9px * var(--lw-draft-chrome));pointer-events:none}
-.lw-compass-stem{stroke:var(--c-edge);stroke-linecap:round;pointer-events:none}
-.lw-compass-hinge{fill:#e8edf4;stroke-width:1.2}
-.lw-compass-hinge-dot{fill:var(--c-edge);pointer-events:none}
-.lw-compass-turn-icon{fill:none!important;stroke:#fff!important;stroke-width:1.5;stroke-linecap:round}
-.lw-compass-needle-ring{fill:rgba(255,255,255,.55);stroke:#1a1f2a;stroke-width:1.4;pointer-events:none}
-.lw-compass-needle-dot{fill:#1a1f2a;pointer-events:none}
-.lw-compass-lead-ring{fill:rgba(30,168,106,.18);stroke:#1ea86a;stroke-width:2;pointer-events:none}
-.lw-compass-lead-dot{fill:#1a1f2a;pointer-events:none}
+.lw-drafting-compass-ghost{fill:none;stroke:var(--d-accent);stroke-width:calc(1.4px * var(--lw-draft-chrome));stroke-dasharray:5 4;opacity:.6;pointer-events:none}
+.lw-drafting-centre-mark{fill:none;stroke:var(--d-accent);stroke-width:calc(1.2px * var(--lw-draft-chrome));opacity:.7;pointer-events:none}
+.lw-drafting-compass-arc{fill:none;stroke:var(--d-accent);stroke-width:calc(2.6px * var(--lw-draft-chrome));stroke-linecap:round;pointer-events:none}
+.lw-drafting-compass-arc.is-halo{stroke:var(--d-surface);stroke-width:calc(6px * var(--lw-draft-chrome));opacity:.85}
+.lw-drafting-compass-ray{stroke:var(--d-accent);stroke-width:calc(1px * var(--lw-draft-chrome));stroke-dasharray:2 3;opacity:.7;pointer-events:none}
+.lw-drafting-compass-start{fill:var(--d-surface);stroke:var(--d-accent);stroke-width:1.6;pointer-events:none}
+.lw-compass-leg{fill:var(--d-body);stroke:var(--d-ink-soft);stroke-width:1.1;vector-effect:non-scaling-stroke;stroke-linejoin:round;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-span{stroke:var(--d-accent);stroke-width:calc(1.1px * var(--lw-draft-chrome));stroke-dasharray:3 3;opacity:.55;pointer-events:none}
+.lw-compass-span-tick{stroke:var(--d-accent);stroke-width:calc(.9px * var(--lw-draft-chrome));opacity:.7;pointer-events:none}
+.lw-compass-hinge{fill:var(--d-surface);stroke:var(--d-ink-soft);stroke-width:1.1;vector-effect:non-scaling-stroke;pointer-events:none}
+.lw-compass-hinge-dot{fill:var(--d-ink-soft);pointer-events:none}
+.lw-compass-needle-ring{fill:var(--d-surface);stroke:var(--d-ink);stroke-width:1.5;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-needle-cross{stroke:var(--d-ink);stroke-width:1.2;stroke-linecap:round;pointer-events:none}
+.lw-compass-lead-ring{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:1.5;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-lead-dot{fill:var(--d-on-accent);pointer-events:none}
 .lw-compass-grab{stroke:transparent;stroke-linecap:round;cursor:grab;pointer-events:stroke}
 .lw-drafting-tool.is-pinned .lw-compass-grab{cursor:default}
+.lw-compass-ring-hit{fill:none;stroke:transparent;pointer-events:stroke;cursor:crosshair}
 .lw-compass-hit{fill:transparent;stroke:none;pointer-events:all;cursor:grab}
-.lw-compass-body .lw-drafting-rotate~.lw-compass-hit{cursor:alias}
-.lw-compass-readout{cursor:ew-resize;pointer-events:auto}
-.lw-compass-readout .lw-compass-hit{cursor:ew-resize}
-.lw-compass-chip{fill:#f3c14e;stroke:#fff;stroke-width:1.5;filter:drop-shadow(0 1px 1.5px rgba(21,32,58,.35))}
-.lw-compass-chip-text{fill:#1a1f2a;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
+.lw-compass-needle-ring~.lw-compass-hit,.lw-compass-lead-ring~.lw-compass-hit{cursor:grab}
+.lw-compass-readout{cursor:grab;pointer-events:auto}
+.lw-compass-chip{fill:var(--d-surface);stroke:var(--d-rim);stroke-width:1;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-chip-text{fill:var(--d-accent);font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
+.lw-compass-input{box-sizing:border-box;width:100%;height:100%;margin:0;padding:0 8px;font:700 14px/1 var(--ui-font,system-ui);font-variant-numeric:tabular-nums;text-align:center;color:var(--d-ink);background:var(--d-surface);border:2px solid var(--d-accent);border-radius:10px;outline:none;pointer-events:auto;user-select:text}
+.lw-compass-hint{pointer-events:none}
+.lw-compass-hint-ring{fill:color-mix(in srgb,var(--d-accent) 18%,transparent);stroke:var(--d-accent);stroke-width:2}
+.lw-compass-hint-dot{fill:var(--d-accent)}
+.lw-compass-hint-text{fill:var(--d-ink);stroke:var(--d-surface);stroke-width:3;paint-order:stroke;font:700 12px/1 var(--ui-font,system-ui)}
 .lw-drafting-action .lw-compass-hit{cursor:pointer}
 .lw-drafting-action{cursor:pointer;pointer-events:auto}
 .lw-drafting-action-bg{fill:#3a6ee8;stroke:#fff;stroke-width:1.2}
@@ -13980,6 +14004,7 @@ const drawingBoardStyles = `
 .lw-drafting-segment>span,.lw-drafting-field>span{color:var(--text-muted,#9999a7);font-size: 12px;white-space:nowrap}
 .lw-drafting-panel .lw-segmented{display:flex;padding:2px;border-radius:9px}
 .lw-drafting-panel .lw-segmented button{height:24px;padding:0 8px;font-size: 12px;white-space:nowrap}
+.lw-drafting-circle-button{height:28px;padding:0 12px;border:1px solid var(--border-strong,var(--border));border-radius:9px;background:var(--panel-strong,transparent);color:var(--text);font:600 12px/1 inherit;cursor:pointer}.lw-drafting-circle-button:hover{border-color:var(--accent)}
 .lw-drafting-field{display:flex;align-items:center;gap:5px}
 .lw-drafting-field input{width:64px;height:26px;padding:0 6px;border:1px solid var(--draw-border);border-radius:7px;background:color-mix(in srgb,var(--background-secondary) 82%,transparent);color:var(--text,#fff);font:inherit;font-size: 12px;font-variant-numeric:tabular-nums}
 .lw-drafting-field input:focus{outline:2px solid color-mix(in srgb,var(--draw-accent) 55%,transparent);outline-offset:1px}

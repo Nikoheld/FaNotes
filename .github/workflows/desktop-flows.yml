@@ -51,6 +51,7 @@ on:
       - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-compass-fast-electron.mjs'
+      - 'fanotes/scripts/check-compass-practical-electron.mjs'
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'

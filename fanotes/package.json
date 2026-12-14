@@ -246,6 +246,8 @@
     "check:line-at-stylus": "node scripts/check-line-at-stylus.mjs",
     "check:ink-rotation-stay": "node scripts/check-ink-rotation-stay.mjs",
     "check:drafting": "node scripts/check-drafting-tools.mjs",
+    "check:compass-snap": "node scripts/check-compass-snap.mjs",
+    "check:compass-practical-electron": "node scripts/check-compass-practical-electron.mjs",
     "check:paint-jump": "node scripts/check-paint-jump.mjs",
     "check:ghost-report": "node scripts/check-ghost-report.mjs",
     "check:scroll-text": "node scripts/check-scroll-text.mjs",
