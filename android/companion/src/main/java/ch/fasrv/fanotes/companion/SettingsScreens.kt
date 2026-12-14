@@ -202,11 +202,21 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             item(key = "connections-head") { SectionLabel(t(R.string.school_connections)) }
             item(key = "connections") {
                 Group {
+                    if (model.connections.connections.size > 1) {
+                        ToggleRow(t(R.string.connections_together_setting), t(R.string.connections_together_body), model.connections.showsAll) { on ->
+                            if (on) model.showAllConnections() else model.connections.active?.id?.let(model::showConnection)
+                        }
+                        FineDivider()
+                        ToggleRow(t(R.string.one_average_setting), t(R.string.one_average_body), model.connections.oneAverage, enabled = model.connections.showsAll) { model.chooseOneAverage(it) }
+                        FineDivider()
+                    }
                     model.connections.connections.forEachIndexed { index, connection ->
                         if (index > 0) FineDivider()
-                        val shown = connection.id == model.connections.active?.id
+                        val shown = !model.connections.showsAll && connection.id == model.connections.active?.id
+                        val asks = model.connectionLinks[connection.id]?.needsReauth == true
                         val provider = if (connection.provider == SchoolProvider.TAM) t(R.string.connection_provider_tam) else t(R.string.connection_provider_schulnetz)
-                        SettingRow(Icons.Outlined.School, connection.label, if (shown) t(R.string.connection_row_shown, provider) else provider) { connectionMenu = connection.id }
+                        SettingRow(Icons.Outlined.School, connection.label, if (asks) t(R.string.sign_in_again_to_refresh) else if (shown) t(R.string.connection_row_shown, provider) else provider,
+                            tone = if (asks) StateTone.Warning else StateTone.Neutral) { connectionMenu = connection.id }
                     }
                     if (model.connections.connections.isNotEmpty()) FineDivider()
                     SettingRow(Icons.Outlined.Add, t(R.string.add_connection), t(R.string.connection_add_body)) { addConnection = true }
@@ -220,9 +230,9 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             IconTile(Icons.Outlined.School, StateTone.Accent)
                             Column {
                                 Text(model.connections.active?.label ?: t(R.string.schulnetz), style = MaterialTheme.typography.titleLarge)
-                                val expiresSoon = signInExpiresSoon(model.link.signInExpiresAt, System.currentTimeMillis())
-                                StatusLine(when { model.demo -> t(R.string.demo_active_title); model.link.needsReauth -> t(R.string.sign_in_again_to_refresh); expiresSoon != null -> t(R.string.sign_in_expires_on, expiresSoon); model.link.linked -> t(R.string.connected); else -> t(R.string.not_connected) },
-                                    when { model.demo -> StateTone.Warning; model.link.needsReauth -> StateTone.Warning; expiresSoon != null -> StateTone.Warning; model.link.linked -> StateTone.Accent; else -> StateTone.Neutral })
+                                val expiresSoon = signInExpiresSoon(model.activeLink.signInExpiresAt, System.currentTimeMillis())
+                                StatusLine(when { model.demo -> t(R.string.demo_active_title); model.activeLink.needsReauth -> t(R.string.sign_in_again_to_refresh); expiresSoon != null -> t(R.string.sign_in_expires_on, expiresSoon); model.activeLink.linked -> t(R.string.connected); else -> t(R.string.not_connected) },
+                                    when { model.demo -> StateTone.Warning; model.activeLink.needsReauth -> StateTone.Warning; expiresSoon != null -> StateTone.Warning; model.activeLink.linked -> StateTone.Accent; else -> StateTone.Neutral })
                             }
                         }
                         Text(t(R.string.read_your_school_information_here_manage_officia), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 14.dp))
@@ -230,10 +240,10 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                         OutlinedTextField(model.baseUrl, { model.baseUrl = it }, Modifier.fillMaxWidth(), label = { Text(t(R.string.school_address)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                         PrimaryButton(
                             when {
-                                tam && model.link.linked && !model.link.needsReauth -> t(R.string.sign_in_again)
+                                tam && model.activeLink.linked && !model.activeLink.needsReauth -> t(R.string.sign_in_again)
                                 tam -> t(R.string.connect_tam)
-                                model.link.needsReauth -> t(R.string.sign_in_to_schulnetz_again)
-                                model.link.linked -> t(R.string.open_school_session)
+                                model.activeLink.needsReauth -> t(R.string.sign_in_to_schulnetz_again)
+                                model.activeLink.linked -> t(R.string.open_school_session)
                                 else -> t(R.string.connect_with_microsoft)
                             },
                             { model.requestVisibleLogin("connections") },
@@ -245,7 +255,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text(t(R.string.tam_calendar_link)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                             SecondaryButton(t(R.string.save), { model.saveTamCalendarLink(link) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !model.busy)
                         }
-                        Text(t(R.string.school_data_updated, updatedLabel(model.snapshot.fetchedAt)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+                        Text(t(R.string.school_data_updated, updatedLabel(if (model.showsAll) model.graph.current().snapshot.value.fetchedAt else model.snapshot.fetchedAt)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
                     }
                     if (model.demo) {
                         FineDivider()
@@ -257,14 +267,14 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                         FineDivider()
                         SettingRow(Icons.Outlined.School, t(R.string.demo_view), t(R.string.demo_view_body)) { model.startDemo() }
                     }
-                    if (!model.demo && (model.link.linked || !model.notesAccount)) FineDivider()
-                    if (model.link.linked && !model.demo) SettingRow(Icons.Outlined.LinkOff, t(R.string.disconnect_school), "", chevron = false) { confirm = "unlink" }
+                    if (!model.demo && (model.activeLink.linked || !model.notesAccount)) FineDivider()
+                    if (model.activeLink.linked && !model.demo) SettingRow(Icons.Outlined.LinkOff, t(R.string.disconnect_school), "", chevron = false) { confirm = "unlink" }
                     if (!model.notesAccount && !model.demo) {
-                        if (model.link.linked) FineDivider()
+                        if (model.activeLink.linked) FineDivider()
                         SettingRow(Icons.Outlined.DeleteOutline, t(R.string.delete_my_kanti_data), "", tone = StateTone.Error, chevron = false) { confirm = "delete-kanti" }
                     }
                 }
-                if (model.link.lastError.isNotBlank()) Box(Modifier.padding(top = 12.dp)) { InfoBanner(t(R.string.school_connection_needs_attention), shownText(model.link.lastError), t(R.string.diagnostics), true, onAction = { model.navigate(Page.Diagnostics) }) }
+                if (model.activeLink.lastError.isNotBlank()) Box(Modifier.padding(top = 12.dp)) { InfoBanner(t(R.string.school_connection_needs_attention), shownText(model.activeLink.lastError), t(R.string.diagnostics), true, onAction = { model.navigate(Page.Diagnostics) }) }
             }
         }
         Page.WebAccess -> WebAccessSettings(model)
@@ -477,9 +487,12 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             title = { Text(connection.label, style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Column {
-                    if (connection.id != model.connections.active?.id) SettingRow(Icons.Outlined.Visibility, t(R.string.show_connection), "", chevron = false) { model.showConnection(id); connectionMenu = null }
+                    if (model.connections.showsAll || connection.id != model.connections.active?.id) SettingRow(Icons.Outlined.Visibility, t(R.string.show_connection), "", chevron = false) { model.showConnection(id); connectionMenu = null }
                     SettingRow(Icons.Outlined.Edit, t(R.string.rename_connection), "", chevron = false) { renameDraft = connection.label; renameTarget = id; connectionMenu = null }
                     SettingRow(Icons.Outlined.Login, t(R.string.sign_in_again), "", chevron = false) { model.reloginConnection(id); connectionMenu = null }
+                    Text(t(R.string.promotion_rule_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
+                    Text(t(R.string.promotion_rule_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ChoiceRow(connection.promotionChoices().map { it.wire to promotionRuleName(it) }, connection.promotionRule().wire, { wire -> PromotionRule.of(wire)?.let { model.choosePromotionRule(id, it) } })
                     SettingRow(Icons.Outlined.DeleteOutline, t(R.string.remove_connection), "", tone = StateTone.Error, chevron = false) { confirm = "remove:$id"; connectionMenu = null }
                 }
             },

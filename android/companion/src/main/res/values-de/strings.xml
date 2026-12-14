@@ -2051,4 +2051,23 @@
     <string name="frag_not_released">noch nicht freigegeben</string>
     <string name="grade_unreleased">Note noch nicht freigegeben</string>
     <string name="grade_unreleased_exam">Note noch nicht freigegeben: %1$s</string>
+    <string name="connections_together">Alle</string>
+    <string name="connections_shown_together">Alle Schulen werden zusammen angezeigt.</string>
+    <string name="connections_together_setting">Schulen zusammen anzeigen</string>
+    <string name="connections_together_body">Ein Stundenplan, eine Notenliste und ein Widget für alle deine Schulen.</string>
+    <string name="promotion_met">Promotion erfüllt</string>
+    <string name="promotion_not_met">Promotion nicht erfüllt: %1$s</string>
+    <string name="promotion_overall">Gesamtnote %1$s</string>
+    <string name="promotion_reason_points">Pluspunkte unter 0</string>
+    <string name="promotion_reason_average">Gesamtnote %1$s statt 4</string>
+    <string name="promotion_reason_missing">gesamthaft %1$s unter 4 (2 erlaubt)</string>
+    <string name="promotion_reason_below">%1$d Noten unter 4 (%2$d erlaubt)</string>
+    <string name="promotion_rule_title">Promotion</string>
+    <string name="promotion_rule_body">Die Regel, nach der diese Schule ein Semester wertet.</string>
+    <string name="promotion_rule_points">Pluspunkte</string>
+    <string name="promotion_rule_gym">Gymnasium, FMS</string>
+    <string name="promotion_rule_bm">Berufsmaturität, HMS, IMS</string>
+    <string name="promotion_rule_none">Keine</string>
+    <string name="one_average_setting">Noten zusammenzählen</string>
+    <string name="one_average_body">Ein Schnitt und eine Fächerliste über alle Schulen. Die Promotion bleibt für jede Schule getrennt.</string>
 </resources>

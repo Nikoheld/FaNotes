@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { byDay, onEveryDay, daysBetween, isRunning, nextCommitment, clockMinutes, type Entry } from '../lib/agenda'
-import { activeCourses, courseSummaries, latestGrades, overallAverage, plusLabel, promotionTotals } from '../lib/grades'
+import { activeCourses, countsPoints, courseSummaries, latestGrades, overallAverage, plusLabel, promotionTotals } from '../lib/grades'
 import { useEntries } from '../vault/entries'
 import { useProvisional } from '../vault/planned'
 import { useVault } from '../vault/store'
@@ -98,11 +98,13 @@ export const Today = () => {
             <span className="kpi-figure tabular">{average == null ? '–' : markLabel(Math.round(average * 100) / 100)}</span>
             <span className="kpi-sub">{t.subjects(courses.length)}</span>
           </button>
-          <button type="button" className="card kpi-tile" onClick={() => kanti.navigate('grades')}>
-            <span className="kpi-label">{t.pluspunkte}</span>
-            <span className={`kpi-figure tabular ${totals.total >= 0 ? 'positive' : 'negative'}`}>{courses.length ? plusLabel(totals.total) : '–'}</span>
-            <span className="kpi-sub tabular">{courses.length ? `${plusLabel(totals.plus)} / ${totals.minus === 0 ? '−0' : plusLabel(totals.minus)}` : ''}</span>
-          </button>
+          {countsPoints(kanti.active) ? (
+            <button type="button" className="card kpi-tile" onClick={() => kanti.navigate('grades')}>
+              <span className="kpi-label">{t.pluspunkte}</span>
+              <span className={`kpi-figure tabular ${totals.total >= 0 ? 'positive' : 'negative'}`}>{courses.length ? plusLabel(totals.total) : '–'}</span>
+              <span className="kpi-sub tabular">{courses.length ? `${plusLabel(totals.plus)} / ${totals.minus === 0 ? '−0' : plusLabel(totals.minus)}` : ''}</span>
+            </button>
+          ) : null}
           <button type="button" className={`card kpi-tile${absencePoints.estimated > 0 ? ' kpi-tile-open' : ''}`} title={t.absenceExplain} aria-label={absencePoints.quota != null && absencePoints.remaining != null ? `${t.absencePoints}: ${t.pointsLeft(pointsLabel(absencePoints.remaining, language), pointsLabel(absencePoints.quota, language))}` : undefined} onClick={() => kanti.navigate('absences')}>
             <span className="kpi-label">{t.absencePoints}</span>
             {absencePoints.quota != null && absencePoints.remaining != null ? (
