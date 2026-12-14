@@ -66,17 +66,21 @@ export function LinuxDisplaySettingsSection() {
           </div>
         </div>
       </div>
-      <p className="setting-status" data-display-active={state.active}>
-        {state.active === 'wayland' ? 'Jetzt aktiv: Wayland' : 'Jetzt aktiv: X11 (XWayland)'}
-        {changed && <span> · {'die Auswahl gilt ab dem nächsten Start'}</span>}
-      </p>
+      <div className="setting-row" data-display-active={state.active}>
+        <div className="setting-copy">
+          <small>
+            {state.active === 'wayland' ? 'Jetzt aktiv: Wayland' : 'Jetzt aktiv: X11 (XWayland)'}
+            {changed && <span> · {'die Auswahl gilt ab dem nächsten Start'}</span>}
+          </small>
+        </div>
+      </div>
       {state.waylandFailed && (
         <div className="setting-callout" role="alert">
           <TriangleAlert size={15} /><span>Wayland ließ sich zuletzt nicht starten. FaNotes nutzt deshalb X11.</span>
           <button type="button" className="secondary-button" onClick={() => choose('wayland')}>Wayland erneut versuchen</button>
         </div>
       )}
-      {hint.penAutoNote && <p className="setting-status">Ein Stift wurde erkannt: „Automatisch“ bleibt bei X11, bis du Wayland mit deinem Stift ausprobiert hast. Wayland kannst du oben jederzeit wählen; startet es nicht, kehrt FaNotes von selbst zu X11 zurück.</p>}
+      {hint.penAutoNote && <div className="setting-row"><div className="setting-copy"><small>Ein Stift wurde erkannt: „Automatisch“ bleibt bei X11, bis du Wayland mit deinem Stift ausprobiert hast. Wayland kannst du oben jederzeit wählen; startet es nicht, kehrt FaNotes von selbst zu X11 zurück.</small></div></div>}
       {hint.zeroScalingHelp && (
         <div className="setting-code-hint">
           <span>Scharf unter X11: Hyprland skaliert das XWayland-Fenster hoch. Diese Zeile in deiner Hyprland-Konfiguration schaltet das ab, FaNotes übernimmt dann die Skalierung selbst.</span>

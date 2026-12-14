@@ -1,7 +1,7 @@
 // Real Electron: a Hyprland tile (half or a quarter of a 1080p screen) shows the whole app.
 //   The window used to ask for 940x640 and the page for the same (body min-width/min-height), so a quarter tile of about
 //   930x515 got its bottom cut off: no status bar, half a toast, no zoom controls. In a Hyprland session the window
-//   minimum is 640x420 and the page follows the window. Any other session keeps the 940x640 minimum.
+//   minimum is 560x420 and the page follows the window. Any other session keeps the 940x640 minimum.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 //   HYPRLAND_TILING_SHOTS=<dir> saves screenshots.
 import { spawnSync } from 'node:child_process'

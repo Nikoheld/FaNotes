@@ -2,6 +2,7 @@
 
 // X11 or native Wayland on Linux: the decision (environment in, flags out), the state files, the bash launcher that the
 // AppImage and the Arch package share (it must fall back to X11 by itself), and the Hyprland scale reading.
+require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const fs = require('node:fs')

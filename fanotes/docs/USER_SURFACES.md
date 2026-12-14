@@ -303,7 +303,7 @@ End-to-end encrypted synchronisation of the whole vault (notes, `.famd` companio
 | Native window frame | `electron/startup-preflight.cjs` | `linuxWindowFrameOptions` |
 | BrowserWindow | `electron/main.cjs` | `linuxWindowFrameOptions()` |
 | AppImage AppRun Ozone | `scripts/harden-appimage.cjs` | `linuxOzoneAppRunExecLine` |
-| Desktop Exec | `packaging/fanotes.desktop` | `ozone-platform=x11` |
+| Desktop Exec | `packaging/fanotes.desktop` | `Exec=fanotes %U` |
 | Windows pen-only default | `electron/ink-defaults.cjs` | `defaultPenOnlyForPlatform` |
 | Wacom pen/tablet button map | `src/lib/tabletButtons.ts` | `export const tabletButtonActionFromPointer` |
 | Wacom button Settings | `src/components/SettingsModal.tsx` | `settings-tablet-buttons` |

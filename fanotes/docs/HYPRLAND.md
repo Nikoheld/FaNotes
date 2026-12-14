@@ -45,7 +45,7 @@ xwayland {
 
 All FaNotes windows have the class (Wayland app id) `fanotes`. The book pop-out is titled `Buch` (German), `Book`, `Livre` or `Libro`. FaNotes has no title bar of its own on Linux (the compositor owns the frame), so there are no minimise or maximise buttons to hide.
 
-In a Hyprland session the window minimum is **640x420** and the page follows it (elsewhere 940x640), so a half or a quarter tile of a 1080p screen shows the whole app, status bar included.
+In a Hyprland session the window minimum is **560x420** and the page follows it (elsewhere 940x640), so a half or a quarter tile of a 1080p screen shows the whole app, status bar included.
 
 Syntax for Hyprland 0.55 and newer (`hyprland.lua`; checked with `Hyprland --verify-config` on 0.57.2):
 

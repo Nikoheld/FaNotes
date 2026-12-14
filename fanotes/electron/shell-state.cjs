@@ -10,7 +10,7 @@ const HARD_MIN_WIDTH = 640
 const HARD_MIN_HEIGHT = 440
 // A tiling compositor (Hyprland) hands the window a tile: half or a quarter of a 1080p screen is about 930x515. The normal
 // minimum (940x640, and the same numbers in the page CSS) would overflow such a tile or cut off the status bar.
-const TILING_MIN_WIDTH = 640
+const TILING_MIN_WIDTH = 560
 const TILING_MIN_HEIGHT = 420
 const ZOOM_STEPS = Object.freeze([0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2])
 
