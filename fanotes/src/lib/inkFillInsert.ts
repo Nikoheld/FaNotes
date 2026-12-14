@@ -3,7 +3,7 @@
  * sheet, how raster cells map back to sheet coordinates, and where a new fill
  * goes in the stroke list. `inkFill.ts` holds the flood and trace itself.
  */
-import type { FillPoint } from './inkFill'
+import { findEnclosedFill, type FillPoint, type FillResult } from './inkFill'
 
 /** A stroke is a fill when it carries the `fill` brush. */
 export const isFillBrushStroke = (stroke: { brush?: string }) => stroke.brush === 'fill'
@@ -121,3 +121,48 @@ export const insertFillStroke = <T extends Boxed>(strokes: readonly T[], fill: T
 
 /** Even-odd hit test of a point against a stored fill outline, in any consistent unit. */
 export { pointInFill } from './inkFill'
+
+/** Largest fine raster (cells) used for the refining pass. */
+export const FILL_REFINE_CELLS = 300_000
+
+/**
+ * Two passes keep a page-sized fill quick. First a coarse raster of the whole window (one screen pixel
+ * per cell, as before) finds the area. When the area is small enough, the same tap is run again on a
+ * fine raster cut to that area (plus a margin), which is what reaches into sharp tips. A big area keeps
+ * the coarse result: its border is far thicker than a cell, so nothing shows.
+ * `buildBarrier` paints the ink of a window into a 0/1 cell mask.
+ */
+export const findFillTwoPass = (
+  sheet: FillRect,
+  view: FillRect,
+  zoom: number,
+  seed: { x: number; y: number },
+  sheetWidthPx: number,
+  sheetHeightPx: number,
+  buildBarrier: (window: FillWindow) => Uint8Array,
+): { window: FillWindow; result: FillResult } | null => {
+  const run = (window: FillWindow) => {
+    const at = sheetToFillCell(window, sheetWidthPx, sheetHeightPx, seed.x, seed.y)
+    return findEnclosedFill(buildBarrier(window), window.cols, window.rows, at.x, at.y, {
+      gapRadius: FILL_RASTER_POLICY.gapFor(window.cell),
+      tuckRadius: FILL_RASTER_POLICY.tuckFor(window.cell),
+      simplify: Math.max(0.6, 0.4 / window.cell),
+    })
+  }
+  const fineCell = FILL_RASTER_POLICY.cellFor(zoom)
+  const coarse = fillRasterWindow(sheet, view, undefined, Math.max(1, fineCell))
+  if (!coarse) return null
+  const first = run(coarse)
+  if (first.kind !== 'filled' || fineCell >= coarse.cell) return { window: coarse, result: first }
+  const pad = 16 * coarse.cell
+  const area: FillRect = {
+    left: sheet.left + coarse.originX + first.bounds.x0 * coarse.cell - pad,
+    top: sheet.top + coarse.originY + first.bounds.y0 * coarse.cell - pad,
+    width: (first.bounds.x1 - first.bounds.x0) * coarse.cell + 2 * pad,
+    height: (first.bounds.y1 - first.bounds.y0) * coarse.cell + 2 * pad,
+  }
+  const fine = fillRasterWindow(sheet, area, FILL_REFINE_CELLS, fineCell)
+  if (!fine || fine.cell > fineCell * 1.001) return { window: coarse, result: first }
+  const second = run(fine)
+  return second.kind === 'filled' ? { window: fine, result: second } : { window: coarse, result: first }
+}

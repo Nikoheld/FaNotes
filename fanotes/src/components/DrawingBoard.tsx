@@ -77,8 +77,7 @@ import type { Stroke, StrokePoint } from '../../../src/types'
 import type { AppSettings, DrawingAsset, PackedInk, PaperStyle } from '../types'
 import { PAPER_STYLES, drawPaperBackground } from '../lib/paperStyles'
 import { MARKER_BRUSH, brushHasKeepColor, inkColorForBrush } from '../lib/inkOptionSurface'
-import { findEnclosedFill } from '../lib/inkFill'
-import { FILL_RASTER_POLICY, fillCellsToSheet, fillRasterWindow, insertFillStroke, sheetToFillCell } from '../lib/inkFillInsert'
+import { FILL_RASTER_POLICY, findFillTwoPass, fillCellsToSheet, insertFillStroke, type FillWindow } from '../lib/inkFillInsert'
 import { getConstructionView, setConstructionView, subscribeConstructionView } from '../lib/inkConstruction'
 import {
   addLayer,
@@ -11354,40 +11353,42 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? { left: 0, top: 0, width: box.width, height: box.height }
       : { left: box.rect.left, top: box.rect.top, width: box.rect.width, height: box.rect.height }
     const view = box.rotated ? sheet : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
-    const win = fillRasterWindow(sheet, view, undefined, FILL_RASTER_POLICY.cellFor(viewZoomRef.current))
-    if (!win) return false
-    const raster = document.createElement('canvas')
-    raster.width = win.cols
-    raster.height = win.rows
-    const context = raster.getContext('2d', { willReadFrequently: true })
-    if (!context) return false
-    const cellsWide = box.width / win.cell
-    const cellsHigh = box.height / win.cell
-    context.translate(-win.originX / win.cell, -win.originY / win.cell)
-    const margin = 40
-    for (const stroke of strokesRef.current) {
-      if (stroke.brush === FILL_BRUSH || !stroke.points.length) continue
-      let x0 = Infinity
-      let y0 = Infinity
-      let x1 = -Infinity
-      let y1 = -Infinity
-      for (const sample of stroke.points) {
-        if (sample.x < x0) x0 = sample.x
-        if (sample.x > x1) x1 = sample.x
-        if (sample.y < y0) y0 = sample.y
-        if (sample.y > y1) y1 = sample.y
+    const buildBarrier = (win: FillWindow) => {
+      const raster = document.createElement('canvas')
+      raster.width = win.cols
+      raster.height = win.rows
+      const context = raster.getContext('2d', { willReadFrequently: true })
+      if (!context) return new Uint8Array(win.cols * win.rows)
+      const cellsWide = box.width / win.cell
+      const cellsHigh = box.height / win.cell
+      context.translate(-win.originX / win.cell, -win.originY / win.cell)
+      const margin = 40
+      for (const stroke of strokesRef.current) {
+        if (stroke.brush === FILL_BRUSH || !stroke.points.length) continue
+        let x0 = Infinity
+        let y0 = Infinity
+        let x1 = -Infinity
+        let y1 = -Infinity
+        for (const sample of stroke.points) {
+          if (sample.x < x0) x0 = sample.x
+          if (sample.x > x1) x1 = sample.x
+          if (sample.y < y0) y0 = sample.y
+          if (sample.y > y1) y1 = sample.y
+        }
+        if (
+          x1 * box.width + margin < win.originX || x0 * box.width - margin > win.originX + win.cols * win.cell
+          || y1 * box.height + margin < win.originY || y0 * box.height - margin > win.originY + win.rows * win.cell
+        ) continue
+        drawInkStroke(context, stroke, cellsWide, cellsHigh, settings.smoothing, 1, sourceWidth, box.element.offsetWidth || sourceWidth, stroke.points.length)
       }
-      if (
-        x1 * box.width + margin < win.originX || x0 * box.width - margin > win.originX + win.cols * win.cell
-        || y1 * box.height + margin < win.originY || y0 * box.height - margin > win.originY + win.rows * win.cell
-      ) continue
-      drawInkStroke(context, stroke, cellsWide, cellsHigh, settings.smoothing, 1, sourceWidth, box.element.offsetWidth || sourceWidth, stroke.points.length)
+      const pixels = context.getImageData(0, 0, win.cols, win.rows).data
+      const barrier = new Uint8Array(win.cols * win.rows)
+      for (let index = 0; index < barrier.length; index += 1) barrier[index] = pixels[index * 4 + 3] > FILL_RASTER_POLICY.alphaThreshold ? 1 : 0
+      return barrier
     }
-    const pixels = context.getImageData(0, 0, win.cols, win.rows).data
-    const barrier = new Uint8Array(win.cols * win.rows)
-    for (let index = 0; index < barrier.length; index += 1) barrier[index] = pixels[index * 4 + 3] > FILL_RASTER_POLICY.alphaThreshold ? 1 : 0
-    const seed = sheetToFillCell(win, box.width, box.height, point.x, point.y)
-    const result = findEnclosedFill(barrier, win.cols, win.rows, seed.x, seed.y, { gapRadius: FILL_RASTER_POLICY.gapFor(win.cell), tuckRadius: FILL_RASTER_POLICY.tuckFor(win.cell) })
+    const found = findFillTwoPass(sheet, view, viewZoomRef.current, { x: point.x, y: point.y }, box.width, box.height, buildBarrier)
+    if (!found) return false
+    const { window: win, result } = found
     if (result.kind === 'open') {
       setNotice({ kind: 'info', text: 'Diese Fläche ist nicht geschlossen.' })
       return true

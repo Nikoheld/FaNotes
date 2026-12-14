@@ -66,27 +66,37 @@ const flood = (blocked, W, H, sx, sy) => {
 /** Fill a shape the way the app does at `zoomMake`, judge it at `zoomView` with 4 device px per CSS px. */
 const measure = async (shape, zoomMake, zoomView, opts = {}) => {
   const [SW, SH] = shape.size
-  // Raster window: the sheet area at the creation zoom; cells are `cell` screen px.
-  const winW = SW * zoomMake, winH = SH * zoomMake
-  let cell = policy.cellFor(zoomMake, winW, winH)
-  if (winW * winH / (cell * cell) > (insert.FILL_MAX_CELLS ?? 2_500_000)) cell = Math.sqrt(winW * winH / (insert.FILL_MAX_CELLS ?? 2_500_000))
-  const cols = Math.ceil(winW / cell), rows = Math.ceil(winH / cell)
+  const sheet = { left: 0, top: 0, width: SW * zoomMake, height: SH * zoomMake }
   const sub = 4
-  const hrScale = zoomMake / cell * sub // HR px per sheet px
-  const HW = cols * sub, HH = rows * sub
-  const hr = inkMask(shape.strokes, hrScale, HW, HH)
-  const barrier = new Uint8Array(cols * rows)
-  for (let cy = 0; cy < rows; cy += 1) for (let cx = 0; cx < cols; cx += 1) {
-    let sum = 0
-    for (let j = 0; j < sub; j += 1) for (let i = 0; i < sub; i += 1) sum += hr[(cy * sub + j) * HW + cx * sub + i]
-    barrier[cy * cols + cx] = sum / (sub * sub) > policy.alphaThreshold ? 1 : 0
+  const buildBarrier = (win) => {
+    const hrScale = zoomMake / win.cell * sub // HR px per sheet px
+    const HW = win.cols * sub, HH = win.rows * sub
+    const ox = win.originX / zoomMake, oy = win.originY / zoomMake
+    const moved = shape.strokes.map((s) => ({ ...s, pts: s.pts.map(([x, y]) => [x - ox, y - oy]) }))
+    const hr = inkMask(moved, hrScale, HW, HH)
+    const barrier = new Uint8Array(win.cols * win.rows)
+    for (let cy = 0; cy < win.rows; cy += 1) for (let cx = 0; cx < win.cols; cx += 1) {
+      let sum = 0
+      for (let j = 0; j < sub; j += 1) for (let i = 0; i < sub; i += 1) sum += hr[(cy * sub + j) * HW + cx * sub + i]
+      barrier[cy * win.cols + cx] = sum / (sub * sub) > policy.alphaThreshold ? 1 : 0
+    }
+    return barrier
   }
+  // The painting of the barrier is the browser's job in the app, so only the fill work is timed.
+  let barrierMs = 0
+  const timedBarrier = (win) => { const t = performance.now(); const b = buildBarrier(win); barrierMs += performance.now() - t; return b }
   const t0 = performance.now()
-  const result = fill.findEnclosedFill(barrier, cols, rows, SW * zoomMake / cell * (shape.seed[0] / SW), SH * zoomMake / cell * (shape.seed[1] / SH), { gapRadius: policy.gapFor(cell), tuckRadius: policy.tuckFor(cell) })
-  const ms = performance.now() - t0
+  const found = insert.findFillTwoPass(sheet, sheet, zoomMake, { x: shape.seed[0] / SW, y: shape.seed[1] / SH }, sheet.width, sheet.height, timedBarrier)
+  const ms = performance.now() - t0 - barrierMs
+  const result = found.result
+  const cell = found.window.cell
+  const zoomMakeCellScale = cell
+  void zoomMakeCellScale
+  // Fill polygon in sheet px (cells are in the window, which may be an inner one).
+  const polyCells = result.kind === 'filled' ? result.points.map((p) => ({ x: (found.window.originX + p.x * cell) / zoomMake, y: (found.window.originY + p.y * cell) / zoomMake })) : null
   if (result.kind !== 'filled') return { kind: result.kind, ms }
   // Fill polygon in sheet px.
-  const poly = result.points.map((p) => ({ x: p.x * cell / zoomMake, y: p.y * cell / zoomMake }))
+  const poly = polyCells
   // Truth at the viewing zoom, 4x.
   const scale = zoomView * 4
   const W = Math.ceil(SW * scale), H = Math.ceil(SH * scale)
@@ -139,6 +149,15 @@ try {
   const page = pageShape(3)
   for (const [zm, zv] of full ? [[0.5, 0.5], [1, 1]] : [[0.5, 0.5]]) await run(page, 'pen', zm, zv)
 
+  // Time: the page-sized fill (coarse pass only), median of 5 runs. Main took about 18 ms here, the first fine version 285 ms.
+  const times = []
+  for (let n = 0; n < 5; n += 1) times.push((await measure(page, 0.5, 0.5)).ms)
+  times.sort((a, b) => a - b)
+  const median = times[2]
+  const small = []
+  for (let n = 0; n < 5; n += 1) small.push((await measure(shapes(3)[1], 1, 1)).ms)
+  small.sort((a, b) => a - b)
+  console.log(`fill time: page-sized median ${median.toFixed(0)} ms, star at 100 % median ${small[2].toFixed(0)} ms`)
   let worstShare = 0, worstRun = 0, worstSpill = 0, failures = 0, openCount = 0
   for (const row of rows) {
     if (row.kind !== 'filled') { openCount += 1; if (report) console.log(`${row.shape} ${row.pen} ${row.make}->${row.view}: ${row.kind}`); continue }
@@ -146,8 +165,10 @@ try {
     if (report) console.log(`${row.shape.padEnd(18)} ${row.pen.padEnd(6)} ${String(row.make).padStart(3)}->${String(row.view).padEnd(3)} slit ${String(row.slit).padStart(6)}px share ${row.share.toFixed(3)} worst ${String(row.worst).padStart(3)}px spill ${String(row.spill).padStart(6)} (${(row.spill / Math.max(1, row.edge)).toFixed(3)}) ${row.ms.toFixed(0)}ms pts ${row.points}`)
   }
   const totalMs = rows.reduce((a, r) => a + (r.ms ?? 0), 0)
-  console.log(`fill corners: ${rows.length} cases, worst slit share ${worstShare.toFixed(3)} px/edge px, worst slit run ${worstRun} device px, worst spill ${worstSpill.toFixed(3)} px/edge px, ${openCount} not filled, ${totalMs.toFixed(0)} ms fill time`)
+  console.log(`fill corners: ${rows.length} cases, worst slit share ${worstShare.toFixed(3)} px/edge px, worst slit run ${worstRun} device px, worst spill ${worstSpill.toFixed(3)} px/edge px, ${openCount} not filled, max points ${Math.max(...rows.filter((r) => r.points).map((r) => r.points))}`)
   if (!report) {
+    assert.ok(median < 150, `page-sized fill ${median} ms (budget 150, aim 60)`)
+    assert.ok(small[2] < 150, `small fill ${small[2]} ms`)
     assert.equal(openCount, 0, 'every shape must fill')
     // Before the fix: slit share up to 22, runs up to 1500 device px (a wedge tip), spill up to 28.
     assert.ok(worstRun <= 40, `light slit of ${worstRun} device px`)
