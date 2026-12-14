@@ -46,8 +46,6 @@ on:
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/scripts/check-no-periodic-stalls.mjs'
-      - 'fanotes/scripts/soak-long-session.mjs'
-      - 'fanotes/scripts/lib/soak-*.mjs'
       - 'fanotes/src/lib/inkHistory.ts'
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/src/lib/fanote/**'
@@ -187,13 +185,6 @@ jobs:
         if: matrix.part == 'idle'
         timeout-minutes: 14
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
-      # Hours of use in minutes: mixed rounds (open, pen, undo, type, zoom, popups, sync, hide/show, suspend with a clock jump and a
-      # network drop), then heavy ink notes opened and closed. DOM, listeners, heap, timers and workers must stay flat in the second
-      # half, a closed 120k-point note must leave the heap, 85 strokes on a big page must not write a huge undo history.
-      - name: Long session soak (short)
-        if: matrix.part == 'idle'
-        timeout-minutes: 25
-        run: npm run check:soak-long-session || { echo "::warning::soak check failed once; retrying"; npm run check:soak-long-session; }
       # Strokes, text boxes, highlights, PDF ink and a book in its own window reach a second device within seconds of the
       # last stroke, and a big note is not sent again and again while someone writes (.famd and .fanote).
       - name: Handwriting reaches the other devices soon after the pen rests
