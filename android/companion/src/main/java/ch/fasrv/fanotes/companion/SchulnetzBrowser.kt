@@ -28,6 +28,7 @@ import ch.fasrv.fanotes.schulnetz.newBridgeNonce
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.redactSchulnetzSecrets
 import ch.fasrv.fanotes.schulnetz.tableCount
+import ch.fasrv.fanotes.schulnetz.tamIdentityHostAllowed
 import ch.fasrv.fanotes.schulnetz.webReadAllowed
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -60,6 +61,15 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
     private var web: WebView? = null
     internal var webViewFactory: (Context) -> WebView = { WebView(it) }
     @Volatile private var pending: Slot? = null
+    /** A TAM connection's browser: https intranet pages and its stored identity hosts are allowed too (default: Schulnetz only). */
+    @Volatile private var tam = false
+    @Volatile private var identityHosts: Set<String> = emptySet()
+
+    /** Sets the TAM rules for this browser instance; [hosts] are the identity providers its sign-in passed. */
+    fun configureTam(enabled: Boolean, hosts: Set<String> = emptySet()) {
+        tam = enabled
+        identityHosts = hosts
+    }
 
     fun load(url: String): LoadedPage {
         val started = System.nanoTime()
@@ -206,6 +216,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         url.contains("scheduler_processor") -> 30L
         url.contains("pageid=22202") -> 12L
         mayRunSignIn(url) -> SIGN_IN_LOAD_BUDGET_S
+        // A TAM sign-in page runs the Microsoft or central-login chain too.
+        tam && (url.startsWith("https://${ch.fasrv.fanotes.schulnetz.TAM_HOST}") || tamIdentityHostAllowed(runCatching { URI(url).host }.getOrNull().orEmpty(), identityHosts)) -> SIGN_IN_LOAD_BUDGET_S
         else -> 25L
     }
 
@@ -275,7 +287,7 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             // A frame inside the page (Microsoft's own SSO probes, embedded widgets) is blocked when it
             // is not allowed, but it does not end the page's load.
             if (!request.isForMainFrame) {
-                val blocked = isForcedLogoutUrl(target) || !navigationAllowed(target)
+                val blocked = isForcedLogoutUrl(target) || !navigationAllowed(target, tam, identityHosts)
                 if (blocked) log.info("blocked frame navigation host=${runCatching { URI(target).host }.getOrNull().orEmpty()}")
                 return blocked
             }
@@ -284,7 +296,7 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
                 finish(slot, LoadedPage(requested, target, 0, "", "logout-blocked"))
                 return true
             }
-            if (!navigationAllowed(target)) {
+            if (!navigationAllowed(target, tam, identityHosts)) {
                 log.info("blocked navigation url=${redactSchulnetzSecrets(target)}")
                 finish(slot, LoadedPage(requested, target, 0, "", "navigation-blocked"))
                 return true
@@ -322,7 +334,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
                 return
             }
             // A Microsoft page gets seconds, not milliseconds: its script may still reload or submit.
-            scheduleCapture(slot, capturePauseMs(finished, timetable))
+            val identityPage = tam && tamIdentityHostAllowed(runCatching { URI(finished).host }.getOrNull().orEmpty(), identityHosts)
+            scheduleCapture(slot, if (identityPage) MICROSOFT_SETTLE_MS else capturePauseMs(finished, timetable))
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -405,7 +418,7 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             val url = slot.finalUrl.ifBlank { slot.requested }
             val html = buffer.toString()
             // The form that hands the sign-in back to the school submits itself: wait for the school page.
-            if (microsoftPageContinues(url, html)) {
+            if (microsoftPageContinues(url, html, if (tam) identityHosts else emptySet())) {
                 log.info("microsoft page continues page=${pageToken(url)} waitMs=$MICROSOFT_SETTLE_MS")
                 scheduleCapture(slot, MICROSOFT_SETTLE_MS)
                 return
@@ -431,7 +444,7 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         private fun same(gen: String): Boolean {
             val slot = pending ?: return false
             val page = slot.finalUrl.ifBlank { slot.requested }
-            return bridgeCallAllowed(gen, slot.nonce, page)
+            return bridgeCallAllowed(gen, slot.nonce, page, tam, identityHosts)
         }
     }
 
@@ -509,12 +522,14 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             }
         }.getOrDefault("unknown")
 
-        private fun navigationAllowed(target: String): Boolean {
+        internal fun navigationAllowed(target: String, tam: Boolean = false, identityHosts: Set<String> = emptySet()): Boolean {
             if (webReadAllowed(target)) return true
             val host = runCatching { URI(target).host }.getOrNull()?.lowercase().orEmpty()
-            // A TAM connection reads intranet pages; actions and logout stay blocked.
-            if (host == ch.fasrv.fanotes.schulnetz.TAM_HOST && target.startsWith("https://") && !ch.fasrv.fanotes.schulnetz.tamActionBlocked(target)) return true
-            return isMicrosoftLoginHost(host)
+            if (isMicrosoftLoginHost(host)) return true
+            // Only a TAM connection's browser reads intranet pages (actions and logout stay blocked) and passes its stored identity hosts.
+            if (!tam || !target.startsWith("https://")) return false
+            if (host == ch.fasrv.fanotes.schulnetz.TAM_HOST) return !ch.fasrv.fanotes.schulnetz.tamActionBlocked(target)
+            return tamIdentityHostAllowed(host, identityHosts)
         }
     }
 }

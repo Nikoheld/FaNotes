@@ -165,6 +165,14 @@ export const courseSummaries = (grades: SchoolGrade[], own: OwnGrades = {}): Cou
 
 export const activeCourses = (courses: CourseSummary[]): CourseSummary[] => courses.filter((course) => !course.archived)
 
+/**
+ * Pluspunkte exist at gymnasiums. The Berufsmaturität has another rule and a vocational school has none, so the points
+ * of these TAM schools are not shown (the same list as Promotion.kt in the app, which also lets the user choose).
+ */
+const SCHOOLS_WITHOUT_POINTS = new Set(['bmz', 'tbz', 'abz', 'bfsu'])
+export const countsPoints = (connection: { provider: string; baseUrl: string } | null | undefined): boolean =>
+  connection?.provider !== 'tam' || !SCHOOLS_WITHOUT_POINTS.has(connection.baseUrl.replace(/\/+$/, '').split('/').pop()?.toLowerCase() || '')
+
 export const promotionTotals = (courses: CourseSummary[]) => {
   const counted = courses.filter((course) => course.promotion)
   const plus = counted.reduce((sum, course) => sum + Math.max(0, course.pluspunkte), 0)

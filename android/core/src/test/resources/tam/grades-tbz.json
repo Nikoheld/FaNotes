@@ -1,0 +1,6 @@
+{"status":1,"data":[
+{"title":"Dossier","date":"2026-10-12 09:50:20","gradeWeight":"0.35","value":"4.875","isGradeStroked":"0"},
+{"title":"Referat","date":"2026-10-20 10:00:00","gradeWeight":"0,45","value":null,"isGradeStroked":null},
+{"title":"Test 1","date":"2026-10-26 08:00:00","gradeWeight":"0.1","value":"3.5","isGradeStroked":"1"},
+{"title":"Mitarbeit","date":"2026-11-02 08:00:00","gradeWeight":"1","value":"dispensiert","isGradeStroked":"0"},
+{"title":"Lose Punkte","date":"2026-11-03 08:00:00","gradeWeight":"1","value":"9 Punkte","isGradeStroked":"0"}]}
