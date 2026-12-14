@@ -150,6 +150,22 @@ try {
   check('during a zoom gesture the action bar keeps its size', Boolean(during.bar && rest.bar) && Math.abs(during.bar.h - rest.bar.h) <= 2 && Math.abs(during.bar.w - rest.bar.w) <= 3, JSON.stringify({ rest: rest.bar, during: during.bar }))
   check('during a zoom gesture the grips keep their size', Boolean(during.grip && rest.grip) && Math.abs(during.grip.w - rest.grip.w) <= 1.5, JSON.stringify({ rest: rest.grip, during: during.grip }))
   check('right after the gesture the bar is the same size', Boolean(after.bar && rest.bar) && Math.abs(after.bar.h - rest.bar.h) <= 2, JSON.stringify({ rest: rest.bar, after: after.bar }))
+  // The bar belongs to a box somebody can see: hidden with the view, covered, scrolled away or not displayed.
+  const barShown = () => page.evaluate(() => { const bar = document.querySelector('.lw-selection-bar-anchor'); return Boolean(bar) && getComputedStyle(bar).visibility !== 'hidden' })
+  check('the bar is shown for a visible selection', await barShown())
+  const view = '.paper-view, .unified-note-view'
+  await page.evaluate((selector) => { const host = document.querySelector(selector); host.dataset.keepDisplay = host.style.display; host.style.display = 'none' }, view)
+  await sleep(700)
+  check('the bar is hidden when the view is not displayed (a background tab or pane)', !(await barShown()))
+  await page.evaluate((selector) => { const host = document.querySelector(selector); host.style.display = host.dataset.keepDisplay ?? '' }, view)
+  await sleep(700)
+  check('the bar is back when the view is displayed again', await barShown())
+  await page.evaluate(() => { const cover = document.createElement('div'); cover.id = 'lasso-test-cover'; cover.style.cssText = 'position:fixed;inset:0;z-index:300;background:#fff'; document.body.appendChild(cover) })
+  await sleep(700)
+  check('the bar is hidden under a full-window dialog layer', !(await barShown()))
+  await page.evaluate(() => document.getElementById('lasso-test-cover')?.remove())
+  await sleep(700)
+  check('the bar is back when the layer closes', await barShown())
   if (probe) console.table(table)
 } catch (error) {
   check('flow completed', false, error instanceof Error ? error.message : String(error))

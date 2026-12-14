@@ -61,6 +61,25 @@ const placeRotateHandle = (box: HTMLElement, view: ScreenBox) => {
   return shown()
 }
 
+/**
+ * Whether the selection box can be seen right now: on screen with a real size, not in a hidden tab or pane (display
+ * none, inert, aria-hidden), at least partly inside the visible part of its sheet area and not covered by another
+ * layer (a dialog, another pane, a full-screen view). A bar for a box nobody sees would act on invisible ink.
+ */
+const boxIsSeen = (box: HTMLElement, host: HTMLElement | null, rect: DOMRect, area: ScreenBox) => {
+  if (!box.isConnected || rect.width < 1 || rect.height < 1 || area.w < 1 || area.h < 1) return false
+  if (typeof box.checkVisibility === 'function' && !box.checkVisibility({ visibilityProperty: true })) return false
+  if (box.closest('[inert], [aria-hidden="true"]')) return false
+  const x0 = Math.max(rect.left, area.x)
+  const y0 = Math.max(rect.top, area.y)
+  const x1 = Math.min(rect.right, area.x + area.w)
+  const y1 = Math.min(rect.bottom, area.y + area.h)
+  if (x1 <= x0 || y1 <= y0) return false
+  if (!host) return true
+  const top = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2)
+  return top === null || host.contains(top) || top.contains(host)
+}
+
 export function SelectionBar({ box, children }: { box: HTMLElement | null; children: ReactNode }) {
   const anchorRef = useRef<HTMLDivElement | null>(null)
 
@@ -71,17 +90,19 @@ export function SelectionBar({ box, children }: { box: HTMLElement | null; child
     const run = () => {
       frame = 0
       if (!box.isConnected) return
-      const busy = 'turning' in box.dataset || 'dragging' in box.dataset
-      anchor.toggleAttribute('data-hidden', busy)
-      if (busy) return
       const host = box.closest<HTMLElement>('.paper-view, .unified-note-view')
       const hostRect = host ? host.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
       const area = visibleBox(hostRect, window.innerWidth, window.innerHeight)
+      const boxRect = box.getBoundingClientRect()
+      const busy = 'turning' in box.dataset || 'dragging' in box.dataset
+      const hidden = busy || !boxIsSeen(box, host, boxRect, area)
+      anchor.toggleAttribute('data-hidden', hidden)
+      if (hidden) return
       const view: ScreenBox = { x: area.x + EDGE, y: area.y + EDGE, w: Math.max(0, area.w - EDGE * 2), h: Math.max(0, area.h - EDGE * 2) }
       const handle = placeRotateHandle(box, view)
       const bar = anchor.getBoundingClientRect()
       const grip = box.querySelector<HTMLElement>('.lw-selection-scale')?.getBoundingClientRect()
-      const placed = placeFloatingBar(toBox(box.getBoundingClientRect()), { w: bar.width, h: bar.height }, view, {
+      const placed = placeFloatingBar(toBox(boxRect), { w: bar.width, h: bar.height }, view, {
         avoid: handle ? [handle] : [],
         reach: grip ? grip.width / 2 : 14,
       })
@@ -103,6 +124,11 @@ export function SelectionBar({ box, children }: { box: HTMLElement | null; child
       sheet.observe(plane, { attributes: true, attributeFilter: ['style', 'class'] })
       observers.push(sheet)
     }
+    // Tabs, panes and views that hide the box without moving it are caught by the intersection and a slow check.
+    const seen = new IntersectionObserver(schedule, { threshold: [0, 0.01, 1] })
+    seen.observe(box)
+    observers.push(seen)
+    const poll = window.setInterval(() => { if (!document.hidden) schedule() }, 400)
     const sizes = new ResizeObserver(schedule)
     sizes.observe(box)
     sizes.observe(anchor)
@@ -112,6 +138,7 @@ export function SelectionBar({ box, children }: { box: HTMLElement | null; child
     window.visualViewport?.addEventListener('resize', schedule)
     return () => {
       if (frame) cancelAnimationFrame(frame)
+      window.clearInterval(poll)
       for (const observer of observers) observer.disconnect()
       document.removeEventListener('scroll', schedule, { capture: true })
       window.removeEventListener('resize', schedule)

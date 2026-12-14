@@ -10723,6 +10723,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const openAngleEditor = () => {
     const indexes = actionableSelection()
     const session = indexes.length ? inkTurnSessionFor(indexes) : null
+    angleDoneRef.current = false
     setAngleEdit(String(session ? shownTurnAngle(session.total) : 0))
   }
 
@@ -10738,14 +10739,29 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     event.stopPropagation()
   }
 
+  /** The typed angle is applied once: Enter or a click elsewhere. Empty or invalid input leaves the selection alone. */
+  const angleDoneRef = useRef(false)
+  const commitAngleEdit = (cancel: boolean) => {
+    if (angleDoneRef.current) return
+    angleDoneRef.current = true
+    const text = (angleEdit ?? '').trim().replace(',', '.')
+    const value = text === '' ? Number.NaN : Number(text)
+    setAngleEdit(null)
+    if (cancel || !Number.isFinite(value)) return
+    const indexes = actionableSelection()
+    const session = indexes.length ? inkTurnSessionFor(indexes) : null
+    const typed = Math.round(value * 10) / 10
+    // The same angle again is no edit (and no undo step).
+    if (session && shownTurnAngle(session.total) === shownTurnAngle(typed)) return
+    turnSelectedInkTo(typed)
+  }
+
   const angleEditorKey = (event: { key: string; preventDefault: () => void; stopPropagation: () => void }) => {
     event.stopPropagation()
-    if (event.key === 'Escape') { event.preventDefault(); setAngleEdit(null); keepBoardKeys() }
+    if (event.key === 'Escape') { event.preventDefault(); commitAngleEdit(true); keepBoardKeys(); return }
     if (event.key !== 'Enter') return
     event.preventDefault()
-    const value = Number(angleEdit)
-    setAngleEdit(null)
-    if (Number.isFinite(value)) turnSelectedInkTo(Math.round(value))
+    commitAngleEdit(false)
     keepBoardKeys()
   }
 
@@ -13614,8 +13630,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   {angleEdit !== null && <input
                     className="lw-selection-angle-input"
                     type="number"
-                    step={1}
-                    inputMode="numeric"
+                    step={0.1}
+                    inputMode="decimal"
                     aria-label="Winkel in Grad"
                     value={angleEdit}
                     autoFocus
@@ -13623,7 +13639,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                     onChange={(event) => setAngleEdit(event.target.value)}
                     onPointerDown={(event) => event.stopPropagation()}
                     onKeyDown={angleEditorKey}
-                    onBlur={() => setAngleEdit(null)}
+                    onBlur={() => commitAngleEdit(false)}
                   />}
                 </div>
                 <output className="lw-selection-angle" aria-hidden="true" />

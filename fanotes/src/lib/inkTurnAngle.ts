@@ -51,12 +51,14 @@ export const followPointerAngle = (total: number, previous: number, next: number
   return total + step
 }
 
-/** An angle shown to the user: -180..180, whole degrees. */
+/** An angle shown to the user: -180..180, to one decimal. */
 export const shownTurnAngle = (angle: number) => {
   let value = angle % 360
   if (value > 180) value -= 360
   if (value <= -180) value += 360
-  return whole(value)
+  // One decimal: a dragged angle is whole, a typed one may be 22.5.
+  const tenth = Math.round(value * 10) / 10
+  return Object.is(tenth, -0) ? 0 : tenth
 }
 
 /** True when two angles are the same orientation. */
