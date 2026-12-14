@@ -175,10 +175,10 @@ try {
   const closed = (pts) => [...pts, pts[0]]
   const arcPts = (cx, cy, r, a0, n = 8) => Array.from({ length: n + 1 }, (_, i) => [cx + r * Math.cos(a0 + i * Math.PI / 2 / n), cy + r * Math.sin(a0 + i * Math.PI / 2 / n)])
   const outlines = [
-    { name: 'triangle', at: [30, 130], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, 0], [S, S], [0, S]]) },
-    { name: 'star', at: [300, 130], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
-    { name: 'box', at: [30, 400], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
-    { name: 'wedge', at: [300, 440], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.4 * S, 0], [1.4 * S, 0.3 * S]]) },
+    { name: 'triangle', at: [30, 200], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, 0], [S, S], [0, S]]) },
+    { name: 'star', at: [300, 200], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
+    { name: 'box', at: [30, 470], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
+    { name: 'wedge', at: [300, 510], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.4 * S, 0], [1.4 * S, 0.3 * S]]) },
   ]
   const densify = (pts, step = 4) => {
     const out = []
@@ -220,6 +220,7 @@ try {
     for (const shape of outlines) {
       const seed = { x: origin.x + shape.at[0] + shape.seed[0], y: origin.y + shape.at[1] + shape.seed[1] }
       await tap(seed)
+      await sleep(400)
       const xs = shape.pts.map((q) => q[0]), ys = shape.pts.map((q) => q[1])
       const clip = { x: origin.x + shape.at[0] + Math.min(...xs) - 14, y: origin.y + shape.at[1] + Math.min(...ys) - 14, width: Math.max(...xs) - Math.min(...xs) + 28, height: Math.max(...ys) - Math.min(...ys) + 28 }
       const measured = await shotShape(shape.name, clip, shots && zoom === 1 ? `fill-${shape.name}` : '')
@@ -263,8 +264,10 @@ try {
   // Hover: a plain dot.
   const clip = { x: anchor.x - 30, y: anchor.y - 30, width: 60, height: 60 }
   const emptyShot = await analyse(await page.screenshot({ clip }), 'red')
+  await hover({ x: anchor.x - 6, y: anchor.y - 6 })
+  await sleep(150)
   await hover(anchor)
-  await sleep(250)
+  await sleep(400)
   const hoverShot = await analyse(await page.screenshot({ clip }), 'red')
   check('hovering shows a dot of the laser colour', hoverShot.red > emptyShot.red + 40, JSON.stringify({ emptyShot, hoverShot }))
   const dotInfo = await page.evaluate(() => { const d = document.querySelector('.lw-laser-dot'); if (!d) return null; const r = d.getBoundingClientRect(); return { w: r.width, h: r.height } })
@@ -331,9 +334,19 @@ try {
     await hover(a); await down(a)
     for (let k = 1; k <= 20; k += 1) await move({ x: a.x + k * 5, y: a.y })
     await sleep(1600)
-    const held = (await analyse(await page.screenshot({ clip: box }), 'red')).red
+    // Read the trail layer itself: a screenshot while the pen is down can blur the window, which ends the stroke.
+    const layerRed = () => page.evaluate((b) => {
+      const c = document.querySelector('.lw-laser-layer'); if (!c) return 0
+      const ratio = c.width / c.clientWidth
+      const px = c.getContext('2d').getImageData(Math.round(b.x * ratio), Math.round(b.y * ratio), Math.round(b.width * ratio), Math.round(b.height * ratio)).data
+      let n = 0
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200 && px[i] > 200 && px[i + 1] < 120) n += 1
+      return n
+    }, box)
+    const held = await layerRed()
     for (let k = 1; k <= 20; k += 1) await move({ x: a.x + 100 + k * 5, y: a.y + 20 })
-    const grown = (await analyse(await page.screenshot({ clip: box }), 'red')).red
+    await sleep(100)
+    const grown = await layerRed()
     await up({ x: a.x + 200, y: a.y + 20 })
     check('a held pen keeps its line while standing still for 1.6 s', held > 300, String(held))
     check('and goes on drawing afterwards', grown > held * 1.3, `${held} -> ${grown}`)
