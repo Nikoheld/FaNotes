@@ -173,6 +173,10 @@ fs.writeFileSync(bin, `#!/bin/bash
 echo "$* | hint=\${ELECTRON_OZONE_PLATFORM_HINT:-} applied=\${FANOTES_DISPLAY_APPLIED:-}" >> "$LOG"
 printf '%s\\x1f' "$@" >> "$LOG.args"; echo >> "$LOG.args"
 dir="\${FANOTES_CONFIG_DIR}"
+case " $* " in
+  *" --mcp "*) tr 'a-z' 'A-Z'; exit 0 ;;
+  *" --search "*) exit 3 ;;
+esac
 if [[ " $* " == *" --ozone-platform=wayland "* ]]; then
   case "\${FAKE_WAYLAND:-ok}" in
     ok) rm -f "$FANOTES_TRIAL_FILE" ;;
@@ -191,7 +195,7 @@ fs.writeFileSync(launcher, preflight.linuxPackageLauncher(JSON.stringify(bin)), 
 const procRoot = path.join(scratch, 'procroot')
 fs.mkdirSync(path.join(procRoot, 'bus', 'input'), { recursive: true })
 const trialFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => /^display-trial/u.test(name)) : [])
-const run = (env, args = [], { pen = false, wait = false } = {}) => {
+const run = (env, args = [], { pen = false, wait = false, input = undefined } = {}) => {
   const dir = path.join(scratch, `cfg-${run.count += 1}`)
   const stateDir = env.STATE_DIR ?? dir
   fs.writeFileSync(path.join(procRoot, 'bus', 'input', 'devices'), pen ? 'N: Name="Wacom Intuos Pro M Pen"\n' : 'N: Name="Power Button"\n')
@@ -201,9 +205,10 @@ const run = (env, args = [], { pen = false, wait = false } = {}) => {
     env: { PATH: process.env.PATH, FANOTES_TEST_RUN: '1', HOME: scratch, FANOTES_CONFIG_DIR: stateDir, FANOTES_PROC_ROOT: procRoot, LOG: log, ...rest },
     encoding: 'utf8',
     timeout: 20_000,
+    input,
   })
   const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []
-  return { status: done.status, stderr: done.stderr, lines, stateDir }
+  return { status: done.status, stdout: done.stdout, stderr: done.stderr, lines, stateDir }
 }
 run.count = 0
 // The launcher reads /proc through FANOTES_PROC_ROOT only for the sandbox check; the pen list uses it too.
@@ -356,6 +361,41 @@ assert.equal(trialFiles(r.stateDir).length, 0)
     assert.equal(starts.at(-1)[0].startsWith('--ozone-platform='), true)
   }
 }
+// Starts without a window take no part in the Wayland trial (Hyprland, no pen: the case that would start Wayland)
+{
+  const HYPR_ENV = { WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }
+  // `FaNotes --mcp` is a stdio server: stdin and stdout reach the app, and the app is started as before (X11 flags)
+  let w = run(HYPR_ENV, ['--mcp'], { input: '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n' })
+  assert.equal(w.status, 0, w.stderr)
+  assert.equal(w.stdout, '{"JSONRPC":"2.0","ID":1,"METHOD":"INITIALIZE"}\n', 'the MCP request reaches the app through the launcher and the answer comes back')
+  assert.match(w.lines[0], /^--ozone-platform=x11 --ozone-platform-hint=x11 --mcp \|/u)
+  assert.equal(trialFiles(w.stateDir).length, 0)
+  // a search without a match ends with its own exit code, once, and is no failed display start
+  for (const args of [['--search', 'nothing'], ['--search=nothing', '--json']]) {
+    w = run(HYPR_ENV, args.includes('--search') ? args : ['--search', 'x'])
+    assert.equal(w.status, 3, 'the exit code of the search is the exit code of the launcher')
+    assert.equal(w.lines.length, 1, 'the search runs once')
+    assert.equal(fs.existsSync(path.join(w.stateDir, 'display-failed')), false)
+    assert.equal(trialFiles(w.stateDir).length, 0)
+  }
+  for (const flag of ['--background-update', '--os-search-service', '--fanotes-self-test']) {
+    w = run(HYPR_ENV, [flag])
+    assert.equal(w.lines.length, 1, `${flag} runs once`)
+    assert.match(w.lines[0], /^--ozone-platform=x11 /u, `${flag} keeps the start from before native Wayland`)
+    assert.equal(trialFiles(w.stateDir).length, 0)
+  }
+  // together with --ozone-platform=headless it stays headless
+  w = run(HYPR_ENV, ['--background-update', '--ozone-platform=headless'])
+  assert.deepEqual(w.lines, ['--background-update --ozone-platform=headless | hint= applied='])
+  for (const argv of [['x', '--mcp'], ['x', '--search=a'], ['x', '--background-update'], ['x', '--os-search-service'], ['x', '--fanotes-self-test']]) {
+    assert.deepEqual(resolve({ env: HYPR, argv }), { platform: 'x11', source: 'windowless', reason: 'windowless' })
+  }
+  assert.equal(mode.isWindowlessStart(['a.md', '--search']), true)
+  assert.equal(mode.isWindowlessStart(['a.md', '--searching']), false)
+}
+// The generated launcher carries no carriage return
+assert.equal(fs.readFileSync(path.join(root, 'packaging', 'fanotes-launcher.sh'), 'utf8').includes('\r'), false, 'a raw CR byte breaks bash')
+assert.equal(preflight.linuxPackageLauncher('"x"').includes('\r'), false)
 // An unwritable profile never blocks a start
 r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: '/proc/nonexistent/FaNotes' })
 assert.equal(r.status, 0, r.stderr)

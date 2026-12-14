@@ -19,6 +19,12 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
+// Starts that never open a window (the top of main.cjs answers them and exits): a stdio MCP server, the system-search
+// command line, the background updater, the install self test. They take no part in the Wayland trial: no trial file, no
+// background child (stdin must reach the process), and an exit code of their own is no failed display start.
+const WINDOWLESS_SWITCHES = Object.freeze(['--mcp', '--background-update', '--search', '--os-search-service', '--fanotes-self-test'])
+const isWindowlessStart = (argv = []) => argv.some((arg) => typeof arg === 'string' && (WINDOWLESS_SWITCHES.includes(arg) || arg.startsWith('--search=')))
+
 const MODES = Object.freeze(['auto', 'x11', 'wayland'])
 // One trial file per start (display-trial.<pid of the launcher>): starts at the same time (three .md files opened at once)
 // never remove or overwrite each other's trial. Only the instance that holds the single-instance lock confirms or fails it.
@@ -91,6 +97,7 @@ function readPenPresent(readFile = fs.readFileSync) {
  */
 function resolveDisplayMode({ platform = process.platform, env = {}, argv = [], preference = null, penPresent = false, failed = false } = {}) {
   if (platform !== 'linux') return { platform: null, source: 'platform', reason: 'not-linux' }
+  if (isWindowlessStart(argv.slice(1)) && cliPlatform(argv) !== 'headless') return { platform: 'x11', source: 'windowless', reason: 'windowless' }
   const explicit = cliPlatform(argv)
   if (explicit === 'headless') return { platform: 'headless', source: 'cli', reason: 'headless' }
   if (explicit === 'x11' || explicit === 'wayland') {
@@ -282,13 +289,16 @@ fanotes_hyprland() { [[ -n "\${HYPRLAND_INSTANCE_SIGNATURE:-}" || "\${XDG_CURREN
 fanotes_pen_present() { grep -i '^N: Name=' "\${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null | grep -iE '${PEN_DEVICE_PATTERN}' | grep -ivE '${NOT_A_PEN_PATTERN}' | grep -q .; }
 fanotes_state_word() { local f="$fanotes_state_dir/$1"; [[ -f "$f" && ! -L "$f" ]] && head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\\r'; }
 fanotes_pick_display() {
-  local arg want="" setting trial pid at now from_env=0
+  local arg want="" setting trial pid at now from_env=0 windowless=0
   for arg in "$@"; do
     case "$arg" in
+      ${WINDOWLESS_SWITCHES.join('|')}|--search=*) windowless=1 ;;
       --ozone-platform=headless|--ozone-platform-hint=headless) echo headless; return ;;
       --ozone-platform=x11|--ozone-platform=wayland) echo cli; return ;;
     esac
   done
+  # No window, no trial: exactly the start from before native Wayland existed.
+  if [[ "$windowless" == 1 ]]; then echo x11; return; fi
   if [[ -z "\${WAYLAND_DISPLAY:-}" ]]; then echo x11; return; fi
   want="\${FANOTES_OZONE_PLATFORM:-}"
   [[ "$want" == wayland ]] && from_env=1
@@ -309,7 +319,7 @@ fanotes_pick_display() {
       now="$(date +%s)"
       for f in "$fanotes_state_dir"/display-trial.*; do
         [[ -f "$f" && ! -L "$f" ]] || continue
-        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
+        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\\r')"
         read -r _ pid at <<<"$trial"
         [[ "$pid" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] || { rm -f "$f" 2>/dev/null; continue; }
         if kill -0 "$pid" 2>/dev/null; then
@@ -333,7 +343,7 @@ case "$fanotes_display" in
     if mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "wayland $$ $(date +%s)" > "$fanotes_trial_file" 2>/dev/null; then
       fanotes_rc=0
       export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1 FANOTES_TRIAL_FILE="$fanotes_trial_file"
-      ${binary} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@" &
+      ${binary} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@" <&0 &
       fanotes_child=$!
       trap 'kill -TERM "$fanotes_child" 2>/dev/null' TERM INT HUP
       while true; do
@@ -379,6 +389,8 @@ module.exports = {
   displayLaunchPlan,
   hasWaylandSession,
   isHyprlandSession,
+  isWindowlessStart,
+  WINDOWLESS_SWITCHES,
   launcherScript,
   markWaylandFailed,
   normalizeMode,

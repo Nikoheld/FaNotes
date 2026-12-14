@@ -320,6 +320,9 @@ function failWaylandTrial(reason) {
     // The launcher is still waiting for this process and still has the trial file: it notes the failure and starts X11 itself
     // (from the AppImage's own mount, which this process's execPath may no longer be once the launcher is gone).
     app.exit(displayMode.WAYLAND_GAVE_UP_EXIT)
+    // A start that gives up early (a GPU process lost at 1 s) can still be busy loading its window: app.exit alone left
+    // such a process running in a real AppImage. Leave for certain.
+    setTimeout(() => process.exit(displayMode.WAYLAND_GAVE_UP_EXIT), 1500)
     return
   }
   displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
@@ -327,6 +330,7 @@ function failWaylandTrial(reason) {
   const appImage = typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
   app.relaunch(appImage ? { execPath: appImage, args: relaunchArgsFor('x11') } : { args: relaunchArgsFor('x11') })
   app.exit(0)
+  setTimeout(() => process.exit(0), 1500)
 }
 /**
  * Asks Hyprland for the focused monitor's scale without blocking startup (async, after `ready`),

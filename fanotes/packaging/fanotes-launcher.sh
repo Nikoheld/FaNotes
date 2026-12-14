@@ -7,13 +7,16 @@ fanotes_hyprland() { [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${XDG_CURRENT_
 fanotes_pen_present() { grep -i '^N: Name=' "${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null | grep -iE 'wacom|stylus|\bpen\b|digitizer|xp-?pen|huion|gaomon|veikk|ugee|n-?trig|cintiq|intuos|tablet' | grep -ivE 'touchpad|trackpad|keyboard|mouse|consumer control|system control|power button|video bus|speaker|headphone|webcam|camera|tablet[ _-]?mode|mode switch|switch|lid' | grep -q .; }
 fanotes_state_word() { local f="$fanotes_state_dir/$1"; [[ -f "$f" && ! -L "$f" ]] && head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\r'; }
 fanotes_pick_display() {
-  local arg want="" setting trial pid at now from_env=0
+  local arg want="" setting trial pid at now from_env=0 windowless=0
   for arg in "$@"; do
     case "$arg" in
+      --mcp|--background-update|--search|--os-search-service|--fanotes-self-test|--search=*) windowless=1 ;;
       --ozone-platform=headless|--ozone-platform-hint=headless) echo headless; return ;;
       --ozone-platform=x11|--ozone-platform=wayland) echo cli; return ;;
     esac
   done
+  # No window, no trial: exactly the start from before native Wayland existed.
+  if [[ "$windowless" == 1 ]]; then echo x11; return; fi
   if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then echo x11; return; fi
   want="${FANOTES_OZONE_PLATFORM:-}"
   [[ "$want" == wayland ]] && from_env=1
@@ -34,7 +37,7 @@ fanotes_pick_display() {
       now="$(date +%s)"
       for f in "$fanotes_state_dir"/display-trial.*; do
         [[ -f "$f" && ! -L "$f" ]] || continue
-        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '')"
+        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
         read -r _ pid at <<<"$trial"
         [[ "$pid" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] || { rm -f "$f" 2>/dev/null; continue; }
         if kill -0 "$pid" 2>/dev/null; then
@@ -58,7 +61,7 @@ case "$fanotes_display" in
     if mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "wayland $$ $(date +%s)" > "$fanotes_trial_file" 2>/dev/null; then
       fanotes_rc=0
       export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1 FANOTES_TRIAL_FILE="$fanotes_trial_file"
-      "/opt/fanotes/fanotes" --ozone-platform=wayland --ozone-platform-hint=wayland ${extra_args[@]+"${extra_args[@]}"} "$@" &
+      "/opt/fanotes/fanotes" --ozone-platform=wayland --ozone-platform-hint=wayland ${extra_args[@]+"${extra_args[@]}"} "$@" <&0 &
       fanotes_child=$!
       trap 'kill -TERM "$fanotes_child" 2>/dev/null' TERM INT HUP
       while true; do
