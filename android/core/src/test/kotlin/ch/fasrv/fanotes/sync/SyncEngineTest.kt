@@ -1636,6 +1636,75 @@ class SyncEngineTest {
         }
     }
 
+    /** A push, a widget or a job starts the app's process: it knows the account but sends nothing until it is asked to. */
+    @Test
+    fun aQuietStartKnowsTheAccountAndSyncsOnlyWhenAsked() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Phone")
+        val quiet = engine(SyncApi(server), host, "Phone")
+        try {
+            first.registerAndSettle("ada@example.com", "correct horse")
+            first.close()
+            val before = server.callCount()
+            quiet.start(syncNow = false)
+            delay(400)
+            assertTrue(quiet.state.value.account != null, "the account is known")
+            assertEquals(before, server.callCount(), "no request")
+            // The notes job asks for a cycle; the timer stays off.
+            quiet.syncNow("background")
+            val afterJob = server.callCount()
+            assertTrue(afterJob > before)
+            delay(400)
+            assertEquals(afterJob, server.callCount())
+            assertEquals(1L, quiet.completedCycles())
+        } finally {
+            quiet.close()
+        }
+    }
+
+    @Test
+    fun theAppComingToTheFrontAfterAQuietStartSyncsAtOnce() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Phone")
+        val quiet = engine(SyncApi(server), host, "Phone")
+        try {
+            first.registerAndSettle("ada@example.com", "correct horse")
+            first.close()
+            quiet.start(syncNow = false)
+            quiet.resumeAutomaticSync()
+            withTimeout(10_000) { while (quiet.completedCycles() == 0L) delay(20) }
+        } finally {
+            quiet.close()
+        }
+    }
+
+    /** A cold start from the launcher: the screen appears while the session is still being read. */
+    @Test
+    fun comingToTheFrontWhileAQuietStartLoadsTheSessionStillSyncsAtOnce() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Phone")
+        lateinit var quiet: SyncEngine
+        val slow = object : SyncHost by host {
+            override suspend fun readSecrets(): String? {
+                quiet.resumeAutomaticSync()
+                delay(200)
+                return host.readSecrets()
+            }
+        }
+        quiet = engine(SyncApi(server), slow, "Phone")
+        try {
+            first.registerAndSettle("ada@example.com", "correct horse")
+            first.close()
+            quiet.start(syncNow = false)
+            withTimeout(10_000) { while (quiet.completedCycles() == 0L) delay(20) }
+        } finally {
+            quiet.close()
+        }
+    }
+
     @Test
     fun aBackgroundJobLoadsTheStoredSessionOnceAndNeverInventsOne() = runBlocking {
         val server = MemorySyncServer()
@@ -4434,7 +4503,7 @@ class SyncEngineTest {
         }
     }
 
-    private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {
+    private fun engine(api: SyncApi, host: SyncHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)
         return engine

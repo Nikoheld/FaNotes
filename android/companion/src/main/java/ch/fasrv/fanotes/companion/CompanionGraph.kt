@@ -143,6 +143,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -322,21 +323,32 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
     }
 
-    /** Edits a killed process left in working copies go into their archives; then due packs run every few seconds. */
+    /**
+     * Edits a killed process left in working copies go into their archives; then due packs run every few seconds while the
+     * app is open and for [UPKEEP_AFTER_LEAVING_MS] after it was left (longer than any pack waits). In a process that only
+     * runs for a push, a widget or a job nothing can be edited, so no timer runs there.
+     */
     fun startFanoteUpkeep() {
         scope.launch {
             runCatching { fanoteWorkspace.recover() }
             launch {
+                foreground.first { it }
                 kotlinx.coroutines.delay(20_000)
                 while (true) {
+                    foreground.first { it }
                     runFanoteRollout()
                     // Notes left open in an editor are tried again in a few minutes, not at the next hourly round.
                     kotlinx.coroutines.delay(if (fanoteRolloutStatus.value.retrySoon()) 5L * 60_000L else 60L * 60_000L)
                 }
             }
             while (true) {
-                kotlinx.coroutines.delay(5_000)
-                packDueFanotes()
+                foreground.first { it }
+                var leftFor = 0L
+                while (leftFor < UPKEEP_AFTER_LEAVING_MS) {
+                    kotlinx.coroutines.delay(UPKEEP_STEP_MS)
+                    packDueFanotes()
+                    leftFor = if (foreground.value) 0L else leftFor + UPKEEP_STEP_MS
+                }
             }
         }
     }
@@ -466,6 +478,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** True once the cached snapshot was read (or found missing). Until then screens show placeholders. */
     val snapshotReady = MutableStateFlow(false)
+    private val foreground = MutableStateFlow(false)
 
     /*
      * School connections. The registry lists them; each has a SchoolSession keyed by its storage
@@ -779,8 +792,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     fun backgroundRefresh(): BackgroundMode = backgroundMode(context)
-    fun setBackgroundRefresh(mode: BackgroundMode) = setBackgroundMode(context, mode)
-    fun backgroundCheckMinutesNow(): Long = backgroundCheckMinutes(backgroundMode(context), pushReady(context))
+    fun setBackgroundRefresh(mode: BackgroundMode) {
+        setBackgroundMode(context, mode)
+        if (engine.state.value.account != null) runCatching { NotesSyncWork.schedule(context) }
+    }
+    fun backgroundCheckMinutesNow(): Long = backgroundCheckMinutes(backgroundMode(context), pushTrusted(context))
     fun pushReadyNow(): Boolean = pushReady(context)
 
     /** This install's push key, made once. Pushes carry their notices sealed with it (openPushPayload). */
@@ -795,10 +811,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      * ids keep it from showing them twice.
      */
     suspend fun showPushedChanges(route: String?, json: String) {
-        awaitBoot()
-        val all = sessions().ifEmpty { listOf(current()) }.filter { it.connection.provider == SchoolProvider.SCHULNETZ }
-        val target = all.firstOrNull { !route.isNullOrBlank() && it.routeKey() == route } ?: all.singleOrNull() ?: return
+        // Not after [awaitBoot]: that opens the FaNotes account and its list of notes, which a notice does not need. Only
+        // with several connections may the account be needed to tell which one the push is for.
+        val target = pushTarget(route) ?: run { awaitBoot(); pushTarget(route) } ?: return
+        // The saved school data is needed only to hide a new grade and to set up the list of known grades.
+        if (target.notifySettings().guessGrades || !gradeLedgerFile(context, target.slot).isFile) snapshotReady.first { it }
         target.showPushedChanges(json)
+    }
+
+    private suspend fun pushTarget(route: String?): SchoolSession? {
+        val all = sessions().ifEmpty { listOf(current()) }.filter { it.connection.provider == SchoolProvider.SCHULNETZ }
+        return all.singleOrNull() ?: all.firstOrNull { !route.isNullOrBlank() && it.routeKey() == route }
     }
 
     /** True while a foreground sync runs: the screens show "Aktualisiere…", never a blocking loader. */
@@ -1134,20 +1157,23 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun lastPushAt(): Long = prefs.getLong(LAST_PUSH_PREF, 0L)
 
     /** True between the activity's onStart and onStop. Read by [boot] so it does not pause sync on screen. */
-    @Volatile
-    var inForeground: Boolean = false
+    var inForeground: Boolean
+        get() = foreground.value
+        set(value) { foreground.value = value }
 
     /** Start the saved FaNotes session before any push registration or fetch. */
     suspend fun boot() {
         try {
-            engine.start()
+            // A process started for a push, a widget or a job loads the account but does not sync the notes.
+            engine.start(syncNow = inForeground)
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             schulnetzLog.error(error)
         } finally {
             // Only a backgrounded app keeps automatic sync paused. On a cold start the activity's
             // onStart can run before boot finishes; pausing then would leave sync off while the app is open.
-            if (!inForeground) engine.pauseAutomaticSync()
+            // The app may also have come to the front while the engine was starting paused.
+            if (!inForeground) engine.pauseAutomaticSync() else engine.resumeAutomaticSyncIfPaused()
             if (!booted.isCompleted) booted.complete(Unit)
         }
         configurePushDelivery(context)
@@ -1308,6 +1334,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val GRADE_BOOK_PATH = ".fanotes/schulnetz/grade-book.json"
         const val COLORS_PATH = ".fanotes/schulnetz/colors.json"
         const val DESK_PATH = ".fanotes/schulnetz/desk.json"
+        /** How often due `.fanote` packs are looked for, and for how long after the app was left (a pack waits at most a minute after the last edit). */
+        internal const val UPKEEP_STEP_MS = 5_000L
+        internal const val UPKEEP_AFTER_LEAVING_MS = 120_000L
         const val HIDDEN_PATH = ".fanotes/schulnetz/hidden-lessons.json"
         const val PLANNED_PATH = ".fanotes/schulnetz/planned-absences.json"
         const val SNAPSHOT_VAULT_PATH = ".fanotes/schulnetz/snapshot.json"

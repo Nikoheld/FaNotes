@@ -40,9 +40,9 @@ class RefreshPolicyTest {
 
     @Test
     fun theBackgroundCheckIsRareAndNeverBelowWorkManagersMinimum() {
-        assertEquals(60L, backgroundCheckMinutes(BackgroundMode.NORMAL, pushReady = true))
+        assertEquals(240L, backgroundCheckMinutes(BackgroundMode.NORMAL, pushReady = true))
         assertEquals(30L, backgroundCheckMinutes(BackgroundMode.NORMAL, pushReady = false))
-        assertEquals(240L, backgroundCheckMinutes(BackgroundMode.SAVER, pushReady = true))
+        assertEquals(480L, backgroundCheckMinutes(BackgroundMode.SAVER, pushReady = true))
         assertEquals(120L, backgroundCheckMinutes(BackgroundMode.SAVER, pushReady = false))
         for (mode in BackgroundMode.entries) for (push in listOf(true, false)) {
             val minutes = backgroundCheckMinutes(mode, push)
@@ -50,8 +50,8 @@ class RefreshPolicyTest {
             val flex = backgroundFlexMinutes(minutes)
             assertTrue(flex in 5..minutes / 2, "$mode $push flex $flex")
         }
-        assertEquals(24, backgroundChecksPerDay(BackgroundMode.NORMAL, true))
-        assertEquals(6, backgroundChecksPerDay(BackgroundMode.SAVER, true))
+        assertEquals(6, backgroundChecksPerDay(BackgroundMode.NORMAL, true))
+        assertEquals(3, backgroundChecksPerDay(BackgroundMode.SAVER, true))
         // Normal is the default; an unknown stored value falls back to it.
         assertEquals(BackgroundMode.NORMAL, BackgroundMode.of(null))
         assertEquals(BackgroundMode.NORMAL, BackgroundMode.of("turbo"))

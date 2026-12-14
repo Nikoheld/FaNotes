@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.BackgroundMode
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -21,18 +22,32 @@ import java.util.concurrent.TimeUnit
 object NotesSyncWork {
     const val PERIODIC = "kanti-notes-sync"
 
-    /** The shortest period WorkManager allows. */
-    const val PERIOD_MINUTES = 15L
+    /**
+     * Hours between two runs. It was 15 minutes: up to 96 wake-ups a day, nearly all with nothing to do. This job only keeps
+     * the notes fresh for opening them without a network: opening the app syncs at once, and edits and added files go up
+     * right away when the app is left ([syncSoon]).
+     */
+    fun periodHours(mode: BackgroundMode): Long = if (mode == BackgroundMode.SAVER) 12L else 4L
 
-    fun request(): PeriodicWorkRequest = PeriodicWorkRequestBuilder<NotesSyncWorker>(PERIOD_MINUTES, TimeUnit.MINUTES)
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-        .build()
+    /** The flex window lets the system run it together with other jobs, so it seldom needs a wake-up of its own. */
+    fun request(mode: BackgroundMode = BackgroundMode.NORMAL): PeriodicWorkRequest =
+        PeriodicWorkRequestBuilder<NotesSyncWorker>(periodHours(mode), TimeUnit.HOURS, periodHours(mode) / 2, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
+            .build()
 
+    private const val ARMED_HOURS_PREF = "notes-sync-hours"
+
+    /** KEEP leaves a running schedule alone; UPDATE applies a new period (also to the 15-minute job of an older version). */
     fun schedule(context: Context) {
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request())
+        val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
+        val mode = backgroundMode(context)
+        val changed = prefs.getLong(ARMED_HOURS_PREF, 0L) != periodHours(mode)
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, if (changed) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, request(mode))
+        if (changed) prefs.edit().putLong(ARMED_HOURS_PREF, periodHours(mode)).apply()
     }
 
     fun cancel(context: Context) {
+        context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).edit().remove(ARMED_HOURS_PREF).apply()
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
         WorkManager.getInstance(context).cancelUniqueWork(CONTINUE)
         WorkManager.getInstance(context).cancelUniqueWork(UPLOAD_NOW)

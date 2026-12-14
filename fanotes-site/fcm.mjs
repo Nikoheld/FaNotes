@@ -88,6 +88,13 @@ export const fcmPriorityForChanges = (changes, now = new Date()) => {
 }
 
 /**
+ * A phone that was off or without a network gets a waiting push the moment it is back. School news is still news then, so
+ * Google keeps it for three days instead of six hours; the app drops notices about lessons that are over. A push that only
+ * carries commute alerts (a late train) is worth nothing the next day and keeps the short life.
+ */
+export const fcmKeepsForDays = (changes) => (Array.isArray(changes) ? changes : []).some((change) => change?.category && change.category !== 'commute')
+
+/**
  * Which school connection a push belongs to. A device can hold several connections, each with its
  * own server identity; the push names it by this key (a hash, so no account id travels through FCM).
  * The app computes the same key: android core `connectionRouteKey`.
@@ -148,7 +155,7 @@ export const fcmDataMessage = (token, event, options = {}) => {
         priority,
         // One collapse slot per connection: two connections' pushes while offline must not replace each other.
         collapse_key: `${options.probe === true ? 'kanti-probe' : (COLLAPSE_KEY[event] || 'kanti-sync')}${route ? `-${route}` : ''}`,
-        ttl: priority === 'HIGH' ? '21600s' : '3600s',
+        ttl: priority !== 'HIGH' ? '3600s' : options.keep === true ? '259200s' : '21600s',
       },
     },
   }

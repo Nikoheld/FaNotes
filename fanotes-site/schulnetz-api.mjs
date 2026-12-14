@@ -77,6 +77,7 @@ import {
   FCM_ACCOUNT_FILE,
   exchangeServiceAccount,
   fcmDataMessage,
+  fcmKeepsForDays,
   fcmPriorityForChanges,
   pushKeyBytes,
   sealPushChanges,
@@ -1111,7 +1112,7 @@ export const createSchulnetzRuntime = (options = {}) => {
           const bytes = pushKeyBytes(pushKey)
           if (bytes) sealed = sealPushChanges(bytes, changes)
         }
-        const result = await sendFcm(token, event, priority, { route: connectionRouteKey(accountId), ...(sealed?.sealed ? { sealed: sealed.sealed, more: sealed.more } : {}) })
+        const result = await sendFcm(token, event, priority, { route: connectionRouteKey(accountId), keep: event === 'sync' && fcmKeepsForDays(changes), ...(sealed?.sealed ? { sealed: sealed.sealed, more: sealed.more } : {}) })
         const status = Number(result?.status)
         results.push(Number.isInteger(status) && status >= 100 ? status : (result?.skipped ? 'skipped' : 'failed'))
         if (result?.drop) {
