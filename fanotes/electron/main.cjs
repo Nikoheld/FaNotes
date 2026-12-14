@@ -311,6 +311,16 @@ function confirmWaylandStart(why = '') {
   displayMode.confirmTrial(linuxDisplay.dir)
   if (why) console.info(`FaNotes: native Wayland start confirmed (${why}).`)
 }
+/**
+ * app.exit is not enough once the GPU process is gone: in a real AppImage the main thread hung in shutdown and the process
+ * kept a broken window. A detached helper ends it for certain if it is still there after a few seconds.
+ */
+function leaveForCertain(code) {
+  try {
+    require('node:child_process').spawn('sh', ['-c', `sleep 4; kill -KILL ${process.pid} 2>/dev/null`], { detached: true, stdio: 'ignore' }).unref()
+  } catch { /* the helper is a safety net only */ }
+  app.exit(code)
+}
 function failWaylandTrial(reason) {
   if (!waylandTrialOpen) return
   waylandTrialOpen = false
@@ -319,18 +329,15 @@ function failWaylandTrial(reason) {
   if (process.env.FANOTES_TRIAL_FILE) {
     // The launcher is still waiting for this process and still has the trial file: it notes the failure and starts X11 itself
     // (from the AppImage's own mount, which this process's execPath may no longer be once the launcher is gone).
-    app.exit(displayMode.WAYLAND_GAVE_UP_EXIT)
-    // A start that gives up early (a GPU process lost at 1 s) can still be busy loading its window: app.exit alone left
-    // such a process running in a real AppImage. Leave for certain.
-    setTimeout(() => process.exit(displayMode.WAYLAND_GAVE_UP_EXIT), 1500)
+    displayMode.markTrialGaveUp(linuxDisplay.dir)
+    leaveForCertain(displayMode.WAYLAND_GAVE_UP_EXIT)
     return
   }
   displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
   process.env.FANOTES_DISPLAY_APPLIED = '1'
   const appImage = typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
   app.relaunch(appImage ? { execPath: appImage, args: relaunchArgsFor('x11') } : { args: relaunchArgsFor('x11') })
-  app.exit(0)
-  setTimeout(() => process.exit(0), 1500)
+  leaveForCertain(0)
 }
 /**
  * Asks Hyprland for the focused monitor's scale without blocking startup (async, after `ready`),

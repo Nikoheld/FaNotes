@@ -227,6 +227,12 @@ function confirmTrial(dir, env = process.env, pid = process.pid) {
   if (file) removeQuietly(file)
 }
 
+/** The app gives up: the trial file says so, whatever exit code a hung shutdown ends up with (the launcher reads it). */
+function markTrialGaveUp(dir, env = process.env, pid = process.pid, now = Date.now()) {
+  const file = ownTrialFile(dir, env, pid)
+  return Boolean(file) && writeQuietly(file, `gaveup ${pid} ${Math.floor(now / 1000)}`)
+}
+
 function markWaylandFailed(dir, version = '1', now = Date.now(), env = process.env, pid = process.pid) {
   const file = ownTrialFile(dir, env, pid)
   if (file) removeQuietly(file)
@@ -353,8 +359,10 @@ case "$fanotes_display" in
       trap - TERM INT HUP
       if [[ -f "$fanotes_trial_file" ]]; then
         # The window never showed. A crash or abort means native Wayland does not work here: remember it and start again on X11.
+        fanotes_gaveup=0
+        grep -q '^gaveup' "$fanotes_trial_file" 2>/dev/null && fanotes_gaveup=1
         rm -f "$fanotes_trial_file"
-        if (( (fanotes_rc >= 1 && fanotes_rc <= 127) || fanotes_rc == 133 || fanotes_rc == 134 || fanotes_rc == 139 )); then
+        if [[ "$fanotes_gaveup" == 1 ]] || (( (fanotes_rc >= 1 && fanotes_rc <= 127) || fanotes_rc == 133 || fanotes_rc == 134 || fanotes_rc == 139 )); then
           echo "1 $(date +%s)" > "$fanotes_state_dir/display-failed" 2>/dev/null || true
           echo "FaNotes: the native Wayland start failed (exit $fanotes_rc); starting on X11. Set FANOTES_OZONE_PLATFORM=wayland to try again." >&2
           export ELECTRON_OZONE_PLATFORM_HINT=x11 FANOTES_DISPLAY_APPLIED=1
@@ -392,6 +400,7 @@ module.exports = {
   isWindowlessStart,
   WINDOWLESS_SWITCHES,
   launcherScript,
+  markTrialGaveUp,
   markWaylandFailed,
   normalizeMode,
   penPresentInProc,

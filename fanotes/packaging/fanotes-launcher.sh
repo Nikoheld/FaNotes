@@ -71,8 +71,10 @@ case "$fanotes_display" in
       trap - TERM INT HUP
       if [[ -f "$fanotes_trial_file" ]]; then
         # The window never showed. A crash or abort means native Wayland does not work here: remember it and start again on X11.
+        fanotes_gaveup=0
+        grep -q '^gaveup' "$fanotes_trial_file" 2>/dev/null && fanotes_gaveup=1
         rm -f "$fanotes_trial_file"
-        if (( (fanotes_rc >= 1 && fanotes_rc <= 127) || fanotes_rc == 133 || fanotes_rc == 134 || fanotes_rc == 139 )); then
+        if [[ "$fanotes_gaveup" == 1 ]] || (( (fanotes_rc >= 1 && fanotes_rc <= 127) || fanotes_rc == 133 || fanotes_rc == 134 || fanotes_rc == 139 )); then
           echo "1 $(date +%s)" > "$fanotes_state_dir/display-failed" 2>/dev/null || true
           echo "FaNotes: the native Wayland start failed (exit $fanotes_rc); starting on X11. Set FANOTES_OZONE_PLATFORM=wayland to try again." >&2
           export ELECTRON_OZONE_PLATFORM_HINT=x11 FANOTES_DISPLAY_APPLIED=1

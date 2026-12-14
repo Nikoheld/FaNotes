@@ -181,10 +181,12 @@ if [[ " $* " == *" --ozone-platform=wayland "* ]]; then
   case "\${FAKE_WAYLAND:-ok}" in
     ok) rm -f "$FANOTES_TRIAL_FILE" ;;
     gaveup) exit 75 ;;
+    gaveupkill) echo "gaveup $$ 1" > "$FANOTES_TRIAL_FILE"; exit 137 ;;
     slow) sleep 1; rm -f "$FANOTES_TRIAL_FILE" ;;
     abort) exit 134 ;;
     fail) exit 1 ;;
     sigterm) exit 143 ;;
+    sigkill) exit 137 ;;
     never) exit 0 ;;
   esac
 fi
@@ -299,6 +301,19 @@ assert.equal(r.lines.length, 2, 'Wayland once, X11 once: exactly one more start'
 assert.match(r.lines[1], /^--ozone-platform=x11 --ozone-platform-hint=x11 a\.fanote \| hint=x11 applied=1$/u)
 assert.equal(fs.existsSync(path.join(r.stateDir, 'display-failed')), true)
 assert.equal(trialFiles(r.stateDir).length, 0)
+// ... even when the shutdown hangs and a helper has to kill the process (exit 137): the trial file says it gave up
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'gaveupkill' })
+assert.equal(r.status, 0, r.stderr)
+assert.equal(r.lines.length, 2, 'Wayland once, X11 once')
+assert.equal(fs.existsSync(path.join(r.stateDir, 'display-failed')), true)
+// a plain SIGKILL without that note (the person, the OOM killer) is no display failure
+{
+  const killed = path.join(scratch, 'cfg-killed')
+  fs.writeFileSync(bin + '.k', '')
+  const out = run({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'sigkill', STATE_DIR: killed }, ['a.fanote'])
+  assert.equal(out.lines.length, 1)
+  assert.equal(fs.existsSync(path.join(killed, 'display-failed')), false)
+}
 // Three launchers at once (three .md files opened from a file manager): nobody counts anybody else's start as a failure
 {
   const shared = path.join(scratch, 'cfg-parallel')
@@ -415,7 +430,8 @@ const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf
 assert.match(mainSource, /confirmWaylandStart\(\)/u)
 assert.match(mainSource, /did-finish-load', \(\) => confirmWaylandStart/u, 'a page that loaded confirms the start without a mapped window')
 assert.match(mainSource, /BrowserWindow\.getAllWindows\(\)\.length > 0\) confirmWaylandStart/u, 'a window that exists is never restarted under the person')
-assert.match(mainSource, /app\.exit\(displayMode\.WAYLAND_GAVE_UP_EXIT\)/u, 'the launcher that waits starts X11')
+assert.match(mainSource, /leaveForCertain\(displayMode\.WAYLAND_GAVE_UP_EXIT\)/u, 'the launcher that waits starts X11')
+assert.match(mainSource, /kill -KILL \$\{process\.pid\}/u, 'a shutdown that hangs is ended by a helper')
 assert.match(mainSource, /FANOTES_TEST_WAYLAND_TRIAL/u, 'tests can force the fall back in a packaged build')
 assert.match(mainSource, /execPath: appImage/u, 'a start without the launcher restarts from the AppImage file, not from its mount')
 assert.match(mainSource, /startWaylandTrial\(\)/u)
