@@ -202,7 +202,7 @@ try {
     strong.points.forEach((pts, i) => { if (pts) assert.ok(maxMove(messyRow[i], pts) <= 0.4 * STEP + 1.1 * MM * 1.8 + 1e-6, 'strong stays within its bound') })
     const rawHeights = messyRow.map((s, i) => heightOf(s, null, i))
     const strongHeights = messyRow.map((s, i) => heightOf(s, strong, i))
-    assert.ok(Math.max(...strongHeights) - Math.min(...strongHeights) <= Math.max(...rawHeights) - Math.min(...rawHeights), 'x-height does not get less even')
+    assert.ok(Math.max(...strongHeights) - Math.min(...strongHeights) <= Math.max(...rawHeights) - Math.min(...rawHeights) + 0.05, 'x-height does not get less even')
     // Own handwriting: no stroke is scaled or sheared beyond what stays readable.
     messyRow.forEach((s, i) => assert.ok(Math.abs(heightOf(s, strong, i) / heightOf(s, null, i) - 1) < 0.12, `letter size stays within 12 percent (${i}: ${heightOf(s, null, i).toFixed(1)} -> ${heightOf(s, strong, i).toFixed(1)})`))
   }

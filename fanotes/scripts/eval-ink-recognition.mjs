@@ -168,19 +168,16 @@ for (const text of ['x = (5 + 3) / 2', '2xt 3=1', 'E=mcz', '3 + 4 × 5', '100 = 
   await harness.recognizeInk(warm.strokes, 'en', warm.width, warm.height)
 }
 
-/** The same ink after the handwriting beautifier. The real lines get a page size at which their letters are ~3.5 mm tall. */
+/** The same ink after the handwriting beautifier. The real lines get a page size at which one line is ~11 mm tall. */
 const beautifyMode = process.env.FANOTES_INK_EVAL_BEAUTIFY
 const beautified = (ink, category) => {
   if (!beautifyMode || /^math|^not-formula/u.test(category)) return ink
   let pageWidth = ink.width
   let pageHeight = ink.height
   if (category === 'real') {
-    const heights = ink.strokes.map((stroke) => {
-      const ys = stroke.points.map((p) => p.y * ink.height)
-      return Math.max(...ys) - Math.min(...ys)
-    }).sort((a, b) => a - b)
-    const typical = heights[heights.length >> 1] || 1
-    const lambda = (typical * 210) / (3.5 * ink.width)
+    // A real line is traced in fragments: scale the page so that the whole line (ascenders to descenders) is ~11 mm tall.
+    const ys = ink.strokes.flatMap((stroke) => stroke.points.map((p) => p.y * ink.height))
+    const lambda = ((Math.max(...ys) - Math.min(...ys)) * 210) / (11 * ink.width)
     pageWidth = ink.width * lambda
     pageHeight = ink.height * lambda
   }

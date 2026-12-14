@@ -165,7 +165,7 @@ const runOnce = () => {
   assert.ok(finishSlice.includes('shapeSnapAllowsLiveSample(shapeSnappedRef.current) && resolveInkFinishSample(native)'))
   assert.ok(board.includes('const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) && !draftingLockRef.current ? predicted : []'))
 
-  const downAt = board.indexOf('penDownRef.current = null\n    shapeLastMoveAtRef.current = performance.now()')
+  const downAt = board.indexOf('penDownRef.current = null\n    tidiedRawRef.current = null\n    shapeLastMoveAtRef.current = performance.now()')
   const downAppend = board.indexOf('appendPointerEvent(event.nativeEvent)', downAt)
   assert.ok(downAt > 0 && downAppend > downAt, 'the next pen-down clears the hold before its first sample')
 

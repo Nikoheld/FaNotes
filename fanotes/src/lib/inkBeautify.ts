@@ -117,7 +117,8 @@ export const smoothStrokePoints = (
   const n = points.length
   if (n < 6) return points.slice()
   const mm = pageWidth / A4_WIDTH_MM
-  const s = factor(strength)
+  // Strong smooths like medium; what it adds is the evening of baseline, slant and spacing (measured: more smoothing cost recognition).
+  const s = strength === 'strong' ? 1 : factor(strength)
   const xs = points.map((p) => p.x * pageWidth)
   const ys = points.map((p) => p.y * pageHeight)
   let length = 0
@@ -298,8 +299,9 @@ const evenOutRow = (
   medH: number,
   maxMove: number,
 ) => {
-  type Unit = { indexes: number[]; box: Box }
+  type Unit = { indexes: number[]; box: Box; followers: number[] }
   const boxOfIndexes = (indexes: number[]): Box => boxOf(indexes.flatMap((index) => current.get(index)!), W, H)
+  const editAll = (unit: Unit, fn: (x: number, y: number) => { x: number; y: number }) => editUnit([...unit.indexes, ...unit.followers], fn)
   const editUnit = (indexes: number[], fn: (x: number, y: number) => { x: number; y: number }) => {
     for (const index of indexes) {
       current.set(index, current.get(index)!.map((p) => {
@@ -332,7 +334,21 @@ const evenOutRow = (
     if (joinTo) {
       joinTo.indexes.push(e.index)
       joinTo.box = boxOfIndexes(joinTo.indexes)
-    } else units.push({ indexes: [e.index], box })
+    } else units.push({ indexes: [e.index], box, followers: [] })
+  }
+  // A dot, bar or accent follows the unit it sits over, in every step below.
+  const coreIndexes = new Set(core.map((e) => e.index))
+  const center = (box: Box) => (box.x0 + box.x1) / 2
+  for (const e of row) {
+    if (coreIndexes.has(e.index)) continue
+    const b = boxOfIndexes([e.index])
+    let best: Unit | null = null
+    let bestDist = Infinity
+    for (const unit of units) {
+      const d = Math.abs(center(unit.box) - center(b))
+      if (d < bestDist) { best = unit; bestDist = d }
+    }
+    if (best && bestDist <= 1.2 * medH) best.followers.push(e.index)
   }
   // A unit as wide as a whole word (joined writing) is moved as one piece and not evened out inside.
   const refresh = () => units.forEach((unit) => { unit.box = boxOfIndexes(unit.indexes) })
@@ -349,7 +365,7 @@ const evenOutRow = (
       // A descender (bottom well under the baseline) and a letter far off the line are left alone.
       if (-off > 0.3 * medH || Math.abs(off) > 0.35 * medH) return
       const dy = clamp(off * 0.8, -0.14 * medH, 0.14 * medH)
-      if (Math.abs(dy) > 1e-6) editUnit(unit.indexes, (x, y) => ({ x, y: y + dy }))
+      if (Math.abs(dy) > 1e-6) editAll(unit, (x, y) => ({ x, y: y + dy }))
     })
     refresh()
   }
@@ -362,14 +378,14 @@ const evenOutRow = (
     units.forEach((unit, i) => {
       const own = slants[i]
       if (own === null || unit.box.x1 - unit.box.x0 > 2.2 * medH) return
-      const k = clamp((target - own) * 0.75, -0.16, 0.16)
+      const k = clamp((target - own) * 0.75, -0.12, 0.12)
       if (Math.abs(k) < 1e-4) return
       const before = unit.box
-      editUnit(unit.indexes, (x, y) => ({ x: x + k * (before.y1 - y), y }))
+      editAll(unit, (x, y) => ({ x: x + k * (before.y1 - y), y }))
       // Keep the unit's centre where it was.
       const after = boxOfIndexes(unit.indexes)
       const shiftX = (before.x0 + before.x1) / 2 - (after.x0 + after.x1) / 2
-      if (Math.abs(shiftX) > 1e-6) editUnit(unit.indexes, (x, y) => ({ x: x + shiftX, y }))
+      if (Math.abs(shiftX) > 1e-6) editAll(unit, (x, y) => ({ x: x + shiftX, y }))
     })
     refresh()
   }
@@ -385,7 +401,7 @@ const evenOutRow = (
       let acc = 0
       const shifts = [0]
       gaps.forEach((g) => {
-        acc += clamp((target - g) * 0.6, -0.18 * medH, 0.18 * medH)
+        acc += clamp((target - g) * 0.6, -0.1 * medH, 0.1 * medH)
         shifts.push(acc)
       })
       const mean = shifts.reduce((a, b) => a + b, 0) / shifts.length
@@ -395,28 +411,14 @@ const evenOutRow = (
   }
   for (const unit of order) {
     const prev = word[word.length - 1]
-    if (prev && unit.box.x0 - prev.box.x1 > 0.6 * medH) closeWord()
+    // A gap this wide may be a word space: never touched.
+    if (prev && unit.box.x0 - prev.box.x1 > 0.3 * medH) closeWord()
     word.push(unit)
   }
   closeWord()
   if (shiftOf.size) {
-    const owner = new Map<number, Unit>()
-    for (const unit of units) for (const index of unit.indexes) owner.set(index, unit)
-    for (const e of row) {
-      let unit = owner.get(e.index)
-      if (!unit) {
-        // A dot, bar or accent follows the unit it sits over.
-        const b = boxOfIndexes([e.index])
-        const cx = (b.x0 + b.x1) / 2
-        let bestDist = Infinity
-        for (const candidate of units) {
-          const d = Math.abs(centerOf(candidate) - cx)
-          if (d < bestDist) { unit = candidate; bestDist = d }
-        }
-        if (bestDist > 1.2 * medH) continue
-      }
-      const dx = unit ? shiftOf.get(unit) : undefined
-      if (dx !== undefined && Math.abs(dx) > 1e-6) editUnit([e.index], (x, y) => ({ x: x + dx, y }))
+    for (const [unit, dx] of shiftOf) {
+      if (Math.abs(dx) > 1e-6) editAll(unit, (x, y) => ({ x: x + dx, y }))
     }
   }
 
@@ -511,14 +513,14 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
         const distance = target - baselineAtPivot
         if (target > 0 && Math.abs(distance) <= 0.25 * step * (0.6 + 0.4 * s)) shift = distance
       }
-      const scaleLimit = (strength === 'strong' ? 0.08 : 0.04 * s)
+      const scaleLimit = (strength === 'strong' ? 0.06 : 0.04 * s)
       const coreSet = new Set(core.map((e) => e.index))
       for (const e of row) {
         const pts = current.get(e.index)!
         const h = e.box.y1 - e.box.y0
         const ratio = h / medH
         let scale = 1
-        if (coreSet.has(e.index) && ratio >= 0.7 && ratio <= 1.4) scale = 1 + clamp((1 / ratio - 1) * (strength === 'strong' ? 0.7 : 0.4), -scaleLimit, scaleLimit)
+        if (coreSet.has(e.index) && ratio >= (strength === 'strong' ? 0.74 : 0.7) && ratio <= (strength === 'strong' ? 1.3 : 1.4)) scale = 1 + clamp((1 / ratio - 1) * (strength === 'strong' ? 0.6 : 0.4), -scaleLimit, scaleLimit)
         const anchorX = (e.box.x0 + e.box.x1) / 2
         const anchorY = e.box.y1
         // Anchor after rotation.
