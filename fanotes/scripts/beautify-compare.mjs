@@ -1,5 +1,7 @@
-// Pictures of handwriting: raw, subtle, medium, strong, one block per sample (SVG in $BEAUTIFY_COMPARE, default tmp).
-// Samples: the desktop text-to-handwriting engine with a messy hand (uneven baseline, size and slant per letter) and real IAM-OnDB lines.
+// Pictures and numbers of handwriting: raw, medium, strong, one block per sample, painted with the app's own stroke renderer
+// (lib/inkStrokePaint.ts in headless Chromium) into $BEAUTIFY_COMPARE/beautify-compare.png; the table gives the numbers for every level.
+// Samples: real handwriting from the fixtures (the IAM-OnDB line whole and in two halves; the ScaDS.AI lines are traced fragments of 2 to 6 points
+// per stroke, too coarse for this) and the desktop text-to-handwriting engine with a messy hand (labelled synthetic).
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -54,21 +56,32 @@ const messy = (ink, amount = 1) => {
   }
 }
 
+
+const readCases = () => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', 'ink-recognition-cases.json'), 'utf8'))
+const toInk = (real, strokes) => ({ width: real.sourceWidth, height: real.sourceHeight, strokes, real: true })
+const asStroke = (pts, index) => ({ id: `r${index}`, points: pts.map(([x, y], t) => ({ x, y, t: t * 8, pressure: 0.5 })) })
+/** The real IAM-OnDB line, or the part of it between two shares of its width. */
+const realIam = (from, to) => {
+  const real = readCases().find((c) => c.name.startsWith('iam'))
+  const strokes = real.strokes.filter((pts) => { const mid = pts.reduce((a, p) => a + p[0], 0) / pts.length; return mid >= from * 1 * Math.max(...real.strokes.flat().map((p) => p[0])) && mid <= to * Math.max(...real.strokes.flat().map((p) => p[0])) + 1e-9 })
+  // The halves are scaled like the whole line, so the letters have the same size in all three.
+  return { ...toInk(real, strokes.map(asStroke)), sizeFrom: real.strokes.map(asStroke) }
+}
+
 const samples = [
   { id: 'print', make: () => messy(harness.synthesizeCase('Das Haus am See ist schön', { connect: false, variation: 0.9, seed: 5, slant: 0.08, wave: 0.12, drift: 0.2 })) },
   { id: 'cursive', make: () => messy(harness.synthesizeCase('Wir fahren morgen nach Hause', { connect: true, variation: 0.9, seed: 9, slant: 0.2, wave: 0.1 }), 0.6) },
   { id: 'print-2', make: () => messy(harness.synthesizeCase('Montag Hausaufgaben lernen 45', { connect: false, variation: 0.8, seed: 13, slant: -0.05, wave: 0.18, drift: -0.3 })) },
-  { id: 'iam', make: () => {
-    const real = JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', 'ink-recognition-cases.json'), 'utf8')).find((c) => c.name.startsWith('iam'))
-    return { width: real.sourceWidth, height: real.sourceHeight, strokes: real.strokes.map((pts, index) => ({ id: `r${index}`, points: pts.map(([x, y], t) => ({ x, y, t: t * 8, pressure: 0.5 })) })), real: true }
-  } },
+  { id: 'iam (real)', make: () => realIam(0, 1) },
+  { id: 'iam right half (real)', make: () => realIam(0.5, 1) },
 ]
 
 const strengths = ['raw', 'subtle', 'medium', 'strong']
+const painted = ['raw', 'medium', 'strong']
 const med = (v) => { const a = [...v].sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0 }
 const mad = (v) => { const m = med(v); return 1.4826 * med(v.map((x) => Math.abs(x - m))) }
 /** How even a text is: baseline scatter (mm), x-height spread (%), slant spread (degrees), gap spread inside words (% of the letter height). */
-const evenness = (strokes, ink, mm) => {
+const evenness = (strokes, ink, mm, refCore = null) => {
   const items = strokes.map((s) => {
     const xs = s.points.map((p) => p.x * ink.width); const ys = s.points.map((p) => p.y * ink.height)
     let up = 0; const slants = []
@@ -81,7 +94,9 @@ const evenness = (strokes, ink, mm) => {
     return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), slant, stem: up }
   })
   const h = med(items.map((i) => i.y1 - i.y0))
-  const core = items.filter((i) => i.y1 - i.y0 >= 0.6 * h && i.y1 - i.y0 <= 1.4 * h && i.x1 - i.x0 < 3 * h)
+  // The strokes that count are chosen on the raw writing and stay the same for every level.
+  const core = refCore ? refCore.map((index) => items[index]) : items.filter((i) => i.y1 - i.y0 >= 0.6 * h && i.y1 - i.y0 <= 1.4 * h && i.x1 - i.x0 < 3 * h)
+  if (!refCore) core.forEach((c) => { c.ref = true })
   const cx = core.map((i) => (i.x0 + i.x1) / 2); const by = core.map((i) => i.y1)
   const sl = []; for (let i = 0; i < cx.length; i += 1) for (let j = i + 1; j < cx.length; j += 1) if (Math.abs(cx[j] - cx[i]) > 1e-6) sl.push((by[j] - by[i]) / (cx[j] - cx[i]))
   const slope = med(sl); const icpt = med(by.map((b, i) => b - slope * cx[i]))
@@ -90,30 +105,74 @@ const evenness = (strokes, ink, mm) => {
   const slants = core.filter((i) => i.slant !== null && i.stem > 0.5 * h).map((i) => (Math.atan(i.slant) * 180) / Math.PI)
   const order = [...core].sort((a, b) => a.x0 - b.x0); const gaps = []
   for (let i = 1; i < order.length; i += 1) { const g = order[i].x0 - order[i - 1].x1; if (g > -0.3 * h && g < 0.6 * h) gaps.push(g) }
-  return { baseline: +baseline.toFixed(2), height: +height.toFixed(1), slant: +mad(slants).toFixed(1), gap: gaps.length > 2 ? +((mad(gaps) / h) * 100).toFixed(0) : null }
+  return { core: items.map((i, index) => (i.ref ? index : -1)).filter((i) => i >= 0), baseline: +baseline.toFixed(2), height: +height.toFixed(1), slant: +mad(slants).toFixed(1), gap: gaps.length > 2 ? +((mad(gaps) / h) * 100).toFixed(0) : null }
 }
+/** Wobble: how far the turning angle (steps of 0.4 mm along the strokes) differs from its local average over 7 steps, in degrees; corners (over 40 degrees) left out. A smooth curve or a straight line scores 0. */
+const roughness = (strokes, ink, pageWidth) => {
+  const mmPx = (pageWidth / 210) * (ink.width / pageWidth)
+  const step = 0.4 * mmPx
+  let sum = 0; let count = 0
+  for (const stroke of strokes) {
+    // The samples are joined by a smooth (Catmull-Rom) curve, as the renderer shows them, so sparse samples do not count as wobble.
+    const rawX = stroke.points.map((p) => p.x * ink.width); const rawY = stroke.points.map((p) => p.y * ink.height)
+    const xs = []; const ys = []
+    for (let i = 0; i < rawX.length - 1; i += 1) {
+      const i0 = Math.max(0, i - 1); const i2 = i + 1; const i3 = Math.min(rawX.length - 1, i + 2)
+      for (let k = 0; k < 8; k += 1) {
+        const t = k / 8; const t2 = t * t; const t3 = t2 * t
+        xs.push(0.5 * ((2 * rawX[i]) + (-rawX[i0] + rawX[i2]) * t + (2 * rawX[i0] - 5 * rawX[i] + 4 * rawX[i2] - rawX[i3]) * t2 + (-rawX[i0] + 3 * rawX[i] - 3 * rawX[i2] + rawX[i3]) * t3))
+        ys.push(0.5 * ((2 * rawY[i]) + (-rawY[i0] + rawY[i2]) * t + (2 * rawY[i0] - 5 * rawY[i] + 4 * rawY[i2] - rawY[i3]) * t2 + (-rawY[i0] + 3 * rawY[i] - 3 * rawY[i2] + rawY[i3]) * t3))
+      }
+    }
+    xs.push(rawX.at(-1)); ys.push(rawY.at(-1))
+    const cum = [0]; for (let i = 1; i < xs.length; i += 1) cum.push(cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]))
+    const total = cum.at(-1); if (total < 6 * step) continue
+    const m = Math.floor(total / step); const path = []; let seg = 1
+    for (let k = 0; k <= m; k += 1) {
+      const sPos = k * step; while (seg < xs.length - 1 && cum[seg] < sPos) seg += 1
+      const span = cum[seg] - cum[seg - 1]; const t = span > 1e-9 ? (sPos - cum[seg - 1]) / span : 0
+      path.push([xs[seg - 1] + (xs[seg] - xs[seg - 1]) * t, ys[seg - 1] + (ys[seg] - ys[seg - 1]) * t])
+    }
+    const turns = []
+    for (let k = 1; k < path.length - 1; k += 1) {
+      const ux = path[k][0] - path[k - 1][0]; const uy = path[k][1] - path[k - 1][1]; const vx = path[k + 1][0] - path[k][0]; const vy = path[k + 1][1] - path[k][1]
+      turns.push((Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy) * 180) / Math.PI)
+    }
+    for (let k = 3; k < turns.length - 3; k += 1) {
+      let local = 0; for (let j = -3; j <= 3; j += 1) local += turns[k + j]
+      if (Math.abs(turns[k]) < 40) { sum += Math.abs(turns[k] - local / 7); count += 1 }
+    }
+  }
+  return count ? +(sum / count).toFixed(2) : 0
+}
+const movement = (before, after, ink, pageWidth) => {
+  const mmPx = (pageWidth / 210) * (ink.width / pageWidth)
+  let sum = 0; let count = 0
+  before.forEach((s, i) => s.points.forEach((p, j) => { const q = after[i].points[j]; sum += Math.hypot((q.x - p.x) * ink.width, (q.y - p.y) * ink.height) / mmPx; count += 1 }))
+  return +(sum / Math.max(1, count)).toFixed(2)
+}
+
 const table = []
-let svg = ''
-let top = 0
-const label = { raw: 'raw', subtle: 'subtle', medium: 'medium', strong: 'strong' }
+const blocks = []
 for (const sample of samples) {
   const ink = sample.make()
   let pageWidth = ink.width
   let pageHeight = ink.height
   if (ink.real) {
-    const heights = ink.strokes.map((stroke) => { const ys = stroke.points.map((p) => p.y * ink.height); return Math.max(...ys) - Math.min(...ys) }).sort((a, b) => a - b)
-    const lambda = ((heights[heights.length >> 1] || 1) * 210) / (3.5 * ink.width)
+    const heights = (ink.sizeFrom ?? ink.strokes).map((stroke) => { const ys = stroke.points.map((p) => p.y * ink.height); return Math.max(...ys) - Math.min(...ys) }).sort((a, b) => a - b)
+    const allY = ink.strokes.flatMap((stroke) => stroke.points.map((p) => p.y * ink.height))
+    const lambda = ink.fit === 'line'
+      ? ((Math.max(...allY) - Math.min(...allY)) * 210) / (11 * ink.width)
+      : ((heights[heights.length >> 1] || 1) * 210) / (3.5 * ink.width)
     pageWidth *= lambda
     pageHeight *= lambda
   }
   const xs = ink.strokes.flatMap((s) => s.points.map((p) => p.x * ink.width))
   const ys = ink.strokes.flatMap((s) => s.points.map((p) => p.y * ink.height))
-  const x0 = Math.min(...xs)
-  const y0 = Math.min(...ys)
-  const boxW = Math.max(...xs) - x0
-  const boxH = Math.max(...ys) - y0
-  const k = 1100 / boxW
-  const blockH = boxH * k + 36
+  const x0 = Math.min(...xs); const y0 = Math.min(...ys)
+  const boxW = Math.max(...xs) - x0; const boxH = Math.max(...ys) - y0
+  const rows = {}
+  let refCore = null
   for (const strength of strengths) {
     let strokes = ink.strokes
     if (strength !== 'raw') {
@@ -123,14 +182,42 @@ for (const sample of samples) {
       )
       strokes = ink.strokes.map((s, i) => (result.points[i] ? { ...s, points: result.points[i] } : s))
     }
-    table.push({ sample: sample.id, strength, ...evenness(strokes, { width: ink.width, height: ink.height }, pageWidth / 210 * (ink.width / pageWidth)) })
-    const paths = strokes.map((s) => `<polyline fill="none" stroke="#1f2937" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${s.points.map((p) => `${((p.x * ink.width - x0) * k + 90).toFixed(1)},${((p.y * ink.height - y0) * k + top + 26).toFixed(1)}`).join(' ')}"/>`).join('')
-    svg += `<text x="8" y="${top + 24}" font-size="13" font-family="sans-serif" fill="#6b7280">${label[strength]}</text>${paths}`
-    top += blockH
+    table.push({ sample: sample.id, strength, move_mm: movement(ink.strokes, strokes, ink, pageWidth), rough_deg: roughness(strokes, ink, pageWidth), ...(() => { const { core, ...rest } = evenness(strokes, { width: ink.width, height: ink.height }, pageWidth / 210 * (ink.width / pageWidth), refCore); if (!refCore) refCore = core; return rest })() })
+    rows[strength] = strokes.map((s) => s.points.map((p) => [(p.x * ink.width - x0) / boxW, (p.y * ink.height - y0) / boxW, p.pressure]))
   }
-  top += 24
+  blocks.push({ id: sample.id, aspect: boxH / boxW, rows })
 }
-fs.writeFileSync(path.join(outDir, 'beautify-compare.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="1220" height="${Math.ceil(top)}"><rect width="100%" height="100%" fill="#fff"/>${svg}</svg>`)
+
+// Painting: the app's own stroke renderer (drawInkStroke) in headless Chromium, one canvas, the levels below each other.
+const bundle = await esbuild.build({ entryPoints: [path.join(appRoot, 'src', 'lib', 'inkStrokePaint.ts')], bundle: true, format: 'iife', globalName: 'paint', platform: 'browser', write: false, logLevel: 'error' })
+const { chromium } = (await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')).default ?? (await import(process.env.PLAYWRIGHT_CORE || 'playwright-core'))
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', args: ['--no-sandbox', '--disable-gpu'] })
+try {
+  const page = await browser.newPage({ deviceScaleFactor: 1 })
+  await page.setContent('<body style="margin:0"><canvas id="c"></canvas></body>')
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const dataUrl = await page.evaluate(({ blocks: list, levels }) => {
+    const CW = 1240; const PAD = 90; const INNER = CW - PAD - 30
+    const heightOf = (b) => Math.ceil(b.aspect * INNER) + 34
+    const total = list.reduce((sum, b) => sum + heightOf(b) * levels.length + 14, 0)
+    const canvas = document.getElementById('c'); canvas.width = CW; canvas.height = total
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CW, total)
+    let top = 0
+    for (const b of list) {
+      for (const level of levels) {
+        ctx.fillStyle = '#6b7280'; ctx.font = '13px sans-serif'; ctx.fillText(level === 'raw' ? `${b.id}: raw` : level, 8, top + 26)
+        for (const pts of b.rows[level]) {
+          const stroke = { points: pts.map(([x, y, pressure]) => ({ x: (PAD + x * INNER) / CW, y: (top + 20 + y * INNER) / total, pressure })), baseWidth: 2.3, pressureEnabled: true, color: '#1f2937', purpose: 'handwriting', brush: 'fineliner' }
+          window.paint.drawInkStroke(ctx, stroke, CW, total, 0.68, 1, CW, CW, stroke.points.length)
+        }
+        top += heightOf(b)
+      }
+      top += 14
+    }
+    return canvas.toDataURL('image/png')
+  }, { blocks, levels: painted })
+  fs.writeFileSync(path.join(outDir, 'beautify-compare.png'), Buffer.from(dataUrl.split(',')[1], 'base64'))
+} finally { await browser.close() }
 fs.rmSync(workDir, { recursive: true, force: true })
 console.table(table)
-console.log(`${path.join(outDir, 'beautify-compare.svg')} height ${Math.ceil(top)}`)
+console.log(path.join(outDir, 'beautify-compare.png'))
