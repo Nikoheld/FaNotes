@@ -179,6 +179,56 @@ try {
   console.log(`beautify ${page200.length} strokes: ${perRun.toFixed(2)} ms`)
   assert.ok(perRun < 40, 'beautifying a screenful of words stays cheap')
 
+  // 6b. Strong level: steadier baseline, x-height and slant than medium, bounded, own handwriting, same guards.
+  assert.equal(lib.normalizeBeautifyStrength('strong'), 'strong')
+  for (const odd of ['bogus', undefined, null, 3, '']) assert.equal(lib.normalizeBeautifyStrength(odd), 'subtle', 'an unknown level is the gentlest one')
+  {
+    seed = 5
+    const letters = (kind, dyPx, shear) => Array.from({ length: 14 }, (_, i) => {
+      const s = kind(100 + i * 26, STEP * 10, 18 + rnd() * 6)
+      const cx = 100 + i * 26
+      return { ...s, points: s.points.map((p) => ({ ...p, x: (p.x * W + shear * rnd() * 14 + (STEP * 10 - p.y * H) * shear * (rnd() + 0.5)) / W, y: (p.y * H + dyPx * rnd() * 2) / H })) }
+    })
+    const messyRow = letters(letterV, 3.2, 0.25).map((s, i) => (i % 2 ? s : letterO(100 + i * 26, STEP * 10 + 3.2 * rnd() * 2, 16 + rnd() * 8)))
+    const scatter = (strokes, result) => {
+      const bs = strokes.map((s, i) => Math.max(...(result?.points[i] ?? s.points).map((p) => p.y * H)))
+      return med(bs.map((b) => Math.abs(b - med(bs))))
+    }
+    const medium = beautifyInk(messyRow, opts('medium'))
+    const strong = beautifyInk(messyRow, opts('strong'))
+    console.log(`baseline scatter raw ${scatter(messyRow, null).toFixed(2)} medium ${scatter(messyRow, medium).toFixed(2)} strong ${scatter(messyRow, strong).toFixed(2)} px`)
+    assert.ok(strong.changed > 0)
+    assert.ok(scatter(messyRow, strong) < scatter(messyRow, medium) * 0.6, 'strong settles the baseline clearly more than medium')
+    strong.points.forEach((pts, i) => { if (pts) assert.ok(maxMove(messyRow[i], pts) <= 0.4 * STEP + 1.1 * MM * 1.8 + 1e-6, 'strong stays within its bound') })
+    const rawHeights = messyRow.map((s, i) => heightOf(s, null, i))
+    const strongHeights = messyRow.map((s, i) => heightOf(s, strong, i))
+    assert.ok(Math.max(...strongHeights) - Math.min(...strongHeights) <= Math.max(...rawHeights) - Math.min(...rawHeights), 'x-height does not get less even')
+    // Own handwriting: no stroke is scaled or sheared beyond what stays readable.
+    messyRow.forEach((s, i) => assert.ok(Math.abs(heightOf(s, strong, i) / heightOf(s, null, i) - 1) < 0.12, `letter size stays within 12 percent (${i}: ${heightOf(s, null, i).toFixed(1)} -> ${heightOf(s, strong, i).toFixed(1)})`))
+  }
+  {
+    // Pieces that meet stay joined: a stroke that ends on the next one still ends on it.
+    const a = stroke([[100, 200], [110, 180], [120, 200]], { jitter: 0 })
+    const b = stroke([[120, 200], [130, 182], [140, 202]], { jitter: 0 })
+    const c = stroke([[200, 200], [208, 178], [216, 200]], { jitter: 0 })
+    const d2 = stroke([[240, 204], [248, 184], [256, 204]], { jitter: 0 })
+    const group = [a, b, c, d2]
+    const out = beautifyInk(group, opts('strong'))
+    const endA = (out.points[0] ?? a.points).at(-1)
+    const startB = (out.points[1] ?? b.points)[0]
+    assert.ok(Math.hypot((endA.x - startB.x) * W, (endA.y - startB.y) * H) < 0.5 * MM, 'joined pieces stay joined')
+  }
+  for (const [label, mutate, why] of [
+    ['circle', null, 'a big shape'],
+    ['art', (s) => ({ ...s, purpose: 'art', brush: 'pencil' }), 'art ink'],
+    ['highlighter', (s) => ({ ...s, brush: 'highlighter', opacity: 0.4 }), 'highlighter'],
+    ['stamp', (s) => ({ ...s, figureId: 'triangle' }), 'math stamps'],
+    ['graph', (s) => ({ ...s, graphExpression: 'x^2' }), 'graph strokes'],
+  ]) {
+    const strokes = mutate ? word(100, 400).map(mutate) : [stroke(arc(400, 600, 120, 110, 0, Math.PI * 2, 80))]
+    assert.equal(beautifyInk(strokes, opts('strong')).changed, 0, `strong leaves ${why} alone (${label})`)
+  }
+
   // 7. Wiring: runs after pen-up, one undo step, never from the pointer-move hot path.
   const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
   const flush = board.slice(board.indexOf('const flushBeautify'), board.indexOf('const queueBeautify'))
@@ -186,6 +236,7 @@ try {
   assert.ok(/BEAUTIFY|600\)/.test(board) && board.includes('queueBeautify(activeStroke)'), 'queued at pen-up')
   const move = board.slice(board.indexOf('const appendPointerEvent'), board.indexOf('const commitPendingSolverTap'))
   assert.ok(!/Beautify/.test(move), 'no beautify work while the pen is down')
+  assert.ok(board.includes("'subtle' | 'medium' | 'strong'"), 'the board knows the strong level')
 
   if (process.env.BEAUTIFY_SHOTS) {
     mkdirSync(process.env.BEAUTIFY_SHOTS, { recursive: true })

@@ -96,6 +96,7 @@ import {
 } from '../lib/sync/share'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
+import { normalizeBeautifyStrength } from '../lib/inkBeautify'
 
 const UPDATE_CHANNEL_COPY = {
   stable: {
@@ -1257,10 +1258,11 @@ export function SettingsModal({
                     </SettingRow>
                   )}
                   {!isWeb && settings.beautifyHandwriting === true && (
-                    <SettingRow title="Stärke der Verschönerung" keys={['beautifyStrength']} description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus.">
-                      <select aria-label="Stärke der Verschönerung" value={settings.beautifyStrength === 'medium' ? 'medium' : 'subtle'} onChange={(event) => update('beautifyStrength', event.target.value === 'medium' ? 'medium' : 'subtle')}>
+                    <SettingRow title="Stärke der Verschönerung" keys={['beautifyStrength']} description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus; Stark gleicht zusätzlich Grundlinie, Schräglage und Abstände der Buchstaben an. Es bleibt deine Handschrift.">
+                      <select aria-label="Stärke der Verschönerung" value={normalizeBeautifyStrength(settings.beautifyStrength)} onChange={(event) => update('beautifyStrength', normalizeBeautifyStrength(event.target.value))}>
                         <option value="subtle">Dezent</option>
                         <option value="medium">Mittel</option>
+                        <option value="strong">Stark</option>
                       </select>
                     </SettingRow>
                   )}

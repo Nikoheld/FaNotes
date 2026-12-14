@@ -215,7 +215,7 @@ export type AppSettings = {
   smoothing: number
   /** Desktop: gently smooth and align finished handwriting. Off by default. */
   beautifyHandwriting: boolean
-  beautifyStrength: 'subtle' | 'medium'
+  beautifyStrength: 'subtle' | 'medium' | 'strong'
   scribbleEraseSensitivity: number
   /** 0 = nur sehr klare Figuren, 50 = normal, 100 = früher und großzügiger glätten. */
   shapeSnapSensitivity: number

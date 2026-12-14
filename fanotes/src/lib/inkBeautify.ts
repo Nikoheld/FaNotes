@@ -8,11 +8,13 @@ import type { PaperStyle } from '../types'
  *  1. shape-preserving smoothing of every stroke (corners, ends and dots stay),
  *  2. per-line normalisation: baseline slant, baseline-to-paper-line snap and
  *     a small nudge of letter height towards the line's median.
+ * The strong level adds a third pass per line (steadier baseline and x-height,
+ * one slant, even spacing within a word) and smooths and evens the widths more.
  * Everything is bounded, and anything that does not look like plain handwriting
  * (drawings, shapes, highlighter, math stamps, long lines) is left alone.
  */
 
-export type BeautifyStrength = 'subtle' | 'medium'
+export type BeautifyStrength = 'subtle' | 'medium' | 'strong'
 
 export type BeautifyStroke = {
   points: StrokePoint[]
@@ -43,9 +45,10 @@ const A4_WIDTH_MM = 210
 export const BEAUTIFY_MAX_SMOOTH_MM = 0.6
 const CORNER_RAD = (50 * Math.PI) / 180
 
-export const normalizeBeautifyStrength = (value: unknown): BeautifyStrength => (value === 'medium' ? 'medium' : 'subtle')
+/** An unknown value (a newer or older settings file) is the gentlest level. */
+export const normalizeBeautifyStrength = (value: unknown): BeautifyStrength => (value === 'medium' || value === 'strong' ? value : 'subtle')
 
-const factor = (strength: BeautifyStrength) => (strength === 'medium' ? 1 : 0.5)
+const factor = (strength: BeautifyStrength) => (strength === 'strong' ? 1.8 : strength === 'medium' ? 1 : 0.5)
 
 /** Row spacing of the paper styles that have text rows, in page units. */
 export const beautifyPaperStep = (style: PaperStyle, squareMm: number, pageWidth: number): number | null => {
@@ -150,10 +153,10 @@ export const smoothStrokePoints = (
     fade[i] = Math.min(fade[i], Math.min(1, (last - i) / 3))
   }
 
-  const alpha = 0.35 + 0.35 * s
+  const alpha = Math.min(0.9, 0.35 + 0.35 * s)
   let cx = xs
   let cy = ys
-  for (let pass = 0; pass < 2; pass += 1) {
+  for (let pass = 0; pass < (strength === 'strong' ? 3 : 2); pass += 1) {
     const nx = cx.slice()
     const ny = cy.slice()
     for (let i = 1; i < n - 1; i += 1) {
@@ -177,6 +180,19 @@ export const smoothStrokePoints = (
     cy = ny
   }
   const bound = BEAUTIFY_MAX_SMOOTH_MM * mm * s
+  // Smoothing pulls a round letter in. The strong level gives the smoothed stroke its written size back.
+  if (strength === 'strong') {
+    const extent = (a: number[]) => ({ lo: Math.min(...a), hi: Math.max(...a) })
+    const grow = (src: number[], dst: number[]) => {
+      const o = extent(src)
+      const q = extent(dst)
+      const k = q.hi - q.lo > 1e-6 ? Math.min(1.15, Math.max(1, (o.hi - o.lo) / (q.hi - q.lo))) : 1
+      const mid = (q.hi + q.lo) / 2
+      for (let i = 0; i < dst.length; i += 1) dst[i] = mid + (dst[i] - mid) * k
+    }
+    grow(xs, cx)
+    grow(ys, cy)
+  }
   const pr = points.map((p) => p.pressure)
   const smoothPressure = pressure && points.some((p) => p.pointerType === 'pen')
   return points.map((p, i) => {
@@ -190,8 +206,10 @@ export const smoothStrokePoints = (
     let pressureOut = p.pressure
     if (smoothPressure && fade[i] > 0 && i > 0 && i < n - 1) {
       const avg = (pr[Math.max(0, i - 2)] + pr[i - 1] + 2 * pr[i] + pr[i + 1] + pr[Math.min(n - 1, i + 2)]) / 6
-      pressureOut = clamp(pr[i] + 0.6 * s * (avg - pr[i]), 0, 1)
-      pressureOut = clamp(pressureOut, pr[i] - 0.08, pr[i] + 0.08)
+      pressureOut = clamp(pr[i] + Math.min(0.95, 0.6 * s) * (avg - pr[i]), 0, 1)
+      // Strong evens the width more (the width follows the pressure).
+      const swing = strength === 'strong' ? 0.2 : 0.08
+      pressureOut = clamp(pressureOut, pr[i] - swing, pr[i] + swing)
     }
     return { ...p, x: (xs[i] + dx) / pageWidth, y: (ys[i] + dy) / pageHeight, pressure: pressureOut }
   })
@@ -232,6 +250,188 @@ const theilSenSlope = (xs: number[], ys: number[]) => {
     }
   }
   return median(slopes)
+}
+
+
+const weightedMedian = (items: { v: number; w: number }[]) => {
+  const sorted = [...items].sort((a, b) => a.v - b.v)
+  const total = sorted.reduce((sum, item) => sum + item.w, 0)
+  let acc = 0
+  for (const item of sorted) {
+    acc += item.w
+    if (acc >= total / 2) return item.v
+  }
+  return 0
+}
+
+/** Slant of a letter as dx per unit of height (positive leans right), from its steep parts; null without a stem. */
+const strokeSlant = (strokesPts: readonly (readonly StrokePoint[])[], W: number, H: number, medH: number): number | null => {
+  const items: { v: number; w: number }[] = []
+  let weight = 0
+  for (const pts of strokesPts) {
+    for (let i = 1; i < pts.length; i += 1) {
+      const dx = (pts[i].x - pts[i - 1].x) * W
+      const dy = (pts[i].y - pts[i - 1].y) * H
+      if (Math.abs(dy) < 0.02 * medH || Math.abs(dy) < Math.abs(dx)) continue
+      items.push({ v: -dx / dy, w: Math.abs(dy) })
+      weight += Math.abs(dy)
+    }
+  }
+  return weight >= 0.5 * medH ? weightedMedian(items) : null
+}
+
+/**
+ * Third pass of the strong level, on one row of plain writing: a steadier
+ * baseline and x-height (each letter is pulled to the row's baseline), one
+ * slant for all letters, and even gaps between the letters of a word. Letters
+ * are only nudged, never redrawn, and nothing moves further than `maxMove`
+ * from where it was written.
+ */
+const evenOutRow = (
+  row: LineEntry[],
+  core: LineEntry[],
+  current: Map<number, StrokePoint[]>,
+  strokes: readonly BeautifyStroke[],
+  W: number,
+  H: number,
+  mm: number,
+  medH: number,
+  maxMove: number,
+) => {
+  type Unit = { indexes: number[]; box: Box }
+  const boxOfIndexes = (indexes: number[]): Box => boxOf(indexes.flatMap((index) => current.get(index)!), W, H)
+  const editUnit = (indexes: number[], fn: (x: number, y: number) => { x: number; y: number }) => {
+    for (const index of indexes) {
+      current.set(index, current.get(index)!.map((p) => {
+        const q = fn(p.x * W, p.y * H)
+        return { ...p, x: q.x / W, y: q.y / H }
+      }))
+    }
+  }
+
+  // Pieces whose ends meet are one unit (the pieces of a joined word move together, so no joint opens).
+  const reach = 0.2 * medH
+  const meets = (a: number, b: number) => {
+    const pa = current.get(a)!
+    const pb = current.get(b)!
+    const ends = [pa[0], pa[pa.length - 1]]
+    for (const end of ends) {
+      for (const q of pb) if (Math.hypot((end.x - q.x) * W, (end.y - q.y) * H) <= reach) return true
+    }
+    const ends2 = [pb[0], pb[pb.length - 1]]
+    for (const end of ends2) {
+      for (const q of pa) if (Math.hypot((end.x - q.x) * W, (end.y - q.y) * H) <= reach) return true
+    }
+    return false
+  }
+  const byX = [...core].sort((a, b) => a.box.x0 - b.box.x0)
+  const units: Unit[] = []
+  for (const e of byX) {
+    const box = boxOfIndexes([e.index])
+    const joinTo = units.find((unit) => box.x0 - unit.box.x1 < reach && unit.indexes.some((other) => meets(other, e.index)))
+    if (joinTo) {
+      joinTo.indexes.push(e.index)
+      joinTo.box = boxOfIndexes(joinTo.indexes)
+    } else units.push({ indexes: [e.index], box })
+  }
+  // A unit as wide as a whole word (joined writing) is moved as one piece and not evened out inside.
+  const refresh = () => units.forEach((unit) => { unit.box = boxOfIndexes(unit.indexes) })
+  const centerOf = (unit: Unit) => (unit.box.x0 + unit.box.x1) / 2
+
+  // 1. Baseline: a unit that sits on the line comes to the line's fitted baseline.
+  if (units.length >= 3) {
+    const centers = units.map(centerOf)
+    const bottoms = units.map((unit) => unit.box.y1)
+    const slope = theilSenSlope(centers, bottoms)
+    const intercept = median(bottoms.map((b, i) => b - slope * centers[i]))
+    units.forEach((unit, i) => {
+      const off = intercept + slope * centers[i] - unit.box.y1
+      // A descender (bottom well under the baseline) and a letter far off the line are left alone.
+      if (-off > 0.3 * medH || Math.abs(off) > 0.35 * medH) return
+      const dy = clamp(off * 0.8, -0.14 * medH, 0.14 * medH)
+      if (Math.abs(dy) > 1e-6) editUnit(unit.indexes, (x, y) => ({ x, y: y + dy }))
+    })
+    refresh()
+  }
+
+  // 2. Slant: every unit with a stem leans like the row's typical letter.
+  const slants = units.map((unit) => strokeSlant(unit.indexes.map((index) => current.get(index)!), W, H, medH))
+  const known = slants.filter((v): v is number => v !== null)
+  if (known.length >= 3) {
+    const target = median(known)
+    units.forEach((unit, i) => {
+      const own = slants[i]
+      if (own === null || unit.box.x1 - unit.box.x0 > 2.2 * medH) return
+      const k = clamp((target - own) * 0.75, -0.16, 0.16)
+      if (Math.abs(k) < 1e-4) return
+      const before = unit.box
+      editUnit(unit.indexes, (x, y) => ({ x: x + k * (before.y1 - y), y }))
+      // Keep the unit's centre where it was.
+      const after = boxOfIndexes(unit.indexes)
+      const shiftX = (before.x0 + before.x1) / 2 - (after.x0 + after.x1) / 2
+      if (Math.abs(shiftX) > 1e-6) editUnit(unit.indexes, (x, y) => ({ x: x + shiftX, y }))
+    })
+    refresh()
+  }
+
+  // 3. Spacing: within a word the gaps between the units approach their median.
+  const order = [...units].sort((a, b) => a.box.x0 - b.box.x0)
+  const shiftOf = new Map<Unit, number>()
+  let word: Unit[] = []
+  const closeWord = () => {
+    if (word.length >= 3 && word.every((unit) => unit.box.x1 - unit.box.x0 <= 2.2 * medH)) {
+      const gaps = word.slice(1).map((unit, i) => unit.box.x0 - word[i].box.x1)
+      const target = median(gaps)
+      let acc = 0
+      const shifts = [0]
+      gaps.forEach((g) => {
+        acc += clamp((target - g) * 0.6, -0.18 * medH, 0.18 * medH)
+        shifts.push(acc)
+      })
+      const mean = shifts.reduce((a, b) => a + b, 0) / shifts.length
+      word.forEach((unit, i) => shiftOf.set(unit, shifts[i] - mean))
+    }
+    word = []
+  }
+  for (const unit of order) {
+    const prev = word[word.length - 1]
+    if (prev && unit.box.x0 - prev.box.x1 > 0.6 * medH) closeWord()
+    word.push(unit)
+  }
+  closeWord()
+  if (shiftOf.size) {
+    const owner = new Map<number, Unit>()
+    for (const unit of units) for (const index of unit.indexes) owner.set(index, unit)
+    for (const e of row) {
+      let unit = owner.get(e.index)
+      if (!unit) {
+        // A dot, bar or accent follows the unit it sits over.
+        const b = boxOfIndexes([e.index])
+        const cx = (b.x0 + b.x1) / 2
+        let bestDist = Infinity
+        for (const candidate of units) {
+          const d = Math.abs(centerOf(candidate) - cx)
+          if (d < bestDist) { unit = candidate; bestDist = d }
+        }
+        if (bestDist > 1.2 * medH) continue
+      }
+      const dx = unit ? shiftOf.get(unit) : undefined
+      if (dx !== undefined && Math.abs(dx) > 1e-6) editUnit([e.index], (x, y) => ({ x: x + dx, y }))
+    }
+  }
+
+  // 4. Nothing strays further than maxMove (plus the smoothing) from what was written.
+  const bound = maxMove + BEAUTIFY_MAX_SMOOTH_MM * mm * 1.8
+  for (const e of row) {
+    const now = current.get(e.index)!
+    const old = strokes[e.index].points
+    let worst = 0
+    now.forEach((p, i) => { worst = Math.max(worst, Math.hypot((p.x - old[i].x) * W, (p.y - old[i].y) * H)) })
+    if (worst > bound) {
+      const k = bound / worst
+      current.set(e.index, now.map((p, i) => ({ ...p, x: old[i].x + (p.x - old[i].x) * k, y: old[i].y + (p.y - old[i].y) * k })))
+    }
+  }
 }
 
 export type BeautifyResult = {
@@ -281,7 +481,7 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
     const core = row.filter((e) => (e.box.y1 - e.box.y0) >= 0.45 * medH && (e.box.x1 - e.box.x0) < 30 * mm)
     if (core.length >= 3 && box.x1 - box.x0 >= 8 * mm) {
       const lineHeight = options.paperStep ?? medH * 1.6
-      const maxMove = 0.25 * lineHeight
+      const maxMove = (strength === 'strong' ? 0.4 : 0.25) * lineHeight
       const centers = core.map((e) => (e.box.x0 + e.box.x1) / 2)
       const bottoms = core.map((e) => e.box.y1)
       const spanX = Math.max(...centers) - Math.min(...centers)
@@ -311,14 +511,14 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
         const distance = target - baselineAtPivot
         if (target > 0 && Math.abs(distance) <= 0.25 * step * (0.6 + 0.4 * s)) shift = distance
       }
-      const scaleLimit = 0.04 * s
+      const scaleLimit = (strength === 'strong' ? 0.08 : 0.04 * s)
       const coreSet = new Set(core.map((e) => e.index))
       for (const e of row) {
         const pts = current.get(e.index)!
         const h = e.box.y1 - e.box.y0
         const ratio = h / medH
         let scale = 1
-        if (coreSet.has(e.index) && ratio >= 0.7 && ratio <= 1.4) scale = 1 + clamp((1 / ratio - 1) * 0.4, -scaleLimit, scaleLimit)
+        if (coreSet.has(e.index) && ratio >= 0.7 && ratio <= 1.4) scale = 1 + clamp((1 / ratio - 1) * (strength === 'strong' ? 0.7 : 0.4), -scaleLimit, scaleLimit)
         const anchorX = (e.box.x0 + e.box.x1) / 2
         const anchorY = e.box.y1
         // Anchor after rotation.
@@ -346,6 +546,7 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
         }
         current.set(e.index, pts.map((p, i) => ({ ...p, x: transformed[i].x / W, y: transformed[i].y / H })))
       }
+      if (strength === 'strong') evenOutRow(row, core, current, strokes, W, H, mm, medH, maxMove)
     }
     current.forEach((pts, index) => {
       const old = strokes[index].points

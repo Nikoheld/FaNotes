@@ -7714,7 +7714,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const beautifyPendingRef = useRef<InkStroke[]>([])
   const beautifyTimerRef = useRef(0)
   const beautifyAnimRef = useRef(0)
-  const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium', paperStyle, squareMm: 0, math: false })
+  const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium' | 'strong', paperStyle, squareMm: 0, math: false })
   // Read-only probes for the live-board check; they answer only while __beautifyTest is set.
   const hooks = window as unknown as Record<string, unknown>
   if (inputActive) {
