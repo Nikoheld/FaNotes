@@ -200,6 +200,22 @@ try {
     if (dotOut) dotOut.forEach((p, i) => assert.ok(Math.abs((p.x - dotOut[0].x) * W - (context[n - 1].points[i].x - context[n - 1].points[0].x) * W) < 0.05 * MM, 'a dot keeps its shape'))
   }
 
+  // 6d. Safety net (strong): over several rows no touch or crossing is lost or made, no unit moves away from the baseline or its height,
+  // no round turn becomes a corner; the same check that the net runs on itself must find nothing in the result.
+  {
+    const guard = await server.ssrLoadModule('/src/lib/inkStrongGuard.ts')
+    for (const sd of [3, 5, 11, 17]) {
+      seed = sd
+      const rows = [word(100, STEP * 6, { slopePx: 2 }), word(100, STEP * 8, { slopePx: -2 }), word(120, STEP * 10, { slopePx: 0 })].flat()
+      const out = beautifyInk(rows, opts('strong'))
+      const px = (pts) => pts.map((p) => ({ x: p.x * W, y: p.y * H }))
+      const rawPx = rows.map((r) => px(r.points))
+      const nowPx = rows.map((r, i) => px(out.points[i] ?? r.points))
+      const bad = guard.strongViolations(rawPx, nowPx, STEP * 0.8, MM)
+      assert.equal(bad.length, 0, `strong result keeps every letter sound (seed ${sd}): ${bad.map((b) => b.why).join(', ')}`)
+    }
+  }
+
   // 6. Cost: a 200-stroke page runs far below a frame budget per line.
   const page200 = Array.from({ length: 7 }, (_, r) => word(100, STEP * (3 + r) + 4, { slopePx: 3 })).flat()
   const t0 = performance.now()

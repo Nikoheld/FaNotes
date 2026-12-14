@@ -20,13 +20,15 @@ const STEP_MAX_MM = 0.8
 /** Arm of the corner test in steps (about 1.2 mm), and the short arm that must still show the turn. */
 const ARM = 4
 const SHORT_ARM = 2
-const CORNER_DEG = 50
+const CORNER_DEG = 65
 /** The turn seen from the short arm must be this share of the turn seen from the long arm (a round curve halves, a corner does not). */
-const SHARP_SHARE = 0.62
+const SHARP_SHARE = 0.72
 const TAUBIN_PAIRS = 50
 const LAMBDA = 0.5
 const MU = -0.53
-const STRAIGHT_DEV = 0.1
+/** A whole stroke is a stem or a bar when it sags no more than this share of its length; a part between two corners must be nearly straight and long against the letter. */
+const STRAIGHT_DEV_WHOLE = 0.07
+const STRAIGHT_DEV_PART = 0.035
 const STRAIGHT_BLEND = 0.92
 
 const turnOf = (a: XY, b: XY, c: XY) => {
@@ -86,11 +88,11 @@ const taubin = (piece: XY[]): XY[] => {
 }
 
 /** A nearly straight part is drawn nearly straight: its samples move toward the chord. */
-const straighten = (piece: XY[], mm: number): XY[] => {
+const straighten = (piece: XY[], mm: number, letterPx: number, whole: boolean): XY[] => {
   const a = piece[0]
   const b = piece[piece.length - 1]
   const chord = Math.hypot(b.x - a.x, b.y - a.y)
-  if (chord < 2.5 * mm) return piece
+  if (chord < 2.5 * mm || chord < (whole ? 0.6 : 0.8) * letterPx) return piece
   const nx = (b.x - a.x) / chord
   const ny = (b.y - a.y) / chord
   let dev = 0
@@ -99,7 +101,7 @@ const straighten = (piece: XY[], mm: number): XY[] => {
     dev = Math.max(dev, Math.abs((piece[i].x - a.x) * ny - (piece[i].y - a.y) * nx))
     if (i) path += Math.hypot(piece[i].x - piece[i - 1].x, piece[i].y - piece[i - 1].y)
   }
-  if (dev > STRAIGHT_DEV * chord || path > 1.12 * chord) return piece
+  if (dev > (whole ? STRAIGHT_DEV_WHOLE : STRAIGHT_DEV_PART) * chord || path > 1.12 * chord) return piece
   return piece.map((p) => {
     const along = (p.x - a.x) * nx + (p.y - a.y) * ny
     const fx = a.x + nx * along
@@ -137,7 +139,7 @@ export const fairStroke = (xs: readonly number[], ys: readonly number[], mm: num
     const from = breaks[b]
     const to = breaks[b + 1]
     let piece = path.slice(from, to + 1)
-    if (piece.length >= 5) piece = straighten(taubin(piece), mm)
+    if (piece.length >= 5) piece = straighten(taubin(piece), mm, letterPx, breaks.length === 2)
     piece.forEach((p, i) => { faired[from + i] = p })
   }
   // Every written sample goes to the faired curve at its own place along the stroke.
@@ -155,4 +157,26 @@ export const fairStroke = (xs: readonly number[], ys: readonly number[], mm: num
   outX[n - 1] = xs[n - 1]
   outY[n - 1] = ys[n - 1]
   return { x: outX, y: outY }
+}
+
+/** Number of sharp corners of a stroke, seen the way the fairing sees them (the guard of the strong level compares it before and after). */
+export const countSharpCorners = (xs: readonly number[], ys: readonly number[], mm: number, letterPx = 3.5 * mm): number => {
+  const n = xs.length
+  if (n < 6) return 0
+  const cum = new Array<number>(n).fill(0)
+  for (let i = 1; i < n; i += 1) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
+  const total = cum[n - 1]
+  if (total < 3 * mm) return 0
+  const step = Math.min(STEP_MAX_MM * mm, Math.max(STEP_MIN_MM * mm, letterPx * STEP_SHARE))
+  const m = Math.max(8, Math.round(total / step))
+  const path: XY[] = []
+  let seg = 1
+  for (let k = 0; k <= m; k += 1) {
+    const s = (k / m) * total
+    while (seg < n - 1 && cum[seg] < s) seg += 1
+    const span = cum[seg] - cum[seg - 1]
+    const t = span > 1e-9 ? (s - cum[seg - 1]) / span : 0
+    path.push({ x: xs[seg - 1] + (xs[seg] - xs[seg - 1]) * t, y: ys[seg - 1] + (ys[seg] - ys[seg - 1]) * t })
+  }
+  return sharpCorners(path).length
 }

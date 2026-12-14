@@ -68,14 +68,64 @@ const realIam = (from, to) => {
   return { ...toInk(real, strokes.map(asStroke)), sizeFrom: real.strokes.map(asStroke) }
 }
 
+
+// Real pen letters of many writers (UJI Pen Characters v2, UCI repository, CC BY 4.0; 100 units per mm), set into words per writer.
+// Not part of the repository: pass the path of ujipenchars2.txt in UJI_PENCHARS (the file stays in a scratch folder).
+const ujiSamples = () => {
+  const file = process.env.UJI_PENCHARS
+  if (!file || !fs.existsSync(file)) return []
+  const letters = new Map()
+  let current = null
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const word = line.match(/^WORD (\S) (?:trn|tst)_(?:UJI|UPV)_(W\d+)-(\d+)/)
+    if (word) { current = { ch: word[1], writer: word[2], trial: Number(word[3]), strokes: [] }; if (current.trial === 1) letters.set(`${current.writer}:${current.ch}`, current); else current = null; continue }
+    const pts = line.match(/^\s*POINTS (\d+) # (.*)$/)
+    if (pts && current) {
+      const nums = pts[2].trim().split(/\s+/).map(Number)
+      const out = []
+      for (let i = 0; i + 1 < nums.length; i += 2) { const q = [nums[i], nums[i + 1]]; if (!out.length || out.at(-1)[0] !== q[0] || out.at(-1)[1] !== q[1]) out.push(q) }
+      if (out.length > 1) current.strokes.push(out)
+    }
+  }
+  const text = process.env.UJI_TEXT || 'Maria mag Wasser'
+  const writers = (process.env.UJI_WRITERS || 'W01,W05,W09,W14,W22,W31,W40,W55').split(',')
+  const result = []
+  for (const writer of writers) {
+    const chars = [...text].filter((c) => c !== ' ')
+    if (chars.some((c) => !letters.has(`${writer}:${c}`))) continue
+    const xLetters = [...'acemnorsuvwxz'].map((c) => letters.get(`${writer}:${c}`)).filter(Boolean)
+    const heights = xLetters.map((l) => { const ys = l.strokes.flat().map((p) => p[1]); return Math.max(...ys) - Math.min(...ys) }).sort((a, b) => a - b)
+    const xh = heights[heights.length >> 1] || 1
+    const k = 3.6 / (xh / 100) // mm per unit * scale: the x-height of the writer becomes 3.6 mm
+    const strokes = []
+    let penX = 6
+    let n = 0
+    for (const ch of text) {
+      if (ch === ' ') { penX += 4.2; continue }
+      const l = letters.get(`${writer}:${ch}`)
+      const all = l.strokes.flat()
+      const x0 = Math.min(...all.map((p) => p[0])); const y0 = Math.min(...all.map((p) => p[1])); const y1 = Math.max(...all.map((p) => p[1])); const x1 = Math.max(...all.map((p) => p[0]))
+      const descender = 'gjpqy'.includes(ch)
+      const dy = descender ? -(y0 - (xh * 0)) : -y1 // bottom (or, for a descender, top) goes to the baseline (the top of the x-height for a descender)
+      // The letters of a writer were written one by one on the same line; their baseline drifts a little (about 0.25 mm) when they are set into a word.
+      const drift = (((n * 7919 + writer.charCodeAt(2) * 31) % 100) / 100 - 0.5) * 0.9
+      const baseY = 20 + drift + (descender ? -3.6 : 0)
+      for (const stroke of l.strokes) {
+        strokes.push({ id: `u${n += 1}`, points: stroke.map(([x, y], t) => ({ x: (penX + (x - x0) * k / 100 * 1) / 210, y: (baseY + (y + dy) * k / 100) / (210 * 0.25), t: t * 8, pressure: 0.5 })) })
+      }
+      penX += (x1 - x0) * k / 100 + 1.0 + ((letters.size + n) % 5) * 0.12
+    }
+    result.push({ id: `${writer} (real pen letters)`, make: () => ({ width: 2100, height: 525, strokes, real: true, sizeFrom: strokes }) })
+  }
+  return result
+}
+
 const samples = [
-  { id: 'print', make: () => messy(harness.synthesizeCase('Das Haus am See ist schön', { connect: false, variation: 0.9, seed: 5, slant: 0.08, wave: 0.12, drift: 0.2 })) },
-  { id: 'cursive', make: () => messy(harness.synthesizeCase('Wir fahren morgen nach Hause', { connect: true, variation: 0.9, seed: 9, slant: 0.2, wave: 0.1 }), 0.6) },
-  { id: 'print-2', make: () => messy(harness.synthesizeCase('Montag Hausaufgaben lernen 45', { connect: false, variation: 0.8, seed: 13, slant: -0.05, wave: 0.18, drift: -0.3 })) },
   { id: 'iam (real)', make: () => realIam(0, 1) },
   { id: 'iam right half (real)', make: () => realIam(0.5, 1) },
 ]
 
+samples.push(...ujiSamples())
 const strengths = ['raw', 'subtle', 'medium', 'strong']
 const painted = ['raw', 'medium', 'strong']
 const med = (v) => { const a = [...v].sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0 }

@@ -1,6 +1,8 @@
 import type { StrokePoint } from '../../../src/types'
 import type { PaperStyle } from '../types'
 import { fairStroke } from './inkFair'
+import { groupTouching } from './inkContacts'
+import { guardStrong } from './inkStrongGuard'
 
 /**
  * Optional handwriting beautifier. Pure geometry, no DOM.
@@ -318,44 +320,51 @@ const evenOutRow = (
     }
   }
 
-  // Pieces whose ends meet are one unit (the pieces of a joined word move together, so no joint opens).
-  const reach = 0.2 * medH
-  const meets = (a: number, b: number) => {
-    const pa = current.get(a)!
-    const pb = current.get(b)!
-    const ends = [pa[0], pa[pa.length - 1]]
-    for (const end of ends) {
-      for (const q of pb) if (Math.hypot((end.x - q.x) * W, (end.y - q.y) * H) <= reach) return true
-    }
-    const ends2 = [pb[0], pb[pb.length - 1]]
-    for (const end of ends2) {
-      for (const q of pa) if (Math.hypot((end.x - q.x) * W, (end.y - q.y) * H) <= reach) return true
-    }
-    return false
-  }
-  const byX = [...core].sort((a, b) => a.box.x0 - b.box.x0)
-  const units: Unit[] = []
-  for (const e of byX) {
-    const box = boxOfIndexes([e.index])
-    const joinTo = units.find((unit) => box.x0 - unit.box.x1 < reach && unit.indexes.some((other) => meets(other, e.index)))
-    if (joinTo) {
-      joinTo.indexes.push(e.index)
-      joinTo.box = boxOfIndexes(joinTo.indexes)
-    } else units.push({ indexes: [e.index], box, followers: [], box0: box, descender: false })
-  }
-  // A dot, bar or accent follows the unit it sits over, in every step below.
+  // Strokes that touch or cross belong together (the bar of an H, the stem and bar of a t, the pieces of a joined word): one unit,
+  // moved as one piece in every step, so no touch is opened and none is made.
+  const reach = 0.15 * medH
   const coreIndexes = new Set(core.map((e) => e.index))
+  const pagePoints = (index: number) => current.get(index)!.map((p) => ({ x: p.x * W, y: p.y * H }))
+  const groups = groupTouching(row.map((e) => pagePoints(e.index)), reach)
+  const units: Unit[] = []
+  const loose: number[] = []
+  for (const group of groups) {
+    const indexes = group.map((g) => row[g].index)
+    if (indexes.some((index) => coreIndexes.has(index))) {
+      const box = boxOfIndexes(indexes)
+      units.push({ indexes, box, followers: [], box0: box, descender: false })
+    } else loose.push(...indexes)
+  }
+  // A small stroke that touches nothing (dot, accent, a bar with a gap) goes with the unit it sits on; one that spans two units
+  // (the bar of an H whose stems are separate strokes) joins them.
+  const grow = 0.3 * medH
+  const near = (unit: Unit, b: Box) => unit.box.x0 - grow <= b.x1 && b.x0 <= unit.box.x1 + grow && unit.box.y0 - grow <= b.y1 && b.y0 <= unit.box.y1 + grow
   const center = (box: Box) => (box.x0 + box.x1) / 2
-  for (const e of row) {
-    if (coreIndexes.has(e.index)) continue
-    const b = boxOfIndexes([e.index])
-    let best: Unit | null = null
-    let bestDist = Infinity
-    for (const unit of units) {
-      const d = Math.abs(center(unit.box) - center(b))
-      if (d < bestDist) { best = unit; bestDist = d }
+  for (const index of loose) {
+    const b = boxOfIndexes([index])
+    const hit = units.filter((unit) => near(unit, b))
+    if (hit.length >= 2) {
+      const first = hit[0]
+      for (const other of hit.slice(1)) {
+        first.indexes.push(...other.indexes)
+        first.followers.push(...other.followers)
+        units.splice(units.indexOf(other), 1)
+      }
+      first.indexes.push(index)
+      first.box = boxOfIndexes(first.indexes)
+      first.box0 = first.box
+      continue
     }
-    if (best && bestDist <= 1.2 * medH) best.followers.push(e.index)
+    let best: Unit | null = hit[0] ?? null
+    if (!best) {
+      let bestDist = Infinity
+      for (const unit of units) {
+        const d = Math.abs(center(unit.box) - center(b))
+        if (d < bestDist) { best = unit; bestDist = d }
+      }
+      if (bestDist > 1.2 * medH) best = null
+    }
+    if (best) best.followers.push(index)
   }
   // A unit as wide as a whole word (joined writing) is moved as one piece and not evened out inside.
   const refresh = () => units.forEach((unit) => { unit.box = boxOfIndexes(unit.indexes) })
@@ -379,8 +388,7 @@ const evenOutRow = (
   }
 
   // 1b. Heights: the small letters come to the row's x-height, the tall ones (ascenders, capitals) to the row's ascender height.
-  // A unit of joined pieces counts with the typical height of its pieces.
-  const unitHeight = (unit: Unit) => median(unit.indexes.map((index) => { const b = boxOfIndexes([index]); return b.y1 - b.y0 }))
+  const unitHeight = (unit: Unit) => unit.box.y1 - unit.box.y0
   const sized = units.filter((unit) => !unit.descender && unit.box.x1 - unit.box.x0 <= 1.5 * medH)
   if (sized.length >= 4) {
     const heights = sized.map(unitHeight).sort((a, b) => a - b)
@@ -478,7 +486,8 @@ const evenOutRow = (
       const bar = ux >= 0 ? { x: ux, y: uy } : { x: -ux, y: -uy }
       const fromHorizontal = Math.atan2(bar.y, bar.x)
       let turn = 0
-      if (Math.abs(fromVertical) <= (30 * Math.PI) / 180) turn = targetLean - fromVertical
+      const stem = Math.abs(fromVertical) <= (30 * Math.PI) / 180
+      if (stem) turn = targetLean - fromVertical
       else if (Math.abs(fromHorizontal) <= (20 * Math.PI) / 180) turn = -fromHorizontal
       else continue
       turn = clamp(turn * 0.9, -maxTurn, maxTurn)
@@ -492,7 +501,8 @@ const evenOutRow = (
         for (const end of [a, b]) if (op.some((q) => near(end, q))) contacts.push(end)
         for (const end of [op[0], op[op.length - 1]]) { const hit = pts.find((q) => near(end, q)); if (hit) contacts.push(hit) }
       }
-      const pivot = contacts.length ? contacts[0] : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      const lowerEnd = a.y > b.y ? a : b
+      const pivot = contacts.length ? contacts[0] : stem ? lowerEnd : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
       if (contacts.some((c) => !near(c, pivot))) continue
       const cos = Math.cos(turn)
       const sin = Math.sin(turn)
@@ -554,6 +564,7 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
   const s = factor(strength)
   const mm = W / A4_WIDTH_MM
   const out: (StrokePoint[] | null)[] = strokes.map(() => null)
+  let medium: BeautifyResult | undefined
   const candidates: LineEntry[] = []
   strokes.forEach((stroke, index) => {
     if (!isBeautifyCandidate(stroke)) return
@@ -651,7 +662,21 @@ export const beautifyInk = (strokes: readonly BeautifyStroke[], options: Beautif
         }
         current.set(e.index, pts.map((p, i) => ({ ...p, x: transformed[i].x / W, y: transformed[i].y / H })))
       }
-      if (strength === 'strong') evenOutRow(row, core, current, strokes, W, H, mm, medH, maxMove)
+      if (strength === 'strong') {
+        evenOutRow(row, core, current, strokes, W, H, mm, medH, maxMove)
+        // The safety net: a unit that got worse falls back to the medium result (or the written one).
+        medium ??= beautifyInk(strokes, { ...options, strength: 'medium' })
+        const px = (pts: readonly StrokePoint[]) => pts.map((p) => ({ x: p.x * W, y: p.y * H }))
+        const rawPx = row.map((e) => px(strokes[e.index].points))
+        const strongPx = row.map((e) => px(current.get(e.index)!))
+        const mediumPx = row.map((e) => px(medium!.points[e.index] ?? strokes[e.index].points))
+        const guarded = guardStrong(rawPx, strongPx, mediumPx, medH, mm)
+        row.forEach((e, i) => {
+          if (guarded.level[i] === 'strong') return
+          const source = guarded.level[i] === 'medium' ? (medium!.points[e.index] ?? strokes[e.index].points) : strokes[e.index].points
+          current.set(e.index, source.map((p) => ({ ...p })))
+        })
+      }
     }
     current.forEach((pts, index) => {
       const old = strokes[index].points
