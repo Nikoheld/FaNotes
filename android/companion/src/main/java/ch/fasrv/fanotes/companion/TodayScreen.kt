@@ -236,8 +236,8 @@ fun TodayScreen(model: CompanionModel) {
             }
         }
         val gradesShown = "grades" in cards && model.snapshot.grades.isNotEmpty()
-        // Points of two schools do not add up to anything: the Noten page has them per school.
-        val pointsShown = "pluspunkte" in cards && model.desk.showPluspunkte && model.snapshot.grades.isNotEmpty() && !model.showsAll
+        // Points of two schools do not add up to anything, and not every school counts them: the Noten page has them per school.
+        val pointsShown = "pluspunkte" in cards && model.desk.showPluspunkte && model.snapshot.grades.isNotEmpty() && !model.showsAll && model.shownRule.countsPoints
         val updates = model.snapshot.messages.size + model.snapshot.startMessages.size
         val updatesShown = "events" in cards && updates > 0
         val absencesShown = "absences" in cards && absenceTally.quota != null && absenceTally.remaining != null

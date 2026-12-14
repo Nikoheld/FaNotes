@@ -106,7 +106,8 @@ fun GradeScale(averages: List<Double>, modifier: Modifier = Modifier) {
 
 /** The hero: overall average, Pluspunkte, subjects under 4, the scale and the one thing to fix. */
 @Composable
-fun SchoolHero(model: CompanionModel, official: List<CourseSummary>, school: String = "", onClick: () -> Unit) {
+fun SchoolHero(model: CompanionModel, group: GradeGroup, onClick: () -> Unit) {
+    val official = group.courses
     val scheme = MaterialTheme.colorScheme
     val s = LocalCompanionSemantics.current
     val average = remember(official) { overallAverage(official) } ?: return
@@ -115,12 +116,13 @@ fun SchoolHero(model: CompanionModel, official: List<CourseSummary>, school: Str
     val dots = remember(official) { activeCourses(official).filter { !isSportCourse(it.label) }.mapNotNull { it.average } }
     val outlook = remember(official) { weakestCourse(official) }
     HeroCard(onClick = onClick) {
-        HeroLabel(listOf(school, t(R.string.overall_average)).filter { it.isNotBlank() }.joinToString(" · "))
+        HeroLabel(listOf(group.label, t(R.string.overall_average)).filter { it.isNotBlank() }.joinToString(" · "))
         FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.Bottom) {
             Text(uiAverage(average), style = HeroClockStyle, maxLines = 1)
-            if (model.desk.showPluspunkte) HeroStat(uiPlus(totals.total), t(R.string.promotion_points_2), if (totals.total >= 0) s.success else scheme.error)
+            if (model.desk.showPluspunkte && group.rule?.countsPoints == true) HeroStat(uiPlus(totals.total), t(R.string.promotion_points_2), if (totals.total >= 0) s.success else scheme.error)
             HeroStat("$below", t(R.string.school_below_four_label), if (below > 0) scheme.error else s.success)
         }
+        PromotionLines(model, group)
         if (dots.isNotEmpty()) GradeScale(dots, Modifier.padding(top = 14.dp))
         if (outlook != null) {
             val name = courseAlias(outlook.course.label, model.desk.courseAliases)
@@ -169,9 +171,9 @@ fun SchoolTiles(model: CompanionModel, official: List<CourseSummary>, fetched: B
 
     // Noten
     tiles += { m ->
-        val groups = remember(official, model.showsAll) { model.coursesBySchool(official).filter { overallAverage(it.items) != null } }
-        val average = remember(groups) { groups.singleOrNull()?.let { overallAverage(it.items) } }
-        val perSchool = if (groups.size > 1) groups.map { "${it.label} ${uiAverage(overallAverage(it.items))}" } else emptyList()
+        val groups = remember(official, model.connections) { model.gradeGroups(official).filter { overallAverage(it.courses) != null } }
+        val average = remember(groups) { groups.singleOrNull()?.let { overallAverage(it.courses) } }
+        val perSchool = if (groups.size > 1) groups.map { "${it.label} ${uiAverage(overallAverage(it.courses))}" } else emptyList()
         val latest = remember(snapshot.grades) { latestGrade(snapshot.grades) }
         val subjects = official.size
         val desc = listOfNotNull(t(R.string.grades), average?.let { "${uiAverage(it)} ${t(R.string.school_average_short)}" } ?: perSchool.joinToString(", ").ifBlank { null }, latest?.let { t(R.string.school_new_grade, shownText(cleanSchulnetzText(it.title))) }).joinToString(", ")

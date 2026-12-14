@@ -46,14 +46,17 @@ private fun plusTone(value: Double): KitTone = when {
 
 /** The Gesamtschnitt hero: average, Pluspunkte, subjects below 4, the weakest subject with what it needs, the best subject. */
 @Composable
-private fun GradesHero(official: List<CourseSummary>, showPlus: Boolean, aliases: Map<String, String>, newCount: Int, school: String = "", onOpen: (CourseSummary) -> Unit) {
+private fun GradesHero(model: CompanionModel, group: GradeGroup, newCount: Int, onOpen: (CourseSummary) -> Unit) {
+    val official = group.courses
+    val aliases = model.desk.courseAliases
+    val showPlus = model.desk.showPluspunkte && group.rule?.countsPoints == true
     val scheme = MaterialTheme.colorScheme
     val semantics = LocalCompanionSemantics.current
     val totals = remember(official) { promotionTotals(official) }
     val highlights = remember(official) { gradeHighlights(official) }
     val weakest = remember(official) { weakestCourse(official) }
     HeroCard {
-        HeroHead(listOf(school, tp(R.plurals.grades_hero_label, official.size, official.size)).filter { it.isNotBlank() }.joinToString(" · "), if (newCount > 0) ({ KitChip(tp(R.plurals.new_grades, newCount, newCount), KitTone.Accent, ChipStyle.Filled) }) else null)
+        HeroHead(listOf(group.label, tp(R.plurals.grades_hero_label, official.size, official.size)).filter { it.isNotBlank() }.joinToString(" · "), if (newCount > 0) ({ KitChip(tp(R.plurals.new_grades, newCount, newCount), KitTone.Accent, ChipStyle.Filled) }) else null)
         FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), itemVerticalAlignment = Alignment.Bottom) {
             Text(uiAverage(overallAverage(official)), style = HeroClockStyle, color = scheme.onSurface, maxLines = 1, softWrap = false)
             Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.Bottom) {
@@ -61,6 +64,7 @@ private fun GradesHero(official: List<CourseSummary>, showPlus: Boolean, aliases
                 if (highlights.averaged > 0) HeroAside(t(R.string.grades_under_four), "${highlights.belowFour}", color = if (highlights.belowFour > 0) scheme.error else semantics.success)
             }
         }
+        PromotionLines(model, group)
         weakest?.let { outlook ->
             val course = outlook.course
             val rounded = course.zeugnis ?: course.average?.let(::roundToHalf)
@@ -105,10 +109,11 @@ fun unreleasedLine(entry: UnreleasedGrade): String =
 
 /** One subject of the overview: colour bar, name, "2 Noten · 26. Nov.", the average and the Pluspunkte chip in their columns. */
 @Composable
-private fun GradeCourseRow(course: CourseSummary, name: String, color: Color, subtitle: String, waiting: Boolean, highlighted: Boolean, showPlus: Boolean, unreleased: Boolean = false, onClick: () -> Unit) {
+private fun GradeCourseRow(course: CourseSummary, name: String, color: Color, subtitle: String, waiting: Boolean, highlighted: Boolean, showPlus: Boolean, counts: Boolean = true, unreleased: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val average = if (waiting && course.average == null) "?" else uiAverage(course.average)
-    val plus = if (course.promotion) uiPlus(course.pluspunkte) else "–"
+    val pointed = counts && course.promotion
+    val plus = if (pointed) uiPlus(course.pluspunkte) else "–"
     val description = listOf(name, subtitle, if (unreleased) t(R.string.grade_unreleased) else "", t(R.string.average) + " " + average, if (showPlus) t(R.string.promotion_points_2) + " " + plus else "").filter { it.isNotBlank() }.joinToString(". ")
     Row(Modifier.fillMaxWidth().background(if (highlighted) scheme.primaryContainer else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = description }
@@ -126,7 +131,7 @@ private fun GradeCourseRow(course: CourseSummary, name: String, color: Color, su
         Text(average, style = TimeStyle.copy(fontSize = 26.sp, lineHeight = 30.sp), color = if ((course.average ?: 4.0) < 4.0) scheme.error else scheme.onSurface, maxLines = 1,
             textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(columnAverage()))
         if (showPlus) Box(Modifier.width(columnPlus() + 8.dp), contentAlignment = Alignment.CenterEnd) {
-            KitChip(plus, if (course.promotion) plusTone(course.pluspunkte) else KitTone.Neutral, ChipStyle.Soft)
+            KitChip(plus, if (pointed) plusTone(course.pluspunkte) else KitTone.Neutral, ChipStyle.Soft)
         }
     }
 }
@@ -151,16 +156,17 @@ fun GradesScreen(model: CompanionModel) {
     val hiddenCount = remember(model.snapshot.grades, model.unrevealedIds, model.settings.guessGrades) { model.snapshot.grades.count { model.isUnrevealed(gradeTargetId(it)) } }
     fun newMarks(list: List<CourseSummary>) = newMarkCount(list) { it.targetId.isNotBlank() && (it.targetId in model.highlightIds || model.isUnrevealed(it.targetId)) }
     // Each school has its own average, points and list; one school is one group without a name.
-    val heroes = remember(official, model.showsAll) { model.coursesBySchool(official) }
-    val lists = remember(courses, model.showsAll) { model.coursesBySchool(courses) }
-    val showPlus = model.desk.showPluspunkte
+    val heroes = remember(official, model.connections) { model.gradeGroups(official) }
+    val lists = remember(courses, model.connections) { model.gradeGroups(courses) }
+    val showPlus = remember(official, model.connections, model.desk.showPluspunkte) { official.any { model.showsPlus(it.courseId) } }
+    val merged = model.showsAll && model.connections.mergesGrades
     RefreshableScreenList(model.syncing, { model.pullRefresh() }) {
         item(key = "summary") {
             if (query.isBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     heroes.forEach { group ->
-                        val newCount = remember(group, model.highlightIds, model.unrevealedIds, model.settings.guessGrades) { newMarks(group.items) }
-                        GradesHero(group.items, showPlus, model.desk.courseAliases, newCount, group.label) { course -> model.focusCourseId = course.courseId; model.navigate(Page.Course) }
+                        val newCount = remember(group, model.highlightIds, model.unrevealedIds, model.settings.guessGrades) { newMarks(group.courses) }
+                        GradesHero(model, group, newCount) { course -> model.focusCourseId = course.courseId; model.navigate(Page.Course) }
                     }
                 }
                 if (hiddenCount > 0) StatusLine(tp(R.plurals.hidden_marks_waiting, hiddenCount, hiddenCount), StateTone.Neutral, Modifier.padding(top = 10.dp))
@@ -174,10 +180,11 @@ fun GradesScreen(model: CompanionModel) {
         else if (courses.isEmpty() && waitingOnly.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.Insights, if (query.isBlank()) t(R.string.no_grades_yet) else t(R.string.no_matching_subjects), if (query.isBlank()) t(R.string.your_available_marks_appear_after_connecting_and) else t(R.string.try_a_different_subject_name)) }
         lists.forEach { group ->
         if (group.label.isNotBlank()) item(key = "school:${group.label}") { SectionLabel(group.label, topPadding = 12.dp) }
-        itemsIndexed(group.items, key = { _, it -> it.courseId }) { index, course ->
+        itemsIndexed(group.courses, key = { _, it -> it.courseId }) { index, course ->
             val highlighted = course.marks.any { it.targetId in model.highlightIds }
             val waiting = course.marks.any { model.isUnrevealed(it.targetId) }
             val subtitle = buildList {
+                if (merged) model.schoolOfCourse(course.courseId).takeIf { it.isNotBlank() }?.let(::add)
                 add(tp(R.plurals.marks_count, course.marks.size, course.marks.size))
                 val fresh = course.marks.firstOrNull { it.targetId.isNotBlank() && it.targetId in model.highlightIds && it.label.isNotBlank() }
                 val last = lastMarkDate(course)
@@ -186,8 +193,8 @@ fun GradesScreen(model: CompanionModel) {
                 if (course.marks.any { it.adjusted || it.excluded }) add(t(R.string.adjusted_short))
                 if (model.hypothetical.any { it.courseId == course.courseId }) add(t(R.string.local_scenario_saved))
             }.joinToString(" · ")
-            GroupItem(index, group.items.size) {
-                GradeCourseRow(course, courseAlias(course.label, model.desk.courseAliases), paletteColor(subjectColor(course.label, overrides = model.colors)), subtitle, waiting, highlighted, showPlus, unreleased = course.courseId in starred) {
+            GroupItem(index, group.courses.size) {
+                GradeCourseRow(course, courseAlias(course.label, model.desk.courseAliases), paletteColor(subjectColor(course.label, overrides = model.colors)), subtitle, waiting, highlighted, showPlus, counts = model.showsPlus(course.courseId), unreleased = course.courseId in starred) {
                     model.focusCourseId = course.courseId; model.navigate(Page.Course)
                 }
             }
@@ -370,7 +377,7 @@ fun CourseScreen(model: CompanionModel) {
                     }
                 }
             }
-            CourseHero(course, teacher, decimals, model.desk.showPluspunkte, name, model.schoolOfCourse(course.courseId))
+            CourseHero(course, teacher, decimals, model.showsPlus(course.courseId), name, model.schoolOfCourse(course.courseId))
             if (courseStars.isNotEmpty()) { Spacer(Modifier.height(12.dp)); UnreleasedLines(courseStars) }
             outlook?.let { Spacer(Modifier.height(12.dp)); CourseTargetRow(it) }
         }
@@ -468,7 +475,7 @@ fun CourseScreen(model: CompanionModel) {
                             val after = half?.let { weightedAverage(counted + WeightedMark(it, factor)) }
                             if (half != null && after != null) Text(t(R.string.grades_calc_half, uiMark(half, decimals), uiAverage(after)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                         }
-                        if (model.desk.showPluspunkte && course.promotion && result.pluspunkteAfter != null) Text(t(R.string.promotion_points_3, uiPlus(result.pluspunkteBefore ?: 0.0), uiPlus(result.pluspunkteAfter ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        if (model.showsPlus(course.courseId) && course.promotion && result.pluspunkteAfter != null) Text(t(R.string.promotion_points_3, uiPlus(result.pluspunkteBefore ?: 0.0), uiPlus(result.pluspunkteAfter ?: 0.0)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     } else Text(t(R.string.enter_an_average_from_1_6_and_a_positive_weight), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
                 }
             }

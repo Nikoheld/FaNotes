@@ -56,8 +56,8 @@ fun SchoolScreen(model: CompanionModel) {
             }
         }
         if (fetched) item(key = "hero") {
-            val groups = remember(official, model.showsAll) { model.coursesBySchool(official) }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { groups.forEach { group -> SchoolHero(model, group.items, group.label) { model.navigate(Page.Grades) } } }
+            val groups = remember(official, model.connections) { model.gradeGroups(official) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { groups.forEach { group -> SchoolHero(model, group) { model.navigate(Page.Grades) } } }
         }
         item(key = "tiles") { Box(Modifier.padding(top = 10.dp)) { SchoolTiles(model, official, fetched) } }
         item(key = "plan-head") { SectionLabel(t(R.string.plan_with_your_school)) }

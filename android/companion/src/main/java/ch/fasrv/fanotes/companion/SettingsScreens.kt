@@ -207,6 +207,8 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             if (on) model.showAllConnections() else model.connections.active?.id?.let(model::showConnection)
                         }
                         FineDivider()
+                        ToggleRow(t(R.string.one_average_setting), t(R.string.one_average_body), model.connections.oneAverage, enabled = model.connections.showsAll) { model.chooseOneAverage(it) }
+                        FineDivider()
                     }
                     model.connections.connections.forEachIndexed { index, connection ->
                         if (index > 0) FineDivider()
@@ -488,6 +490,9 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                     if (model.connections.showsAll || connection.id != model.connections.active?.id) SettingRow(Icons.Outlined.Visibility, t(R.string.show_connection), "", chevron = false) { model.showConnection(id); connectionMenu = null }
                     SettingRow(Icons.Outlined.Edit, t(R.string.rename_connection), "", chevron = false) { renameDraft = connection.label; renameTarget = id; connectionMenu = null }
                     SettingRow(Icons.Outlined.Login, t(R.string.sign_in_again), "", chevron = false) { model.reloginConnection(id); connectionMenu = null }
+                    Text(t(R.string.promotion_rule_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
+                    Text(t(R.string.promotion_rule_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ChoiceRow(connection.promotionChoices().map { it.wire to promotionRuleName(it) }, connection.promotionRule().wire, { wire -> PromotionRule.of(wire)?.let { model.choosePromotionRule(id, it) } })
                     SettingRow(Icons.Outlined.DeleteOutline, t(R.string.remove_connection), "", tone = StateTone.Error, chevron = false) { confirm = "remove:$id"; connectionMenu = null }
                 }
             },

@@ -2107,4 +2107,19 @@
     <string name="connections_shown_together">Toutes les écoles sont affichées ensemble.</string>
     <string name="connections_together_setting">Afficher les écoles ensemble</string>
     <string name="connections_together_body">Un seul horaire, une seule liste de notes et un seul widget pour toutes tes écoles. Les moyennes restent séparées.</string>
+    <string name="promotion_met">Promotion acquise</string>
+    <string name="promotion_not_met">Promotion non acquise : %1$s</string>
+    <string name="promotion_overall">note globale %1$s</string>
+    <string name="promotion_reason_points">points sous 0</string>
+    <string name="promotion_reason_average">note globale %1$s au lieu de 4</string>
+    <string name="promotion_reason_missing">%1$s sous 4 au total (2 admis)</string>
+    <string name="promotion_reason_below">%1$d notes sous 4 (%2$d admises)</string>
+    <string name="promotion_rule_title">Promotion</string>
+    <string name="promotion_rule_body">La règle que cette école applique pour un semestre.</string>
+    <string name="promotion_rule_points">Points de promotion</string>
+    <string name="promotion_rule_gym">Gymnase, ECG</string>
+    <string name="promotion_rule_bm">Maturité professionnelle, HMS, IMS</string>
+    <string name="promotion_rule_none">Aucune</string>
+    <string name="one_average_setting">Compter les notes ensemble</string>
+    <string name="one_average_body">Une seule moyenne et une seule liste de branches pour toutes les écoles. La promotion reste séparée par école.</string>
 </resources>

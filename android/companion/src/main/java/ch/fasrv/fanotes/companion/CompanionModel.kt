@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.schulnetz.CourseSummary
+import ch.fasrv.fanotes.schulnetz.PromotionRule
+import ch.fasrv.fanotes.schulnetz.promotionRule
 import ch.fasrv.fanotes.schulnetz.tamSchoolRoot
 import ch.fasrv.fanotes.schulnetz.MAX_CONNECTIONS
 import ch.fasrv.fanotes.schulnetz.SchoolProvider
@@ -339,6 +341,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var email by mutableStateOf("")
     var password by mutableStateOf("")
     var snapshot by mutableStateOf(graph.snapshot.value)
+    /** Sign-in state per connection id, for the connection list. */
+    var connectionLinks by mutableStateOf<Map<String, SchulnetzLinkState>>(emptyMap())
     /** Bumps when the stored change history grew; the Updates page re-reads it. */
     var changeTick by mutableStateOf(0)
     /** False until the cached school snapshot has been read and shown. */
@@ -924,18 +928,34 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /** True while all connections are shown as one timetable, one grade list and one widget. */
     val showsAll: Boolean get() = connections.showsAll && !demo
 
-    /** Sign-in state per connection id, for the connection list. */
-    var connectionLinks by mutableStateOf<Map<String, SchulnetzLinkState>>(emptyMap())
-
     /** The state of the one connection the settings page is about, also while all are shown together. */
     val activeLink: SchulnetzLinkState get() = if (showsAll) connections.active?.id?.let { connectionLinks[it] } ?: link else link
 
     /** Course key to school name while several schools are shown; empty otherwise. */
     fun schoolOfCourse(courseId: String): String = if (showsAll) graph.schoolOfCourse(courseId) else ""
 
-    /** Courses by school: each school has its own average and its own points. One unnamed group for one school. */
-    fun coursesBySchool(courses: List<CourseSummary>): List<ch.fasrv.fanotes.schulnetz.SchoolGroup<CourseSummary>> =
-        if (showsAll) graph.bySchool(courses) { it.courseId } else listOf(ch.fasrv.fanotes.schulnetz.SchoolGroup("", courses))
+    /**
+     * The grade lists of the Noten page: one per school with its own average and promotion rule, or one over all schools
+     * when the user counts them together (then without a rule, because each school decides for itself).
+     */
+    fun gradeGroups(courses: List<CourseSummary>): List<GradeGroup> =
+        if (showsAll && connections.mergesGrades) listOf(GradeGroup("", courses, null)) else schoolGroups(courses)
+
+    /** Always by school, also when the average is one. */
+    fun schoolGroups(courses: List<CourseSummary>): List<GradeGroup> =
+        if (!showsAll) listOf(GradeGroup("", courses, shownRule))
+        else graph.bySchool(courses) { it.courseId }.map { GradeGroup(it.label, it.items, connections.bySlot(it.slot)?.promotionRule() ?: PromotionRule.POINTS) }
+
+    /** The promotion rule of the one shown school. */
+    val shownRule: PromotionRule get() = if (demo) PromotionRule.POINTS else connections.active?.promotionRule() ?: PromotionRule.POINTS
+
+    fun ruleOfCourse(courseId: String): PromotionRule = if (showsAll) graph.promotionRuleOfCourse(courseId) else shownRule
+
+    /** Pluspunkte of a course are shown only where the school's promotion counts them. */
+    fun showsPlus(courseId: String): Boolean = desk.showPluspunkte && ruleOfCourse(courseId).countsPoints
+
+    fun choosePromotionRule(id: String, rule: PromotionRule) { graph.setPromotionRule(id, rule); connections = graph.connections.value }
+    fun chooseOneAverage(on: Boolean) { graph.setOneAverage(on); connections = graph.connections.value }
 
     fun showAllConnections() {
         if (connections.showsAll || connections.connections.size < 2) return

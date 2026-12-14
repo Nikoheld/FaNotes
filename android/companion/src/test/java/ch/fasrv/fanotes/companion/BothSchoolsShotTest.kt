@@ -12,6 +12,15 @@ abstract class BothSchoolsShotBase(suffix: String) : RedesignShotBase(suffix) {
 
     @Test fun planer() = shot("both-planer", dark = false) { it.openPlanner() }
     @Test fun noten() = shot("both-noten", dark = true) { it.selectNav("school"); it.navigate(Page.Grades) }
+    /** One average over both schools, the second one a Berufsmaturität. */
+    @Test fun notenTogether() = shot("both-noten-one", dark = false) {
+        it.choosePromotionRule("bbbbbb02", ch.fasrv.fanotes.schulnetz.PromotionRule.BM); it.chooseOneAverage(true)
+        it.selectNav("school"); it.navigate(Page.Grades)
+    }
+    @Test fun notenBm() = shot("both-noten-bm", dark = false) {
+        it.choosePromotionRule("bbbbbb02", ch.fasrv.fanotes.schulnetz.PromotionRule.BM)
+        it.selectNav("school"); it.navigate(Page.Grades)
+    }
     @Test fun schule() = shot("both-schule", dark = false) { it.selectNav("school") }
     @Test fun heute() = shot("both-heute", dark = false) { it.selectNav("today") }
     @Test fun verbindungen() = shot("both-verbindungen", dark = false) { it.navigate(Page.Connections) }

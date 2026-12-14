@@ -22,7 +22,9 @@ import ch.fasrv.fanotes.schulnetz.serializePlannedAbsences
 import ch.fasrv.fanotes.schulnetz.withOwnExams
 import ch.fasrv.fanotes.schulnetz.CombinedSchools
 import ch.fasrv.fanotes.schulnetz.ConnectionRegistry
+import ch.fasrv.fanotes.schulnetz.PromotionRule
 import ch.fasrv.fanotes.schulnetz.SchoolPart
+import ch.fasrv.fanotes.schulnetz.promotionRule
 import ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT
 import ch.fasrv.fanotes.schulnetz.newPushKey
 import ch.fasrv.fanotes.schulnetz.backgroundCheckMinutes
@@ -587,6 +589,16 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** The school a course of the combined view belongs to; empty while one school is shown. */
     fun schoolOfCourse(courseKey: String): String = view()?.labelOfCourse(courseKey).orEmpty()
+
+    /** The promotion rule that applies to a course: the one of its school. */
+    fun promotionRuleOfCourse(courseKey: String): PromotionRule {
+        val registry = connections.value
+        val connection = view()?.slotOf(courseKey)?.let(registry::bySlot) ?: registry.active
+        return connection?.promotionRule() ?: PromotionRule.POINTS
+    }
+
+    fun setPromotionRule(id: String, rule: PromotionRule) = saveRegistry(connections.value.withPromotion(id, rule))
+    fun setOneAverage(on: Boolean) = saveRegistry(connections.value.copy(oneAverage = on))
 
     /** [items] by school while several are shown, else one group without a name. */
     fun <T> bySchool(items: List<T>, courseKey: (T) -> String): List<ch.fasrv.fanotes.schulnetz.SchoolGroup<T>> =

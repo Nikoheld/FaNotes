@@ -16,7 +16,7 @@ import java.time.LocalDate
 data class SchoolPart(val slot: String, val label: String, val snapshot: SchulnetzSnapshot)
 
 /** Entries of one school; the label is empty while only one school is shown. */
-data class SchoolGroup<T>(val label: String, val items: List<T>)
+data class SchoolGroup<T>(val label: String, val items: List<T>, val slot: String = PRIMARY_SLOT)
 
 class CombinedSchools(val parts: List<SchoolPart>) {
     private class Names(val courses: Map<String, String>, val targets: Map<String, String>, val events: Map<String, String>)
@@ -165,7 +165,7 @@ class CombinedSchools(val parts: List<SchoolPart>) {
     /** [items] by school, in the order of the connections: marks of two schools never share an average. */
     fun <T> bySchool(items: List<T>, courseKey: (T) -> String): List<SchoolGroup<T>> {
         val groups = items.groupBy { slotOfCourse(courseKey(it)) ?: first }
-        return parts.mapNotNull { part -> groups[part.slot]?.let { SchoolGroup(part.label, it) } }
+        return parts.mapNotNull { part -> groups[part.slot]?.let { SchoolGroup(part.label, it, part.slot) } }
     }
 
     /** The school with an absence quota. Only its lessons, exams and reports cost its points. */
@@ -180,6 +180,9 @@ class CombinedSchools(val parts: List<SchoolPart>) {
     }
 
     private fun pointsSnapshot(): SchulnetzSnapshot = parts.firstOrNull { it.slot == quotaSlot }?.snapshot ?: snapshot
+
+    /** The connection slot a course of the combined view belongs to. */
+    fun slotOf(courseKey: String): String? = slotOfCourse(courseKey)
 
     /** The school a course of the combined view belongs to. */
     fun labelOfCourse(courseKey: String): String = parts.firstOrNull { it.slot == slotOfCourse(courseKey) }?.label.orEmpty()
