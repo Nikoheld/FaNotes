@@ -21,14 +21,28 @@ export type FillWindow = {
   rows: number
 }
 
-export const FILL_MAX_CELLS = 2_500_000
+export const FILL_MAX_CELLS = 1_600_000
+
+/**
+ * How the barrier raster is cut and read. Cells are at most half a sheet pixel (one screen pixel
+ * from 200 % up), so the stored outline stays within a fraction of a pen width of the border at any
+ * later zoom. Ink counts from 16 % coverage, which keeps thin and marker borders closed.
+ */
+export const FILL_RASTER_POLICY = {
+  alphaThreshold: 40,
+  /** Screen px per cell at this zoom, before the cell-count cap. */
+  cellFor: (zoom: number, _widthPx?: number, _heightPx?: number) => Math.min(1, Math.max(0.125, 0.5 * zoom)),
+  /** A gap of about three screen px closes, whatever the cell size. */
+  gapFor: (cell: number) => Math.max(3, Math.min(12, 3 / cell)),
+  tuckFor: (_cell: number) => 2,
+}
 
 /**
  * The visible part of the sheet as a raster window. `sheet` is the sheet's
  * on-screen box, `view` the box that clips it (the viewport). One cell is one
  * CSS px at the current zoom; the cell grows until the window fits `maxCells`.
  */
-export const fillRasterWindow = (sheet: FillRect, view: FillRect, maxCells = FILL_MAX_CELLS): FillWindow | null => {
+export const fillRasterWindow = (sheet: FillRect, view: FillRect, maxCells = FILL_MAX_CELLS, minCell = 1): FillWindow | null => {
   if (!(sheet.width > 0) || !(sheet.height > 0)) return null
   const left = Math.max(sheet.left, view.left)
   const top = Math.max(sheet.top, view.top)
@@ -37,8 +51,8 @@ export const fillRasterWindow = (sheet: FillRect, view: FillRect, maxCells = FIL
   const width = right - left
   const height = bottom - top
   if (!(width > 0) || !(height > 0)) return null
-  let cell = 1
-  if (width * height > maxCells) cell = Math.sqrt(width * height / maxCells)
+  let cell = minCell
+  if (width * height / (cell * cell) > maxCells) cell = Math.sqrt(width * height / maxCells)
   let cols = Math.max(1, Math.ceil(width / cell))
   let rows = Math.max(1, Math.ceil(height / cell))
   while (cols * rows > maxCells) {
