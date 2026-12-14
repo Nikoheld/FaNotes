@@ -2380,7 +2380,7 @@ function createUpdateManager({
     }
     const escapedTarget = desktopEscape(target)
     const escapedIcon = desktopEscape(iconValue)
-    const content = `[Desktop Entry]\nType=Application\nName=FaNotes\nComment=Markdown-Notizen mit Handschrift\nExec="${escapedTarget}" %U\nTryExec="${escapedTarget}"\nIcon=${escapedIcon}\nTerminal=false\nCategories=Education;Office;\nStartupNotify=true\nX-FaNotes-Managed=true\n`
+    const content = `[Desktop Entry]\nType=Application\nName=FaNotes\nComment=Markdown-Notizen mit Handschrift\nExec="${escapedTarget}" %U\nTryExec="${escapedTarget}"\nIcon=${escapedIcon}\nTerminal=false\nCategories=Education;Office;\nMimeType=text/markdown;\nStartupNotify=true\nX-FaNotes-Managed=true\n`
     await fsp.mkdir(applicationsDirectory, { recursive: true, mode: 0o700 })
     let existing = ''
     try {

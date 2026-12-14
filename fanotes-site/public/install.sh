@@ -91,6 +91,7 @@ TryExec="$quoted"
 Icon=$ICON
 Terminal=false
 Categories=Education;Office;
+MimeType=text/markdown;
 StartupNotify=true
 X-FaNotes-Managed=true
 EOF

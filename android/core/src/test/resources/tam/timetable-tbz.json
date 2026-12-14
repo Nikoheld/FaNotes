@@ -1,0 +1,5 @@
+{"status":1,"data":[
+{"id":8001,"timetableEntryTypeId":1,"lessonDate":"2026-11-16","lessonStart":"08:10:00","lessonEnd":"08:55:00","title":"ABC d","courseId":7654321,"courseName":"ABC d","course":"Beispielfach","subjectName":"Beispielfach","message":null,"teacherFullName":["Lena Lehrer"],"roomName":"AB-123","school":""},
+{"id":8002,"timetableEntryTypeId":15,"isAllDay":1,"holidayId":0,"lessonDate":"2026-11-23","lessonStart":"00:00:00","lessonEnd":"23:59:59","title":"Ferien","message":"","courseId":0,"courseName":null,"roomName":""},
+{"id":8003,"timetableEntryTypeId":15,"isAllDay":1,"holidayId":0,"lessonDate":"2026-11-24","lessonStart":"00:00:00","lessonEnd":"23:59:59","title":"Ferien","message":"","courseId":0,"courseName":null,"roomName":""}
+]}
