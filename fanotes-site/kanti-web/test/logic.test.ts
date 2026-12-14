@@ -5,7 +5,7 @@ import { allEntries, examsInLessonSlots, nextCommitment, weekRange, weekState, w
 import { createApi } from '../src/lib/api'
 import { deriveAuthKey, isPreviewLogin, kdfSupported } from '../src/lib/auth'
 import { demoSnapshot } from '../src/lib/demo'
-import { courseLabel, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor } from '../src/lib/grades'
+import { countsPoints, courseLabel, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor } from '../src/lib/grades'
 import { pickLanguage, STRINGS } from '../src/lib/i18n'
 import { freshChanges } from '../src/lib/notify'
 import { contrastRatio, hex, kantiPalette, mixColor, THEME_IDS } from '../src/lib/palette'
@@ -364,5 +364,15 @@ describe('preview account', () => {
     expect(isPreviewLogin('dummy', 'dummy1')).toBe(false)
     expect(isPreviewLogin('dummy', '')).toBe(false)
     expect(isPreviewLogin('dummy@example.ch', 'dummy')).toBe(false)
+  })
+})
+
+describe('promotion points', () => {
+  it('are shown where the school counts them', () => {
+    const tam = (code: string) => countsPoints({ provider: 'tam', baseUrl: `https://intranet.tam.ch/${code}/` })
+    expect(countsPoints({ provider: 'schulnetz', baseUrl: 'https://www.schulnetz-ag.ch/aksa' })).toBe(true)
+    expect(tam('krm')).toBe(true)
+    expect(tam('bmz')).toBe(false)
+    expect(tam('tbz')).toBe(false)
   })
 })

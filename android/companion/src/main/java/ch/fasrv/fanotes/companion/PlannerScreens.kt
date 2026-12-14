@@ -286,8 +286,9 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
             // Several school connections: switch the one shown here; each keeps syncing on its own.
             if (model.connections.connections.size > 1) item(key = "connection-switch") {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill(t(R.string.connections_together), model.showsAll) { model.showAllConnections() }
                     model.connections.connections.forEach { connection ->
-                        Pill(connection.label, connection.id == model.connections.active?.id) { model.showConnection(connection.id) }
+                        Pill(connection.label, !model.showsAll && connection.id == model.connections.active?.id) { model.showConnection(connection.id) }
                     }
                 }
             }
@@ -569,7 +570,7 @@ fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Un
     KantiSheet(onDismiss = onDismiss) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
-                Tag(if (entry.school != null) t(R.string.schulnetz_kind, entry.kind.uiLabel()) else t(R.string.app_name), if (entry.kind == AgendaKind.Exam) LocalCompanionSemantics.current.warning else scheme.primary)
+                Tag(if (entry.school != null) (if (entry.school.school.isNotBlank()) "${entry.school.school} · ${entry.kind.uiLabel()}" else t(R.string.schulnetz_kind, entry.kind.uiLabel())) else t(R.string.app_name), if (entry.kind == AgendaKind.Exam) LocalCompanionSemantics.current.warning else scheme.primary)
                 if (entry.school?.isCancelled() == true) Tag(t(R.string.cancelled), scheme.error)
                 else if (entry.school?.isSubstitution() == true) Tag(t(R.string.substitution), LocalCompanionSemantics.current.warning)
                 else entry.school?.let { lessonMarkTag(it, LocalCompanionSemantics.current.warning) }?.let { Tag(it.first, it.second) }

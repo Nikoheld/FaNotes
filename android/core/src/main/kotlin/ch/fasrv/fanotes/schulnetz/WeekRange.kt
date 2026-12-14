@@ -88,6 +88,7 @@ enum class WeekCoverage { LOADED, UNREAD }
 fun lessonWeekCoverage(snapshot: SchulnetzSnapshot, day: LocalDate, today: LocalDate): WeekCoverage {
     val monday = weekMonday(day)
     val key = monday.toString()
+    if (key in snapshot.partialWeeks) return WeekCoverage.UNREAD
     if (key in snapshot.weekRead) return WeekCoverage.LOADED
     if (snapshot.events.any { it.isLesson() && weekMondayKey(it.start) == key }) return WeekCoverage.LOADED
     val spanStart = runCatching { LocalDate.parse(snapshot.weekSpanStart) }.getOrNull()
