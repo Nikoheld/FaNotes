@@ -10,7 +10,7 @@
 //   node scripts/soak-long-session.mjs                      rounds, then the 2000-stroke and typing phases
 //   FANOTES_SOAK_ROUNDS=24        rounds of mixed use (default 12; one round is roughly 20-40 minutes of real use)
 //   FANOTES_SOAK_SAMPLE_EVERY=2   rounds between samples (default 2)
-//   FANOTES_SOAK_PHASES=rounds,closed,stroke,typing   which phases run (default all; quick: rounds,closed)
+//   FANOTES_SOAK_PHASES=rounds,closed,history,stroke,typing   which phases run (default all; quick: rounds,closed,history)
 //   FANOTES_SOAK_PROFILE=1        profile main and renderer per stroke batch and print the top functions
 //   FANOTES_SOAK_STROKES=2000     strokes drawn in one open note with autosave (default 2000)
 //   FANOTES_SOAK_TYPING=60000     characters typed into one open note (default 60000)
@@ -34,7 +34,7 @@ const STROKES = env('STROKES', QUICK ? 300 : 2000)
 const TYPING = env('TYPING', QUICK ? 6000 : 60000)
 const REST_S = env('REST_S', QUICK ? 6 : 12)
 const NOTES = env('NOTES', QUICK ? 120 : 400)
-const PHASES = new Set((process.env.FANOTES_SOAK_PHASES ?? (QUICK ? 'rounds,closed' : 'rounds,closed,stroke,typing')).split(','))
+const PHASES = new Set((process.env.FANOTES_SOAK_PHASES ?? (QUICK ? 'rounds,closed,history' : 'rounds,closed,history,stroke,typing')).split(','))
 const ASSERT = process.env.FANOTES_SOAK_ASSERT === '1'
 const log = (...args) => console.log(`[soak ${Math.round((Date.now() - started) / 1000)}s]`, ...args)
 const started = Date.now()
@@ -127,6 +127,11 @@ try {
   const closeActiveTab = () => page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 2500 }).catch(() => {})
   const canvasBox = async () => { const box = await page.locator('.lw-drawing-board canvas').first().boundingBox().catch(() => null); return box }
   const penOn = async () => { if (!(await page.locator('.lw-drawing-board.is-input-active').count())) { await page.locator('button[aria-label="Stift"]').first().click({ timeout: 4000 }).catch(() => {}); await sleep(300) } }
+  /** Pen mode stays on across notes; the editor is read-only until it is switched off. */
+  const editable = async () => {
+    await page.locator('.cm-content').first().waitFor({ timeout: 30_000 }).catch(() => {})
+    if ((await page.locator('.cm-content').first().getAttribute('aria-readonly').catch(() => null)) === 'true') { await page.locator('button[aria-label="Stift"]').first().click({ timeout: 4000 }).catch(() => {}); await sleep(500) }
+  }
   const penEvent = (type, x, y, extra = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !extra.buttons ? 'none' : 'left', buttons: extra.buttons ?? 0, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.4, tangentialPressure: 0, tiltX: 0, tiltY: 0 })
   /** One handwriting stroke the way a pen sends it: down, ~28 moves, up. */
   const penStroke = async (x, y, length = 120, wave = 0) => {
@@ -202,6 +207,7 @@ try {
     // keystroke to paint
     await reveal('Inbox')
     await openNote('Soak Tippen')
+    await editable()
     await page.locator('.cm-content').first().click({ timeout: 4000 }).catch(() => {})
     await page.keyboard.press('Control+End')
     await page.evaluate(() => { window.__lat.key.length = 0 })
@@ -243,6 +249,7 @@ try {
       await openNote(name).catch(() => {})
       await sleep(500)
       if (/^Notiz/.test(name)) {
+        await editable()
         await page.locator('.cm-content').first().click({ timeout: 3000 }).catch(() => {})
         await page.keyboard.type('Ein Satz mit etwas Text, der geschrieben wird. ', { delay: 4 })
         for (let undo = 0; undo < 4; undo += 1) await page.keyboard.press('Control+z')
@@ -371,6 +378,24 @@ try {
     }
     result.phases.closed = [{ baselineMb: baseline }, ...series]
   }
+  if (PHASES.has('history')) {
+    // 85 strokes on a page that already has 4000: the saved undo history lists the page once per step. File growth and the longest renderer task while it saves.
+    await reveal('Handschrift')
+    const file = path.join(profile.vault, 'Handschrift', 'Tinte 60k.famd')
+    const before = fs.statSync(file).size
+    await openNote('Tinte 60k')
+    await sleep(2500)
+    await penOn()
+    const box = await canvasBox()
+    await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+    for (let stroke = 0; stroke < 85; stroke += 1) await penStroke(box.x + 40 + (stroke % 4) * 150, box.y + 30 + Math.floor(stroke / 4) * 14, 110, stroke)
+    await until(() => fs.statSync(file).size !== before, 'the page was saved', 60_000, 500)
+    await sleep(8000)
+    const tasks = await page.evaluate(() => window.__tasks.slice())
+    result.phases.history = [{ strokesAdded: 85, fileKbBefore: Math.round(before / 1024), fileKbAfter: Math.round(fs.statSync(file).size / 1024), growthKb: Math.round((fs.statSync(file).size - before) / 1024), longTasks: tasks.length, longestTaskMs: Math.max(0, ...tasks) }]
+    log(`history ${JSON.stringify(result.phases.history[0])}`)
+    await closeActiveTab()
+  }
   if (PHASES.has('stroke')) {
     // One note open for hours: STROKES strokes with autosave, sampled every 10 %.
     await reveal('Handschrift')
@@ -407,7 +432,9 @@ try {
   if (PHASES.has('typing')) {
     await reveal('Inbox')
     await openNote('Soak Tippen')
-    await page.locator('.cm-content').first().click({ timeout: 4000 })
+    await page.locator('.cm-content').first().waitFor({ timeout: 30_000 })
+    await editable()
+    await page.locator('.cm-content').first().click({ timeout: 15_000 })
     await page.keyboard.press('Control+End')
     const series = []
     const BATCH = Math.max(200, Math.round(TYPING / 10))

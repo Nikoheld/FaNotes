@@ -83,6 +83,7 @@ export const report = (result) => {
 }
 
 const CLOSED_NOTE_MAX_MB = 8
+const HISTORY_MAX_GROWTH_KB = 2500
 
 /** Limits for the regression check: generous, they only trip on growth that continues in the second half. */
 export const check = (result) => {
@@ -103,13 +104,15 @@ export const check = (result) => {
       if (first[key] && last[key] && last[key] > Math.max(first[key] * 3, first[key] + (/switch|menu/u.test(key) ? 1500 : 100))) failures.push(`${key} got slower: ${first[key]} -> ${last[key]} ms`)
     }
   }
+  const history = result.phases.history?.[0]
+  if (history && history.growthKb > HISTORY_MAX_GROWTH_KB) failures.push(`85 strokes on a page of 4000 grew the file by ${history.growthKb} KB (limit ${HISTORY_MAX_GROWTH_KB} KB): the saved undo history is too big`)
   const closed = result.phases.closed
   if (closed?.length > 1) {
     const worst = Math.max(...closed.slice(1).map((entry) => entry.afterCloseMb))
     if (worst > closed[0].baselineMb + CLOSED_NOTE_MAX_MB) failures.push(`a closed heavy ink note stays in memory: heap ${closed[0].baselineMb} MB without it, ${worst} MB after closing it (limit +${CLOSED_NOTE_MAX_MB} MB)`)
   }
   for (const [phase, series] of Object.entries(result.phases)) {
-    if (series.length < 4 || phase === 'closed') continue
+    if (series.length < 4 || phase === 'closed' || phase === 'history') continue
     const key = phase === 'stroke' ? 'strokeToPaintMs' : 'keyToPaintMs'
     const early = series.slice(0, 2).reduce((sum, entry) => sum + (entry[key] ?? 0), 0) / 2
     const late = series.slice(-2).reduce((sum, entry) => sum + (entry[key] ?? 0), 0) / 2
