@@ -10,13 +10,13 @@
       "flavor": "avx2",
       "executable": "crispembed-avx2",
       "size": 7144240,
-      "sha256": "c2f1b39ad309b0ae57b10c7d249bdfbeebd687342c1c0d4d1b2acf748dad099c"
+      "sha256": "36b9f89725ff78d1aab77bf7c8654df0a42a1bbe064f77ee401467cb3369861e"
     },
     {
       "flavor": "baseline-x64",
       "executable": "crispembed",
       "size": 6880720,
-      "sha256": "aa90e596a257abde78ef47de554d6a81a71ad195f14369ba0202383f4a505c34"
+      "sha256": "d9645f630aea436797c895b959b7e76755dcdb06f2b3d1c07fc33c763b258e25"
     }
   ],
   "modelBundled": false
