@@ -194,6 +194,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   })
   console.groupEnd()
 }
+import { formatPenWidth, penWidthShown, penWidthStored } from '../lib/penWidthScale'
 import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
@@ -229,6 +230,7 @@ import {
   applyInkNoticeOp,
   inkNoticeAutoClearDelayMs,
 } from '../lib/inkNotice'
+import { isBriefHint } from '../lib/briefHint'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, snapInkAngle, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
@@ -12140,7 +12142,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   )
 
   /** Compact size chip (dot + number); its popover holds the slider, optional presets and an optional colour palette. */
-  const sizeChip = (label: string, title: string, value: number, min: number, max: number, step: number, onChange: (value: number) => void, text: string, dot: number, extras?: { presets?: number[]; palette?: ReactNode }) => (
+  const sizeChip = (label: string, title: string, value: number, min: number, max: number, step: number, onChange: (value: number) => void, text: string, dot: number, extras?: { presets?: number[]; palette?: ReactNode; pen?: boolean }) => {
+    // A pen width is stored as before; the person sees and picks the shown number (penWidthScale.ts).
+    const shownScale = Boolean(extras?.pen)
+    const sliderMin = shownScale ? penWidthShown(min) : min
+    const sliderMax = shownScale ? penWidthShown(max) : max
+    const sliderValue = shownScale ? penWidthShown(value) : value
+    const pick = (picked: number) => onChange(shownScale ? penWidthStored(picked) : picked)
+    return (
     <ToolbarMenu
       className="lw-size-chip"
       label={label}
@@ -12155,7 +12164,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <span className="ftb-label">{label}</span>
         <label className="lw-size-slider">
           <i className="lw-size-dot is-min" aria-hidden="true" />
-          <input type="range" min={min} max={max} step={step} aria-label={label} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+          <input type="range" min={sliderMin} max={sliderMax} step={shownScale ? 0.1 : step} aria-label={label} value={sliderValue} onChange={(event) => pick(Number(event.target.value))} />
           <i className="lw-size-dot is-max" aria-hidden="true" />
         </label>
         {extras?.presets && (
@@ -12163,7 +12172,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {extras.presets.map((preset) => (
               <button key={preset} type="button" className={Math.abs(preset - value) < 0.01 ? 'is-active' : ''} aria-pressed={Math.abs(preset - value) < 0.01} onClick={() => onChange(preset)}>
                 <i className="lw-size-dot" aria-hidden="true" style={{ width: Math.max(3, Math.min(12, preset)), height: Math.max(3, Math.min(12, preset)) }} />
-                {preset}
+                {shownScale ? formatPenWidth(preset) : preset}
               </button>
             ))}
           </div>
@@ -12171,7 +12180,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         {extras?.palette}
       </div>
     </ToolbarMenu>
-  )
+    )
+  }
 
   const mergeActions = (labeled: boolean) => (
     sectionsEnabled && inkMode === 'writing' && sections.length > 1 ? <>
@@ -12600,10 +12610,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick; , und . feiner und breiter; C und X wechseln die Farbe)',
             penWidth, PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_FINE_STEP,
             (value) => { setPenWidth(value); onSettingsChange?.({ penWidth: value }) },
-            penWidth.toFixed(penWidth % 1 ? 1 : 0),
+            formatPenWidth(penWidth),
             Math.max(3, Math.min(12, penWidth)),
             {
-              presets: [0.3, 1, 2, 3.5, 5, 8],
+              pen: true,
+              presets: [0.1, 1, 2, 3.5, 5, 8],
               palette: (
                 <div className="lw-size-palette" role="group" aria-label="Stiftfarbe">
                   <span className="ftb-label">Farbe</span>
@@ -12676,9 +12687,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               activeArtSymbol ? artSymbolSize : artWidth,
               activeArtSymbol ? 20 : PEN_WIDTH_MIN, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : PEN_WIDTH_FINE_STEP,
               (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
-              activeArtSymbol ? String(artSymbolSize) : artWidth.toFixed(artWidth % 1 ? 1 : 0),
+              activeArtSymbol ? String(artSymbolSize) : formatPenWidth(artWidth),
               Math.max(3, Math.min(12, activeArtSymbol ? artSymbolSize / 15 : artWidth / 3)),
               {
+                pen: !activeArtSymbol,
                 palette: (
                   <div className="lw-size-palette" role="group" aria-label="Deckkraft">
                     <span className="ftb-label">Deckkraft</span>
@@ -13148,7 +13160,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {activeArtSymbol ? <>
               <label><span><strong>Größe</strong><small>20–180 px</small></span><input aria-label="Piktogrammgröße" type="range" min="20" max="180" step="2" value={artSymbolSize} onChange={(event) => setArtSymbolSize(Number(event.target.value))} /><output>{artSymbolSize}</output></label>
               <label><span><strong>Drehung</strong><small>frei ausrichten</small></span><input aria-label="Piktogrammdrehung" type="range" min="-180" max="180" step="5" value={artSymbolRotation} onChange={(event) => setArtSymbolRotation(Number(event.target.value))} /><output>{artSymbolRotation}°</output></label>
-            </> : <label><span><strong>Breite</strong><small>0,1–42 px</small></span><input type="range" min="0.1" max="42" step="0.1" value={artWidth} onChange={(event) => setArtWidth(Number(event.target.value))} /><output>{artWidth.toFixed(artWidth % 1 ? 1 : 0)}</output></label>}
+            </> : <label><span><strong>Breite</strong><small>1–43 px</small></span><input type="range" min={penWidthShown(PEN_WIDTH_MIN)} max={penWidthShown(42)} step="0.1" value={penWidthShown(artWidth)} onChange={(event) => setArtWidth(penWidthStored(Number(event.target.value)))} /><output>{formatPenWidth(artWidth)}</output></label>}
             <label><span><strong>Deckkraft</strong><small>für sanfte Überlagerungen</small></span><input type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} /><output>{Math.round(artOpacity * 100)}%</output></label>
             <div className="lw-art-current-stroke"><span className={activeArtSymbol ? 'is-symbol' : ''} style={{ '--art-ink': artEffect === 'solid' ? artColor : SPECIAL_INKS.find(({ id }) => id === artEffect)?.css, '--art-opacity': artOpacity, '--art-width': `${Math.min(20, Math.max(2, artWidth))}px`, color: artColor } as React.CSSProperties}>{activeArtSymbol && <ArtSymbolPreview symbol={activeArtSymbol} size={29} />}</span><small>{activeArtSymbol ? activeArtSymbol.label : 'Aktueller Strich'}</small></div>
           </section>
@@ -13667,7 +13679,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       </div>
 
       {notice && (!inline || inputActive) && (inline ? (node: ReactNode) => createPortal(node, document.body) : (node: ReactNode) => node)(
-      <div className={`lw-draw-notice is-${notice.kind} ${inline ? 'is-viewport-chrome' : ''}`} role="status">
+      <div className={`lw-draw-notice is-${notice.kind} ${inline ? 'is-viewport-chrome' : ''} ${notice.kind === 'info' && isBriefHint(notice.text) ? 'is-brief' : ''}`} role="status">
         {notice.kind === 'success' ? <Check size={15} /> : notice.kind === 'error' ? <CircleAlert size={15} /> : <Sparkles size={15} />}
         <span>{notice.text}</span>
         <button type="button" aria-label="Hinweis schließen" onClick={() => setNotice(applyInkNoticeOp({ notice, clearAt: null }, { type: 'close' }).notice)}><X size={14} /></button>
