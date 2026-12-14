@@ -301,7 +301,7 @@ function startWaylandTrial() {
   waylandTrialTimer.unref?.()
   app.on('child-process-gone', (_event, details) => {
     // A clean exit is the GPU process leaving on purpose (--disable-gpu); only a dead one means Wayland rendering failed.
-    if (details?.type === 'GPU' && ['crashed', 'abnormal-exit', 'launch-failed', 'integrity-failure'].includes(details.reason)) failWaylandTrial(`GPU process ${details.reason}`)
+    if (details?.type === 'GPU' && ['crashed', 'abnormal-exit', 'launch-failed', 'integrity-failure', 'killed', 'oom'].includes(details.reason)) failWaylandTrial(`GPU process ${details.reason}`)
   })
 }
 function confirmWaylandStart(why = '') {
