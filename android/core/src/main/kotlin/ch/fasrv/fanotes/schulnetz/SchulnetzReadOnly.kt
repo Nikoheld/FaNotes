@@ -67,11 +67,19 @@ fun newBridgeNonce(): String {
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
-/** Bridge calls are accepted only for this load's nonce and a school or Microsoft login page. */
-fun bridgeCallAllowed(presented: String, expected: String, pageUrl: String): Boolean {
+/**
+ * Bridge calls are accepted only for this load's nonce and a school or Microsoft login page. A TAM
+ * connection's browser ([tam]) also accepts https intranet.tam.ch pages that are no action, and the identity
+ * hosts its sign-in stored; the default keeps Schulnetz exactly as it was.
+ */
+fun bridgeCallAllowed(presented: String, expected: String, pageUrl: String, tam: Boolean = false, identityHosts: Set<String> = emptySet()): Boolean {
     if (presented.isEmpty() || presented != expected) return false
-    val host = runCatching { URI(pageUrl).host }.getOrNull()?.lowercase().orEmpty()
-    return schoolHostAllowed(host) || isMicrosoftLoginHost(host)
+    val uri = runCatching { URI(pageUrl) }.getOrNull()
+    val host = uri?.host?.lowercase().orEmpty()
+    if (schoolHostAllowed(host) || isMicrosoftLoginHost(host)) return true
+    if (!tam || uri == null || !uri.scheme.equals("https", ignoreCase = true)) return false
+    if (host == TAM_HOST) return !tamActionBlocked(pageUrl)
+    return tamIdentityHostAllowed(host, identityHosts)
 }
 
 fun schulnetzActionBlocked(url: String): Boolean {

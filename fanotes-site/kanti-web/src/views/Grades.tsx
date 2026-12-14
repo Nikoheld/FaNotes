@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { activeCourses, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor, type CourseMark, type CourseSummary } from '../lib/grades'
+import { activeCourses, countsPoints, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor, type CourseMark, type CourseSummary } from '../lib/grades'
 import { courseAlias, overrideColor } from '../vault/school'
 import { useVault } from '../vault/store'
 import { VaultHint, ConfirmDelete } from '../vault/ui'
@@ -24,6 +24,7 @@ export const Grades = () => {
   const courses = useMemo(() => activeCourses(all), [all])
   const archived = all.filter((course) => course.archived)
   const totals = promotionTotals(courses)
+  const points = countsPoints(kanti.active)
   const overall = overallAverage(courses)
   const requested = route.params.get('fach') || ''
   const selected = all.find((course) => course.key === requested) || null
@@ -55,7 +56,7 @@ export const Grades = () => {
       <VaultHint compact />
       <div className="stats-link"><Button tone="outline" onClick={() => kanti.navigate('stats')}><Icon name="grades" size={18} /> {t.stats}</Button></div>
       <div className="metric-row">
-        <Card className="metric"><span className="metric-label">{t.pluspunkte}</span><span className={`metric-value tabular ${totals.total >= 0 ? 'positive' : 'negative'}`}>{plusLabel(totals.total)}</span><small className="metric-sub tabular">+{totals.plus} / −{Math.abs(totals.minus)}</small></Card>
+        {points ? <Card className="metric"><span className="metric-label">{t.pluspunkte}</span><span className={`metric-value tabular ${totals.total >= 0 ? 'positive' : 'negative'}`}>{plusLabel(totals.total)}</span><small className="metric-sub tabular">+{totals.plus} / −{Math.abs(totals.minus)}</small></Card> : null}
         <Card className="metric"><span className="metric-label">{t.overall}</span><span className="metric-value tabular">{markLabel(overall)}</span><small className="metric-sub">{t.subjects(courses.length)}</small></Card>
         <Card className="metric"><span className="metric-label">{t.statBelowFour}</span><span className={`metric-value tabular ${below ? 'negative' : 'positive'}`}>{below}</span><small className="metric-sub">{t.statBelowFourSub(averaged.length)}</small></Card>
         <Card className="metric"><span className="metric-label">{t.statBestSubject}</span><span className="metric-value tabular">{best ? markLabel(best.average) : '–'}</span><small className="metric-sub" title={best?.label}>{best?.label || ''}</small></Card>
@@ -73,7 +74,7 @@ export const Grades = () => {
                 </span>
                 <span className="course-average tabular">{markLabel(course.average)}</span>
                 <MarkBadge mark={course.zeugnis} t={t} />
-                <span className={`course-points tabular ${course.pluspunkte >= 0 ? 'positive' : 'negative'}`}>{course.promotion ? plusLabel(course.pluspunkte) : '–'}</span>
+                <span className={`course-points tabular ${course.pluspunkte >= 0 ? 'positive' : 'negative'}`}>{points && course.promotion ? plusLabel(course.pluspunkte) : '–'}</span>
               </button>
             ))}
           </div>
@@ -108,7 +109,8 @@ const colorDot = (label: string, colors: Record<string, string>) => {
 }
 
 const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummary; onReveal: (mark: CourseMark) => void }) => {
-  const { t, language, data } = useKanti()
+  const { t, language, data, active } = useKanti()
+  const points = countsPoints(active)
   const vault = useVault()
   const { own, actions } = vault
   const editable = actions.schoolWritable
@@ -159,7 +161,7 @@ const CourseDetail = ({ course: schoolCourse, onReveal }: { course: CourseSummar
         <div className="course-figures">
           <span><small>{scenario ? t.projectedAverage : t.average}</small><strong className="tabular">{markLabel(course.average, scenario ? decimals : 3)}</strong></span>
           <span><small>{t.zeugnis}</small><MarkBadge mark={course.zeugnis} t={t} large /></span>
-          <span><small>{t.pluspunkte}</small><strong className={`tabular ${course.pluspunkte >= 0 ? 'positive' : 'negative'}`}>{course.promotion ? plusLabel(course.pluspunkte) : '–'}</strong></span>
+          <span><small>{t.pluspunkte}</small><strong className={`tabular ${course.pluspunkte >= 0 ? 'positive' : 'negative'}`}>{points && course.promotion ? plusLabel(course.pluspunkte) : '–'}</strong></span>
         </div>
       </Card>
       {course.unreleased.length ? (

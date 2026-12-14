@@ -173,6 +173,7 @@ private fun AbsenceRow(absence: SchoolAbsence, estimate: AbsenceEstimate?, highl
         if (to != null && from != null && to != from) add(formatSchoolDate(from, "d MMM") + "–" + formatSchoolDate(to, "d MMM"))
         if (count > 0) add(t(R.string.abs_lessons_short, count))
         else listOf(absence.hourFrom, absence.hourTo).filter { it.isNotBlank() }.joinToString("–").takeIf { it.isNotBlank() }?.let { add(it) }
+        if (absence.school.isNotBlank()) add(absence.school)
     }.joinToString(" · ")
     val chip: Pair<String, KitTone> = when {
         absence.pending -> t(R.string.abs_chip_estimated) to KitTone.Warning
