@@ -24,10 +24,10 @@ export function entryRecency(entry) {
 }
 
 /** Folders first, then files. Name mode: by name. Modified mode: newest first at every level, folders included. */
-export function compareTreeEntries(left, right, mode, compareNames) {
+export function compareTreeEntries(left, right, mode, compareNames, recencyOf = entryRecency) {
   if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1
   if (mode === 'modified') {
-    const delta = entryRecency(right) - entryRecency(left)
+    const delta = recencyOf(right) - recencyOf(left)
     if (delta) return delta
   }
   return compareNames(left.name, right.name)

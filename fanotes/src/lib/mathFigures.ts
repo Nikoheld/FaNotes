@@ -48,7 +48,7 @@ export const isMathFigureId = (value: unknown): value is MathFigureId => (
 /** Stroke inside the 24×24 stamp before a figure had its own line thickness. */
 export const FIGURE_ICON_STROKE = 1.75
 /** Line thickness in page units. Size scales the stamp; this stays put. */
-export const FIGURE_LINE_MIN = 0.5
+export const FIGURE_LINE_MIN = 1
 export const FIGURE_LINE_MAX = 36
 export const FIGURE_LINE_STEP = 0.25
 

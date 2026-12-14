@@ -220,3 +220,6 @@ check-conflict-queue.mjs
 check-pdf-form-fields.mjs
 check-axis-snap.mjs
 check-tidy-stroke.mjs
+check-pen-width-scale.mjs
+check-brief-hints.mjs
+check-quick-access-held.mjs
