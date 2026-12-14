@@ -70,6 +70,7 @@ import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
+import { isExternalNotePath } from '../lib/externalNote'
 import { bareUrlsIn } from '../lib/hyperlinks'
 import { docFlags, primeDocFlags } from '../lib/cmDocFlags'
 import { TableWidget, flushTableEdits, focusTableCell, tableBlocksOf, tableWidgetState } from './markdownTableWidget'
@@ -532,6 +533,8 @@ const rememberImageUrl = (key: string, url: string) => {
   }
 }
 const readVaultImageUrl = async (source: string, notePath: string) => {
+  // A file outside the vault: the main process resolves the picture next to the file (relative paths only, picture types only).
+  if (isExternalNotePath(notePath) && window.fanotes.externalFile) return window.fanotes.externalFile.readAsset(notePath, source)
   let relative = source
   try { relative = decodeURIComponent(relative) } catch { /* keep the raw path */ }
   for (const candidate of imageCandidates(relative, notePath)) {
