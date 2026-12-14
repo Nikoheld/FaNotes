@@ -171,6 +171,7 @@ const bin = path.join(scratch, 'fanotes-bin')
 // Stands in for Electron: prints its arguments and, per FAKE_*, confirms (removes the trial), crashes or exits.
 fs.writeFileSync(bin, `#!/bin/bash
 echo "$* | hint=\${ELECTRON_OZONE_PLATFORM_HINT:-} applied=\${FANOTES_DISPLAY_APPLIED:-}" >> "$LOG"
+printf '%s\\x1f' "$@" >> "$LOG.args"; echo >> "$LOG.args"
 dir="\${FANOTES_CONFIG_DIR}"
 if [[ " $* " == *" --ozone-platform=wayland "* ]]; then
   case "\${FAKE_WAYLAND:-ok}" in
@@ -337,6 +338,22 @@ assert.equal(trialFiles(r.stateDir).length, 0)
     assert.equal(mode.penPresentInProc(`N: Name="${name}"\n`), false, `JS: ${name} is no pen`)
     fs.rmSync(path.join(scratch, 'log-pens'), { force: true })
     assert.equal(viaBash(name), false, `bash: ${name} is no pen (Hyprland auto starts Wayland)`)
+  }
+}
+// Files named on the command line (paths with spaces and umlauts, several at once) arrive unchanged: in the first start,
+// in the X11 start of a session without Wayland, and in the X11 restart after a failed Wayland start
+{
+  const files = ['/home/user/Notizen/Übung Mathe.md', '/tmp/a b/ä ö ü ß.md', 'x y.md', '--', '-weird name.md']
+  const argsOf = (log) => fs.readFileSync(`${log}.args`, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\x1f').slice(0, -1))
+  const logOf = (n) => path.join(scratch, `log-${n}`)
+  const tail = (argv) => argv.slice(argv.indexOf(files[0]))
+  for (const [label, env] of [['no Wayland', {}], ['Hyprland, Wayland', { WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }], ['Wayland gives up (exit 75)', { WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'gaveup' }], ['Wayland aborts', { WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'abort' }]]) {
+    const done = run(env, files)
+    assert.equal(done.status, 0, `${label}: ${done.stderr}`)
+    const starts = argsOf(logOf(run.count))
+    assert.ok(starts.length >= 1 && starts.length <= 2, `${label}: at most Wayland, then X11`)
+    for (const argv of starts) assert.deepEqual(tail(argv), files, `${label}: the files reach the app as they are`)
+    assert.equal(starts.at(-1)[0].startsWith('--ozone-platform='), true)
   }
 }
 // An unwritable profile never blocks a start

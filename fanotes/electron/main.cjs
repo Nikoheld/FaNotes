@@ -65,7 +65,7 @@ const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const { decodeHtmlBytes, decodeImportedText } = require('./text-decode.cjs')
 const htmlFile = require('./html-file.cjs')
 const folderLocations = require('./folder-locations.cjs')
-const { writeFileAtomicSync } = require('./atomic-file.cjs')
+const { writeFileAtomic, writeFileAtomicSync } = require('./atomic-file.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
 const { createKeyedQueue } = require('./keyed-queue.cjs')
@@ -552,6 +552,8 @@ const IPC = Object.freeze({
   readAssetDataUrl: 'fanotes:read-asset-data-url',
   readAssetBytes: 'fanotes:read-asset-bytes',
   readHtmlFile: 'fanotes:read-html-file',
+  externalFile: 'fanotes:external-file',
+  markdownDefault: 'fanotes:markdown-default',
   storeHtmlImage: 'fanotes:store-html-image',
   loadSpellingResources: 'fanotes:load-spelling-resources',
   loadSpellingWordCandidates: 'fanotes:load-spelling-word-candidates',
@@ -4865,7 +4867,7 @@ function unsavedRestoreIo() {
   const textPath = (notePath) => noteMarkdownSourcePath(notePath)
   return {
     copyName: (stem) => `${stem} (${localizeText('wiederhergestellt', currentUiLanguage())} ${date})`,
-    noteExists: (notePath) => resolveVaultPath(notePath, { expected: 'file' }).then(() => true, () => false),
+    noteExists: (notePath) => (externalMarkdown().lookup(notePath) ? externalMarkdown().exists(externalMarkdown().lookup(notePath)) : resolveVaultPath(notePath, { expected: 'file' }).then(() => true, () => false)),
     readText: (notePath) => call(IPC.readFile, textPath(notePath)),
     writeText: (notePath, text) => call(IPC.writeFile, textPath(notePath), text),
     readInk: (notePath) => call(IPC.readFamdInk, notePath),
@@ -5454,11 +5456,14 @@ function registerIpcHandlers() {
       : await dialog.showOpenDialog(mainWindow, localizedDialog({
       title: 'FaNotes-Notizen öffnen',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'FaNotes-Notizen', extensions: ['fanote'] }],
+      filters: [{ name: 'FaNotes-Notizen', extensions: ['fanote'] }, { name: 'Markdown', extensions: ['md', 'markdown'] }],
     }))
     if (picked.canceled) return 0
     const files = picked.filePaths.filter((file) => path.isAbsolute(file)).slice(0, 16)
-    for (const file of files) await handleFanoteLaunch(file, { showContents: false })
+    for (const file of files) {
+      if (require('./external-md.cjs').isMarkdownName(file)) await handleMarkdownLaunch(file)
+      else await handleFanoteLaunch(file, { showContents: false })
+    }
     return files.length
   })
   // .fanote files dropped on the window: the renderer sends the paths it got from the files.
@@ -5466,9 +5471,13 @@ function registerIpcHandlers() {
     if (!isTrustedIpcSender(event)) return 0
     if (!Array.isArray(paths)) return 0
     await ensureBootstrap()
-    const launch = fanoteOpen().parseLaunchArguments(paths.filter((entry) => typeof entry === 'string' && path.isAbsolute(entry)), { cwd: '' })
+    const absolute = paths.filter((entry) => typeof entry === 'string' && path.isAbsolute(entry))
+    const launch = fanoteOpen().parseLaunchArguments(absolute, { cwd: '' })
     for (const file of launch.open) await handleFanoteLaunch(file, { showContents: false })
-    return launch.open.length
+    // Markdown files dropped on the window open in place (or as their vault note), they are not imported.
+    const markdown = require('./external-md.cjs').parseMarkdownLaunchArguments(absolute, { cwd: '' })
+    for (const file of markdown) await handleMarkdownLaunch(file)
+    return launch.open.length + markdown.length
   })
 
   ipcMain.on(IPC.rendererReady, (event) => {
@@ -5647,6 +5656,9 @@ function registerIpcHandlers() {
   })
 
   handle(IPC.readFile, async (_event, relativePath) => {
+    // A Markdown file outside the vault (external-md.cjs): read as it is, nothing is written.
+    const outside = externalMarkdown().lookup(relativePath)
+    if (outside) return externalMarkdownRead(outside)
     await ensureBootstrap()
     assertMarkdownPath(relativePath)
     try {
@@ -5667,6 +5679,9 @@ function registerIpcHandlers() {
   })
 
   handle(IPC.writeFile, (_event, relativePath, content) => {
+    // A Markdown file outside the vault: written in place, never copied into the vault (external-md.cjs).
+    const outside = externalMarkdown().lookup(relativePath)
+    if (outside) return externalMarkdownWrite(outside, content, {})
     // Normalize, validate and enqueue synchronously at IPC-handler entry. This
     // preserves call order even when later realpath/lstat operations resolve
     // with different latency.
@@ -8107,6 +8122,54 @@ function registerIpcHandlers() {
   // ---- Web pages (.html/.htm) in the vault: read-only view and "Als Notiz übernehmen" (src/components/HtmlFileView.tsx) ----
   // The renderer sanitizes the page and shows it in an iframe without scripts. Main only hands out text and bytes:
   // the page itself, a stylesheet next to it, and (after the user asked once) remote pictures and stylesheets.
+  // The settings control "FaNotes als Standard für Markdown-Dateien" (markdown-default.cjs).
+  handle(IPC.markdownDefault, async (_event, request) => {
+    const context = markdownDefaultContext()
+    const defaults = require('./markdown-default.cjs')
+    if (request?.op === 'set') return defaults.setMarkdownDefault({ ...context, openSettings: (url) => shell.openExternal(url) })
+    return defaults.markdownDefaultStatus(context)
+  })
+
+  // ---- Markdown files outside the vault (external-md.cjs) ----
+  handle(IPC.externalFile, async (_event, request) => {
+    if (!isPlainObject(request) || typeof request.path !== 'string') throw new Error('Ungültige Anfrage.')
+    const external = require('./external-md.cjs')
+    const registry = externalMarkdown()
+    const entry = registry.lookup(request.path)
+    if (!entry) throw new Error(external.MESSAGES.EXT_UNKNOWN)
+    switch (request.op) {
+      case 'describe': return registry.describe(entry)
+      case 'reveal': shell.showItemInFolder(entry.path); return true
+      case 'changed': return registry.changedOnDisk(entry)
+      // The person decided in the banner: overwrite a changed file, or write a deleted one again.
+      case 'write': {
+        if (typeof request.content !== 'string') throw new Error('Ungültige Anfrage.')
+        return externalMarkdownWrite(entry, request.content, { overwrite: request.overwrite === true, recreate: request.recreate === true })
+      }
+      case 'asset': {
+        try { return await registry.readAsset(entry, request.source) } catch (error) { throw new Error(external.describeFsError(error).message) }
+      }
+      // A relative link to another Markdown file: where it opens (this vault, or as another outside file).
+      case 'link': {
+        const target = await registry.resolveLink(entry, request.href)
+        if (!target) return ''
+        const opened = await markdownOpenTarget(target)
+        return opened.vault ?? opened.external
+      }
+      // The other version of a file that changed or vanished: kept in FaNotes' own data folder, never beside the file or in the vault.
+      case 'keep-copy': {
+        if (typeof request.content !== 'string' || request.content.length > 32 * 1024 * 1024) throw new Error('Ungültige Anfrage.')
+        const directory = path.join(app.getPath('userData'), 'external-recovery')
+        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
+        const target = path.join(directory, `${stamp}-${fanoteOpen().safeStem(entry.name.replace(/\.(md|markdown)$/iu, ''), 'Datei')}.md`)
+        await writeFileAtomic(target, request.content, 0o600)
+        return { path: target }
+      }
+      default: throw new Error('Ungültige Anfrage.')
+    }
+  })
+
   handle(IPC.readHtmlFile, async (_event, request) => {
     await ensureBootstrap()
     if (!isPlainObject(request)) throw new Error('Ungültige Anfrage.')
@@ -9200,17 +9263,25 @@ const queueNoteOpen = (notePath, vault) => {
   if (!pendingNoteOpenPaths.includes(notePath) && pendingNoteOpenPaths.length < MAX_PENDING_NOTE_OPENS) pendingNoteOpenPaths.push(notePath)
 }
 
+/** Markdown files outside the vault that wait for the window (virtual paths, see external-md.cjs). They need no vault check. */
+let pendingExternalOpenPaths = []
+const queueExternalOpen = (virtualPath) => {
+  if (virtualPath && !pendingExternalOpenPaths.includes(virtualPath) && pendingExternalOpenPaths.length < MAX_PENDING_NOTE_OPENS) pendingExternalOpenPaths.push(virtualPath)
+}
+
 /** The pending note paths in order, or [] when there are none or the open vault changed since they were checked. */
 const takePendingNoteOpenPaths = () => {
   const paths = pendingNoteOpenPaths
   const vault = pendingNoteOpenVault
+  const outside = pendingExternalOpenPaths
   pendingNoteOpenPaths = []
   pendingNoteOpenVault = ''
-  return paths.length && vault && vault === currentVaultPath ? paths : []
+  pendingExternalOpenPaths = []
+  return [...(paths.length && vault && vault === currentVaultPath ? paths : []), ...outside]
 }
 
 const deliverNoteOpen = () => {
-  if (!noteOpenListening || !pendingNoteOpenPaths.length || !mainWindow || mainWindow.isDestroyed()) return
+  if (!noteOpenListening || (!pendingNoteOpenPaths.length && !pendingExternalOpenPaths.length) || !mainWindow || mainWindow.isDestroyed()) return
   const paths = takePendingNoteOpenPaths()
   if (paths.length) mainWindow.webContents.send(IPC.noteOpen, paths)
 }
@@ -9442,6 +9513,107 @@ async function queueHtmlFilesFromArgv(argv, workingDirectory) {
   }
 }
 
+// ---- Markdown files (.md/.markdown) from the file manager, the terminal or a drop ----
+// A file in the vault or in a linked folder opens as that note. Any other file is edited in place (external-md.cjs):
+// it is not copied into the vault, not synced and not indexed. The registry remembers which files were opened, so that
+// the renderer can address them by a virtual path and a recovery after a crash can find them again.
+
+let externalMarkdownRegistry = null
+let externalMarkdownPersistTimer = null
+const externalMarkdownStore = () => path.join(app.getPath('userData'), 'external-files.json')
+function externalMarkdown() {
+  if (!externalMarkdownRegistry) {
+    let initial = []
+    try {
+      const parsed = JSON.parse(fs.readFileSync(externalMarkdownStore(), 'utf8'))
+      if (Array.isArray(parsed?.files)) initial = parsed.files
+    } catch { /* first start or unreadable: nothing remembered */ }
+    externalMarkdownRegistry = require('./external-md.cjs').createRegistry({
+      initial,
+      backupDir: path.join(app.getPath('userData'), 'external-recovery'),
+      persist: (files) => {
+        clearTimeout(externalMarkdownPersistTimer)
+        externalMarkdownPersistTimer = setTimeout(() => {
+          void writeFileAtomic(externalMarkdownStore(), `${JSON.stringify({ files })}\n`, 0o600).catch(() => {})
+        }, 500)
+        externalMarkdownPersistTimer.unref?.()
+      },
+    })
+  }
+  return externalMarkdownRegistry
+}
+
+/** What markdown-default.cjs needs to know about this installation. */
+const markdownDefaultContext = () => ({
+  platform: process.platform,
+  portable: process.platform === 'win32' && Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+  systemInstall: process.platform === 'linux' && /^\/(usr|opt\/fanotes)\//u.test(process.execPath),
+  home: os.homedir(),
+  dataHome: process.env.XDG_DATA_HOME,
+})
+
+const externalWriteQueues = new Map()
+/** Reads an outside Markdown file; the error is the person's message. */
+async function externalMarkdownRead(entry) {
+  try {
+    return await externalMarkdown().read(entry)
+  } catch (error) {
+    throw new Error(require('./external-md.cjs').describeFsError(error).message)
+  }
+}
+
+/** Writes in order per file, so that two saves in a row never race each other. */
+function externalMarkdownWrite(entry, content, options) {
+  const previous = externalWriteQueues.get(entry.id) ?? Promise.resolve()
+  const run = previous.catch(() => {}).then(async () => {
+    try {
+      const result = await externalMarkdown().write(entry, content, options)
+      return { modifiedAt: result.modifiedAt }
+    } catch (error) {
+      throw new Error(require('./external-md.cjs').describeFsError(error, { writing: true }).message)
+    }
+  })
+  externalWriteQueues.set(entry.id, run)
+  void run.finally(() => { if (externalWriteQueues.get(entry.id) === run) externalWriteQueues.delete(entry.id) }).catch(() => {})
+  return run
+}
+
+/**
+ * Where a Markdown file opens: `{ vault }` is the note path of a file inside the vault or a linked folder, `{ external }`
+ * the virtual path of any other file.
+ */
+async function markdownOpenTarget(file) {
+  const vault = currentVaultPath
+  if (vault) {
+    const inside = await fanoteOpen().relativeInside(vault, file)
+    const identity = inside ?? folderLocations.identityPath(vault, file, folderLocationMap(vault))
+    if (identity && !identity.startsWith('.fanotes/')) return { vault: identity }
+  }
+  const real = await fsp.realpath(file).catch(() => file)
+  const registry = externalMarkdown()
+  return { external: registry.virtualPath(registry.add(file, real)) }
+}
+
+/** One Markdown file of a launch: queued for the window; a problem with the file is shown by the tab that tries to read it. */
+async function handleMarkdownLaunch(file) {
+  const target = await markdownOpenTarget(file)
+  if (target.vault) queueNoteOpen(target.vault, currentVaultPath)
+  else queueExternalOpen(target.external)
+  deliverNoteOpen()
+}
+
+async function queueMarkdownFilesFromArgv(argv, workingDirectory) {
+  try {
+    const files = require('./external-md.cjs').parseMarkdownLaunchArguments(argv, { cwd: workingDirectory || process.cwd() })
+    if (!files.length) return
+    await startupPreparationPromise
+    await readConfig()
+    for (const file of files) await handleMarkdownLaunch(file)
+  } catch (error) {
+    console.warn('FaNotes-Markdown-Datei:', error?.message ?? error)
+  }
+}
+
 // Only an argument that is exactly fanotes://share/<32 hex> counts (protocol-handler.cjs).
 const shareOpenIdFromArgv = (argv) => shareIdFromArgv(argv)
 
@@ -9472,6 +9644,7 @@ if (!app.requestSingleInstanceLock()) {
     void queueNoteLinkFromArgv(argv)
     void queueFanoteFilesFromArgv(argv, workingDirectory)
     void queueHtmlFilesFromArgv(argv, workingDirectory)
+    void queueMarkdownFilesFromArgv(argv, workingDirectory)
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
@@ -9543,6 +9716,10 @@ if (!app.requestSingleInstanceLock()) {
       // and the tar.gz write them for this user (the tar.gz gets the same hidden handler entry, pointing at its executable).
       const systemInstall = process.platform === 'linux' && /^\/(usr|opt\/fanotes)\//u.test(process.execPath)
       if (process.platform === 'linux' && !systemInstall) {
+        // An existing managed launcher (written before this version) learns text/markdown at the next start.
+        setTimeout(() => {
+          void require('./markdown-default.cjs').ensureManagedLauncherMarkdown({ home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
+        }, 9_000).unref?.()
         setTimeout(() => {
           void fanoteOpen().registerLinuxMimeType({ home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
           if (!appImageLinux) void registerLinuxUrlHandler({ appImagePath: process.execPath, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
@@ -9560,6 +9737,7 @@ if (!app.requestSingleInstanceLock()) {
       void queueNoteLinkFromArgv(process.argv)
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
       void queueHtmlFilesFromArgv(process.argv, process.cwd())
+      void queueMarkdownFilesFromArgv(process.argv, process.cwd())
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 

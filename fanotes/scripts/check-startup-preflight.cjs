@@ -366,7 +366,7 @@ try {
   assert.match(mainSource, /configureLinuxDisplay\(app\)/u, 'main.cjs decides X11 or Wayland and restarts once when it started on the other one')
   assert.doesNotMatch(mainSource, /applyLinuxOzoneLaunchEnvironment/u, 'switches added after startup only reach child processes and strand the window')
   assert.match(desktopSource, new RegExp(`^Exec=${linuxOzoneDesktopExec().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')} %U$`, 'mu'))
-  assert.match(desktopSource, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu, 'the package registers fanotes:// share links and .fanote notes')
+  assert.match(desktopSource, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;$/mu, 'the package registers fanotes:// share links and .fanote notes')
   assert.match(pkgbuildSource, /install -Dm755 "\$\{srcdir\}\/fanotes-launcher\.sh" "\$\{pkgdir\}\/usr\/bin\/fanotes"/u, 'the package installs the generated launcher')
   assert.match(installArch, /Ozone X11/u, 'Arch notes must describe Ozone X11 as the pen-safe path')
   assert.match(installArch, /source =/u, 'Arch notes must mention Hyprland source includes for force_zero_scaling')

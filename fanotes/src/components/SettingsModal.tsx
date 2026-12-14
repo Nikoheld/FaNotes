@@ -79,6 +79,7 @@ import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { McpSettingsSection } from './McpSettingsSection'
 import { OsSearchSettingsSection } from './OsSearchSettingsSection'
+import { MarkdownDefaultSettings } from './MarkdownDefaultSettings'
 import { PersonalDictionarySection } from './PersonalDictionarySection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
@@ -250,6 +251,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
+  { label: 'FaNotes als Standard für Markdown-Dateien', detail: 'Dateien & Vault', section: 'files', target: 'settings-markdown-default', keywords: 'markdown md standard programm öffnen mit default app xdg-mime datei' },
   { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
   { label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote', keywords: 'one onetoc2 onepkg onedrive zip notizbuch migration' },
   { label: 'Backups & Versionen', detail: 'Dateien & Vault', section: 'files', target: 'settings-backups', keywords: 'backup sicherung wiederherstellen version verlauf zurücksetzen alt früher snapshot' },
@@ -1474,6 +1476,7 @@ export function SettingsModal({
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
                 {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
+                {!isWeb && <MarkdownDefaultSettings />}
                 {isWeb ? (
                   <div id="settings-onenote" className="setting-card onenote-import-card is-desktop-only">
                     <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span></div>

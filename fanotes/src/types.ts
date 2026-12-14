@@ -1071,6 +1071,21 @@ export type FaNotesApi = {
   readOfficeSource?: (pdfRelativePath: string) => Promise<OfficeSourceStatus | null>
   /** Saves edited PDF bytes (page subset / new order) as a new PDF note. Desktop only. */
   importDroppedFile?: (payload: { name: string; bytes: Uint8Array; parentPath?: string }) => Promise<{ relativePath: string; kind: 'pdf' | 'note' | 'office' | 'html' }>
+  /** Desktop only: Markdown files outside the vault, edited in place. `path` is the tab's virtual path (src/lib/externalNote.ts). */
+  externalFile?: {
+    describe: (path: string) => Promise<{ name: string; directory: string; path: string }>
+    changed: (path: string) => Promise<boolean>
+    reveal: (path: string) => Promise<boolean>
+    write: (path: string, content: string, options?: { overwrite?: boolean; recreate?: boolean }) => Promise<{ modifiedAt: string }>
+    readAsset: (path: string, source: string) => Promise<string>
+    resolveLink: (path: string, href: string) => Promise<string>
+    keepCopy: (path: string, content: string) => Promise<{ path: string }>
+  }
+  /** Desktop only: "FaNotes als Standard für Markdown-Dateien" (Linux: xdg-mime default; Windows: the system's default apps page). */
+  markdownDefault?: {
+    status: () => Promise<{ supported: boolean; platform: string; isDefault: boolean }>
+    set: () => Promise<{ ok: boolean; kind: 'set' | 'settings' | 'unsupported' | 'error' }>
+  }
   /** Desktop only: web pages in the vault (read-only view, "Als Notiz übernehmen"); see src/lib/htmlFile.ts. */
   htmlFile?: {
     read: (relativePath: string) => Promise<string>

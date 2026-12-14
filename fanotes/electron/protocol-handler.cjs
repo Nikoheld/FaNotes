@@ -18,7 +18,9 @@ const FANOTE_MIME = 'application/vnd.fasrv.fanote+zip'
 // another program already is the default for it (xdg-mime query), so an entry that lists it can never be picked as the
 // fallback default on a system without one; FaNotes never runs `xdg-mime default` for text/html or writes mimeapps.list.
 const HTML_MIME = 'text/html'
-const mimeLine = (html) => `MimeType=${SCHEME_MIME};${FANOTE_MIME};${html ? `${HTML_MIME};` : ''}`
+// Markdown files (.md, .markdown): listed so that FaNotes appears under "Open with"; the default is only set by the settings button.
+const MARKDOWN_MIME = 'text/markdown'
+const mimeLine = (html) => `MimeType=${SCHEME_MIME};${FANOTE_MIME};${MARKDOWN_MIME};${html ? `${HTML_MIME};` : ''}`
 const MIME_LINE = mimeLine(false)
 
 /** The share id of one exact deep link, lower case, or ''. Surrounding quotes and spaces are ignored; anything else is not. */
