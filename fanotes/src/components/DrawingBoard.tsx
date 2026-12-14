@@ -12683,7 +12683,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 className={laserColorId === color.id ? 'is-active' : ''}
                 aria-checked={laserColorId === color.id}
                 aria-label={`Laserfarbe ${color.label}`}
-                title={`Laserpointer in ${color.label}`}
                 style={{ '--ink-color': color.hex } as React.CSSProperties}
                 onClick={() => { setLaserColorId(color.id); saveLaserColorId(color.id) }}
               />
