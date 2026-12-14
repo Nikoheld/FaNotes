@@ -74,6 +74,7 @@ class TamSignInTest {
         assertFalse(tamReadLight("tam-full:x", now - 1000, now))
         assertFalse(tamReadLight("pull", now - 1000, now))
         assertFalse(tamReadLight("sync-button", now - 1000, now))
+        assertFalse(tamReadLight("settings", now - 1000, now))
         assertFalse(tamReadLight("after-visible-login", now - 1000, now))
         assertTrue(tamReadLight("resume", now - 29 * 60_000L, now))
         assertFalse(tamReadLight("resume", now - 31 * 60_000L, now))

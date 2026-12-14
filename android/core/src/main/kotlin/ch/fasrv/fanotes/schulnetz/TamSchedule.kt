@@ -123,6 +123,6 @@ const val TAM_LIGHT_OPEN_MS = 30 * 60_000L
  */
 fun tamReadLight(caller: String, lastOkAt: Long, now: Long): Boolean = when {
     caller.startsWith("tam-check") -> true
-    caller.startsWith("tam-full") || caller.contains("pull") || caller.contains("button") || caller.contains("login") -> false
+    caller.startsWith("tam-full") || caller.contains("pull") || caller.contains("button") || caller == "settings" || caller.contains("login") -> false
     else -> lastOkAt > 0L && now >= lastOkAt && now - lastOkAt < TAM_LIGHT_OPEN_MS
 }

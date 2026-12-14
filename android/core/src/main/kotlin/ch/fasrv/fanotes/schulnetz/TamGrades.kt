@@ -60,7 +60,7 @@ fun parseTamGrades(json: String, school: String, course: TamCourse): List<School
         // A value that is neither empty nor a mark ("dispensiert") is the row's comment.
         val text = if (value.isNotBlank() && mark == null) value else ""
         val comment = listOf(text, if (stroked) "zählt nicht" else "").filter { it.isNotBlank() }.joinToString(" · ")
-        grades += Row(title, date, if (stroked) mark else mark, if (stroked) 0.0 else weight, comment)
+        grades += Row(title, date, mark, if (stroked) 0.0 else weight, comment)
     }
     for ((title, date, text) in points) {
         val target = grades.firstOrNull { it.title == title && it.date == date && !it.comment.contains("Punkte") } ?: continue

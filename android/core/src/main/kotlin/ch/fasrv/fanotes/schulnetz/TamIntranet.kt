@@ -105,9 +105,9 @@ enum class TamAnswer { OK, SIGNED_OUT, FAILED }
 private val ERROR_PAGE = Regex("""Es ist ein Fehler aufgetreten""")
 
 /**
- * What an ajax answer says about the session. JSON is fine. The login page, or anything else that is
- * not JSON, is a signed-out session (the site answers 200 with HTML). A server error, an empty body or an
- * error page is a failed read and never a verdict about the sign-in.
+ * What an ajax answer says about the session. JSON is fine. The login page is a signed-out session (the site
+ * answers 200 with it). A server error, an empty body, an error page or any other page (maintenance, a network's own
+ * login) is a failed read and never a verdict about the sign-in: nobody is asked to sign in because of it.
  */
 fun tamAjaxAnswer(status: Int, body: String): TamAnswer {
     if (status !in 200..299 || body.isBlank()) return TamAnswer.FAILED
@@ -116,7 +116,8 @@ fun tamAjaxAnswer(status: Int, body: String): TamAnswer {
         return if (runCatching { parseJson(trimmed) }.isSuccess) TamAnswer.OK else TamAnswer.FAILED
     }
     if (ERROR_PAGE.containsMatchIn(body)) return TamAnswer.FAILED
-    return TamAnswer.SIGNED_OUT
+    // No ajax answer is a signed-in page, so the login fields alone are enough here.
+    return if (tamLoginPage(body) || body.contains("loginuser") && body.contains("loginpassword")) TamAnswer.SIGNED_OUT else TamAnswer.FAILED
 }
 
 /** What an HTML page answer says: signed in (OK), the login page (SIGNED_OUT), or an error or odd page (FAILED). */

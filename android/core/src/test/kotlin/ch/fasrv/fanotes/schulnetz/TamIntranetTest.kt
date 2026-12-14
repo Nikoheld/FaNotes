@@ -66,7 +66,8 @@ class TamIntranetTest {
         assertEquals(TamAnswer.OK, tamAjaxAnswer(200, """{"status":1,"data":[]}"""))
         // The login page and any other non-JSON answer with status 200 mean signed out.
         assertEquals(TamAnswer.SIGNED_OUT, tamAjaxAnswer(200, fixture("login-azure.html")))
-        assertEquals(TamAnswer.SIGNED_OUT, tamAjaxAnswer(200, "<html>irgendwas</html>"))
+        // A maintenance page or a network's own login page says nothing about the TAM sign-in.
+        assertEquals(TamAnswer.FAILED, tamAjaxAnswer(200, "<html>Wartungsarbeiten</html>"))
         // A server error, an empty body, an error page: failed, never signed out.
         assertEquals(TamAnswer.FAILED, tamAjaxAnswer(500, fixture("login-azure.html")))
         assertEquals(TamAnswer.FAILED, tamAjaxAnswer(503, ""))
@@ -190,7 +191,7 @@ class TamIntranetTest {
     }
 
     @Test fun schoolAppointmentsAreReadInThreeFormats() {
-        val events = parseTamAppointments(fixture("appointments.html"), "bmz")
+        val events = parseTamAppointments(fixture("appointments.html"), "bmz")!!
         assertEquals(4, events.size)
         val evening = events[0]
         assertEquals("Elternabend", evening.text)

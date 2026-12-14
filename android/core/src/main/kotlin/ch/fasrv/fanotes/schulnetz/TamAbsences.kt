@@ -72,11 +72,12 @@ private fun monthNumber(name: String): Int? {
 
 /**
  * School appointments from `index/all-appointments`: `ul.content > li` with an `h3` date line, the title as the
- * rest of the text, an optional description and location. All-day appointments end on their last day.
+ * rest of the text, an optional description and location. All-day appointments end on their last day. Null when the page
+ * has no such list (another layout), so the stored appointments stay.
  */
-fun parseTamAppointments(html: String, school: String): List<AgendaEvent> {
-    if (html.isBlank()) return emptyList()
+fun parseTamAppointments(html: String, school: String): List<AgendaEvent>? {
     val doc = Jsoup.parse(html)
+    if (doc.selectFirst("ul.content") == null) return null
     return doc.select("ul.content > li").mapNotNull { item ->
         val line = item.selectFirst("h3")?.text().orEmpty()
         val days = DATE_TEXT.findAll(line).mapNotNull { match ->
