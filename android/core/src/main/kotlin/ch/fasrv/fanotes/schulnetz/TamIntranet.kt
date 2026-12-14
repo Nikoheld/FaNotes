@@ -2,7 +2,6 @@ package ch.fasrv.fanotes.schulnetz
 
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
-import org.jsoup.Jsoup
 import java.net.URI
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -10,21 +9,19 @@ import java.time.temporal.TemporalAdjusters
 
 /*
  * TAM intranet (https://intranet.tam.ch/<school>), the platform of the Zurich Sek II schools, as a
- * second provider next to Schulnetz. There is no official API. What this reads, and how, follows the
- * public markup of the login page and the open-source clients that document the same endpoints:
+ * second provider next to Schulnetz. There is no official API. What this reads follows a map of the
+ * site made with a student account (signed in by the owner); Kanti+ never sees the password.
  *
- *  - sign-in: the user signs in on the school's own page in a WebView (password, Microsoft/Azure,
- *    "Zentrale Anmeldung", captcha or SMS code); Kanti+ never sees the password. Signed in means the
- *    password form is gone and the page carries `csrfToken='…'`. The session cookie is `sturmsession`.
- *  - timetable: POST <root>/timetable/ajax-get-timetable with startDate/endDate (epoch ms),
- *    studentId[]=<own person id>, holidaysOnly=0. A query: it changes nothing, but it is a POST, so it
- *    is the one POST the read allow-list permits.
- *  - own person id: GET <root>/list/get-person-detail-list/list/30/id/0/noListData/1/selector/config-list-edit
- *    (`personData = [{…"PersonID"…}]`).
- *  - absences: GET <root>/list/index/list/112 (`gridDataAndConfiguration:{…}` with data.data[]).
- *  - grades: GET <root>/gradebook, a Kendo grid (k-master-row per course, grade rows with
- *    data-field title/value/date/gradeWeight) once rendered.
- *  - appointments: the user's own TAM calendar export (…/rest/ics/…/calendar.ics), when they add it.
+ *  - sign-in: the school's own page in a WebView (password, Microsoft/Azure, "Zentrale Anmeldung",
+ *    captcha or SMS code). Signed in means the page has `id="identity"` and `getAllPersonalInfos(`.
+ *    csrfToken and loginpassword are on both the login page and signed-in pages and say nothing.
+ *    An expired session never answers 401 or a redirect: every address answers HTTP 200 with the login page.
+ *  - set-up page: GET <root>/default/calendar/index (person id, periods, work week), cached in TamSetup.
+ *  - timetable: POST <root>/timetable/ajax-get-timetable (TamTimetable.kt).
+ *  - grades: POST gradebook/ajax-get-courses-for-period and ajax-list-get-grades (TamGrades.kt).
+ *  - absences: GET <root>/default/list/index/list/102 (TamAbsences.kt).
+ *  - school appointments: GET <root>/index/all-appointments (TamAbsences.kt).
+ *  - calendar export: the user's own link (…/rest/ics/…/calendar.ics), when they add it.
  */
 
 const val TAM_HOST = "intranet.tam.ch"
@@ -49,53 +46,140 @@ private val TAM_RESERVED = setOf("auth", "themes", "public", "rest", "js", "css"
 
 fun tamSlug(root: String): String = runCatching { URI(root).path.trim('/').substringBefore('/') }.getOrNull().orEmpty()
 
-/** True on a signed-in intranet page of this school: the password form is gone, a CSRF token is set. */
+/** First path segment of a TAM address: the school. */
+private fun firstSegment(path: String): String = path.trimStart('/').substringBefore('/')
+
+private val IDENTITY_MARKER = Regex("""id\s*=\s*["']identity["']""")
+private val CLASS_ATTR = Regex("""class\s*=\s*["']([^"']*)["']""")
+private val LOGIN_USER_INPUT = Regex("""<input\b[^>]*\bname\s*=\s*["']loginuser["'][^>]*>""", RegexOption.IGNORE_CASE)
+private val HIDDEN_TYPE = Regex("""type\s*=\s*["']hidden["']""", RegexOption.IGNORE_CASE)
+
+/** The page carries the identity block of a signed-in person. */
+fun tamHasIdentity(html: String): Boolean = IDENTITY_MARKER.containsMatchIn(html) && html.contains("getAllPersonalInfos(")
+
+/**
+ * True on a signed-in intranet page of this school: https, host intranet.tam.ch, the first path segment is
+ * exactly the school, and the page shows who is signed in. csrfToken and loginpassword say nothing.
+ */
 fun tamSignedIn(url: String, html: String, root: String): Boolean {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
-    if (!uri.host.equals(TAM_HOST, ignoreCase = true)) return false
+    if (!uri.scheme.equals("https", ignoreCase = true) || !uri.host.equals(TAM_HOST, ignoreCase = true)) return false
     val slug = tamSlug(root)
-    if (slug.isBlank() || !uri.path.orEmpty().trim('/').startsWith(slug)) return false
-    if (Regex("""name\s*=\s*["']loginpassword["']""").containsMatchIn(html)) return false
-    if (Regex("""id\s*=\s*["'](captcha|lo-sms-dialog)["']""").containsMatchIn(html) && html.contains("loginuser")) return false
-    return tamCsrfToken(html) != null
+    if (slug.isBlank() || firstSegment(uri.path.orEmpty()) != slug) return false
+    return tamHasIdentity(html)
+}
+
+/** The login page: the visible login form, or a text input `loginuser`, and no identity block. */
+fun tamLoginPage(html: String): Boolean {
+    if (tamHasIdentity(html)) return false
+    val form = CLASS_ATTR.findAll(html).any { match ->
+        val classes = match.groupValues[1].split(Regex("""\s+"""))
+        "login-form" in classes && "showForm" in classes
+    }
+    if (form) return true
+    return LOGIN_USER_INPUT.findAll(html).any { !HIDDEN_TYPE.containsMatchIn(it.value) }
 }
 
 fun tamCsrfToken(html: String): String? = Regex("""csrfToken\s*=\s*['"](\w+)['"]""").find(html)?.groupValues?.get(1)
 
-/** The signed-in person's id from `personData = [{…}]` (own-account list 30) or a resource list. */
+private val PERSON_ID_PATTERNS = listOf(
+    Regex("""getAllPersonalInfos\(\s*['"](\d{1,12})['"]"""),
+    Regex("""var\s+userId\s*=\s*["'](\d{1,12})["']"""),
+    Regex("""administration\.personData\s*=\s*\{\s*"personId"\s*:\s*"?(\d{1,12})"""),
+    Regex("""personData\s*=\s*\[\s*\{\s*"PersonID"\s*:\s*"(\d{1,12})""""),
+)
+
+/** The signed-in person's id. Tried in this order: the identity link, userId, the timetable's personData, list 30. */
 fun tamPersonId(html: String): String? {
-    val block = Regex("""personData\s*=\s*\[(\{[\s\S]*?\})\]""").find(html)?.groupValues?.get(1) ?: return null
-    val obj = runCatching { parseJson(block) as? JsonValue.Obj }.getOrNull() ?: return null
-    val id = obj.flexString("PersonID", "personId", "Person.PersonID")
-    return id.takeIf { it.matches(Regex("^[0-9]{1,12}$")) }
+    for (pattern in PERSON_ID_PATTERNS) pattern.find(html)?.let { return it.groupValues[1] }
+    return null
 }
 
+/** The school the page itself names (`school='bmz'` in its globals), or blank. */
+fun tamPageSchool(html: String): String =
+    Regex("""var\s+env\s*=\s*['"][^'"]*['"]\s*,\s*school\s*=\s*['"]([^'"]*)['"]""").find(html)?.groupValues?.get(1).orEmpty()
+
+/** How one answer of the intranet reads. */
+enum class TamAnswer { OK, SIGNED_OUT, FAILED }
+
+private val ERROR_PAGE = Regex("""Es ist ein Fehler aufgetreten""")
+
 /**
- * The read allow-list for TAM: GET on this school's pages, and the one query POST
- * (timetable/ajax-get-timetable). Sign-in, logout, password, save, send and delete never run.
+ * What an ajax answer says about the session. JSON is fine. The login page, or anything else that is
+ * not JSON, is a signed-out session (the site answers 200 with HTML). A server error, an empty body or an
+ * error page is a failed read and never a verdict about the sign-in.
+ */
+fun tamAjaxAnswer(status: Int, body: String): TamAnswer {
+    if (status !in 200..299 || body.isBlank()) return TamAnswer.FAILED
+    val trimmed = body.trimStart()
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        return if (runCatching { parseJson(trimmed) }.isSuccess) TamAnswer.OK else TamAnswer.FAILED
+    }
+    if (ERROR_PAGE.containsMatchIn(body)) return TamAnswer.FAILED
+    return TamAnswer.SIGNED_OUT
+}
+
+/** What an HTML page answer says: signed in (OK), the login page (SIGNED_OUT), or an error or odd page (FAILED). */
+fun tamPageAnswer(status: Int, url: String, body: String, root: String): TamAnswer {
+    if (status !in 200..299 || body.isBlank()) return TamAnswer.FAILED
+    if (tamSignedIn(url, body, root)) return TamAnswer.OK
+    if (tamLoginPage(body)) return TamAnswer.SIGNED_OUT
+    return TamAnswer.FAILED
+}
+
+/** The module prefix `/default` is optional in every address of the site. */
+private fun tamRest(path: String, slug: String): String? {
+    if (path != "/$slug" && !path.startsWith("/$slug/")) return null
+    var rest = path.removePrefix("/$slug")
+    if (rest.startsWith("/default/") && rest.length > "/default/".length) rest = rest.removePrefix("/default")
+    return rest
+}
+
+private val READ_GET = setOf("", "/", "/calendar/index", "/list/index/list/102", "/index/all-appointments", "/gradebook/ajax-get-periods")
+private val READ_POST = setOf("/timetable/ajax-get-timetable", "/gradebook/ajax-get-courses-for-period", "/gradebook/ajax-list-get-grades")
+
+/**
+ * The read allow-list for TAM: these addresses and no others (query allowed). GET: the school page, the
+ * set-up page, absences (list 102), school appointments, the periods list and the calendar export.
+ * POST (queries that change nothing): the timetable week, the courses of a period and a course's grades.
+ * Sign-in, logout, saves, enrolment and everything else never run.
  */
 fun tamReadAllowed(method: String, url: String, root: String): Boolean {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
     if (!uri.scheme.equals("https", ignoreCase = true) || !uri.host.equals(TAM_HOST, ignoreCase = true)) return false
+    if (uri.port != -1 && uri.port != 443 || uri.userInfo != null) return false
     val slug = tamSlug(root)
-    val path = uri.path.orEmpty()
-    if (slug.isBlank() || !path.startsWith("/$slug/") && path != "/$slug") return false
-    if (tamActionBlocked(url)) return false
+    if (slug.isBlank()) return false
+    val rest = tamRest(uri.path.orEmpty(), slug) ?: return false
     return when (method.uppercase()) {
-        "GET" -> true
-        "POST" -> path == "/$slug/timetable/ajax-get-timetable"
+        "GET" -> rest in READ_GET || rest.startsWith("/rest/ics/") && rest.endsWith("calendar.ics")
+        "POST" -> rest in READ_POST
         else -> false
     }
 }
 
-/** TAM URLs that change something or end the session; the sign-in page may not open them either. */
+/** Parts of an address that write, send, enrol, end the session or show other people's data (map sections 7 and 9.7). */
+private val BLOCKED_PARTS = listOf(
+    "/enrollment", "update-person-news", "/index/timeout", "/absence/confirm", "ajax-admin", "cloudfs", "get-all-users",
+    "/list/getlist/", "ajax-get-resources", "ajax-create", "ajax-update", "ajax-destroy", "ajax-deactivate", "ajax-remove",
+    "ajax-save", "ajax-set", "ajax-delete", "reservation", "instrumental", "send-case", "send-mail", "sendmail", "change-password",
+    "bug-tracker",
+)
+
+/**
+ * TAM addresses on intranet.tam.ch that change something, send something or end the session. The sign-in
+ * page and the hidden browser may not open them. The login itself is not blocked: POST to the school page,
+ * /auth/azure, /auth/oidc and the /default/login pages (captcha, SMS) must work.
+ */
 fun tamActionBlocked(url: String): Boolean {
-    val path = runCatching { URI(url).path }.getOrNull().orEmpty().lowercase()
-    if (!url.contains(TAM_HOST, ignoreCase = true)) return false
-    return path.endsWith("/logout") || listOf(
-        "ajax-save", "/save", "send-case", "send-mail", "sendmail", "/delete", "ajax-delete", "/update", "ajax-update",
-        "temporary-password", "new-password", "change-password", "set-password", "bug-tracker",
-    ).any { path.contains(it) }
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    if (!uri.host.equals(TAM_HOST, ignoreCase = true)) return false
+    val path = uri.path.orEmpty().lowercase()
+    if (path.startsWith("/auth/")) return false
+    if (path.trimEnd('/').endsWith("/logout") || path.contains("/logout/")) return true
+    // The login pages (captcha, SMS code) are not actions, whatever they are called.
+    if (path.contains("/login/") && !path.contains("get-all-users")) return false
+    return BLOCKED_PARTS.any { path.contains(it) }
 }
 
 /** The sign-in page may navigate the school's site and identity providers over https. */
@@ -105,93 +189,12 @@ fun tamLoginWebViewAllowed(url: String): Boolean {
     return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
 }
 
-/** The form of one timetable week: Monday 00:00 to Sunday 23:59:59 in Zurich, as epoch milliseconds. */
-fun tamTimetableForm(personId: String, monday: LocalDate): List<Pair<String, String>> {
-    val start = monday.atStartOfDay(SCHOOL_ZONE).toInstant().toEpochMilli()
-    val end = monday.plusDays(7).atStartOfDay(SCHOOL_ZONE).toInstant().toEpochMilli() - 1
-    return listOf("startDate" to start.toString(), "endDate" to end.toString(), "studentId[]" to personId, "holidaysOnly" to "0")
-}
-
 fun tamWeekMonday(day: LocalDate): LocalDate = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
-data class TamWeek(val lessons: List<AgendaEvent>, val exams: List<AgendaEvent>, val holidays: List<SchoolVacation>)
-
-/**
- * One ajax-get-timetable answer. Null when it is not a timetable answer at all (signed out, error
- * page), so the caller keeps what it had; an answer with an empty data array is a free week.
- */
-fun parseTamTimetable(json: String): TamWeek? {
-    val obj = runCatching { parseJson(json.trim()) as? JsonValue.Obj }.getOrNull() ?: return null
-    val data = obj.array("data") ?: return null
-    if (obj.fields.containsKey("status") && obj.flexString("status") == "0") return null
-    val lessons = mutableListOf<AgendaEvent>()
-    val exams = mutableListOf<AgendaEvent>()
-    val holidays = mutableListOf<SchoolVacation>()
-    for (item in data.items) {
-        val row = item as? JsonValue.Obj ?: continue
-        val id = row.flexString("id").ifBlank { continue }
-        val date = row.flexString("lessonDate").take(10)
-        if (!date.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) continue
-        val from = clock(row.flexString("lessonStart"))
-        val to = clock(row.flexString("lessonEnd")).ifBlank { from }
-        val subject = row.flexString("subjectName").ifBlank { row.flexString("courseName") }.ifBlank { row.flexString("title") }
-        val holiday = row.flexString("holidayId").let { it.isNotBlank() && it != "0" } || row.flexBool("isAllDay") && subject.isBlank()
-        if (holiday) {
-            holidays += SchoolVacation(id = "tam-holiday-$id", name = row.flexString("title").ifBlank { "Ferien" }, start = date, end = date)
-            continue
-        }
-        if (from.isBlank()) continue
-        val kind = (row.flexString("timetableEntryTypeShort") + " " + row.flexString("timetableEntryTypeLong") + " " + row.flexString("timetableEntryType")).lowercase()
-        val cancelled = kind.contains("cancel")
-        val teachers = row.flexList("teacherFullName").ifEmpty { listOf(row.flexString("teacherAcronym")) }.filter { it.isNotBlank() }
-        val note = listOfNotNull(
-            "Raumänderung".takeIf { kind.contains("room changed") },
-            "Vertretung".takeIf { kind.contains("teacher changed") || kind.contains("substitution") },
-            row.flexString("message").takeIf { it.isNotBlank() && it != "null" },
-        ).joinToString(" · ")
-        val course = row.flexString("courseName").ifBlank { subject }
-        val base = AgendaEvent(
-            id = "tam-$id",
-            start = "${date}T$from",
-            end = "${date}T$to",
-            text = subject.ifBlank { "Lektion" },
-            comment = note,
-            room = row.flexString("roomName").ifBlank { row.flexString("locationDescription") },
-            teachers = teachers,
-            courseId = row.flexString("courseId").ifBlank { course },
-            courseName = course,
-            status = if (cancelled) "entfällt" else "",
-            eventType = "0_stp",
-            color = "",
-            timetableText = row.flexString("title").ifBlank { subject },
-        )
-        lessons += base
-        if (row.flexBool("hasExam") || row.flexBool("isExamLesson")) {
-            exams += base.copy(id = "tam-exam-$id", eventType = "exam", text = "Prüfung ${base.text}".trim(), timetableText = "Prüfung ${base.text}".trim(), status = base.status)
-        }
-    }
-    return TamWeek(lessons, exams, holidays)
-}
-
-private fun clock(raw: String): String {
-    val match = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""").find(raw) ?: return ""
-    return "${match.groupValues[1].padStart(2, '0')}:${match.groupValues[2]}:${match.groupValues[3].ifBlank { "00" }}"
-}
-
-/** The rows of a TAM list page: the JSON object after `gridDataAndConfiguration:`, data.data[]. */
-fun tamGridRows(html: String): List<JsonValue.Obj>? {
-    val marker = html.indexOf("gridDataAndConfiguration")
-    if (marker < 0) return null
-    val open = html.indexOf('{', marker)
-    if (open < 0) return null
-    val close = matchingBrace(html, open) ?: return null
-    val obj = runCatching { parseJson(html.substring(open, close + 1)) as? JsonValue.Obj }.getOrNull() ?: return null
-    val data = obj.obj("data")?.array("data") ?: obj.array("data") ?: return null
-    return data.items.mapNotNull { it as? JsonValue.Obj }
-}
-
-/** Index of the brace closing the one at [open], skipping string contents. */
-private fun matchingBrace(text: String, open: Int): Int? {
+/** Index of the bracket closing the one at [open] (a `{` or `[`), skipping string contents. */
+internal fun matchingBracket(text: String, open: Int): Int? {
+    val opener = text[open]
+    val closer = if (opener == '{') '}' else ']'
     var depth = 0
     var inString = false
     var quote = '"'
@@ -202,87 +205,39 @@ private fun matchingBrace(text: String, open: Int): Int? {
             if (char == '\\') index += 1 else if (char == quote) inString = false
         } else when (char) {
             '"', '\'' -> { inString = true; quote = char }
-            '{' -> depth += 1
-            '}' -> { depth -= 1; if (depth == 0) return index }
+            opener -> depth += 1
+            closer -> { depth -= 1; if (depth == 0) return index }
         }
         index += 1
     }
     return null
 }
 
-/** Absences from list 112. Null when the page holds no absence list (signed out, other layout). */
-fun parseTamAbsences(html: String): List<SchoolAbsence>? {
-    val rows = tamGridRows(html) ?: return null
-    return rows.mapNotNull { row ->
-        val day = swissToIso(row.flexString("Datum").take(10)) ?: return@mapNotNull null
-        val status = row.flexString("Status")
-        val id = row.flexString("AbsenceEventID").ifBlank { stableId("tam-abs", day, row.flexString("Kurs_Anlass"), row.flexString("Zeit_Anzahl_Lekt")) }
-        val excused = isExcusedStatus(status)
-        SchoolAbsence(
-            id = "tam-abs-$id",
-            dateFrom = day,
-            dateTo = day,
-            hourFrom = "",
-            hourTo = "",
-            subject = cleanSchulnetzText(row.flexString("Kurs_Anlass")),
-            reason = cleanSchulnetzText(row.flexString("Absenztype").ifBlank { row.flexString("Absenzgruppe") }),
-            excused = excused,
-            acknowledged = status.isNotBlank() && !status.lowercase().contains("offen"),
-            status = cleanSchulnetzText(status),
-        )
+/** The JSON text of `<key> = [ … ]` or `{ … }` (or `<key>: …`) after the first match of [marker], or null. */
+internal fun jsonAfter(html: String, marker: Regex): String? {
+    val found = marker.find(html) ?: return null
+    var open = found.range.last + 1
+    while (open < html.length && html[open] != '{' && html[open] != '[') {
+        if (!html[open].isWhitespace()) return null
+        open += 1
     }
+    if (open >= html.length) return null
+    val close = matchingBracket(html, open) ?: return null
+    return html.substring(open, close + 1)
 }
 
-/**
- * Grades from the rendered gradebook: each course is a `tr.k-master-row` (data-field courseName),
- * its grades are the `tr[data-uid]` rows of the detail row after it, with data-field title, value,
- * date and gradeWeight. Rows without date and weight are averages or bonus lines, not grades. Null
- * when the page has no gradebook grid (signed out, not rendered).
- */
-fun parseTamGradebook(html: String): List<SchoolGrade>? {
-    val doc = Jsoup.parse(html)
-    val masters = doc.select("tr.k-master-row")
-    if (masters.isEmpty()) return null
-    val grades = mutableListOf<SchoolGrade>()
-    for (master in masters) {
-        val course = cleanSchulnetzText(master.selectFirst("[data-field=courseName]")?.text().orEmpty())
-        if (course.isBlank()) continue
-        val detail = master.nextElementSibling()?.takeIf { it.hasClass("k-detail-row") } ?: continue
-        for (row in detail.select("tr[data-uid]")) {
-            fun field(name: String) = cleanSchulnetzText(row.selectFirst("[data-field=$name]")?.text().orEmpty())
-            val title = field("title")
-            val date = swissToIso(field("date"))
-            val weightText = field("gradeWeight")
-            val weight = weightText.replace(',', '.').toDoubleOrNull()
-            if (date == null && weight == null) continue
-            val mark = parseMark(field("value"))
-            grades += SchoolGrade(
-                id = stableId("tam-grade", course, date.orEmpty(), title, mark?.toString().orEmpty()),
-                course = course,
-                courseId = course,
-                subject = course,
-                title = title,
-                date = date.orEmpty(),
-                mark = mark,
-                weight = weight ?: 1.0,
-                confirmed = true,
-                courseGrade = null,
-                comment = "",
-            )
-        }
-    }
-    return grades
-}
-
-private fun swissToIso(raw: String): String? {
-    val match = Regex("""(\d{1,2})\.(\d{1,2})\.(\d{4})""").find(raw) ?: Regex("""(\d{4})-(\d{2})-(\d{2})""").find(raw)?.let { iso ->
-        return "${iso.groupValues[1]}-${iso.groupValues[2]}-${iso.groupValues[3]}"
-    } ?: return null
-    return "${match.groupValues[3]}-${match.groupValues[2].padStart(2, '0')}-${match.groupValues[1].padStart(2, '0')}"
-}
-
-private fun JsonValue.Obj.flexList(key: String): List<String> = when (val value = fields[key]) {
-    is JsonValue.Arr -> value.items.mapNotNull { (it as? JsonValue.Str)?.value?.trim() }
-    is JsonValue.Str -> listOf(value.value.trim())
+internal fun JsonValue.Obj.flexList(key: String): List<String> = when (val value = fields[key]) {
+    is JsonValue.Arr -> value.items.mapNotNull { (it as? JsonValue.Str)?.value?.trim()?.takeIf { text -> text.isNotEmpty() } }
+    is JsonValue.Str -> listOf(value.value.trim()).filter { it.isNotEmpty() }
     else -> emptyList()
+}
+
+private val ISO_DAY = Regex("""\d{4}-\d{2}-\d{2}""")
+
+/** ISO day from a day text: "2026-08-17 00:00:00" or "17.08.2026"; null when it is none. */
+internal fun tamIsoDay(raw: String): String? {
+    val text = raw.trim()
+    ISO_DAY.find(text.take(10))?.let { return it.value }
+    val swiss = Regex("""(\d{1,2})\.(\d{1,2})\.(\d{4})""").find(text) ?: return null
+    return "${swiss.groupValues[3]}-${swiss.groupValues[2].padStart(2, '0')}-${swiss.groupValues[1].padStart(2, '0')}"
 }

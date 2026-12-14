@@ -1183,11 +1183,15 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val html = SchulnetzLoginBridge.landingHtml
         val url = SchulnetzLoginBridge.landingUrl
         val provider = SchulnetzLoginBridge.provider
+        val loginMethod = SchulnetzLoginBridge.loginMethod
+        val loginHosts = SchulnetzLoginBridge.loginHosts
+        SchulnetzLoginBridge.loginMethod = ""
+        SchulnetzLoginBridge.loginHosts = emptyList()
         SchulnetzLoginBridge.landingHtml = ""
         SchulnetzLoginBridge.landingUrl = ""
         SchulnetzLoginBridge.provider = ""
         if (SchoolProvider.of(provider) == SchoolProvider.TAM) {
-            graph.finishTamLogin(true, html)
+            graph.finishTamLogin(true, html, loginMethod, loginHosts)
             message = t(R.string.tam_connected)
             return
         }
