@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { uiText, uiFormat } from '../i18n'
 import { ChevronDown, ChevronRight, Clock, File, FileText, Pin, PinOff } from 'lucide-react'
 
@@ -21,8 +21,43 @@ const readFolded = (key: string): Record<string, boolean> => {
   } catch { return {} }
 }
 
-/** "Angeheftet" and "Zuletzt geöffnet" above the file tree. Each section folds; the choice is remembered. */
-export function SidebarQuickAccess({ pinned, recent, activePath, storageKey, onOpen, onUnpin }: Props) {
+const keyOf = (notes: QuickAccessNote[]) => notes.map((note) => `${note.path}\n${note.title}`).join('\u0001')
+
+/**
+ * The lists shown above the tree. Opening or saving a note reorders "Zuletzt geöffnet" and can add or remove a row,
+ * which would push the whole tree down or up while the person is working in the sidebar. So a changed "recent"
+ * list waits until the person has used the sidebar and left it; pinning and unpinning (their own action) show at once.
+ * "Angeheftet" and "Zuletzt geöffnet" each fold; the choice is remembered.
+ */
+export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, onOpen, onUnpin }: Props) {
+  const [shown, setShown] = useState({ pinned: pinnedNow, recent: recentNow })
+  const latest = useRef({ pinned: pinnedNow, recent: recentNow })
+  latest.current = { pinned: pinnedNow, recent: recentNow }
+  const pinnedKey = keyOf(pinnedNow)
+  const recentKey = keyOf(recentNow)
+  useEffect(() => {
+    const wanted = latest.current
+    if (keyOf(shown.pinned) === pinnedKey && keyOf(shown.recent) === recentKey) return undefined
+    // Pinning is the person's own act in the sidebar: it shows at once. A changed "recent" list waits for the
+    // person to use the sidebar and leave it (also by keyboard), so it never reorders under their eyes or
+    // while they work in the note.
+    if (keyOf(shown.pinned) !== pinnedKey) { setShown(wanted); return undefined }
+    const sidebar = document.querySelector('.sidebar')
+    if (!sidebar) { setShown(wanted); return undefined }
+    const apply = () => setShown(latest.current)
+    const applyOnFocusLeave = (event: Event) => {
+      // Focus moving to the note while the pointer still rests on the sidebar must not reorder the list under it.
+      if (!sidebar.contains((event as FocusEvent).relatedTarget as Node | null) && !sidebar.matches(':hover')) apply()
+    }
+    sidebar.addEventListener('pointerleave', apply, { once: true })
+    sidebar.addEventListener('focusout', applyOnFocusLeave)
+    return () => {
+      sidebar.removeEventListener('pointerleave', apply)
+      sidebar.removeEventListener('focusout', applyOnFocusLeave)
+    }
+  }, [pinnedKey, recentKey, shown])
+  const pinned = shown.pinned
+  const recent = shown.recent
   const [folded, setFolded] = useState(() => readFolded(storageKey))
   const toggle = (id: 'pinned' | 'recent') => {
     const next = { ...folded, [id]: !folded[id] }

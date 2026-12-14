@@ -216,3 +216,5 @@ check-conflict-diff-large.mjs
 check-math-superscripts.mjs
 check-conflict-queue.mjs
 check-pdf-form-fields.mjs
+check-pen-width-scale.mjs
+check-brief-hints.mjs

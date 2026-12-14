@@ -1,3 +1,5 @@
+import { BRIEF_HINT_MS, isBriefHint } from './briefHint'
+
 export type InkNoticeKind = 'success' | 'error' | 'info'
 
 export type InkNotice = {
@@ -26,9 +28,10 @@ export const inkNoticeShouldAutoClear = (notice: InkNotice | null) => (
 )
 
 /** Milliseconds until auto-clear, or null if the notice stays until close/replace. */
-export const inkNoticeAutoClearDelayMs = (notice: InkNotice | null): number | null => (
-  inkNoticeShouldAutoClear(notice) ? INK_TRANSIENT_NOTICE_MS : null
-)
+export const inkNoticeAutoClearDelayMs = (notice: InkNotice | null): number | null => {
+  if (notice && notice.kind === 'info' && isBriefHint(notice.text)) return BRIEF_HINT_MS
+  return inkNoticeShouldAutoClear(notice) ? INK_TRANSIENT_NOTICE_MS : null
+}
 
 export type InkNoticeOp =
   | { type: 'show'; notice: InkNotice; now: number }

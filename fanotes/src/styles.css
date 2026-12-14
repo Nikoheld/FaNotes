@@ -6057,3 +6057,11 @@ div.kanti-lesson { cursor: default; }
 .kanti-foot .cal-today { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }
 .kanti-foot .cal-icon { width: 26px; height: 26px; }
 @media (max-width: 760px) { .kanti-foot small { display: none; } }
+
+/* Trivial hints ("nothing to undo"): small, no close button, gone after about a second (briefHint.ts). */
+.toast.is-brief { width: auto; max-width: min(360px, 80vw); min-height: 0; padding: 5px 11px 5px 9px; gap: 6px; font-size: 12px; box-shadow: none; animation-duration: 90ms; }
+.toast.is-brief > span { line-height: 1.3; }
+.toast.is-brief > svg { width: 13px; height: 13px; }
+.lw-draw-notice.is-brief { width: fit-content; min-width: 0; right: auto; min-height: 0; padding: 4px 10px; gap: 6px; font-size: 12px; box-shadow: none; }
+.lw-draw-notice.is-brief > button { display: none; }
+.lw-draw-notice.is-brief > svg { width: 13px; height: 13px; }

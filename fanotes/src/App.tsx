@@ -466,6 +466,8 @@ const CalendarView = lazy(() => import('./components/CalendarView').then((module
 const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((module) => ({ default: module.InsertPdfDialog })))
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
+import { BRIEF_HINT_MS, isBriefHint } from './lib/briefHint'
+import { markNoteOpenOrigin } from './lib/sidebarCalm'
 const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
@@ -534,7 +536,7 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
-type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
+type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; action?: { label: string; run: () => void } }
 /** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -613,7 +615,7 @@ const NoteTabButton = memo(function NoteTabButton({
         aria-current={active ? 'true' : undefined}
         aria-keyshortcuts={shortcut ?? undefined}
         aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
-        onClick={(event) => { event.shiftKey ? void onSplit(path) : void onOpen(path) }}
+        onClick={(event) => { if (event.shiftKey) void onSplit(path); else { markNoteOpenOrigin('tab'); void onOpen(path) } }}
         onAuxClick={(event) => { if (event.button === 1 && !pinned) void onClose(path) }}
       >
         {pinned ? <Pin aria-hidden="true" size={12} /> : isPdfNotePath(path) ? <File aria-hidden="true" size={13} /> : <Files aria-hidden="true" size={13} />}
@@ -2060,8 +2062,10 @@ export default function App({ startupBootstrap }: AppProps) {
     if (kind === 'error') void recordShownError(rawMessage, new Error())
     const id = ++toastCounter.current
     // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
-    setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
-    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : kind === 'error' ? 6500 : 4000)
+    // A trivial hint ("open a note first") lasts about a second and never stacks: the next one replaces it.
+    const brief = kind === 'info' && !action && isBriefHint(message)
+    setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief)).slice(-3), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}) }])
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? BRIEF_HINT_MS : kind === 'error' ? 6500 : 4000)
   }, [])
 
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
@@ -4024,6 +4028,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (currentTabs.length < 2) return
     const currentIndex = Math.max(0, currentTabs.findIndex((tab) => tab.path === activePathRef.current))
     const nextIndex = (currentIndex + direction + currentTabs.length) % currentTabs.length
+    markNoteOpenOrigin('tab')
     void openNote(currentTabs[nextIndex].path)
   }, [openNote])
 
@@ -4031,6 +4036,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const openTabByDigit = useCallback((digit: number) => {
     const index = tabIndexForDigit(digit, tabsRef.current.length)
     if (index === null) return
+    markNoteOpenOrigin('tab')
     void openNote(tabsRef.current[index].path)
   }, [openNote])
 
@@ -9605,7 +9611,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 recent={quickAccess.recent}
                 activePath={activePath}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
-                onOpen={(path) => { void openNote(path) }}
+                onOpen={(path) => { markNoteOpenOrigin('sidebar'); void openNote(path) }}
                 onUnpin={togglePinnedNote}
               />
             )}
@@ -10656,7 +10662,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
-      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}<button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button></div>)}</div>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
       {toolbarDialog?.kind === 'customize' && (
         <Suspense fallback={null}>
           <ToolbarCustomizeDialog
