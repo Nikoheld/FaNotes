@@ -281,31 +281,46 @@ if (process.platform === 'linux') {
  */
 let waylandTrialOpen = false
 let waylandTrialTimer = null
+// Only the instance that holds the single-instance lock settles a trial, and only its own file (display-mode.cjs).
 function startWaylandTrial() {
   if (linuxInputStartup.ozone !== 'wayland' || !linuxDisplay.dir || waylandTrialOpen) return
-  if (!displayMode.readDisplayState(linuxDisplay.dir).trial) displayMode.beginTrial(linuxDisplay.dir)
+  // The launcher (AppRun, /usr/bin/fanotes) has written the trial file and waits for this process; a bare start writes its own.
+  if (!process.env.FANOTES_TRIAL_FILE) displayMode.beginTrial(linuxDisplay.dir)
   waylandTrialOpen = true
-  waylandTrialTimer = setTimeout(() => failWaylandTrial('no window after 25 seconds'), 25_000)
+  waylandTrialTimer = setTimeout(() => {
+    // A window that exists works, even when the compositor has not mapped it (a hidden special workspace, a locked
+    // session, a monitor that is off): never restart under a person who can already be using the app.
+    if (BrowserWindow.getAllWindows().length > 0) confirmWaylandStart('window exists, not shown yet')
+    else failWaylandTrial('no window after 25 seconds')
+  }, 25_000)
   waylandTrialTimer.unref?.()
   app.on('child-process-gone', (_event, details) => {
     // A clean exit is the GPU process leaving on purpose (--disable-gpu); only a dead one means Wayland rendering failed.
     if (details?.type === 'GPU' && ['crashed', 'abnormal-exit', 'launch-failed', 'integrity-failure'].includes(details.reason)) failWaylandTrial(`GPU process ${details.reason}`)
   })
 }
-function confirmWaylandStart() {
+function confirmWaylandStart(why = '') {
   if (!waylandTrialOpen) return
   waylandTrialOpen = false
   clearTimeout(waylandTrialTimer)
   displayMode.confirmTrial(linuxDisplay.dir)
+  if (why) console.info(`FaNotes: native Wayland start confirmed (${why}).`)
 }
 function failWaylandTrial(reason) {
   if (!waylandTrialOpen) return
   waylandTrialOpen = false
   clearTimeout(waylandTrialTimer)
-  displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
   console.error(`FaNotes: native Wayland did not work (${reason}); restarting on X11. Choose Wayland again in the settings to retry.`)
+  if (process.env.FANOTES_TRIAL_FILE) {
+    // The launcher is still waiting for this process and still has the trial file: it notes the failure and starts X11 itself
+    // (from the AppImage's own mount, which this process's execPath may no longer be once the launcher is gone).
+    app.exit(displayMode.WAYLAND_GAVE_UP_EXIT)
+    return
+  }
+  displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
   process.env.FANOTES_DISPLAY_APPLIED = '1'
-  app.relaunch({ args: relaunchArgsFor('x11') })
+  const appImage = typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
+  app.relaunch(appImage ? { execPath: appImage, args: relaunchArgsFor('x11') } : { args: relaunchArgsFor('x11') })
   app.exit(0)
 }
 /**
@@ -8641,6 +8656,8 @@ function registerIpcHandlers() {
       mode: state.preference ?? 'auto',
       active: linuxInputStartup.ozone === 'wayland' ? 'wayland' : 'x11',
       reason: linuxDisplay.reason || '',
+      // --ozone-platform on the command line (a desktop entry, a shell alias) beats the setting: say so in the card.
+      byStartCommand: linuxDisplay.source === 'cli',
       waylandFailed: Boolean(state.failed),
       waylandSession: displayMode.hasWaylandSession(process.env),
       hyprland: displayMode.isHyprlandSession(process.env),
@@ -9021,6 +9038,8 @@ async function createWindow() {
   markStartPhase('window')
   mainWindow.webContents.once('dom-ready', () => markStartPhase('dom'))
   mainWindow.once('ready-to-show', () => { markStartPhase('paint'); confirmWaylandStart() })
+  // ready-to-show waits for a mapped window; a page that loaded fine is just as good a sign (hidden workspace, locked session).
+  mainWindow.webContents.once('did-finish-load', () => confirmWaylandStart('page loaded'))
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)

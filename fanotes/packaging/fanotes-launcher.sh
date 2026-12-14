@@ -4,7 +4,7 @@ extra_args=()
 # --- FaNotes display mode: generated from electron/display-mode.cjs, do not edit by hand ---
 fanotes_state_dir="${FANOTES_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/FaNotes}"
 fanotes_hyprland() { [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${XDG_CURRENT_DESKTOP:-}" == *[Hh]yprland* ]]; }
-fanotes_pen_present() { grep -qiE '^N: Name=.*(wacom|stylus|\bpen\b|digitizer|xp-?pen|huion|gaomon|veikk|ugee|n-?trig|cintiq|intuos|tablet)' "${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null; }
+fanotes_pen_present() { grep -i '^N: Name=' "${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null | grep -iE 'wacom|stylus|\bpen\b|digitizer|xp-?pen|huion|gaomon|veikk|ugee|n-?trig|cintiq|intuos|tablet' | grep -ivE 'touchpad|trackpad|keyboard|mouse|consumer control|system control|power button|video bus|speaker|headphone|webcam|camera|tablet[ _-]?mode|mode switch|switch|lid' | grep -q .; }
 fanotes_state_word() { local f="$fanotes_state_dir/$1"; [[ -f "$f" && ! -L "$f" ]] && head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\r'; }
 fanotes_pick_display() {
   local arg want="" setting trial pid at now from_env=0
@@ -30,27 +30,34 @@ fanotes_pick_display() {
   if [[ "$want" == wayland ]]; then
     if [[ "$from_env" != 1 && -n "$(fanotes_state_word display-failed)" ]]; then want=x11
     else
-      trial="$(fanotes_state_word display-trial)"
-      if [[ -n "$trial" ]]; then
+      # One trial file per launcher: a start that runs right now, or that ended a moment ago, is another window opening.
+      now="$(date +%s)"
+      for f in "$fanotes_state_dir"/display-trial.*; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '')"
         read -r _ pid at <<<"$trial"
-        now="$(date +%s)"
-        if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null || (( now - ${at:-0} > 600 )); then
-          mkdir -p "$fanotes_state_dir" 2>/dev/null && { rm -f "$fanotes_state_dir/display-trial"; echo "1 $now" > "$fanotes_state_dir/display-failed"; } 2>/dev/null
-          want=x11
+        [[ "$pid" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] || { rm -f "$f" 2>/dev/null; continue; }
+        if kill -0 "$pid" 2>/dev/null; then
+          (( now - at > 600 )) || continue
+        else
+          (( now - at > 30 )) || continue
         fi
-      fi
+        rm -f "$f" 2>/dev/null
+        mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "1 $now" > "$fanotes_state_dir/display-failed" 2>/dev/null
+        want=x11
+      done
     fi
   fi
   echo "$want"
 }
 fanotes_display="$(fanotes_pick_display "$@" 2>/dev/null || echo x11)"
-fanotes_trial_file="$fanotes_state_dir/display-trial"
+fanotes_trial_file="$fanotes_state_dir/display-trial.$$"
 case "$fanotes_display" in
   headless|cli) exec "/opt/fanotes/fanotes" ${extra_args[@]+"${extra_args[@]}"} "$@" ;;
   wayland)
     if mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "wayland $$ $(date +%s)" > "$fanotes_trial_file" 2>/dev/null; then
       fanotes_rc=0
-      export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1
+      export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1 FANOTES_TRIAL_FILE="$fanotes_trial_file"
       "/opt/fanotes/fanotes" --ozone-platform=wayland --ozone-platform-hint=wayland ${extra_args[@]+"${extra_args[@]}"} "$@" &
       fanotes_child=$!
       trap 'kill -TERM "$fanotes_child" 2>/dev/null' TERM INT HUP
@@ -66,6 +73,7 @@ case "$fanotes_display" in
           echo "1 $(date +%s)" > "$fanotes_state_dir/display-failed" 2>/dev/null || true
           echo "FaNotes: the native Wayland start failed (exit $fanotes_rc); starting on X11. Set FANOTES_OZONE_PLATFORM=wayland to try again." >&2
           export ELECTRON_OZONE_PLATFORM_HINT=x11 FANOTES_DISPLAY_APPLIED=1
+          unset FANOTES_TRIAL_FILE
           exec "/opt/fanotes/fanotes" --ozone-platform=x11 --ozone-platform-hint=x11 ${extra_args[@]+"${extra_args[@]}"} "$@"
         fi
       fi

@@ -320,14 +320,17 @@ function configureLinuxDisplay(electronApp, environment = process.env, argv = pr
   try {
     decision = displayMode.decideDisplayMode({ env: environment, argv, dir, platform: 'linux', readFile: options.readFile, alive: options.alive })
   } catch {
-    decision = { platform: 'x11', source: 'error', reason: 'decision-failed', state: { preference: null, trial: null, failed: null }, trialFailed: false, penPresent: false }
+    decision = { platform: 'x11', source: 'error', reason: 'decision-failed', state: { preference: null, trials: [], failed: null }, trialFailed: false, penPresent: false }
   }
   const effective = effectiveDisplayPlatform(environment, argv)
   const applied = environment.FANOTES_DISPLAY_APPLIED === '1'
   const wanted = decision.platform === 'x11' || decision.platform === 'wayland' ? decision.platform : null
   const relaunch = Boolean(wanted && !applied && effective !== wanted && effective !== 'headless')
   // The launcher has already counted a left-behind trial as a failure; a start without it does so here.
-  if (dir && decision.trialFailed && !decision.state.failed) displayMode.markWaylandFailed(dir, process.versions.electron)
+  if (dir && decision.trialFailed) {
+    displayMode.clearLeftBehindTrials(dir, decision.state)
+    if (!decision.state.failed) displayMode.markWaylandFailed(dir, process.versions.electron, Date.now(), {}, process.pid)
+  }
   return {
     platform: wanted ?? decision.platform,
     effective,

@@ -2000,6 +2000,7 @@
   "Der Stand von jetzt. Spätere Änderungen erscheinen nicht im Link.": "Lo stato attuale. Le modifiche successive non appaiono nel link.",
   "Der Standard-Vault kann nicht unter": "Il vault predefinito non può essere usato in",
   "Der Standardzeichensatz konnte nicht gerendert werden.": "Impossibile visualizzare il set di caratteri predefinito.",
+  "Der Startbefehl legt das Anzeigesystem fest (--ozone-platform), deshalb ändert die Auswahl hier nichts. Entferne die Option aus dem Startbefehl oder dem Desktop-Eintrag, wenn FaNotes hier entscheiden soll.": "Il comando di avvio decide il sistema di visualizzazione (--ozone-platform), quindi la scelta qui non cambia nulla. Rimuovi l'opzione dal comando di avvio o dalla voce del desktop se vuoi che decida FaNotes.",
   "Der Store liest das GitHub-Repository": "Lo store legge il repository GitHub",
   "der strenge persönliche Holdout-Test steigt von 43,59 auf 100 Prozent: 39 Groß- und Kleinbuchstaben sowie Ziffern bleiben trotz Scherung, Größenänderung, umgekehrter Strichrichtung, veränderter Stiftbreite und zusätzlicher Stiftabhebungen korrekt": "il severo test holdout personale sale dal 43,59 al 100 percento: 39 lettere maiuscole e minuscole e cifre restano corrette nonostante inclinazione, ridimensionamento, direzione del tratto invertita, spessore della penna modificato e sollevamenti della penna aggiuntivi",
   "Der Suchindex konnte nicht aktualisiert werden.": "Impossibile aggiornare l’indice di ricerca.",

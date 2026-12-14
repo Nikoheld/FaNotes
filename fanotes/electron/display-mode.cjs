@@ -20,7 +20,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const MODES = Object.freeze(['auto', 'x11', 'wayland'])
+// One trial file per start (display-trial.<pid of the launcher>): starts at the same time (three .md files opened at once)
+// never remove or overwrite each other's trial. Only the instance that holds the single-instance lock confirms or fails it.
 const STATE_FILES = Object.freeze({ preference: 'display-mode', trial: 'display-trial', failed: 'display-failed' })
+const TRIAL_FILE_REGEX = /^display-trial\.(\d+)$/u
+/** A trial whose process is gone for less than this long is a start that just ended, not one that never showed a window. */
+const TRIAL_DEAD_GRACE_S = 30
+/** The agreed exit code of a native Wayland start that gave up: the launcher that still waits starts X11. */
+const WAYLAND_GAVE_UP_EXIT = 75
 
 // The one place that says what `auto` does on a Hyprland laptop with a pen. Chromium 150 speaks tablet-v2 (pressure,
 // tilt, eraser, proximity) but a pen on a real Wayland session could not be proven here, so a pen laptop stays on X11
@@ -30,8 +37,11 @@ const AUTO_HYPRLAND_WITHOUT_PEN = 'wayland'
 
 // Device names that mean "this machine has a pen" (/proc/bus/input/devices). Used by JS and by the bash launcher.
 const PEN_DEVICE_PATTERN = 'wacom|stylus|\\bpen\\b|digitizer|xp-?pen|huion|gaomon|veikk|ugee|n-?trig|cintiq|intuos|tablet'
+// Names that look like a pen by the word "tablet" or "pen" but are none: touchpads and mice, and the "Tablet Mode Switch" a
+// convertible reports when its keyboard folds back.
+const NOT_A_PEN_PATTERN = 'touchpad|trackpad|keyboard|mouse|consumer control|system control|power button|video bus|speaker|headphone|webcam|camera|tablet[ _-]?mode|mode switch|switch|lid'
 const PEN_DEVICE_REGEX = new RegExp(PEN_DEVICE_PATTERN, 'i')
-const NOT_A_PEN_REGEX = /touchpad|trackpad|keyboard|mouse|consumer control|system control|power button|video bus|speaker|headphone|webcam|camera/i
+const NOT_A_PEN_REGEX = new RegExp(NOT_A_PEN_PATTERN, 'i')
 
 const normalizeMode = (value) => {
   const mode = String(value ?? '').trim().toLocaleLowerCase('en-US')
@@ -144,29 +154,39 @@ function processAlive(pid) {
   }
 }
 
-/** { preference, trial: { pid, at } | null, failed: { version, at } | null } from the user-data directory. */
+/** { preference, trials: [{ pid, at, file }], failed: { version, at } | null } from the user-data directory. */
 function readDisplayState(dir) {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { preference: null, trial: null, failed: null }
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { preference: null, trials: [], failed: null }
   const preference = normalizeMode(readSmallFile(path.join(dir, STATE_FILES.preference)))
-  const trialText = readSmallFile(path.join(dir, STATE_FILES.trial))
-  const trialMatch = trialText && /^wayland\s+(\d+)\s+(\d+)$/u.exec(trialText)
+  const trials = []
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { names = [] }
+  for (const name of names) {
+    const named = TRIAL_FILE_REGEX.exec(name)
+    if (!named) continue
+    const text = readSmallFile(path.join(dir, name))
+    const match = text && /^wayland\s+(\d+)\s+(\d+)$/u.exec(text)
+    if (match) trials.push({ pid: Number(match[1]), at: Number(match[2]), file: name })
+  }
   const failedText = readSmallFile(path.join(dir, STATE_FILES.failed))
   const failedMatch = failedText && /^(\S+)\s+(\d+)$/u.exec(failedText)
   return {
     preference,
-    trial: trialMatch ? { pid: Number(trialMatch[1]), at: Number(trialMatch[2]) } : null,
+    trials,
     failed: failedMatch ? { version: failedMatch[1], at: Number(failedMatch[2]) } : (failedText ? { version: '1', at: 0 } : null),
   }
 }
 
 const TRIAL_MAX_AGE_S = 10 * 60
 
-/** A trial whose process is gone (or very old) never confirmed: the Wayland start before it failed. */
-function trialLeftBehind(state, now = Date.now() / 1000, alive = processAlive) {
-  const trial = state?.trial
-  if (!trial) return false
-  return !alive(trial.pid) || now - trial.at > TRIAL_MAX_AGE_S
+/**
+ * The trials of earlier starts that never confirmed: the process is long gone, or the start hangs for ten minutes. A trial
+ * of a start that is still running, or that ended a moment ago, is none (another window opening at the same time).
+ */
+function trialsLeftBehind(state, now = Date.now() / 1000, alive = processAlive) {
+  return (state?.trials ?? []).filter((trial) => (alive(trial.pid) ? now - trial.at > TRIAL_MAX_AGE_S : now - trial.at > TRIAL_DEAD_GRACE_S))
 }
+const trialLeftBehind = (state, now, alive) => trialsLeftBehind(state, now, alive).length > 0
 
 function removeQuietly(file) {
   try { fs.rmSync(file, { force: true }) } catch { /* a read-only profile just keeps no state */ }
@@ -182,16 +202,27 @@ function writeQuietly(file, text) {
   }
 }
 
+const trialFileName = (pid) => `${STATE_FILES.trial}.${pid}`
+
+/** The trial file this process has to settle: the launcher's (FANOTES_TRIAL_FILE) or its own. null when unusable. */
+function ownTrialFile(dir, env = process.env, pid = process.pid) {
+  const given = typeof env.FANOTES_TRIAL_FILE === 'string' ? env.FANOTES_TRIAL_FILE : ''
+  if (!given) return path.join(dir, trialFileName(pid))
+  return path.dirname(given) === dir && TRIAL_FILE_REGEX.test(path.basename(given)) ? given : null
+}
+
 function beginTrial(dir, pid = process.pid, now = Date.now()) {
-  return writeQuietly(path.join(dir, STATE_FILES.trial), `wayland ${pid} ${Math.floor(now / 1000)}`)
+  return writeQuietly(path.join(dir, trialFileName(pid)), `wayland ${pid} ${Math.floor(now / 1000)}`)
 }
 
-function confirmTrial(dir) {
-  removeQuietly(path.join(dir, STATE_FILES.trial))
+function confirmTrial(dir, env = process.env, pid = process.pid) {
+  const file = ownTrialFile(dir, env, pid)
+  if (file) removeQuietly(file)
 }
 
-function markWaylandFailed(dir, version = '1', now = Date.now()) {
-  removeQuietly(path.join(dir, STATE_FILES.trial))
+function markWaylandFailed(dir, version = '1', now = Date.now(), env = process.env, pid = process.pid) {
+  const file = ownTrialFile(dir, env, pid)
+  if (file) removeQuietly(file)
   return writeQuietly(path.join(dir, STATE_FILES.failed), `${String(version).replace(/\s+/gu, '')} ${Math.floor(now / 1000)}`)
 }
 
@@ -214,18 +245,22 @@ function reconcileFailure(dir, version) {
   return 'kept'
 }
 
+/** Removes the trial files `trialsLeftBehind` found (they are counted as one failure, once). */
+function clearLeftBehindTrials(dir, state, now = Date.now() / 1000, alive = processAlive) {
+  for (const trial of trialsLeftBehind(state, now, alive)) removeQuietly(path.join(dir, trial.file))
+}
+
 function setDisplayPreference(dir, mode) {
   const value = normalizeMode(mode)
   if (!value) return false
   // Choosing a mode on purpose is a new try: a remembered failure no longer holds.
   removeQuietly(path.join(dir, STATE_FILES.failed))
-  removeQuietly(path.join(dir, STATE_FILES.trial))
   return writeQuietly(path.join(dir, STATE_FILES.preference), value)
 }
 
 /** Everything a start needs from disk and /proc, then the decision. */
 function decideDisplayMode({ env = process.env, argv = process.argv, dir = null, platform = process.platform, readFile = fs.readFileSync, alive = processAlive } = {}) {
-  const state = dir ? readDisplayState(dir) : { preference: null, trial: null, failed: null }
+  const state = dir ? readDisplayState(dir) : { preference: null, trials: [], failed: null }
   const trialFailed = trialLeftBehind(state, Date.now() / 1000, alive)
   const failed = Boolean(state.failed) || trialFailed
   const penPresent = platform === 'linux' ? readPenPresent(readFile) : false
@@ -244,7 +279,7 @@ function launcherScript(binary) {
   return `# --- FaNotes display mode: generated from electron/display-mode.cjs, do not edit by hand ---
 fanotes_state_dir="\${FANOTES_CONFIG_DIR:-\${XDG_CONFIG_HOME:-\${HOME:-/nonexistent}/.config}/FaNotes}"
 fanotes_hyprland() { [[ -n "\${HYPRLAND_INSTANCE_SIGNATURE:-}" || "\${XDG_CURRENT_DESKTOP:-}" == *[Hh]yprland* ]]; }
-fanotes_pen_present() { grep -qiE '^N: Name=.*(${PEN_DEVICE_PATTERN})' "\${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null; }
+fanotes_pen_present() { grep -i '^N: Name=' "\${FANOTES_PROC_ROOT:-/proc}/bus/input/devices" 2>/dev/null | grep -iE '${PEN_DEVICE_PATTERN}' | grep -ivE '${NOT_A_PEN_PATTERN}' | grep -q .; }
 fanotes_state_word() { local f="$fanotes_state_dir/$1"; [[ -f "$f" && ! -L "$f" ]] && head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\\r'; }
 fanotes_pick_display() {
   local arg want="" setting trial pid at now from_env=0
@@ -270,27 +305,34 @@ fanotes_pick_display() {
   if [[ "$want" == wayland ]]; then
     if [[ "$from_env" != 1 && -n "$(fanotes_state_word display-failed)" ]]; then want=x11
     else
-      trial="$(fanotes_state_word display-trial)"
-      if [[ -n "$trial" ]]; then
+      # One trial file per launcher: a start that runs right now, or that ended a moment ago, is another window opening.
+      now="$(date +%s)"
+      for f in "$fanotes_state_dir"/display-trial.*; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        trial="$(head -c 64 "$f" 2>/dev/null | head -n 1 | tr -d '\r')"
         read -r _ pid at <<<"$trial"
-        now="$(date +%s)"
-        if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null || (( now - \${at:-0} > ${TRIAL_MAX_AGE_S} )); then
-          mkdir -p "$fanotes_state_dir" 2>/dev/null && { rm -f "$fanotes_state_dir/display-trial"; echo "1 $now" > "$fanotes_state_dir/display-failed"; } 2>/dev/null
-          want=x11
+        [[ "$pid" =~ ^[0-9]+$ && "$at" =~ ^[0-9]+$ ]] || { rm -f "$f" 2>/dev/null; continue; }
+        if kill -0 "$pid" 2>/dev/null; then
+          (( now - at > ${TRIAL_MAX_AGE_S} )) || continue
+        else
+          (( now - at > ${TRIAL_DEAD_GRACE_S} )) || continue
         fi
-      fi
+        rm -f "$f" 2>/dev/null
+        mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "1 $now" > "$fanotes_state_dir/display-failed" 2>/dev/null
+        want=x11
+      done
     fi
   fi
   echo "$want"
 }
 fanotes_display="$(fanotes_pick_display "$@" 2>/dev/null || echo x11)"
-fanotes_trial_file="$fanotes_state_dir/display-trial"
+fanotes_trial_file="$fanotes_state_dir/display-trial.$$"
 case "$fanotes_display" in
   headless|cli) exec ${binary} \${extra_args[@]+"\${extra_args[@]}"} "$@" ;;
   wayland)
     if mkdir -p "$fanotes_state_dir" 2>/dev/null && echo "wayland $$ $(date +%s)" > "$fanotes_trial_file" 2>/dev/null; then
       fanotes_rc=0
-      export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1
+      export ELECTRON_OZONE_PLATFORM_HINT=wayland FANOTES_DISPLAY_APPLIED=1 FANOTES_TRIAL_FILE="$fanotes_trial_file"
       ${binary} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@" &
       fanotes_child=$!
       trap 'kill -TERM "$fanotes_child" 2>/dev/null' TERM INT HUP
@@ -306,6 +348,7 @@ case "$fanotes_display" in
           echo "1 $(date +%s)" > "$fanotes_state_dir/display-failed" 2>/dev/null || true
           echo "FaNotes: the native Wayland start failed (exit $fanotes_rc); starting on X11. Set FANOTES_OZONE_PLATFORM=wayland to try again." >&2
           export ELECTRON_OZONE_PLATFORM_HINT=x11 FANOTES_DISPLAY_APPLIED=1
+          unset FANOTES_TRIAL_FILE
           exec ${binary} --ozone-platform=x11 --ozone-platform-hint=x11 \${extra_args[@]+"\${extra_args[@]}"} "$@"
         fi
       fi
@@ -324,9 +367,11 @@ module.exports = {
   AUTO_HYPRLAND_WITHOUT_PEN,
   AUTO_HYPRLAND_WITH_PEN,
   MODES,
+  NOT_A_PEN_PATTERN,
   PEN_DEVICE_PATTERN,
   STATE_FILES,
   TRIAL_MAX_AGE_S,
+  TRIAL_FILE_REGEX,
   beginTrial,
   cliPlatform,
   confirmTrial,
@@ -343,4 +388,9 @@ module.exports = {
   resolveDisplayMode,
   setDisplayPreference,
   trialLeftBehind,
+  trialsLeftBehind,
+  clearLeftBehindTrials,
+  ownTrialFile,
+  TRIAL_DEAD_GRACE_S,
+  WAYLAND_GAVE_UP_EXIT,
 }

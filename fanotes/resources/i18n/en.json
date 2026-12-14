@@ -2000,6 +2000,7 @@
   "Der Stand von jetzt. Spätere Änderungen erscheinen nicht im Link.": "The current state. Later changes do not appear in the link.",
   "Der Standard-Vault kann nicht unter": "The default vault cannot be used under",
   "Der Standardzeichensatz konnte nicht gerendert werden.": "The default character set could not be rendered.",
+  "Der Startbefehl legt das Anzeigesystem fest (--ozone-platform), deshalb ändert die Auswahl hier nichts. Entferne die Option aus dem Startbefehl oder dem Desktop-Eintrag, wenn FaNotes hier entscheiden soll.": "The start command decides the display system (--ozone-platform), so the choice here changes nothing. Remove the option from the start command or the desktop entry if FaNotes should decide here.",
   "Der Store liest das GitHub-Repository": "The store reads the GitHub repository",
   "der strenge persönliche Holdout-Test steigt von 43,59 auf 100 Prozent: 39 Groß- und Kleinbuchstaben sowie Ziffern bleiben trotz Scherung, Größenänderung, umgekehrter Strichrichtung, veränderter Stiftbreite und zusätzlicher Stiftabhebungen korrekt": "the strict personal holdout test rises from 43.59 to 100 percent: 39 uppercase and lowercase letters and digits remain correct despite shear, scaling, reversed stroke direction, changed pen width, and additional pen lifts",
   "Der Suchindex konnte nicht aktualisiert werden.": "The search index could not be updated.",

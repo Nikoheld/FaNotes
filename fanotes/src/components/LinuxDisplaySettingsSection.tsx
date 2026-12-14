@@ -80,6 +80,7 @@ export function LinuxDisplaySettingsSection() {
           <button type="button" className="secondary-button" onClick={() => choose('wayland')}>Wayland erneut versuchen</button>
         </div>
       )}
+      {hint.startCommandDecides && <div className="setting-callout" role="status"><TriangleAlert size={15} /><span>Der Startbefehl legt das Anzeigesystem fest (--ozone-platform), deshalb ändert die Auswahl hier nichts. Entferne die Option aus dem Startbefehl oder dem Desktop-Eintrag, wenn FaNotes hier entscheiden soll.</span></div>}
       {hint.penAutoNote && <div className="setting-row"><div className="setting-copy"><small>Ein Stift wurde erkannt: „Automatisch“ bleibt bei X11, bis du Wayland mit deinem Stift ausprobiert hast. Wayland kannst du oben jederzeit wählen; startet es nicht, kehrt FaNotes von selbst zu X11 zurück.</small></div></div>}
       {hint.zeroScalingHelp && (
         <div className="setting-code-hint">

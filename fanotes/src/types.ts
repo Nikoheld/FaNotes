@@ -12,6 +12,8 @@ export type DisplayModeState = {
   mode: DisplayModeChoice
   active: 'x11' | 'wayland'
   reason: string
+  /** The start command names --ozone-platform: the choice in the settings has no effect. */
+  byStartCommand?: boolean
   waylandFailed: boolean
   waylandSession: boolean
   hyprland: boolean
