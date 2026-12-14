@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { NoteTab, VaultEntry } from '../types'
 import { isPdfNotePath } from './famd'
+import { isExternalNotePath } from './externalNote'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import {
@@ -188,6 +189,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
    * name is taken. Resolves to the path, or null when nothing could be written.
    */
   const writeConflictCopy = async (notePath: string, text: string): Promise<string | null> => {
+    // A file outside the vault: the version that is set aside goes to FaNotes' own data folder, never beside the file or into the vault.
+    if (isExternalNotePath(notePath)) return (await window.fanotes.externalFile?.keepCopy(notePath, text))?.path ?? null
     const sync = window.fanotes.sync
     if (!sync) return null
     const at = new Date()
@@ -411,7 +414,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       parkedRef.current.set(path, noteTextFingerprint(text))
       dropUnsaved(path)
       await d.refreshTree().catch(() => undefined)
-      d.toast('Ungespeicherte Änderungen wurden als Konfliktkopie gesichert.', 'info')
+      d.toast(isExternalNotePath(path) ? 'Ungespeicherte Änderungen wurden im FaNotes-Datenordner gesichert (Ordner „external-recovery“).' : 'Ungespeicherte Änderungen wurden als Konfliktkopie gesichert.', 'info')
       return true
     } catch {
       d.toast('Die ungespeicherten Änderungen konnten nicht als Konfliktkopie gesichert werden.', 'error')
@@ -457,7 +460,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     d.setHold(path, null)
     const saved = await d.saveContent(path, mine)
     await d.refreshTree().catch(() => undefined)
-    if (saved) d.toast('Deine Fassung bleibt. Die andere Fassung liegt als Konfliktkopie daneben.', 'success')
+    if (saved) d.toast(isExternalNotePath(path) ? 'Deine Fassung steht jetzt in der Datei. Die andere Fassung liegt im FaNotes-Datenordner (Ordner „external-recovery“).' : 'Deine Fassung bleibt. Die andere Fassung liegt als Konfliktkopie daneben.', 'success')
   })
 
   /** Conflict: the file's version is loaded; the typed text is kept next to it as a conflict copy. */
@@ -486,7 +489,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     d.setHold(path, null)
     await d.reloadCleanTab(path, noteFamily(path) === 'famd', text)
     await d.refreshTree().catch(() => undefined)
-    d.toast('Deine Fassung liegt jetzt als Konfliktkopie neben der Notiz.', 'success')
+    d.toast(isExternalNotePath(path) ? 'Die Fassung aus der Datei ist geladen. Deine Fassung liegt im FaNotes-Datenordner (Ordner „external-recovery“).' : 'Deine Fassung liegt jetzt als Konfliktkopie neben der Notiz.', 'success')
   })
 
   /** Deleted: write the note again under its old name; its text is the tab's. */
@@ -497,6 +500,19 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     // `archive`: the web shows a .fanote note read-only; its text can still be kept as an ordinary new note (not ink pages or PDFs).
     if (!tab || (holdKind !== 'deleted' && holdKind !== 'archive') || isPdfNotePath(path) || (holdKind === 'archive' && /\.famd$/iu.test(path))) return
     const text = d.pendingWrites.current.get(path) ?? tab.content
+    if (isExternalNotePath(path)) {
+      // The file is written again where it was (its folder has to exist).
+      try {
+        await window.fanotes.externalFile?.write(path, text, { recreate: true })
+        d.setHold(path, null)
+        d.tabsRef.current = d.tabsRef.current.map((candidate) => (candidate.path === path ? { ...candidate, savedContent: text } : candidate))
+        d.setTabs((current) => current.map((candidate) => (candidate.path === path ? { ...candidate, savedContent: text } : candidate)))
+        d.toast('Datei wiederhergestellt.', 'success')
+      } catch (error) {
+        d.toast(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Die Datei konnte nicht wiederhergestellt werden.', 'error')
+      }
+      return
+    }
     try {
       const created = await window.fanotes.createNote(folderOf(path), fileNameOf(path))
       const target = created.relativePath
@@ -525,7 +541,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     }
     const text = d.pendingWrites.current.get(path) ?? tab.content
     try {
-      const created = await window.fanotes.createNote(folderOf(path), `${stem}.md`)
+      // For a file outside the vault this is "In FaNotes übernehmen": a new vault note (in the root), and the tab becomes that note.
+      const created = await window.fanotes.createNote(isExternalNotePath(path) ? '' : folderOf(path), `${stem}.md`)
       d.retargetOpenNote(path, created.relativePath)
       d.setHold(path, null)
       await d.saveContent(created.relativePath, text)

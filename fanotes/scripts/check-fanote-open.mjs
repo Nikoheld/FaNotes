@@ -230,7 +230,7 @@ await test('Linux MIME registration writes once, only when changed, and ignores 
 
 await test('the AppImage / tar.gz handler entry carries the .fanote MIME type', () => {
   const entry = protocol.buildUrlHandlerDesktopEntry('/home/u/FaNotes.AppImage')
-  assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
+  assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;$/mu)
   assert.match(entry, /^Exec=.* %u$/mu)
 })
 
@@ -262,7 +262,7 @@ await test('installer.nsh: "Inhalt anzeigen" verb is written and removed', () =>
 
 await test('Linux packaging: .desktop MimeType, PKGBUILD install, mime XML identical everywhere', () => {
   const desktop = readFileSync(path.join(root, 'packaging', 'fanotes.desktop'), 'utf8')
-  assert.match(desktop, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;$/mu)
+  assert.match(desktop, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;$/mu)
   assert.match(desktop, / %U$/mu)
   const xml = readFileSync(path.join(root, 'packaging', 'fanotes-fanote.xml'), 'utf8')
   assert.equal(xml, open.MIME_XML, 'the string the app writes is the packaged file')
