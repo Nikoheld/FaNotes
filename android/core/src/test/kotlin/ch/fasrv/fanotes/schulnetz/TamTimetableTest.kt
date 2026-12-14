@@ -94,14 +94,20 @@ class TamTimetableTest {
         assertEquals(6 * 24 * 3600 * 1000L, winter.getValue("endDate").toLong() - winter.getValue("startDate").toLong())
         val tbz = tamTimetableForm("1", LocalDate.parse("2026-11-16"), 6).toMap()
         assertEquals(5 * 24 * 3600 * 1000L, tbz.getValue("endDate").toLong() - tbz.getValue("startDate").toLong())
-        // The week of the change to winter time has an hour more; of summer time an hour less; both end at local midnight.
-        for ((monday, shift) in listOf("2026-10-19" to 1L, "2027-03-22" to -1L)) {
+        // The weeks around a clock change: every end and start is local midnight, and the last day starts exactly 6 days later
+        // on the wall (the change happens on the Sunday after 00:00, so it falls inside the week but not before the last day starts).
+        for (monday in listOf("2026-10-19", "2026-10-26", "2027-03-22", "2027-03-29")) {
             val form = tamTimetableForm("1", LocalDate.parse(monday)).toMap()
+            val start = Instant.ofEpochMilli(form.getValue("startDate").toLong()).atZone(SCHOOL_ZONE)
             val end = Instant.ofEpochMilli(form.getValue("endDate").toLong()).atZone(SCHOOL_ZONE)
+            assertEquals(LocalDate.parse(monday), start.toLocalDate())
             assertEquals(LocalDate.parse(monday).plusDays(6), end.toLocalDate())
-            assertEquals(0, end.hour)
-            assertEquals(6 * 24 * 3600 * 1000L + shift * 3600 * 1000L, form.getValue("endDate").toLong() - form.getValue("startDate").toLong())
+            assertEquals(0, start.hour + start.minute)
+            assertEquals(0, end.hour + end.minute)
         }
+        // A last day after the change (a week starting on the Sunday of the change) is an hour longer than 6 x 24 h.
+        val sunday = tamTimetableForm("1", LocalDate.parse("2026-10-25"), 7).toMap()
+        assertEquals(6 * 24 * 3600 * 1000L + 3600 * 1000L, sunday.getValue("endDate").toLong() - sunday.getValue("startDate").toLong())
     }
 
     private val period = TamPeriod("85", "2026/27 HS", "2026-08-17", "2027-02-07")
@@ -132,7 +138,7 @@ class TamTimetableTest {
 
     @Test fun weeksWithRecentStampsAreLeftAloneAndTheNumberIsCapped() {
         val monday = LocalDate.parse("2026-11-16")
-        val recent = (0..12).associate { stamp(monday.plusWeeks(it.toLong()).toString(), if (it < 5) 60 else 600) }
+        val recent = (-14..12).associate { stamp(monday.plusWeeks(it.toLong()).toString(), if (it in 0..4) 60 else 600) }
         val weeks = tamWeeks(setup, recent, today, now, light = false).map { it.toString() }
         // Weeks +2..+4 were read an hour ago (under 6 h), later weeks 10 h ago (under 24 h): only this and next week.
         assertEquals(listOf("2026-11-16", "2026-11-23"), weeks)

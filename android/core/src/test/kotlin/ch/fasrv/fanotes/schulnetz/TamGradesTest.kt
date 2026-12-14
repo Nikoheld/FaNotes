@@ -69,7 +69,7 @@ class TamGradesTest {
     @Test fun waitingAndStrokedRowsSurviveStorageAndDoNotMakeNotices() {
         val grades = parseTamGrades(fixture("grades-tbz.json"), "tbz", math)!!
         val snapshot = SchulnetzSnapshot(fetchedAt = "2026-11-16T06:00:00Z", grades = grades)
-        val back = parseNormalizedSnapshot(snapshot.toNormalizedJson())
+        val back = parseNormalizedSnapshot(snapshot.toNormalizedJson())!!
         assertNull(back.grades[1].mark)
         assertEquals(0.0, back.grades[2].weight)
         assertEquals(3.5, back.grades[2].mark)

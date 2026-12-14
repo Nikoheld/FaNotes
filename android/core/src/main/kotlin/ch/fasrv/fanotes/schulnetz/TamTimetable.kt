@@ -211,7 +211,8 @@ private fun daysOf(vacation: SchoolVacation): List<LocalDate> {
     val start = runCatching { LocalDate.parse(vacation.start.take(10)) }.getOrNull() ?: return emptyList()
     val end = runCatching { LocalDate.parse(vacation.end.ifBlank { vacation.start }.take(10)) }.getOrNull() ?: start
     if (end.isBefore(start) || Duration.between(start.atStartOfDay(), end.atStartOfDay()).toDays() > 400) return listOf(start)
-    return generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }.toList()
+    // The weekend inside a range is not a holiday row of its own; only a range's own first or last day stays.
+    return generateSequence(start) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }.filter { !weekend(it) || it == start || it == end }.toList()
 }
 
 private fun weekend(day: LocalDate) = day.dayOfWeek == DayOfWeek.SATURDAY || day.dayOfWeek == DayOfWeek.SUNDAY
