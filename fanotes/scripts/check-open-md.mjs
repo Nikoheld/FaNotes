@@ -73,17 +73,24 @@ await test('an edit keeps CRLF, a missing final newline, front matter and the BO
   assert.deepEqual(listing(dir), ['a.md'])
 })
 
-await test('a file with a final newline keeps it, one without keeps none, an LF file stays LF', async () => {
+await test('the final newline is what the person leaves: an edit elsewhere keeps it, typing or deleting it at the end changes it', async () => {
   const dir = fresh()
   const a = make(dir, 'a.md', 'eins\nzwei\n')
-  await save(a, (text) => `${text}drei`)
-  assert.equal(readFileSync(a, 'utf8'), 'eins\nzwei\ndrei\n')
+  await save(a, (text) => text.replace('eins', 'EINS'))
+  assert.equal(readFileSync(a, 'utf8'), 'EINS\nzwei\n', 'an edit in the middle keeps the final newline')
+  await save(a, (text) => text.replace(/\n$/u, ''))
+  assert.equal(readFileSync(a, 'utf8'), 'EINS\nzwei', 'deleting it is kept')
+  await save(a, (text) => `${text}\n`)
+  assert.equal(readFileSync(a, 'utf8'), 'EINS\nzwei\n', 'typing one into a file that had none is kept')
   const b = make(dir, 'b.md', 'eins\nzwei')
-  await save(b, (text) => `${text}\ndrei\n`)
-  assert.equal(readFileSync(b, 'utf8'), 'eins\nzwei\ndrei')
+  await save(b, (text) => text.replace('zwei', 'ZWEI'))
+  assert.equal(readFileSync(b, 'utf8'), 'eins\nZWEI', 'a file without one stays without')
   const c = make(dir, 'c.md', '')
   await save(c, () => 'neu\n')
   assert.equal(readFileSync(c, 'utf8'), 'neu\n')
+  const d = make(dir, 'd.md', 'x\r\n')
+  await save(d, (text) => `${text}y\n`)
+  assert.equal(readFileSync(d, 'utf8'), 'x\r\ny\r\n')
 })
 
 await test('mixed line endings: untouched lines keep their own ending, a changed line keeps its own, new lines take the usual one', async () => {
@@ -110,6 +117,7 @@ await test('permissions, executable bit, symbolic links and hard links survive a
   const dir = fresh()
   const real = make(dir, 'real.md', 'alt\n')
   chmodSync(real, 0o750)
+  const inodeBefore = statSync(real).ino
   const link = path.join(dir, 'link.md')
   symlinkSync('real.md', link)
   await save(link, (text) => `${text}neu\n`)
@@ -118,6 +126,7 @@ await test('permissions, executable bit, symbolic links and hard links survive a
   assert.equal(readFileSync(real, 'utf8'), 'alt\nneu\n')
   assert.equal(statSync(real).mode & 0o7777, 0o750, 'mode kept')
   assert.deepEqual(listing(dir), ['link.md', 'real.md'], 'no temporary file is left')
+  assert.equal(statSync(real).ino, inodeBefore, 'the same inode is rewritten (ACLs, xattrs and streams stay with it)')
   // A second name of the same file: the file is rewritten in place, so both names show the new text.
   const other = path.join(dir, 'other.md')
   linkSync(real, other)
@@ -276,6 +285,61 @@ await test('the default is only set by the settings button: xdg-mime default on 
   assert.equal((await defaults.markdownDefaultStatus({ platform: 'win32', portable: true })).supported, false)
   assert.equal((await defaults.setMarkdownDefault({ platform: 'win32', portable: true, openSettings: async () => { throw new Error('no') } })).ok, false)
   assert.equal((await defaults.markdownDefaultStatus({ platform: 'linux', systemInstall: true, runCommand: async () => ({ ok: true, stdout: 'fanotes.desktop' }) })).isDefault, true)
+})
+
+await test('the owner\'s group survives a save (a file of a second group)', async () => {
+  if (process.platform === 'win32') return
+  const second = (process.getgroups?.() ?? []).find((gid) => gid !== process.getgid?.())
+  if (second === undefined) { console.log('SKIP group check (the user has only one group)'); return }
+  const dir = fresh()
+  const file = make(dir, 'g.md', 'a\n')
+  chmodSync(file, 0o660)
+  const { chownSync } = await import('node:fs')
+  chownSync(file, process.getuid(), second)
+  await save(file, (text) => `${text}b\n`)
+  assert.equal(statSync(file).gid, second, 'gid kept')
+  assert.equal(statSync(file).mode & 0o777, 0o660)
+})
+
+await test('a backup of the old bytes lives in the data folder until the write succeeded, never beside the file', async () => {
+  const dir = fresh()
+  const backups = path.join(dir, 'recovery')
+  const file = make(dir, 'b.md', 'alt\n')
+  const reg = external.createRegistry({ backupDir: backups })
+  const entry = reg.add(file)
+  const text = await reg.read(entry)
+  await reg.write(entry, `${text}neu\n`)
+  assert.deepEqual(readdirSync(backups), [], 'removed after a successful write')
+  assert.deepEqual(listing(dir), ['b.md', 'recovery'])
+  assert.equal(readFileSync(file, 'utf8'), 'alt\nneu\n')
+  // A backup folder that cannot be written stops the save before the file is touched.
+  writeFileSync(path.join(dir, 'blocker'), 'x')
+  const blocked = external.createRegistry({ backupDir: path.join(dir, 'blocker', 'sub') })
+  const other = blocked.add(file)
+  await blocked.read(other)
+  await assert.rejects(blocked.write(other, 'ganz anders\n'))
+  assert.equal(readFileSync(file, 'utf8'), 'alt\nneu\n')
+})
+
+await test('after a restart the virtual path still resolves: the key (real path) is persisted, also through a symlinked folder', async () => {
+  if (process.platform === 'win32') return
+  const dir = fresh()
+  const real = path.join(dir, 'real folder')
+  mkdirSync(real)
+  make(real, 'Notiz.md', 'x\n')
+  symlinkSync(real, path.join(dir, 'link'))
+  const viaLink = path.join(dir, 'link', 'Notiz.md')
+  let saved = null
+  const first = external.createRegistry({ persist: (files) => { saved = files } })
+  const entry = first.add(viaLink, await (await import('node:fs/promises')).realpath(viaLink))
+  const virtual = first.virtualPath(entry)
+  assert.deepEqual(saved, [{ path: viaLink, key: path.join(real, 'Notiz.md') }])
+  const second = external.createRegistry({ initial: JSON.parse(JSON.stringify(saved)) })
+  assert.equal(second.lookup(virtual)?.path, viaLink, 'the same id after the restart')
+  // An entry written by the first version has no key: it falls back to the path.
+  const old = external.createRegistry({ initial: [{ path: viaLink }] })
+  assert.equal(old.entries().length, 1)
+  assert.equal(await old.read(old.entries()[0]), 'x\n')
 })
 
 rmSync(scratch, { recursive: true, force: true })

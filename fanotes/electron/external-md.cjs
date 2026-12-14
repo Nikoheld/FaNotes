@@ -5,8 +5,14 @@
 // repository, so FaNotes edits them in place and touches nothing else:
 // - opening reads the file and writes nothing (no new mtime);
 // - saving keeps the file's encoding (UTF-8 with or without BOM, UTF-16 with BOM), line endings (also mixed ones),
-//   final newline, permissions, ownership (in-place write when a replacement could change it), hard links and symbolic
-//   links (the link target is written, the link stays);
+//   final newline (as the person leaves it), permissions, owner, group, POSIX ACLs and extended attributes, Windows ACLs
+//   and alternate data streams, hard links and symbolic links (the link target is written, the link stays);
+//   HOW: the file is rewritten in place (the same inode), never replaced by a temporary file and a rename. A rename would
+//   lose what Node cannot see or cheaply carry over (the group when it is not the process's, ACLs, xattrs such as SELinux
+//   labels, alternate data streams, a second hard link). Safety against a half-written file comes from a backup instead:
+//   the old bytes are first written and flushed to `backupDir` (FaNotes' own data folder, never beside the file), the file
+//   is rewritten and flushed, and the backup is removed only when that succeeded. A crash or a full disk in between leaves
+//   the old bytes there (and a failed write puts them back at once);
 // - no copy in the vault, no sidecar, no hidden folder, no FaNotes metadata in or beside the file;
 // - a file another program changed since FaNotes read it is never overwritten (EXT_CHANGED), unless the person chose to.
 // The renderer addresses such a file by a virtual path `external:<id>/<name>.md`; this module is the only place that
@@ -172,10 +178,9 @@ function composeLike(original, next) {
   let usual = '\n'
   let best = 0
   for (const [end, count] of counts) if (count > best) { best = count; usual = end }
-  const wantFinal = old.length === 0 ? next.length > 0 && next.endsWith('\n') : hadFinalNewline
-  let body = next
-  if (wantFinal) { if (!body.endsWith('\n') && body.length > 0) body += '\n' }
-  else if (body.endsWith('\n') && old.length > 0) body = body.slice(0, -1)
+  // The final newline is what the person left: typing one at the end adds it, deleting it removes it. The editor adds and
+  // drops nothing of its own (an unchanged text returned above untouched).
+  const body = next
   const fresh = body.length === 0 ? [] : (body.endsWith('\n') ? body.slice(0, -1) : body).split('\n')
   const finalLine = fresh.length - 1
   const bodyFinal = body.endsWith('\n')
@@ -223,55 +228,39 @@ async function readSnapshot(file, { maxBytes = MAX_FILE_BYTES } = {}) {
   }
 }
 
-const isWritableDirectory = (directory) => fsp.access(directory, fs.constants.W_OK | fs.constants.X_OK).then(() => true, () => false)
-
 /**
- * Writes `bytes` over the file `real` (already resolved through links). Atomically (temporary file in the same folder,
- * flushed, then renamed) when that keeps everything: a single link, the same owner, a writable folder. Otherwise in
- * place (the same inode is rewritten, so permissions, owner, links and attributes stay) with the old bytes put back if
- * the write fails half way.
- * @returns {Promise<'atomic' | 'in-place'>}
+ * Rewrites the file `real` in place (see the header). `previous` are its old bytes: they are kept in `backupDir` until the
+ * new ones are on disk, and put back at once when the write fails half way.
  */
-async function writeKeepingFile(real, bytes, info, previous) {
-  const directory = path.dirname(real)
-  const posix = process.platform !== 'win32'
-  const sameOwner = !posix || typeof process.getuid !== 'function' || info.uid === process.getuid()
-  const atomic = info.nlink === 1 && sameOwner && await isWritableDirectory(directory)
-  if (atomic) {
-    const temporary = path.join(directory, `.${path.basename(real)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.fanotes-tmp`)
-    let handle
+async function writeKeepingFile(real, bytes, previous, backupDir) {
+  let backup = ''
+  if (backupDir) {
     try {
-      handle = await fsp.open(temporary, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), info.mode & 0o7777)
-      await handle.writeFile(bytes)
-      if (posix) await handle.chmod(info.mode & 0o7777)
-      await handle.sync()
-      await handle.close()
-      handle = null
-      await fsp.rename(temporary, real)
-      return 'atomic'
+      await fsp.mkdir(backupDir, { recursive: true, mode: 0o700 })
+      backup = path.join(backupDir, `${crypto.createHash('sha256').update(real).digest('hex').slice(0, 16)}-${path.basename(real)}.before`)
+      const copy = await fsp.open(backup, 'w', 0o600)
+      try { await copy.writeFile(previous); await copy.sync() } finally { await copy.close() }
     } catch (error) {
-      await handle?.close().catch(() => {})
-      await fsp.rm(temporary, { force: true }).catch(() => {})
-      // A folder that refuses new files (full disk shows up here too) falls through to the in-place write only for permissions.
-      if (error?.code !== 'EACCES' && error?.code !== 'EPERM') throw error
+      throw describeFsError(error, { writing: true })
     }
   }
   let handle
   try {
     handle = await fsp.open(real, fs.constants.O_WRONLY)
     try {
-      await handle.writeFile(bytes, { flush: false })
+      await handle.writeFile(bytes)
       await handle.truncate(bytes.length)
       await handle.sync()
     } catch (error) {
       // Half written (a full disk): put the old bytes back so that the person's file is not left cut off.
-      try { await handle.write(previous, 0, previous.length, 0); await handle.truncate(previous.length); await handle.sync() } catch { /* the original error is the useful one */ }
+      try { await handle.write(previous, 0, previous.length, 0); await handle.truncate(previous.length); await handle.sync(); if (backup) await fsp.rm(backup, { force: true }) } catch { /* the backup stays */ }
       throw error
     }
-    return 'in-place'
   } finally {
     await handle?.close().catch(() => {})
   }
+  if (backup) await fsp.rm(backup, { force: true }).catch(() => {})
+  return 'in-place'
 }
 
 // ---- the registry of opened files ----
@@ -281,20 +270,23 @@ async function writeKeepingFile(real, bytes, info, previous) {
  * same virtual path (the tab that is already open is reused). `persist` receives the list to remember, so that a
  * recovery after a crash can still address the file.
  */
-function createRegistry({ persist = () => {}, initial = [] } = {}) {
-  /** @type {Map<string, { id: string, path: string, name: string, lastHash: string | null, lastStat: { size: number, mtimeMs: number, ino: number } | null }>} */
+function createRegistry({ persist = () => {}, initial = [], backupDir = '' } = {}) {
+  /** @type {Map<string, { id: string, key: string, path: string, name: string, lastHash: string | null, lastStat: { size: number, mtimeMs: number, ino: number } | null }>} */
   const entries = new Map()
   const remember = (file, key = file) => {
     const id = crypto.createHash('sha256').update(process.platform === 'win32' ? key.toLowerCase() : key).digest('hex').slice(0, 16)
     let entry = entries.get(id)
     // The same file opened again (also through a link) keeps its first name, so that the virtual path of its tab does not change.
-    if (entry) { entries.delete(id) } else entry = { id, path: file, name: path.basename(file), lastHash: null, lastStat: null }
+    if (entry) { entries.delete(id) } else entry = { id, key, path: file, name: path.basename(file), lastHash: null, lastStat: null }
     entries.set(id, entry)
     while (entries.size > MAX_REGISTRY) entries.delete(entries.keys().next().value)
     return entry
   }
-  for (const item of initial) if (item && typeof item.path === 'string' && path.isAbsolute(item.path) && isMarkdownName(item.path)) remember(item.path)
-  const save = () => { try { persist([...entries.values()].map((entry) => ({ path: entry.path }))) } catch { /* best effort */ } }
+  // The key (the real path the id comes from) is remembered too: a file opened through a link or a mapped drive keeps its id.
+  for (const item of initial) {
+    if (item && typeof item.path === 'string' && path.isAbsolute(item.path) && isMarkdownName(item.path)) remember(path.normalize(item.path), typeof item.key === 'string' && path.isAbsolute(item.key) ? path.normalize(item.key) : path.normalize(item.path))
+  }
+  const save = () => { try { persist([...entries.values()].map((entry) => ({ path: entry.path, key: entry.key }))) } catch { /* best effort */ } }
 
   const api = {
     /** Registers an absolute path and returns its entry. `key` (the real path) makes a link and its target one file. Does not touch the file. */
@@ -338,7 +330,7 @@ function createRegistry({ persist = () => {}, initial = [] } = {}) {
     /**
      * Writes the editor's text. Never over a file that changed since the last read unless `overwrite` is set, never
      * when the bytes would not change (no new mtime), and `recreate` writes a file that was deleted.
-     * @returns {Promise<{ modifiedAt: string, written: boolean, mode: 'atomic' | 'in-place' | 'none' }>}
+     * @returns {Promise<{ modifiedAt: string, written: boolean, mode: 'in-place' | 'none' }>}
      */
     async write(entry, content, { overwrite = false, recreate = false } = {}) {
       if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) throw fail('EXT_TOO_LARGE')
@@ -355,7 +347,7 @@ function createRegistry({ persist = () => {}, initial = [] } = {}) {
         const info = await fsp.stat(target)
         entry.lastHash = hashOf(bytes)
         entry.lastStat = { size: info.size, mtimeMs: info.mtimeMs, ino: info.ino }
-        return { modifiedAt: info.mtime.toISOString(), written: true, mode: 'atomic' }
+        return { modifiedAt: info.mtime.toISOString(), written: true, mode: 'in-place' }
       }
       let snapshot
       try { snapshot = await readSnapshot(real) } catch (error) { throw describeFsError(error, { writing: true }) }
@@ -374,7 +366,7 @@ function createRegistry({ persist = () => {}, initial = [] } = {}) {
       if ((snapshot.info.mode & 0o222) === 0) throw fail('EXT_READONLY')
       try { await fsp.access(real, fs.constants.W_OK) } catch (error) { throw describeFsError(error, { writing: true }) }
       let mode
-      try { mode = await writeKeepingFile(real, bytes, snapshot.info, snapshot.bytes) } catch (error) { throw describeFsError(error, { writing: true }) }
+      try { mode = await writeKeepingFile(real, bytes, snapshot.bytes, backupDir) } catch (error) { throw describeFsError(error, { writing: true }) }
       const info = await fsp.stat(real)
       entry.lastHash = hashOf(bytes)
       entry.lastStat = { size: info.size, mtimeMs: info.mtimeMs, ino: info.ino }

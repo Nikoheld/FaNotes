@@ -9420,6 +9420,7 @@ function externalMarkdown() {
     } catch { /* first start or unreadable: nothing remembered */ }
     externalMarkdownRegistry = require('./external-md.cjs').createRegistry({
       initial,
+      backupDir: path.join(app.getPath('userData'), 'external-recovery'),
       persist: (files) => {
         clearTimeout(externalMarkdownPersistTimer)
         externalMarkdownPersistTimer = setTimeout(() => {

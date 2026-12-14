@@ -1262,6 +1262,7 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [pinnedStorageKey])
   const togglePinnedNote = useCallback((path: string) => {
+    if (isExternalNotePath(path)) return
     updatePinnedNotes((current) => current.includes(path) ? current.filter((item) => item !== path) : [...current, path])
   }, [updatePinnedNotes])
   const [noteBackups, setNoteBackups] = useState<NoteBackupSnapshot[]>([])
@@ -3184,7 +3185,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const now = Date.now()
       flushPageStats(path, now, true)
-      const body = outside ? content : stripFamdPayload(content)
+      const body = stripFamdPayload(content)
       const unreadableStats = outside || pageStatsUnreadableRef.current.has(path)
       const session = unreadableStats ? null : pageStatsRef.current.get(path)
       const savedSession = session ? recordDocumentSaved(session, body, now) : null
@@ -3200,7 +3201,7 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
-      const visibleContent = outside ? nextContent : stripFamdPayload(nextContent)
+      const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
       const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
@@ -4263,9 +4264,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
+  /** A file outside the vault has no FaNotes data: vault-only actions say so and point to "In FaNotes übernehmen" instead of failing. */
+  const refuseOutsideNote = useCallback((path: string | null | undefined, what: string): boolean => {
+    if (!path || !isExternalNotePath(path)) return false
+    toast(what, 'info')
+    return true
+  }, [toast])
+
   const copyWikiLink = useCallback((path: string) => {
+    if (refuseOutsideNote(path, 'Wiki-Links gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     void copyPlainText(wikiLinkForNote(path), 'Wiki-Link kopiert.')
-  }, [copyPlainText, toast])
+  }, [copyPlainText, refuseOutsideNote, toast])
 
   const copyPdfPageLink = useCallback((path: string, page: number) => {
     const pageWord = getUiLocale().startsWith('de') ? 'S.' : 'p.'
@@ -4385,6 +4394,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * each worksheet is copied so answers on the original stay put.
    */
   const duplicateNote = useCallback(async (path: string) => {
+    if (refuseOutsideNote(path, 'Duplizieren gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!path || isPdfNotePath(path)) {
       toast('Eine PDF-Notiz bleibt die Datei selbst.', 'info')
       return
@@ -5018,6 +5028,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, refreshTree, toast])
 
   const openBackupBrowser = useCallback((filter: TimelineFilter = 'all') => {
+    if (refuseOutsideNote(activePathRef.current, 'Der Versionsverlauf gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     setBackupBrowser({ filter, notePaths: collectNotePaths(treeRef.current).filter(isBackupNotePath) })
   }, [])
 
@@ -5081,6 +5092,7 @@ export default function App({ startupBootstrap }: AppProps) {
   })
 
   const startNoteLinkPlacement = useCallback(() => {
+    if (refuseOutsideNote(activePathRef.current, 'Verlinkungen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!activePathRef.current) {
       toast('Öffne zuerst eine Notiz, um eine Verlinkung zu setzen.', 'info')
       return
@@ -5090,6 +5102,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [toast])
 
   const startTextFieldPlacement = useCallback(() => {
+    if (refuseOutsideNote(activePathRef.current, 'Textfelder gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!activePathRef.current) {
       toast('Öffne zuerst eine Notiz, um ein Textfeld einzufügen.', 'info')
       return
@@ -5595,7 +5608,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Opens "Verschieben nach …" for entries that can move (flushes nothing itself; moveEntry saves first). */
   const openMoveTo = useCallback((paths: string[]) => {
-    const list = paths.filter(Boolean)
+    const list = paths.filter((item) => Boolean(item) && !isExternalNotePath(item))
     if (list.length) setMoveToPaths(list)
   }, [])
 
@@ -5702,6 +5715,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [updatePinnedNotes])
 
   const renameEntry = useCallback(async (path: string, nextName: string) => {
+    if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     const session = vaultSessionGenerationRef.current
     const active = activePathRef.current
     const split = splitPathRef.current
@@ -6223,6 +6237,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [liveEnabled, requireShareUsername, toast])
 
   const shareVaultEntry = useCallback(async (requestedPath: string, mode: 'copy' | 'live' | 'edit') => {
+    if (refuseOutsideNote(requestedPath, 'Teilen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (shareInFlight.current || !requestedPath || !window.fanotes?.getTree || !window.fanotes.readFile) return
     shareInFlight.current = true
     try {
@@ -7792,6 +7807,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const closePdfPictureMenu = useCallback(() => setPdfPictureMenu(null), [])
 
   const openWorksheetImport = useCallback(() => {
+    if (refuseOutsideNote(activePathRef.current, 'Arbeitsblätter gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     // A PDF note is the document itself: the tool puts a picture on the page in view instead.
     if (pdfActiveRef.current) {
       pictureInputRef.current?.click()
@@ -8786,7 +8802,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // Web build: add-ons cannot start under the /notes CSP (no blob: module imports), so the store stays desktop-only.
     ...(isWeb ? [] : [{ id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) }]),
     ...addonPaletteActions,
-    { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
+    { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
@@ -9473,15 +9489,17 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (isModalOpen()) return
       if (takeHtmlFiles(event.dataTransfer, event)) return
-      if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
-      const droppedFanotes = [...(event.dataTransfer?.files ?? [])].filter((file) => /\.(?:fanote|md|markdown)$/iu.test(file.name))
+      // .fanote and Markdown files dropped on the window (not on the tree, which imports them): each opens in its own tab.
+      // Other files in the same drop carry on to the handlers below, so that nothing is dropped silently.
+      const dropped = [...(event.dataTransfer?.files ?? [])]
+      const droppedFanotes = dropped.filter((file) => /\.(?:fanote|md|markdown)$/iu.test(file.name))
       if (droppedFanotes.length && window.fanotes.openFanoteFiles) {
-        // .fanote and Markdown files dropped on the window: each opens in its own tab (the files themselves are not copied).
         event.preventDefault()
-        event.stopPropagation()
+        if (dropped.length === droppedFanotes.length) event.stopPropagation()
         void window.fanotes.openFanoteFiles(droppedFanotes).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error'))
-        return
+        if (dropped.length === droppedFanotes.length) return
       }
+      if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
       if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
         // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
         event.preventDefault()
@@ -9497,7 +9515,8 @@ export default function App({ startupBootstrap }: AppProps) {
         if (inTree(event)) { event.preventDefault(); return }
         // Only pictures can land in the note: show the no-drop cursor for everything else.
         const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
-        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'text/html' && !isWeb) || (item.type === 'application/pdf' && !isWeb && activePathRef.current))) {
+        // A Markdown or .fanote file (the system often gives no type for it) opens in its own tab.
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'text/html' && !isWeb) || (item.type === 'application/pdf' && !isWeb && activePathRef.current) || (!isWeb && (item.type === '' || /markdown/u.test(item.type))))) {
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
           event.preventDefault()
           return
@@ -10096,7 +10115,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
                   history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
                   split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
-                  reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
+                  reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
                 }
                 const menuGroups: Array<{ section: string; ids: string[] }> = []
                 for (const id of mainLayout.more) {
