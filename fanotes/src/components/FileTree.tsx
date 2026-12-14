@@ -597,7 +597,7 @@ export const FileTree = memo(function FileTree({
   // already sees what they want, or deliberately looks at another part of the tree.
   useEffect(() => {
     if (!activePath) return undefined
-    if (takeNoteOpenOrigin() !== 'other') return undefined
+    if (takeNoteOpenOrigin(activePath) !== 'other') return undefined
     const frame = window.requestAnimationFrame(() => {
       const row = () => treeRef.current?.querySelector<HTMLElement>(`.file-tree__item.is-active > .file-tree__row`)
       const scroller = treeRef.current?.closest<HTMLElement>('.file-tree-wrap')
@@ -1218,7 +1218,7 @@ export const FileTree = memo(function FileTree({
         toggleFolder(path)
         event.currentTarget.focus({ preventScroll: true })
       } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(path))
-      else { markNoteOpenOrigin('sidebar'); void Promise.resolve(onOpen(path)) }
+      else { markNoteOpenOrigin('sidebar', path); void Promise.resolve(onOpen(path)) }
     },
     mouseDown: (event) => rememberTreeScroll(event),
     dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },

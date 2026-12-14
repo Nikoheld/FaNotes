@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { uiText, uiFormat } from '../i18n'
+import { reconcileHeldList } from '../lib/quickAccessList'
 import { ChevronDown, ChevronRight, Clock, File, FileText, Pin, PinOff } from 'lucide-react'
 
 export type QuickAccessNote = { path: string; title: string }
@@ -10,6 +11,8 @@ type Props = {
   activePath: string | null
   /** Remembers which sections are folded, per vault. */
   storageKey: string
+  /** Whether a note still exists (the tree knows; the held-back list may not). */
+  exists: (path: string) => boolean
   onOpen: (path: string) => void
   onUnpin: (path: string) => void
 }
@@ -29,7 +32,7 @@ const keyOf = (notes: QuickAccessNote[]) => notes.map((note) => `${note.path}\n$
  * list waits until the person has used the sidebar and left it; pinning and unpinning (their own action) show at once.
  * "Angeheftet" and "Zuletzt geöffnet" each fold; the choice is remembered.
  */
-export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, onOpen, onUnpin }: Props) {
+export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, exists, onOpen, onUnpin }: Props) {
   const [shown, setShown] = useState({ pinned: pinnedNow, recent: recentNow })
   const latest = useRef({ pinned: pinnedNow, recent: recentNow })
   latest.current = { pinned: pinnedNow, recent: recentNow }
@@ -57,7 +60,12 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
     }
   }, [pinnedKey, recentKey, shown])
   const pinned = shown.pinned
-  const recent = shown.recent
+  const recent = reconcileHeldList(shown.recent, recentNow, exists)
+  // A held-back row may point at a note that is gone: apply the current list instead of opening a missing path.
+  const open = (path: string) => {
+    if (exists(path)) { onOpen(path); return }
+    setShown(latest.current)
+  }
   const [folded, setFolded] = useState(() => readFolded(storageKey))
   const toggle = (id: 'pinned' | 'recent') => {
     const next = { ...folded, [id]: !folded[id] }
@@ -80,7 +88,7 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
           <ul className="quick-access__list">
             {notes.map((note) => (
               <li key={note.path} className={note.path === activePath ? 'is-active' : ''}>
-                <button type="button" className="quick-access__note" title={note.path} onClick={() => onOpen(note.path)}>
+                <button type="button" className="quick-access__note" title={note.path} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
                   <span>{note.title}</span>
                 </button>

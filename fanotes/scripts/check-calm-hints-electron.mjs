@@ -41,7 +41,7 @@ try {
   const { page } = connected
   await dismissNotices(page)
   const cdp = await page.context().newCDPSession(page)
-  const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+  const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}-${process.env.CALM_HINTS_THEME || 'light'}.png`) }) }
   await page.locator('.file-tree__row', { hasText: 'Hinweise' }).first().click()
   await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
   await sleep(2500)
@@ -65,7 +65,7 @@ try {
   await sleep(120)
   const first = await noticeInfo()
   check('Ctrl+Z with an empty history shows the hint', first?.text.includes('Nichts rückgängig zu machen'), JSON.stringify(first))
-  check('the hint is small and has no close button', first && first.height <= 34 && !first.close, JSON.stringify(first))
+  check('the hint is a small pill that hugs its text, without a close button', first && first.height <= 34 && first.width <= 260 && !first.close, JSON.stringify(first))
   const shownAt = firstPress
   await shot('hint-shown')
   let goneAfter = null
@@ -97,7 +97,9 @@ try {
     return { min: input.min, max: input.max, value: input.value, presets: [...document.querySelectorAll('.lw-size-presets button')].map((button) => button.textContent.trim()) }
   })
   check('the slider starts at 1', pop.min === '1' && Number(pop.max) > 18, JSON.stringify(pop))
-  check('no preset shows a number under 1 and the old 2 is now about 3', pop.presets.every((label) => Number(label) >= 1) && pop.presets.includes('3'), pop.presets.join(' '))
+  check('no preset shows a number under 1 and the old 2 is now about 3', pop.presets.every((label) => Number(label) >= 1) && pop.presets.join(' ') === '1 2 3 4.5 6 9', pop.presets.join(' '))
+  const rows = await page.evaluate(() => new Set([...document.querySelectorAll('.lw-size-presets button')].map((button) => Math.round(button.getBoundingClientRect().top))).size)
+  check('the presets fit in one row', rows === 1, `${rows} rows`)
   await shot('pen-width-popover')
   // Slider to its left end: the shown number is 1 and the stored width is the old hairline floor 0.1.
   await page.evaluate(() => {

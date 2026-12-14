@@ -13,18 +13,21 @@
 export type NoteOpenOrigin = 'tab' | 'sidebar' | 'other'
 
 const ORIGIN_WINDOW_MS = 4_000
-let pendingOrigin: { origin: 'tab' | 'sidebar'; at: number } | null = null
+let pendingOrigin: { origin: 'tab' | 'sidebar'; path: string; at: number } | null = null
 
-/** Called by the tab strip and the sidebar lists right before they ask to open a note. */
-export const markNoteOpenOrigin = (origin: 'tab' | 'sidebar') => {
-  pendingOrigin = { origin, at: performance.now() }
+/** Called by the tab strip and the sidebar lists right before they ask to open `path`. */
+export const markNoteOpenOrigin = (origin: 'tab' | 'sidebar', path: string) => {
+  pendingOrigin = { origin, path, at: performance.now() }
 }
 
-/** The origin of the note that just became active; links, search, the palette and everything else are "other". */
-export const takeNoteOpenOrigin = (): NoteOpenOrigin => {
+/**
+ * The origin of the note that just became active. The mark belongs to one path: a mark left by a click on the
+ * tab that was already active (nothing changed) never applies to another note opened later by search or a link.
+ */
+export const takeNoteOpenOrigin = (activePath: string): NoteOpenOrigin => {
   const pending = pendingOrigin
   pendingOrigin = null
-  return pending && performance.now() - pending.at < ORIGIN_WINDOW_MS ? pending.origin : 'other'
+  return pending && pending.path === activePath && performance.now() - pending.at < ORIGIN_WINDOW_MS ? pending.origin : 'other'
 }
 
 const ROW_SELECTOR = '.file-tree__row [data-path]'

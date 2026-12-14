@@ -5,6 +5,12 @@
  * keep their normal time and look. The texts are the German source strings (the i18n lookup keys).
  */
 export const BRIEF_HINT_MS = 1_000
+/** A full sentence needs a moment to read. */
+export const BRIEF_HINT_LONG_MS = 2_000
+/** Texts up to this many characters (the German source; the shown language is about as long) count as short. */
+export const BRIEF_HINT_SHORT_CHARS = 35
+
+export const briefHintMs = (text: string): number => (text.length <= BRIEF_HINT_SHORT_CHARS ? BRIEF_HINT_MS : BRIEF_HINT_LONG_MS)
 
 const BRIEF_HINT_TEXTS = new Set([
   // Drawing board: history, layers, shapes, pan mode

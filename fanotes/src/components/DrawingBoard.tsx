@@ -12589,7 +12589,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             Math.max(3, Math.min(12, penWidth)),
             {
               pen: true,
-              presets: [0.3, 1, 2, 3.5, 5, 8],
+              presets: [0.1, 1, 2, 3.5, 5, 8],
               palette: (
                 <div className="lw-size-palette" role="group" aria-label="Stiftfarbe">
                   <span className="ftb-label">Farbe</span>

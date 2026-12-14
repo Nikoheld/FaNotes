@@ -22,8 +22,8 @@ try {
     const shown = tenth / 10
     assert.equal(Math.round(penWidthShown(penWidthStored(shown)) * 10) / 10, shown, `round trip ${shown}`)
   }
-  for (const stored of [0.3, 1, 2, 3.5, 5, 8]) assert.equal(penWidthStored(penWidthShown(stored)), stored)
-  assert.deepEqual([0.3, 1, 2, 3.5, 5, 8].map(formatPenWidth), ['1.2', '2', '3', '4.5', '6', '9'])
+  for (const stored of [0.1, 1, 2, 3.5, 5, 8]) assert.equal(penWidthStored(penWidthShown(stored)), stored)
+  assert.deepEqual([0.1, 1, 2, 3.5, 5, 8].map(formatPenWidth), ['1', '2', '3', '4.5', '6', '9'])
   // Even slider: shown steps of 0.1 move the stored width by 0.09 .. 0.1 only.
   for (let tenth = 10; tenth < 430; tenth += 1) {
     const delta = penWidthStored((tenth + 1) / 10) - penWidthStored(tenth / 10)

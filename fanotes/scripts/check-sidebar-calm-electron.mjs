@@ -180,6 +180,41 @@ try {
   await measure('sync pulls a new note (inside the view)', async () => { touch(path.join(profile.vault, 'Fach 07', 'Neu von Sync 3.md'), '# Neu von Sync 3\n') }, { settle: 3000 })
   await shot('after-actions')
 
+  // A note in the held-back recent list is deleted while the pointer rests on the sidebar: the row stays, and a
+  // click on it opens nothing and shows no error; the current list is applied instead.
+  // Open a note and close its tab again: it stays in the recent list, and nothing else keeps it open.
+  const victim = 'Fach 07/Notiz 07-09.md'
+  await page.locator(`.file-tree__row [data-path="${victim}"]`).scrollIntoViewIfNeeded()
+  await clickPath(victim)
+  await sleep(1200)
+  await page.keyboard.press('Control+w')
+  await sleep(800)
+  await leaveSidebar()
+  await sleep(500)
+  await scrollMiddle()
+  await page.mouse.move(60, 600)
+  await sleep(500)
+  if (victim) {
+    const activeBefore = await page.locator('.note-tab.active').count()
+    const tabsBefore = await page.locator('.note-tab').count()
+    // Deleted in the tree (Delete key on its row): the app forgets the note, the held-back list still shows it.
+    await page.locator(`.file-tree__row [data-path="${victim}"]`).focus()
+    await page.keyboard.press('Delete')
+    await page.locator('button:has-text("Verschieben")').last().press('Enter', { timeout: 8000 }) // the pointer stays on the sidebar: nothing may reorder under it
+    await sleep(500)
+    // The tree learns about the deletion from the vault watcher; the click below is the case where it knows.
+    for (let tries = 0; tries < 40 && await page.locator(`.file-tree__row [data-path="${victim}"]`).count(); tries += 1) await sleep(500)
+    await sleep(500)
+    const stillListed = await page.locator(`.quick-access__note[title="${victim}"]`).count()
+    const inTree = await page.locator(`.file-tree__row [data-path="${victim}"]`).count()
+    reporter.ok('the held-back list keeps the deleted row where it is', stillListed === 1, `listed ${stillListed}, tree rows ${inTree}`)
+    await page.locator(`.quick-access__note[title="${victim}"]`).click()
+    await sleep(1200)
+    const gone = await page.locator(`.quick-access__note[title="${victim}"]`).count()
+    const errors = await page.locator('.toast.error').count()
+    reporter.ok('clicking it opens nothing, shows no error and applies the current list', gone === 0 && errors === 0 && await page.locator('.note-tab').count() === tabsBefore && await page.locator('.note-tab.active').count() === activeBefore, `listed ${gone}, errors ${errors}, tabs ${await page.locator('.note-tab').count()}/${tabsBefore}, toasts ${await page.locator('.toast').allInnerTexts()}`)
+  } else console.log('  (no deletable recent note found)')
+
   // The modified-time sort must not reorder while a note is edited.
   await page.click('button[aria-pressed]:has(svg)', { timeout: 3000 }).catch(() => {})
   await scrollMiddle()

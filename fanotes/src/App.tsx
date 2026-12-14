@@ -466,7 +466,7 @@ const CalendarView = lazy(() => import('./components/CalendarView').then((module
 const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((module) => ({ default: module.InsertPdfDialog })))
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
-import { BRIEF_HINT_MS, isBriefHint } from './lib/briefHint'
+import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
 const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
@@ -615,7 +615,7 @@ const NoteTabButton = memo(function NoteTabButton({
         aria-current={active ? 'true' : undefined}
         aria-keyshortcuts={shortcut ?? undefined}
         aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
-        onClick={(event) => { if (event.shiftKey) void onSplit(path); else { markNoteOpenOrigin('tab'); void onOpen(path) } }}
+        onClick={(event) => { if (event.shiftKey) void onSplit(path); else { markNoteOpenOrigin('tab', path); void onOpen(path) } }}
         onAuxClick={(event) => { if (event.button === 1 && !pinned) void onClose(path) }}
       >
         {pinned ? <Pin aria-hidden="true" size={12} /> : isPdfNotePath(path) ? <File aria-hidden="true" size={13} /> : <Files aria-hidden="true" size={13} />}
@@ -2065,7 +2065,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // A trivial hint ("open a note first") lasts about a second and never stacks: the next one replaces it.
     const brief = kind === 'info' && !action && isBriefHint(message)
     setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief)).slice(-3), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}) }])
-    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? BRIEF_HINT_MS : kind === 'error' ? 6500 : 4000)
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
@@ -4028,7 +4028,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (currentTabs.length < 2) return
     const currentIndex = Math.max(0, currentTabs.findIndex((tab) => tab.path === activePathRef.current))
     const nextIndex = (currentIndex + direction + currentTabs.length) % currentTabs.length
-    markNoteOpenOrigin('tab')
+    markNoteOpenOrigin('tab', currentTabs[nextIndex].path)
     void openNote(currentTabs[nextIndex].path)
   }, [openNote])
 
@@ -4036,7 +4036,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const openTabByDigit = useCallback((digit: number) => {
     const index = tabIndexForDigit(digit, tabsRef.current.length)
     if (index === null) return
-    markNoteOpenOrigin('tab')
+    markNoteOpenOrigin('tab', tabsRef.current[index].path)
     void openNote(tabsRef.current[index].path)
   }, [openNote])
 
@@ -9010,7 +9010,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const pinnedSet = new Set(pinned)
     const recent = recentNotePaths(noteHistory.entries, (path) => existing.has(path) && !pinnedSet.has(path), 5, null)
     const note = (path: string) => ({ path, title: noteTitleFromPath(path) })
-    return { pinned: pinned.map(note), recent: recent.map(note), pinnedSet }
+    return { pinned: pinned.map(note), recent: recent.map(note), pinnedSet, existing }
   }, [noteHistory.entries, pinnedNotes, tree])
 
   const rankNotesForPalette = useCallback((query: string, limit: number) => (
@@ -9610,8 +9610,9 @@ export default function App({ startupBootstrap }: AppProps) {
                 pinned={quickAccess.pinned}
                 recent={quickAccess.recent}
                 activePath={activePath}
+                exists={(path) => quickAccess.existing.has(path)}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
-                onOpen={(path) => { markNoteOpenOrigin('sidebar'); void openNote(path) }}
+                onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNote(path) }}
                 onUnpin={togglePinnedNote}
               />
             )}
