@@ -62,7 +62,8 @@ import { createPortal } from 'react-dom'
 import type { VaultEntry } from '../types'
 import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
-import { compareTreeEntries } from '../lib/treeRecency.mjs'
+import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
+import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigin } from '../lib/sidebarCalm'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 
@@ -167,19 +168,27 @@ const FOLDER_COLORS = [
 ]
 export type TreeSortMode = 'name' | 'modified'
 const SORT_STORAGE_KEY = 'fanotes.treeSort.v1'
-const sortedEntryCache = { name: new WeakMap<VaultEntry[], VaultEntry[]>(), modified: new WeakMap<VaultEntry[], VaultEntry[]>() }
+const sortedEntryCache = { name: new WeakMap<VaultEntry[], VaultEntry[]>(), modified: new WeakMap<VaultEntry[], { epoch: number; sorted: VaultEntry[] }>() }
+/** "Zuletzt geändert" order with the times as the person last saw them (see `recencyOf` in the tree). */
+type TreeOrder = { recencyOf: (entry: VaultEntry) => number; epoch: number }
 
 function readSortMode(): TreeSortMode {
   try { return window.localStorage.getItem(SORT_STORAGE_KEY) === 'modified' ? 'modified' : 'name' } catch { return 'name' }
 }
 
 /** Folders first, then notes. By name, or newest change first (a folder's change is the newest one inside it). */
-function sortedEntries(entries: VaultEntry[], mode: TreeSortMode = 'name') {
-  const cache = sortedEntryCache[mode]
-  const cached = cache.get(entries)
+function sortedEntries(entries: VaultEntry[], mode: TreeSortMode = 'name', order?: TreeOrder) {
+  if (mode === 'modified') {
+    const cached = sortedEntryCache.modified.get(entries)
+    if (cached && cached.epoch === (order?.epoch ?? 0)) return cached.sorted
+    const sorted = [...entries].sort((left, right) => compareTreeEntries(left, right, mode, collator.compare, order?.recencyOf))
+    sortedEntryCache.modified.set(entries, { epoch: order?.epoch ?? 0, sorted })
+    return sorted
+  }
+  const cached = sortedEntryCache.name.get(entries)
   if (cached) return cached
   const sorted = [...entries].sort((left, right) => compareTreeEntries(left, right, mode, collator.compare))
-  cache.set(entries, sorted)
+  sortedEntryCache.name.set(entries, sorted)
   return sorted
 }
 
@@ -197,14 +206,9 @@ function parentFolders(relativePath: string) {
   return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))
 }
 
-/** Scroll the sidebar list only. Element.scrollIntoView also moves outer scrollers. */
-function revealTreeRow(row: HTMLElement | null | undefined) {
-  const scroller = row?.closest<HTMLElement>('.file-tree-wrap')
-  if (!row || !scroller) return
-  const rowBox = row.getBoundingClientRect()
-  const frame = scroller.getBoundingClientRect()
-  if (rowBox.top < frame.top) scroller.scrollTop += rowBox.top - frame.top
-  else if (rowBox.bottom > frame.bottom) scroller.scrollTop += rowBox.bottom - frame.bottom
+/** Scroll the sidebar list only (never an outer scroller), by the least amount, and only if the row is not fully visible. */
+function revealTreeRow(row: HTMLElement | null | undefined, smooth = false) {
+  revealRowInList(row, !smooth)
 }
 
 function displayName(entry: VaultEntry) {
@@ -532,9 +536,33 @@ export const FileTree = memo(function FileTree({
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
   const [sortMode, setSortMode] = useState<TreeSortMode>(readSortMode)
-  const orderedEntries = useMemo(() => sortedEntries(entries, sortMode), [entries, sortMode])
+  // "Zuletzt geändert": a note that is saved while the person works elsewhere must not hop to the top of the list
+  // under their eyes. Every entry keeps the time it had when the list was last settled; the order catches up when
+  // the pointer leaves the sidebar, or when the person changes the sort. Entries seen for the first time use their time.
+  const recencyMemory = useRef(new Map<string, number>())
+  const [orderEpoch, setOrderEpoch] = useState(0)
+  const treeOrder = useMemo<TreeOrder>(() => ({
+    epoch: orderEpoch,
+    recencyOf: (entry) => {
+      const known = recencyMemory.current.get(entry.relativePath)
+      if (known !== undefined) return known
+      const live = entryRecency(entry)
+      recencyMemory.current.set(entry.relativePath, live)
+      return live
+    },
+  }), [orderEpoch])
+  const settleOrder = useCallback(() => { recencyMemory.current = new Map(); setOrderEpoch((value) => value + 1) }, [])
+  useEffect(() => {
+    if (sortMode !== 'modified') return undefined
+    const sidebar = treeRef.current?.closest('.sidebar')
+    if (!sidebar) return undefined
+    sidebar.addEventListener('pointerleave', settleOrder)
+    return () => sidebar.removeEventListener('pointerleave', settleOrder)
+  }, [settleOrder, sortMode])
+  const orderedEntries = useMemo(() => sortedEntries(entries, sortMode, treeOrder), [entries, sortMode, treeOrder])
   const toggleSortMode = () => {
     const next: TreeSortMode = sortMode === 'name' ? 'modified' : 'name'
+    settleOrder()
     setSortMode(next)
     try { window.localStorage.setItem(SORT_STORAGE_KEY, next) } catch { /* sorting still works for this session */ }
   }
@@ -558,19 +586,37 @@ export const FileTree = memo(function FileTree({
     writeExpandedFolders(expansionStorageKey, expanded)
   }, [expanded, expansionStorageKey])
 
-  // Reveal the active note when it was opened elsewhere. Folder toggles must not move the list.
+  // The visible rows stay where they are when files arrive, change or leave, or the area above the list resizes.
   useEffect(() => {
-    if (!activePath) return
-    setExpanded((current) => {
-      const parents = parentFolders(activePath)
-      if (parents.every((path) => current.has(path))) return current
-      const next = new Set(current)
-      parents.forEach((path) => next.add(path))
-      return next
-    })
+    const scroller = treeRef.current?.closest<HTMLElement>('.file-tree-wrap')
+    return scroller ? keepRowsInPlace(scroller) : undefined
+  }, [])
+
+  // Reveal the active note only when it was opened from elsewhere (search, a link, the palette) and its row is
+  // not visible. A tab switch or a click in the sidebar never opens, closes or scrolls anything: the person
+  // already sees what they want, or deliberately looks at another part of the tree.
+  useEffect(() => {
+    if (!activePath) return undefined
+    if (takeNoteOpenOrigin(activePath) !== 'other') return undefined
     const frame = window.requestAnimationFrame(() => {
-      const row = treeRef.current?.querySelector<HTMLElement>(`.file-tree__item.is-active > .file-tree__row`)
-      revealTreeRow(row)
+      const row = () => treeRef.current?.querySelector<HTMLElement>(`.file-tree__item.is-active > .file-tree__row`)
+      const scroller = treeRef.current?.closest<HTMLElement>('.file-tree-wrap')
+      const visible = (element: HTMLElement | null | undefined) => {
+        if (!element || !scroller) return false
+        const box = element.getBoundingClientRect()
+        const area = scroller.getBoundingClientRect()
+        return box.top >= area.top && box.bottom <= area.bottom
+      }
+      if (visible(row())) return
+      // Only the folders that hide the row open, then the list moves once.
+      setExpanded((current) => {
+        const parents = parentFolders(activePath)
+        if (parents.every((path) => current.has(path))) return current
+        const next = new Set(current)
+        parents.forEach((path) => next.add(path))
+        return next
+      })
+      window.requestAnimationFrame(() => revealTreeRow(row(), true))
     })
     return () => window.cancelAnimationFrame(frame)
   }, [activePath])
@@ -595,7 +641,7 @@ export const FileTree = memo(function FileTree({
       const button = treeRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(revealPath)}"]`)
       if (!button) return
       scrolledRevealRef.current = revealPath
-      revealTreeRow(button.closest<HTMLElement>('.file-tree__row'))
+      revealTreeRow(button.closest<HTMLElement>('.file-tree__row'), true)
     })
     return () => window.cancelAnimationFrame(frame)
   }, [revealPath, entries])
@@ -1172,7 +1218,7 @@ export const FileTree = memo(function FileTree({
         toggleFolder(path)
         event.currentTarget.focus({ preventScroll: true })
       } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(path))
-      else void Promise.resolve(onOpen(path))
+      else { markNoteOpenOrigin('sidebar', path); void Promise.resolve(onOpen(path)) }
     },
     mouseDown: (event) => rememberTreeScroll(event),
     dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },
@@ -1215,7 +1261,7 @@ export const FileTree = memo(function FileTree({
     const isActive = !isFolder && activePath === entry.relativePath
     const isInSplit = !isFolder && splitPath === entry.relativePath
     const isRenaming = renaming?.entry.relativePath === entry.relativePath
-    const children = isFolder ? sortedEntries(entry.children ?? [], sortMode) : []
+    const children = isFolder ? sortedEntries(entry.children ?? [], sortMode, treeOrder) : []
     const depthStyle = {
       '--tree-depth': depth,
       ...(isFolder ? { '--folder-color': entry.color ?? 'var(--accent)' } : {}),

@@ -33,7 +33,11 @@ class DesktopToolbarParityTest {
     fun widthPresetsMatchTheDesktopSizeChip() {
         val source = repoFile("fanotes/src/components/DrawingBoard.tsx").readText()
         val desktop = Regex("presets: \\[([0-9., ]+)]").find(source)!!.groupValues[1].split(',').map { it.trim().toDouble() }
-        assertEquals(desktop, penWidthPresets(false))
+        // The desktop shows widths from 1 (penWidthScale.ts), so its smallest preset is the thinnest pen, 0.1 (shown as 1).
+        // The tablet still shows the stored number and keeps the rounder 0.3; every other preset is the same pen.
+        assertEquals(0.1, desktop.first())
+        assertEquals(0.3, penWidthPresets(false).first())
+        assertEquals(desktop.drop(1), penWidthPresets(false).drop(1))
     }
 
     @Test
