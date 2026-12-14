@@ -130,7 +130,11 @@ try {
   /** Pen mode stays on across notes; the editor is read-only until it is switched off. */
   const editable = async () => {
     await page.locator('.cm-content').first().waitFor({ timeout: 30_000 }).catch(() => {})
-    if ((await page.locator('.cm-content').first().getAttribute('aria-readonly').catch(() => null)) === 'true') { await page.locator('button[aria-label="Stift"]').first().click({ timeout: 4000 }).catch(() => {}); await sleep(500) }
+    for (let attempt = 0; attempt < 3 && (await page.locator('.lw-drawing-board.is-input-active').count()) > 0; attempt += 1) {
+      if (attempt === 0) await page.keyboard.press('Control+d')
+      else await page.locator('button[aria-label="Stift"]').first().click({ timeout: 4000 }).catch(() => {})
+      await sleep(600)
+    }
   }
   const penEvent = (type, x, y, extra = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !extra.buttons ? 'none' : 'left', buttons: extra.buttons ?? 0, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.4, tangentialPressure: 0, tiltX: 0, tiltY: 0 })
   /** One handwriting stroke the way a pen sends it: down, ~28 moves, up. */
