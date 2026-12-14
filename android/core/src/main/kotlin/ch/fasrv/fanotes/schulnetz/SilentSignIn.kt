@@ -160,16 +160,17 @@ private val HANDBACK_FORM = Regex("""(?is)<form\b[^>]*\baction\s*=\s*["']?(https
  * True for a Microsoft page that moves on by itself: the form that hands the sign-in back to the
  * school (form_post, "Working..."). Its script submits it; the hidden browser keeps waiting.
  */
-fun microsoftPageContinues(url: String, html: String): Boolean {
+fun microsoftPageContinues(url: String, html: String, extraHosts: Set<String> = emptySet()): Boolean {
     val host = runCatching { URI(url).host }.getOrNull()?.lowercase().orEmpty()
-    if (!isMicrosoftLoginHost(host)) return false
+    fun identity(value: String) = isMicrosoftLoginHost(value) || extraHosts.any { value == it || value.endsWith(".$it") }
+    if (!identity(host)) return false
     val lower = html.lowercase()
     if (Regex("""name\s*=\s*["']?hiddenform""").containsMatchIn(lower)) return true
     val carriesCode = Regex("""name\s*=\s*["']?(code|id_token)["'\s>]""").containsMatchIn(lower)
     if (carriesCode) {
         val target = HANDBACK_FORM.find(html)?.groupValues?.get(1)
         val targetHost = target?.let { runCatching { URI(it).host }.getOrNull()?.lowercase() }.orEmpty()
-        if (targetHost.isNotEmpty() && !isMicrosoftLoginHost(targetHost)) return true
+        if (targetHost.isNotEmpty() && !identity(targetHost)) return true
     }
     return Regex("""<title>\s*working\.\.\.\s*</title>""").containsMatchIn(lower)
 }

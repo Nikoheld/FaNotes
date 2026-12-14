@@ -55,7 +55,10 @@ fun SchoolScreen(model: CompanionModel) {
                     tone = if (model.link.needsReauth) StateTone.Warning else StateTone.Accent, onAction = { model.navigate(Page.Connections) })
             }
         }
-        if (fetched) item(key = "hero") { SchoolHero(model, official) { model.navigate(Page.Grades) } }
+        if (fetched) item(key = "hero") {
+            val groups = remember(official, model.connections) { model.gradeGroups(official) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { groups.forEach { group -> SchoolHero(model, group) { model.navigate(Page.Grades) } } }
+        }
         item(key = "tiles") { Box(Modifier.padding(top = 10.dp)) { SchoolTiles(model, official, fetched) } }
         item(key = "plan-head") { SectionLabel(t(R.string.plan_with_your_school)) }
         item(key = "plan") {
