@@ -61,6 +61,7 @@ import ch.fasrv.fanotes.schulnetz.newGradeTargetIds
 import ch.fasrv.fanotes.schulnetz.probeLogLine
 import ch.fasrv.fanotes.schulnetz.probeLogSummary
 import ch.fasrv.fanotes.schulnetz.stampProbeChange
+import ch.fasrv.fanotes.schulnetz.tamNextCheckMs
 import ch.fasrv.fanotes.schulnetz.notifyPayload
 import ch.fasrv.fanotes.schulnetz.parseNormalizedSnapshot
 import ch.fasrv.fanotes.schulnetz.prepareGradeNotifications
@@ -729,29 +730,61 @@ class SchulnetzWorker(context: Context, params: WorkerParameters) : CoroutineWor
 }
 
 /** Fires only after a long quiet stretch, then starts the slow fallback. */
-/** Reads every TAM connection on the device (TAM has no server push). */
+/**
+ * The TAM check chain: one read of every TAM connection (light), then the next check is queued with the delay
+ * [tamNextCheckMs] gives (every 20 min on school days 07:00-18:00, every 3 h otherwise, nothing at night).
+ * There is no exact or waking alarm; WorkManager runs it when the network is there and the battery is not low.
+ */
+class TamCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? CompanionApplication ?: return Result.success()
+        if (!app.graph.hasTamConnection()) return Result.success()
+        runCatching { app.graph.refreshTamConnections("tam-background", light = true) }
+        // Last, so a check that was cut short still queues the next one.
+        enqueueTamCheck(applicationContext, app.graph.tamNextCheckDelayMs(), replace = true)
+        return Result.success()
+    }
+}
+
+/** The 12-hour safety job: it only starts the chain again when it is missing. */
 class TamRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as? CompanionApplication ?: return Result.success()
-        runCatching { app.graph.refreshTamConnections("tam-background") }
+        if (!app.graph.hasTamConnection()) return Result.success()
+        val infos = runCatching { WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(TAM_CHECK).get() }.getOrNull().orEmpty()
+        if (infos.none { !it.state.isFinished }) enqueueTamCheck(applicationContext, app.graph.tamNextCheckDelayMs(), replace = false)
         return Result.success()
     }
 }
 
 internal const val TAM_REFRESH = "kanti-tam-refresh"
-internal const val TAM_REFRESH_HOURS = 3L
+internal const val TAM_CHECK = "kanti-tam-check"
+internal const val TAM_SAFETY_HOURS = 12L
 
-/** Keeps the periodic TAM read armed while a TAM connection exists. */
+/** Queues the next TAM check [delayMs] from now. [replace]: the chain's own next link; otherwise only when none is queued. */
+internal fun enqueueTamCheck(context: Context, delayMs: Long, replace: Boolean) {
+    val request = OneTimeWorkRequestBuilder<TamCheckWorker>()
+        .setInitialDelay(delayMs.coerceAtLeast(60_000L), TimeUnit.MILLISECONDS)
+        .setConstraints(schoolConstraints())
+        .build()
+    WorkManager.getInstance(context).enqueueUniqueWork(TAM_CHECK, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
+}
+
+/** Keeps the TAM check chain and its 12-hour safety job armed while a TAM connection exists; cancels both when none is left. */
 internal fun armTamRefresh(context: Context, any: Boolean) {
     val work = WorkManager.getInstance(context)
     if (!any) {
         work.cancelUniqueWork(TAM_REFRESH)
+        work.cancelUniqueWork(TAM_CHECK)
         return
     }
-    val request = androidx.work.PeriodicWorkRequestBuilder<TamRefreshWorker>(TAM_REFRESH_HOURS, java.util.concurrent.TimeUnit.HOURS)
+    val safety = androidx.work.PeriodicWorkRequestBuilder<TamRefreshWorker>(TAM_SAFETY_HOURS, TimeUnit.HOURS)
         .setConstraints(schoolConstraints())
         .build()
-    work.enqueueUniquePeriodicWork(TAM_REFRESH, androidx.work.ExistingPeriodicWorkPolicy.KEEP, request)
+    // UPDATE: an install that still has the old 3-hour job gets the 12-hour one.
+    work.enqueueUniquePeriodicWork(TAM_REFRESH, androidx.work.ExistingPeriodicWorkPolicy.UPDATE, safety)
+    val delay = tamNextCheckMs(java.time.ZonedDateTime.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE), lessonsToday = false, holiday = false, mode = backgroundMode(context))
+    enqueueTamCheck(context, delay, replace = false)
 }
 
 /** Armed by versions before beta.22; a queued one now only re-arms the steady check. */

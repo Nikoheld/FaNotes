@@ -1,6 +1,14 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.schulnetz.PlannedAbsence
+import ch.fasrv.fanotes.schulnetz.isLesson
+import ch.fasrv.fanotes.schulnetz.parseTamSetup
+import ch.fasrv.fanotes.schulnetz.tamLoginPage
+import ch.fasrv.fanotes.schulnetz.tamReadLight
+import ch.fasrv.fanotes.schulnetz.tamSilentLoginLink
+import ch.fasrv.fanotes.schulnetz.tamSilentOutcome
+import ch.fasrv.fanotes.schulnetz.tamSilentPossible
+import ch.fasrv.fanotes.schulnetz.toJson
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.unloadedPage
 import ch.fasrv.fanotes.schulnetz.serverRelinkDue
@@ -750,7 +758,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val viewingSession: Boolean get() = loginSession?.viewingSession == true
     fun consumeOauthPermit(): Boolean = loginSession?.consumeOauthPermit() == true
     fun finishVisibleLogin(session: WebSession?) { (loginSession ?: current()).finishVisibleLogin(session) }
-    fun finishTamLogin(signedIn: Boolean, html: String = "") { (loginSession ?: current()).finishTamLogin(signedIn, html) }
+    fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList()) { (loginSession ?: current()).finishTamLogin(signedIn, html, method, hosts) }
     /** The slot whose WebView profile the open sign-in page must use. */
     fun loginSlot(): String = (loginSession ?: current()).slot
     fun loginBaseUrl(): String = (loginSession ?: current()).baseUrl()
@@ -899,9 +907,32 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         armTamRefresh(context, connections.value.connections.any { it.provider == SchoolProvider.TAM })
     }
 
-    /** TAM has no server push: its connections are read on the device every few hours. */
-    suspend fun refreshTamConnections(caller: String) {
-        for (session in sessions().filter { it.connection.provider == SchoolProvider.TAM }) session.refreshSchulnetz(caller)
+    /**
+     * TAM has no server push: its connections are read on the device by the check chain (see Push.kt). Each
+     * connection reads on its own; one that fails does not stop the next. [light] reads only what is due soon.
+     */
+    suspend fun refreshTamConnections(caller: String, light: Boolean = true) {
+        for (session in sessions().filter { it.connection.provider == SchoolProvider.TAM }) {
+            try {
+                session.refreshSchulnetz((if (light) "tam-check:" else "tam-full:") + caller)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                schulnetzLog.error(error)
+            }
+        }
+    }
+
+    fun hasTamConnection(): Boolean = connections.value.connections.any { it.provider == SchoolProvider.TAM }
+
+    /** Delay to the next TAM check: today's lessons and holidays of the TAM connections decide the rhythm. */
+    fun tamNextCheckDelayMs(): Long {
+        val now = java.time.ZonedDateTime.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE)
+        val today = now.toLocalDate().toString()
+        val snapshots = sessions().filter { it.connection.provider == SchoolProvider.TAM }.map { it.snapshot.value }
+        val lessons = snapshots.any { snap -> snap.events.any { it.isLesson() && it.start.startsWith(today) } }
+        val holiday = snapshots.isNotEmpty() && snapshots.all { snap -> snap.vacations.any { today >= it.start.take(10) && today <= it.end.ifBlank { it.start }.take(10) } }
+        return ch.fasrv.fanotes.schulnetz.tamNextCheckMs(now, lessons, holiday && !lessons, backgroundMode(context))
     }
 
     private fun newConnectionId(): String {
@@ -1364,6 +1395,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val OWN_READ_PREF = "last-own-read"
         const val TAM_ICS_PREF = "tam-ics-url"
         const val TAM_PERSON_PREF = "tam-person-id"
+        /** The cached set-up page and read stamps of a TAM connection (TamSetup JSON). */
+        const val TAM_SETUP_PREF = "tam-setup"
+        /** When the last good TAM read ended (ms). */
+        const val TAM_LAST_OK_PREF = "tam-last-ok-at"
+        /** How the visible sign-in went: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
+        const val TAM_LOGIN_METHOD_PREF = "tam-login-method"
+        const val TAM_LOGIN_HOSTS_PREF = "tam-login-hosts"
         /** The silent sign-in history (see SilentSignIn.kt): failures, answered failures, first answered failure, prompts in a row. */
         const val SILENT_FAILURES = "schulnetz-silent-failures"
         const val SILENT_ANSWERED = "schulnetz-silent-answered"
@@ -1415,7 +1453,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val SLOT_KEYS = listOf(
             "web-session", "schulnetz-base", "school-linked", "school-disconnected", "push-topic", "push-server",
             "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SERVER_NEEDS_REAUTH_PREF, SERVER_LAST_ERROR_PREF, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
-            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF,
+            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
         )
         /** Set after the first hidden-grade sync with the server. */
@@ -1767,7 +1805,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private suspend fun refreshLocked(caller: String): RefreshResult {
             awaitBoot()
             // A TAM connection reads on the device only; it has no server identity or push.
-            if (connection.provider == SchoolProvider.TAM) { val ok = refreshTam(); return RefreshResult(ok, ok) }
+            if (connection.provider == SchoolProvider.TAM) { val ok = refreshTam(caller); return RefreshResult(ok, ok) }
             val session = runCatching { schoolAuth() }.getOrElse { error ->
                 prefs.edit().putString("last-check-error", error.message ?: "Schulnetz nicht erreichbar").apply()
                 schulnetzLog.error(error)
@@ -2437,15 +2475,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             }
         }
 
-        /** The TAM sign-in page reported a signed-in state (or the user closed it). */
-        fun finishTamLogin(signedIn: Boolean, html: String = "") {
-            schulnetzLog.info("visible login finished caller=activity provider=tam result=${if (signedIn) "signed-in" else "cancelled"}")
+        /** The TAM sign-in page reported a signed-in state (or the user closed it). [method] and [hosts]: how it went (TamLoginTracker). */
+        fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList()) {
+            schulnetzLog.info("visible login finished caller=activity provider=tam result=${if (signedIn) "signed-in" else "cancelled"} method=${method.ifBlank { "-" }} hosts=${hosts.size}")
             if (signedIn) {
                 signedOut = false
                 val editor = prefs.edit().putString("tam-signed-in-at", isoNow())
                 // The signed-in page can already name the student; otherwise the first read finds it.
                 tamPersonId(html)?.let { editor.putString(TAM_PERSON_PREF, it) }
+                if (method.isNotBlank()) editor.putString(TAM_LOGIN_METHOD_PREF, method).putString(TAM_LOGIN_HOSTS_PREF, hosts.joinToString(","))
                 editor.apply()
+                // The user's sign-in starts the silent history over.
+                saveSilentState(SilentSignInState(lastAttemptAt = prefs.getLong(SILENT_AT, 0L)))
             }
             loginResult?.complete(signedIn)
         }
@@ -2573,41 +2614,115 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** Stores or clears the TAM calendar export link; it must be this school's export. */
         fun setTamCalendarUrl(url: String): TamLinkResult = storeTamCalendarLink(url, baseUrl()) { secrets.put("tam-ics", it) }
 
-        /** One TAM read with this connection's own cookies; nothing leaves the device. */
-        private suspend fun refreshTam(): Boolean {
+        /**
+         * One TAM read with this connection's own cookies; nothing leaves the device. On a signed-out answer a
+         * Microsoft or central-login account signs in silently once and the read is repeated once; a password-form
+         * account asks the user at once. Only a failure [noteSilentFailure] confirms asks the user.
+         */
+        private suspend fun refreshTam(caller: String): Boolean {
             val previous = snapshot.value
-            val root = baseUrl()
             val now = System.currentTimeMillis()
+            val light = tamReadLight(caller, prefs.getLong(TAM_LAST_OK_PREF, 0L), now)
             prefs.edit().putLong("last-check", now).putString("last-check-error", "").apply()
-            val read = withContext(Dispatchers.IO) {
-                TamClient(OkHttpTamTransport(slot)).fetch(
-                    root = root,
-                    previous = previous,
-                    personId = prefs.getString(TAM_PERSON_PREF, null),
-                    icsUrl = tamCalendarUrl(),
-                    today = java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE),
-                    nowIso = isoNow(),
-                    renderGradebook = { browser.loadAfterScript("$root/gradebook", TamClient.EXPAND_GRADEBOOK_JS, 2_500).body.takeIf { it.isNotBlank() } },
-                    trace = schulnetzLog::info,
-                )
+            var read = readTamOnce(previous, light)
+            if (read.problem == TamProblem.SIGNED_OUT) {
+                logTamSessionEnd()
+                if (tamSilentPossible(prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty())) {
+                    val attempt = silentTamLogin(caller)
+                    if (attempt.outcome == SilentOutcome.SIGNED_IN) {
+                        read = readTamOnce(previous, light)
+                        if (read.problem == TamProblem.SIGNED_OUT) noteSilentFailure(SilentOutcome.FAILED, caller)
+                    } else {
+                        noteSilentFailure(attempt.outcome, caller)
+                    }
+                } else {
+                    // A password-form account cannot sign in without the user.
+                    markLoginRequired()
+                }
             }
             when (read.problem) {
-                TamProblem.SIGNED_OUT -> markLoginRequired()
+                TamProblem.SIGNED_OUT -> Unit
                 TamProblem.FAILED -> {
                     prefs.edit().putString("last-check-error", read.snapshot.readErrors.firstOrNull().orEmpty()).apply()
-                    link.value = link.value.copy(lastError = read.snapshot.readErrors.firstOrNull().orEmpty(), baseUrl = root)
+                    link.value = link.value.copy(lastError = read.snapshot.readErrors.firstOrNull().orEmpty(), baseUrl = baseUrl())
                 }
                 TamProblem.NONE -> {
-                    read.personId?.let { prefs.edit().putString(TAM_PERSON_PREF, it).apply() }
-                    signedOut = false
+                    read.setup?.let { prefs.edit().putString(TAM_SETUP_PREF, it.toJson()).apply() }
+                    prefs.edit().putLong(TAM_LAST_OK_PREF, System.currentTimeMillis()).apply()
+                    signedInAgain()
                     CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
-                    link.value = SchulnetzLinkState(linked = true, baseUrl = root, displayName = connection.label, lastPollAt = read.snapshot.fetchedAt, settings = notifySettings())
-                    publishSnapshot(previous, read.snapshot, notifySettings())
+                    link.value = SchulnetzLinkState(linked = true, baseUrl = baseUrl(), displayName = connection.label, lastPollAt = read.snapshot.fetchedAt, settings = notifySettings())
+                    // A new semester: the old one's grades are not "removed" grades.
+                    val basis = if (read.periodChanged) previous.copy(grades = emptyList(), gradeHistory = emptyList()) else previous
+                    publishSnapshot(basis, read.snapshot, notifySettings())
                     shareTamRead()
                 }
             }
             NextLessonWidget.update(context)
             return read.problem == TamProblem.NONE
+        }
+
+        private suspend fun readTamOnce(previous: SchulnetzSnapshot, light: Boolean): TamClient.Read {
+            val root = baseUrl()
+            return withContext(Dispatchers.IO) {
+                TamClient(OkHttpTamTransport(slot), pace = { Thread.sleep(120) }).fetch(
+                    root = root,
+                    previous = previous,
+                    stored = parseTamSetup(prefs.getString(TAM_SETUP_PREF, null)),
+                    icsUrl = tamCalendarUrl(),
+                    today = java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE),
+                    now = java.time.Instant.now(),
+                    light = light,
+                    trace = schulnetzLog::info,
+                )
+            }
+        }
+
+        /** Minutes the session lived: since the sign-in and since the last good request. No names, no ids. */
+        private fun logTamSessionEnd() {
+            val now = System.currentTimeMillis()
+            val signedIn = runCatching { java.time.Instant.parse(prefs.getString("tam-signed-in-at", "").orEmpty()).toEpochMilli() }.getOrDefault(0L)
+            val lastOk = prefs.getLong(TAM_LAST_OK_PREF, 0L)
+            fun minutes(at: Long) = if (at > 0L && now >= at) ((now - at) / 60_000L).toString() else "-"
+            schulnetzLog.info("tam session ended sinceSignInMin=${minutes(signedIn)} sinceLastOkMin=${minutes(lastOk)} method=${prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty().ifBlank { "-" }}")
+        }
+
+        /**
+         * A silent sign-in to TAM for a Microsoft ("azure") or central-login ("oidc") account: the hidden browser
+         * opens the school page; a login page gives the link of the way the user signed in with, which it follows.
+         * Same back-off and failure rules as [silentLogin]. The password is never stored or read.
+         */
+        private suspend fun silentTamLogin(caller: String): SilentAttempt {
+            val now = System.currentTimeMillis()
+            val state = silentState()
+            if (!silentAttemptAllowed(state, now)) {
+                schulnetzLog.info("tam silent login suppressed caller=$caller reason=backoff failures=${state.failures}")
+                return SilentAttempt(SilentOutcome.BACKOFF)
+            }
+            val method = prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty()
+            val root = baseUrl()
+            prefs.edit().putLong(SILENT_AT, now).apply()
+            schulnetzLog.info("tam silent login attempt caller=$caller method=$method failures=${state.failures}")
+            val hosts = prefs.getString(TAM_LOGIN_HOSTS_PREF, "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+            browser.configureTam(true, hosts)
+            var landed = runCatching { browser.load(root) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            var outcome = if (landed == null) SilentOutcome.UNSETTLED else tamSilentOutcome(landed.finalUrl, landed.body, root, landed.error)
+            if (landed != null && outcome == SilentOutcome.FAILED && tamLoginPage(landed.body)) {
+                val link = tamSilentLoginLink(landed.body, method)
+                if (link == null) {
+                    schulnetzLog.info("tam silent login no-link caller=$caller")
+                } else {
+                    landed = runCatching { browser.load(link) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                    outcome = if (landed == null) SilentOutcome.UNSETTLED else tamSilentOutcome(landed.finalUrl, landed.body, root, landed.error)
+                }
+            }
+            schulnetzLog.info("tam silent login finished caller=$caller outcome=${outcome.name.lowercase()} final=${pageToken(landed?.finalUrl.orEmpty())}")
+            if (outcome != SilentOutcome.SIGNED_IN) return SilentAttempt(outcome)
+            runCatching { SchoolCookies.manager(slot).flush() }
+            prefs.edit().putString("tam-signed-in-at", isoNow()).apply()
+            signedOut = false
+            saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
+            return SilentAttempt(SilentOutcome.SIGNED_IN)
         }
 
         private suspend fun refreshLocally(previous: SchulnetzSnapshot): Boolean {
@@ -2713,6 +2828,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val raw = diffSnapshots(before, next, effective)
                 .filter { schoolAlertGate(effective, it, notificationsPermitted = true) == AlertGate.DELIVER }
                 .filterNot { changeIsHidden(it, hidden) }
+            // A TAM connection has no server feed: its own changes go to the history, as server notices do (same ids, so no doubles).
+            if (connection.provider == SchoolProvider.TAM) recordHistory(raw, effective.guessGrades)
             val allowed = CompanionAlerts.notificationsAllowed(context)
             val changes = if (allowed || readGradeLedger(context, slot) == null) {
                 CompanionAlerts.settledChanges(alerts, context, raw, prior?.grades.orEmpty() + next.grades)
