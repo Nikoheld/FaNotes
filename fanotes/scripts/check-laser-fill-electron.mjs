@@ -191,7 +191,9 @@ try {
     return out
   }
   const fillRows = []
+  const fillOn = () => page.evaluate(() => Boolean(document.querySelector('[data-ink-tool="fill"][aria-pressed="true"]')))
   const usePen = async () => {
+    if (await fillOn()) { await page.locator('[data-ink-tool="fill"]').first().click(); await sleep(300) }
     const direct = page.locator('[data-ink-tool="pen"]')
     if (await direct.count()) await direct.first().click()
     await sleep(300)
@@ -213,8 +215,7 @@ try {
     }
     if (blue) await page.locator(`.lw-colors > button[aria-label="${blue}"]`).first().click()
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus())
-    await page.keyboard.press('f')
-    await sleep(300)
+    if (!await fillOn()) { await page.keyboard.press('f'); await sleep(300) }
     for (const shape of outlines) {
       const seed = { x: origin.x + shape.at[0] + shape.seed[0], y: origin.y + shape.at[1] + shape.seed[1] }
       await tap(seed)
