@@ -19,7 +19,7 @@ try {
   assert.equal(stepPenWidth(4, 1), 4.5)
   assert.equal(stepPenWidth(4, -1), 3.5)
   assert.equal(stepPenWidth(18, 1), 18)
-  assert.equal(stepPenWidth(1, -1), 0.9, 'below one the steps are 0.1')
+  assert.equal(stepPenWidth(1, -1), 0.91, 'below the shown 2 the steps are tenths')
   assert.equal(stepPenWidth(0.1, -1), 0.1, 'the floor is 0.1')
   assert.equal(stepPenWidth(4.2, 1), 4.5, 'snaps to the slider step')
 

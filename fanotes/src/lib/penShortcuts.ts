@@ -1,9 +1,12 @@
 /** Small pure helpers behind the pen keyboard shortcuts (colour cycling, width steps, eraser return). */
 
-export const PEN_WIDTH_MIN = 0.1
+import { PEN_STORED_MIN, penShownStep, penWidthShown, penWidthStored } from './penWidthScale'
+
+/** Stored width limits; the numbers the person sees come from penWidthScale.ts. */
+export const PEN_WIDTH_MIN = PEN_STORED_MIN
 export const PEN_WIDTH_MAX = 18
 export const PEN_WIDTH_STEP = 0.5
-/** Below one pixel the pen moves in finer steps, so a hairline can be set exactly. */
+/** Finest slider step in the shown scale (below the shown 2 the pen moves in tenths). */
 export const PEN_WIDTH_FINE_STEP = 0.1
 
 /** Next (direction 1) or previous (-1) colour in the palette, wrapping; an unknown colour starts at the first/last entry. */
@@ -14,10 +17,14 @@ export const cycleInkColor = (choices: readonly string[], current: string, direc
   return choices[(index + direction + choices.length) % choices.length]
 }
 
-/** One keyboard step thinner (-1) or thicker (1) than `width`, kept inside the slider range. */
+/**
+ * One keyboard step thinner (-1) or thicker (1) than the stored `width`, kept inside the slider range.
+ * The step is taken on the shown number (tenths below 2, halves above) and stored again.
+ */
 export const stepPenWidth = (width: number, direction: 1 | -1): number => {
-  const fine = direction > 0 ? width < 1 - 1e-9 : width <= 1 + 1e-9
-  const step = fine ? PEN_WIDTH_FINE_STEP : PEN_WIDTH_STEP
-  const next = Math.round((width + direction * step) / step) * step
-  return Math.min(PEN_WIDTH_MAX, Math.max(PEN_WIDTH_MIN, Math.round(next * 10) / 10))
+  const shown = penWidthShown(width)
+  const step = penShownStep(shown, direction)
+  const next = Math.round((shown + direction * step) / step) * step
+  const clamped = Math.min(penWidthShown(PEN_WIDTH_MAX), Math.max(penWidthShown(PEN_WIDTH_MIN), Math.round(next * 10) / 10))
+  return penWidthStored(clamped)
 }
