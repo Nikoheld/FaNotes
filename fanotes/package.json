@@ -302,6 +302,7 @@
     "check:startup-critical-path": "node scripts/check-startup-critical-path.cjs",
     "measure:startup": "node scripts/measure-startup.mjs",
     "check:startup": "node scripts/check-startup-preflight.cjs",
+    "check:display-mode": "node scripts/check-display-mode.cjs",
     "check:startup-bundle": "node scripts/check-startup-bundle.mjs",
     "check:surfaces": "node scripts/check-user-surfaces.cjs && node scripts/check-note-outline.mjs",
     "check:everyday": "node scripts/check-note-everyday.mjs",
@@ -788,11 +789,6 @@
       "artifactName": "FaNotes-Portable-${version}-x64.${ext}",
       "requestExecutionLevel": "user"
     },
-    "appImage": {
-      "executableArgs": [
-        "--ozone-platform=x11",
-        "--ozone-platform-hint=x11"
-      ]
-    }
+    "appImage": {}
   }
 }

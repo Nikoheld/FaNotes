@@ -55,7 +55,7 @@ function buildUrlHandlerDesktopEntry(appImagePath, { html = false } = {}) {
     '[Desktop Entry]',
     'Type=Application',
     'Name=FaNotes',
-    `Exec=${desktopExecArgument(appImagePath)} --ozone-platform=x11 --ozone-platform-hint=x11 %u`,
+    `Exec=${desktopExecArgument(appImagePath)} %u`,
     'Icon=fanotes',
     'Terminal=false',
     'NoDisplay=true',

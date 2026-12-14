@@ -31,18 +31,18 @@ if (process.argv.slice(1).includes('--fanotes-self-test')) {
 }
 
 const {
-  applyLinuxOzoneLaunchEnvironment,
   cleanupStaleSingletonLocks,
   configureDesktopGpu,
   configureLeanChromiumStartup,
   configureLinuxGraphics,
+  configureLinuxDisplay,
   configureLinuxInputPlatform,
   refreshHyprlandMonitorScale,
+  relaunchArgsFor,
   linuxWindowFrameOptions,
   readStartupResourceLimits,
 } = require('./startup-preflight.cjs')
-// Ozone is chosen in Chromium C++ before most JS runs. Mutate argv/env first.
-applyLinuxOzoneLaunchEnvironment()
+const displayMode = require('./display-mode.cjs')
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
 // QA only (never in a packaged build): lets an e2e run pretend to be another version, e.g. to test the "Was ist neu" card after an upgrade.
@@ -197,6 +197,17 @@ protocol.registerSchemesAsPrivileged([{
 
 app.setName('FaNotes')
 
+// X11 or native Wayland (electron/display-mode.cjs). Chromium picks its platform in native code before this file runs,
+// so a start without the launcher that landed on the other one restarts once with the right flags.
+const linuxDisplay = configureLinuxDisplay(app)
+if (linuxDisplay.relaunch) {
+  console.info(`FaNotes: restarting on ${linuxDisplay.platform} (${linuxDisplay.reason}).`)
+  process.env.FANOTES_DISPLAY_APPLIED = '1'
+  app.relaunch({ args: linuxDisplay.relaunchArgs })
+  app.exit(0)
+  return
+}
+
 const APP_DATA_RESET_MARKER = '.fanotes-reset-pending.json'
 const APP_DATA_RESET_COMPLETE = '.fanotes-reset-complete'
 const LEGACY_MIGRATION_COMPLETE = '.fanotes-legacy-migration-v1-complete'
@@ -252,14 +263,50 @@ completePendingAppDataReset()
 const startupResourceLimits = readStartupResourceLimits(app.getPath('userData'))
 configureLeanChromiumStartup(app, startupResourceLimits)
 configureDesktopGpu(app)
-const linuxInputStartup = configureLinuxInputPlatform(app)
+const linuxInputStartup = configureLinuxInputPlatform(app, process.env, undefined, { displayPlatform: linuxDisplay.effective })
 const graphicsStartup = configureLinuxGraphics(app)
-if (linuxInputStartup.ozone === 'x11') {
+if (process.platform === 'linux') {
+  if (linuxDisplay.effective !== 'wayland' && linuxDisplay.dir) displayMode.reconcileFailure(linuxDisplay.dir, process.versions.electron)
   console.info(
-    linuxInputStartup.hyprlandZeroScaling
-      ? `FaNotes: Linux Ozone X11 plus HiDPI-Skalierung ${linuxInputStartup.scaleFactor} aus ${linuxInputStartup.scaleSource} (Hyprland force_zero_scaling).`
-      : 'FaNotes: Linux Ozone X11, damit Trackpad und Stift denselben Seat teilen.',
+    linuxInputStartup.ozone === 'wayland'
+      ? `FaNotes: Linux Ozone Wayland (${linuxDisplay.reason || linuxDisplay.source}): Chromium skaliert über fractional-scale selbst.`
+      : linuxInputStartup.hyprlandZeroScaling
+        ? `FaNotes: Linux Ozone X11 plus HiDPI-Skalierung ${linuxInputStartup.scaleFactor} aus ${linuxInputStartup.scaleSource} (Hyprland force_zero_scaling).`
+        : `FaNotes: Linux Ozone X11 (${linuxDisplay.reason || linuxDisplay.source}).`,
   )
+}
+/**
+ * A native Wayland start is a trial until its first window has been painted: a start that dies, never shows a window or
+ * loses its GPU process is remembered (display-failed) and restarts on X11 by itself. electron/display-mode.cjs.
+ */
+let waylandTrialOpen = false
+let waylandTrialTimer = null
+function startWaylandTrial() {
+  if (linuxInputStartup.ozone !== 'wayland' || !linuxDisplay.dir || waylandTrialOpen) return
+  if (!displayMode.readDisplayState(linuxDisplay.dir).trial) displayMode.beginTrial(linuxDisplay.dir)
+  waylandTrialOpen = true
+  waylandTrialTimer = setTimeout(() => failWaylandTrial('no window after 25 seconds'), 25_000)
+  waylandTrialTimer.unref?.()
+  app.on('child-process-gone', (_event, details) => {
+    // A clean exit is the GPU process leaving on purpose (--disable-gpu); only a dead one means Wayland rendering failed.
+    if (details?.type === 'GPU' && ['crashed', 'abnormal-exit', 'launch-failed', 'integrity-failure'].includes(details.reason)) failWaylandTrial(`GPU process ${details.reason}`)
+  })
+}
+function confirmWaylandStart() {
+  if (!waylandTrialOpen) return
+  waylandTrialOpen = false
+  clearTimeout(waylandTrialTimer)
+  displayMode.confirmTrial(linuxDisplay.dir)
+}
+function failWaylandTrial(reason) {
+  if (!waylandTrialOpen) return
+  waylandTrialOpen = false
+  clearTimeout(waylandTrialTimer)
+  displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
+  console.error(`FaNotes: native Wayland did not work (${reason}); restarting on X11. Choose Wayland again in the settings to retry.`)
+  process.env.FANOTES_DISPLAY_APPLIED = '1'
+  app.relaunch({ args: relaunchArgsFor('x11') })
+  app.exit(0)
 }
 /**
  * Asks Hyprland for the focused monitor's scale without blocking startup (async, after `ready`),
@@ -267,16 +314,21 @@ if (linuxInputStartup.ozone === 'x11') {
  */
 const refreshLinuxMonitorScale = async () => {
   if (linuxInputStartup.ozone !== 'x11') return
-  const { monitorScale, stale } = await refreshHyprlandMonitorScale(linuxInputStartup).catch(() => ({ monitorScale: null, stale: false }))
+  const { monitorScale, stale, zeroScalingChanged } = await refreshHyprlandMonitorScale(linuxInputStartup).catch(() => ({ monitorScale: null, stale: false }))
   if (!monitorScale) return
   linuxInputStartup.monitorScale = monitorScale
+  if (zeroScalingChanged !== undefined) {
+    console.info(currentUiLanguage() === 'en'
+      ? `FaNotes: Hyprland force_zero_scaling is now ${zeroScalingChanged ? 'on' : 'off'}; the window scale follows at the next start.`
+      : `FaNotes: Hyprland force_zero_scaling ist jetzt ${zeroScalingChanged ? 'an' : 'aus'}; die Fensterskalierung folgt beim nächsten Start.`)
+  }
   if (!linuxInputStartup.hyprlandZeroScaling && monitorScale !== 1) {
     console.info(
       currentUiLanguage() === 'en'
         ? `FaNotes: The Hyprland monitor scales by ${monitorScale}; the XWayland window is upscaled and looks blurry. `
-          + 'Set `xwayland { force_zero_scaling = true }` in hyprland.conf for a sharp window — FaNotes then applies the monitor scale itself.'
+          + 'Choose Wayland in the settings (Display system) for a sharp window, or set `xwayland { force_zero_scaling = true }` in Hyprland.'
         : `FaNotes: Der Hyprland-Monitor skaliert mit ${monitorScale}; das XWayland-Fenster wird hochskaliert und wirkt unscharf. `
-          + 'Scharf wird es mit `xwayland { force_zero_scaling = true }` in der hyprland.conf — FaNotes übernimmt dann die Monitor-Skalierung selbst.',
+          + 'Scharf wird es mit Wayland (Einstellungen, Anzeigesystem) oder mit `xwayland { force_zero_scaling = true }` in Hyprland.',
     )
   }
   if (stale) {
@@ -2231,6 +2283,7 @@ function bootstrapData() {
     linuxRuntime: {
       platform: process.platform,
       ozone: linuxInputStartup.ozone || (process.platform === 'linux' ? 'x11' : ''),
+      displayReason: linuxDisplay.reason || '',
       sessionType: process.env.XDG_SESSION_TYPE || '',
       desktop: process.env.XDG_CURRENT_DESKTOP || '',
       hyprland: Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE) || /hyprland/i.test(process.env.XDG_CURRENT_DESKTOP || ''),
@@ -8934,7 +8987,7 @@ async function createWindow() {
   accessibilityGuard?.afterFirstWindow()
   markStartPhase('window')
   mainWindow.webContents.once('dom-ready', () => markStartPhase('dom'))
-  mainWindow.once('ready-to-show', () => markStartPhase('paint'))
+  mainWindow.once('ready-to-show', () => { markStartPhase('paint'); confirmWaylandStart() })
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)
@@ -9348,6 +9401,7 @@ const deliverShareOpen = () => {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
+  startWaylandTrial()
   // Begin the one-time local profile migration while Electron is bringing up
   // Chromium. Acquiring the singleton first keeps concurrent launches from
   // racing over the same profile.

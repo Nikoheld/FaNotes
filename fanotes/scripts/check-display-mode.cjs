@@ -1,0 +1,284 @@
+'use strict'
+
+// X11 or native Wayland on Linux: the decision (environment in, flags out), the state files, the bash launcher that the
+// AppImage and the Arch package share (it must fall back to X11 by itself), and the Hyprland scale reading.
+const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const mode = require('../electron/display-mode.cjs')
+const preflight = require('../electron/startup-preflight.cjs')
+
+const root = path.resolve(__dirname, '..')
+const scratch = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-display-'))
+const cleanup = () => fs.rmSync(scratch, { recursive: true, force: true })
+process.on('exit', cleanup)
+
+const resolve = (input) => mode.resolveDisplayMode({ platform: 'linux', ...input })
+const HYPR = { WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 'sig', XDG_CURRENT_DESKTOP: 'Hyprland' }
+
+// ---- the decision table -------------------------------------------------------------------------------------------
+assert.equal(mode.resolveDisplayMode({ platform: 'win32' }).platform, null, 'only Linux')
+assert.equal(resolve({ env: {} }).platform, 'x11', 'no Wayland display: X11')
+assert.equal(resolve({ env: { DISPLAY: ':0' } }).platform, 'x11')
+assert.equal(resolve({ env: { WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'GNOME' } }).platform, 'x11', 'auto leaves GNOME, KDE and Sway on what they had')
+assert.equal(resolve({ env: { WAYLAND_DISPLAY: 'wayland-1', XDG_CURRENT_DESKTOP: 'sway' } }).platform, 'x11')
+assert.equal(resolve({ env: HYPR }).platform, mode.AUTO_HYPRLAND_WITHOUT_PEN, 'Hyprland without a pen: native Wayland (sharp at every scale)')
+assert.equal(resolve({ env: HYPR }).platform, 'wayland')
+assert.equal(resolve({ env: HYPR, penPresent: true }).platform, mode.AUTO_HYPRLAND_WITH_PEN, 'a pen laptop follows the one constant that says where pen input is proven')
+assert.equal(resolve({ env: HYPR, penPresent: true }).reason, 'auto-hyprland-pen')
+assert.equal(resolve({ env: { WAYLAND_DISPLAY: 'x', XDG_CURRENT_DESKTOP: 'Hyprland' } }).platform, 'wayland', 'the desktop name is enough without the signature')
+// The person's choice
+assert.equal(resolve({ env: HYPR, penPresent: true, preference: 'wayland' }).platform, 'wayland')
+assert.equal(resolve({ env: HYPR, preference: 'x11' }).platform, 'x11')
+assert.equal(resolve({ env: { WAYLAND_DISPLAY: 'w' }, preference: 'wayland' }).platform, 'wayland', 'Wayland on request on any desktop')
+assert.equal(resolve({ env: HYPR, preference: 'bogus' }).platform, 'wayland', 'an unknown setting counts as auto')
+assert.equal(resolve({ env: { ...HYPR, FANOTES_OZONE_PLATFORM: 'x11' }, preference: 'wayland' }).platform, 'x11', 'the environment beats the setting')
+assert.equal(resolve({ env: { ...HYPR, FANOTES_OZONE_PLATFORM: 'wayland' }, penPresent: true }).source, 'env')
+assert.equal(resolve({ env: { ...HYPR, FANOTES_OZONE_PLATFORM: 'auto' }, preference: 'x11' }).platform, 'wayland', 'auto in the environment is auto')
+assert.equal(resolve({ env: { FANOTES_OZONE_PLATFORM: 'wayland' }, preference: 'wayland' }).platform, 'x11', 'Wayland needs a Wayland display')
+// Command line wins; headless is never touched
+assert.deepEqual(resolve({ env: HYPR, argv: ['x', '--ozone-platform=x11'] }), { platform: 'x11', source: 'cli', reason: 'command-line' })
+assert.equal(resolve({ env: { DISPLAY: ':0' }, argv: ['x', '--ozone-platform-hint=wayland'] }).platform, 'x11', 'a hint without a display cannot work')
+assert.equal(resolve({ env: HYPR, argv: ['x', '--ozone-platform=headless'] }).platform, 'headless', 'the background updater stays headless')
+assert.equal(resolve({ env: HYPR, argv: ['x', '--ozone-platform-hint=x11', '--ozone-platform=wayland'] }).platform, 'wayland', '--ozone-platform beats the hint')
+// A failed Wayland start is not tried again by itself
+assert.equal(resolve({ env: HYPR, failed: true }).platform, 'x11')
+assert.equal(resolve({ env: HYPR, failed: true }).reason, 'wayland-failed-before')
+assert.equal(resolve({ env: HYPR, failed: true, preference: 'wayland' }).platform, 'x11', 'even when chosen: the person is never locked out')
+assert.equal(resolve({ env: { ...HYPR, FANOTES_OZONE_PLATFORM: 'wayland' }, failed: true }).platform, 'wayland', 'but the environment can ask for another try')
+assert.equal(resolve({ env: HYPR, failed: true, preference: 'x11' }).platform, 'x11')
+
+// Flags out
+assert.deepEqual(mode.displayLaunchPlan('wayland').argv, ['--ozone-platform=wayland', '--ozone-platform-hint=wayland'])
+assert.equal(mode.displayLaunchPlan('wayland').env.ELECTRON_OZONE_PLATFORM_HINT, 'wayland')
+assert.deepEqual(mode.displayLaunchPlan('anything').argv, ['--ozone-platform=x11', '--ozone-platform-hint=x11'])
+
+// Pen detection reads /proc/bus/input/devices
+const proc = (...names) => names.map((name) => `I: Bus=0003\nN: Name="${name}"\nH: Handlers=event5\n`).join('\n')
+assert.equal(mode.penPresentInProc(proc('Wacom Intuos Pro M Pen', 'Power Button')), true)
+assert.equal(mode.penPresentInProc(proc('ELAN9008:00 04F3:2C82 Stylus')), true, 'a pen digitizer in a convertible')
+assert.equal(mode.penPresentInProc(proc('HUION Tablet_H610PRO Pen')), true)
+assert.equal(mode.penPresentInProc(proc('SYNA8004:00 06CB:CD8B Touchpad', 'AT Translated Set 2 keyboard', 'Logitech USB Mouse', 'ELAN Touchscreen')), false, 'touchpad, keyboard, mouse and a plain touchscreen are no pen')
+assert.equal(mode.penPresentInProc(''), false)
+
+// ---- state files --------------------------------------------------------------------------------------------------
+const state = path.join(scratch, 'FaNotes')
+assert.deepEqual(mode.readDisplayState(state), { preference: null, trial: null, failed: null })
+assert.equal(mode.setDisplayPreference(state, 'wayland'), true)
+assert.equal(mode.readDisplayState(state).preference, 'wayland')
+assert.equal(mode.setDisplayPreference(state, 'sideways'), false)
+mode.beginTrial(state, 424242, 1_000_000)
+assert.deepEqual(mode.readDisplayState(state).trial, { pid: 424242, at: 1000 })
+assert.equal(mode.trialLeftBehind(mode.readDisplayState(state), 1010, () => true), false, 'a running start is no failure')
+assert.equal(mode.trialLeftBehind(mode.readDisplayState(state), 1010, () => false), true, 'a start whose process is gone never showed a window')
+assert.equal(mode.trialLeftBehind(mode.readDisplayState(state), 1000 + mode.TRIAL_MAX_AGE_S + 1, () => true), true, 'a very old trial counts, a reused pid or not')
+mode.confirmTrial(state)
+assert.equal(mode.readDisplayState(state).trial, null)
+mode.markWaylandFailed(state, '43.1.0', 5_000_000)
+assert.deepEqual(mode.readDisplayState(state).failed, { version: '43.1.0', at: 5000 })
+assert.equal(mode.reconcileFailure(state, '43.1.0'), 'kept', 'the same Electron: still X11')
+assert.equal(mode.reconcileFailure(state, '44.0.0'), 'cleared', 'a new Electron gets another chance')
+assert.equal(mode.readDisplayState(state).failed, null)
+fs.writeFileSync(path.join(state, 'display-failed'), '1 1234\n') // what the launcher writes
+assert.equal(mode.reconcileFailure(state, '43.1.0'), 'stamped')
+assert.equal(mode.readDisplayState(state).failed.version, '43.1.0')
+mode.setDisplayPreference(state, 'x11')
+assert.equal(mode.readDisplayState(state).failed, null, 'choosing a mode is a new try')
+fs.symlinkSync('/etc/passwd', path.join(state, 'display-trial'))
+assert.equal(mode.readDisplayState(state).trial, null, 'a symlink is never followed')
+fs.rmSync(path.join(state, 'display-trial'))
+
+// decideDisplayMode reads the state from disk
+const profile = path.join(scratch, 'profile')
+fs.mkdirSync(profile)
+mode.setDisplayPreference(profile, 'wayland')
+const decided = mode.decideDisplayMode({ env: HYPR, argv: ['x'], dir: profile, platform: 'linux', readFile: () => '' })
+assert.equal(decided.platform, 'wayland')
+fs.writeFileSync(path.join(profile, 'display-trial'), `wayland 999999 ${Math.floor(Date.now() / 1000)}\n`)
+const left = mode.decideDisplayMode({ env: HYPR, argv: ['x'], dir: profile, platform: 'linux', readFile: () => '', alive: () => false })
+assert.equal(left.platform, 'x11', 'a left-behind trial falls back')
+assert.equal(left.trialFailed, true)
+
+// main.cjs side: when a restart is needed and with which flags
+const fakeApp = { getPath: () => profile }
+const bare = preflight.configureLinuxDisplay(fakeApp, { ...HYPR }, ['/electron', '/app', '--flag'], { dir: scratch, readFile: () => '' })
+if (process.platform === 'linux') {
+  assert.equal(bare.platform, 'wayland')
+  assert.equal(bare.effective, 'wayland', 'a bare start on a Wayland session lands on Wayland by Chromium default')
+  assert.equal(bare.relaunch, false)
+  const sway = preflight.configureLinuxDisplay(fakeApp, { WAYLAND_DISPLAY: 'w', XDG_CURRENT_DESKTOP: 'sway' }, ['/electron', '/app'], { dir: scratch, readFile: () => '' })
+  assert.equal(sway.platform, 'x11')
+  assert.equal(sway.relaunch, true, 'started without the launcher on Wayland but X11 is wanted: one restart')
+  assert.deepEqual(sway.relaunchArgs, ['/app', '--ozone-platform=x11', '--ozone-platform-hint=x11'])
+  const applied = preflight.configureLinuxDisplay(fakeApp, { WAYLAND_DISPLAY: 'w', XDG_CURRENT_DESKTOP: 'sway', FANOTES_DISPLAY_APPLIED: '1', ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, ['/electron', '/app', '--ozone-platform=x11'], { dir: scratch, readFile: () => '' })
+  assert.equal(applied.relaunch, false, 'the launcher already did it: never a restart loop')
+  assert.deepEqual(preflight.relaunchArgsFor('wayland', ['/e', '/app', '--ozone-platform=x11', '--ozone-platform-hint=x11', '--x']), ['/app', '--x', '--ozone-platform=wayland', '--ozone-platform-hint=wayland'])
+  const explicit = preflight.configureLinuxDisplay(fakeApp, { ...HYPR }, ['/electron', '/app', '--ozone-platform=x11'], { dir: scratch, readFile: () => '' })
+  assert.equal(explicit.platform, 'x11')
+  assert.equal(explicit.relaunch, false, 'the person asked for it on the command line')
+}
+
+// ---- Hyprland scale: Lua configs and the running compositor ----------------------------------------------------------
+assert.equal(preflight.parseHyprlandBoolOption('{"option":"xwayland:force_zero_scaling","int":1,"set":true}'), true)
+assert.equal(preflight.parseHyprlandBoolOption('{"option":"xwayland:force_zero_scaling","int":0,"set":false}'), false)
+assert.equal(preflight.parseHyprlandBoolOption('{"bool":true}'), true)
+assert.equal(preflight.parseHyprlandBoolOption('{"custom":"true"}'), true)
+assert.equal(preflight.parseHyprlandBoolOption('error'), null)
+assert.equal(preflight.parseHyprlandBoolOption('[]'), null)
+assert.equal(preflight.readHyprlandZeroScalingLive({}, () => '{"int":1}'), null, 'no Hyprland session: not asked')
+assert.equal(preflight.readHyprlandZeroScalingLive({ HYPRLAND_INSTANCE_SIGNATURE: 's' }, (_env, option) => (option === 'xwayland:force_zero_scaling' ? '{"int":1}' : 'x')), true)
+assert.equal(preflight.readHyprlandZeroScalingLive({ HYPRLAND_INSTANCE_SIGNATURE: 's' }, () => { throw new Error('no hyprctl') }), null)
+const hyprDir = path.join(scratch, 'xdg', 'hypr')
+fs.mkdirSync(hyprDir, { recursive: true })
+const luaEnv = { HOME: scratch, XDG_CONFIG_HOME: path.join(scratch, 'xdg') }
+fs.writeFileSync(path.join(hyprDir, 'hyprland.lua'), '-- force_zero_scaling = true (a comment)\nhl.config({ xwayland = { force_zero_scaling = true } })\n')
+assert.equal(preflight.readHyprlandForceZeroScaling(luaEnv), true, 'Hyprland 0.55+ reads hyprland.lua')
+fs.writeFileSync(path.join(hyprDir, 'hyprland.lua'), '--[[ force_zero_scaling = true ]]\nhl.config({ xwayland = { force_zero_scaling = false } })\n')
+assert.equal(preflight.readHyprlandForceZeroScaling(luaEnv), false)
+fs.writeFileSync(path.join(hyprDir, 'hyprland.conf'), 'force_zero_scaling = true\n')
+assert.equal(preflight.readHyprlandForceZeroScaling(luaEnv), false, 'hyprland.lua wins over a leftover hyprland.conf')
+fs.writeFileSync(path.join(hyprDir, 'hyprland.lua'), 'require("xwayland")\n')
+fs.writeFileSync(path.join(hyprDir, 'xwayland.lua'), 'hl.config({ xwayland = { force_zero_scaling = true } })\n')
+assert.equal(preflight.readHyprlandForceZeroScaling(luaEnv), true, 'a local Lua module is followed')
+fs.writeFileSync(path.join(hyprDir, 'hyprland.lua'), 'require("../../../etc/outside")\n')
+assert.equal(preflight.readHyprlandForceZeroScaling(luaEnv), false, 'a module outside the config folder is not read')
+// Native Wayland needs none of it
+const wayCommandLine = { appendSwitch() { throw new Error('no switch expected') }, getSwitchValue: () => '', hasSwitch: () => false }
+if (process.platform === 'linux') {
+  const wayResult = preflight.configureLinuxInputPlatform({ commandLine: wayCommandLine }, HYPR, () => { throw new Error('hyprctl must not run') }, { displayPlatform: 'wayland' })
+  assert.equal(wayResult.ozone, 'wayland')
+  assert.equal(wayResult.scaleFactor, null, 'Chromium scales through fractional-scale itself')
+}
+
+// ---- the bash launcher, run for real ----------------------------------------------------------------------------------
+const bin = path.join(scratch, 'fanotes-bin')
+// Stands in for Electron: prints its arguments and, per FAKE_*, confirms (removes the trial), crashes or exits.
+fs.writeFileSync(bin, `#!/bin/bash
+echo "$* | hint=\${ELECTRON_OZONE_PLATFORM_HINT:-} applied=\${FANOTES_DISPLAY_APPLIED:-}" >> "$LOG"
+dir="\${FANOTES_CONFIG_DIR}"
+if [[ " $* " == *" --ozone-platform=wayland "* ]]; then
+  case "\${FAKE_WAYLAND:-ok}" in
+    ok) rm -f "$dir/display-trial" ;;
+    abort) exit 134 ;;
+    fail) exit 1 ;;
+    sigterm) exit 143 ;;
+    never) exit 0 ;;
+  esac
+fi
+exit 0
+`, { mode: 0o755 })
+const launcher = path.join(scratch, 'launcher.sh')
+fs.writeFileSync(launcher, preflight.linuxPackageLauncher(JSON.stringify(bin)), { mode: 0o755 })
+const procRoot = path.join(scratch, 'procroot')
+fs.mkdirSync(path.join(procRoot, 'bus', 'input'), { recursive: true })
+const run = (env, args = [], { pen = false, wait = false } = {}) => {
+  const dir = path.join(scratch, `cfg-${run.count += 1}`)
+  const stateDir = env.STATE_DIR ?? dir
+  fs.writeFileSync(path.join(procRoot, 'bus', 'input', 'devices'), pen ? 'N: Name="Wacom Intuos Pro M Pen"\n' : 'N: Name="Power Button"\n')
+  const log = path.join(scratch, `log-${run.count}`)
+  const { STATE_DIR: _ignored, ...rest } = env
+  const done = spawnSync('bash', [launcher, ...args], {
+    env: { PATH: process.env.PATH, HOME: scratch, FANOTES_CONFIG_DIR: stateDir, FANOTES_PROC_ROOT: procRoot, LOG: log, ...rest },
+    encoding: 'utf8',
+    timeout: 20_000,
+  })
+  const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []
+  return { status: done.status, stderr: done.stderr, lines, stateDir }
+}
+run.count = 0
+// The launcher reads /proc through FANOTES_PROC_ROOT only for the sandbox check; the pen list uses it too.
+const pick = (env, opts) => run({ ...env }, ['a.fanote'], opts)
+
+let r = pick({})
+assert.equal(r.status, 0, r.stderr)
+assert.deepEqual(r.lines, ['--ozone-platform=x11 --ozone-platform-hint=x11 a.fanote | hint=x11 applied=1'], 'no Wayland display: X11 with the flags and the applied marker')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', XDG_CURRENT_DESKTOP: 'GNOME' })
+assert.match(r.lines[0], /^--ozone-platform=x11/u, 'GNOME stays on X11')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' })
+assert.match(r.lines[0], /^--ozone-platform=wayland --ozone-platform-hint=wayland a\.fanote \| hint=wayland applied=1$/u, 'Hyprland without a pen: Wayland')
+assert.equal(r.status, 0)
+assert.equal(fs.existsSync(path.join(r.stateDir, 'display-trial')), false, 'a confirmed start leaves no trial')
+assert.equal(fs.existsSync(path.join(r.stateDir, 'display-failed')), false)
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }, { pen: true })
+assert.match(r.lines[0], /^--ozone-platform=x11/u, 'Hyprland with a pen: X11 until pen input on Wayland is confirmed')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FANOTES_OZONE_PLATFORM: 'wayland' }, { pen: true })
+assert.match(r.lines[0], /^--ozone-platform=wayland/u, 'FANOTES_OZONE_PLATFORM=wayland on a pen laptop')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FANOTES_OZONE_PLATFORM: 'x11' })
+assert.match(r.lines[0], /^--ozone-platform=x11/u)
+// the setting file, read by bash like by JS
+const setting = path.join(scratch, 'cfg-setting')
+fs.mkdirSync(setting)
+fs.writeFileSync(path.join(setting, 'display-mode'), 'wayland\n')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', STATE_DIR: setting }, { pen: true })
+assert.match(r.lines[0], /^--ozone-platform=wayland/u, 'the setting wins over auto')
+fs.writeFileSync(path.join(setting, 'display-mode'), 'x11\n')
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: setting })
+assert.match(r.lines[0], /^--ozone-platform=x11/u)
+// command line and headless pass through untouched
+r = run({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }, ['--ozone-platform=x11', 'b'])
+assert.deepEqual(r.lines, ['--ozone-platform=x11 b | hint= applied='], 'the person\'s own flag is passed on as it is')
+r = run({ WAYLAND_DISPLAY: 'wayland-1' }, ['--background-update', '--ozone-platform=headless'])
+assert.deepEqual(r.lines, ['--background-update --ozone-platform=headless | hint= applied='], 'the background update stays headless')
+
+// A native Wayland start that dies returns to X11 by itself and remembers it
+for (const [fake, code] of [['abort', 134], ['fail', 1]]) {
+  r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: fake })
+  assert.equal(r.status, 0, `${fake}: the person gets a running app, not an error (${r.stderr})`)
+  assert.equal(r.lines.length, 2, `${fake}: tried Wayland, then X11`)
+  assert.match(r.lines[0], /^--ozone-platform=wayland/u)
+  assert.match(r.lines[1], /^--ozone-platform=x11 --ozone-platform-hint=x11 a\.fanote \| hint=x11 applied=1$/u)
+  assert.match(r.stderr, new RegExp(`exit ${code}`, 'u'))
+  assert.match(fs.readFileSync(path.join(r.stateDir, 'display-failed'), 'utf8'), /^1 \d+\n?$/u)
+  assert.equal(fs.existsSync(path.join(r.stateDir, 'display-trial')), false)
+  // the next start goes straight to X11 and leaves the marker alone
+  const next = run({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: r.stateDir }, ['a.fanote'])
+  assert.deepEqual(next.lines.length, 1)
+  assert.match(next.lines[0], /^--ozone-platform=x11/u)
+  // FANOTES_OZONE_PLATFORM=wayland tries again (and falls back again when it still fails)
+  const retry = run({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: r.stateDir, FANOTES_OZONE_PLATFORM: 'wayland', FAKE_WAYLAND: fake }, ['a.fanote'])
+  assert.equal(retry.lines.length, 2)
+}
+// A user who ends the app before its window (SIGTERM) is no failure; neither is a normal exit
+for (const fake of ['sigterm', 'never']) {
+  r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: fake })
+  assert.equal(r.lines.length, 1, `${fake}: no retry`)
+  assert.equal(fs.existsSync(path.join(r.stateDir, 'display-failed')), false, `${fake}: not remembered as a failure`)
+  assert.equal(fs.existsSync(path.join(r.stateDir, 'display-trial')), false)
+}
+// A trial left by a dead process (the launcher was killed) is a failure of the previous start
+const stale = path.join(scratch, 'cfg-stale')
+fs.mkdirSync(stale)
+fs.writeFileSync(path.join(stale, 'display-trial'), `wayland 2147483000 ${Math.floor(Date.now() / 1000)}\n`)
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: stale })
+assert.match(r.lines[0], /^--ozone-platform=x11/u)
+assert.equal(fs.existsSync(path.join(stale, 'display-failed')), true)
+// A running start (a second window being opened) is left alone
+const running = path.join(scratch, 'cfg-running')
+fs.mkdirSync(running)
+fs.writeFileSync(path.join(running, 'display-trial'), `wayland ${process.pid} ${Math.floor(Date.now() / 1000)}\n`)
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: running })
+assert.match(r.lines[0], /^--ozone-platform=wayland/u)
+assert.equal(fs.existsSync(path.join(running, 'display-failed')), false)
+// An unwritable profile never blocks a start
+r = pick({ WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', STATE_DIR: '/proc/nonexistent/FaNotes' })
+assert.equal(r.status, 0, r.stderr)
+assert.ok(r.lines.length >= 1)
+// No arguments under `set -u`
+r = run({ WAYLAND_DISPLAY: 'wayland-1' }, [])
+assert.equal(r.status, 0, r.stderr)
+
+// ---- shipped files -----------------------------------------------------------------------------------------------------
+const generated = spawnSync('node', [path.join(root, 'scripts', 'gen-linux-launcher.cjs'), '--check'], { encoding: 'utf8' })
+assert.equal(generated.status, 0, generated.stderr)
+const desktop = fs.readFileSync(path.join(root, 'packaging', 'fanotes.desktop'), 'utf8')
+assert.match(desktop, /^Exec=fanotes %U$/mu, 'the desktop entry leaves the choice to the launcher')
+assert.doesNotMatch(fs.readFileSync(path.join(root, 'electron', 'protocol-handler.cjs'), 'utf8'), /--ozone-platform/u)
+assert.match(fs.readFileSync(path.join(root, 'packaging', 'PKGBUILD'), 'utf8'), /^_install_root='fanotes'$/mu, 'the generated launcher starts /opt/fanotes/fanotes')
+const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
+assert.match(mainSource, /confirmWaylandStart\(\)/u)
+assert.match(mainSource, /startWaylandTrial\(\)/u)
+assert.ok(fs.existsSync(path.join(root, 'docs', 'HYPRLAND.md')), 'docs/HYPRLAND.md describes the support')
+
+console.log('Display mode: decision table, state files, launcher fallback and Hyprland scale checks passed.')

@@ -4,6 +4,7 @@ const childProcess = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const displayMode = require('./display-mode.cjs')
 
 const SINGLETON_NAMES = Object.freeze(['SingletonCookie', 'SingletonSocket', 'SingletonLock'])
 const VULKAN_FEATURES = Object.freeze(['Vulkan', 'DefaultANGLEVulkan', 'VulkanFromANGLE'])
@@ -122,13 +123,106 @@ function readHyprlandForceZeroScaling(environment = process.env, readFile = fs.r
   // Hyprland itself looks in $XDG_CONFIG_HOME/hypr first and falls back to ~/.config.
   const xdg = typeof environment.XDG_CONFIG_HOME === 'string' && path.isAbsolute(environment.XDG_CONFIG_HOME) ? environment.XDG_CONFIG_HOME : ''
   const configRoot = xdg || (home ? path.join(home, '.config') : '')
+  // Hyprland 0.55+ prefers hyprland.lua over hyprland.conf when both exist.
   const roots = configured
     ? [configured]
-    : (configRoot ? [path.join(configRoot, 'hypr', 'hyprland.conf')] : [])
+    : (configRoot ? [path.join(configRoot, 'hypr', 'hyprland.lua'), path.join(configRoot, 'hypr', 'hyprland.conf')] : [])
   for (const file of roots) {
+    if (/\.lua$/iu.test(file)) {
+      const lua = scanLuaForceZeroScaling(file, readFile, new Set())
+      if (lua !== null) return lua
+      // An existing hyprland.lua is the config; a leftover hyprland.conf next to it is not read.
+      try { if (fs.statSync(file).isFile()) return false } catch { /* no Lua config: the .conf follows */ }
+      continue
+    }
     if (scanHyprlandForceZeroScaling(file, environment, readFile, new Set())) return true
   }
   return false
+}
+
+/**
+ * Scans a Hyprland Lua config (hyprland.lua, Hyprland 0.55+) for `force_zero_scaling = <bool>`. Lua is never run: the text
+ * is only searched, `--` comments are dropped, and local modules named in `require("name")` are followed (same folder).
+ */
+function scanLuaForceZeroScaling(filePath, readFile, visited, depth = 0) {
+  const resolved = path.resolve(filePath)
+  if (visited.has(resolved) || visited.size >= HYPRLAND_MAX_FILES || depth > 4) return null
+  visited.add(resolved)
+  let text
+  try {
+    const info = fs.statSync(resolved)
+    if (!info.isFile() || info.size <= 0 || info.size > HYPRLAND_MAX_BYTES) return null
+    text = String(readFile(resolved, 'utf8'))
+  } catch {
+    return null
+  }
+  const stripped = text.replace(/--\[(=*)\[[\s\S]*?\]\1\]/gu, '').replace(/--[^\n]*/gu, '')
+  let last = null
+  const fromDir = path.dirname(resolved)
+  const pattern = /force_zero_scaling\s*=\s*(true|false)\b|\brequire\s*\(?\s*["']([\w.\-/]+)["']/gu
+  for (const match of stripped.matchAll(pattern)) {
+    if (match[1]) {
+      last = match[1] === 'true'
+      continue
+    }
+    const name = match[2].replace(/\./gu, '/')
+    for (const candidate of [`${name}.lua`, path.join(name, 'init.lua')]) {
+      const target = path.resolve(fromDir, candidate)
+      if (!target.startsWith(`${fromDir}${path.sep}`) && target !== fromDir) continue
+      const nested = scanLuaForceZeroScaling(target, readFile, visited, depth + 1)
+      if (nested !== null) { last = nested; break }
+    }
+  }
+  return last
+}
+
+/** `hyprctl -j getoption xwayland:force_zero_scaling` -> true / false / null. Hyprland prints the value as int, bool or text. */
+function parseHyprlandBoolOption(output) {
+  let value
+  try {
+    value = JSON.parse(String(output ?? ''))
+  } catch {
+    return null
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  if (typeof value.int === 'number' && Number.isFinite(value.int)) return value.int !== 0
+  if (typeof value.bool === 'boolean') return value.bool
+  if (typeof value.custom === 'string') return HYPRLAND_TRUE_WORDS.has(value.custom.trim().toLocaleLowerCase('en-US'))
+  return null
+}
+
+function runHyprctlGetoption(environment, option) {
+  return childProcess.execFileSync('hyprctl', ['-j', 'getoption', option], {
+    encoding: 'utf8',
+    timeout: HYPRCTL_TIMEOUT_MS,
+    env: environment,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+}
+
+function runHyprctlGetoptionAsync(environment, option) {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile('hyprctl', ['-j', 'getoption', option], {
+      encoding: 'utf8',
+      timeout: HYPRCTL_TIMEOUT_MS,
+      env: environment,
+      windowsHide: true,
+    }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+  })
+}
+
+/**
+ * Asks the running Hyprland. This is the only answer that is right for every config format (hyprland.lua, hyprland.conf,
+ * includes, `hyprctl keyword` at run time); null when there is no Hyprland session or hyprctl does not answer.
+ */
+function readHyprlandZeroScalingLive(environment = process.env, run = runHyprctlGetoption) {
+  if (!environment.HYPRLAND_INSTANCE_SIGNATURE) return null
+  try {
+    return parseHyprlandBoolOption(run(environment, 'xwayland:force_zero_scaling'))
+  } catch {
+    return null
+  }
 }
 
 function linuxWindowFrameOptions() {
@@ -139,22 +233,18 @@ function linuxWindowFrameOptions() {
   })
 }
 
-function linuxOzoneLaunchPlan() {
-  return {
-    platform: 'x11',
-    env: Object.freeze({ ELECTRON_OZONE_PLATFORM_HINT: 'x11' }),
-    argv: Object.freeze(['--ozone-platform=x11', '--ozone-platform-hint=x11']),
-  }
+function linuxOzoneLaunchPlan(platform = 'x11') {
+  return displayMode.displayLaunchPlan(platform)
 }
 
+/** The Exec line of the desktop entry: the launcher decides X11 or Wayland, so no Ozone flags here. */
 function linuxOzoneDesktopExec(binary = 'fanotes') {
-  return `${binary} ${linuxOzoneLaunchPlan().argv.join(' ')}`
+  return binary
 }
 
+/** The display-mode part of the launcher (bash): decision, native Wayland trial and the fall back to X11. */
 function linuxOzoneAppRunExecLine(binaryExpression) {
-  const plan = linuxOzoneLaunchPlan()
-  const exports = Object.entries(plan.env).map(([name, value]) => `export ${name}=${value}`).join('\n')
-  return `${exports}\nexec ${binaryExpression} ${plan.argv.join(' ')} \${extra_args[@]+"\${extra_args[@]}"} "$@"`
+  return displayMode.launcherScript(binaryExpression)
 }
 
 /**
@@ -163,8 +253,7 @@ function linuxOzoneAppRunExecLine(binaryExpression) {
  *    chrome-sandbox, so Chromium may abort with "No usable sandbox". When that restriction is detected, the reason and
  *    the one-line fix go to stderr (and a desktop notification when notify-send exists) before the normal start.
  *    FANOTES_ALLOW_NO_SANDBOX=1 is an explicit, user-chosen opt-in to --no-sandbox; it is never set by FaNotes itself.
- *  - FANOTES_OZONE_PLATFORM=wayland starts natively on Wayland (sharp on fractional scaling) for users who want it;
- *    the default stays X11 because pen input and the Hyprland scale handling are verified there.
+ * The X11 / native Wayland choice follows in linuxOzoneAppRunExecLine (electron/display-mode.cjs).
  */
 function linuxAppRunPreamble(binaryExpression) {
   const script = `fanotes_userns_restricted() {
@@ -185,30 +274,71 @@ if fanotes_userns_restricted; then
     echo "$note" >&2
     if command -v notify-send >/dev/null 2>&1; then notify-send "FaNotes" "$note" >/dev/null 2>&1 || true; fi
   fi
-fi
-if [[ "\${FANOTES_OZONE_PLATFORM:-}" == wayland && -n "\${WAYLAND_DISPLAY:-}" ]]; then
-  export ELECTRON_OZONE_PLATFORM_HINT=wayland
-  exec ${binaryExpression} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@"
 fi`
   return script
 }
 
-function applyLinuxOzoneLaunchEnvironment(environment = process.env, argv = process.argv) {
-  if (process.platform !== 'linux') {
-    return { ozone: null, environment, argv }
+/** The whole /usr/bin/fanotes of the Arch package (packaging/fanotes-launcher.sh is this text). */
+function linuxPackageLauncher(binaryExpression) {
+  return `#!/bin/bash
+set -euo pipefail
+extra_args=()
+${linuxOzoneAppRunExecLine(binaryExpression)}
+`
+}
+
+/**
+ * The display system this process runs on, from its own command line and environment: the launcher's flags, else the
+ * hint, else what Chromium's automatic choice does (Wayland whenever a Wayland display is set).
+ */
+function effectiveDisplayPlatform(environment = process.env, argv = process.argv) {
+  const cli = displayMode.cliPlatform(argv)
+  if (cli === 'x11' || cli === 'wayland' || cli === 'headless') return cli
+  const hint = String(environment.ELECTRON_OZONE_PLATFORM_HINT ?? '').toLocaleLowerCase('en-US')
+  if (environment.FANOTES_DISPLAY_APPLIED === '1' && (hint === 'x11' || hint === 'wayland')) return hint
+  return environment.WAYLAND_DISPLAY ? 'wayland' : 'x11'
+}
+
+/** Command line for a restart on `platform`: the old Ozone flags are replaced, everything else is kept. */
+function relaunchArgsFor(platform, argv = process.argv) {
+  const kept = argv.slice(1).filter((item) => !(typeof item === 'string' && /^--ozone-platform(-hint)?=/u.test(item)))
+  return [...kept, ...displayMode.displayLaunchPlan(platform).argv]
+}
+
+/**
+ * Decides X11 or native Wayland for this start (electron/display-mode.cjs) and, when the process was started without
+ * the launcher on the other one, says that it must restart once with the right flags (Chromium cannot switch in place).
+ * Never throws; `dir` is the user-data directory that holds the display-* state files.
+ */
+function configureLinuxDisplay(electronApp, environment = process.env, argv = process.argv, options = {}) {
+  if (process.platform !== 'linux') return { platform: null, effective: null, relaunch: false, relaunchArgs: [], reason: 'not-linux' }
+  let dir = options.dir ?? null
+  if (!dir) {
+    try { dir = electronApp.getPath('userData') } catch { dir = null }
   }
-  const plan = linuxOzoneLaunchPlan()
-  for (const [name, value] of Object.entries(plan.env)) environment[name] = value
-  for (const flag of plan.argv) {
-    const separator = flag.indexOf('=')
-    const name = separator === -1 ? flag : flag.slice(0, separator)
-    const prefix = `${name}=`
-    const present = argv.some((item) => (
-      item === flag || item === name || (typeof item === 'string' && item.startsWith(prefix))
-    ))
-    if (!present) argv.push(flag)
+  let decision
+  try {
+    decision = displayMode.decideDisplayMode({ env: environment, argv, dir, platform: 'linux', readFile: options.readFile, alive: options.alive })
+  } catch {
+    decision = { platform: 'x11', source: 'error', reason: 'decision-failed', state: { preference: null, trial: null, failed: null }, trialFailed: false, penPresent: false }
   }
-  return { ozone: plan.platform, environment, argv }
+  const effective = effectiveDisplayPlatform(environment, argv)
+  const applied = environment.FANOTES_DISPLAY_APPLIED === '1'
+  const wanted = decision.platform === 'x11' || decision.platform === 'wayland' ? decision.platform : null
+  const relaunch = Boolean(wanted && !applied && effective !== wanted && effective !== 'headless')
+  // The launcher has already counted a left-behind trial as a failure; a start without it does so here.
+  if (dir && decision.trialFailed && !decision.state.failed) displayMode.markWaylandFailed(dir, process.versions.electron)
+  return {
+    platform: wanted ?? decision.platform,
+    effective,
+    relaunch,
+    relaunchArgs: relaunch && wanted ? relaunchArgsFor(wanted, argv) : [],
+    reason: decision.reason,
+    source: decision.source,
+    penPresent: decision.penPresent,
+    dir,
+    state: decision.state,
+  }
 }
 
 const DEVICE_SCALE_MIN = 0.5
@@ -285,9 +415,36 @@ function readCachedHyprlandScale(cacheFile) {
   }
 }
 
+function readCachedZeroScaling(cacheFile) {
+  if (typeof cacheFile !== 'string' || !cacheFile) return null
+  try {
+    const info = fs.lstatSync(cacheFile)
+    if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > 4096) return null
+    const value = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))?.zeroScaling
+    return typeof value === 'boolean' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Stores what is known (scale and/or force_zero_scaling) next to what is already cached. */
+function writeCachedHyprland(cacheFile, patch) {
+  if (typeof cacheFile !== 'string' || !cacheFile) return Promise.resolve(false)
+  let current = {}
+  try {
+    const info = fs.lstatSync(cacheFile)
+    if (info.isFile() && !info.isSymbolicLink() && info.size > 0 && info.size <= 4096) current = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) ?? {}
+  } catch { /* no cache yet */ }
+  const next = { scale: normalizeDeviceScale(current.scale) ?? undefined, zeroScaling: typeof current.zeroScaling === 'boolean' ? current.zeroScaling : undefined }
+  if (patch.scale !== undefined) { const scale = normalizeDeviceScale(patch.scale); if (scale) next.scale = scale }
+  if (typeof patch.zeroScaling === 'boolean') next.zeroScaling = patch.zeroScaling
+  if (next.scale === undefined && next.zeroScaling === undefined) return Promise.resolve(false)
+  return fs.promises.writeFile(cacheFile, `${JSON.stringify(next)}\n`, { mode: 0o600 }).then(() => true, () => false)
+}
+
 function writeCachedHyprlandScale(cacheFile, scale) {
-  if (typeof cacheFile !== 'string' || !cacheFile || !normalizeDeviceScale(scale)) return Promise.resolve(false)
-  return fs.promises.writeFile(cacheFile, `${JSON.stringify({ scale })}\n`, { mode: 0o600 }).then(() => true, () => false)
+  if (!normalizeDeviceScale(scale)) return Promise.resolve(false)
+  return writeCachedHyprland(cacheFile, { scale })
 }
 
 function readHyprlandMonitorScale(environment = process.env, run = runHyprctlMonitors) {
@@ -330,12 +487,25 @@ function configureLinuxInputPlatform(electronApp, environment = process.env, run
     return { ozone: null, scaleFactor: null, scaleSource: null, monitorScale: null, hyprlandZeroScaling: false }
   }
   const commandLine = electronApp.commandLine
+  // Native Wayland: Chromium scales through wp-fractional-scale and wp-viewporter by itself. No device scale switch,
+  // no force_zero_scaling, no hyprctl: nothing to ask and nothing to blur.
+  if (options.displayPlatform === 'wayland') {
+    return { ozone: 'wayland', scaleFactor: null, scaleSource: null, monitorScale: null, hyprlandZeroScaling: false, cacheFile: null }
+  }
   commandLine.appendSwitch('ozone-platform', 'x11')
   commandLine.appendSwitch('ozone-platform-hint', 'x11')
-  const hyprlandZeroScaling = readHyprlandForceZeroScaling(environment)
+  const cacheFile = options.cacheFile ?? hyprlandScaleCachePath(electronApp)
+  // force_zero_scaling: the config text (hyprland.conf and hyprland.lua) says yes quickly; otherwise the value cached by
+  // the last launch; on the very first launch the running Hyprland is asked once (hyprctl getoption), which also covers
+  // Lua modules and `hyprctl keyword`. refreshHyprlandMonitorScale re-checks it after `ready`.
+  const cachedZero = readCachedZeroScaling(cacheFile)
+  let hyprlandZeroScaling = readHyprlandForceZeroScaling(environment)
+  if (!hyprlandZeroScaling) {
+    if (cachedZero !== null) hyprlandZeroScaling = cachedZero
+    else hyprlandZeroScaling = readHyprlandZeroScalingLive(environment, options.runOption) === true
+  }
   // With a cache path the monitor scale is not asked at startup when a cached value exists: the
   // monitor query moves to `refreshHyprlandMonitorScale`, after `ready`.
-  const cacheFile = options.cacheFile ?? hyprlandScaleCachePath(electronApp)
   const cachedScale = readCachedHyprlandScale(cacheFile)
   const deferHyprctl = Boolean(cachedScale)
   let scaleFactor = null
@@ -361,7 +531,7 @@ function configureLinuxInputPlatform(electronApp, environment = process.env, run
   }
   // First launch (no cached scale) still asks hyprctl here, once: the switch cannot change later.
   if (scaleSource === 'hyprctl' && cacheFile) {
-    try { fs.writeFileSync(cacheFile, `${JSON.stringify({ scale: scaleFactor })}\n`, { mode: 0o600 }) } catch { /* best effort */ }
+    try { fs.writeFileSync(cacheFile, `${JSON.stringify({ scale: scaleFactor, zeroScaling: hyprlandZeroScaling })}\n`, { mode: 0o600 }) } catch { /* best effort */ }
   }
   return {
     ozone: 'x11',
@@ -378,7 +548,7 @@ function configureLinuxInputPlatform(electronApp, environment = process.env, run
  * monitor's scale (or null), refreshes the cache, and flags a cached scale that no longer matches.
  * The device scale switch cannot change at runtime, so a stale value applies from the next launch.
  */
-async function refreshHyprlandMonitorScale(startup, environment = process.env, run = runHyprctlMonitorsAsync) {
+async function refreshHyprlandMonitorScale(startup, environment = process.env, run = runHyprctlMonitorsAsync, runOption = runHyprctlGetoptionAsync) {
   if (!environment.HYPRLAND_INSTANCE_SIGNATURE) return { monitorScale: null, stale: false }
   let monitorScale = null
   try {
@@ -391,7 +561,16 @@ async function refreshHyprlandMonitorScale(startup, environment = process.env, r
     await writeCachedHyprlandScale(startup.cacheFile, monitorScale)
   }
   const stale = Boolean(startup?.hyprlandZeroScaling && startup.scaleSource === 'cache' && startup.scaleFactor !== monitorScale)
-  return { monitorScale, stale }
+  const result = { monitorScale, stale }
+  // force_zero_scaling toggled since the cache was written: the next start is right, this one is not.
+  try {
+    const live = parseHyprlandBoolOption(await runOption(environment, 'xwayland:force_zero_scaling'))
+    if (live !== null && startup?.cacheFile) {
+      if (readCachedZeroScaling(startup.cacheFile) !== live) await writeCachedHyprland(startup.cacheFile, { zeroScaling: live })
+      if (live !== Boolean(startup.hyprlandZeroScaling)) result.zeroScalingChanged = live
+    }
+  } catch { /* an old hyprctl without getoption: the config text decides */ }
+  return result
 }
 
 function configureLinuxGraphics(electronApp, environment = process.env) {
@@ -557,8 +736,11 @@ module.exports = {
   cleanupStaleSingletonLocks,
   configureDesktopGpu,
   configureLeanChromiumStartup,
-  applyLinuxOzoneLaunchEnvironment,
+  configureLinuxDisplay,
   configureLinuxGraphics,
+  effectiveDisplayPlatform,
+  linuxPackageLauncher,
+  relaunchArgsFor,
   configureLinuxInputPlatform,
   hyprlandFocusedMonitorScale,
   hyprlandScaleCachePath,
@@ -571,8 +753,11 @@ module.exports = {
   linuxOzoneLaunchPlan,
   linuxWindowFrameOptions,
   normalizeDeviceScale,
+  parseHyprlandBoolOption,
+  readCachedZeroScaling,
   readHyprlandForceZeroScaling,
   readHyprlandMonitorScale,
+  readHyprlandZeroScalingLive,
   readStartupResourceLimits,
   resolveLinuxDeviceScale,
 }
