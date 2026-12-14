@@ -262,17 +262,17 @@ try {
     requestAnimationFrame(tick)
   })
   const center = await toScreen([430, 520])
-  const path = Array.from({ length: 900 }, (_, k) => {
+  const loop = Array.from({ length: 900 }, (_, k) => {
     const a = k / 900 * Math.PI * 6
     const r = 90 + 25 * Math.sin(a * 2.3)
     return { x: center.x + r * Math.cos(a) * 1.6, y: center.y + r * Math.sin(a) * 0.9 }
   })
   const started = Date.now()
-  await hover(path[0])
-  await down(path[0])
-  for (const p of path.slice(1)) await move(p)
+  await hover(loop[0])
+  await down(loop[0])
+  for (const p of loop.slice(1)) await move(p)
   const drawMs = Date.now() - started
-  const lastP = path.at(-1)
+  const lastP = loop.at(-1)
   const trailBox = { x: Math.max(0, center.x - 260), y: Math.max(0, center.y - 140), width: 520, height: 280 }
   const tDraw = await analyse(await page.screenshot({ clip: trailBox }), 'red')
   await page.evaluate(() => { window.__frameRun = false })

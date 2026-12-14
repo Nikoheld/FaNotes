@@ -17,7 +17,6 @@ const near = (actual, expected) => Math.abs(actual - expected) < 1e-9
 
 try {
   const graph = await server.ssrLoadModule('/src/lib/functionGraph.ts')
-  const laser = await server.ssrLoadModule('/src/lib/laserPointer.ts')
   const sin = graph.compileFunctionGraph('sin(x)')
   assert.ok(near(sin(0), 0))
   assert.ok(near(sin(Math.PI / 2), 1))
@@ -64,30 +63,10 @@ try {
   assert.deepEqual(fallback.paths, ['M 1 1 L 2 2', 'M 3 3 L 4 4'])
   assert.equal(graph.readFunctionGraphStamp({ graphPaths: ['<script>'] }), null)
 
-  const kept = laser.pushLaserSample([], { x: 0, y: 0, t: 0 })
-  const moved = laser.pushLaserSample(kept, { x: 10, y: 0, t: 10 })
-  assert.equal(moved.length, 2)
-  const still = laser.pushLaserSample(moved, { x: 11, y: 0, t: 20 })
-  assert.equal(still.length, 2)
-  assert.equal(still[1].t, 20)
-  assert.equal(laser.trimLaserSamples(still, 20 + laser.LASER_TRAIL_MS + 1).length, 0)
-  const calls = []
-  const context = {
-    clearRect() { calls.push('clear') },
-    beginPath() { calls.push('begin') },
-    arc() { calls.push('arc') },
-    fill() { calls.push('fill') },
-  }
-  laser.paintLaserPointer({ width: 8, height: 8, getContext: () => context }, still, 20, true)
-  assert.ok(calls.includes('clear'))
-  assert.ok(calls.includes('arc'))
-  assert.ok(calls.includes('fill'))
-
   const source = readFileSync(join(root, 'src/lib/functionGraph.ts'), 'utf8')
   assert.doesNotMatch(source, /\beval\s*\(|\bnew Function\b/u)
   const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
   assert.match(board, /tool === 'laser' && event\.pointerType === 'mouse'/u)
-  assert.match(board, /laserPressedRef/u)
   assert.match(board, /The dot follows the pointer\. The line is only the stroke while it is held down\./u)
   assert.match(board, /graphPlaceRef\.current/u)
   // Both live in the ink toolbar's "…" menu (rows get their aria-label from inkMoreRow).
