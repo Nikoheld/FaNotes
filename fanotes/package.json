@@ -101,6 +101,8 @@
     "check:share-pdf-pages": "node scripts/check-share-pdf-pages.mjs",
     "check:share-poll-cost": "node scripts/check-share-poll-cost.mjs",
     "check:no-periodic-stalls": "node scripts/check-no-periodic-stalls.mjs",
+    "check:soak-long-session": "FANOTES_SOAK_QUICK=1 FANOTES_SOAK_ASSERT=1 node scripts/soak-long-session.mjs",
+    "soak:long-session": "node scripts/soak-long-session.mjs",
     "check:sync-stalls": "node scripts/check-sync-stalls.mjs",
     "check:sync-ink-stalls": "node scripts/check-sync-ink-stalls.mjs",
     "check:ink-sync-soon": "node scripts/check-ink-sync-soon.mjs",
