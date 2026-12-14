@@ -175,10 +175,10 @@ try {
   const closed = (pts) => [...pts, pts[0]]
   const arcPts = (cx, cy, r, a0, n = 8) => Array.from({ length: n + 1 }, (_, i) => [cx + r * Math.cos(a0 + i * Math.PI / 2 / n), cy + r * Math.sin(a0 + i * Math.PI / 2 / n)])
   const outlines = [
-    { name: 'triangle', at: [30, 40], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, 0], [S, S], [0, S]]) },
-    { name: 'star', at: [300, 40], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
-    { name: 'box', at: [30, 320], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
-    { name: 'wedge', at: [300, 360], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.4 * S, 0], [1.4 * S, 0.3 * S]]) },
+    { name: 'triangle', at: [30, 130], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, 0], [S, S], [0, S]]) },
+    { name: 'star', at: [300, 130], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
+    { name: 'box', at: [30, 400], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
+    { name: 'wedge', at: [300, 440], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.4 * S, 0], [1.4 * S, 0.3 * S]]) },
   ]
   const densify = (pts, step = 4) => {
     const out = []
