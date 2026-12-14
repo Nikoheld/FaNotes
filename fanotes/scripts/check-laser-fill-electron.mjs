@@ -30,6 +30,9 @@ const shots = process.env.LASERFILL_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const theme = process.env.LASERFILL_THEME || 'light'
 const part = process.env.LASERFILL_PART || 'all' // fill | laser | all
+const zoomList = (process.env.LASERFILL_ZOOMS || '1,0.5,2').split(',').map(Number)
+const shapeFilter = process.env.LASERFILL_SHAPES ? process.env.LASERFILL_SHAPES.split(',') : null
+const heldOnly = process.env.LASERFILL_ONLY === 'held'
 
 const at = '2026-12-01T00:00:00.000Z'
 const W = 900
@@ -198,7 +201,8 @@ try {
     if (await direct.count()) await direct.first().click()
     await sleep(300)
   }
-  for (const zoom of [1, 0.5, 2]) {
+  await page.evaluate(() => { window.__fillTraces = []; window.__fillTrace = (info) => window.__fillTraces.push(info) })
+  for (const zoom of zoomList) {
     await zoomTo(zoom)
     const reached = await zoomNow()
     await page.evaluate(() => document.querySelector('.unified-paper')?.scrollIntoView({ block: 'start', inline: 'start' }))
@@ -207,7 +211,7 @@ try {
     const origin = { x: Math.max(rect.x, 310) + 20, y: Math.max(rect.y, 140) + 20 }
     await usePen()
     await page.locator('.lw-colors > button[aria-label="Farbe #000000"]').first().click()
-    for (const shape of outlines) {
+    for (const shape of outlines.filter((o) => !shapeFilter || shapeFilter.includes(o.name))) {
       const list = densify(shape.pts).map((q) => ({ x: origin.x + shape.at[0] + q.x, y: origin.y + shape.at[1] + q.y }))
       await hover(list[0]); await down(list[0])
       for (const q of list.slice(1)) await move(q)
@@ -217,10 +221,11 @@ try {
     if (blue) await page.locator(`.lw-colors > button[aria-label="${blue}"]`).first().click()
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus())
     if (!await fillOn()) { await page.keyboard.press('f'); await sleep(300) }
-    for (const shape of outlines) {
+    for (const shape of outlines.filter((o) => !shapeFilter || shapeFilter.includes(o.name))) {
       const seed = { x: origin.x + shape.at[0] + shape.seed[0], y: origin.y + shape.at[1] + shape.seed[1] }
       await tap(seed)
       await sleep(400)
+      console.log('FILL trace', shape.name, JSON.stringify(await page.evaluate(() => window.__fillTraces.splice(0))), JSON.stringify(await page.evaluate(() => document.querySelector('[role="status"], .lw-notice, .notice')?.textContent ?? null)))
       const xs = shape.pts.map((q) => q[0]), ys = shape.pts.map((q) => q[1])
       const clip = { x: origin.x + shape.at[0] + Math.min(...xs) - 14, y: origin.y + shape.at[1] + Math.min(...ys) - 14, width: Math.max(...xs) - Math.min(...xs) + 28, height: Math.max(...ys) - Math.min(...ys) + 28 }
       const measured = await shotShape(shape.name, clip, shots && zoom === 1 ? `fill-${shape.name}` : '')
@@ -229,10 +234,10 @@ try {
     if (shots) fs.writeFileSync(path.join(shots, `fill-page-zoom${Math.round(reached * 100)}.png`), await page.screenshot())
     // Back to the empty page: 8 steps (4 outlines, 4 fills).
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus())
-    for (let n = 0; n < 8; n += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+    for (let n = 0; n < 2 * (shapeFilter?.length ?? 4); n += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
   }
   for (const row of fillRows) console.log('FILL', JSON.stringify(row))
-  check('all shapes were measured', fillRows.length === 12, String(fillRows.length))
+  check('all shapes were measured', fillRows.length === zoomList.length * (shapeFilter?.length ?? 4), String(fillRows.length))
   const worstSlit = Math.max(0, ...fillRows.map((row) => row.slit / Math.max(1, row.fill + row.slit)))
   const worstSpill = Math.max(0, ...fillRows.map((row) => row.spill))
   console.log('FILL worst slit share', worstSlit.toFixed(4), 'worst spill px', worstSpill)
@@ -263,12 +268,17 @@ try {
   const anchor = { x: 700, y: 800 }
   // Hover: a plain dot.
   const clip = { x: anchor.x - 30, y: anchor.y - 30, width: 60, height: 60 }
+  await page.evaluate(() => { window.__outs = []; for (const type of ['pointerout', 'pointerleave']) document.addEventListener(type, (e) => window.__outs.push({ type, rel: e.relatedTarget === null, t: Math.round(performance.now()), x: e.clientX, y: e.clientY, tag: e.target?.className?.toString?.().slice(0, 30) }), true) })
+  const dotState = () => page.evaluate(() => { const d = document.querySelector('.lw-laser-dot'); return d ? { opacity: getComputedStyle(d).opacity, transform: d.style.transform } : null })
   const emptyShot = await analyse(await page.screenshot({ clip }), 'red')
   await hover({ x: anchor.x - 6, y: anchor.y - 6 })
   await sleep(150)
   await hover(anchor)
+  console.log('LASER dot right after hover', JSON.stringify(await dotState()), 'over', await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className?.toString?.().slice(0, 60), [anchor.x, anchor.y]))
   await sleep(400)
+  console.log('LASER dot 400 ms later', JSON.stringify(await dotState()), 'outs', JSON.stringify(await page.evaluate(() => window.__outs.splice(0))))
   const hoverShot = await analyse(await page.screenshot({ clip }), 'red')
+  console.log('LASER dot after screenshot', JSON.stringify(await dotState()), 'outs', JSON.stringify(await page.evaluate(() => window.__outs.splice(0))))
   check('hovering shows a dot of the laser colour', hoverShot.red > emptyShot.red + 40, JSON.stringify({ emptyShot, hoverShot }))
   const dotInfo = await page.evaluate(() => { const d = document.querySelector('.lw-laser-dot'); if (!d) return null; const r = d.getBoundingClientRect(); return { w: r.width, h: r.height } })
   if (dotInfo) check('the dot has a fixed small size', dotInfo.w >= 12 && dotInfo.w <= 20, JSON.stringify(dotInfo))
@@ -279,6 +289,7 @@ try {
   console.log('LASER idle rAF calls in 1.5 s with the dot resting:', idle1 - idle0)
   check('no animation frames while the dot rests', idle1 - idle0 <= 2, String(idle1 - idle0))
 
+  if (heldOnly) { await heldPenCase(); await stop(app, browser); profile.dispose(); process.exit(reporter.failed() ? 1 : 0) }
   // A long fast stroke: three loops around words, 900 samples sent as fast as CDP takes them.
   await page.evaluate(() => {
     window.__frames = []
@@ -327,31 +338,38 @@ try {
   console.log('LASER idle rAF calls in 1.5 s after the fade:', afterFrames - settleFrames)
   check('no animation frames after the trail is gone', afterFrames - settleFrames <= 2, String(afterFrames - settleFrames))
 
-  // Draw, hold still for 1.6 s without lifting, go on: the line is still there and keeps growing.
-  {
+  // Draw, hold still for 1.6 s without lifting, go on: the line is still there (from its first sample) and keeps growing.
+  // Geometry: 20 samples of 5 px = a 100 px line. The bright core is 4.2 px wide with a 1.5 px white highlight in the middle,
+  // so the strictly red band is 2.7 px: about 270 red pixels for 100 px; the limit is 60 % of that, and the extent must reach
+  // the whole 100 px, which is what shows a missing start.
+  const heldPenCase = async () => {
     const a = { x: 600, y: 850 }
     const box = { x: 520, y: 800, width: 360, height: 160 }
-    await hover(a); await down(a)
-    for (let k = 1; k <= 20; k += 1) await move({ x: a.x + k * 5, y: a.y })
-    await sleep(1600)
-    // Read the trail layer itself: a screenshot while the pen is down can blur the window, which ends the stroke.
     const layerRed = () => page.evaluate((b) => {
-      const c = document.querySelector('.lw-laser-layer'); if (!c) return 0
+      const c = document.querySelector('.lw-laser-layer'); if (!c) return { n: 0, x0: 0, x1: 0 }
       const ratio = c.width / c.clientWidth
       const px = c.getContext('2d').getImageData(Math.round(b.x * ratio), Math.round(b.y * ratio), Math.round(b.width * ratio), Math.round(b.height * ratio)).data
-      let n = 0
-      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200 && px[i] > 200 && px[i + 1] < 120) n += 1
-      return n
+      const w = Math.round(b.width * ratio)
+      let n = 0, x0 = 1e9, x1 = -1
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200 && px[i] > 200 && px[i + 1] < 120) { n += 1; const x = (i / 4) % w; if (x < x0) x0 = x; if (x > x1) x1 = x }
+      return { n, x0: x0 / ratio, x1: x1 / ratio }
     }, box)
+    await hover(a); await down(a)
+    for (let k = 1; k <= 20; k += 1) await move({ x: a.x + k * 5, y: a.y })
+    const fresh = await layerRed()
+    await sleep(1600)
     const held = await layerRed()
     for (let k = 1; k <= 20; k += 1) await move({ x: a.x + 100 + k * 5, y: a.y + 20 })
     await sleep(100)
     const grown = await layerRed()
     await up({ x: a.x + 200, y: a.y + 20 })
-    check('a held pen keeps its line while standing still for 1.6 s', held > 300, String(held))
-    check('and goes on drawing afterwards', grown > held * 1.3, `${held} -> ${grown}`)
+    console.log('LASER held pen', JSON.stringify({ fresh, held, grown }))
+    check('a held pen keeps its line while standing still for 1.6 s (red pixels, about 270 expected)', held.n >= 160, JSON.stringify(held))
+    check('the held line still reaches from its first sample to its last (100 px)', held.x1 - held.x0 >= 95, `${held.x0}..${held.x1}`)
+    check('and goes on drawing afterwards', grown.n > held.n * 1.5 && grown.x1 - grown.x0 >= 195, JSON.stringify(grown))
     await sleep(2800)
   }
+  if (!heldOnly) await heldPenCase()
   // The dot leaves with the pointer.
   await hover({ x: 700, y: 400 })
   await sleep(200)
