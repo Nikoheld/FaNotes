@@ -200,7 +200,7 @@ import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskA
 import { publishSectionPictures, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetPictureUnitPx } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
-import { inkStampExtent } from '../lib/inkStamp'
+import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
@@ -231,7 +231,9 @@ import {
 } from '../lib/inkNotice'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
-import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, snapInkAngle, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
+import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
+import { followPointerAngle, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
+import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
   bottomOfStrokes,
@@ -679,6 +681,36 @@ const sectionBandsSignature = (sections: readonly InkSection<InkStroke>[]) => se
   section.title,
   section.hidden ? section.hidden.strokes.length + section.hidden.sections.reduce((sum, child) => sum + (child.hidden?.strokes.length ?? 0), 0) : -1,
 ].join('\u0001')).join('\u0002')
+
+/**
+ * A run of turns of one selection. The ink is always turned from `base` (as it was before the first turn) about the same
+ * point, so the angle counts from the original orientation and 0 gives the original ink back. It lasts while the strokes
+ * are the very array the last turn left (any other edit, an undo or a new selection starts a new run).
+ */
+type InkTurnSession = {
+  strokes: readonly InkStroke[]
+  base: InkStroke[]
+  indexes: readonly number[]
+  pivotX: number
+  pivotY: number
+  shiftX: number
+  shiftY: number
+  total: number
+}
+
+/** The size readout of a resize drag, under the box: one percentage for an even scale, "x × y" for a stretch. Null clears it. */
+const showInkSize = (box: HTMLElement | null, resize: Pick<InkSelectResize, 'scaleX' | 'scaleY'> | null) => {
+  if (!box) return
+  const out = box.querySelector<HTMLElement>('.lw-selection-angle')
+  if (!resize) {
+    if ('sizing' in box.dataset) { delete box.dataset.sizing; if (out && !('turning' in box.dataset)) out.textContent = '' }
+    return
+  }
+  const x = Math.round(Math.abs(resize.scaleX) * 100)
+  const y = Math.round(Math.abs(resize.scaleY) * 100)
+  box.dataset.sizing = ''
+  if (out) out.textContent = x === y || Math.abs(Math.abs(resize.scaleX) - Math.abs(resize.scaleY)) < 0.005 ? `${x} %` : `${x} × ${y} %`
+}
 
 const measureInkWindow = (paper: HTMLElement, scroller: HTMLElement, rotation: number) => {
   const paperRect = paper.getBoundingClientRect()
@@ -2494,6 +2526,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pivotY: number
     startAngle: number
     turn: InkSelectRotation | null
+    /** Turning only: the turn of the ink from the session's original (what is committed), the angle it means and its detent. */
+    commitTurn: InkSelectRotation | null
+    session: InkTurnSession | null
+    angle: number
+    pointerAngle: number
+    rawAngle: number
+    held: number | null
+    detent: TurnDetent
+    /** Resizing only: the ink's own box (the resize works on it; `origin` is the padded box around it) and the factors that keep stamps in their limits. */
+    tight: SelectionRect
+    factors: { min: number; max: number }
     /** The selection box element, moved directly while dragging (no React render per frame). */
     box: HTMLElement | null
     /** 'pending' until the first real movement; 'proxy' moves a cached bitmap; 'live' rebuilds the strokes per frame (light pages). */
@@ -2510,6 +2553,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const selectionOriginRef = useRef<InkStroke[] | null>(null)
   const nudgeBurstRef = useRef(false)
   const nudgeBurstTimerRef = useRef(0)
+  const turnSessionRef = useRef<InkTurnSession | null>(null)
+  const lastTurnTapRef = useRef<{ t: number; x: number; y: number } | null>(null)
   const selectionMovedRef = useRef(false)
   const eraserAnchorRef = useRef<StrokePoint | null>(null)
   const [recognitionScope, setRecognitionScope] = useState<RecognitionScope>('page')
@@ -8849,7 +8894,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [forceEndActivePointer, inputActive, paperView, settings.viewZoomSpeed, zoomBy])
 
+  /**
+   * An undo or redo drops the selection, and with it the handle or grip the pen last touched (it holds the keyboard
+   * focus). Without a new owner the focus falls to the page and the next Ctrl+Z goes nowhere, so the board takes it back.
+   */
+  const keepBoardFocus = useCallback(() => {
+    const board = boardRef.current
+    if (!board || !board.contains(document.activeElement) || document.activeElement === board) return
+    window.setTimeout(() => {
+      const active = document.activeElement
+      if (!active || active === document.body) board.focus({ preventScroll: true })
+    }, 0)
+  }, [])
+
   const undo = useCallback(() => {
+    keepBoardFocus()
     if (pendingSolverTapRef.current) {
       window.clearTimeout(pendingSolverTapRef.current.timer)
       pendingSolverTapRef.current = null
@@ -8899,10 +8958,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, keepBoardFocus, scheduleRedraw, setDirty, updateHistoryState])
   undoNowRef.current = undo
 
   const redo = useCallback(() => {
+    keepBoardFocus()
     const next = redoRef.current.pop()
     if (!next) {
       setNotice({ kind: 'info', text: 'Nichts wiederherzustellen.' })
@@ -8944,7 +9004,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, setDirty, updateHistoryState])
+  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, keepBoardFocus, setDirty, updateHistoryState])
   redoNowRef.current = redo
 
   const clear = useCallback(() => {
@@ -9998,18 +10058,33 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null
   }, [inkExtentOf])
 
+  /** The run of turns the selection is in (a new one when the ink changed since the last turn). */
+  const inkTurnSessionFor = useCallback((indexes: readonly number[]): InkTurnSession | null => {
+    const current = turnSessionRef.current
+    if (current && current.strokes === strokesRef.current && current.indexes.length === indexes.length && current.indexes.every((value, at) => value === indexes[at])) return current
+    const pivot = inkTurnPivot(indexes)
+    if (!pivot) return null
+    const fresh: InkTurnSession = { strokes: strokesRef.current, base: strokesRef.current.slice(), indexes: indexes.slice(), pivotX: pivot.x, pivotY: pivot.y, shiftX: 0, shiftY: 0, total: 0 }
+    turnSessionRef.current = fresh
+    return fresh
+  }, [inkTurnPivot])
+
   /**
-   * Shows a turn on the selection box while the handle is dragged: the box turns with the ink and the angle reads
-   * upright in its middle. Null puts the box back (the caller then fits it around the turned ink).
+   * Shows a turn on the selection box while the handle is dragged: the box turns with the ink, the angle reads upright
+   * in its middle (filled when a detent holds it) and the dial of marks stays in the page's frame.
+   * Null puts the box back (the caller then fits it around the turned ink).
    */
-  const showInkTurn = useCallback((box: HTMLElement | null, turn: InkSelectRotation | null, origin: SelectionRect | null) => {
+  const showInkTurn = useCallback((box: HTMLElement | null, turn: InkSelectRotation | null, origin: SelectionRect | null, info?: { angle: number; detent: TurnDetent; held: number | null } | null) => {
     if (!box) return
     const angle = box.querySelector<HTMLElement>('.lw-selection-angle')
+    const dial = box.querySelector<HTMLElement>('.lw-selection-dial')
     if (!turn || !origin) {
       box.style.transform = ''
       box.style.transformOrigin = ''
       delete box.dataset.turning
+      delete box.dataset.detent
       if (angle) { angle.textContent = ''; angle.style.transform = '' }
+      if (dial) { dial.style.transform = ''; dial.querySelector('.is-on')?.classList.remove('is-on') }
       return
     }
     const overlay = pageOverlayRef.current
@@ -10018,18 +10093,41 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     box.style.transformOrigin = `${(turn.centerX - origin.x) / Math.max(1e-6, origin.width) * 100}% ${(turn.centerY - origin.y) / Math.max(1e-6, origin.height) * 100}%`
     box.style.transform = `translate(${turn.dx * width}px, ${turn.dy * height}px) rotate(${turn.degrees}deg)`
     box.dataset.turning = ''
+    if (info?.detent) box.dataset.detent = info.detent
+    else delete box.dataset.detent
     if (angle) {
-      angle.textContent = `${Math.round(turn.degrees)}°`
+      angle.textContent = `${shownTurnAngle(info?.angle ?? turn.degrees)}°`
       angle.style.transform = `translate(-50%, -50%) rotate(${-turn.degrees}deg)`
+    }
+    if (dial) {
+      dial.style.transform = `rotate(${-turn.degrees}deg)`
+      const held = info?.held ?? null
+      const on = held === null ? null : dial.querySelector<HTMLElement>(`[data-mark="${((Math.round(held / 15) % 24) + 24) % 24}"]`)
+      const was = dial.querySelector('.is-on')
+      if (was !== on) { was?.classList.remove('is-on'); on?.classList.add('is-on') }
     }
   }, [])
 
-  /** The turn for the pointer at (x, y) of a rotate drag; Shift snaps to 15 degrees. Keeps the last turn that fits the page. */
-  const inkTurnAt = (drag: NonNullable<typeof inkDragRef.current>, x: number, y: number, snap: boolean) => {
+  /**
+   * The turn for the pointer at (x, y) of a rotate drag. The pointer's angle is followed without wrapping and mapped to a
+   * whole-degree angle from the selection's original orientation (detents with hysteresis; Shift: 15 degree steps; Alt: free).
+   * Keeps the last turn that fits the page.
+   */
+  const inkTurnAt = (drag: NonNullable<typeof inkDragRef.current>, x: number, y: number, keys: { shift: boolean; alt: boolean }) => {
+    const session = drag.session
+    if (!session) return
     const aspect = inkPageAspect()
-    const raw = normalizeInkAngle(inkAngleAt(x, y, drag.pivotX, drag.pivotY, aspect) - drag.startAngle)
-    const degrees = snap ? snapInkAngle(raw) : raw
-    return planInkRotation(drag.base, selectedStrokeIndexesRef.current, drag.pivotX, drag.pivotY, degrees, aspect) ?? drag.turn
+    const pointer = inkAngleAt(x, y, drag.pivotX, drag.pivotY, aspect)
+    drag.rawAngle = followPointerAngle(drag.rawAngle, drag.pointerAngle, pointer)
+    drag.pointerAngle = pointer
+    const pick = pickTurnAngle(drag.rawAngle, drag.held, keys.alt ? 'free' : keys.shift ? 'steps' : 'detents')
+    drag.held = pick.held
+    const commit = planInkRotation(drag.base, selectedStrokeIndexesRef.current, session.pivotX, session.pivotY, pick.angle, aspect)
+    if (!commit) return
+    drag.commitTurn = commit
+    drag.angle = pick.angle
+    drag.detent = pick.detent
+    drag.turn = { centerX: drag.pivotX, centerY: drag.pivotY, degrees: pick.angle - session.total, dx: commit.dx - session.shiftX, dy: commit.dy - session.shiftY }
   }
 
   /** Puts the cached bitmap and the selection box where the pointer is (only once the page below is repainted). */
@@ -10039,7 +10137,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     let rect: SelectionRect = drag.origin
     if (drag.kind === 'rotate') {
       if (drag.turn) proxy.rotate(drag.turn.centerX, drag.turn.centerY, drag.turn.degrees, drag.turn.dx, drag.turn.dy)
-      showInkTurn(drag.box, drag.turn, drag.origin)
+      showInkTurn(drag.box, drag.turn, drag.origin, { angle: drag.angle, detent: drag.detent, held: drag.held })
       return
     }
     if (drag.kind === 'move') {
@@ -10047,8 +10145,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       proxy.translate(shift.dx, shift.dy)
       rect = { ...drag.origin, x: drag.origin.x + shift.dx, y: drag.origin.y + shift.dy }
     } else if (drag.applied) {
-      proxy.scale(drag.applied.anchorX, drag.applied.anchorY, drag.applied.scaleX, drag.applied.scaleY)
-      rect = drag.applied.rect
+      proxy.scale(drag.applied.anchorX, drag.applied.anchorY, drag.applied.scaleX, drag.applied.scaleY, drag.applied.even)
+      rect = padInkRect(drag.applied.rect)
+      showInkSize(drag.box, drag.applied)
     }
     const style = drag.box?.style
     if (style) {
@@ -10135,9 +10234,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const drag = inkDragRef.current
     if (!drag || drag.mode === 'proxy') return
     if (drag.kind === 'rotate') {
-      if (!drag.turn) return
-      commitTransformedInk(rotateInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, drag.turn, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)))
-      showInkTurn(drag.box, drag.turn, drag.origin)
+      if (!drag.turn || !drag.commitTurn) return
+      commitTransformedInk(rotateInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, drag.commitTurn, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)))
+      showInkTurn(drag.box, drag.turn, drag.origin, { angle: drag.angle, detent: drag.detent, held: drag.held })
       return
     }
     if (drag.kind === 'scale') {
@@ -10145,7 +10244,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!next) return
       drag.target = null
       commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, next))
-      setSelectionRect(next.rect)
+      setSelectionRect(padInkRect(next.rect))
+      showInkSize(drag.box, next)
       return
     }
     if (dx === 0 && dy === 0) return
@@ -10188,7 +10288,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     const hadProxy = dragProxyRef.current !== null || dragHideRef.current !== null
-    showInkTurn(inkDragRef.current?.box ?? null, null, null)
+    const aborted = inkDragRef.current?.box ?? null
+    if (aborted) delete aborted.dataset.dragging
+    showInkSize(aborted, null)
+    showInkTurn(aborted, null, null)
     inkDragRef.current = null
     dragHideRef.current = null
     dragProxyRef.current?.dispose()
@@ -10199,6 +10302,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!selectionRect) abortInkDrag()
   }, [selectionRect, abortInkDrag])
 
+  /** After a turn drag: the run goes on from the array the turn left, so the next turn counts from the same original. */
+  const keepInkTurnSession = useCallback((drag: NonNullable<typeof inkDragRef.current>) => {
+    const session = drag.session
+    if (!session || !drag.commitTurn) return
+    turnSessionRef.current = { ...session, strokes: strokesRef.current, total: drag.angle, shiftX: drag.commitTurn.dx, shiftY: drag.commitTurn.dy }
+  }, [])
+
   /** Ends a move or resize drag: the box shrinks back around the ink, so the next resize starts from the real edges. */
   const endInkDrag = useCallback((box: HTMLElement) => {
     const drag = inkDragRef.current
@@ -10208,6 +10318,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       proxy.freeze()
       inkDragRef.current = null
       box.style.cursor = ''
+      delete box.dataset.dragging
+      showInkSize(box, null)
       showInkTurn(box, null, null)
       const indexes = selectedStrokeIndexesRef.current
       dragHideRef.current = null
@@ -10217,8 +10329,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const shift = clampProxyShift(proxy.bounds, drag.shift.dx, drag.shift.dy)
         commitTransformedInk(moveInkSelection(strokesRef.current, indexes, shift.dx, shift.dy), true)
         rect = { ...drag.origin, x: clamp(drag.origin.x + shift.dx), y: clamp(drag.origin.y + shift.dy, 0, 8) }
-      } else if (drag.kind === 'rotate' && drag.turn) {
-        commitTransformedInk(rotateInkSelection(strokesRef.current, drag.base, indexes, drag.turn, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)), true)
+      } else if (drag.kind === 'rotate' && drag.turn && drag.commitTurn) {
+        commitTransformedInk(rotateInkSelection(strokesRef.current, drag.base, indexes, drag.commitTurn, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)), true)
+        keepInkTurnSession(drag)
         rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
       } else if (drag.kind === 'scale' && drag.applied) {
         commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, indexes, drag.applied), true)
@@ -10235,7 +10348,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     flushInkMove()
     inkDragRef.current = null
     box.style.cursor = ''
+    delete box.dataset.dragging
+    showInkSize(box, null)
     showInkTurn(box, null, null)
+    if (drag?.committed && drag.kind === 'rotate' && drag.commitTurn) keepInkTurnSession(drag)
     if (drag?.committed) {
       // The drag's frames only painted: save and re-index the finished ink once.
       bumpInkRevision()
@@ -10243,7 +10359,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (bounds) setSelectionRect(bounds)
     }
     fitPageToInk()
-  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, releaseInkDragProxy, scheduleRedraw, showInkTurn])
+  }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, keepInkTurnSession, releaseInkDragProxy, scheduleRedraw, showInkTurn])
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -10559,27 +10675,97 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [commitTransformedInk, penColor, pushInkUndo])
 
   /**
-   * Turns the selected ink by a quarter turn about its middle (90: clockwise; one undo step). The whole selection
-   * shifts back onto the page if the turn pushed it over an edge; one that cannot fit at all stays as it was.
+   * Turns the selected ink to `total` degrees clockwise from the orientation it had before its first turn (one undo
+   * step; `burst` joins key presses in quick succession into one step). 0 gives the original ink back exactly. The
+   * whole selection shifts back onto the page if the turn pushed it over an edge; one that cannot fit stays as it was.
    */
-  const rotateSelectedInk = useCallback((degrees: number) => {
+  const turnSelectedInkTo = useCallback((total: number, burst = false) => {
     const indexes = actionableSelection()
-    const pivot = indexes.length ? inkTurnPivot(indexes) : null
-    if (!pivot) return
+    const session = indexes.length ? inkTurnSessionFor(indexes) : null
+    if (!session) return
     const aspect = sourceHeightRef.current / Math.max(1, sourceWidthRef.current)
-    const turn = planInkRotation(strokesRef.current, indexes, pivot.x, pivot.y, degrees, aspect)
+    const angle = normalizeInkAngle(total)
+    const turn = planInkRotation(session.base, indexes, session.pivotX, session.pivotY, angle, aspect)
     if (!turn) {
       setNotice({ kind: 'info', text: 'Gedreht passt die Auswahl nicht auf die Seite.' })
       return
     }
-    pushInkUndo()
-    selectionOriginRef.current = null
-    selectionMovedRef.current = true
-    commitTransformedInk(rotateInkSelection(strokesRef.current, strokesRef.current, indexes, turn, aspect), true)
+    if (!burst || !selectionMovedRef.current || !nudgeBurstRef.current) {
+      pushInkUndo()
+      selectionOriginRef.current = null
+      selectionMovedRef.current = true
+    }
+    if (burst) {
+      nudgeBurstRef.current = true
+      window.clearTimeout(nudgeBurstTimerRef.current)
+      nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
+    }
+    commitTransformedInk(rotateInkSelection(strokesRef.current, session.base, indexes, turn, aspect), true)
+    turnSessionRef.current = { ...session, strokes: strokesRef.current, total: angle, shiftX: turn.dx, shiftY: turn.dy }
     const rect = boundsOfInkIndexes(strokesRef.current, indexes, inkExtentOf)
     if (rect) setSelectionRect(rect)
     fitPageToInk()
-  }, [commitTransformedInk, fitPageToInk, inkExtentOf, inkTurnPivot, pushInkUndo])
+  }, [commitTransformedInk, fitPageToInk, inkExtentOf, inkTurnSessionFor, pushInkUndo])
+
+  /** Turns the selected ink by `degrees` (90: a quarter turn clockwise) about the point it was first turned about. */
+  const rotateSelectedInk = useCallback((degrees: number, burst = false) => {
+    const indexes = actionableSelection()
+    const session = indexes.length ? inkTurnSessionFor(indexes) : null
+    if (session) turnSelectedInkTo(session.total + degrees, burst)
+  }, [inkTurnSessionFor, turnSelectedInkTo])
+
+  /** The selection box element: the floating bar next to it and the rotate handle's side follow it. */
+  const [selectionBox, setSelectionBox] = useState<HTMLElement | null>(null)
+  /** The typed angle while the handle's angle field is open (null: closed). */
+  const [angleEdit, setAngleEdit] = useState<string | null>(null)
+  useEffect(() => { if (!selectionRect) setAngleEdit(null) }, [selectionRect])
+
+  const openAngleEditor = () => {
+    const indexes = actionableSelection()
+    const session = indexes.length ? inkTurnSessionFor(indexes) : null
+    setAngleEdit(String(session ? shownTurnAngle(session.total) : 0))
+  }
+
+  /** Keys on the rotate handle: arrows turn by 1 degree (Shift: 15), Home gives the original orientation back, Enter types an angle. */
+  const turnHandleKey = (event: { key: string; shiftKey: boolean; preventDefault: () => void; stopPropagation: () => void }) => {
+    const step = event.shiftKey ? 15 : 1
+    if (event.key === 'ArrowRight' || event.key === 'ArrowUp') rotateSelectedInk(step, true)
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') rotateSelectedInk(-step, true)
+    else if (event.key === 'Home') turnSelectedInkTo(0)
+    else if (event.key === 'Enter' || event.key === 'F2') openAngleEditor()
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  const angleEditorKey = (event: { key: string; preventDefault: () => void; stopPropagation: () => void }) => {
+    event.stopPropagation()
+    if (event.key === 'Escape') { event.preventDefault(); setAngleEdit(null); keepBoardKeys() }
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    const value = Number(angleEdit)
+    setAngleEdit(null)
+    if (Number.isFinite(value)) turnSelectedInkTo(Math.round(value))
+    keepBoardKeys()
+  }
+
+  /** Lays the dial of marks around the pivot for a turn drag: marks every 15 degrees, fixed in the page's frame. */
+  const armInkTurnDial = (box: HTMLElement, session: InkTurnSession, origin: SelectionRect) => {
+    const overlay = pageOverlayRef.current
+    if (!overlay) return
+    const width = overlay.clientWidth
+    const height = overlay.clientHeight
+    const px = session.pivotX + session.shiftX
+    const py = session.pivotY + session.shiftY
+    let far = 0
+    for (const cx of [origin.x, origin.x + origin.width]) for (const cy of [origin.y, origin.y + origin.height]) far = Math.max(far, Math.hypot((cx - px) * width, (cy - py) * height))
+    const zoom = Math.max(0.05, viewZoomRef.current)
+    box.style.setProperty('--dial-r', `${Math.max(far + 34 / zoom, 76 / zoom)}px`)
+    const left = `${(px - origin.x) / Math.max(1e-6, origin.width) * 100}%`
+    const top = `${(py - origin.y) / Math.max(1e-6, origin.height) * 100}%`
+    for (const part of box.querySelectorAll<HTMLElement>('.lw-selection-dial, .lw-selection-axis')) { part.style.left = left; part.style.top = top }
+    box.querySelectorAll<HTMLElement>('.lw-selection-dial b').forEach((mark, index) => mark.style.setProperty('--a', `${index * 15 - session.total}deg`))
+  }
 
   /** After a click in the selection's action bar the board keeps the keys (Ctrl+Z, Ctrl+R, arrows), even if the bar goes. */
   const keepBoardKeys = () => requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
@@ -13264,6 +13450,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               {midpointHover && <i className="lw-midpoint-dot is-middle" aria-hidden="true" style={{ left: `${(midpointA.x + midpointHover.x) * 50}%`, top: `${(midpointA.y + midpointHover.y) * 50}%` }} />}
             </>}
             {selectionRect && <div
+              ref={setSelectionBox}
               className={`lw-selection-rect ${selectionMode ? 'is-selecting' : 'is-selected'} ${selectionPurpose === 'edit' && !selectionMode ? 'is-editable' : ''}`}
               style={{
                 left: `${selectionRect.x * 100}%`,
@@ -13283,10 +13470,27 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 if (!point) return
                 const grip = (event.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle
                 const rotating = Boolean((event.target as HTMLElement).closest('[data-rotate]'))
-                // A turn pivots about the middle of the selected ink.
-                const inkPivot = rotating ? inkTurnPivot(selectedStrokeIndexesRef.current) : null
-                const pivotX = inkPivot ? inkPivot.x : selectionRect.x + selectionRect.width / 2
-                const pivotY = inkPivot ? inkPivot.y : selectionRect.y + selectionRect.height / 2
+                if (rotating) {
+                  // Two quick taps on the handle open the angle field (the box holds the pointer, so no dblclick reaches the handle).
+                  const last = lastTurnTapRef.current
+                  const now = performance.now()
+                  if (last && now - last.t < 450 && Math.hypot(event.clientX - last.x, event.clientY - last.y) < 12) {
+                    lastTurnTapRef.current = null
+                    // After this press the browser focuses the handle; the field opens once that is done.
+                    window.setTimeout(openAngleEditor, 0)
+                    return
+                  }
+                  lastTurnTapRef.current = { t: now, x: event.clientX, y: event.clientY }
+                }
+                // A turn pivots about the middle the selected ink had when it was first turned (and moves with its shifts).
+                const session = rotating ? inkTurnSessionFor(selectedStrokeIndexesRef.current) : null
+                const pivotX = session ? session.pivotX + session.shiftX : selectionRect.x + selectionRect.width / 2
+                const pivotY = session ? session.pivotY + session.shiftY : selectionRect.y + selectionRect.height / 2
+                // A resize works on the ink's own box; the box on screen is that plus its padding, so the opposite corner of the ink stays put.
+                const tight = !rotating && isInkSelectHandle(grip)
+                  ? tightBoundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current, inkExtentOf)
+                  : null
+                const startAngle = rotating ? inkAngleAt(point.x, point.y, pivotX, pivotY, inkPageAspect()) : 0
                 if (rotating) event.currentTarget.style.cursor = 'grabbing'
                 inkDragRef.current = {
                   kind: rotating ? 'rotate' : isInkSelectHandle(grip) ? 'scale' : 'move',
@@ -13296,19 +13500,29 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   origin: selectionRect,
                   committed: false,
                   handle: isInkSelectHandle(grip) ? grip : 'se',
-                  base: strokesRef.current.slice(),
+                  base: session ? session.base : strokesRef.current.slice(),
                   target: null,
                   shift: { dx: 0, dy: 0 },
                   applied: null,
                   pivotX,
                   pivotY,
-                  startAngle: rotating ? inkAngleAt(point.x, point.y, pivotX, pivotY, inkPageAspect()) : 0,
+                  startAngle,
                   turn: null,
+                  commitTurn: null,
+                  session,
+                  angle: session?.total ?? 0,
+                  pointerAngle: startAngle,
+                  rawAngle: session?.total ?? 0,
+                  held: null,
+                  detent: null,
+                  tight: tight ?? selectionRect,
+                  factors: tight ? stampFactorRange(strokesRef.current, selectedStrokeIndexesRef.current) : { min: 0, max: Number.POSITIVE_INFINITY },
                   box: event.currentTarget,
                   mode: 'pending',
                   phase: 'painting',
                   waited: 0,
                 }
+                if (rotating && session) armInkTurnDial(event.currentTarget, session, selectionRect)
               }}
               onPointerMove={(event) => {
                 const drag = inkDragRef.current
@@ -13323,6 +13537,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   selectionOriginRef.current = null
                   selectionMovedRef.current = true
                   drag.committed = true
+                  event.currentTarget.dataset.dragging = ''
                   updateHistoryState()
                 }
                 if (drag.mode === 'pending' && drag.committed) drag.mode = beginInkDragProxy(drag) ? 'proxy' : 'live'
@@ -13331,11 +13546,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   if (drag.kind === 'move') {
                     drag.shift = { dx, dy }
                   } else if (drag.kind === 'rotate') {
-                    drag.turn = inkTurnAt(drag, x, y, event.shiftKey)
+                    inkTurnAt(drag, x, y, { shift: event.shiftKey, alt: event.altKey })
                   } else {
-                    drag.applied = resizeInkRect(drag.origin, drag.handle, dx, dy, {
+                    drag.applied = resizeInkRect(drag.tight, drag.handle, dx, dy, {
                       freeStretch: event.shiftKey,
                       pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
+                      minFactor: drag.factors.min,
+                      maxFactor: drag.factors.max,
                     })
                     event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.applied.scaleX, drag.applied.scaleY)
                   }
@@ -13357,14 +13574,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 }
                 if (!drag.committed) return
                 if (drag.kind === 'rotate') {
-                  drag.turn = inkTurnAt(drag, x, y, event.shiftKey)
+                  inkTurnAt(drag, x, y, { shift: event.shiftKey, alt: event.altKey })
                   if (inkMoveFrameRef.current === null) inkMoveFrameRef.current = requestAnimationFrame(flushInkMove)
                   return
                 }
                 // Past the opposite side the box mirrors; the cursor follows the flipped grip.
-                drag.target = resizeInkRect(drag.origin, drag.handle, dx, dy, {
+                drag.target = resizeInkRect(drag.tight, drag.handle, dx, dy, {
                   freeStretch: event.shiftKey,
                   pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
+                  minFactor: drag.factors.min,
+                  maxFactor: drag.factors.max,
                 })
                 event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.target.scaleX, drag.target.scaleY)
                 if (inkMoveFrameRef.current === null) {
@@ -13374,17 +13593,43 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onPointerUp={(event) => { if (inkDragRef.current && inkDragRef.current.pointerId !== event.pointerId) return; endInkDrag(event.currentTarget) }}
               onPointerCancel={(event) => { if (inkDragRef.current && inkDragRef.current.pointerId !== event.pointerId) return; endInkDrag(event.currentTarget) }}
             >
-              <span>{selectionMode
+              {(selectionMode || selectionPurpose !== 'edit') && <span>{selectionMode
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
-                : selectionPurpose === 'edit' ? 'Ziehen zum Verschieben' : 'Wird konvertiert'}</span>
+                : 'Wird konvertiert'}</span>}
               {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_HANDLES.map((handle) => (
                 <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title='Ziehen skaliert gleichmässig · Umschalt streckt frei · über die andere Seite hinaus spiegelt' />
               ))}
               {selectionPurpose === 'edit' && !selectionMode && <>
-                <i data-rotate className="lw-selection-rotate" title="Ziehen dreht die Auswahl · Umschalt rastet in 15°-Schritten ein" />
+                <i className="lw-selection-dial" aria-hidden="true">{Array.from({ length: 24 }, (_, mark) => <b key={mark} data-mark={mark} className={mark % 3 === 0 ? 'is-strong' : undefined} />)}</i>
+                <i className="lw-selection-axis" aria-hidden="true" />
+                <div className="lw-selection-turn">
+                  <button
+                    type="button"
+                    data-rotate
+                    className="lw-selection-rotate"
+                    title="Auswahl drehen: ziehen · Alt: frei · Umschalt: 15°-Schritte · Pfeiltasten: 1° · Doppelklick: Winkel eingeben"
+                    aria-label="Auswahl drehen"
+                    onKeyDown={turnHandleKey}
+                  ><RotateCw size={14} aria-hidden="true" /></button>
+                  {angleEdit !== null && <input
+                    className="lw-selection-angle-input"
+                    type="number"
+                    step={1}
+                    inputMode="numeric"
+                    aria-label="Winkel in Grad"
+                    value={angleEdit}
+                    autoFocus
+                    onFocus={(event) => event.currentTarget.select()}
+                    onChange={(event) => setAngleEdit(event.target.value)}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onKeyDown={angleEditorKey}
+                    onBlur={() => setAngleEdit(null)}
+                  />}
+                </div>
                 <output className="lw-selection-angle" aria-hidden="true" />
               </>}
               {selectionPurpose === 'edit' && !selectionMode && (
+                <SelectionBar box={selectionBox}>
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
                   {aiAskOn && <button type="button" className="lw-ai-ask" onClick={(event) => askAiAboutStrokes(selectedStrokeIndexesRef.current, event.currentTarget)} title={uiText('Mit AI beantworten: die Handschrift als Bild an deinen AI-Anbieter senden', 'Answer with AI: send the handwriting to your AI provider as a picture')} aria-label={uiText('Mit AI beantworten', 'Answer with AI')}><Sparkles size={14} /></button>}
                   {(constructionLayers.length > 1 || layersPanelOpen || draftingSettings.constructionMode) && (
@@ -13407,6 +13652,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   <button type="button" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
                   <button type="button" className="lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
                 </div>
+                </SelectionBar>
               )}
             </div>}
             </div>
@@ -13994,13 +14240,43 @@ const drawingBoardStyles = `
 .lw-drafting-panel .lw-draw-subtle{height:26px;padding:0 9px;font-size: 12px}
 .lw-drafting-direction-icon{display:grid;place-items:center;color:var(--text-muted,#9999a7)}
 .lw-drafting-panel-foot{color:var(--text-muted,#8b8b99);font-size: 12px;line-height:1.4}
-.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{position:absolute;z-index:3;min-width:2px;min-height:2px;border:2px dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{--grip:calc(28px / var(--view-zoom,1));pointer-events:auto;cursor:move;touch-action:none;user-select:none;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.55),0 6px 22px rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{box-shadow:0 0 0 1px rgba(255,255,255,.6),0 12px 32px rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;z-index:1;width:var(--grip);height:var(--grip);touch-action:none}.lw-selection-scale::before{content:'';position:absolute;inset:28%;border-radius:50%;border:2px solid var(--accent,#2a6f97);background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35)}.lw-selection-scale:hover::before{background:var(--accent,#2a6f97)}
+.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{--ui:calc(1 / (var(--view-zoom,1) * var(--view-live,1)));position:absolute;z-index:3;min-width:2px;min-height:2px;border:calc(2px * var(--ui)) dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{--grip:calc(28px * var(--ui));pointer-events:auto;cursor:move;touch-action:none;user-select:none;border-radius:calc(8px * var(--ui));box-shadow:0 0 0 calc(1px * var(--ui)) rgba(255,255,255,.55),0 calc(6px * var(--ui)) calc(22px * var(--ui)) rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{box-shadow:0 0 0 calc(1px * var(--ui)) rgba(255,255,255,.6),0 calc(12px * var(--ui)) calc(32px * var(--ui)) rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;z-index:1;width:var(--grip);height:var(--grip);touch-action:none}.lw-selection-scale::before{content:'';position:absolute;inset:28%;border-radius:50%;border:calc(2px * var(--ui)) solid var(--accent,#2a6f97);background:#fff;box-shadow:0 calc(1px * var(--ui)) calc(4px * var(--ui)) rgba(0,0,0,.35)}.lw-selection-scale:hover::before{background:var(--accent,#2a6f97)}
 /* Grips sit on the corners and side middles; on a small box they move outwards so all eight stay a grip apart.
    --grip is the hit area (bigger than the dot, for a pen); it keeps its screen size at any view zoom. */
 .lw-selection-scale.is-nw,.lw-selection-scale.is-n,.lw-selection-scale.is-ne{top:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-sw,.lw-selection-scale.is-s,.lw-selection-scale.is-se{bottom:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-nw,.lw-selection-scale.is-w,.lw-selection-scale.is-sw{left:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-ne,.lw-selection-scale.is-e,.lw-selection-scale.is-se{right:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-n,.lw-selection-scale.is-s{left:calc(50% - var(--grip) / 2)}.lw-selection-scale.is-e,.lw-selection-scale.is-w{top:calc(50% - var(--grip) / 2)}
 .lw-selection-scale.is-nw,.lw-selection-scale.is-se{cursor:nwse-resize}.lw-selection-scale.is-ne,.lw-selection-scale.is-sw{cursor:nesw-resize}.lw-selection-scale.is-n,.lw-selection-scale.is-s{cursor:ns-resize}.lw-selection-scale.is-e,.lw-selection-scale.is-w{cursor:ew-resize}
-.lw-selection-rotate{position:absolute;z-index:1;left:calc(50% - var(--grip) / 2);top:calc(min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5)) - var(--grip) * .72 - 10px);width:var(--grip);height:var(--grip);cursor:grab;touch-action:none}.lw-selection-rotate::before{content:'';position:absolute;inset:26%;border-radius:50%;border:2px solid var(--accent,#2a6f97);background:var(--panel-strong,#fff);box-shadow:0 1px 4px rgba(0,0,0,.35)}.lw-selection-rotate::after{content:'';position:absolute;left:calc(50% - 1px);top:74%;width:2px;height:calc(var(--grip) * .24 + 12px);background:var(--accent,#2a6f97);pointer-events:none}.lw-selection-rotate:hover::before{background:var(--accent,#2a6f97)}.lw-selection-rect[data-turning] .lw-selection-scale,.lw-selection-rect[data-turning] .lw-selection-actions,.lw-selection-rect[data-turning]>span{visibility:hidden}.lw-selection-angle{position:absolute;left:50%;top:50%;display:none;padding:3px 8px;border-radius:7px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}.lw-selection-rect[data-turning] .lw-selection-angle{display:block}
-.lw-selection-rect.is-selected{border-style:solid;border-width:1.5px;background:rgba(var(--accent-rgb),.06)}.lw-selection-rect>span{position:absolute;bottom:calc(100% + 5px);left:-2px;padding:3px 7px;border-radius:6px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-selection-rect.is-editable>span{bottom:max(calc(100% + var(--grip) * 1.22 + 14px),calc(50% + var(--grip) * 2.22 + 14px))}.lw-selection-rect .lw-selection-actions{top:max(calc(100% + 16px),calc(50% + 33px))}.lw-selection-rect.is-editable .lw-selection-actions{top:max(calc(100% + var(--grip) / 2 + 6px),calc(50% + var(--grip) * 1.5 + 6px))}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
+.lw-selection-turn{--hit:max(var(--grip),calc(34px * var(--ui)));--gap:calc(8px * var(--ui));position:absolute;left:50%;top:calc(min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5)) - var(--gap));width:0;height:0;z-index:2}
+.lw-selection-turn>*{position:absolute;bottom:0}
+.lw-selection-turn{translate:var(--turn-shift,0 0)}
+.lw-selection-rect[data-rotate-side="bottom"] .lw-selection-turn{top:auto;bottom:calc(min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5)) - var(--gap))}
+.lw-selection-rect[data-rotate-side="inside"] .lw-selection-turn{top:calc(var(--grip) / 2 + var(--gap))}
+.lw-selection-rect[data-rotate-side="bottom"] .lw-selection-turn>*,.lw-selection-rect[data-rotate-side="inside"] .lw-selection-turn>*{bottom:auto;top:0}
+.lw-selection-rotate{left:calc(var(--hit) / -2);width:var(--hit);height:var(--hit);display:grid;place-items:center;padding:0;margin:0;border:0;background:transparent;color:var(--accent,#2a6f97);cursor:grab;touch-action:none;-webkit-tap-highlight-color:transparent}
+.lw-selection-rotate::before{content:'';position:absolute;left:50%;top:50%;width:calc(24px * var(--ui));height:calc(24px * var(--ui));transform:translate(-50%,-50%);border-radius:50%;border:calc(1.5px * var(--ui)) solid var(--accent,#2a6f97);background:var(--panel-strong,#fff);box-shadow:0 calc(1px * var(--ui)) calc(4px * var(--ui)) rgba(0,0,0,.3);transition:background .12s}
+.lw-selection-rotate svg{position:relative;width:calc(14px * var(--ui));height:calc(14px * var(--ui));pointer-events:none;stroke-width:2.2}
+.lw-selection-rotate:hover,.lw-selection-rotate:focus-visible,.lw-selection-rect[data-turning] .lw-selection-rotate{color:var(--on-accent,#fff);outline:none}
+.lw-selection-rotate:hover::before,.lw-selection-rotate:focus-visible::before,.lw-selection-rect[data-turning] .lw-selection-rotate::before{background:var(--accent,#2a6f97)}
+.lw-selection-rotate:focus-visible::before{box-shadow:0 0 0 calc(3px * var(--ui)) color-mix(in srgb,var(--accent,#2a6f97) 38%,transparent)}
+.lw-selection-rect[data-turning] .lw-selection-rotate{cursor:grabbing}
+.lw-selection-rect[data-turning] .lw-selection-scale,.lw-selection-rect[data-turning] .lw-selection-actions,.lw-selection-rect[data-turning]>span{visibility:hidden}
+.lw-selection-dial,.lw-selection-axis{position:absolute;display:none;left:0;top:0;width:0;height:0;pointer-events:none;z-index:0}
+.lw-selection-rect[data-turning] .lw-selection-dial,.lw-selection-rect[data-turning] .lw-selection-axis{display:block}
+.lw-selection-dial::before{content:'';position:absolute;box-sizing:border-box;left:calc(var(--dial-r,60px) * -1);top:calc(var(--dial-r,60px) * -1);width:calc(var(--dial-r,60px) * 2);height:calc(var(--dial-r,60px) * 2);border-radius:50%;border:calc(1px * var(--ui)) dashed color-mix(in srgb,var(--accent,#2a6f97) 50%,transparent)}
+.lw-selection-dial b{position:absolute;left:calc(-1px * var(--ui));top:calc(-3px * var(--ui));width:calc(2px * var(--ui));height:calc(6px * var(--ui));border-radius:1px;background:color-mix(in srgb,var(--accent,#2a6f97) 55%,transparent);transform:rotate(var(--a,0deg)) translateY(calc(var(--dial-r,60px) * -1))}
+.lw-selection-dial b.is-strong{top:calc(-5px * var(--ui));height:calc(10px * var(--ui));width:calc(2.5px * var(--ui));left:calc(-1.25px * var(--ui));background:var(--accent,#2a6f97)}
+.lw-selection-dial b.is-on{top:calc(-8px * var(--ui));height:calc(16px * var(--ui));width:calc(4px * var(--ui));left:calc(-2px * var(--ui));border-radius:2px;background:var(--accent,#2a6f97);box-shadow:0 0 0 calc(2px * var(--ui)) color-mix(in srgb,var(--accent,#2a6f97) 28%,transparent)}
+.lw-selection-axis{margin-top:calc(var(--dial-r,60px) * -1);height:var(--dial-r,60px);width:calc(1.5px * var(--ui));margin-left:calc(-.75px * var(--ui));background:linear-gradient(to top,transparent,var(--accent,#2a6f97))}
+.lw-selection-angle{position:absolute;left:50%;top:50%;display:none;padding:calc(3px * var(--ui)) calc(9px * var(--ui));border-radius:calc(8px * var(--ui));border:calc(1.5px * var(--ui)) solid var(--accent,#2a6f97);color:var(--text,#222);background:var(--panel-strong,#fff);box-shadow:0 calc(2px * var(--ui)) calc(8px * var(--ui)) rgba(0,0,0,.25);font:700 calc(13px * var(--ui))/1.3 var(--ui-font,system-ui);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none;z-index:3}
+.lw-selection-rect[data-turning] .lw-selection-angle{display:block}
+.lw-selection-rect[data-detent] .lw-selection-angle{color:var(--on-accent,#fff);background:var(--accent,#2a6f97)}
+.lw-selection-rect[data-detent="strong"]{border-style:solid}
+.lw-selection-rect[data-sizing] .lw-selection-angle{display:block;top:calc(100% + 18px * var(--ui));transform:translateX(-50%)}
+.lw-selection-angle-input{left:calc(var(--hit) / 2 + 6px * var(--ui));width:calc(64px * var(--ui));height:calc(26px * var(--ui));padding:0 calc(6px * var(--ui));border:calc(1.5px * var(--ui)) solid var(--accent,#2a6f97);border-radius:calc(7px * var(--ui));color:var(--text,#222);background:var(--panel-strong,#fff);font:700 calc(13px * var(--ui))/1 var(--ui-font,system-ui);font-variant-numeric:tabular-nums;outline:none;margin-top:calc((var(--hit) - 26px * var(--ui)) / 2)}
+.lw-selection-bar-anchor{position:fixed;left:0;top:0;z-index:60;pointer-events:none;visibility:hidden;will-change:transform;--draw-accent:var(--accent,#2a6f97);--draw-border:var(--border-strong,color-mix(in srgb,var(--text,#e9e9ef) 20%,transparent))}
+.lw-selection-bar-anchor[data-placed]{visibility:visible}
+.lw-selection-bar-anchor[data-hidden]{visibility:hidden}
+.lw-selection-bar-anchor .lw-selection-actions{position:static;top:auto;left:auto}
+.lw-selection-rect.is-selected{border-style:solid;border-width:calc(1.5px * var(--ui));background:rgba(var(--accent-rgb),.06)}.lw-selection-rect>span{position:absolute;bottom:calc(100% + 5px * var(--ui));left:calc(-2px * var(--ui));padding:calc(3px * var(--ui)) calc(7px * var(--ui));border-radius:calc(6px * var(--ui));color:#fff;background:var(--accent,#2a6f97);font:700 calc(12px * var(--ui))/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
 .lw-selection-hint.is-correction{border-color:rgba(30,142,115,.42);color:#153b32;background:rgba(242,255,250,.95)}.lw-math-correction-scope{position:absolute;z-index:3;border:1px dashed rgba(60,95,178,.5);border-radius:7px;background:rgba(67,102,190,.025);pointer-events:none}.lw-math-step-mark{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid rgba(91,106,151,.5);border-radius:6px;background:rgba(91,106,151,.04);pointer-events:none;transition:border-color .22s,background .22s,box-shadow .22s}.lw-math-step-mark>span{position:absolute;top:-8px;left:-8px;display:grid;width:17px;height:17px;place-items:center;border-radius:50%;color:#fff;background:#667091;font:800 12px/1 var(--ui-font,system-ui);box-shadow:0 3px 8px rgba(0,0,0,.2)}.lw-math-step-mark.is-start{border-color:var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.06)}.lw-math-step-mark.is-start>span{background:var(--accent,#2a6f97)}.lw-math-step-mark.is-correct{border-color:#249671;background:rgba(36,150,113,.07);box-shadow:0 0 0 3px rgba(36,150,113,.09)}.lw-math-step-mark.is-correct>span{background:#208963}.lw-math-step-mark.is-incorrect,.lw-math-step-mark.is-unreadable{border-color:#dc3f59;background:rgba(220,63,89,.09);box-shadow:0 0 0 3px rgba(220,63,89,.12)}.lw-math-step-mark.is-incorrect>span,.lw-math-step-mark.is-unreadable>span{background:#c9354e}.lw-math-step-mark.is-uncertain{border-color:#d18b25;background:rgba(209,139,37,.09)}.lw-math-step-mark.is-uncertain>span{background:#b87518}.lw-math-error-spot{position:absolute;z-index:7;min-width:12px;min-height:12px;border:3px solid #df304d;border-radius:7px;background:rgba(238,45,75,.14);box-shadow:0 0 0 4px rgba(238,45,75,.12),0 0 25px rgba(222,39,69,.3);pointer-events:none;animation:lw-error-pulse 1.35s ease-in-out infinite}.lw-math-error-spot.is-uncertain,.lw-math-error-spot.is-unreadable{border-color:#d38b20;background:rgba(230,151,33,.12);box-shadow:0 0 0 4px rgba(230,151,33,.12)}.lw-math-error-spot>span{position:absolute;bottom:calc(100% + 5px);left:-3px;padding:3px 7px;border-radius:6px;color:#fff;background:#d9304b;font:800 12px/1.2 var(--ui-font,system-ui);white-space:nowrap}.lw-math-error-spot.is-uncertain>span,.lw-math-error-spot.is-unreadable>span{background:#b87518}@keyframes lw-error-pulse{50%{box-shadow:0 0 0 7px rgba(238,45,75,.05),0 0 30px rgba(222,39,69,.34)}}
 .lw-math-selection{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid #7259e8;border-radius:5px;background:rgba(114,89,232,.07);box-shadow:0 0 0 3px rgba(114,89,232,.13),0 0 24px rgba(90,67,194,.16);pointer-events:none}.lw-math-selection>span{position:absolute;bottom:calc(100% + 5px);left:-2px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;color:#fff;background:#654dd4;font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}
 .lw-conversion-panel{display:flex;min-width:0;min-height:0;flex-direction:column;gap:12px;overflow:auto;padding:14px;border:1px solid color-mix(in srgb,var(--draw-accent) 22%,var(--draw-border));border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--background-secondary) 94%,var(--draw-accent) 6%),var(--background-secondary));box-shadow:0 20px 55px rgba(0,0,0,.18)}.lw-conversion-head{gap:9px}.lw-conversion-head>div:nth-child(2){display:flex;min-width:0;flex:1;flex-direction:column}.lw-spark{width:30px;height:30px;flex:0 0 auto;border-radius:9px}.lw-mode-switch{display:grid;grid-template-columns:1.25fr .8fr 1fr;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--background) 65%,transparent)}.lw-mode-switch button{height:31px;padding:0 6px;font-size: 12px}.lw-auto-detection{display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px dashed color-mix(in srgb,var(--draw-accent) 32%,var(--draw-border));border-radius:10px;color:var(--text-muted,#999);background:color-mix(in srgb,var(--draw-accent) 6%,transparent)}.lw-auto-detection.has-result{border-style:solid;color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 11%,transparent)}.lw-auto-detection>svg{flex:0 0 auto;color:var(--draw-accent)}.lw-auto-detection span,.lw-auto-detection strong,.lw-auto-detection small{display:block}.lw-auto-detection strong{font-size: 12px}.lw-auto-detection small{margin-top:2px;color:var(--text-muted,#999);font-size: 12px;line-height:1.35}.lw-confidence-row{gap:8px;font-size: 12px;color:var(--text-muted,#999)}.lw-confidence-row>div{height:5px;flex:1;overflow:hidden;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.lw-confidence-row i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#ffb453,#60d7a9);transition:width .3s ease}.lw-confidence-row strong{width:34px;text-align:right;color:var(--text,#fff);font-variant-numeric:tabular-nums}

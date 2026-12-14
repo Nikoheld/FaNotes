@@ -1,5 +1,6 @@
 import { clampProxyShift, proxyBoundsOf } from './inkDragProxy'
 import { resizeInkStamp, type StampBox, type StampLike } from './inkStamp'
+import { withScaledPenWidth } from './inkPenScale'
 import {
   pixelsOf,
   planInkPieces,
@@ -235,6 +236,28 @@ export const boundsOfInkIndexes = <T extends EditableStroke>(
   indexes: readonly number[],
   extentOf?: (stroke: T) => StampBox | null,
 ): InkSelectRect | null => {
+  const tight = tightBoundsOfInkIndexes(strokes, indexes, extentOf)
+  return tight && padInkRect(tight)
+}
+
+/** The room the selection box keeps around the ink (10 px of a 900 px wide page), the same on every side and at any size. */
+export const INK_BOX_PAD_X = 10 / 900
+export const INK_BOX_PAD_Y = 10 / 1273
+
+/** The box a selection shows around ink that spans `tight`. */
+export const padInkRect = (tight: InkSelectRect): InkSelectRect => ({
+  x: tight.x - INK_BOX_PAD_X,
+  y: tight.y - INK_BOX_PAD_Y,
+  width: Math.max(0.012, tight.width + INK_BOX_PAD_X * 2),
+  height: Math.max(0.012, tight.height + INK_BOX_PAD_Y * 2),
+})
+
+/** The ink itself: the bounds of its points (and drawn stamps) without the box padding. Resizing works on this box. */
+export const tightBoundsOfInkIndexes = <T extends EditableStroke>(
+  strokes: readonly T[],
+  indexes: readonly number[],
+  extentOf?: (stroke: T) => StampBox | null,
+): InkSelectRect | null => {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -257,16 +280,8 @@ export const boundsOfInkIndexes = <T extends EditableStroke>(
     }
   }
   if (!Number.isFinite(minX)) return null
-  const padX = 10 / 900
-  const padY = 10 / 1273
-  return {
-    x: minX - padX,
-    y: minY - padY,
-    width: Math.max(0.012, maxX - minX + padX * 2),
-    height: Math.max(0.012, maxY - minY + padY * 2),
-  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
 }
-
 
 const clampRange = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 
@@ -331,7 +346,12 @@ export type InkSelectResize = {
   anchorY: number
   scaleX: number
   scaleY: number
+  /** An even scale (no Shift): the pen width follows the factor. A free stretch keeps it. */
+  even: boolean
 }
+
+/** One resize drag grows the ink at most this many times (the page edge ends it sooner for most selections). */
+export const MAX_RESIZE_FACTOR = 16
 
 /** A side never shrinks below this (page units): the box passes through zero instead of collapsing onto a line. */
 const MIN_RESIZE_SIDE = 0.004
@@ -371,7 +391,7 @@ export const resizeInkRect = (
   handle: InkSelectHandle,
   dx: number,
   dy: number,
-  options: { freeStretch?: boolean; pageAspect?: number } = {},
+  options: { freeStretch?: boolean; pageAspect?: number; minFactor?: number; maxFactor?: number } = {},
 ): InkSelectResize => {
   const width = Math.max(origin.width, MIN_RESIZE_SIDE)
   const height = Math.max(origin.height, MIN_RESIZE_SIDE)
@@ -403,6 +423,10 @@ export const resizeInkRect = (
     : axisLimit(anchorY, height, (north ? -1 : 1) * sign, 0, 8, sign > 0)
   const minX = MIN_RESIZE_SIDE / width
   const minY = MIN_RESIZE_SIDE / height
+  // A drag never grows the ink past MAX_RESIZE_FACTOR times its size at the start (a speck does not fill the page),
+  // and the caller can narrow both ends (a figure stamp has its own size limits; the box must show what the ink does).
+  const ceilFactor = Math.min(options.maxFactor ?? MAX_RESIZE_FACTOR, MAX_RESIZE_FACTOR)
+  const floorFactor = Math.min(options.minFactor ?? 0, ceilFactor)
   let scaleX = 1
   let scaleY = 1
   if (even) {
@@ -421,18 +445,19 @@ export const resizeInkRect = (
     }
     const sign = signOf(shared)
     // The cross axis of a side grip is centred: its limit does not depend on the sign.
-    const size = Math.max(minX, minY, Math.min(Math.abs(shared), limitX(sign), limitY(sign)))
+    const size = Math.max(minX, minY, floorFactor, Math.min(Math.abs(shared), limitX(sign), limitY(sign), ceilFactor))
     // A corner mirrors both axes; a side mirrors only the axis it drags (no 180 degree turn).
     scaleX = (horizontal ? sign : 1) * size
     scaleY = (vertical ? sign : 1) * size
   } else {
-    if (horizontal) scaleX = signOf(rawX) * Math.max(minX, Math.min(Math.abs(rawX), limitX(signOf(rawX))))
-    if (vertical) scaleY = signOf(rawY) * Math.max(minY, Math.min(Math.abs(rawY), limitY(signOf(rawY))))
+    if (horizontal) scaleX = signOf(rawX) * Math.max(minX, floorFactor, Math.min(Math.abs(rawX), limitX(signOf(rawX)), ceilFactor))
+    if (vertical) scaleY = signOf(rawY) * Math.max(minY, floorFactor, Math.min(Math.abs(rawY), limitY(signOf(rawY)), ceilFactor))
     if (corner && Math.abs(Math.abs(scaleX) - Math.abs(scaleY)) <= PROPORTION_SNAP * Math.max(Math.abs(scaleX), Math.abs(scaleY))) {
-      const size = Math.max(minX, minY, Math.min(
+      const size = Math.max(minX, minY, floorFactor, Math.min(
         (Math.abs(scaleX) + Math.abs(scaleY)) / 2,
         limitX(signOf(scaleX)),
         limitY(signOf(scaleY)),
+        ceilFactor,
       ))
       scaleX = signOf(scaleX) * size
       scaleY = signOf(scaleY) * size
@@ -453,6 +478,7 @@ export const resizeInkRect = (
     anchorY,
     scaleX,
     scaleY,
+    even,
   }
 }
 
@@ -467,7 +493,7 @@ export const inkSelectHandleCursor = (handle: InkSelectHandle, scaleX = 1, scale
 /**
  * Applies a resize to the selected strokes of `base` (the ink as the drag found it).
  * Starting from `base` every time means dragging back restores the ink exactly.
- * Only point positions change: pen width, pressure, timing and colour stay as they were.
+ * Points move; pressure, timing and colour stay as they were. The pen width follows an even scale (inkPenScale).
  * Width under a one-axis stretch: the pen width stays a fixed size on the page (it is not stretched with the ink),
  * so a stretched word is neither fatter nor thinner and a 2.5x stretch keeps the same line weight.
  * A stamp (figure, symbol, graph: one point drawn at a size) is the exception: its point moves like any other and
@@ -479,10 +505,10 @@ export const resizeInkSelection = <T extends EditableStroke>(
   strokes: readonly T[],
   base: readonly T[],
   indexes: readonly number[],
-  resize: Pick<InkSelectResize, 'anchorX' | 'anchorY' | 'scaleX' | 'scaleY'>,
+  resize: Pick<InkSelectResize, 'anchorX' | 'anchorY' | 'scaleX' | 'scaleY'> & { even?: boolean },
 ): T[] => {
   const selected = new Set(indexes)
-  const { anchorX, anchorY, scaleX, scaleY } = resize
+  const { anchorX, anchorY, scaleX, scaleY, even } = resize
   return strokes.map((stroke, index) => {
     const source = base[index]
     if (!selected.has(index) || !source) return stroke
@@ -494,7 +520,7 @@ export const resizeInkSelection = <T extends EditableStroke>(
         anchorY + (point.y - anchorY) * scaleY,
       )),
     }
-    return resizeInkStamp(moved as T & StampLike, scaleX, scaleY)
+    return resizeInkStamp(withScaledPenWidth(moved as T & StampLike, even, scaleX, scaleY), scaleX, scaleY)
   })
 }
 
@@ -630,10 +656,13 @@ export const rotateInkSelection = <T extends RotatableStroke>(
   return strokes.map((stroke, index) => {
     const source = base[index]
     if (!selected.has(index) || !source) return stroke
-    const points = source.points.map((point) => {
-      const turned = turnPoint(point.x, point.y, centerX, centerY, turn, aspect)
-      return movedPoint(point, turned.x + dx, turned.y + dy)
-    })
+    // A full turn (0, 360, ...) without a shift gives the very same points back, not ones a rounding step away.
+    const points = rotation.degrees % 360 === 0 && dx === 0 && dy === 0
+      ? source.points
+      : source.points.map((point) => {
+        const turned = turnPoint(point.x, point.y, centerX, centerY, turn, aspect)
+        return movedPoint(point, turned.x + dx, turned.y + dy)
+      })
     const stamp = Boolean(source.symbolId || source.figureId)
     return stamp
       ? { ...source, points, symbolRotation: normalizeInkAngle((source.symbolRotation ?? 0) + rotation.degrees) }

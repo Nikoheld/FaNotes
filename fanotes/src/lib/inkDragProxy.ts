@@ -3,6 +3,7 @@
 // page, which stalled the drag on a page with hundreds of strokes (and worst after a duplicate, which doubles them).
 import type { MarkerCoverage } from './inkStrokePaint'
 import { resizeInkStamp, type StampLike } from './inkStamp'
+import { withScaledPenWidth } from './inkPenScale'
 
 type ProxyPoint = { x: number; y: number }
 export type ProxyStroke = { points: readonly ProxyPoint[] }
@@ -50,7 +51,7 @@ export const PROXY_REFINE_BELOW = 0.6
 const PROXY_REFINE_GAP_MS = 120
 
 /** The resize a bitmap was painted for: every point sits at `anchor + (point - anchor) * scale`. */
-export type ProxyTransform = { anchorX: number; anchorY: number; scaleX: number; scaleY: number }
+export type ProxyTransform = { anchorX: number; anchorY: number; scaleX: number; scaleY: number; even?: boolean }
 
 const IDENTITY: ProxyTransform = { anchorX: 0, anchorY: 0, scaleX: 1, scaleY: 1 }
 
@@ -59,16 +60,16 @@ const clampRange = (value: number, min: number, max: number) => Math.max(min, Ma
 /** Same mapping (and page clamp) the committed resize applies, so the repainted bitmap matches the result. */
 const mapStroke = (stroke: ProxyStroke, transform: ProxyTransform): ProxyStroke => {
   if (transform === IDENTITY) return stroke
-  const { anchorX, anchorY, scaleX, scaleY } = transform
+  const { anchorX, anchorY, scaleX, scaleY, even } = transform
   // A stamp's size scales too, as in resizeInkSelection.
-  return resizeInkStamp({
+  return resizeInkStamp(withScaledPenWidth({
     ...stroke,
     points: stroke.points.map((point) => ({
       ...point,
       x: clampRange(anchorX + (point.x - anchorX) * scaleX, 0, 1),
       y: clampRange(anchorY + (point.y - anchorY) * scaleY, 0, 8),
     })),
-  } as ProxyStroke & StampLike, scaleX, scaleY)
+  } as ProxyStroke & StampLike, even, scaleX, scaleY), scaleX, scaleY)
 }
 
 /**
@@ -116,7 +117,7 @@ export type InkDragProxy = {
    * once; when the stretch has moved far from what it was painted for, a sharp copy is painted at the target
    * size in short slices (throttled) and swapped in, so the ink never stays a magnified bitmap.
    */
-  scale: (anchorX: number, anchorY: number, scaleX: number, scaleY: number) => void
+  scale: (anchorX: number, anchorY: number, scaleX: number, scaleY: number, even?: boolean) => void
   /**
    * Turns the bitmap by `degrees` (clockwise on screen) about the page point (centerX, centerY), then shifts it by
    * (dx, dy) page units. A turn never magnifies, so the painted bitmap is only moved by CSS.
@@ -307,8 +308,8 @@ export const createInkDragProxy = (options: InkDragProxyOptions): InkDragProxy |
       target = IDENTITY
       applyTransform()
     },
-    scale: (anchorX, anchorY, scaleX, scaleY) => {
-      target = { anchorX, anchorY, scaleX, scaleY }
+    scale: (anchorX, anchorY, scaleX, scaleY, even) => {
+      target = { anchorX, anchorY, scaleX, scaleY, even }
       changedAt = performance.now()
       applyTransform()
       if (!visible || frozen) return
