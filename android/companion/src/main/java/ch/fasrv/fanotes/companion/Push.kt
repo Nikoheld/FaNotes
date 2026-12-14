@@ -888,17 +888,19 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             val demo: Boolean = false,
         )
 
-        /** The parsed snapshot of the last draw, kept while its file is unchanged: the countdown redraws each minute without parsing again. */
-        private class Parsed(val path: String, val modified: Long, val length: Long, val snapshot: SchulnetzSnapshot?)
-        @Volatile private var parsed: Parsed? = null
+        /** The parsed snapshots of the last draw, kept while their files are unchanged: the countdown redraws each minute without parsing again. */
+        private class Parsed(val modified: Long, val length: Long, val snapshot: SchulnetzSnapshot?)
+        private val parsed = java.util.concurrent.ConcurrentHashMap<String, Parsed>()
+        /** The common view of the last draw, kept while every school's snapshot is the same. */
+        @Volatile private var together: ch.fasrv.fanotes.schulnetz.CombinedSchools? = null
 
         private fun cachedSnapshot(file: java.io.File): SchulnetzSnapshot? {
-            if (!file.isFile) return null
+            if (!file.isFile) { parsed.remove(file.path); return null }
             val modified = file.lastModified()
             val length = file.length()
-            parsed?.takeIf { it.path == file.path && it.modified == modified && it.length == length }?.let { return it.snapshot }
+            parsed[file.path]?.takeIf { it.modified == modified && it.length == length }?.let { return it.snapshot }
             val snapshot = file.readText().let { parseNormalizedSnapshot(it) }
-            parsed = Parsed(file.path, modified, length, snapshot)
+            parsed[file.path] = Parsed(modified, length, snapshot)
             return snapshot
         }
 
@@ -908,11 +910,33 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             // Demo mode never writes the cache; the widget builds the same invented week itself.
             // The widget shows the connection the app shows, from that connection's own cache.
             val slot = prefs.getString(CompanionGraph.ACTIVE_SLOT_PREF, PRIMARY_SLOT).orEmpty()
+            if (!demo) togetherData(context, prefs)?.let { return it }
+            parsed.keys.retainAll(setOf(CompanionGraph.snapshotFile(context, slot).path))
+            together = null
             val snapshot = if (demo) ch.fasrv.fanotes.schulnetz.demoSnapshot(java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE))
                 else cachedSnapshot(CompanionGraph.snapshotFile(context, slot))
-            val hidden = java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
-            val desk = java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }
-            return WidgetData(snapshot, hidden, desk?.widgetCompact == true, if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
+            return WidgetData(snapshot, hiddenOf(context, slot), compact(context), if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
+        }
+
+        private fun hiddenOf(context: Context, slot: String): List<ch.fasrv.fanotes.schulnetz.HiddenLesson> =
+            java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
+
+        private fun compact(context: Context): Boolean =
+            java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }?.widgetCompact == true
+
+        /** Every school's lessons in one widget while the app shows them together; null when it shows one connection. */
+        private fun togetherData(context: Context, prefs: android.content.SharedPreferences): WidgetData? {
+            val registry = parseConnectionRegistry(prefs.getString(CompanionGraph.CONNECTIONS_PREF, null))?.takeIf { it.showsAll } ?: return null
+            val parts = registry.connections.mapNotNull { connection ->
+                cachedSnapshot(CompanionGraph.snapshotFile(context, connection.slot))?.let { ch.fasrv.fanotes.schulnetz.SchoolPart(connection.slot, connection.label, it) }
+            }
+            if (parts.isEmpty()) return null
+            val known = together
+            val same = known != null && known.parts.size == parts.size && known.parts.zip(parts).all { (a, b) -> a.slot == b.slot && a.label == b.label && a.snapshot === b.snapshot }
+            val view = if (same) known else ch.fasrv.fanotes.schulnetz.CombinedSchools(parts).also { together = it }
+            // One school that asks for a sign-in is enough, but only when its own last read is older than that.
+            val asks = parts.any { part -> prefs.getLong(widgetReauthKey(part.slot), 0L) > (snapshotInstant(part.snapshot.fetchedAt)?.toEpochMilli() ?: 0L) }
+            return WidgetData(view.snapshot, view.hidden(parts.associate { it.slot to hiddenOf(context, it.slot) }), compact(context), if (asks) Long.MAX_VALUE else 0L)
         }
 
         /**

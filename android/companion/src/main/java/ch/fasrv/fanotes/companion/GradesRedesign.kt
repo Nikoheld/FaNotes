@@ -46,14 +46,14 @@ private fun plusTone(value: Double): KitTone = when {
 
 /** The Gesamtschnitt hero: average, Pluspunkte, subjects below 4, the weakest subject with what it needs, the best subject. */
 @Composable
-private fun GradesHero(official: List<CourseSummary>, showPlus: Boolean, aliases: Map<String, String>, newCount: Int, onOpen: (CourseSummary) -> Unit) {
+private fun GradesHero(official: List<CourseSummary>, showPlus: Boolean, aliases: Map<String, String>, newCount: Int, school: String = "", onOpen: (CourseSummary) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val semantics = LocalCompanionSemantics.current
     val totals = remember(official) { promotionTotals(official) }
     val highlights = remember(official) { gradeHighlights(official) }
     val weakest = remember(official) { weakestCourse(official) }
     HeroCard {
-        HeroHead(tp(R.plurals.grades_hero_label, official.size, official.size), if (newCount > 0) ({ KitChip(tp(R.plurals.new_grades, newCount, newCount), KitTone.Accent, ChipStyle.Filled) }) else null)
+        HeroHead(listOf(school, tp(R.plurals.grades_hero_label, official.size, official.size)).filter { it.isNotBlank() }.joinToString(" · "), if (newCount > 0) ({ KitChip(tp(R.plurals.new_grades, newCount, newCount), KitTone.Accent, ChipStyle.Filled) }) else null)
         FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), itemVerticalAlignment = Alignment.Bottom) {
             Text(uiAverage(overallAverage(official)), style = HeroClockStyle, color = scheme.onSurface, maxLines = 1, softWrap = false)
             Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.Bottom) {
@@ -149,14 +149,20 @@ fun GradesScreen(model: CompanionModel) {
         stars.distinctBy { it.courseId }.filter { it.courseId !in known && courseAlias(it.course.ifBlank { it.courseId }, model.desk.courseAliases).contains(query, true) }
     }
     val hiddenCount = remember(model.snapshot.grades, model.unrevealedIds, model.settings.guessGrades) { model.snapshot.grades.count { model.isUnrevealed(gradeTargetId(it)) } }
-    val newCount = remember(official, model.highlightIds, model.unrevealedIds, model.settings.guessGrades) {
-        newMarkCount(official) { it.targetId.isNotBlank() && (it.targetId in model.highlightIds || model.isUnrevealed(it.targetId)) }
-    }
+    fun newMarks(list: List<CourseSummary>) = newMarkCount(list) { it.targetId.isNotBlank() && (it.targetId in model.highlightIds || model.isUnrevealed(it.targetId)) }
+    // Each school has its own average, points and list; one school is one group without a name.
+    val heroes = remember(official, model.showsAll) { model.coursesBySchool(official) }
+    val lists = remember(courses, model.showsAll) { model.coursesBySchool(courses) }
     val showPlus = model.desk.showPluspunkte
     RefreshableScreenList(model.syncing, { model.pullRefresh() }) {
         item(key = "summary") {
             if (query.isBlank()) {
-                GradesHero(official, showPlus, model.desk.courseAliases, newCount) { course -> model.focusCourseId = course.courseId; model.navigate(Page.Course) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    heroes.forEach { group ->
+                        val newCount = remember(group, model.highlightIds, model.unrevealedIds, model.settings.guessGrades) { newMarks(group.items) }
+                        GradesHero(group.items, showPlus, model.desk.courseAliases, newCount, group.label) { course -> model.focusCourseId = course.courseId; model.navigate(Page.Course) }
+                    }
+                }
                 if (hiddenCount > 0) StatusLine(tp(R.plurals.hidden_marks_waiting, hiddenCount, hiddenCount), StateTone.Neutral, Modifier.padding(top = 10.dp))
                 Spacer(Modifier.height(12.dp))
             }
@@ -166,7 +172,9 @@ fun GradesScreen(model: CompanionModel) {
         }
         if (courses.isEmpty() && waitingOnly.isEmpty() && query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) item(key = "loading") { SkeletonRows(4, t(R.string.loading_grades)) }
         else if (courses.isEmpty() && waitingOnly.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.Insights, if (query.isBlank()) t(R.string.no_grades_yet) else t(R.string.no_matching_subjects), if (query.isBlank()) t(R.string.your_available_marks_appear_after_connecting_and) else t(R.string.try_a_different_subject_name)) }
-        itemsIndexed(courses, key = { _, it -> it.courseId }) { index, course ->
+        lists.forEach { group ->
+        if (group.label.isNotBlank()) item(key = "school:${group.label}") { SectionLabel(group.label, topPadding = 12.dp) }
+        itemsIndexed(group.items, key = { _, it -> it.courseId }) { index, course ->
             val highlighted = course.marks.any { it.targetId in model.highlightIds }
             val waiting = course.marks.any { model.isUnrevealed(it.targetId) }
             val subtitle = buildList {
@@ -178,11 +186,12 @@ fun GradesScreen(model: CompanionModel) {
                 if (course.marks.any { it.adjusted || it.excluded }) add(t(R.string.adjusted_short))
                 if (model.hypothetical.any { it.courseId == course.courseId }) add(t(R.string.local_scenario_saved))
             }.joinToString(" · ")
-            GroupItem(index, courses.size) {
+            GroupItem(index, group.items.size) {
                 GradeCourseRow(course, courseAlias(course.label, model.desk.courseAliases), paletteColor(subjectColor(course.label, overrides = model.colors)), subtitle, waiting, highlighted, showPlus, unreleased = course.courseId in starred) {
                     model.focusCourseId = course.courseId; model.navigate(Page.Course)
                 }
             }
+        }
         }
         if (waitingOnly.isNotEmpty()) item(key = "waiting-only") {
             Column(Modifier.padding(top = 12.dp)) {
@@ -219,12 +228,12 @@ fun GradesScreen(model: CompanionModel) {
 
 /** Teacher and mark count, the average with rounded and Pluspunkte, and the trend chart. */
 @Composable
-private fun CourseHero(course: CourseSummary, teacher: String?, decimals: Int, showPlus: Boolean, name: String) {
+private fun CourseHero(course: CourseSummary, teacher: String?, decimals: Int, showPlus: Boolean, name: String, school: String = "") {
     val scheme = MaterialTheme.colorScheme
     val semantics = LocalCompanionSemantics.current
     val below = (course.average ?: 4.0) < 4.0
     val points = remember(course.marks) { trendPoints(course.marks) }
-    val label = listOfNotNull(teacher, tp(R.plurals.marks_count, course.marks.size, course.marks.size)).joinToString(" · ")
+    val label = listOfNotNull(school.ifBlank { null }, teacher, tp(R.plurals.marks_count, course.marks.size, course.marks.size)).joinToString(" · ")
     HeroCard {
         HeroHead(label, if (below) ({ KitChip(t(R.string.grades_under_four), KitTone.Danger, ChipStyle.Filled) }) else null)
         FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), itemVerticalAlignment = Alignment.Bottom) {
@@ -361,7 +370,7 @@ fun CourseScreen(model: CompanionModel) {
                     }
                 }
             }
-            CourseHero(course, teacher, decimals, model.desk.showPluspunkte, name)
+            CourseHero(course, teacher, decimals, model.desk.showPluspunkte, name, model.schoolOfCourse(course.courseId))
             if (courseStars.isNotEmpty()) { Spacer(Modifier.height(12.dp)); UnreleasedLines(courseStars) }
             outlook?.let { Spacer(Modifier.height(12.dp)); CourseTargetRow(it) }
         }

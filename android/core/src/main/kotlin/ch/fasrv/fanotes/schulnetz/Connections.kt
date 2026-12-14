@@ -45,7 +45,12 @@ data class SchoolConnection(
 data class ConnectionRegistry(
     val connections: List<SchoolConnection> = emptyList(),
     val activeId: String = "",
+    /** The app shows all connections together (CombinedSchools); [active] is then the one the settings page is about. */
+    val together: Boolean = false,
 ) {
+    /** True when several connections are shown as one timetable, one grade list and one widget. */
+    val showsAll: Boolean get() = together && connections.size > 1
+
     /** The connection the app shows; the first one when the stored id is gone. */
     val active: SchoolConnection? get() = connections.firstOrNull { it.id == activeId } ?: connections.firstOrNull()
 
@@ -77,13 +82,32 @@ data class ConnectionRegistry(
     /** Removes a connection; when it was active, the first remaining one becomes active. */
     fun remove(id: String): ConnectionRegistry {
         val rest = connections.filterNot { it.id == id }
-        return ConnectionRegistry(rest, if (activeId == id || rest.none { it.id == activeId }) rest.firstOrNull()?.id.orEmpty() else activeId)
+        return ConnectionRegistry(rest, if (activeId == id || rest.none { it.id == activeId }) rest.firstOrNull()?.id.orEmpty() else activeId, together && rest.size > 1)
     }
 
-    fun activate(id: String): ConnectionRegistry = if (byId(id) == null) this else copy(activeId = id)
+    /** Shows one connection on its own. */
+    fun activate(id: String): ConnectionRegistry = if (byId(id) == null) this else copy(activeId = id, together = false)
+
+    /** Shows every connection together; the active one stays the one the settings and the commute belong to. */
+    fun showAll(): ConnectionRegistry = if (connections.size > 1) copy(together = true) else this
+
+    /**
+     * Lists a connection whose first sign-in worked. The second school turns the common view on: whoever goes to two
+     * schools wants one timetable. With more than two, the view stays as the user left it.
+     */
+    fun listed(connection: SchoolConnection): ConnectionRegistry {
+        val next = connections.filterNot { it.id == connection.id } + connection
+        return when {
+            next.size == 2 -> copy(connections = next, together = true)
+            showsAll -> copy(connections = next)
+            else -> copy(connections = next, activeId = connection.id)
+        }
+    }
 
     fun toJson(): String = buildString {
-        append("{\"version\":1,\"active\":").append(escapeJson(activeId)).append(",\"connections\":[")
+        append("{\"version\":1,\"active\":").append(escapeJson(activeId))
+        if (together) append(",\"together\":true")
+        append(",\"connections\":[")
         connections.forEachIndexed { index, c ->
             if (index > 0) append(',')
             append("{\"id\":").append(escapeJson(c.id))
@@ -118,7 +142,7 @@ fun parseConnectionRegistry(json: String?): ConnectionRegistry? {
         val base = c.string("baseUrl").orEmpty()
         SchoolConnection(id, provider, cleanLabel(c.string("label").orEmpty()).ifBlank { defaultConnectionLabel(provider, base) }, base, slot, c.string("createdAt").orEmpty())
     }.take(MAX_CONNECTIONS)
-    return ConnectionRegistry(connections, obj.string("active").orEmpty())
+    return ConnectionRegistry(connections, obj.string("active").orEmpty(), obj.bool("together") == true)
 }
 
 /**

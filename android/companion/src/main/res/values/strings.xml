@@ -2051,4 +2051,8 @@
     <string name="frag_not_released">not released yet</string>
     <string name="grade_unreleased">Grade not released yet</string>
     <string name="grade_unreleased_exam">Grade not released yet: %1$s</string>
+    <string name="connections_together">All</string>
+    <string name="connections_shown_together">All schools are shown together.</string>
+    <string name="connections_together_setting">Show schools together</string>
+    <string name="connections_together_body">One timetable, one grade list and one widget for all your schools. Averages stay separate.</string>
 </resources>

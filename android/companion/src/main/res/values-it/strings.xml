@@ -2103,4 +2103,8 @@
     <string name="frag_not_released">non ancora rilasciato</string>
     <string name="grade_unreleased">Voto non ancora rilasciato</string>
     <string name="grade_unreleased_exam">Voto non ancora rilasciato: %1$s</string>
+    <string name="connections_together">Tutte</string>
+    <string name="connections_shown_together">Tutte le scuole sono mostrate insieme.</string>
+    <string name="connections_together_setting">Mostra le scuole insieme</string>
+    <string name="connections_together_body">Un solo orario, un solo elenco di note e un solo widget per tutte le tue scuole. Le medie restano separate.</string>
 </resources>

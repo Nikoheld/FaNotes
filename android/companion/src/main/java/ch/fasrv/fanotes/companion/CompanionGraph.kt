@@ -20,7 +20,9 @@ import ch.fasrv.fanotes.schulnetz.SchulnetzChange
 import ch.fasrv.fanotes.schulnetz.parsePlannedAbsences
 import ch.fasrv.fanotes.schulnetz.serializePlannedAbsences
 import ch.fasrv.fanotes.schulnetz.withOwnExams
+import ch.fasrv.fanotes.schulnetz.CombinedSchools
 import ch.fasrv.fanotes.schulnetz.ConnectionRegistry
+import ch.fasrv.fanotes.schulnetz.SchoolPart
 import ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT
 import ch.fasrv.fanotes.schulnetz.newPushKey
 import ch.fasrv.fanotes.schulnetz.backgroundCheckMinutes
@@ -146,6 +148,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -488,6 +491,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private val globalPrefs: android.content.SharedPreferences get() = prefs
     private val registryLock = Any()
     val connections = MutableStateFlow(ConnectionRegistry())
+    /** The own sign-in state of every listed connection, by id. */
+    val connectionLinks = MutableStateFlow<Map<String, SchulnetzLinkState>>(emptyMap())
     private val sessions = java.util.concurrent.ConcurrentHashMap<String, SchoolSession>()
     private val browsers = java.util.concurrent.ConcurrentHashMap<String, SchulnetzBrowser>()
     /** The session showing a visible login right now; the login activity reports back to it. */
@@ -533,32 +538,107 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         baseUrl = normalizeSchoolBase(prefs.getString("schulnetz-base", null) ?: AKSA) ?: AKSA, slot = slot,
     )
 
-    /** Mirrors the shown session into [snapshot] and [link], which the screens observe. */
+    /** Mirrors the shown session, or all of them together, into [snapshot] and [link], which the screens observe. */
     private fun watch(session: SchoolSession) {
-        scope.launch { session.snapshot.collect { if (shows(session) && !demoActive()) snapshot.value = it } }
-        scope.launch { session.link.collect { if (shows(session) && !demoActive()) link.value = it } }
+        scope.launch { session.snapshot.collect { if (shows(session)) mirrorSnapshot() } }
+        scope.launch { session.link.collect { connectionLinks.update { known -> known + (session.id to it) }; if (shows(session)) mirrorLink() } }
     }
 
-    private fun shows(session: SchoolSession): Boolean = session.slot == (connections.value.active?.slot ?: PRIMARY_SLOT)
+    private fun shows(session: SchoolSession): Boolean =
+        connections.value.let { if (it.showsAll) it.bySlot(session.slot) != null else session.slot == (it.active?.slot ?: PRIMARY_SLOT) }
+
+    /** Every connection in list order: the order of the combined view, whichever one is active. */
+    private fun listedSessions(): List<SchoolSession> = connections.value.connections.map { sessionFor(it.slot) }
+
+    /** The combined view while the app shows all schools together, else null. Built anew only when a school's data changed. */
+    @Volatile private var combined: CombinedSchools? = null
+    private val mirrorLock = Any()
+
+    private fun mirrorSnapshot() = synchronized(mirrorLock) {
+        if (demoActive()) return@synchronized
+        if (!connections.value.showsAll) {
+            combined = null
+            snapshot.value = current().snapshot.value
+            return@synchronized
+        }
+        val parts = listedSessions().map { SchoolPart(it.slot, it.connection.label, it.snapshot.value) }
+        val known = combined
+        val same = known != null && known.parts.size == parts.size && known.parts.zip(parts).all { (a, b) -> a.slot == b.slot && a.label == b.label && a.snapshot === b.snapshot }
+        val view = if (same) known else CombinedSchools(parts)
+        combined = view
+        snapshot.value = view.snapshot
+    }
+
+    private fun mirrorLink() = synchronized(mirrorLock) {
+        if (demoActive()) return@synchronized
+        link.value = if (!connections.value.showsAll) current().link.value else combinedLink(
+            current().link.value,
+            listedSessions().map { it.connection.label to it.link.value },
+        )
+    }
+
+    private fun mirrorShown() { mirrorSnapshot(); mirrorLink() }
+
+    /** The combined view for a write; built here when the first mirror has not run yet. */
+    private fun view(): CombinedSchools? {
+        if (!connections.value.showsAll || demoActive()) return null
+        return combined ?: run { mirrorSnapshot(); combined }
+    }
+
+    /** The school a course of the combined view belongs to; empty while one school is shown. */
+    fun schoolOfCourse(courseKey: String): String = view()?.labelOfCourse(courseKey).orEmpty()
+
+    /** [items] by school while several are shown, else one group without a name. */
+    fun <T> bySchool(items: List<T>, courseKey: (T) -> String): List<ch.fasrv.fanotes.schulnetz.SchoolGroup<T>> =
+        view()?.bySchool(items, courseKey) ?: listOf(ch.fasrv.fanotes.schulnetz.SchoolGroup("", items))
+
+    /** Absence points of [shown]; of several schools only the one with a quota counts. */
+    fun absenceTally(shown: SchulnetzSnapshot): ch.fasrv.fanotes.schulnetz.AbsenceTally =
+        combinedOf(shown)?.absenceTally() ?: ch.fasrv.fanotes.schulnetz.absenceTally(shown)
+
+    fun provisionalTally(shown: SchulnetzSnapshot, planned: List<PlannedAbsence>, day: java.time.LocalDate): ch.fasrv.fanotes.schulnetz.ProvisionalTally =
+        combinedOf(shown)?.provisionalTally(planned, day) ?: ch.fasrv.fanotes.schulnetz.provisionalTally(shown, planned, day)
+
+    /** The combined view [shown] came from, when it did. */
+    private fun combinedOf(shown: SchulnetzSnapshot): CombinedSchools? = combined?.takeIf { it.snapshot === shown }
+
+    /** A notice of the connection [id], with its ids as the screens show them. */
+    fun shownLink(id: String, link: ch.fasrv.fanotes.schulnetz.NotifyLink): ch.fasrv.fanotes.schulnetz.NotifyLink =
+        connections.value.byId(id)?.let { view()?.shownLink(it.slot, link) } ?: link
 
     /** Switches the shown connection. Every connection keeps syncing in the background. */
     fun activateConnection(id: String) {
-        val next = connections.value.activate(id)
-        if (next == connections.value && connections.value.activeId == id) return
+        val before = connections.value
+        val next = before.activate(id)
+        if (next == before && before.activeId == id) return
         saveRegistry(next)
-        val shown = current()
-        if (!demoActive()) {
-            snapshot.value = shown.snapshot.value
-            link.value = shown.link.value
-        }
+        mirrorShown()
         NextLessonWidget.update(context)
         // Routes belong to a Kanti+ identity: the other connection has its own list.
+        if (before.active?.id != next.active?.id) reloadCommute()
+    }
+
+    /** Shows all connections together; the routes of the active one stay. */
+    fun showAllConnections() {
+        val next = connections.value.showAll()
+        if (next == connections.value) return
+        saveRegistry(next)
+        mirrorShown()
+        NextLessonWidget.update(context)
+    }
+
+    private fun reloadCommute() {
         commute.clearLocal()
         CommuteWidget.update(context)
         if (!demoActive()) scope.launch { commute.refresh(force = true, withRoutes = true) }
     }
 
-    fun renameConnection(id: String, label: String) = saveRegistry(connections.value.rename(id, label))
+    fun renameConnection(id: String, label: String) {
+        saveRegistry(connections.value.rename(id, label))
+        // The combined view names the schools.
+        mirrorShown()
+        NextLessonWidget.update(context)
+    }
 
     /** Bumped when settings or hidden grades of a connection changed from the browser side. */
     val sharedChanges = MutableStateFlow(0)
@@ -642,8 +722,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         // The original slot's placeholder becomes a real connection with an id of its own.
         val connection = if (planned.id == PLACEHOLDER_ID) planned.copy(id = newConnectionId(), label = defaultConnectionLabel(planned.provider, session.baseUrl()), baseUrl = session.baseUrl(), createdAt = isoNow()) else planned
         session.connection = connection
-        saveRegistry(ConnectionRegistry(registry.connections + connection, connection.id))
-        activateConnection(connection.id)
+        val next = registry.listed(connection)
+        saveRegistry(next)
+        mirrorShown()
+        NextLessonWidget.update(context)
+        if (registry.active?.id != next.active?.id) reloadCommute()
         rearmSchoolDelivery()
     }
 
@@ -666,11 +749,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         saveRegistry(connections.value.remove(id))
         // The original slot keeps a session; it becomes the unlisted Schulnetz placeholder again.
         if (connection.slot != PRIMARY_SLOT) sessions.remove(connection.slot) else sessions[PRIMARY_SLOT]?.connection = placeholderConnection(PRIMARY_SLOT)
-        val shown = current()
-        if (!demoActive()) {
-            snapshot.value = shown.snapshot.value
-            link.value = shown.link.value
-        }
+        mirrorShown()
         rearmSchoolDelivery()
         NextLessonWidget.update(context)
     }
@@ -681,22 +760,73 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      */
     fun baseUrl(): String = current().baseUrl()
     fun setBaseUrl(value: String) = current().setBaseUrl(value)
-    fun notifySettings(): NotifySettings = current().notifySettings()
-    fun setNotifySettings(settings: NotifySettings) = current().setNotifySettings(settings)
-    fun unrevealedGradeIds(): Set<String> = current().unrevealedGradeIds()
-    fun changeHistory(): List<SchulnetzChange> = current().changeHistory()
-    fun addUnrevealedGrades(ids: Collection<String>) = current().addUnrevealedGrades(ids)
-    fun revealGrade(id: String) = current().revealGrade(id)
-    fun hypothetical(): List<HypotheticalGrade> = current().hypothetical()
-    fun saveHypothetical(grades: List<HypotheticalGrade>) = current().saveHypothetical(grades)
-    fun gradeBook(): GradeBook = current().gradeBook()
-    fun saveGradeBook(book: GradeBook) = current().saveGradeBook(book)
-    fun subjectColors(): Map<String, String> = current().subjectColors()
-    fun setSubjectColor(subject: String, color: String) = current().setSubjectColor(subject, color)
-    fun hiddenLessons(): List<HiddenLesson> = current().hiddenLessons()
-    fun saveHiddenLessons(rules: List<HiddenLesson>) = current().saveHiddenLessons(rules)
-    fun plannedAbsences(): List<PlannedAbsence> = current().plannedAbsences()
-    fun savePlannedAbsences(items: List<PlannedAbsence>) = current().savePlannedAbsences(items)
+    fun notifySettings(): NotifySettings = current().notifySettings().let { own ->
+        // Shown together, one school that hides new marks hides them in the common list too.
+        if (connections.value.showsAll) own.copy(guessGrades = listedSessions().any { it.notifySettings().guessGrades }) else own
+    }
+    /** Shown together, the schools also share their alert settings: one switch, one meaning. */
+    fun setNotifySettings(settings: NotifySettings) =
+        (if (connections.value.showsAll && !demoActive()) listedSessions() else listOf(current())).forEach { it.setNotifySettings(settings) }
+    fun unrevealedGradeIds(): Set<String> {
+        val view = view() ?: return current().unrevealedGradeIds()
+        return listedSessions().filter { it.notifySettings().guessGrades }.flatMapTo(HashSet()) { session -> session.unrevealedGradeIds().map { view.shownTarget(session.slot, it) } }
+    }
+    fun changeHistory(): List<SchulnetzChange> {
+        val view = view() ?: return current().changeHistory()
+        val known = listedSessions().flatMap { session ->
+            session.changeHistory().map { change ->
+                change.copy(
+                    targetId = change.targetId.split(',').joinToString(",") { view.shownTarget(session.slot, it) },
+                    targetIds = change.targetIds.map { view.shownTarget(session.slot, it) },
+                    courseId = view.shownCourse(session.slot, change.courseId),
+                )
+            }
+        }
+        return known.sortedByDescending { it.at }
+    }
+    fun addUnrevealedGrades(ids: Collection<String>) {
+        val view = view() ?: return current().addUnrevealedGrades(ids)
+        ids.mapNotNull(view::ownTarget).groupBy({ it.first }, { it.second }).forEach { (slot, own) -> sessionFor(slot).addUnrevealedGrades(own) }
+    }
+    fun revealGrade(id: String) {
+        val view = view() ?: return current().revealGrade(id)
+        view.ownTarget(id)?.let { (slot, own) -> sessionFor(slot).revealGrade(own) }
+            // No longer in any list: whoever still hides it forgets it.
+            ?: listedSessions().forEach { it.revealGrade(id) }
+    }
+    private fun <T> perSlot(read: (SchoolSession) -> T): Map<String, T> = listedSessions().associate { it.slot to read(it) }
+    /** Writes only the schools whose part changed, so one edit is one file and one sync. */
+    private fun <T> saveChanged(next: Map<String, T>, stored: Map<String, T>, write: (SchoolSession, T) -> Unit) =
+        next.forEach { (slot, value) -> if (stored[slot] != value) write(sessionFor(slot), value) }
+
+    fun hypothetical(): List<HypotheticalGrade> = view()?.guesses(perSlot { it.hypothetical() }) ?: current().hypothetical()
+    fun saveHypothetical(grades: List<HypotheticalGrade>) {
+        val view = view() ?: return current().saveHypothetical(grades)
+        val stored = perSlot { it.hypothetical() }
+        saveChanged(view.splitGuesses(grades, stored), stored) { session, part -> session.saveHypothetical(part) }
+    }
+    fun gradeBook(): GradeBook = view()?.book(perSlot { it.gradeBook() }) ?: current().gradeBook()
+    fun saveGradeBook(book: GradeBook) {
+        val view = view() ?: return current().saveGradeBook(book)
+        val stored = perSlot { it.gradeBook() }
+        saveChanged(view.splitBook(book, stored), stored) { session, part -> session.saveGradeBook(part) }
+    }
+    fun subjectColors(): Map<String, String> =
+        if (view() == null) current().subjectColors() else listedSessions().asReversed().fold(emptyMap()) { all, session -> all + session.subjectColors() }
+    fun setSubjectColor(subject: String, color: String) =
+        (if (view() == null) listOf(current()) else listedSessions()).forEach { it.setSubjectColor(subject, color) }
+    fun hiddenLessons(): List<HiddenLesson> = view()?.hidden(perSlot { it.hiddenLessons() }) ?: current().hiddenLessons()
+    fun saveHiddenLessons(rules: List<HiddenLesson>) {
+        val view = view() ?: return current().saveHiddenLessons(rules)
+        val stored = perSlot { it.hiddenLessons() }
+        saveChanged(view.splitHidden(rules, stored), stored) { session, part -> session.saveHiddenLessons(part) }
+    }
+    fun plannedAbsences(): List<PlannedAbsence> = view()?.planned(perSlot { it.plannedAbsences() }) ?: current().plannedAbsences()
+    fun savePlannedAbsences(items: List<PlannedAbsence>) {
+        val view = view() ?: return current().savePlannedAbsences(items)
+        val stored = perSlot { it.plannedAbsences() }
+        saveChanged(view.splitPlanned(items, stored), stored) { session, part -> session.savePlannedAbsences(part) }
+    }
     fun lastCheckAt(): Long = current().lastCheckAt()
     fun lastCheckError(): String = current().lastCheckError()
     fun nextCheckAt(): Long = current().nextCheckAt()
@@ -705,17 +835,20 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun disconnectSchool() = current().disconnectSchool()
     fun clearLoginPrompt() = current().clearLoginPrompt()
     suspend fun schoolAuth(): SchoolAuth = withContext(Dispatchers.IO) { current().schoolAuth() }
+    /** The Alte Kanti's identity for its class and room plans, also when another school is the active one of the common view. */
+    private suspend fun aksaAuth(): SchoolAuth =
+        (if (connections.value.showsAll) listedSessions().firstOrNull { it.link.value.linked && ch.fasrv.fanotes.schulnetz.isAksaBase(it.baseUrl()) } else null)?.schoolAuth() ?: schoolAuth()
     /** Other classes and rooms of the Alte Kanti; empty (not available) for any other connection. */
-    suspend fun classTimetables(): ch.fasrv.fanotes.schulnetz.ClassTimetableSummary = withContext(Dispatchers.IO) { client.classTimetables(schoolAuth()) }
-    suspend fun classTimetable(code: String): ch.fasrv.fanotes.schulnetz.ClassWeek = withContext(Dispatchers.IO) { client.classTimetable(schoolAuth(), code) }
-    suspend fun roomTimetable(room: String): ch.fasrv.fanotes.schulnetz.RoomWeek = withContext(Dispatchers.IO) { client.roomTimetable(schoolAuth(), room) }
+    suspend fun classTimetables(): ch.fasrv.fanotes.schulnetz.ClassTimetableSummary = withContext(Dispatchers.IO) { client.classTimetables(aksaAuth()) }
+    suspend fun classTimetable(code: String): ch.fasrv.fanotes.schulnetz.ClassWeek = withContext(Dispatchers.IO) { client.classTimetable(aksaAuth(), code) }
+    suspend fun roomTimetable(room: String): ch.fasrv.fanotes.schulnetz.RoomWeek = withContext(Dispatchers.IO) { client.roomTimetable(aksaAuth(), room) }
     /**
      * The occupancy of every room for the free-room finder. The answer is cached next to the class PDFs; without a
      * connection the saved copy is used ([RoomOccupancyLoad.offline]) and only when there is none does this throw.
      */
     suspend fun roomOccupancy(): RoomOccupancyLoad = withContext(Dispatchers.IO) {
         val file = java.io.File(java.io.File(context.cacheDir, "class-timetables"), "room-occupancy.json")
-        val fresh = runCatching { client.roomOccupancyBody(schoolAuth()) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val fresh = runCatching { client.roomOccupancyBody(aksaAuth()) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         val body = fresh.getOrNull()
         if (body != null) {
             runCatching {
@@ -743,7 +876,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         if (!file.isFile || file.length() < 8) {
             // Older uploads are of no use any more.
             directory.listFiles()?.filter { it.name.endsWith("-$code.pdf") || it.name.endsWith(".part") }?.forEach { it.delete() }
-            client.classTimetablePdf(schoolAuth(), code, file)
+            client.classTimetablePdf(aksaAuth(), code, file)
         }
         file
     }
@@ -757,7 +890,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun loginProvider(): SchoolProvider = (loginSession ?: current()).connection.provider
 
     /** Signs in to the shown connection, or to [session] (a new or listed connection). */
-    suspend fun runVisibleLogin(caller: String, session: SchoolSession = current()) = session.runVisibleLogin(caller)
+    suspend fun runVisibleLogin(caller: String, session: SchoolSession = sessionToSignIn()) = session.runVisibleLogin(caller)
+
+    /** Shown together, "sign in again" means the school that asks for it. */
+    fun sessionToSignIn(): SchoolSession =
+        (if (connections.value.showsAll) listedSessions().firstOrNull { it.link.value.needsReauth } else null) ?: current()
 
     /** Refreshes every connection, the shown one first. */
     suspend fun refreshSchulnetz(caller: String = "unspecified") {
@@ -775,8 +912,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         target.healAfterServerSignOut("reauth-push")
     }
 
-    /** Refreshes the shown connection only (its refresh button). */
-    suspend fun refreshShown(caller: String) = current().refreshSchulnetz(caller)
+    /** Refreshes what the app shows: one connection, or all of them in the common view. */
+    suspend fun refreshShown(caller: String) {
+        var failed: Exception? = null
+        for (session in if (connections.value.showsAll) listedSessions() else listOf(current())) {
+            try { session.refreshSchulnetz(caller) } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                // One school that is down does not keep the other one from being read.
+                failed = failed ?: error
+            }
+        }
+        failed?.let { throw it }
+    }
 
     /**
      * New school changes after a push. [route] names the connection (fanotes-site sends it); without
@@ -855,7 +1002,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             var ok = true
             // The shown connection first, so the screen updates first.
             for (session in listOf(shown) + all.filter { it !== shown }) {
-                if (!session.syncForeground(caller, ownRead = force && session === shown)) ok = false
+                if (!session.syncForeground(caller, ownRead = force && shows(session))) ok = false
             }
             if (ok) markSynced()
             return ok
@@ -941,9 +1088,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             try {
                 // The shown connection is one of the registered ones: each cache is read and parsed once, not twice.
                 for (session in (sessions() + current()).distinct()) session.loadCache()
-                val shown = current()
-                snapshot.value = shown.snapshot.value
-                link.value = shown.link.value
+                mirrorShown()
                 if (demoActive()) showDemo()
             } finally {
                 snapshotReady.value = true

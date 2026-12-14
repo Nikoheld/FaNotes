@@ -2103,4 +2103,8 @@
     <string name="frag_not_released">pas encore publiée</string>
     <string name="grade_unreleased">Note pas encore publiée</string>
     <string name="grade_unreleased_exam">Note pas encore publiée : %1$s</string>
+    <string name="connections_together">Toutes</string>
+    <string name="connections_shown_together">Toutes les écoles sont affichées ensemble.</string>
+    <string name="connections_together_setting">Afficher les écoles ensemble</string>
+    <string name="connections_together_body">Un seul horaire, une seule liste de notes et un seul widget pour toutes tes écoles. Les moyennes restent séparées.</string>
 </resources>

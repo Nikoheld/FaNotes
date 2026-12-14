@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.CourseSummary
 import ch.fasrv.fanotes.schulnetz.tamSchoolRoot
 import ch.fasrv.fanotes.schulnetz.MAX_CONNECTIONS
 import ch.fasrv.fanotes.schulnetz.SchoolProvider
@@ -431,6 +432,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             }
         }
         viewModelScope.launch { graph.link.collect { link = it } }
+        viewModelScope.launch { graph.connectionLinks.collect { connectionLinks = it } }
         viewModelScope.launch { graph.syncing.collect { syncing = it } }
         viewModelScope.launch { graph.engine.state.collect { syncOffline.onStatus(it.status) } }
         viewModelScope.launch { graph.lastSyncOk.collect { lastSyncOk = it } }
@@ -887,6 +889,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         graph.trail.action("connect")
         if (busy) return
         if (demo) stopDemo()
+        // Shown together, a sign-in from any screen but the settings page is for the school that asks for it.
+        val asking = graph.sessionToSignIn()
+        if (caller != "connections" && asking.id != graph.current().id) { reloginConnection(asking.id); return }
         if (shownProvider == SchoolProvider.TAM) {
             val root = tamSchoolRoot(baseUrl)
             if (root == null) { message = t(R.string.tam_address_unsupported); return }
@@ -894,7 +899,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             baseUrl = root
             busy = true
             viewModelScope.launch {
-                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller) } } finally { busy = false }
+                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller, graph.current()) } } finally { busy = false }
             }
             return
         }
@@ -905,7 +910,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         baseUrl = base
         busy = true
         viewModelScope.launch {
-            try { graph.runVisibleLogin(caller) }
+            try { graph.runVisibleLogin(caller, graph.current()) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message = t(R.string.could_not_open_signin)
@@ -915,6 +920,30 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     /** The provider of the connection the app shows (Schulnetz while nothing is connected). */
     val shownProvider: SchoolProvider get() = connections.active?.provider ?: SchoolProvider.SCHULNETZ
+
+    /** True while all connections are shown as one timetable, one grade list and one widget. */
+    val showsAll: Boolean get() = connections.showsAll && !demo
+
+    /** Sign-in state per connection id, for the connection list. */
+    var connectionLinks by mutableStateOf<Map<String, SchulnetzLinkState>>(emptyMap())
+
+    /** The state of the one connection the settings page is about, also while all are shown together. */
+    val activeLink: SchulnetzLinkState get() = if (showsAll) connections.active?.id?.let { connectionLinks[it] } ?: link else link
+
+    /** Course key to school name while several schools are shown; empty otherwise. */
+    fun schoolOfCourse(courseId: String): String = if (showsAll) graph.schoolOfCourse(courseId) else ""
+
+    /** Courses by school: each school has its own average and its own points. One unnamed group for one school. */
+    fun coursesBySchool(courses: List<CourseSummary>): List<ch.fasrv.fanotes.schulnetz.SchoolGroup<CourseSummary>> =
+        if (showsAll) graph.bySchool(courses) { it.courseId } else listOf(ch.fasrv.fanotes.schulnetz.SchoolGroup("", courses))
+
+    fun showAllConnections() {
+        if (connections.showsAll || connections.connections.size < 2) return
+        graph.showAllConnections()
+        connections = graph.connections.value
+        reloadShownConnection()
+        message = t(R.string.connections_shown_together)
+    }
 
     /** Re-reads everything that belongs to the shown connection after a switch or removal. */
     private fun reloadShownConnection() {
@@ -926,7 +955,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     fun showConnection(id: String) {
-        if (connections.active?.id == id) return
+        if (connections.active?.id == id && !connections.showsAll) return
         graph.activateConnection(id)
         connections = graph.connections.value
         reloadShownConnection()
@@ -1526,8 +1555,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun openNotify(intent: Intent?) {
         if (intent == null) return
-        // A notice opens the connection it belongs to.
-        intent.getStringExtra(CompanionAlerts.EXTRA_CONNECTION)?.takeIf { it.isNotBlank() && connections.byId(it) != null }?.let(::showConnection)
+        // A notice opens the connection it belongs to; shown together, it is already on the screen.
+        val origin = intent.getStringExtra(CompanionAlerts.EXTRA_CONNECTION)?.takeIf { it.isNotBlank() && connections.byId(it) != null }
+        if (origin != null && !showsAll) showConnection(origin)
         val payload = intent.getStringExtra(CompanionAlerts.EXTRA_PAYLOAD).orEmpty()
         val fromPayload = payload.takeIf { it.isNotBlank() }?.let { ch.fasrv.fanotes.schulnetz.changeFromPayload(it) }
         val category = intent.getStringExtra(CompanionAlerts.EXTRA_CATEGORY).orEmpty()
@@ -1544,7 +1574,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             date = intent.getStringExtra(CompanionAlerts.EXTRA_DATE).orEmpty(),
             targetIds = extrasIds.ifEmpty { targetId.split(',').map { it.trim() }.filter { it.isNotBlank() } },
         )
-        applyNotify(ch.fasrv.fanotes.schulnetz.notifyLinkOf(change))
+        val link = ch.fasrv.fanotes.schulnetz.notifyLinkOf(change)
+        applyNotify(if (origin != null && showsAll) graph.shownLink(origin, link) else link)
     }
 
     fun applyNotify(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
@@ -1626,7 +1657,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun absencePoints(): ch.fasrv.fanotes.schulnetz.AbsenceTally {
         val snap = snapshot
         tallyMemo?.takeIf { it.snapshot === snap }?.let { return it.tally }
-        return ch.fasrv.fanotes.schulnetz.absenceTally(snap).also { tallyMemo = TallyMemo(snap, it) }
+        return graph.absenceTally(snap).also { tallyMemo = TallyMemo(snap, it) }
     }
 
     /** Booked, open and planned absences together. */
@@ -1634,7 +1665,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val snap = snapshot
         val planned = plannedAbsences
         provisionalMemo?.takeIf { it.snapshot === snap && it.planned == planned && it.day == day }?.let { return it.tally }
-        return ch.fasrv.fanotes.schulnetz.provisionalTally(snap, planned, day).also { provisionalMemo = ProvisionalMemo(snap, planned, day, it) }
+        return graph.provisionalTally(snap, planned, day).also { provisionalMemo = ProvisionalMemo(snap, planned, day, it) }
     }
 
     /** The Heute lesson strip for this minute, if it is already built. */
@@ -1653,9 +1684,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     private fun warmDerived(snap: SchulnetzSnapshot, planned: List<ch.fasrv.fanotes.schulnetz.PlannedAbsence>, day: java.time.LocalDate) {
-        val tally = ch.fasrv.fanotes.schulnetz.absenceTally(snap)
+        val tally = graph.absenceTally(snap)
         tallyMemo = TallyMemo(snap, tally)
-        provisionalMemo = ProvisionalMemo(snap, planned, day, ch.fasrv.fanotes.schulnetz.provisionalTally(snap, planned, day))
+        provisionalMemo = ProvisionalMemo(snap, planned, day, graph.provisionalTally(snap, planned, day))
     }
 
     private var agendaCacheId = ""
