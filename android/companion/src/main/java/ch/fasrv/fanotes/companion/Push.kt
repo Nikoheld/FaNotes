@@ -61,6 +61,7 @@ import ch.fasrv.fanotes.schulnetz.newGradeTargetIds
 import ch.fasrv.fanotes.schulnetz.probeLogLine
 import ch.fasrv.fanotes.schulnetz.probeLogSummary
 import ch.fasrv.fanotes.schulnetz.stampProbeChange
+import ch.fasrv.fanotes.schulnetz.tamNextCheckMs
 import ch.fasrv.fanotes.schulnetz.notifyPayload
 import ch.fasrv.fanotes.schulnetz.parseNormalizedSnapshot
 import ch.fasrv.fanotes.schulnetz.prepareGradeNotifications
@@ -729,29 +730,61 @@ class SchulnetzWorker(context: Context, params: WorkerParameters) : CoroutineWor
 }
 
 /** Fires only after a long quiet stretch, then starts the slow fallback. */
-/** Reads every TAM connection on the device (TAM has no server push). */
+/**
+ * The TAM check chain: one read of every TAM connection (light), then the next check is queued with the delay
+ * [tamNextCheckMs] gives (every 20 min on school days 07:00-18:00, every 3 h otherwise, nothing at night).
+ * There is no exact or waking alarm; WorkManager runs it when the network is there and the battery is not low.
+ */
+class TamCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? CompanionApplication ?: return Result.success()
+        if (!app.graph.hasTamConnection()) return Result.success()
+        runCatching { app.graph.refreshTamConnections("tam-background", light = true) }
+        // Last, so a check that was cut short still queues the next one.
+        enqueueTamCheck(applicationContext, app.graph.tamNextCheckDelayMs(), replace = true)
+        return Result.success()
+    }
+}
+
+/** The 12-hour safety job: it only starts the chain again when it is missing. */
 class TamRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as? CompanionApplication ?: return Result.success()
-        runCatching { app.graph.refreshTamConnections("tam-background") }
+        if (!app.graph.hasTamConnection()) return Result.success()
+        val infos = runCatching { WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(TAM_CHECK).get() }.getOrNull().orEmpty()
+        if (infos.none { !it.state.isFinished }) enqueueTamCheck(applicationContext, app.graph.tamNextCheckDelayMs(), replace = false)
         return Result.success()
     }
 }
 
 internal const val TAM_REFRESH = "kanti-tam-refresh"
-internal const val TAM_REFRESH_HOURS = 3L
+internal const val TAM_CHECK = "kanti-tam-check"
+internal const val TAM_SAFETY_HOURS = 12L
 
-/** Keeps the periodic TAM read armed while a TAM connection exists. */
+/** Queues the next TAM check [delayMs] from now. [replace]: the chain's own next link; otherwise only when none is queued. */
+internal fun enqueueTamCheck(context: Context, delayMs: Long, replace: Boolean) {
+    val request = OneTimeWorkRequestBuilder<TamCheckWorker>()
+        .setInitialDelay(delayMs.coerceAtLeast(60_000L), TimeUnit.MILLISECONDS)
+        .setConstraints(schoolConstraints())
+        .build()
+    WorkManager.getInstance(context).enqueueUniqueWork(TAM_CHECK, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, request)
+}
+
+/** Keeps the TAM check chain and its 12-hour safety job armed while a TAM connection exists; cancels both when none is left. */
 internal fun armTamRefresh(context: Context, any: Boolean) {
     val work = WorkManager.getInstance(context)
     if (!any) {
         work.cancelUniqueWork(TAM_REFRESH)
+        work.cancelUniqueWork(TAM_CHECK)
         return
     }
-    val request = androidx.work.PeriodicWorkRequestBuilder<TamRefreshWorker>(TAM_REFRESH_HOURS, java.util.concurrent.TimeUnit.HOURS)
+    val safety = androidx.work.PeriodicWorkRequestBuilder<TamRefreshWorker>(TAM_SAFETY_HOURS, TimeUnit.HOURS)
         .setConstraints(schoolConstraints())
         .build()
-    work.enqueueUniquePeriodicWork(TAM_REFRESH, androidx.work.ExistingPeriodicWorkPolicy.KEEP, request)
+    // UPDATE: an install that still has the old 3-hour job gets the 12-hour one.
+    work.enqueueUniquePeriodicWork(TAM_REFRESH, androidx.work.ExistingPeriodicWorkPolicy.UPDATE, safety)
+    val delay = tamNextCheckMs(java.time.ZonedDateTime.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE), lessonsToday = false, holiday = false, mode = backgroundMode(context))
+    enqueueTamCheck(context, delay, replace = false)
 }
 
 /** Armed by versions before beta.22; a queued one now only re-arms the steady check. */
@@ -888,17 +921,19 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             val demo: Boolean = false,
         )
 
-        /** The parsed snapshot of the last draw, kept while its file is unchanged: the countdown redraws each minute without parsing again. */
-        private class Parsed(val path: String, val modified: Long, val length: Long, val snapshot: SchulnetzSnapshot?)
-        @Volatile private var parsed: Parsed? = null
+        /** The parsed snapshots of the last draw, kept while their files are unchanged: the countdown redraws each minute without parsing again. */
+        private class Parsed(val modified: Long, val length: Long, val snapshot: SchulnetzSnapshot?)
+        private val parsed = java.util.concurrent.ConcurrentHashMap<String, Parsed>()
+        /** The common view of the last draw, kept while every school's snapshot is the same. */
+        @Volatile private var together: ch.fasrv.fanotes.schulnetz.CombinedSchools? = null
 
         private fun cachedSnapshot(file: java.io.File): SchulnetzSnapshot? {
-            if (!file.isFile) return null
+            if (!file.isFile) { parsed.remove(file.path); return null }
             val modified = file.lastModified()
             val length = file.length()
-            parsed?.takeIf { it.path == file.path && it.modified == modified && it.length == length }?.let { return it.snapshot }
+            parsed[file.path]?.takeIf { it.modified == modified && it.length == length }?.let { return it.snapshot }
             val snapshot = file.readText().let { parseNormalizedSnapshot(it) }
-            parsed = Parsed(file.path, modified, length, snapshot)
+            parsed[file.path] = Parsed(modified, length, snapshot)
             return snapshot
         }
 
@@ -908,11 +943,33 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             // Demo mode never writes the cache; the widget builds the same invented week itself.
             // The widget shows the connection the app shows, from that connection's own cache.
             val slot = prefs.getString(CompanionGraph.ACTIVE_SLOT_PREF, PRIMARY_SLOT).orEmpty()
+            if (!demo) togetherData(context, prefs)?.let { return it }
+            parsed.keys.retainAll(setOf(CompanionGraph.snapshotFile(context, slot).path))
+            together = null
             val snapshot = if (demo) ch.fasrv.fanotes.schulnetz.demoSnapshot(java.time.LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE))
                 else cachedSnapshot(CompanionGraph.snapshotFile(context, slot))
-            val hidden = java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
-            val desk = java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }
-            return WidgetData(snapshot, hidden, desk?.widgetCompact == true, if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
+            return WidgetData(snapshot, hiddenOf(context, slot), compact(context), if (demo) 0L else prefs.getLong(widgetReauthKey(slot), 0L), demo)
+        }
+
+        private fun hiddenOf(context: Context, slot: String): List<ch.fasrv.fanotes.schulnetz.HiddenLesson> =
+            java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
+
+        private fun compact(context: Context): Boolean =
+            java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }?.widgetCompact == true
+
+        /** Every school's lessons in one widget while the app shows them together; null when it shows one connection. */
+        private fun togetherData(context: Context, prefs: android.content.SharedPreferences): WidgetData? {
+            val registry = parseConnectionRegistry(prefs.getString(CompanionGraph.CONNECTIONS_PREF, null))?.takeIf { it.showsAll } ?: return null
+            val parts = registry.connections.mapNotNull { connection ->
+                cachedSnapshot(CompanionGraph.snapshotFile(context, connection.slot))?.let { ch.fasrv.fanotes.schulnetz.SchoolPart(connection.slot, connection.label, it) }
+            }
+            if (parts.isEmpty()) return null
+            val known = together
+            val same = known != null && known.parts.size == parts.size && known.parts.zip(parts).all { (a, b) -> a.slot == b.slot && a.label == b.label && a.snapshot === b.snapshot }
+            val view = if (same) known else ch.fasrv.fanotes.schulnetz.CombinedSchools(parts).also { together = it }
+            // One school that asks for a sign-in is enough, but only when its own last read is older than that.
+            val asks = parts.any { part -> prefs.getLong(widgetReauthKey(part.slot), 0L) > (snapshotInstant(part.snapshot.fetchedAt)?.toEpochMilli() ?: 0L) }
+            return WidgetData(view.snapshot, view.hidden(parts.associate { it.slot to hiddenOf(context, it.slot) }), compact(context), if (asks) Long.MAX_VALUE else 0L)
         }
 
         /**

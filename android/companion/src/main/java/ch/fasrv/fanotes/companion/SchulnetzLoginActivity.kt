@@ -110,6 +110,8 @@ class SchulnetzLoginActivity : ComponentActivity() {
     private var startUrl = ""
     private var base = ""
     private var tam = false
+    /** How a TAM sign-in went (Microsoft, central login or the password form), for the silent sign-in later. */
+    private val tamTracker = TamLoginTracker()
     private var viewOnly = false
     private var slot = ""
     private var openedAt = 0L
@@ -281,6 +283,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
             }
             if (decision.allowed) {
                 if (main) {
+                    if (tam) tamTracker.visit(target)
                     if (decision.kind == LoginNavKind.SCHOOL) navChain.clear()
                     navChain += target
                     if (navChain.size > 12) navChain.removeAt(0)
@@ -306,6 +309,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (webView !== view) return
             pages++
+            if (tam && url != null) tamTracker.visit(url)
             pageStartedAt = SystemClock.elapsedRealtime()
             ui.loading = true
             if (ui.problem !is LoginProblem.Crashed) ui.problem = null
@@ -351,6 +355,12 @@ class SchulnetzLoginActivity : ComponentActivity() {
                     SchulnetzLoginBridge.landingUrl = url
                     SchulnetzLoginBridge.landingHtml = html
                     SchulnetzLoginBridge.provider = if (tam) SchoolProvider.TAM.wire else SchoolProvider.SCHULNETZ.wire
+                    if (tam) {
+                        tamTracker.visit(url)
+                        SchulnetzLoginBridge.loginMethod = tamTracker.method
+                        SchulnetzLoginBridge.loginHosts = tamTracker.hosts
+                        host.log("login method=${tamTracker.method} hosts=${tamTracker.hosts.size}")
+                    }
                     runCatching { SchoolCookies.manager(slot).flush() }
                     setResult(RESULT_OK); finish()
                 }
@@ -612,7 +622,11 @@ private fun LoginProblemCard(problem: LoginProblem, onRetry: () -> Unit, onOpenB
     }
 }
 
-object SchulnetzLoginBridge { var landingUrl = ""; var landingHtml = ""; var provider = "" }
+object SchulnetzLoginBridge {
+    var landingUrl = ""; var landingHtml = ""; var provider = ""
+    /** TAM only: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
+    var loginMethod = ""; var loginHosts: List<String> = emptyList()
+}
 internal fun prepareWebView(web: WebView, slot: String = ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT) {
     val cookies = SchoolCookies.manager(slot)
     cookies.setAcceptCookie(true)

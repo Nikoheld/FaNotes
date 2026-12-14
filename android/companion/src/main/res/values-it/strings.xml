@@ -2103,4 +2103,23 @@
     <string name="frag_not_released">non ancora rilasciato</string>
     <string name="grade_unreleased">Voto non ancora rilasciato</string>
     <string name="grade_unreleased_exam">Voto non ancora rilasciato: %1$s</string>
+    <string name="connections_together">Tutte</string>
+    <string name="connections_shown_together">Tutte le scuole sono mostrate insieme.</string>
+    <string name="connections_together_setting">Mostra le scuole insieme</string>
+    <string name="connections_together_body">Un solo orario, un solo elenco di note e un solo widget per tutte le tue scuole.</string>
+    <string name="promotion_met">Promozione raggiunta</string>
+    <string name="promotion_not_met">Promozione non raggiunta: %1$s</string>
+    <string name="promotion_overall">nota complessiva %1$s</string>
+    <string name="promotion_reason_points">punti sotto 0</string>
+    <string name="promotion_reason_average">nota complessiva %1$s invece di 4</string>
+    <string name="promotion_reason_missing">%1$s sotto il 4 in totale (2 ammessi)</string>
+    <string name="promotion_reason_below">%1$d note sotto il 4 (%2$d ammesse)</string>
+    <string name="promotion_rule_title">Promozione</string>
+    <string name="promotion_rule_body">La regola con cui questa scuola valuta un semestre.</string>
+    <string name="promotion_rule_points">Punti positivi</string>
+    <string name="promotion_rule_gym">Liceo, SSPS</string>
+    <string name="promotion_rule_bm">Maturità professionale, HMS, IMS</string>
+    <string name="promotion_rule_none">Nessuna</string>
+    <string name="one_average_setting">Contare le note insieme</string>
+    <string name="one_average_body">Una sola media e un solo elenco di materie per tutte le scuole. La promozione resta separata per ogni scuola.</string>
 </resources>
