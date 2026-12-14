@@ -13,13 +13,15 @@ export type ExternalChangeBannerProps = {
   onKeepMine: () => void
   onLoadExternal: () => void
   onCloseTab: () => void
+  /** A Markdown file outside the vault: its own words, and "take it into FaNotes" instead of "save under a new name". */
+  external?: boolean
 }
 
 /**
  * Shown above a note whose file was deleted or edited outside FaNotes. The tab
  * keeps its text and saves nothing until one of these buttons settles it.
  */
-export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore, onSaveAs, onKeepMine, onLoadExternal, onCloseTab }: ExternalChangeBannerProps) {
+export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore, onSaveAs, onKeepMine, onLoadExternal, onCloseTab, external = false }: ExternalChangeBannerProps) {
   const [naming, setNaming] = useState(false)
   const [name, setName] = useState(title)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -85,8 +87,12 @@ export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore,
         <strong>{kind === 'deleted' ? 'Datei wurde ausserhalb von FaNotes gelöscht' : 'Datei wurde ausserhalb von FaNotes geändert'}</strong>
         <span>
           {kind === 'deleted'
-            ? 'Der Text bleibt in diesem Tab erhalten. Automatisches Speichern ist pausiert, bis du die Notiz wiederherstellst oder unter einem neuen Namen speicherst.'
-            : 'Du hast ungespeicherte Änderungen. Beide Fassungen bleiben erhalten, automatisches Speichern ist pausiert. Die Fassung, die du nicht behältst, wird als Konfliktkopie neben der Notiz gesichert.'}
+            ? (external
+              ? 'Der Text bleibt in diesem Tab erhalten. Automatisches Speichern ist pausiert, bis du die Datei wiederherstellst oder den Text in FaNotes übernimmst.'
+              : 'Der Text bleibt in diesem Tab erhalten. Automatisches Speichern ist pausiert, bis du die Notiz wiederherstellst oder unter einem neuen Namen speicherst.')
+            : (external
+              ? 'Du hast ungespeicherte Änderungen. Beide Fassungen bleiben erhalten, automatisches Speichern ist pausiert. Die Fassung, die du nicht behältst, wird im FaNotes-Datenordner gesichert, nicht neben der Datei.'
+              : 'Du hast ungespeicherte Änderungen. Beide Fassungen bleiben erhalten, automatisches Speichern ist pausiert. Die Fassung, die du nicht behältst, wird als Konfliktkopie neben der Notiz gesichert.')}
         </span>
       </div>
       {kind === 'conflict' && (
@@ -98,7 +104,7 @@ export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore,
       {kind === 'deleted' && !naming && (
         <div className="external-banner__actions">
           {canRestore && <button type="button" className="primary-button" disabled={busy} onClick={onRestore}>Wiederherstellen</button>}
-          {canRestore && <button type="button" className="secondary-button" disabled={busy} onClick={() => { setName(title); setNaming(true) }}>Speichern unter …</button>}
+          {canRestore && <button type="button" className="secondary-button" disabled={busy} onClick={() => { setName(title); setNaming(true) }}>{external ? 'In FaNotes übernehmen …' : 'Speichern unter …'}</button>}
           {!canRestore && <button type="button" className="secondary-button" disabled={busy} onClick={onCloseTab}>Tab schließen</button>}
         </div>
       )}
