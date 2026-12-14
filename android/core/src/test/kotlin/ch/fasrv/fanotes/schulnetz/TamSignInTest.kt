@@ -70,15 +70,18 @@ class TamSignInTest {
 
     @Test fun theBackgroundOrOpeningRulePicksALightOrFullRead() {
         val now = 10_000_000L
-        assertTrue(tamReadLight("tam-check:tam-background", 0L, now))
-        assertFalse(tamReadLight("tam-full:x", now - 1000, now))
-        assertFalse(tamReadLight("pull", now - 1000, now))
-        assertFalse(tamReadLight("sync-button", now - 1000, now))
-        assertFalse(tamReadLight("settings", now - 1000, now))
-        assertFalse(tamReadLight("after-visible-login", now - 1000, now))
-        assertTrue(tamReadLight("resume", now - 29 * 60_000L, now))
-        assertFalse(tamReadLight("resume", now - 31 * 60_000L, now))
-        assertFalse(tamReadLight("resume", 0L, now))
+        assertTrue(tamReadLight("tam-check:tam-background", 0L, now - 3_600_000L, now))
+        assertFalse(tamReadLight("tam-full:x", now - 1000, now - 3_600_000L, now))
+        assertFalse(tamReadLight("pull", now - 1000, now - 3_600_000L, now))
+        assertFalse(tamReadLight("sync-button", now - 1000, now - 3_600_000L, now))
+        // Later weeks and appointments come only with a full read, so one is due every six hours.
+        assertFalse(tamReadLight("tam-check:x", now - 1000, now - TAM_FULL_EVERY_MS, now))
+        assertFalse(tamReadLight("resume", now - 1000, 0L, now))
+        assertFalse(tamReadLight("settings", now - 1000, now - 3_600_000L, now))
+        assertFalse(tamReadLight("after-visible-login", now - 1000, now - 3_600_000L, now))
+        assertTrue(tamReadLight("resume", now - 29 * 60_000L, now - 3_600_000L, now))
+        assertFalse(tamReadLight("resume", now - 31 * 60_000L, now - 3_600_000L, now))
+        assertFalse(tamReadLight("resume", 0L, now - 3_600_000L, now))
     }
 
     @Test fun theHiddenBrowserOfATamConnectionTakesTheStoredIdentityHostsOnly() {

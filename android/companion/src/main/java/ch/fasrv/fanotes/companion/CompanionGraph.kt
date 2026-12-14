@@ -1556,6 +1556,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val TAM_SETUP_PREF = "tam-setup"
         /** When the last good TAM read ended (ms). */
         const val TAM_LAST_OK_PREF = "tam-last-ok-at"
+        /** When the last good full TAM read ended (ms). */
+        const val TAM_LAST_FULL_PREF = "tam-last-full-at"
         /** How the visible sign-in went: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
         const val TAM_LOGIN_METHOD_PREF = "tam-login-method"
         const val TAM_LOGIN_HOSTS_PREF = "tam-login-hosts"
@@ -1610,7 +1612,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val SLOT_KEYS = listOf(
             "web-session", "schulnetz-base", "school-linked", "school-disconnected", "push-topic", "push-server",
             "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SERVER_NEEDS_REAUTH_PREF, SERVER_LAST_ERROR_PREF, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
-            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF,
+            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LAST_FULL_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
         )
         /** Set after the first hidden-grade sync with the server. */
@@ -2779,7 +2781,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private suspend fun refreshTam(caller: String): Boolean {
             val previous = snapshot.value
             val now = System.currentTimeMillis()
-            val light = tamReadLight(caller, prefs.getLong(TAM_LAST_OK_PREF, 0L), now)
+            val light = tamReadLight(caller, prefs.getLong(TAM_LAST_OK_PREF, 0L), prefs.getLong(TAM_LAST_FULL_PREF, 0L), now)
             prefs.edit().putLong("last-check", now).putString("last-check-error", "").apply()
             var read = readTamOnce(previous, light)
             if (read.problem == TamProblem.SIGNED_OUT) {
@@ -2805,7 +2807,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
                 TamProblem.NONE -> {
                     read.setup?.let { prefs.edit().putString(TAM_SETUP_PREF, it.toJson()).apply() }
-                    prefs.edit().putLong(TAM_LAST_OK_PREF, System.currentTimeMillis()).apply()
+                    val done = System.currentTimeMillis()
+                    prefs.edit().putLong(TAM_LAST_OK_PREF, done).apply { if (!light) putLong(TAM_LAST_FULL_PREF, done) }.apply()
                     signedInAgain()
                     CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
                     link.value = SchulnetzLinkState(linked = true, baseUrl = baseUrl(), displayName = connection.label, lastPollAt = read.snapshot.fetchedAt, settings = notifySettings())

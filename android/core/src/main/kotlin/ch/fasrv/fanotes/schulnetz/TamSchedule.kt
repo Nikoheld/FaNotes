@@ -114,15 +114,21 @@ fun tamIdentityHostAllowed(host: String, stored: Set<String>): Boolean {
     return isMicrosoftLoginHost(value) || stored.any { value == it || value.endsWith(".$it") }
 }
 
+/** A full read at least this often, by the background check or by opening the app. */
+const val TAM_FULL_EVERY_MS = 6 * 3_600_000L
+
 /** A good read this recent makes the next opening of the app a light read. */
 const val TAM_LIGHT_OPEN_MS = 30 * 60_000L
 
 /**
- * Whether a read for [caller] is light. The background check is; a pull-to-refresh, the refresh button and a read
- * right after signing in are full; any other opening is light when the last good read is under 30 minutes old.
+ * Whether a read for [caller] is light. A pull-to-refresh, the refresh button and a read right after signing in are
+ * full, and so is whichever read comes first when the last full one is [TAM_FULL_EVERY_MS] old (later weeks, holidays and
+ * school appointments come only with a full read). Else the background check is light, and an opening is when the last
+ * good read is under 30 minutes old.
  */
-fun tamReadLight(caller: String, lastOkAt: Long, now: Long): Boolean = when {
-    caller.startsWith("tam-check") -> true
+fun tamReadLight(caller: String, lastOkAt: Long, lastFullAt: Long, now: Long): Boolean = when {
     caller.startsWith("tam-full") || caller.contains("pull") || caller.contains("button") || caller == "settings" || caller.contains("login") -> false
+    lastFullAt <= 0L || now < lastFullAt || now - lastFullAt >= TAM_FULL_EVERY_MS -> false
+    caller.startsWith("tam-check") -> true
     else -> lastOkAt > 0L && now >= lastOkAt && now - lastOkAt < TAM_LIGHT_OPEN_MS
 }
