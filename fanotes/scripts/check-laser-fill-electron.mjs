@@ -206,6 +206,7 @@ try {
     const rect = await page.evaluate(() => { const r = document.querySelector('.unified-paper').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
     const origin = { x: Math.max(rect.x, 310) + 20, y: Math.max(rect.y, 140) + 20 }
     await usePen()
+    await page.locator('.lw-colors > button[aria-label="Farbe #000000"]').first().click()
     for (const shape of outlines) {
       const list = densify(shape.pts).map((q) => ({ x: origin.x + shape.at[0] + q.x, y: origin.y + shape.at[1] + q.y }))
       await hover(list[0]); await down(list[0])
