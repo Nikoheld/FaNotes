@@ -6,6 +6,20 @@ import type { NoteTextFieldOps } from '../electron/noteTextFieldMerge.mjs'
 import type { NoteAnnotation } from '../electron/noteAnnotation.mjs'
 import type { SubjectBookRecord } from './lib/subjectBook'
 
+export type DisplayModeChoice = 'auto' | 'x11' | 'wayland'
+export type DisplayModeState = {
+  supported: boolean
+  mode: DisplayModeChoice
+  active: 'x11' | 'wayland'
+  reason: string
+  waylandFailed: boolean
+  waylandSession: boolean
+  hyprland: boolean
+  penPresent: boolean
+  monitorScale: number | null
+  zeroScaling: boolean
+}
+
 export type OfficeImportResult = { pdfPath: string; created: boolean; changed: boolean; engine: 'word' | 'powerpoint' | 'libreoffice' | 'builtin' | 'image'; fallback: boolean }
 export type OfficeSourceStatus = { sourcePath: string; engine: OfficeImportResult['engine']; fallback: boolean; missing: boolean; changed: boolean }
 
@@ -1193,6 +1207,9 @@ export type FaNotesApi = {
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   /** Desktop only: names of the connected drawing tablets and pens (Linux input devices, Windows PnP). */
   tabletDetect?: () => Promise<{ names: string[] }>
+  /** Linux desktop only: X11 or native Wayland. The choice applies at the next start (electron/display-mode.cjs). */
+  getDisplayMode?: () => Promise<DisplayModeState>
+  setDisplayMode?: (mode: DisplayModeChoice) => Promise<DisplayModeState>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
   /** Desktop only: a lossless PNG of one rectangle of the window (CSS px), for the tab snapshots. */

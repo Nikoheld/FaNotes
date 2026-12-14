@@ -281,4 +281,17 @@ assert.match(mainSource, /confirmWaylandStart\(\)/u)
 assert.match(mainSource, /startWaylandTrial\(\)/u)
 assert.ok(fs.existsSync(path.join(root, 'docs', 'HYPRLAND.md')), 'docs/HYPRLAND.md describes the support')
 
-console.log('Display mode: decision table, state files, launcher fallback and Hyprland scale checks passed.')
+;(async () => {
+  const { linuxDisplayHint } = await import('../src/lib/linuxDisplay.ts')
+  const base = { active: 'x11', hyprland: true, penPresent: false, mode: 'auto', monitorScale: 1.6, zeroScaling: false }
+  assert.equal(linuxDisplayHint(base).zeroScalingHelp, true, 'a scaled Hyprland monitor on X11 without force_zero_scaling: show the line once')
+  assert.equal(linuxDisplayHint(base).zeroScalingLines.length, 2)
+  assert.match(linuxDisplayHint(base).zeroScalingLines[0].text, /force_zero_scaling = true/u)
+  assert.equal(linuxDisplayHint({ ...base, monitorScale: 1 }).zeroScalingHelp, false, 'scale 1 is sharp anyway')
+  assert.equal(linuxDisplayHint({ ...base, zeroScaling: true }).zeroScalingHelp, false)
+  assert.equal(linuxDisplayHint({ ...base, active: 'wayland' }).zeroScalingHelp, false, 'native Wayland needs no config line')
+  assert.equal(linuxDisplayHint({ ...base, hyprland: false }).zeroScalingHelp, false, 'only Hyprland has this option')
+  assert.equal(linuxDisplayHint({ ...base, penPresent: true }).penAutoNote, true)
+  assert.equal(linuxDisplayHint({ ...base, penPresent: true, mode: 'x11' }).penAutoNote, false, 'a chosen X11 needs no explanation')
+  console.log('Display mode: decision table, state files, launcher fallback, Hyprland scale and settings hint checks passed.')
+})().catch((error) => { console.error(error); process.exit(1) })

@@ -602,6 +602,8 @@ const IPC = Object.freeze({
   setFullscreen: 'fanotes:window-fullscreen',
   uiZoom: 'fanotes:ui-zoom',
   tabletDetect: 'fanotes:tablet-detect',
+  displayModeGet: 'fanotes:display-mode-get',
+  displayModeSet: 'fanotes:display-mode-set',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
@@ -7147,6 +7149,7 @@ function registerIpcHandlers() {
       },
     })
     subjectBookWindow.setMenuBarVisibility(false)
+    if (tilingSession) applyTilingPageLayout(subjectBookWindow)
     forwardLockedSheetZoom(subjectBookWindow.webContents)
     subjectBookWindow.webContents.on('will-attach-webview', (event) => event.preventDefault())
     subjectBookWindow.webContents.on('will-navigate', (event, navigationUrl) => {
@@ -8630,6 +8633,27 @@ function registerIpcHandlers() {
     },
   })
   handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
+  // Settings > Anzeigesystem: X11 or native Wayland (electron/display-mode.cjs). The choice applies at the next start.
+  const displayModeSnapshot = () => {
+    const state = linuxDisplay.dir ? displayMode.readDisplayState(linuxDisplay.dir) : { preference: null, failed: null }
+    return {
+      supported: process.platform === 'linux',
+      mode: state.preference ?? 'auto',
+      active: linuxInputStartup.ozone === 'wayland' ? 'wayland' : 'x11',
+      reason: linuxDisplay.reason || '',
+      waylandFailed: Boolean(state.failed),
+      waylandSession: displayMode.hasWaylandSession(process.env),
+      hyprland: displayMode.isHyprlandSession(process.env),
+      penPresent: Boolean(linuxDisplay.penPresent),
+      monitorScale: linuxInputStartup.monitorScale ?? null,
+      zeroScaling: Boolean(linuxInputStartup.hyprlandZeroScaling),
+    }
+  }
+  handle(IPC.displayModeGet, async () => displayModeSnapshot())
+  handle(IPC.displayModeSet, async (_event, mode) => {
+    if (process.platform !== 'linux' || !linuxDisplay.dir || !displayMode.setDisplayPreference(linuxDisplay.dir, mode)) throw new Error('Das Anzeigesystem konnte nicht gespeichert werden.')
+    return displayModeSnapshot()
+  })
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender
     const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')
@@ -8940,6 +8964,13 @@ function trackWindowState(win, initial) {
   if (initial?.maximized) win.maximize()
 }
 
+/** True when a tiling compositor decides the window size (Hyprland): smaller minimum, page without its own minimum. */
+const tilingSession = process.platform === 'linux' && displayMode.isHyprlandSession(process.env)
+function applyTilingPageLayout(win) {
+  // Every document of the window (a reload included) gets the CSS again; it replaces body{min-width:940px;min-height:620px}.
+  win.webContents.on('dom-ready', () => { win.webContents.insertCSS(shellState.TILING_PAGE_CSS).catch(() => {}) })
+}
+
 async function createWindow() {
   const themeHint = readThemeHint()
   const savedShell = readWindowState()
@@ -8951,7 +8982,8 @@ async function createWindow() {
   // The 940x640 minimum is cut to the work area so the bottom of the UI is never off-screen on small laptops.
   let primaryWorkArea = null
   try { primaryWorkArea = require('electron').screen.getPrimaryDisplay().workArea } catch { /* defaults below */ }
-  const minimumSize = shellState.minimumWindowSize(primaryWorkArea)
+  // Hyprland tiles windows: a smaller minimum and a page that follows it (the tile is half or a quarter of the screen).
+  const minimumSize = shellState.minimumWindowSize(primaryWorkArea, { tiling: tilingSession })
   const fitToWorkArea = (value, available) => (available > 0 ? Math.min(value, available) : value)
   diagnosticsServiceInstance?.enter('window')
   mainWindow = new BrowserWindow({
@@ -8985,6 +9017,7 @@ async function createWindow() {
     },
   })
   accessibilityGuard?.afterFirstWindow()
+  if (tilingSession) applyTilingPageLayout(mainWindow)
   markStartPhase('window')
   mainWindow.webContents.once('dom-ready', () => markStartPhase('dom'))
   mainWindow.once('ready-to-show', () => { markStartPhase('paint'); confirmWaylandStart() })

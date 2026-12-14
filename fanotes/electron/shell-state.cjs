@@ -8,6 +8,10 @@ const MIN_HEIGHT = 640
 // Never below this: the layout stays usable down to about 800x560 DIP.
 const HARD_MIN_WIDTH = 640
 const HARD_MIN_HEIGHT = 440
+// A tiling compositor (Hyprland) hands the window a tile: half or a quarter of a 1080p screen is about 930x515. The normal
+// minimum (940x640, and the same numbers in the page CSS) would overflow such a tile or cut off the status bar.
+const TILING_MIN_WIDTH = 640
+const TILING_MIN_HEIGHT = 420
 const ZOOM_STEPS = Object.freeze([0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2])
 
 function nearestZoomIndex(factor) {
@@ -22,7 +26,8 @@ function nearestZoomIndex(factor) {
  * Minimum window size that still fits a small work area (1366x768 at 125 % is about 1093x582 DIP usable): the
  * default 940x640 is cut to the work area, but never below 640x440.
  */
-function minimumWindowSize(workArea) {
+function minimumWindowSize(workArea, { tiling = false } = {}) {
+  if (tiling) return { width: TILING_MIN_WIDTH, height: TILING_MIN_HEIGHT }
   const width = Number.isFinite(workArea?.width) && workArea.width > 0 ? workArea.width : MIN_WIDTH
   const height = Number.isFinite(workArea?.height) && workArea.height > 0 ? workArea.height : MIN_HEIGHT
   return {
@@ -80,4 +85,7 @@ function restoreWindowState(raw, workAreas, defaults = { width: 1480, height: 94
   return options
 }
 
-module.exports = { minimumWindowSize, MIN_WIDTH, MIN_HEIGHT, ZOOM_STEPS, nextZoomFactor, sanitizeZoomFactor, isVisibleOnSomeDisplay, restoreWindowState }
+/** CSS that lets the page follow a window below the 940x620 desktop minimum (tiling sessions only). */
+const TILING_PAGE_CSS = 'html body { min-width: 0 !important; min-height: 0 !important; }'
+
+module.exports = { TILING_MIN_HEIGHT, TILING_MIN_WIDTH, TILING_PAGE_CSS, minimumWindowSize, MIN_WIDTH, MIN_HEIGHT, ZOOM_STEPS, nextZoomFactor, sanitizeZoomFactor, isVisibleOnSomeDisplay, restoreWindowState }

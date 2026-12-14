@@ -202,6 +202,8 @@ const CHANNELS = Object.freeze({
   editCommand: 'fanotes:edit-command',
   uiZoom: 'fanotes:ui-zoom',
   tabletDetect: 'fanotes:tablet-detect',
+  displayModeGet: 'fanotes:display-mode-get',
+  displayModeSet: 'fanotes:display-mode-set',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
   captureRect: 'fanotes:capture-rect',
@@ -468,6 +470,8 @@ const api = Object.freeze({
   editCommand: (command) => invoke(CHANNELS.editCommand, command),
   uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
   tabletDetect: () => invoke(CHANNELS.tabletDetect),
+  getDisplayMode: () => invoke(CHANNELS.displayModeGet),
+  setDisplayMode: (mode) => invoke(CHANNELS.displayModeSet, mode),
   onSheetZoom: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, direction) => callback(direction)
