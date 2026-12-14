@@ -8,7 +8,7 @@ import test from 'node:test'
 import { createCipheriv, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { createSchulnetzRuntime, openToken, renewedSsoCookies, sealToken } from './schulnetz-api.mjs'
 import { notifyAccountDeleted, setAccountDeletedHook } from './sync-api.mjs'
-import { connectionRouteKey, fcmDataMessage, fcmDropToken, fcmPriorityForChanges, isValidFcmToken, serviceAccountJwt } from './fcm.mjs'
+import { connectionRouteKey, fcmDataMessage, fcmDropToken, fcmKeepsForDays, fcmPriorityForChanges, isValidFcmToken, serviceAccountJwt } from './fcm.mjs'
 import {
   diffSnapshots as diffSnapshotsAt,
   parseKontoauszug,
@@ -754,6 +754,16 @@ test('an empty scrape does not announce grades that were already on file', async
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('school news waits three days for a phone that is off, commute alerts and silent pushes do not', () => {
+  assert.equal(fcmKeepsForDays([{ category: 'commute' }, { category: 'grade' }]), true)
+  assert.equal(fcmKeepsForDays([{ category: 'commute' }]), false)
+  assert.equal(fcmKeepsForDays([]), false)
+  const ttl = (options) => fcmDataMessage('phone:APA91b-example-token-value', 'sync', options).message.android.ttl
+  assert.equal(ttl({ keep: true }), '259200s')
+  assert.equal(ttl({}), '21600s')
+  assert.equal(ttl({ priority: 'NORMAL', keep: true }), '3600s')
 })
 
 test('firebase data messages name an event and never a grade', () => {

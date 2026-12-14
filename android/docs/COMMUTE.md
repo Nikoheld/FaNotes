@@ -19,7 +19,7 @@ never sends them to Schulnetz and never talks to a timetable provider itself.
 - Board on app open and resume when older than 30 s, on pull-to-refresh, on the silent `commute` data push.
 - A 60 s timer runs only while a commute screen is resumed **and** the shown trip leaves within 30 minutes. Otherwise there is no timer.
 - No background polling. The server pushes alerts (ordinary notices, category `commute`) and silent refresh pushes.
-- The widget redraws from the files; its own update (`updatePeriodMillis`, 30 min) asks the server only when the saved boards are older than 5 minutes.
+- The widget redraws from the files with one non-waking alarm (`WidgetSchedule.kt`) and asks the server only with the screen on and when its trips ran out or are old shortly before a departure. The system update (`updatePeriodMillis`) wakes the phone, so it runs once a day as a safety net only.
 - An install that never linked a school and never added a route makes no commute request at all.
 
 ## Identity

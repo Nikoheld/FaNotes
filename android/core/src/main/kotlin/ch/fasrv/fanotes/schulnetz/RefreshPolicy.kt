@@ -76,11 +76,12 @@ enum class BackgroundMode(val wire: String) {
 /**
  * Minutes between the periodic background checks (WorkManager's minimum is 15). Each check asks the
  * server for its change feed only; it never reads Schulnetz. With push working the check only catches
- * a missed push, so it is rare; without push it is the only way news arrives.
+ * a missed push, so it is very rare; without push it is the only way news arrives. [pushReady] is false
+ * too after a check found news no push had brought (see the app's pushTrusted), until the next push arrives.
  */
 fun backgroundCheckMinutes(mode: BackgroundMode, pushReady: Boolean): Long = when (mode) {
-    BackgroundMode.NORMAL -> if (pushReady) 60L else 30L
-    BackgroundMode.SAVER -> if (pushReady) 240L else 120L
+    BackgroundMode.NORMAL -> if (pushReady) 240L else 30L
+    BackgroundMode.SAVER -> if (pushReady) 480L else 120L
 }
 
 /** Flex window: WorkManager may run the check anywhere in the last part of the period, batched with other jobs. */

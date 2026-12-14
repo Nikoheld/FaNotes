@@ -115,6 +115,11 @@ object CompanionAlerts {
     const val EXTRA_PAYLOAD = "ch.fasrv.fanotes.companion.NOTIFY_PAYLOAD"
     private const val SEEN = "seen-changes"
     private val SEEN_LOCK = Any()
+    private val shownCount = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Notices shown by this process so far. */
+    internal fun shownNotices(): Int = shownCount.get()
+
     private val portraitLoader = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "kanti-portrait").apply { isDaemon = true }
     }
@@ -372,6 +377,7 @@ object CompanionAlerts {
             manager.notify(id, builder.build())
         }
         post(null)
+        shownCount.incrementAndGet()
         // The portrait only exists for a hidden grade (guess on); nothing else needs the school year.
         val portrait = if (guess && isMark) guessPortraitUrl(guess, shown, cached.value) else null
         if (portrait != null) {
@@ -494,7 +500,7 @@ internal const val SCHOOL_FALLBACK_MS = 6 * 60 * 60_000L
 internal const val FCM_HEALTHY_MS = 12 * 60 * 60_000L
 
 /** The periodic background check's interval for the chosen mode (see backgroundCheckMinutes). */
-fun schoolFallbackIntervalMs(context: Context): Long = backgroundCheckMinutes(backgroundMode(context), pushReady(context)) * 60_000L
+fun schoolFallbackIntervalMs(context: Context): Long = backgroundCheckMinutes(backgroundMode(context), pushTrusted(context)) * 60_000L
 
 internal const val BACKGROUND_MODE_PREF = "background-mode"
 private const val ARMED_MINUTES_PREF = "school-check-minutes"
@@ -506,6 +512,25 @@ fun backgroundMode(context: Context): BackgroundMode =
 /** Push can reach this device: Firebase runs and the app holds an FCM token (sent to the server on every refresh). */
 fun pushReady(context: Context): Boolean =
     firebaseConfigured(context) && !context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).getString("fcm-token", null).isNullOrBlank()
+
+internal const val PUSH_MISSED_PREF = "push-missed-at"
+internal const val PUSH_MISSED_MS = 24 * 60 * 60_000L
+
+/**
+ * Push is there and has not failed lately. After a periodic check showed news that no push had brought, the checks run often
+ * again until the next push arrives (at most a day), so a phone whose pushes get lost does not wait hours for a grade.
+ */
+fun pushTrusted(context: Context, now: Long = System.currentTimeMillis()): Boolean =
+    pushReady(context) && !pushMissedLately(context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).getLong(PUSH_MISSED_PREF, 0L), now)
+
+internal fun pushMissedLately(missedAt: Long, now: Long): Boolean = missedAt > 0L && now - missedAt in 0 until PUSH_MISSED_MS
+
+/** A periodic check showed [shown] notices; a push should have brought them. */
+internal fun noteCheckResult(context: Context, shown: Int) {
+    if (shown <= 0 || !pushTrusted(context)) return
+    context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).edit().putLong(PUSH_MISSED_PREF, System.currentTimeMillis()).commit()
+    armSchoolDelivery(context)
+}
 
 fun setBackgroundMode(context: Context, mode: BackgroundMode) {
     context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).edit().putString(BACKGROUND_MODE_PREF, mode.wire).apply()
@@ -597,7 +622,7 @@ internal fun armSchoolDelivery(context: Context) {
     // Earlier versions armed a 12-hour watch instead of a steady check.
     work.cancelUniqueWork(SCHOOL_WATCH)
     val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
-    val minutes = backgroundCheckMinutes(backgroundMode(context), pushReady(context))
+    val minutes = backgroundCheckMinutes(backgroundMode(context), pushTrusted(context))
     val request = PeriodicWorkRequestBuilder<SchulnetzWorker>(minutes, TimeUnit.MINUTES, backgroundFlexMinutes(minutes), TimeUnit.MINUTES)
         .setConstraints(schoolConstraints())
         .build()
@@ -655,7 +680,7 @@ class SchoolPushWorker(context: Context, params: WorkerParameters) : CoroutineWo
 
 fun notePushReceived(context: Context) {
     context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
-        .edit().putLong(LAST_PUSH_PREF, System.currentTimeMillis()).apply()
+        .edit().putLong(LAST_PUSH_PREF, System.currentTimeMillis()).remove(PUSH_MISSED_PREF).apply()
     armSchoolDelivery(context)
 }
 
@@ -695,7 +720,10 @@ fun scheduleDelayedProbe(context: Context, scenario: String) {
 class SchulnetzWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as? CompanionApplication ?: return Result.success()
+        val before = CompanionAlerts.shownNotices()
         withTimeoutOrNull(20_000) { app.graph.pullChangeDelta() }
+        // The app in front pulls by itself, so its notices say nothing about push.
+        if (!app.graph.inForeground) noteCheckResult(applicationContext, CompanionAlerts.shownNotices() - before)
         return Result.success()
     }
 }
@@ -742,7 +770,11 @@ class CompanionFcmService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val app = applicationContext as? CompanionApplication ?: return
-        notePushReceived(applicationContext)
+        // The notice comes first; booking the push (and the job schedule behind it) waits until it is on the screen.
+        try { deliver(app, message) } finally { notePushReceived(applicationContext) }
+    }
+
+    private fun deliver(app: CompanionApplication, message: RemoteMessage) {
         CompanionAlerts.ensureChannels(applicationContext)
         if (message.data["probe"] == "1") {
             val serverAt = message.data["serverAt"].orEmpty()
@@ -963,7 +995,7 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
             val boundary = snapshot?.let { nextLessonBoundary(mergedFor(it, hidden, zone), now, zone) }
             val counting = hero?.takeIf { !it.nextDay }
             val at = ch.fasrv.fanotes.schulnetz.lessonWidgetTickAt(counting?.startsAt, counting?.endsAt, boundary, now)
-            scheduleWidgetAlarm(context, pending, lessonAlarmAt(at), now.toEpochMilli())
+            scheduleWidgetAlarm(context, pending, lessonAlarmAt(lessonTickOrMidnight(at, now, zone)), now.toEpochMilli())
         }
 
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

@@ -48,6 +48,15 @@ internal fun inexactWindowEnd(triggerMs: Long, nowMs: Long): Long {
     return trigger + minOf((futurity * ALARM_FUZZ).toLong(), ALARM_MAX_WINDOW_MS)
 }
 
+/**
+ * [tick], but never later than the next midnight: "today", "tomorrow" and "exam in 3 days" change with the day. This replaces
+ * the hourly system update (updatePeriodMillis), which woke the phone each time; the alarm does not.
+ */
+internal fun lessonTickOrMidnight(tick: Instant?, now: Instant, zone: ZoneId): Instant {
+    val midnight = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+    return if (tick != null && tick.isBefore(midnight)) tick else midnight
+}
+
 /** The lesson widget's next alarm: [tickAt] (a minute flip or a lesson boundary) plus the slack; null when nothing will change. */
 internal fun lessonAlarmAt(tickAt: Instant?): Long? = tickAt?.toEpochMilli()?.plus(WIDGET_TICK_SLACK_MS)
 

@@ -540,7 +540,12 @@ class SyncEngine(
         this.host = LocalIoGuardHost(host)
     }
 
-    suspend fun start() = onEngine { startOnEngine() }
+    /**
+     * Loads the stored session. With [syncNow] a cycle runs at once and the timer follows; without it the engine starts
+     * paused: a process the system started for a push, a widget or a job must not sync all notes each time. Syncing begins
+     * with [resumeAutomaticSync] (the app came to the front) or an explicit [syncNow] call (the notes job).
+     */
+    suspend fun start(syncNow: Boolean = true) = onEngine { startOnEngine(syncNow) }
 
     /**
      * Loads the stored session when this process has none yet: a background job (WorkManager) runs without the
@@ -551,10 +556,10 @@ class SyncEngine(
         session != null
     }
 
-    private suspend fun startOnEngine() {
+    private suspend fun startOnEngine(syncNow: Boolean = true) {
         val current = host ?: return
         disposed = false
-        autoPaused = false
+        autoPaused = !syncNow
         vaultId = current.vaultId()
         val secrets = parseSecrets(current.readSecrets())
         if (secrets == null) {
@@ -563,7 +568,9 @@ class SyncEngine(
         }
         adoptSecrets(secrets)
         log("info", "Signed in as ${secrets.email}.")
-        schedule(0)
+        // Not paused any more: the app came to the front while the session was loading, when [resumeAutomaticSync] had no
+        // session to sync with yet.
+        if (syncNow || !autoPaused) schedule(0)
     }
 
     /**

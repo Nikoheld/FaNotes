@@ -20,6 +20,17 @@ class WidgetScheduleTest {
     private fun instant(clock: String): Instant = Instant.ofEpochMilli(at(clock))
     private val min = 60_000L
 
+    // ── The lesson widget without the hourly system update ─────────────────
+
+    @Test fun theLessonWidgetDrawsAgainAtMidnightAtTheLatest() {
+        val midnight = day.plusDays(1).atStartOfDay(COMMUTE_ZONE).toInstant()
+        assertEquals("nothing else will change", midnight, lessonTickOrMidnight(null, instant("16:00"), COMMUTE_ZONE))
+        assertEquals("the next lesson is days away", midnight, lessonTickOrMidnight(midnight.plusSeconds(200_000), instant("16:00"), COMMUTE_ZONE))
+        assertEquals(instant("17:00"), lessonTickOrMidnight(instant("17:00"), instant("16:00"), COMMUTE_ZONE))
+        // At midnight itself the next one is a day away, never the same moment again.
+        assertEquals(day.plusDays(2).atStartOfDay(COMMUTE_ZONE).toInstant(), lessonTickOrMidnight(null, midnight, COMMUTE_ZONE))
+    }
+
     // ── Alarms: never late ──────────────────────────────────────────────────
 
     @Test fun theOldMinuteTickCameUpToFortySixSecondsLate() {
