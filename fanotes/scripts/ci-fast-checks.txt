@@ -96,6 +96,8 @@ check-note-outline.mjs
 check-night-backups.mjs
 check-office-link-rename.mjs
 check-note-qol.mjs
+check-open-md.mjs
+check-markdown-windows.cjs
 check-one-canvas.mjs
 check-page-stats.mjs
 check-paint-jump.mjs

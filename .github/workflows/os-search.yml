@@ -12,6 +12,9 @@ on:
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/build/installer.nsh'
       - 'fanotes/scripts/check-os-search-windows.cjs'
+      - 'fanotes/scripts/check-markdown-windows.cjs'
+      - 'fanotes/electron/external-md.cjs'
+      - 'fanotes/electron/markdown-default.cjs'
       - 'fanotes/packaging/**'
       - '.github/workflows/os-search.yml'
   workflow_dispatch:
@@ -53,3 +56,5 @@ jobs:
       - run: node --test electron/os-search.test.cjs
       # Real registry: register, read back through HKEY_CLASSES_ROOT (what Windows Search reads), unregister.
       - run: node scripts/check-os-search-windows.cjs
+      # Markdown files: the installer's registry lines run through the real reg.exe (Open with appears, another default stays, the uninstall cleans up).
+      - run: node scripts/check-markdown-windows.cjs

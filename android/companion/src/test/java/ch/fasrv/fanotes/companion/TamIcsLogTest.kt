@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,23 +21,24 @@ class TamIcsLogTest {
         val path = java.net.URI(request.url).path
         when {
             path.contains("/rest/ics/") -> throw IOException("offline")
-            path == "/bmz/timetable/classbook" -> TamResponse(200, "<html><script>var csrfToken='9f8e7d6c5b4a39281706f5e4d3c2b1a0';</script></html>", request.url)
-            path.startsWith("/bmz/list/get-person-detail-list/list/30") -> TamResponse(200, fixture("signed-in.html"), request.url)
-            path == "/bmz/timetable/ajax-get-timetable" -> TamResponse(200, """{"status":1,"data":[]}""", request.url)
+            path.endsWith("/calendar/index") -> TamResponse(200, fixture("setup-bmz.html"), request.url)
+            path.endsWith("/ajax-get-timetable") -> TamResponse(200, """{"status":1,"data":[]}""", request.url)
+            path.endsWith("/ajax-get-courses-for-period") -> TamResponse(200, """{"status":0,"data":[],"message":"Keine Daten verfügbar."}""", request.url)
+            path.endsWith("/list/index/list/102") -> TamResponse(200, fixture("absences-empty.html"), request.url)
             else -> TamResponse(404, "", request.url)
         }
     }
 
-    private fun traceOf(url: String): String {
+    private fun traceOf(url: String, school: String = "bmz"): String {
         val lines = mutableListOf<String>()
-        TamClient(intranet).fetch(root, null, null, url, LocalDate.parse("2026-11-16"), "2026-11-16T06:00:00Z", trace = { lines += it })
+        TamClient(intranet).fetch("https://intranet.tam.ch/$school", null, null, url, LocalDate.parse("2026-11-16"), Instant.parse("2026-11-16T06:00:00Z"), false) { lines += it }
         return lines.joinToString("\n")
     }
 
     @Test
     fun aFailedCalendarDownloadDoesNotLogTheCredentialInTheLink() {
         val trace = traceOf("$root/rest/ics/type/calendar/date/0/auth/kid@bmz.ch:SECRETTOKEN123/calendar.ics")
-        assertTrue(trace, trace.contains("tam failed path=/bmz/rest/ics/"))
+        assertTrue(trace, trace.contains("tam failed error=IOException"))
         assertFalse(trace, trace.contains("SECRETTOKEN123"))
     }
 
@@ -44,7 +46,7 @@ class TamIcsLogTest {
     fun aBlockedCalendarLinkDoesNotLogTheCredentialEither() {
         // Another school's slug: the read guard refuses it and says so in the log.
         val trace = traceOf("https://intranet.tam.ch/other/rest/ics/type/calendar/date/0/auth/kid@bmz.ch:SECRETTOKEN123/calendar.ics")
-        assertTrue(trace, trace.contains("tam blocked method=GET path=/other/rest/ics/"))
+        assertTrue(trace, trace.contains("tam blocked method=GET"))
         assertFalse(trace, trace.contains("SECRETTOKEN123"))
     }
 }

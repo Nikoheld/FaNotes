@@ -27,6 +27,14 @@
     DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "FaNotes.HTML"
     DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "FaNotes.HTML"
     DeleteRegKey HKCU "Software\Classes\FaNotes.HTML"
+    ; Markdown files: only the "Open with" entry and the default-apps registration FaNotes added; the default program for
+    ; .md/.markdown (another program's choice) is never touched.
+    DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "FaNotes.Markdown"
+    DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "FaNotes.Markdown"
+    DeleteRegKey HKCU "Software\Classes\FaNotes.Markdown"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "FaNotes"
+    DeleteRegKey HKCU "Software\FaNotes\Capabilities"
+    DeleteRegKey /ifempty HKCU "Software\FaNotes"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${endIf}
 !macroend
@@ -56,6 +64,20 @@
   WriteRegStr HKCU "Software\Classes\FaNotes.HTML\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
   WriteRegNone HKCU "Software\Classes\.html\OpenWithProgids" "FaNotes.HTML"
   WriteRegNone HKCU "Software\Classes\.htm\OpenWithProgids" "FaNotes.HTML"
+  ; Markdown files (.md/.markdown): FaNotes appears under "Open with" and opens them in place. Like for web pages only
+  ; OpenWithProgids is written, never the extension's default value, so another program's choice stays. The
+  ; Capabilities entry lists FaNotes among the default apps, which is where the settings button sends the person
+  ; (ms-settings:defaultapps?registeredAppUser=FaNotes); Windows does not let a program make itself the default.
+  WriteRegStr HKCU "Software\Classes\FaNotes.Markdown" "" "Markdown-Dokument (FaNotes)"
+  WriteRegStr HKCU "Software\Classes\FaNotes.Markdown\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\FaNotes.Markdown\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegNone HKCU "Software\Classes\.md\OpenWithProgids" "FaNotes.Markdown"
+  WriteRegNone HKCU "Software\Classes\.markdown\OpenWithProgids" "FaNotes.Markdown"
+  WriteRegStr HKCU "Software\FaNotes\Capabilities" "ApplicationName" "FaNotes"
+  WriteRegStr HKCU "Software\FaNotes\Capabilities" "ApplicationDescription" "Markdown-Notizen mit Handschrift"
+  WriteRegStr HKCU "Software\FaNotes\Capabilities\FileAssociations" ".md" "FaNotes.Markdown"
+  WriteRegStr HKCU "Software\FaNotes\Capabilities\FileAssociations" ".markdown" "FaNotes.Markdown"
+  WriteRegStr HKCU "Software\RegisteredApplications" "FaNotes" "Software\FaNotes\Capabilities"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ; An update replaces FaNotes.exe at the same path, so Explorer keeps the old logo from its icon cache: rebuild it.
   nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'

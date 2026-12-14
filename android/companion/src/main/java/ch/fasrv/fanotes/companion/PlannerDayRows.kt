@@ -138,6 +138,8 @@ internal fun PlannerEntryRow(model: CompanionModel, entry: AgendaEntry, today: L
                 if (people.isNotBlank()) add(MetaPart(people, null))
                 if (school == null && entry.local == null && entry.detail.isNotBlank()) add(MetaPart(entry.detail, null))
             }
+            // Two schools are two places: the card says where to go.
+            if (!school?.school.isNullOrBlank()) add(MetaPart(school!!.school, null))
             if (focus != null) add(MetaPart(when {
                 focus.running -> t(R.string.ends_in_minutes, focus.minutes)
                 focus.minutes < 60 -> t(R.string.starts_in_minutes, focus.minutes)
