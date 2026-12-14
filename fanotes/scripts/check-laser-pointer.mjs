@@ -27,6 +27,15 @@ try {
   assert.equal(trail.begin(5, 5, 8100), true)
   assert.equal(trail.strokes.length, 1)
   assert.equal(trail.fading, false)
+  // A held pen: even if something marked the trail fading, a fresh stroke can start (the controller does this
+  // when `pressed`); the trail model itself must allow begin() after fading and add() afterwards.
+  const held = new LaserTrail()
+  held.begin(0, 0, 0)
+  held.add(30, 0, 10)
+  held.fading = true
+  assert.equal(held.add(60, 0, 3000), false)
+  held.begin(60, 0, 3000)
+  assert.equal(held.add(90, 0, 3010), true, 'drawing goes on after a fresh stroke')
   // Jitter below the step is dropped and does not count as activity.
   const still = new LaserTrail()
   still.begin(0, 0, 0)
@@ -61,6 +70,11 @@ try {
 
   assert.ok(LASER_COLORS.length >= 3 && LASER_COLORS.every((c) => /^#[0-9a-f]{6}$/.test(c.hex)))
   assert.equal(laserColorById('nope').id, LASER_COLORS[0].id)
+  // Source guards for the controller: no fade while pressed, restart when pressed and fading.
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../src/lib/laserPointer.ts', import.meta.url), 'utf8')
+  assert.match(src, /if \(pressed\) return\n/, 'rest timer does not fade a held pen')
+  assert.match(src, /if \(trail\.fading \|\| !trail\.strokes\.length\) \{\n\s*resetLayer\(\)/, 'aim restarts a fading trail')
   console.log('laser pointer checks passed')
 } finally {
   await server.close()

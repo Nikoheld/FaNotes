@@ -253,6 +253,8 @@ export const createLaserPointer = (host: HTMLElement, options: LaserPointerOptio
     if (restTimer) return
     restTimer = window.setTimeout(() => {
       restTimer = 0
+      // While the pen is down the trail holds, however long it stands still; the release re-arms.
+      if (pressed) return
       const now = performance.now()
       if (trail.restDue(now)) {
         trail.fading = true
@@ -277,6 +279,11 @@ export const createLaserPointer = (host: HTMLElement, options: LaserPointerOptio
       place(x, y)
       if (!pressed) return
       const now = performance.now()
+      // Safety net: a held pen always draws; if the trail is gone or fading, a fresh stroke starts here.
+      if (trail.fading || !trail.strokes.length) {
+        resetLayer()
+        trail.begin(x, y, now)
+      }
       let added = false
       if (points?.length) for (const point of points) added = trail.add(point.x, point.y, now) || added
       else added = trail.add(x, y, now)

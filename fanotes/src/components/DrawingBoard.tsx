@@ -7065,8 +7065,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     window.addEventListener('pointerdown', press, { passive: true })
     window.addEventListener('pointerup', release)
     window.addEventListener('pointercancel', release)
+    // The pen left its range or the mouse left the window: the dot goes. Moving between elements has a relatedTarget.
+    const out = (event: PointerEvent) => { if (event.relatedTarget === null && !laser.pressed) laser.hide() }
+    document.addEventListener('pointerout', out)
     window.addEventListener('blur', leave)
     return () => {
+      document.removeEventListener('pointerout', out)
       laser.destroy()
       markPenContact(false)
       window.removeEventListener('resize', laser.resize)

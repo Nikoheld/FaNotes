@@ -324,6 +324,29 @@ try {
   console.log('LASER idle rAF calls in 1.5 s after the fade:', afterFrames - settleFrames)
   check('no animation frames after the trail is gone', afterFrames - settleFrames <= 2, String(afterFrames - settleFrames))
 
+  // Draw, hold still for 1.6 s without lifting, go on: the line is still there and keeps growing.
+  {
+    const a = { x: 600, y: 850 }
+    const box = { x: 520, y: 800, width: 360, height: 160 }
+    await hover(a); await down(a)
+    for (let k = 1; k <= 20; k += 1) await move({ x: a.x + k * 5, y: a.y })
+    await sleep(1600)
+    const held = (await analyse(await page.screenshot({ clip: box }), 'red')).red
+    for (let k = 1; k <= 20; k += 1) await move({ x: a.x + 100 + k * 5, y: a.y + 20 })
+    const grown = (await analyse(await page.screenshot({ clip: box }), 'red')).red
+    await up({ x: a.x + 200, y: a.y + 20 })
+    check('a held pen keeps its line while standing still for 1.6 s', held > 300, String(held))
+    check('and goes on drawing afterwards', grown > held * 1.3, `${held} -> ${grown}`)
+    await sleep(2800)
+  }
+  // The dot leaves with the pointer.
+  await hover({ x: 700, y: 400 })
+  await sleep(200)
+  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null, pointerType: 'pen' })))
+  await sleep(100)
+  check('the dot is hidden when the pointer leaves', await page.evaluate(() => { const d = document.querySelector('.lw-laser-dot'); return !d || getComputedStyle(d).opacity === '0' }))
+  await hover({ x: 700, y: 420 })
+
   // Never ink, never a change.
   await sleep(1500)
   check('the laser wrote no ink', savedStrokes().length === strokesBefore, `${savedStrokes().length} vs ${strokesBefore}`)
