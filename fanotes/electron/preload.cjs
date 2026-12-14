@@ -185,6 +185,8 @@ const CHANNELS = Object.freeze({
   shareOpenPending: 'fanotes:share-open-pending',
   noteOpen: 'fanotes:note-open',
   noteOpenPending: 'fanotes:note-open-pending',
+  externalFile: 'fanotes:external-file',
+  markdownDefault: 'fanotes:markdown-default',
   pickFanoteFiles: 'fanotes:pick-fanote-files',
   openFanotePaths: 'fanotes:open-fanote-paths',
   osSearchSync: 'fanotes:os-search-sync',
@@ -333,6 +335,20 @@ const api = Object.freeze({
   cancelNoteHtmlToPdf: (id) => invoke(CHANNELS.cancelNoteHtmlPdf, id),
   readAssetDataUrl: (relativePath) => invoke(CHANNELS.readAssetDataUrl, relativePath),
   readAssetBytes: (relativePath) => invoke(CHANNELS.readAssetBytes, relativePath),
+  // Markdown files outside the vault, edited in place (electron/external-md.cjs). `path` is the virtual path of the tab.
+  externalFile: Object.freeze({
+    describe: (path) => invoke(CHANNELS.externalFile, { op: 'describe', path }),
+    changed: (path) => invoke(CHANNELS.externalFile, { op: 'changed', path }),
+    reveal: (path) => invoke(CHANNELS.externalFile, { op: 'reveal', path }),
+    write: (path, content, options) => invoke(CHANNELS.externalFile, { op: 'write', path, content, overwrite: options?.overwrite === true, recreate: options?.recreate === true }),
+    readAsset: (path, source) => invoke(CHANNELS.externalFile, { op: 'asset', path, source }),
+    resolveLink: (path, href) => invoke(CHANNELS.externalFile, { op: 'link', path, href }),
+    keepCopy: (path, content) => invoke(CHANNELS.externalFile, { op: 'keep-copy', path, content }),
+  }),
+  markdownDefault: Object.freeze({
+    status: () => invoke(CHANNELS.markdownDefault, { op: 'status' }),
+    set: () => invoke(CHANNELS.markdownDefault, { op: 'set' }),
+  }),
   htmlFile: Object.freeze({
     read: (relativePath) => invoke(CHANNELS.readHtmlFile, { op: 'read', path: relativePath }),
     readStylesheet: (relativePath) => invoke(CHANNELS.readHtmlFile, { op: 'css', path: relativePath }),
