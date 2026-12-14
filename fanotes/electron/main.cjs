@@ -287,12 +287,17 @@ function startWaylandTrial() {
   // The launcher (AppRun, /usr/bin/fanotes) has written the trial file and waits for this process; a bare start writes its own.
   if (!process.env.FANOTES_TRIAL_FILE) displayMode.beginTrial(linuxDisplay.dir)
   waylandTrialOpen = true
+  // Test runs only (FANOTES_TEST_RUN): FANOTES_TEST_WAYLAND_TRIAL=timeout acts as if no window showed within 25 seconds,
+  // =gpu as if the GPU process was lost, so a packaged build can prove the fall back to X11.
+  const forced = testRun ? process.env.FANOTES_TEST_WAYLAND_TRIAL : ''
+  if (forced === 'gpu') setTimeout(() => failWaylandTrial('GPU process crashed (forced by a test)'), 3_000).unref?.()
   waylandTrialTimer = setTimeout(() => {
+    if (forced === 'timeout') { failWaylandTrial('no window after 25 seconds (forced by a test)'); return }
     // A window that exists works, even when the compositor has not mapped it (a hidden special workspace, a locked
     // session, a monitor that is off): never restart under a person who can already be using the app.
     if (BrowserWindow.getAllWindows().length > 0) confirmWaylandStart('window exists, not shown yet')
     else failWaylandTrial('no window after 25 seconds')
-  }, 25_000)
+  }, forced === 'timeout' ? 3_000 : 25_000)
   waylandTrialTimer.unref?.()
   app.on('child-process-gone', (_event, details) => {
     // A clean exit is the GPU process leaving on purpose (--disable-gpu); only a dead one means Wayland rendering failed.
@@ -300,7 +305,7 @@ function startWaylandTrial() {
   })
 }
 function confirmWaylandStart(why = '') {
-  if (!waylandTrialOpen) return
+  if (!waylandTrialOpen || (testRun && process.env.FANOTES_TEST_WAYLAND_TRIAL)) return
   waylandTrialOpen = false
   clearTimeout(waylandTrialTimer)
   displayMode.confirmTrial(linuxDisplay.dir)

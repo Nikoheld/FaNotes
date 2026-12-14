@@ -197,7 +197,7 @@ const run = (env, args = [], { pen = false, wait = false } = {}) => {
   const log = path.join(scratch, `log-${run.count}`)
   const { STATE_DIR: _ignored, ...rest } = env
   const done = spawnSync('bash', [launcher, ...args], {
-    env: { PATH: process.env.PATH, HOME: scratch, FANOTES_CONFIG_DIR: stateDir, FANOTES_PROC_ROOT: procRoot, LOG: log, ...rest },
+    env: { PATH: process.env.PATH, FANOTES_TEST_RUN: '1', HOME: scratch, FANOTES_CONFIG_DIR: stateDir, FANOTES_PROC_ROOT: procRoot, LOG: log, ...rest },
     encoding: 'utf8',
     timeout: 20_000,
   })
@@ -303,7 +303,7 @@ assert.equal(trialFiles(r.stateDir).length, 0)
   const children = [1, 2, 3].map((n) => new Promise((resolve) => {
     const log = path.join(scratch, `log-parallel-${n}`)
     const child = require('node:child_process').spawn('bash', [launcher, `n${n}.md`], {
-      env: { PATH: process.env.PATH, HOME: scratch, FANOTES_CONFIG_DIR: shared, FANOTES_PROC_ROOT: procParallel, LOG: log, WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'slow' },
+      env: { PATH: process.env.PATH, FANOTES_TEST_RUN: '1', HOME: scratch, FANOTES_CONFIG_DIR: shared, FANOTES_PROC_ROOT: procParallel, LOG: log, WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's', FAKE_WAYLAND: 'slow' },
       stdio: 'ignore',
     })
     child.on('exit', (code) => resolve({ code, log }))
@@ -325,7 +325,7 @@ assert.equal(trialFiles(r.stateDir).length, 0)
   const NOT_PEN_NAMES = ['SYNA8004:00 06CB:CD8B Touchpad', 'AT Translated Set 2 keyboard', 'Logitech USB Mouse', 'ELAN Touchscreen', 'Power Button', 'Lid Switch', 'Video Bus', 'Intel HID events', 'Intel HID 5 button array', 'Lenovo Yoga Tablet Mode Control', 'Dell Tablet Mode Switch', 'HP WMI hotkeys', 'Logitech Wireless Keyboard Consumer Control', 'Wacom Intuos Pro M Pen Touchpad', 'Integrated Camera: Integrated C', 'sof-hda-dsp Headphone', 'ThinkPad Extra Buttons', 'Apple Magic Trackpad', 'Asus WMI hotkeys']
   const viaBash = (name) => {
     fs.writeFileSync(path.join(procRoot, 'bus', 'input', 'devices'), `I: Bus=0003\nN: Name="${name}"\nH: Handlers=event5\n`)
-    const done = spawnSync('bash', [launcher, 'a.fanote'], { env: { PATH: process.env.PATH, HOME: scratch, FANOTES_CONFIG_DIR: path.join(scratch, 'cfg-pens'), FANOTES_PROC_ROOT: procRoot, LOG: path.join(scratch, 'log-pens'), WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }, encoding: 'utf8' })
+    const done = spawnSync('bash', [launcher, 'a.fanote'], { env: { PATH: process.env.PATH, FANOTES_TEST_RUN: '1', HOME: scratch, FANOTES_CONFIG_DIR: path.join(scratch, 'cfg-pens'), FANOTES_PROC_ROOT: procRoot, LOG: path.join(scratch, 'log-pens'), WAYLAND_DISPLAY: 'wayland-1', HYPRLAND_INSTANCE_SIGNATURE: 's' }, encoding: 'utf8' })
     return /--ozone-platform=x11/u.test(fs.readFileSync(path.join(scratch, 'log-pens'), 'utf8').trim().split('\n').pop()) && done.status === 0
   }
   for (const name of PEN_NAMES) {
@@ -359,6 +359,7 @@ assert.match(mainSource, /confirmWaylandStart\(\)/u)
 assert.match(mainSource, /did-finish-load', \(\) => confirmWaylandStart/u, 'a page that loaded confirms the start without a mapped window')
 assert.match(mainSource, /BrowserWindow\.getAllWindows\(\)\.length > 0\) confirmWaylandStart/u, 'a window that exists is never restarted under the person')
 assert.match(mainSource, /app\.exit\(displayMode\.WAYLAND_GAVE_UP_EXIT\)/u, 'the launcher that waits starts X11')
+assert.match(mainSource, /FANOTES_TEST_WAYLAND_TRIAL/u, 'tests can force the fall back in a packaged build')
 assert.match(mainSource, /execPath: appImage/u, 'a start without the launcher restarts from the AppImage file, not from its mount')
 assert.match(mainSource, /startWaylandTrial\(\)/u)
 assert.ok(fs.existsSync(path.join(root, 'docs', 'HYPRLAND.md')), 'docs/HYPRLAND.md describes the support')
