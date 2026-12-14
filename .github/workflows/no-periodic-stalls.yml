@@ -46,7 +46,6 @@ on:
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/scripts/check-no-periodic-stalls.mjs'
-      - 'fanotes/src/lib/inkHistory.ts'
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/src/lib/fanote/**'
       - 'fanotes/src/lib/fanotePreview.ts'
