@@ -2054,7 +2054,7 @@
     <string name="connections_together">Alle</string>
     <string name="connections_shown_together">Alle Schulen werden zusammen angezeigt.</string>
     <string name="connections_together_setting">Schulen zusammen anzeigen</string>
-    <string name="connections_together_body">Ein Stundenplan, eine Notenliste und ein Widget für alle deine Schulen. Die Schnitte bleiben getrennt.</string>
+    <string name="connections_together_body">Ein Stundenplan, eine Notenliste und ein Widget für alle deine Schulen.</string>
     <string name="promotion_met">Promotion erfüllt</string>
     <string name="promotion_not_met">Promotion nicht erfüllt: %1$s</string>
     <string name="promotion_overall">Gesamtnote %1$s</string>

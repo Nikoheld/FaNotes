@@ -46,11 +46,20 @@ private fun overallText(state: PromotionState): String? =
 internal fun PromotionLines(model: CompanionModel, group: GradeGroup) {
     val semantics = LocalCompanionSemantics.current
     val scheme = MaterialTheme.colorScheme
-    val lines = remember(group, model.connections) {
+    val showPlus = model.desk.showPluspunkte
+    val lines = remember(group, model.connections, showPlus) {
         val schools = if (group.rule != null) listOf(group) else model.schoolGroups(group.courses)
         schools.mapNotNull { school ->
             val state = promotionState(school.rule ?: PromotionRule.NONE, school.courses)
-            promotionText(state)?.let { text -> (if (group.rule == null) "${school.label}: $text" else text) to (state.met == true) }
+            when {
+                group.rule != null -> promotionText(state)?.let { it to (state.met == true) }
+                // The common average has no points of its own, so the school's are named here.
+                school.rule?.countsPoints == true && showPlus -> {
+                    val points = "${t(R.string.promotion_points_2)} ${uiPlus(state.points)}"
+                    "${school.label}: ${listOfNotNull(points, promotionText(state)).joinToString(" · ")}" to (state.met ?: (state.points >= 0))
+                }
+                else -> promotionText(state)?.let { "${school.label}: $it" to (state.met == true) }
+            }
         }
     }
     if (lines.isEmpty()) return

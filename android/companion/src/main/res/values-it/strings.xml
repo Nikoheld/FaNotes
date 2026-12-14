@@ -2106,7 +2106,7 @@
     <string name="connections_together">Tutte</string>
     <string name="connections_shown_together">Tutte le scuole sono mostrate insieme.</string>
     <string name="connections_together_setting">Mostra le scuole insieme</string>
-    <string name="connections_together_body">Un solo orario, un solo elenco di note e un solo widget per tutte le tue scuole. Le medie restano separate.</string>
+    <string name="connections_together_body">Un solo orario, un solo elenco di note e un solo widget per tutte le tue scuole.</string>
     <string name="promotion_met">Promozione raggiunta</string>
     <string name="promotion_not_met">Promozione non raggiunta: %1$s</string>
     <string name="promotion_overall">nota complessiva %1$s</string>
