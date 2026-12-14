@@ -2051,4 +2051,23 @@
     <string name="frag_not_released">not released yet</string>
     <string name="grade_unreleased">Grade not released yet</string>
     <string name="grade_unreleased_exam">Grade not released yet: %1$s</string>
+    <string name="connections_together">All</string>
+    <string name="connections_shown_together">All schools are shown together.</string>
+    <string name="connections_together_setting">Show schools together</string>
+    <string name="connections_together_body">One timetable, one grade list and one widget for all your schools.</string>
+    <string name="promotion_met">Promotion met</string>
+    <string name="promotion_not_met">Promotion not met: %1$s</string>
+    <string name="promotion_overall">overall mark %1$s</string>
+    <string name="promotion_reason_points">points below 0</string>
+    <string name="promotion_reason_average">overall mark %1$s instead of 4</string>
+    <string name="promotion_reason_missing">%1$s below 4 in total (2 allowed)</string>
+    <string name="promotion_reason_below">%1$d marks below 4 (%2$d allowed)</string>
+    <string name="promotion_rule_title">Promotion</string>
+    <string name="promotion_rule_body">The rule this school uses to pass a semester.</string>
+    <string name="promotion_rule_points">Promotion points</string>
+    <string name="promotion_rule_gym">Gymnasium, FMS</string>
+    <string name="promotion_rule_bm">Vocational baccalaureate, HMS, IMS</string>
+    <string name="promotion_rule_none">None</string>
+    <string name="one_average_setting">Count grades together</string>
+    <string name="one_average_body">One average and one subject list across all schools. Promotion stays separate for each school.</string>
 </resources>

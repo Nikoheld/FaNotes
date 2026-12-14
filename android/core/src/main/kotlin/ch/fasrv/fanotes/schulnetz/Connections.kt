@@ -38,6 +38,8 @@ data class SchoolConnection(
     val baseUrl: String,
     val slot: String,
     val createdAt: String = "",
+    /** The user's choice of [PromotionRule] (its wire name); blank follows the school. */
+    val promotion: String = "",
 ) {
     val primary: Boolean get() = slot == PRIMARY_SLOT
 }
@@ -45,7 +47,17 @@ data class SchoolConnection(
 data class ConnectionRegistry(
     val connections: List<SchoolConnection> = emptyList(),
     val activeId: String = "",
+    /** The app shows all connections together (CombinedSchools); [active] is then the one the settings page is about. */
+    val together: Boolean = false,
+    /** Shown together, the marks of all schools also make one average and one list. Off: each school has its own. */
+    val oneAverage: Boolean = false,
 ) {
+    /** True when several connections are shown as one timetable, one grade list and one widget. */
+    val showsAll: Boolean get() = together && connections.size > 1
+
+    /** True when the marks of the shown schools count as one. */
+    val mergesGrades: Boolean get() = showsAll && oneAverage
+
     /** The connection the app shows; the first one when the stored id is gone. */
     val active: SchoolConnection? get() = connections.firstOrNull { it.id == activeId } ?: connections.firstOrNull()
 
@@ -74,16 +86,39 @@ data class ConnectionRegistry(
     fun withBaseUrl(id: String, baseUrl: String): ConnectionRegistry =
         copy(connections = connections.map { if (it.id == id) it.copy(baseUrl = baseUrl) else it })
 
+    fun withPromotion(id: String, rule: PromotionRule): ConnectionRegistry =
+        copy(connections = connections.map { if (it.id != id) it else it.copy(promotion = if (rule == defaultPromotionRule(it.provider, it.baseUrl)) "" else rule.wire) })
+
     /** Removes a connection; when it was active, the first remaining one becomes active. */
     fun remove(id: String): ConnectionRegistry {
         val rest = connections.filterNot { it.id == id }
-        return ConnectionRegistry(rest, if (activeId == id || rest.none { it.id == activeId }) rest.firstOrNull()?.id.orEmpty() else activeId)
+        return ConnectionRegistry(rest, if (activeId == id || rest.none { it.id == activeId }) rest.firstOrNull()?.id.orEmpty() else activeId, together && rest.size > 1, oneAverage)
     }
 
-    fun activate(id: String): ConnectionRegistry = if (byId(id) == null) this else copy(activeId = id)
+    /** Shows one connection on its own. */
+    fun activate(id: String): ConnectionRegistry = if (byId(id) == null) this else copy(activeId = id, together = false)
+
+    /** Shows every connection together; the active one stays the one the settings and the commute belong to. */
+    fun showAll(): ConnectionRegistry = if (connections.size > 1) copy(together = true) else this
+
+    /**
+     * Lists a connection whose first sign-in worked. The second school turns the common view on: whoever goes to two
+     * schools wants one timetable. With more than two, the view stays as the user left it.
+     */
+    fun listed(connection: SchoolConnection): ConnectionRegistry {
+        val next = connections.filterNot { it.id == connection.id } + connection
+        return when {
+            next.size == 2 -> copy(connections = next, together = true)
+            showsAll -> copy(connections = next)
+            else -> copy(connections = next, activeId = connection.id)
+        }
+    }
 
     fun toJson(): String = buildString {
-        append("{\"version\":1,\"active\":").append(escapeJson(activeId)).append(",\"connections\":[")
+        append("{\"version\":1,\"active\":").append(escapeJson(activeId))
+        if (together) append(",\"together\":true")
+        if (oneAverage) append(",\"oneAverage\":true")
+        append(",\"connections\":[")
         connections.forEachIndexed { index, c ->
             if (index > 0) append(',')
             append("{\"id\":").append(escapeJson(c.id))
@@ -92,6 +127,7 @@ data class ConnectionRegistry(
             append(",\"baseUrl\":").append(escapeJson(c.baseUrl))
             append(",\"slot\":").append(escapeJson(c.slot))
             append(",\"createdAt\":").append(escapeJson(c.createdAt))
+            if (c.promotion.isNotBlank()) append(",\"promotion\":").append(escapeJson(c.promotion))
             append('}')
         }
         append("]}")
@@ -116,9 +152,9 @@ fun parseConnectionRegistry(json: String?): ConnectionRegistry? {
         if (!id.matches(CONNECTION_ID) || !slot.matches(SLOT) || !seenIds.add(id) || !seenSlots.add(slot)) return@mapNotNull null
         val provider = SchoolProvider.of(c.string("provider"))
         val base = c.string("baseUrl").orEmpty()
-        SchoolConnection(id, provider, cleanLabel(c.string("label").orEmpty()).ifBlank { defaultConnectionLabel(provider, base) }, base, slot, c.string("createdAt").orEmpty())
+        SchoolConnection(id, provider, cleanLabel(c.string("label").orEmpty()).ifBlank { defaultConnectionLabel(provider, base) }, base, slot, c.string("createdAt").orEmpty(), PromotionRule.of(c.string("promotion"))?.wire.orEmpty())
     }.take(MAX_CONNECTIONS)
-    return ConnectionRegistry(connections, obj.string("active").orEmpty())
+    return ConnectionRegistry(connections, obj.string("active").orEmpty(), obj.bool("together") == true, obj.bool("oneAverage") == true)
 }
 
 /**

@@ -116,6 +116,8 @@ data class AgendaEvent(
     val marker: String? = null,
     /** Substitute teacher named with a lesson mark; blank when none. */
     val substitute: String = "",
+    /** The connection's name in the view of all schools together (CombinedSchools); never stored or sent. */
+    val school: String = "",
 ) {
     /** Computed once per event: lists, filters and exam slots read it for every lesson on every pass. */
     val label: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -194,6 +196,8 @@ data class SchoolAbsence(
     val points: Double? = null,
     /** An open absence report (Offene Absenzmeldung): not booked yet, its points are estimated. */
     val pending: Boolean = false,
+    /** The connection's name in the view of all schools together (CombinedSchools); never stored or sent. */
+    val school: String = "",
 )
 
 data class SchoolHomework(
@@ -292,6 +296,11 @@ data class SchulnetzSnapshot(
      * a baseline, never news); an empty list is a real "none".
      */
     val unreleasedGrades: List<UnreleasedGrade>? = null,
+    /**
+     * Mondays some school of a combined view has not read yet while another one has (CombinedSchools): such a week is
+     * never shown as complete. Never stored or sent.
+     */
+    val partialWeeks: Set<String> = emptySet(),
 )
 
 /** 2: marks with an info tooltip and rows still waiting for a mark are read. */
