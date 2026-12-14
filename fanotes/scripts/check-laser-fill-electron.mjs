@@ -55,12 +55,14 @@ const rounded = (x, y, w, h, r) => {
   return closedPath([...arc(x + w - r, y + r, -Math.PI / 2), ...arc(x + w - r, y + h - r, 0), ...arc(x + r, y + h - r, Math.PI / 2), ...arc(x + r, y + r, Math.PI)])
 }
 // Shapes in sheet pixels, all in the upper left so that a zoom around the top left keeps them in view.
+const DY = 130
+const shift = (stroke) => ({ ...stroke, points: stroke.points.map((p) => ({ ...p, y: p.y + DY / H })) })
 const shapes = [
   { name: 'triangle', seed: [150, 190], strokes: [toStroke(closedPath([[150, 70], [240, 260], [60, 260]]))] },
   { name: 'star', seed: [400, 170], strokes: [toStroke(star(400, 170, 95, 40))] },
   { name: 'wedge', seed: [260, 400], strokes: [toStroke(closedPath([[60, 400], [420, 376], [420, 424]]), { baseWidth: 2.4 })] },
   { name: 'box', seed: [640, 170], strokes: [toStroke(rounded(540, 90, 200, 160, 28), { baseWidth: 5 })] },
-]
+].map((shape) => ({ ...shape, seed: [shape.seed[0], shape.seed[1] + DY], strokes: shape.strokes.map(shift) }))
 // A heavy page for the laser frame times: many handwriting strokes in the lower part.
 const heavy = Array.from({ length: 700 }, (_, n) => {
   const row = n % 35
@@ -109,11 +111,12 @@ try {
   const move = (p) => pen('mouseMoved', p, { buttons: 1 })
   const up = (p) => pen('mouseReleased', p, { buttons: 0, clickCount: 1, force: 0 })
   const tap = async (p) => { await hover(p); await down(p); await sleep(40); await up(p); await sleep(700) }
-  const paperRect = () => page.evaluate(() => { const r = document.querySelector('.paper-view .unified-paper').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+  // The sheet the ink lives on (the paper element has a margin around it).
+  const paperRect = () => page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
   const toScreen = async ([x, y]) => { const r = await paperRect(); return { x: r.x + x / W * r.w, y: r.y + y / H * r.h } }
   const zoomNow = () => page.evaluate(() => { const paper = document.querySelector('.paper-view .unified-paper'); return paper.getBoundingClientRect().width / paper.offsetWidth })
-  const zoomTo = async (target) => {
-    const box = await page.evaluate(() => { const b = document.querySelector('.paper-view').getBoundingClientRect(); return { x: b.left + 40, y: b.top + 40 } })
+  const zoomTo = async (target, anchor = null) => {
+    const box = anchor ?? await page.evaluate(() => { const b = document.querySelector('.paper-view').getBoundingClientRect(); return { x: b.left + 40, y: b.top + 40 } })
     await page.mouse.move(box.x, box.y)
     let current = await zoomNow()
     for (let attempt = 0; attempt < 40 && Math.abs(Math.log(current / target)) > 0.06; attempt += 1) {
@@ -130,8 +133,8 @@ try {
   const scrollTop = () => page.evaluate(() => { const v = document.querySelector('.paper-view'); return v ? v.scrollTop : -1 })
   /** Runs inside the page: pixel counts of one PNG screenshot. */
   const analyse = (png, mode) => page.evaluate(async ({ data, mode }) => {
-    const blob = await (await fetch(`data:image/png;base64,${data}`)).blob()
-    const bitmap = await createImageBitmap(blob)
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
     const { width, height } = bitmap
     const canvas = new OffscreenCanvas(width, height)
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
@@ -190,35 +193,42 @@ try {
   if (blue) await page.locator(`.lw-colors > button[aria-label="${blue}"]`).first().click()
 
   const fillRows = []
+  await page.evaluate(() => { const v = document.querySelector('.paper-view'); if (v) v.scrollTop = 0 })
+  await sleep(300)
   for (const zoom of [1, 0.5, 2]) {
-    const reached = await zoomTo(zoom)
     for (const shape of shapes) {
+      // Zoom around the shape so it stays under the pointer.
+      const reached = await zoomTo(zoom, await toScreen(shape.seed))
       const rect = await paperRect()
       const s = await toScreen(shape.seed)
       // Is this shape on screen at this zoom?
       const xs = shape.strokes[0].points.map((p) => p.x * W), ys = shape.strokes[0].points.map((p) => p.y * H)
       const lo = await toScreen([Math.min(...xs) - 12, Math.min(...ys) - 12]), hi = await toScreen([Math.max(...xs) + 12, Math.max(...ys) + 12])
       const view = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
-      if (lo.x < 0 || lo.y < 0 || hi.x > view.w || hi.y > view.h) { fillRows.push({ shape: shape.name, zoom: reached, skipped: 'off screen' }); continue }
+      if (lo.x < 0 || lo.y < 0 || hi.x > view.w || hi.y > view.h) { fillRows.push({ shape: shape.name, zoom: reached, skipped: 'off screen', lo, hi, view, rect }); continue }
       if (!await page.evaluate(() => Boolean(document.querySelector('[data-ink-tool="fill"][aria-pressed="true"]')))) {
         await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus())
         await page.keyboard.press('f')
         await sleep(250)
       }
       await tap(s)
+      if (shots && !fillRows.some((row) => row.debugShot)) {
+        fs.writeFileSync(path.join(shots, 'debug-after-first-tap.png'), await page.screenshot())
+        console.log('FILL debug', JSON.stringify({ seed: s, tool: await page.evaluate(() => [...document.querySelectorAll('[data-ink-tool][aria-pressed="true"]')].map((b) => b.dataset.inkTool)), notice: await page.evaluate(() => document.querySelector('[role="status"], .lw-notice, .notice')?.textContent ?? null) }))
+        fillRows.push({ debugShot: true })
+      }
       const measured = await shotShape(shape.name, { x: Math.max(0, lo.x), y: Math.max(0, lo.y), width: hi.x - lo.x, height: hi.y - lo.y }, shots && zoom === 1 ? `fill-${shape.name}` : '')
       fillRows.push({ shape: shape.name, zoom: Number(reached.toFixed(2)), ...measured, rect: rect.w })
     }
   }
   for (const row of fillRows) console.log('FILL', JSON.stringify(row))
-  const ok = fillRows.filter((row) => !row.skipped)
+  const ok = fillRows.filter((row) => !row.skipped && !row.debugShot)
   check('shapes were measured', ok.length >= 8, String(ok.length))
   const worstSlit = Math.max(0, ...ok.map((row) => row.slit / Math.max(1, row.fill + row.slit)))
   const worstSpill = Math.max(0, ...ok.map((row) => row.spill))
   check('no light slit between fill and border (worst share of the filled area)', worstSlit < 0.004, worstSlit.toFixed(4))
   check('no fill beyond the outer edge of the border', worstSpill < 12, String(worstSpill))
   check('every tap filled something', ok.every((row) => row.fill > 200), JSON.stringify(ok.filter((row) => row.fill <= 200)))
-  await zoomTo(1)
   await page.keyboard.press('Control+z').catch(() => {})
   await cdp.send('Emulation.clearDeviceMetricsOverride')
   await sleep(800)
@@ -233,10 +243,10 @@ try {
   }
   await openLaser()
   await sleep(600)
-  await zoomTo(1)
+  await zoomTo(1, await toScreen([430, 720]))
   const strokesBefore = savedStrokes().length
   const bytesBefore = noteBytes()
-  const anchor = await toScreen([420, 480])
+  const anchor = await toScreen([430, 720])
   // Hover: a plain dot.
   const clip = { x: anchor.x - 30, y: anchor.y - 30, width: 60, height: 60 }
   const emptyShot = await analyse(await page.screenshot({ clip }), 'red')
@@ -261,7 +271,7 @@ try {
     window.__frameRun = true
     requestAnimationFrame(tick)
   })
-  const center = await toScreen([430, 520])
+  const center = await toScreen([430, 720])
   const loop = Array.from({ length: 900 }, (_, k) => {
     const a = k / 900 * Math.PI * 6
     const r = 90 + 25 * Math.sin(a * 2.3)
