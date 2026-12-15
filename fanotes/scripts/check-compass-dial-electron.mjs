@@ -8,7 +8,7 @@
 //   6. A pen stroke inside the circle (where the old compass had its legs) and one starting on blank page outside the
 //      band are saved as ordinary ink, and the compass stays where it is.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
-//   COMPASS_DIAL_SHOTS=<dir> saves screenshots (also at 50 % and 300 % page zoom), COMPASS_DIAL_THEME=dark|oled for a dark theme (oled has black paper).
+//   COMPASS_DIAL_SHOTS=<dir> saves screenshots (also at 50, 300 and 800 % page zoom), COMPASS_DIAL_THEME=dark|oled for a dark theme (oled has black paper).
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
@@ -262,7 +262,7 @@ try {
       }
       await sleep(400)
     }
-    for (const percent of [50, 300]) {
+    for (const percent of [50, 300, 800]) {
       await zoomTo(percent)
       await shot(`${percent}-idle`)
       const z = await dial().catch(() => null)

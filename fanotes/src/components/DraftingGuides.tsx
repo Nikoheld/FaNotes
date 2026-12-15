@@ -511,7 +511,8 @@ export function DraftingGuides({
     const next = matrix ? Math.hypot(matrix.a, matrix.b) : 1
     if (Number.isFinite(next) && next > 0.05) setScreenScale((current) => (Math.abs(current - next) / current < 0.01 ? current : next))
   })
-  const unit1 = 1 / Math.min(4, Math.max(0.25, screenScale))
+  // Unclamped up to the deepest page zoom (800 %), so the dial stays the same size on screen at every zoom.
+  const unit1 = 1 / Math.min(10, Math.max(0.1, screenScale))
   const latestRef = useRef({ sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, unit1 })
   latestRef.current = { sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, unit1 }
 
