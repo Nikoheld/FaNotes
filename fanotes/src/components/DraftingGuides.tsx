@@ -1,18 +1,18 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
 import {
   MM_PER_INCH,
-  angleStepRadians,
   angleToPoint,
   asCompassPose,
   attachSetSquareToRuler,
   clampCompassRadius,
   clampRulerLength,
+  compassRadiiNorm,
   distanceToDrawingEdgeMm,
+  draftingEdges,
   dragParallelPose,
   draftingChrome,
   draftingLocalToNorm,
-  formatArcDegrees,
   formatDegrees,
   formatLength,
   formatParallelOffset,
@@ -46,6 +46,7 @@ import {
   type DraftingUnit,
   type SheetPoint,
 } from '../lib/draftingTools'
+import { boxReach, dialTickPaths, edgeCrossingAngle, pickStartAngle, pickSweep, sweepLabel } from '../lib/compassDial'
 import { detentRadiusMm, formatCompassRadius, parseRadiusInput, snapCompassPoint, type CompassSnap, type CompassSnapKind, type SnapStroke } from '../lib/compassSnap'
 
 export type DraftingReadout = { text: string; x: number; y: number }
@@ -94,6 +95,10 @@ type DragState = {
   origin: DraftingPose
   /** Pointer heading at grab time (rotate) or pencil angle at grab time (compass). */
   startAngle?: number
+  /** Where the pen landed on the circle before the start snapped (compass draw). */
+  rawStartAngle?: number
+  /** Sweep detent caught on the last move, degrees (compass draw). */
+  heldSweep?: number | null
   /** Raw pencil angle followed so far (compass draw). */
   lastRawAngle?: number
   rawSwept?: number
@@ -330,14 +335,9 @@ const SetSquareBody = memo(function SetSquareBody({ sizeMm, pxPerMm, unit, flipp
 
 type CompassBodyProps = {
   radiusPx: number
-  /** Chrome scale of the page (thickness of legs, strokes). */
-  scale: number
-  unit: DraftingUnit
-  radiusMm: number
   /** Layer px per screen px. */
   unit1: number
   onMove: BodyPointerHandler
-  onRadius: BodyPointerHandler
   onDraw: BodyPointerHandler
 }
 
@@ -357,89 +357,54 @@ const COMPASS_TOUCH_ARC_PX = 44
 
 /** Smallest touch/pen target the compass hands out, in screen px (radius). */
 const COMPASS_HIT_PX = 24
-/** Half-width of the band along the circle that starts an arc, in screen px. */
+/** Width of the translucent band that shows the circle, in screen px. */
+const COMPASS_BAND_PX = 22
+/** Half-width of the band along the circle a finger may start an arc on, in screen px. */
 const COMPASS_RING_HIT_PX = 14
-/** Pen and mouse take the circle only this close (screen px); a finger the whole band above. */
-const COMPASS_RING_PEN_PX = 8
+/** Pen and mouse take the circle anywhere on the visible band (screen px from the circle); a finger the wider band above. */
+const COMPASS_RING_PEN_PX = COMPASS_BAND_PX / 2
+/** Degree ticks outside the band: gap to the band and lengths, in screen px. */
+const COMPASS_TICK_GAP_PX = 2
+const COMPASS_TICK_MINOR_PX = 5
+const COMPASS_TICK_MAJOR_PX = 10
+
+/** Centre grip: as big as COMPASS_HIT_PX, but never more than a third of the radius, so a small circle keeps its band. */
+const compassGripPx = (radiusPx: number, unit1: number) => Math.max(12 * unit1, Math.min(COMPASS_HIT_PX * unit1, radiusPx * 0.36))
 
 /**
- * Static print of the compass: two slim legs, a low hinge and two grips, in the same glass-and-accent look as the
- * ruler and the set square. Needle (ring) moves, lead (filled dot) sets the radius, the circle itself draws.
- * Lives in a frame where the needle is at (0,0) and the lead at (radiusPx,0); the parent moves and turns it, so
- * dragging never re-renders these paths.
+ * The compass as a dial: no legs, the circle itself is the tool. A faint band shows the whole circle (pen down anywhere
+ * on it starts an arc there, a tap draws the whole circle), degree ticks fixed to the page sit outside it, and a small
+ * dot marks the centre (drag it to move the compass). Lives in a frame centred on the needle and is never turned, so
+ * the ticks keep 0 degrees to the east; the parent only moves it. Sizes are screen px times `unit1`.
  */
-const CompassBody = memo(function CompassBody({ radiusPx, scale, unit, radiusMm, unit1, onMove, onRadius, onDraw }: CompassBodyProps) {
-  const s = scale
-  const hitPx = COMPASS_HIT_PX * unit1
+const CompassBody = memo(function CompassBody({ radiusPx, unit1, onMove, onDraw }: CompassBodyProps) {
   const R = Math.max(radiusPx, 1)
-  const height = Math.min(Math.max(R * 0.42, 30 * unit1), 120 * unit1)
-  const hx = R / 2
-  const hy = -height
-  const grip = 9.5 * unit1
-  const hitCap = Math.max(12 * unit1, Math.min(hitPx, R * 0.36))
-  const along = (from: [number, number], to: [number, number], t: number): [number, number] => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]
-  const normalOf = (from: [number, number], to: [number, number]): [number, number] => {
-    const dx = to[0] - from[0]
-    const dy = to[1] - from[1]
-    const len = Math.hypot(dx, dy) || 1
-    return [-dy / len, dx / len]
-  }
-  const hinge: [number, number] = [hx, hy]
-  const strip = (from: [number, number], to: [number, number], t0: number, t1: number, w0: number, w1: number) => {
-    const n = normalOf(from, to)
-    const a = along(from, to, t0)
-    const b = along(from, to, t1)
-    const pts = [
-      [a[0] + n[0] * w0 / 2, a[1] + n[1] * w0 / 2],
-      [b[0] + n[0] * w1 / 2, b[1] + n[1] * w1 / 2],
-      [b[0] - n[0] * w1 / 2, b[1] - n[1] * w1 / 2],
-      [a[0] - n[0] * w0 / 2, a[1] - n[1] * w0 / 2],
-    ]
-    return `M ${pts.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join(' L ')} Z`
-  }
-  const ticks = scaleTicks(radiusMm, unit).filter((tick) => tick.level === 2 && tick.mm > 0)
+  const band = COMPASS_BAND_PX * unit1
+  const ticks = useMemo(
+    () => dialTickPaths(R + band / 2 + COMPASS_TICK_GAP_PX * unit1, COMPASS_TICK_MINOR_PX * unit1, COMPASS_TICK_MAJOR_PX * unit1),
+    [R, band, unit1],
+  )
   return (
     <g className="lw-compass-body">
-      <line className="lw-compass-span" x1="0" y1="0" x2={R} y2="0" />
-      {ticks.map((tick) => {
-        const x = tick.mm * (R / Math.max(radiusMm, 1e-6))
-        if (x < 10 * unit1 || x > R - 10 * unit1) return null
-        return <line key={tick.mm} className="lw-compass-span-tick" x1={x} y1={-3 * s} x2={x} y2={3 * s} />
-      })}
-      {/* The circle itself: pen down anywhere on it starts an arc there, a tap draws the whole circle. */}
+      <circle className="lw-compass-band" cx="0" cy="0" r={R} style={{ strokeWidth: band }} />
+      <circle className="lw-compass-line" cx="0" cy="0" r={R} />
+      <path className="lw-compass-tick" d={ticks.minor} />
+      <path className="lw-compass-tick is-major" d={ticks.major} />
+      {/* The circle itself: pen down anywhere on the band starts an arc there, a tap draws the whole circle. */}
       <circle className="lw-compass-ring-hit" cx="0" cy="0" r={R} style={{ strokeWidth: 2 * COMPASS_RING_HIT_PX * unit1 }} onPointerDown={onDraw}>
         <title>Kreis: ziehen für einen Bogen, antippen für den ganzen Kreis</title>
       </circle>
-      {/* Legs carry the whole compass: grab them to move it. */}
-      <path className="lw-compass-leg" d={strip(hinge, [0, 0], 0, 1, 7 * unit1, 2 * unit1)} />
-      <path className="lw-compass-leg" d={strip(hinge, [R, 0], 0, 1, 7 * unit1, 2 * unit1)} />
-      <line className="lw-compass-grab" x1={hx} y1={hy} x2="0" y2="0" style={{ strokeWidth: 2 * 12 * unit1 }} onPointerDown={onMove} />
-      <line className="lw-compass-grab" x1={hx} y1={hy} x2={R} y2="0" style={{ strokeWidth: 2 * 12 * unit1 }} onPointerDown={onMove} />
-      <circle className="lw-compass-hinge" cx={hx} cy={hy} r={6 * unit1} />
-      <circle className="lw-compass-hinge-dot" cx={hx} cy={hy} r={2 * unit1} />
-      {/* Needle: moves the compass. */}
+      {/* Centre: moves the compass. */}
       <g onPointerDown={onMove}>
-        <circle className="lw-compass-needle-ring" cx="0" cy="0" r={grip} />
-        <line className="lw-compass-needle-cross" x1={-grip * 0.55} y1="0" x2={grip * 0.55} y2="0" />
-        <line className="lw-compass-needle-cross" x1="0" y1={-grip * 0.55} x2="0" y2={grip * 0.55} />
-        <circle className="lw-compass-hit" cx="0" cy="0" r={hitCap}>
+        <circle className="lw-compass-centre" cx="0" cy="0" r={4.5 * unit1} />
+        <circle className="lw-compass-hit" cx="0" cy="0" r={compassGripPx(R, unit1)}>
           <title>Nadel: Zirkel verschieben (rastet an Punkten, Schnittpunkten, Kreismitten, Lineal und Raster ein; Alt: frei)</title>
-        </circle>
-      </g>
-      {/* Lead: sets the radius and the direction. */}
-      <g onPointerDown={onRadius}>
-        <circle className="lw-compass-lead-ring" cx={R} cy="0" r={grip} />
-        <circle className="lw-compass-lead-dot" cx={R} cy="0" r={grip * 0.32} />
-        <circle className="lw-compass-hit" cx={R} cy="0" r={hitCap}>
-          <title>Radius einstellen: ziehen, rastet an Punkten ein und misst deren Abstand (Alt: frei)</title>
         </circle>
       </g>
       <title>Zirkel</title>
     </g>
   )
 })
-
-
 
 /** Round button on a tool: a toggle drawn with a small stroke icon. */
 const ToolToggle = ({ x, y, scale, active, className, title, onPress, children }: {
@@ -686,10 +651,13 @@ export function DraftingGuides({
       drag.lastRawAngle = lastRaw + delta
       drag.rawSwept = rawSwept
       const start = drag.startAngle ?? origin.rotation
-      const stepRad = altKey ? 0 : angleStepRadians(options.angleStep)
-      const snappedSwept = stepRad > 0 ? Math.round(rawSwept / stepRad) * stepRad : rawSwept
+      // The sweep from the (snapped) start to the pen, caught by 15/45/90 degree detents (Alt: free).
+      const rawSweepDeg = ((drag.rawStartAngle ?? start) + rawSwept - start) * 180 / Math.PI
+      const pick = pickSweep(rawSweepDeg, drag.heldSweep ?? null, altKey)
+      drag.heldSweep = pick.held
       const emittedFrom = drag.emittedAngle ?? start
-      const emittedTo = start + snappedSwept
+      const emittedTo = start + pick.sweep * Math.PI / 180
+      if (Math.abs(emittedTo - start) > 0.02) showHint(null)
       if (Math.abs(emittedTo - emittedFrom) > 1e-9) {
         const next = { ...origin, rotation: emittedTo }
         drag.emittedAngle = emittedTo
@@ -877,18 +845,46 @@ export function DraftingGuides({
   }
 
   /**
-   * A pen or mouse only takes the circle when it lands within COMPASS_RING_PEN_PX of it (a finger gets the wider band):
-   * a label, a tick or a dot written next to the circle stays ordinary ink. Measured on the screen from the two grips.
+   * A pen or mouse only takes the circle when it lands on the visible band (COMPASS_RING_PEN_PX; a finger gets the wider
+   * band): a label, a tick or a dot written next to it stays ordinary ink. Measured on the screen from centre and handle.
    */
   const compassRingHit = (event: ReactPointerEvent<SVGElement>) => {
     const root = event.currentTarget.ownerSVGElement
-    const needle = root?.querySelector('.lw-compass-needle-ring')?.getBoundingClientRect()
-    const lead = root?.querySelector('.lw-compass-lead-ring')?.getBoundingClientRect()
+    const needle = root?.querySelector('.lw-compass-centre')?.getBoundingClientRect()
+    const lead = root?.querySelector('.lw-compass-handle-ring')?.getBoundingClientRect()
     if (!needle || !lead) return true
     const cx = needle.left + needle.width / 2
     const cy = needle.top + needle.height / 2
     const radius = Math.hypot(lead.left + lead.width / 2 - cx, lead.top + lead.height / 2 - cy)
     return Math.abs(Math.hypot(event.clientX - cx, event.clientY - cy) - radius) <= COMPASS_RING_PEN_PX
+  }
+
+  /**
+   * Where an arc starts when the pen lands on the band at `raw`: on an ink target in reach (its angle), else where a
+   * ruler or set square edge crosses the circle, else on 0/90/180/270 degrees within 3 (Alt: exactly where the pen is).
+   */
+  const compassStartAngle = (pose: CompassPose, raw: number, free: boolean) => {
+    if (free) return raw
+    const { sourceWidth: width, sourceHeight: height, viewport: box, settings: options, unit1: layerPerScreen } = latestRef.current
+    const { rx, ry } = compassRadiiNorm(pose.radiusMm, width, height, box)
+    const ink = inkSnap(pose.x + Math.cos(raw) * rx, pose.y + Math.sin(raw) * ry, false)
+    if (ink) {
+      showHint(ink)
+      return pickStartAngle(raw, false, angleToPoint(pose.x, pose.y, ink.x, ink.y, width, height, box))
+    }
+    if (magnetThresholdMm(options.magnet) > 0) {
+      const centre = { x: pose.x * box.width, y: pose.y * box.height }
+      const radius = rx * box.width
+      let best: number | null = null
+      for (const tool of straightTools()) {
+        for (const edge of draftingEdges(tool.kind, tool.pose, width, height)) {
+          const hit = edgeCrossingAngle(centre, radius, { x: edge.ax * box.width, y: edge.ay * box.height }, { x: edge.bx * box.width, y: edge.by * box.height }, raw, COMPASS_SNAP_PX * layerPerScreen)
+          if (hit !== null && (best === null || Math.abs(shortestAngleDelta(raw, hit)) < Math.abs(shortestAngleDelta(raw, best)))) best = hit
+        }
+      }
+      if (best !== null) return pickStartAngle(raw, false, best)
+    }
+    return pickStartAngle(raw, false)
   }
 
   const beginDrag = (kind: DraftingKind, mode: DragMode, event: ReactPointerEvent<SVGElement>, fromChip = false) => {
@@ -914,7 +910,8 @@ export function DraftingGuides({
     }
     const { sourceWidth: width, sourceHeight: height, viewport: box } = latestRef.current
     const point = toNormFromClient(event.clientX, event.clientY)
-    const angle = angleToPoint(pose.x, pose.y, point.x, point.y, width, height, box)
+    const rawAngle = angleToPoint(pose.x, pose.y, point.x, point.y, width, height, box)
+    const angle = kind === 'compass' && mode === 'draw' ? compassStartAngle(asCompassPose(pose), rawAngle, event.altKey) : rawAngle
     dragRef.current = {
       kind,
       mode,
@@ -925,7 +922,9 @@ export function DraftingGuides({
       startY: point.y,
       origin: pose,
       startAngle: angle,
-      lastRawAngle: angle,
+      rawStartAngle: rawAngle,
+      heldSweep: null,
+      lastRawAngle: rawAngle,
       rawSwept: 0,
       fromChip,
       travel: 0,
@@ -975,13 +974,10 @@ export function DraftingGuides({
   const squareSizeMm = setSquare ? setSquareSize(setSquare) : 0
   const squarePx = mm(squareSizeMm)
   const squareChrome = draftingChrome(pxPerMm, squarePx * 0.5 || 1)
-  const compassChrome = draftingChrome(pxPerMm, compassGeometry?.radiusPx ?? 1)
-  const chipText = compass
-    ? `r ${formatCompassRadius(compass.radiusMm, settings.unit)}${drawPreview ? ` · ${formatArcDegrees(drawPreview.to - drawPreview.from)}` : ''}`
-    : ''
+  const chipText = compass ? `r ${formatCompassRadius(compass.radiusMm, settings.unit)}` : ''
   // Fixed-width pill (monospaced digits): no layout jump while the reading changes.
   const chipWidth = Math.max(60, chipText.length * 7 + 22)
-  const chipHitWidth = Math.max(26, Math.min(chipWidth, ((compassGeometry?.radiusPx ?? 0) / unit1) - 2 * COMPASS_HIT_PX * 0.8))
+  const dial = compass && compassGeometry ? compassDialLayout(compassGeometry.radiusPx, unit1, compass.rotation, chipWidth, drawPreview) : null
   // Keep the width grip inside the body, clear of the pen's edge zone, so a
   // stroke along the drawing edge still reaches the ink layer.
   const rulerWidthClearanceMm = penEdgeZoneForWidth(rulerWidthMm) + rulerChrome.handle / Math.max(pxPerMm, 1e-6) + 0.4
@@ -1236,110 +1232,92 @@ export function DraftingGuides({
           )}
         </g>
       )}
-      {compass && compassGeometry && (
+      {compass && compassGeometry && dial && (
         <>
-          <g style={chromeVars(compassChrome.scale)}>
-            <circle
-              className="lw-drafting-compass-ghost"
-              cx={nx(compass.x)}
-              cy={ny(compass.y)}
-              r={compassGeometry.radiusPx}
-            />
-            {settings.compassCentreMark && (
+          {settings.compassCentreMark && (
+            <g style={chromeVars(unit1)}>
               <path
                 className="lw-drafting-centre-mark"
                 d={`M ${nx(compass.x) - mm(1.6)} ${ny(compass.y)} h ${mm(3.2)} M ${nx(compass.x)} ${ny(compass.y) - mm(1.6)} v ${mm(3.2)}`}
               />
-            )}
-            {drawPreview && Math.abs(drawPreview.to - drawPreview.from) > 0.02 && (
-              <>
-                <line
-                  className="lw-drafting-compass-ray"
-                  x1={nx(compass.x)}
-                  y1={ny(compass.y)}
-                  x2={nx(compass.x) + Math.cos(drawPreview.from) * compassGeometry.radiusPx}
-                  y2={ny(compass.y) + Math.sin(drawPreview.from) * compassGeometry.radiusPx}
-                />
-                <path
-                  className="lw-drafting-compass-arc is-halo"
-                  d={describePaperArc(nx(compass.x), ny(compass.y), compassGeometry.radiusPx, drawPreview.from, drawPreview.to)}
-                />
-                <path
-                  className="lw-drafting-compass-arc"
-                  d={describePaperArc(nx(compass.x), ny(compass.y), compassGeometry.radiusPx, drawPreview.from, drawPreview.to)}
-                />
-                <circle
-                  className="lw-drafting-compass-start"
-                  cx={nx(compass.x) + Math.cos(drawPreview.from) * compassGeometry.radiusPx}
-                  cy={ny(compass.y) + Math.sin(drawPreview.from) * compassGeometry.radiusPx}
-                  r="3.2"
-                />
-              </>
-            )}
-          </g>
+            </g>
+          )}
           <g
             className={`lw-drafting-tool is-compass ${compass.pinned ? 'is-pinned' : ''}`}
             transform={`translate(${nx(compass.x)} ${ny(compass.y)})`}
+            style={{ '--lw-u': String(unit1) } as CSSProperties}
           >
-            <g transform={`rotate(${degrees(compass.rotation)})`}>
-              <CompassBody
-                radiusPx={compassGeometry.radiusPx}
-                scale={compassChrome.scale}
-                unit={settings.unit}
-                radiusMm={compass.radiusMm}
-                unit1={unit1}
-                onMove={grabCompass}
-                onRadius={radiusCompass}
-                onDraw={drawCompass}
-              />
-              <g
-                className="lw-compass-readout"
-                transform={`translate(${compassGeometry.radiusPx / 2} ${compassGeometry.radiusPx < (chipWidth + 64) * unit1 ? -36 * unit1 : 0}) rotate(${-degrees(compass.rotation)}) scale(${unit1})`}
-                onPointerDown={chipCompass}
-              >
-                <rect
-                  className="lw-compass-chip"
-                  x={-chipWidth / 2}
-                  y="-12"
-                  width={chipWidth}
-                  height="24"
-                  rx="12"
-                />
-                <text className="lw-compass-chip-text" x="0" y="4.2">{chipText}</text>
-                <rect
-                  className="lw-compass-hit"
-                  x={-chipHitWidth / 2}
-                  y={-COMPASS_HIT_PX}
-                  width={chipHitWidth}
-                  height={2 * COMPASS_HIT_PX}
-                >
-                  <title>Radius: antippen zum Eintippen, ziehen verschiebt den Zirkel</title>
-                </rect>
-                {typing && (
-                  <foreignObject x={-chipWidth / 2 - 8} y="-17" width={chipWidth + 16} height="34">
-                    <input
-                      className="lw-compass-input"
-                      aria-label="Radius des Zirkels"
-                      inputMode="decimal"
-                      defaultValue={formatCompassRadius(compass.radiusMm, settings.unit).replace(/[^0-9,.]+/gu, '').replace(',', '.')}
-                      ref={(node) => { if (node && document.activeElement !== node) { node.focus(); node.select() } }}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => {
-                        event.stopPropagation()
-                        if (event.key === 'Escape') { event.preventDefault(); typingCancelledRef.current = true; setTyping(false) }
-                        if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
-                      }}
-                      onBlur={(event) => {
-                        const mm = parseRadiusInput(event.currentTarget.value, settings.unit)
-                        const cancelled = typingCancelledRef.current
-                        typingCancelledRef.current = false
-                        setTyping(false)
-                        if (mm !== null && !cancelled) onMove('compass', asCompassPose({ ...compass, radiusMm: clampCompassRadius(mm) }))
-                      }}
-                    />
-                  </foreignObject>
-                )}
+            <CompassBody radiusPx={compassGeometry.radiusPx} unit1={unit1} onMove={grabCompass} onDraw={drawCompass} />
+            {drawPreview && dial.sweep && (
+              <g className="lw-compass-sweep">
+                <line className="lw-drafting-compass-ray" x1="0" y1="0" x2={Math.cos(drawPreview.from) * compassGeometry.radiusPx} y2={Math.sin(drawPreview.from) * compassGeometry.radiusPx} />
+                <line className="lw-drafting-compass-ray" x1="0" y1="0" x2={Math.cos(drawPreview.to) * compassGeometry.radiusPx} y2={Math.sin(drawPreview.to) * compassGeometry.radiusPx} />
+                <path className="lw-compass-angle" d={describePaperArc(0, 0, dial.sweep.arcRadius, drawPreview.from, drawPreview.to)} />
+                <path className="lw-drafting-compass-arc is-halo" d={describePaperArc(0, 0, compassGeometry.radiusPx, drawPreview.from, drawPreview.to)} />
+                <path className="lw-drafting-compass-arc" d={describePaperArc(0, 0, compassGeometry.radiusPx, drawPreview.from, drawPreview.to)} />
+                <circle className="lw-drafting-compass-start" cx={Math.cos(drawPreview.from) * compassGeometry.radiusPx} cy={Math.sin(drawPreview.from) * compassGeometry.radiusPx} r={3.2 * unit1} />
+                <g className="lw-compass-sweep-pill" transform={`translate(${dial.sweep.x} ${dial.sweep.y}) scale(${unit1})`}>
+                  <rect x={-dial.sweep.width / 2} y="-12" width={dial.sweep.width} height="24" rx="12" />
+                  <text x="0" y="4.2">{dial.sweep.text}</text>
+                </g>
               </g>
+            )}
+            {/* Pencil end: sets the radius (and the direction the next circle starts from). */}
+            <g className="lw-compass-handle" transform={`rotate(${degrees(compass.rotation)})`} onPointerDown={radiusCompass}>
+              <circle className="lw-compass-handle-ring" cx={compassGeometry.radiusPx} cy="0" r={8 * unit1} />
+              <circle className="lw-compass-handle-dot" cx={compassGeometry.radiusPx} cy="0" r={2.8 * unit1} />
+              <circle className="lw-compass-hit" cx={compassGeometry.radiusPx} cy="0" r={compassGripPx(compassGeometry.radiusPx, unit1)}>
+                <title>Radius einstellen: ziehen, rastet an Punkten ein und misst deren Abstand (Alt: frei)</title>
+              </circle>
+            </g>
+            <g
+              className="lw-compass-readout"
+              transform={`translate(${dial.chip.x} ${dial.chip.y}) scale(${unit1})`}
+              onPointerDown={chipCompass}
+            >
+              <rect
+                className="lw-compass-chip"
+                x={-chipWidth / 2}
+                y="-12"
+                width={chipWidth}
+                height="24"
+                rx="12"
+              />
+              <text className="lw-compass-chip-text" x="0" y="4.2">{chipText}</text>
+              <rect
+                className="lw-compass-hit"
+                x={-chipWidth / 2 - COMPASS_CHIP_PAD_PX}
+                y={-12 - COMPASS_CHIP_PAD_PX}
+                width={chipWidth + 2 * COMPASS_CHIP_PAD_PX}
+                height={24 + 2 * COMPASS_CHIP_PAD_PX}
+                rx="16"
+              >
+                <title>Radius: antippen zum Eintippen, ziehen verschiebt den Zirkel</title>
+              </rect>
+              {typing && (
+                <foreignObject x={-chipWidth / 2 - 8} y="-17" width={chipWidth + 16} height="34">
+                  <input
+                    className="lw-compass-input"
+                    aria-label="Radius des Zirkels"
+                    inputMode="decimal"
+                    defaultValue={formatCompassRadius(compass.radiusMm, settings.unit).replace(/[^0-9,.]+/gu, '').replace(',', '.')}
+                    ref={(node) => { if (node && document.activeElement !== node) { node.focus(); node.select() } }}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => {
+                      event.stopPropagation()
+                      if (event.key === 'Escape') { event.preventDefault(); typingCancelledRef.current = true; setTyping(false) }
+                      if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+                    }}
+                    onBlur={(event) => {
+                      const mm = parseRadiusInput(event.currentTarget.value, settings.unit)
+                      const cancelled = typingCancelledRef.current
+                      typingCancelledRef.current = false
+                      setTyping(false)
+                      if (mm !== null && !cancelled) onMove('compass', asCompassPose({ ...compass, radiusMm: clampCompassRadius(mm) }))
+                    }}
+                  />
+                </foreignObject>
+              )}
             </g>
             {compass.pinned && (
               <g transform={`translate(0 ${40 * unit1}) scale(${unit1})`}>
@@ -1366,6 +1344,63 @@ export function DraftingGuides({
       )}
     </svg>
   )
+}
+
+/** Extra touch room around the radius pill, screen px. */
+const COMPASS_CHIP_PAD_PX = 5
+
+/**
+ * Where the dial's pills go, in layer px around the centre. The radius pill sits next to the handle: inside the circle
+ * when there is room between the band and the centre grip, else beyond the ticks. The sweep pill sits on the bisector of
+ * the arc, just outside the small angle arc at the centre, or beyond the ticks when the circle is too small for it.
+ */
+const compassDialLayout = (radiusPx: number, unit1: number, rotation: number, chipWidth: number, preview: { from: number; to: number } | null) => {
+  const R = Math.max(radiusPx, 1)
+  const bandHalf = COMPASS_BAND_PX / 2 * unit1
+  const outside = R + bandHalf + (COMPASS_TICK_GAP_PX + COMPASS_TICK_MAJOR_PX + 6) * unit1
+  const grip = compassGripPx(R, unit1)
+  /**
+   * A w×h pill along `angle`, shifted to one side of that radius (`side` ±1, 0 = on it) so the dashed lines stay visible: as far
+   * out as it fits inside the band, unless it would then reach the centre grip; then beyond the ticks.
+   */
+  const place = (angle: number, width: number, height: number, side: number, insideFrom: number) => {
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    const shift = side * (boxReach(angle + Math.PI / 2, width, height) + 3 * unit1)
+    const at = (d: number) => ({ x: cos * d - sin * shift, y: sin * d + cos * shift })
+    const farthest = (c: { x: number; y: number }) => Math.hypot(Math.abs(c.x) + width / 2, Math.abs(c.y) + height / 2)
+    const limit = R - bandHalf - 6 * unit1
+    let lo = 0
+    let hi = R
+    for (let k = 0; k < 14; k += 1) {
+      const mid = (lo + hi) / 2
+      if (farthest(at(mid)) <= limit) lo = mid
+      else hi = mid
+    }
+    const inside = at(lo)
+    const nearX = Math.max(Math.abs(inside.x) - width / 2, 0)
+    const nearY = Math.max(Math.abs(inside.y) - height / 2, 0)
+    if (farthest(inside) <= limit && Math.hypot(nearX, nearY) >= insideFrom) return inside
+    const distance = outside + boxReach(angle, width, height)
+    return { x: cos * distance, y: sin * distance }
+  }
+  const chipW = (chipWidth + 2 * COMPASS_CHIP_PAD_PX) * unit1
+  const chipH = (24 + 2 * COMPASS_CHIP_PAD_PX) * unit1
+  // On the radius to the handle; while an arc is drawn beside it, on the side the arc is not on (ahead of the pencil).
+  const side = !preview ? 0 : preview.to < preview.from ? -1 : 1
+  const chip = place(rotation, chipW, chipH, side, grip + 6 * unit1)
+  let sweep: { x: number; y: number; width: number; text: string; arcRadius: number } | null = null
+  if (preview && Math.abs(preview.to - preview.from) > 0.02) {
+    const text = sweepLabel((preview.to - preview.from) * 180 / Math.PI)
+    const width = Math.max(40, text.length * 7.5 + 18)
+    const arcRadius = Math.max(8 * unit1, Math.min(30 * unit1, R * 0.4))
+    const mid = (preview.from + preview.to) / 2
+    const reach = boxReach(mid, width * unit1, 24 * unit1)
+    const near = arcRadius + 6 * unit1 + reach
+    const distance = near + reach <= R - bandHalf - 4 * unit1 ? near : outside + reach
+    sweep = { x: Math.cos(mid) * distance, y: Math.sin(mid) * distance, width, text, arcRadius }
+  }
+  return { chip, sweep }
 }
 
 const describePaperArc = (cx: number, cy: number, radius: number, from: number, to: number) => {

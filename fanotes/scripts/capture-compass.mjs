@@ -83,7 +83,7 @@ for (const theme of ['light', 'dark', 'oled']) {
         console.log('radius after drag:', await page.locator('.lw-compass-chip-text').textContent())
         await page.keyboard.press('Control+z')
       }
-      const nb = await page.locator('.lw-drafting-draw, .lw-compass-lead-ring').first().boundingBox()
+      const nb = await page.locator('.lw-drafting-draw, .lw-compass-handle-ring').first().boundingBox()
       if (nb) {
         const cx = nb.x + nb.width / 2; const cy = nb.y + nb.height / 2
         await page.mouse.move(cx, cy); await page.mouse.down()

@@ -29,6 +29,7 @@ check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
 check-compass-snap.mjs
+check-compass-dial.mjs
 check-drafting-tools.mjs
 check-drawing-mode.cjs
 check-editor-find.mjs

@@ -14201,26 +14201,27 @@ const drawingBoardStyles = `
 .lw-drafting-pin{pointer-events:none}
 .lw-drafting-pin-bg{fill:#c45b2d;stroke:#fff;stroke-width:1.2}
 .lw-drafting-pin-icon{fill:#fff}
-.lw-drafting-compass-ghost{fill:none;stroke:var(--d-accent);stroke-width:calc(1.4px * var(--lw-draft-chrome));stroke-dasharray:5 4;opacity:.6;pointer-events:none}
 .lw-drafting-centre-mark{fill:none;stroke:var(--d-accent);stroke-width:calc(1.2px * var(--lw-draft-chrome));opacity:.7;pointer-events:none}
-.lw-drafting-compass-arc{fill:none;stroke:var(--d-accent);stroke-width:calc(2.6px * var(--lw-draft-chrome));stroke-linecap:round;pointer-events:none}
-.lw-drafting-compass-arc.is-halo{stroke:var(--d-surface);stroke-width:calc(6px * var(--lw-draft-chrome));opacity:.85}
-.lw-drafting-compass-ray{stroke:var(--d-accent);stroke-width:calc(1px * var(--lw-draft-chrome));stroke-dasharray:2 3;opacity:.7;pointer-events:none}
-.lw-drafting-compass-start{fill:var(--d-surface);stroke:var(--d-accent);stroke-width:1.6;pointer-events:none}
-.lw-compass-leg{fill:var(--d-body);stroke:var(--d-ink-soft);stroke-width:1.1;vector-effect:non-scaling-stroke;stroke-linejoin:round;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
-.lw-compass-span{stroke:var(--d-accent);stroke-width:calc(1.1px * var(--lw-draft-chrome));stroke-dasharray:3 3;opacity:.55;pointer-events:none}
-.lw-compass-span-tick{stroke:var(--d-accent);stroke-width:calc(.9px * var(--lw-draft-chrome));opacity:.7;pointer-events:none}
-.lw-compass-hinge{fill:var(--d-surface);stroke:var(--d-ink-soft);stroke-width:1.1;vector-effect:non-scaling-stroke;pointer-events:none}
-.lw-compass-hinge-dot{fill:var(--d-ink-soft);pointer-events:none}
-.lw-compass-needle-ring{fill:var(--d-surface);stroke:var(--d-ink);stroke-width:1.5;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
-.lw-compass-needle-cross{stroke:var(--d-ink);stroke-width:1.2;stroke-linecap:round;pointer-events:none}
-.lw-compass-lead-ring{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:1.5;pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
-.lw-compass-lead-dot{fill:var(--d-on-accent);pointer-events:none}
-.lw-compass-grab{stroke:transparent;stroke-linecap:round;cursor:grab;pointer-events:stroke}
-.lw-drafting-tool.is-pinned .lw-compass-grab{cursor:default}
+.lw-drafting-compass-arc{fill:none;stroke:var(--d-accent);stroke-width:calc(2.6px * var(--lw-u,1));stroke-linecap:round;pointer-events:none}
+.lw-drafting-compass-arc.is-halo{stroke:var(--d-surface);stroke-width:calc(6px * var(--lw-u,1));opacity:.85}
+.lw-drafting-compass-ray{stroke:var(--d-accent);stroke-width:calc(1.4px * var(--lw-u,1));stroke-dasharray:calc(3px * var(--lw-u,1)) calc(4px * var(--lw-u,1));opacity:.85;pointer-events:none}
+.lw-drafting-compass-start{fill:var(--d-surface);stroke:var(--d-accent);stroke-width:calc(1.6px * var(--lw-u,1));pointer-events:none}
+.lw-compass-sweep{pointer-events:none}
+.lw-compass-angle{fill:none;stroke:var(--d-accent);stroke-width:calc(1.8px * var(--lw-u,1));stroke-linecap:round}
+.lw-compass-sweep-pill rect{fill:var(--d-accent);filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-sweep-pill text{fill:var(--d-on-accent);font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
+.lw-compass-band{fill:none;stroke:var(--d-accent);opacity:.1;pointer-events:none}
+.theme-oled .lw-compass-band{opacity:.2}
+.lw-compass-line{fill:none;stroke:var(--d-accent);stroke-width:calc(1px * var(--lw-u,1));opacity:.45;pointer-events:none}
+.lw-compass-tick{fill:none;stroke:var(--d-ink-soft);stroke-width:calc(1px * var(--lw-u,1));stroke-linecap:round;opacity:.55;pointer-events:none}
+.lw-compass-tick.is-major{stroke:var(--d-ink);stroke-width:calc(1.6px * var(--lw-u,1));opacity:.7}
+.lw-compass-centre{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:calc(2px * var(--lw-u,1));pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-handle-ring{fill:var(--d-surface);stroke:var(--d-accent);stroke-width:calc(2.6px * var(--lw-u,1));pointer-events:none;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-compass-handle-dot{fill:var(--d-accent);pointer-events:none}
 .lw-compass-ring-hit{fill:none;stroke:transparent;pointer-events:stroke;cursor:crosshair}
 .lw-compass-hit{fill:transparent;stroke:none;pointer-events:all;cursor:grab}
-.lw-compass-needle-ring~.lw-compass-hit,.lw-compass-lead-ring~.lw-compass-hit{cursor:grab}
+.lw-compass-handle .lw-compass-hit{cursor:nwse-resize}
+.lw-drafting-tool.is-pinned .lw-compass-centre~.lw-compass-hit{cursor:default}
 .lw-compass-readout{cursor:grab;pointer-events:auto}
 .lw-compass-chip{fill:var(--d-surface);stroke:var(--d-rim);stroke-width:1;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
 .lw-compass-chip-text{fill:var(--d-accent);font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}

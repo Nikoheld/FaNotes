@@ -81,14 +81,14 @@ try {
 
   await page.locator('.lw-ink-more button').first().click()
   await page.getByRole('menuitem', { name: 'Zirkel' }).first().click()
-  await page.waitForSelector('.lw-compass-needle-ring', { timeout: 10_000 })
+  await page.waitForSelector('.lw-compass-centre', { timeout: 10_000 })
   await sleep(600)
   const centreOf = (selector) => page.evaluate((sel) => {
     const r = document.querySelector(sel).getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
   }, selector)
-  const needle = await centreOf('.lw-compass-needle-ring')
-  const lead = await centreOf('.lw-compass-lead-ring')
+  const needle = await centreOf('.lw-compass-centre')
+  const lead = await centreOf('.lw-compass-handle-ring')
   const screenRadius = Math.hypot(lead.x - needle.x, lead.y - needle.y)
   const pencilAngle = Math.atan2(lead.y - needle.y, lead.x - needle.x)
   check('the compass is on the page with a usable radius', screenRadius > 60, `${screenRadius}`)
