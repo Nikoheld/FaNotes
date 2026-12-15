@@ -1,8 +1,7 @@
 import { DEFAULT_CONSTRUCTION_COLOR } from '../lib/inkConstruction'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Compass, DraftingCompass, FlipVertical2, LocateFixed, Minus, MoveVertical, Pin, PinOff, Plus, RotateCcw, RotateCw, Ruler, Triangle, Waypoints, X } from 'lucide-react'
+import { Compass, DraftingCompass, FlipVertical2, LocateFixed, Minus, MoveVertical, Pin, PinOff, Plus, Ruler, Triangle, Waypoints, X } from 'lucide-react'
 import {
-  COMPASS_ARC_PRESETS_DEG,
   COMPASS_MAX_RADIUS_MM,
   COMPASS_MIN_RADIUS_MM,
   DRAFTING_ANGLE_STEPS,
@@ -27,7 +26,6 @@ import {
   degreesToRadians,
   formatLength,
   normalizeAngle,
-  presetArcSweep,
   radiansToDegrees,
   rulerLength,
   rulerWidth,
@@ -575,49 +573,13 @@ export function DraftingPanel({
               title="Radius des Zirkels"
               onCommit={(value) => onPose('compass', asCompassPose({ ...compass, radiusMm: clampCompassRadius(fromUnit(value, unit)) }))}
             />
-            <Toggle
-              label="Radius sperren"
-              checked={Boolean(compass.locked)}
-              title="Radius festhalten, um ein Maß zu übertragen"
-              onChange={(value) => onPose('compass', { ...compass, locked: value })}
-            />
+            <button type="button" className="lw-drafting-circle-button" title="Ganzen Kreis zeichnen (Enter)" onClick={() => onCompassDraw({ type: 'circle', pose: compass })}>Kreis</button>
             <Toggle
               label="Mittelpunkt markieren"
               checked={settings.compassCentreMark}
               title="Kreise und Bögen bekommen ein kleines Kreuz im Mittelpunkt"
               onChange={(value) => onSettingsChange({ compassCentreMark: value })}
             />
-          </div>
-          {angleField('compass', compass)}
-          <div className="lw-drafting-row">
-            <div className="lw-drafting-segment" role="group" aria-label="Bogen zeichnen">
-              <span>Bogen</span>
-              <div className="lw-segmented lw-drafting-presets">
-                {COMPASS_ARC_PRESETS_DEG.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    title={`Bogen von ${preset}° ab der Mine zeichnen`}
-                    onClick={() => onCompassDraw({ type: 'arc', pose: compass, sweep: presetArcSweep(preset, settings.arcDirection) })}
-                  >
-                    {`${preset}°`}
-                  </button>
-                ))}
-                <button type="button" title="Ganzen Kreis zeichnen" onClick={() => onCompassDraw({ type: 'circle', pose: compass })}>Kreis</button>
-              </div>
-            </div>
-            <Segmented<'cw' | 'ccw'>
-              label="Richtung"
-              value={settings.arcDirection}
-              options={[
-                { value: 'cw', label: '↻', title: 'Im Uhrzeigersinn' },
-                { value: 'ccw', label: '↺', title: 'Gegen den Uhrzeigersinn' },
-              ]}
-              onChange={(value) => onSettingsChange({ arcDirection: value })}
-            />
-            <span className="lw-drafting-direction-icon" aria-hidden="true">
-              {settings.arcDirection === 'cw' ? <RotateCw size={14} /> : <RotateCcw size={14} />}
-            </span>
           </div>
         </ToolSection>
       )}
