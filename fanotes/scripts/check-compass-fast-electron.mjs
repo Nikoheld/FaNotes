@@ -111,6 +111,7 @@ try {
   check('the reference circle was drawn', circle.points.length > 100 && radiusPx > 20, JSON.stringify({ n: circle.points.length, radiusPx }))
 
   // The pen turn below would draw this very circle again, which the app (rightly) refuses: take the reference back first.
+  await page.locator('.lw-tablet-canvas-live').first().focus().catch(() => {})
   await page.keyboard.press('Control+z')
   for (let waited = 0; waited < 15_000 && (savedInk().strokes ?? []).length !== before; waited += 400) await sleep(400)
   check('the reference circle is undone in one step', (savedInk().strokes ?? []).length === before, `${(savedInk().strokes ?? []).length}`)
