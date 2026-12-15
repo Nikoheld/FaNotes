@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
-const { planExternalInk, strokeFingerprint, arrivedStrokeScale, boardEditedSince } = await server.ssrLoadModule('/src/lib/inkExternalReload.ts')
+const { planExternalInk, strokeFingerprint, arrivedStrokeScale, boardEditedSince, externalInkRetryDelay } = await server.ssrLoadModule('/src/lib/inkExternalReload.ts')
 
 const stroke = (id, seed, count = 40) => ({ id, color: '#112233', baseWidth: 3, points: Array.from({ length: count }, (_, k) => ({ x: (seed + k * 0.002) % 1, y: 0.1 + k * 0.001, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
 const page = (strokes, extra = {}) => ({ schemaVersion: 1, title: 'T', sourceWidth: 900, sourceHeight: 1273, updatedAt: 'a', strokes, ...extra })
@@ -78,13 +78,26 @@ assert.equal(tol(savedPage(base), { page: page([...rescaled(base), stroke('n1', 
 // The scale of strokes that wait: the page was judged when the model was at 1, the sheet was measured (x1.2) and saved while it
 // waited; the save made the new base. The arrived strokes still come in the old frame and are scaled by what happened since.
 {
-  const planned = { x: 1, y: 1 } // base scale when the page was judged
-  const rescaled = { x: 1.2, y: 1.1 } // the model, scaled meanwhile
-  assert.deepEqual(arrivedStrokeScale(rescaled, planned), { x: 1.2, y: 1.1 }, 'taken in the frame the page was judged in')
-  // The old code reset its scale at the save echo to 1: the strokes were then added unscaled (a factor of 1).
-  assert.notDeepEqual({ x: 1, y: 1 }, arrivedStrokeScale(rescaled, planned), 'the reset would have lost the 1.2')
-  assert.deepEqual(arrivedStrokeScale({ x: 1.2, y: 1.1 }, { x: 1.2, y: 1.1 }), { x: 1, y: 1 }, 'a page made after the rescale needs none')
+  const id = { x: 1, y: 1, bx: 0, by: 0 }
+  const rescaled = { x: 1.2, y: 1.1, bx: 0, by: 0 } // the model, scaled meanwhile
+  assert.deepEqual(arrivedStrokeScale(rescaled, id), rescaled, 'taken in the frame the page was judged in')
+  assert.notDeepEqual(id, arrivedStrokeScale(rescaled, id), 'the reset would have lost the 1.2')
+  assert.deepEqual(arrivedStrokeScale(rescaled, rescaled), id, 'a page made after the rescale needs none')
+  // The page grew from 1000 to 1500 px while a page planned on 1000 waited: y = 0.5 is 500 px, which is 1/3 of the new page.
+  const grown = { x: 1, y: 1000 / 1500, bx: 0, by: 0 }
+  const to = arrivedStrokeScale(grown, id)
+  assert.ok(Math.abs(0.5 * to.y + to.by - 1 / 3) < 1e-12, 'a bottom growth moves the arrived strokes with the rest')
+  // A pad of 200 px on top of the growth (written above the top edge): 500 px becomes 700 px of 1700.
+  const padded = { x: 1, y: (1000 / 1700) , bx: 0, by: 200 / 1700 }
+  const both = arrivedStrokeScale(padded, id)
+  assert.ok(Math.abs(0.5 * both.y + both.by - 700 / 1700) < 1e-12, 'a pad moves them too')
+  // And relative to a base made after the growth (a save after it): nothing to do.
+  const same = arrivedStrokeScale(padded, padded)
+  assert.ok(Math.abs(same.y - 1) < 1e-12 && Math.abs(same.by) < 1e-12, 'a page made after the growth needs none')
 }
+// A page that arrives never gives up waiting: the delay only slows down.
+for (const attempt of [0, 39, 40, 329, 330, 100000]) assert.ok(Number.isFinite(externalInkRetryDelay(attempt)) && externalInkRetryDelay(attempt) > 0, `retry ${attempt} has a delay`)
+assert.ok(externalInkRetryDelay(100000) >= externalInkRetryDelay(0), 'and it does not get shorter')
 // Edited while the page waited: by content, not by number (an erase and a new stroke keep the count).
 {
   const a = {}; const b = {}; const c = {}; const fresh = {}
@@ -101,6 +114,7 @@ assert.ok(board.includes('planExternalInk('), 'DrawingBoard uses the plan')
 assert.ok(board.includes('onExternalInkRefused'), 'DrawingBoard hands a refusal back')
 assert.ok(board.includes('arrivedStrokeScale(') && board.includes('boardEditedSince('), 'DrawingBoard scales by the change since the plan and decides unsaved by content')
 assert.ok(board.includes("refuse('pdf')") && board.includes("refuse('live')"), 'a PDF sheet and a live note load the page as a whole')
+assert.ok(!board.includes('gave up') && board.includes('pendingSolverTapRef.current || dirtyRef.current'), 'a page that arrived is never dropped, and a dot that waits its double-tap window holds it back')
 assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef'), 'no scale reset at the save echo')
 await server.close()
 console.log('ink external reload: ok')

@@ -485,7 +485,7 @@ import {
   growPageAroundLiveMark,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
-import { arrivedStrokeScale, boardEditedSince, planExternalInk } from '../lib/inkExternalReload'
+import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, type ModelMap } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import { hasSameCircle } from '../lib/compassCircle'
@@ -1080,8 +1080,6 @@ type PlannedExternalInk = {
   snapshot: InkStroke[]
   waited: boolean
 }
-/** Waits of 250 ms (40 times), then of a second: about five minutes. */
-const EXTERNAL_INK_GIVE_UP_ATTEMPTS = 40 + 290
 
 export type DrawingSavePayload = {
   id?: string
@@ -2200,9 +2198,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * board's own save, a page it took): strokes that arrive in that page's frame are scaled by the change since.
    * `authoredScaleRef` is the product when the last save was handed over.
    */
-  const frameScaleRef = useRef({ x: 1, y: 1 })
-  const baseScaleRef = useRef({ x: 1, y: 1 })
-  const authoredScaleRef = useRef({ x: 1, y: 1 })
+  const frameScaleRef = useRef<ModelMap>({ x: 1, y: 1, bx: 0, by: 0 })
+  const baseScaleRef = useRef<ModelMap>({ x: 1, y: 1, bx: 0, by: 0 })
+  const authoredScaleRef = useRef<ModelMap>({ x: 1, y: 1, bx: 0, by: 0 })
   // The base page is what this board saved (the file keeps it with a whole-pixel page box), not a file it read.
   const baseIsOwnSaveRef = useRef(false)
   /** The undo and redo steps carry entries in these maps (keyed by the step's array); an array made again takes them along. */
@@ -4133,6 +4131,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // neither is told about strokes that come in here, so they are loaded as a whole.
         if (resolvePaperElement()?.classList.contains('is-pdf-note')) { refuse('pdf'); return }
         if (liveAttachedRef.current) { refuse('live'); return }
+        // No sheet around the board (it cannot tell a PDF sheet) and a page that has a PDF layout: loaded as a whole.
+        if (!resolvePaperElement()?.closest('.unified-paper') && json.includes('"pdfLayout"')) { refuse('pdf'); return }
         let plan: ReturnType<typeof planExternalInk>
         let nextPage: Partial<DrawingDocument> & Record<string, unknown>
         try {
@@ -4164,20 +4164,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // `snapshot`: the strokes the board had when the page was judged, to tell afterwards whether it was edited meanwhile.
         planned = { added, nextPage, baseScale: { ...baseScaleRef.current }, snapshot: [...strokesRef.current], waited: false }
       }
-      if (activeStrokeRef.current || dirtyRef.current || exportingCanvasRef.current || restoringCanvasRef.current || inkHydratingRef.current || inkPaintJobRef.current) {
-        // Five minutes of an unsaved page (a save that keeps failing): the board keeps what it has, the file keeps what the other device wrote.
-        if (attempt >= EXTERNAL_INK_GIVE_UP_ATTEMPTS) { trace('gave up'); return }
-        if (attempt === 0) trace(`waits ${[activeStrokeRef.current && 'stroke', dirtyRef.current && 'dirty', exportingCanvasRef.current && 'export', restoringCanvasRef.current && 'restore', inkHydratingRef.current && 'hydrating', inkPaintJobRef.current && 'paint'].filter(Boolean).join(' ')}`)
+      if (activeStrokeRef.current || pendingSolverTapRef.current || dirtyRef.current || exportingCanvasRef.current || restoringCanvasRef.current || inkHydratingRef.current || inkPaintJobRef.current) {
+        if (attempt === 0) trace(`waits ${[activeStrokeRef.current && 'stroke', pendingSolverTapRef.current && 'dot', dirtyRef.current && 'dirty', exportingCanvasRef.current && 'export', restoringCanvasRef.current && 'restore', inkHydratingRef.current && 'hydrating', inkPaintJobRef.current && 'paint'].filter(Boolean).join(' ')}`)
         planned.waited = true
         const pending = planned
-        externalInkTimerRef.current = window.setTimeout(() => applyExternalInk(json, packed, attempt + 1, pending), attempt < 40 ? 250 : 1000)
+        externalInkTimerRef.current = window.setTimeout(() => applyExternalInk(json, packed, attempt + 1, pending), externalInkRetryDelay(attempt))
         return
       }
       const { added, nextPage, baseScale, snapshot, waited } = planned
       // The arrived page was made from the page the board held when it was judged, in that page's frame: the model has been
       // scaled since (the sheet was measured, it grew), by the same factor.
-      const { x: scaleX, y: scaleY } = arrivedStrokeScale(frameScaleRef.current, baseScale)
-      if (added.length && (scaleX !== 1 || scaleY !== 1)) for (const stroke of added) for (const point of stroke.points) { point.x *= scaleX; point.y *= scaleY }
+      const to = arrivedStrokeScale(frameScaleRef.current, baseScale)
+      if (added.length && (to.x !== 1 || to.y !== 1 || to.bx !== 0 || to.by !== 0)) for (const stroke of added) for (const point of stroke.points) { point.x = point.x * to.x + to.bx; point.y = point.y * to.y + to.by }
       loadedDrawingJsonRef.current = json
       loadedPackedRef.current = packed ?? null
       baseIsOwnSaveRef.current = false
@@ -4367,9 +4365,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
       loadedPackedRef.current = packedInk ?? null
-      frameScaleRef.current = { x: 1, y: 1 }
-      baseScaleRef.current = { x: 1, y: 1 }
-      authoredScaleRef.current = { x: 1, y: 1 }
+      frameScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
+      baseScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
+      authoredScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       baseIsOwnSaveRef.current = false
       loadedDrawingJsonRef.current = initialDrawingJson
     }
@@ -4897,7 +4895,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const scaleNormalizedSpace = useCallback((scaleX: number, scaleY: number) => {
     if (scaleX === 1 && scaleY === 1) return
-    frameScaleRef.current = { x: frameScaleRef.current.x * scaleX, y: frameScaleRef.current.y * scaleY }
+    const map = frameScaleRef.current
+    frameScaleRef.current = { x: map.x * scaleX, y: map.y * scaleY, bx: map.bx * scaleX, by: map.by * scaleY }
     forEachTrackedPoint((point) => {
       point.x *= scaleX
       point.y *= scaleY
@@ -5415,6 +5414,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const yPad = remapY?.pad ?? 0
       const doX = Boolean(remapX)
       const doY = Boolean(remapY)
+      // The same remap, kept as one running map: strokes that arrive in the frame of an older page are put through it.
+      const map = frameScaleRef.current
+      frameScaleRef.current = {
+        x: doX ? map.x * xPrev / xNext : map.x,
+        y: doY ? map.y * yPrev / yNext : map.y,
+        bx: doX ? (map.bx * xPrev + xPad) / xNext : map.bx,
+        by: doY ? (map.by * yPrev + yPad) / yNext : map.by,
+      }
       forEachTrackedPoint((point) => {
         const { x, y } = point
         if (doX && Number.isFinite(x)) point.x = (x * xPrev + xPad) / xNext

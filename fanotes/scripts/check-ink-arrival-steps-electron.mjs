@@ -16,7 +16,106 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`ink arrival steps electron: skipped (${skipReason})`); process.exit(0) }
+if (skipReason) { // ── Parts 3 and 4 share a pen-mode note ──
+const penNote = async (name, extra = {}) => {
+  const profile = createProfile(`ink-arrival-${name}-`, { theme: 'light' })
+  const notePath = path.join(profile.vault, 'Seite.famd')
+  const marker = { color: '#d62828', baseWidth: 6, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + 0.3 * k / 19, y: 0.8, t: k * 8, pressure: 0.5 })) }
+  fs.writeFileSync(notePath, serializeFamd('# Seite\n\n', {
+    ...emptyFamdPayload(at),
+    ink: { schemaVersion: 1, title: 'Seite', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [marker], ...extra },
+    paperStyle: 'plain',
+    textFields: [],
+  }))
+  const app = launch(profile)
+  const connected = await connect(app)
+  const page = connected.page
+  await dismissNotices(page)
+  await page.locator('.file-tree__row', { hasText: 'Seite' }).first().click()
+  await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
+  await sleep(2500)
+  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+    await page.keyboard.press('Control+d')
+    await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+    await sleep(700)
+  }
+  await page.evaluate(() => { window.__beautifyTest = true; window.__inkExternalTrace = [] })
+  const cdp = await page.context().newCDPSession(page)
+  const base = { button: 'left', pointerType: 'pen', force: 0.5, tiltX: 10, tiltY: -5 }
+  const send = (type, x, y, extraFields = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, ...base, ...extraFields })
+  return { profile, app, connected, page, notePath, send }
+}
+const savedStrokes = (notePath) => parseFamd(fs.readFileSync(notePath, 'utf8')).payload?.ink
+const isArrived = (stroke) => stroke.color === '#1d3557'
+
+// ── 3: the page grows under the pen while a page from another device waits ──
+{
+  const t = await penNote('grow')
+  try {
+    const { page, notePath, send } = t
+    const geometry = () => page.evaluate(() => { const v = document.querySelector('.paper-view').getBoundingClientRect(); const p = document.querySelector('.unified-paper').getBoundingClientRect(); return { view: { left: v.left, top: v.top, bottom: v.bottom }, paper: { left: p.left, bottom: p.bottom, width: p.width, height: p.height } } })
+    const first = await geometry()
+    await page.mouse.move(first.view.left + 400, first.view.top + 300)
+    for (let step = 0; step < 40 && (await geometry()).paper.bottom > first.view.bottom - 120; step += 1) { await page.mouse.wheel(0, 120); await sleep(60) }
+    await sleep(1000)
+    const before = await geometry()
+    const total = await writeArrival(notePath, 0.5)
+    const x0 = before.paper.left + before.paper.width * 0.15
+    const edge = before.paper.bottom
+    const points = Array.from({ length: 361 }, (_, step) => ({ x: x0 + step * 2.4, y: edge - 24 + Math.sin(step / 6) * 10 + step * 0.35 }))
+    await send('mouseMoved', points[0].x, points[0].y, { buttons: 0 })
+    await send('mousePressed', points[0].x, points[0].y)
+    for (let index = 1; index < points.length; index += 1) {
+      void send('mouseMoved', points[index].x, points[index].y)
+      if (index % 3 === 0) await sleep(16)
+      if (index === 8) await page.evaluate(() => window.__injectRemoteInk())
+    }
+    await send('mouseReleased', points.at(-1).x, points.at(-1).y)
+    const trace = await page.evaluate(() => window.__inkExternalTrace)
+    check('the page waits for the pen and is taken after the lift', trace.some((event) => event.startsWith('waits')), JSON.stringify(trace))
+    const ink = await waitFor(() => { const doc = savedStrokes(notePath); return doc && doc.strokes.length === total + 1 && doc.sourceHeight > 1273 + 20 ? doc : null }, 30_000)
+    check('the sheet grew and the page with the arrived stroke is saved', Boolean(ink), JSON.stringify([ink?.sourceHeight, ink?.strokes?.length, total]))
+    const arrivedStroke_ = ink?.strokes.find(isArrived)
+    const px = arrivedStroke_ ? arrivedStroke_.points[0].y * ink.sourceHeight : -1
+    check('the arrived stroke stays at its place on the sheet (636 px, not moved by the growth)', near(px, 0.5 * 1273, 2), `${px.toFixed(1)} px on a sheet of ${ink?.sourceHeight}`)
+    const markerPx = ink ? ink.strokes[0].points[0].y * ink.sourceHeight : -1
+    check('the old ink did not move either', near(markerPx, 0.8 * 1273, 2), `${markerPx.toFixed(1)}`)
+  } finally {
+    await stop(t.app, t.connected.browser)
+    t.profile.dispose()
+  }
+}
+
+// ── 4: a dot waits out its double-tap window while a page from another device arrives ──
+{
+  const t = await penNote('dot', { mathSolverEnabled: true })
+  try {
+    const { page, notePath, send } = t
+    const box = await page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+    const total = await writeArrival(notePath, 0.5)
+    const x = box.x + box.w * 0.7
+    const y = box.y + box.h * 0.3
+    await send('mouseMoved', x, y, { buttons: 0 })
+    await send('mousePressed', x, y)
+    await sleep(40)
+    await send('mouseReleased', x, y)
+    await page.evaluate(() => window.__injectRemoteInk())
+    const end = Date.now() + 15_000
+    while (Date.now() < end && !(await page.evaluate(() => window.__inkExternalTrace)).some((event) => event.startsWith('added'))) await sleep(200)
+    const trace = await page.evaluate(() => window.__inkExternalTrace)
+    check('the page arrived and was taken', trace.some((event) => event.startsWith('added')), JSON.stringify(trace))
+    const saved = await waitFor(() => { const doc = savedStrokes(notePath); return doc && doc.strokes.length === total + 1 ? doc : null }, 20_000)
+    check('the dot and the arrived stroke are on the page', Boolean(saved), String(savedStrokes(notePath)?.strokes?.length))
+    await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
+    await page.keyboard.press('Control+z')
+    const after = await waitFor(() => { const doc = savedStrokes(notePath); return doc && doc.strokes.length === total ? doc : null }, 20_000)
+    check('one Ctrl+Z takes back the dot only: the arrived stroke stays in the saved page', Boolean(after) && after.strokes.some(isArrived), JSON.stringify([after?.strokes?.length, savedStrokes(notePath)?.strokes?.map((stroke) => stroke.color)]))
+  } finally {
+    await stop(t.app, t.connected.browser)
+    t.profile.dispose()
+  }
+}
+console.log(`ink arrival steps electron: skipped (${skipReason})`); process.exit(0) }
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('ink arrival steps electron: skipped (no playwright-core)'); process.exit(0) }
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const reporter = createReporter()
@@ -26,6 +125,14 @@ const near = (actual, wanted, tolerance) => Math.abs(actual - wanted) <= toleran
 const arrivedStroke = (y) => ({ color: '#1d3557', baseWidth: 3, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 24 }, (_, k) => ({ x: 0.55 + k * 0.006, y: y + (k % 3) * 0.002, t: k * 8, pressure: 0.5 })) })
 
 /** The other device writes the note: the page as saved, one stroke more. Then the app is handed the page. */
+const writeArrival = async (notePath, y) => {
+  const saved = parseFamd(fs.readFileSync(notePath, 'utf8'))
+  const strokes = [...saved.payload.ink.strokes, arrivedStroke(y)]
+  fs.writeFileSync(notePath, serializeFamd(saved.markdown, { ...saved.payload, updatedAt: new Date().toISOString(), ink: { ...saved.payload.ink, strokes } }))
+  // The app's file watcher refreshes what it keeps of the file.
+  await sleep(2500)
+  return strokes.length
+}
 const arrive = async (page, notePath, y) => {
   const saved = parseFamd(fs.readFileSync(notePath, 'utf8'))
   const strokes = [...saved.payload.ink.strokes, arrivedStroke(y)]

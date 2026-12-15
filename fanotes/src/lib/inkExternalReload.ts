@@ -198,10 +198,21 @@ export const planExternalInk = (
 }
 
 /**
- * The factor that takes strokes from the frame of the page they came in (the model was `base` scaled then) to the model
- * now (`current`): both are running products of the scalings since the board loaded its page.
+ * Where the model's positions went since the board loaded its page, per axis as `new = old * x + bx`: the scalings of the
+ * normalized space (the sheet measured, a resize) and the remaps of a page that grew or got a pad. A running composition.
  */
-export const arrivedStrokeScale = (current: { x: number; y: number }, base: { x: number; y: number }) => ({ x: current.x / base.x, y: current.y / base.y })
+export type ModelMap = { x: number; y: number; bx: number; by: number }
+
+/** The map that takes strokes from the frame of the page they came in (the model was `base` then) to the model now (`current`). */
+export const arrivedStrokeScale = (current: ModelMap, base: ModelMap): ModelMap => ({
+  x: current.x / base.x,
+  y: current.y / base.y,
+  bx: current.bx - current.x * base.bx / base.x,
+  by: current.by - current.y * base.by / base.y,
+})
+
+/** How long a page that arrived waits before it is looked at again: it never gives up, it only slows down (about five minutes at 250 ms and 1 s, then every 5 s). */
+export const externalInkRetryDelay = (attempt: number) => (attempt < 40 ? 250 : attempt < 330 ? 1000 : 5000)
 
 /** True when the board's strokes are not the ones it had (drawn, erased, undone, replaced), whatever their number. */
 export const boardEditedSince = (snapshot: ReadonlyArray<unknown>, current: ReadonlyArray<unknown>) => (
