@@ -202,8 +202,9 @@ try {
   await lassoL()
   const handle2 = await centre('.lw-selection-rotate')
   const reads2 = []
-  await drag([handle2, ...arcTo(0, 200, radius)], { hold: async () => { reads2.push(await readout()) } })
-  check('a turn past 180 degrees keeps counting', reads2.at(-1) === '-160°', JSON.stringify(reads2.slice(-6)))
+  // 202: 7 degrees off the nearest detent, so it is free even with the 6 degree zone.
+  await drag([handle2, ...arcTo(0, 202, radius)], { hold: async () => { reads2.push(await readout()) } })
+  check('a turn past 180 degrees keeps counting', reads2.at(-1) === '-158°', JSON.stringify(reads2.slice(-6)))
   await undoBack()
 
   // Farther from the handle turns finer: the same sideways pen movement (20 px) turns three times less at three times the distance.
