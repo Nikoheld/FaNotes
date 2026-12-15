@@ -30,7 +30,7 @@ const shots = process.env.LASERFILL_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const theme = process.env.LASERFILL_THEME || 'light'
 const part = process.env.LASERFILL_PART || 'all' // fill | laser | all
-const zoomList = (process.env.LASERFILL_ZOOMS || '1,0.5,2').split(',').map(Number)
+const zoomList = (process.env.LASERFILL_ZOOMS || '0.5,0.6,1,2').split(',').map(Number)
 const shapeFilter = process.env.LASERFILL_SHAPES ? process.env.LASERFILL_SHAPES.split(',') : null
 const heldOnly = process.env.LASERFILL_ONLY === 'held'
 
@@ -101,9 +101,9 @@ try {
     const box = anchor ?? await page.evaluate(() => { const b = document.querySelector('.paper-view').getBoundingClientRect(); return { x: b.left + 40, y: b.top + 40 } })
     await page.mouse.move(box.x, box.y)
     let current = await zoomNow()
-    for (let attempt = 0; attempt < 40 && Math.abs(Math.log(current / target)) > 0.06; attempt += 1) {
+    for (let attempt = 0; attempt < 40 && Math.abs(Math.log(current / target)) > 0.07; attempt += 1) {
       const deltaY = current > target ? 100 : -100
-      for (let n = 0; n < 3; n += 1) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY, modifiers: 2 }); await sleep(60) }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: deltaY * (Math.abs(Math.log(current / target)) > 0.3 ? 3 : 1), modifiers: 2 }); await sleep(60)
       await sleep(350)
       const next = await zoomNow()
       if (Math.abs(next - current) < 0.005) break
@@ -114,7 +114,7 @@ try {
   }
   const scrollTop = () => page.evaluate(() => { const v = document.querySelector('.paper-view'); return v ? v.scrollTop : -1 })
   /** Runs inside the page: pixel counts of one PNG screenshot. */
-  const analyse = (png, mode) => page.evaluate(async ({ data, mode }) => {
+  const analyse = (png, mode, close = 0) => page.evaluate(async ({ data, mode, close }) => {
     const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
     const { width, height } = bitmap
@@ -134,32 +134,40 @@ try {
       cls[i] = Math.max(r, g, b) < 100 ? 1 : (Math.min(r, g, b) > 222 ? 2 : (b > r + 100 && b > 150 ? 3 : 0))
     }
     // The paper may be dark in the dark theme: light = the paper colour at the clip corner.
-    const flood = (allowed, seeds) => {
+    const flood = (allowed, seeds, grid = cls) => {
       const seen = new Uint8Array(width * height); const q = new Int32Array(width * height); let h = 0, t = 0
-      for (const s of seeds) if (allowed(cls[s]) && !seen[s]) { seen[s] = 1; q[t++] = s }
+      for (const s of seeds) if (allowed(grid[s]) && !seen[s]) { seen[s] = 1; q[t++] = s }
       while (h < t) { const i = q[h++]; const x = i % width
-        if (x > 0 && !seen[i - 1] && allowed(cls[i - 1])) { seen[i - 1] = 1; q[t++] = i - 1 }
-        if (x < width - 1 && !seen[i + 1] && allowed(cls[i + 1])) { seen[i + 1] = 1; q[t++] = i + 1 }
-        if (i >= width && !seen[i - width] && allowed(cls[i - width])) { seen[i - width] = 1; q[t++] = i - width }
-        if (i < width * (height - 1) && !seen[i + width] && allowed(cls[i + width])) { seen[i + width] = 1; q[t++] = i + width } }
+        if (x > 0 && !seen[i - 1] && allowed(grid[i - 1])) { seen[i - 1] = 1; q[t++] = i - 1 }
+        if (x < width - 1 && !seen[i + 1] && allowed(grid[i + 1])) { seen[i + 1] = 1; q[t++] = i + 1 }
+        if (i >= width && !seen[i - width] && allowed(grid[i - width])) { seen[i - width] = 1; q[t++] = i - width }
+        if (i < width * (height - 1) && !seen[i + width] && allowed(grid[i + width])) { seen[i + width] = 1; q[t++] = i + width } }
       return seen
     }
     const edge = []
     for (let x = 0; x < width; x += 1) edge.push(x, (height - 1) * width + x)
     for (let y = 0; y < height; y += 1) edge.push(y * width, y * width + width - 1)
-    const outside = flood((c) => c !== 1, edge)
+    // A border drawn with an opening lets the outside reach the inside: close openings of up to 2 * close device px first.
+    let wall = cls
+    if (close) {
+      const dil = new Uint8Array(width * height); const tmp = new Uint8Array(width * height)
+      for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (cls[y * width + x] === 1) for (let k = Math.max(0, x - close); k <= Math.min(width - 1, x + close); k += 1) tmp[y * width + k] = 1
+      for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (tmp[y * width + x]) for (let k = Math.max(0, y - close); k <= Math.min(height - 1, y + close); k += 1) dil[k * width + x] = 1
+      wall = dil.map((v, i) => (v ? 1 : cls[i]))
+    }
+    const outside = flood((c) => c !== 1, edge, wall)
     let slit = 0, spill = 0, fill = 0, dark = 0
     for (let i = 0; i < width * height; i += 1) {
       if (cls[i] === 1) dark += 1
       if (cls[i] === 3) { fill += 1; if (outside[i]) spill += 1 }
-      if (cls[i] === 2 && !outside[i]) slit += 1
+      if (cls[i] === 2 && !outside[i] && !(close && wall[i] === 1)) slit += 1
     }
     return { slit, spill, fill, dark }
-  }, { data: png.toString('base64'), mode })
-  const shotShape = async (name, clipBox, file) => {
+  }, { data: png.toString('base64'), mode, close })
+  const shotShape = async (name, clipBox, file, close = 0) => {
     const png = await page.screenshot({ clip: clipBox })
     if (shots && file) fs.writeFileSync(path.join(shots, `${file}.png`), png)
-    return analyse(png, 'shape')
+    return analyse(png, 'shape', close)
   }
 
   // ---------------------------------------------------------------- FILL
@@ -179,11 +187,18 @@ try {
   // at low zoom (seen on main as well: a stroke that starts in the apex of the triangle leaves it open at 48-61 %, so the triangle starts in the middle of its base), so the outline overlaps itself like a real one.
   const closed = (pts) => [...pts, pts[0], [pts[0][0] + (pts[1][0] - pts[0][0]) * 0.25, pts[0][1] + (pts[1][1] - pts[0][1]) * 0.25]]
   const arcPts = (cx, cy, r, a0, n = 8) => Array.from({ length: n + 1 }, (_, i) => [cx + r * Math.cos(a0 + i * Math.PI / 2 / n), cy + r * Math.sin(a0 + i * Math.PI / 2 / n)])
-  const outlines = [
-    { name: 'triangle', at: [30, 200], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, S], [0, S], [0.5 * S, 0], [S, S]]) },
-    { name: 'star', at: [300, 200], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
-    { name: 'box', at: [30, 470], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
-    { name: 'wedge', at: [300, 510], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.4 * S, 0], [1.4 * S, 0.3 * S]]) },
+  const outlinesMain = [
+    { name: 'triangle', at: [70, 120], seed: [0.5 * S, 0.7 * S], pts: closed([[0.5 * S, S], [0, S], [0.5 * S, 0], [S, S]]) },
+    { name: 'star', at: [300, 120], seed: [0.5 * S, 0.52 * S], pts: closed(Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5; const r = (i % 2 ? 0.2 : 0.5) * S; return [0.5 * S + r * Math.cos(a), 0.52 * S + r * Math.sin(a)] })) },
+    { name: 'box', at: [70, 360], seed: [0.5 * S, 0.4 * S], pts: closed([...arcPts(0.85 * S, 0.15 * S, 0.15 * S, -Math.PI / 2), ...arcPts(0.85 * S, 0.65 * S, 0.15 * S, 0), ...arcPts(0.15 * S, 0.65 * S, 0.15 * S, Math.PI / 2), ...arcPts(0.15 * S, 0.15 * S, 0.15 * S, Math.PI)]) },
+    { name: 'wedge', at: [300, 400], seed: [0.9 * S, 0.17 * S], pts: closed([[0, 0.15 * S], [1.1 * S, 0], [1.1 * S, 0.3 * S]]) },
+  ]
+  // The same triangle drawn from its apex (start and end meet in a sharp corner), and with a 3 px opening at the apex.
+  const apexPts = [[0.5 * S, 0], [S, S], [0, S]]
+  const outlinesVar = [
+    { name: 'apex-triangle', at: [70, 120], seed: [0.5 * S, 0.7 * S], pts: closed(apexPts) },
+    { name: 'apex-triangle-overshoot-free', at: [300, 120], seed: [0.5 * S, 0.7 * S], pts: [...apexPts, [0.5 * S, 0]] },
+    { name: 'gap-triangle', at: [70, 360], seed: [0.5 * S, 0.7 * S], pts: [...apexPts, [0.5 * S - 3 * 0.45, 3 * 0.9]] },
   ]
   const densify = (pts, step = 4) => {
     const out = []
@@ -203,21 +218,24 @@ try {
     if (await direct.count()) await direct.first().click()
     await sleep(300)
   }
-  await page.evaluate(() => { window.__fillTraces = []; window.__fillTrace = (info) => window.__fillTraces.push(info) })
   for (const zoom of zoomList) {
     await zoomTo(zoom)
+    for (const outlines of [outlinesMain, outlinesVar]) {
     const reached = await zoomNow()
     await page.evaluate(() => document.querySelector('.unified-paper')?.scrollIntoView({ block: 'start', inline: 'start' }))
     await sleep(400)
     const rect = await page.evaluate(() => { const r = document.querySelector('.unified-paper').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
-    const origin = { x: Math.max(rect.x, 310) + 20, y: Math.max(rect.y, 140) + 20 }
+    // At 100 % and more the sheet is tall: the outlines start below the note title (its letters would enclose light counters). Zoomed out they stay clear of the bottom edge instead.
+    const origin = { x: Math.max(rect.x, 310) + 20, y: Math.max(rect.y, 140) + 20 + (reached >= 0.9 ? 100 : 0) }
     await usePen()
     await page.locator('.lw-colors > button[aria-label="Farbe #000000"]').first().click()
     for (const shape of outlines.filter((o) => !shapeFilter || shapeFilter.includes(o.name))) {
       const list = densify(shape.pts).map((q) => ({ x: origin.x + shape.at[0] + q.x, y: origin.y + shape.at[1] + q.y }))
+      if (process.env.LASERFILL_PTRLOG) await page.evaluate(() => { window.__ptr = []; const rc = () => { const r = document.querySelector('.unified-paper').getBoundingClientRect(); const pl = document.querySelector('.paper-sheet-plane'); const sc = document.querySelector('.paper-view'); return [Math.round(r.left), Math.round(r.top), Math.round(r.width), pl?.className.replace('paper-sheet-plane', '').trim(), pl?.style.cssText.slice(0, 90), sc?.scrollLeft, sc?.scrollTop, sc?.clientWidth, document.querySelector('.unified-paper')?.style.cssText.slice(0, 90)] }; let lastKey = ''; for (const t of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(t, (e) => { if (!(e.buttons || t === 'pointerup')) return; const k = JSON.stringify(rc()); if (k !== lastKey) { window.__ptr.push([t[7], Math.round(performance.now()), Math.round(e.clientX), Math.round(e.clientY), ...rc()]); lastKey = k } }, true) })
       await hover(list[0]); await down(list[0])
       for (const q of list.slice(1)) await move(q)
       await up(list.at(-1))
+      if (process.env.LASERFILL_PTRLOG) { const ptr = await page.evaluate(() => window.__ptr); for (const q of ptr.slice(0, 6)) console.log('PTR change', JSON.stringify(q)) }
       await sleep(250)
     }
     if (blue) await page.locator(`.lw-colors > button[aria-label="${blue}"]`).first().click()
@@ -227,19 +245,19 @@ try {
       const seed = { x: origin.x + shape.at[0] + shape.seed[0], y: origin.y + shape.at[1] + shape.seed[1] }
       await tap(seed)
       await sleep(400)
-      console.log('FILL trace', shape.name, JSON.stringify(await page.evaluate(() => window.__fillTraces.splice(0))), JSON.stringify(await page.evaluate(() => document.querySelector('[role="status"], .lw-notice, .notice')?.textContent ?? null)))
       const xs = shape.pts.map((q) => q[0]), ys = shape.pts.map((q) => q[1])
       const clip = { x: origin.x + shape.at[0] + Math.min(...xs) - 14, y: origin.y + shape.at[1] + Math.min(...ys) - 14, width: Math.max(...xs) - Math.min(...xs) + 28, height: Math.max(...ys) - Math.min(...ys) + 28 }
-      const measured = await shotShape(shape.name, clip, shots && (zoom === 1 || process.env.LASERFILL_SHOTZOOM) ? `fill-${shape.name}${zoom === 1 ? '' : '-z' + zoom}` : '')
+      const measured = await shotShape(shape.name, clip, shots && (zoom === 1 || process.env.LASERFILL_SHOTZOOM) ? `fill-${shape.name}${zoom === 1 ? '' : '-z' + zoom}` : '', shape.name === 'gap-triangle' ? 5 : 0)
       fillRows.push({ shape: shape.name, zoom: Number(reached.toFixed(2)), ...measured })
     }
     if (shots) fs.writeFileSync(path.join(shots, `fill-page-zoom${Math.round(reached * 100)}.png`), await page.screenshot())
     // Back to the empty page: 8 steps (4 outlines, 4 fills).
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus())
-    for (let n = 0; n < 2 * (shapeFilter?.length ?? 4); n += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+    for (let n = 0; n < 2 * outlines.filter((o) => !shapeFilter || shapeFilter.includes(o.name)).length; n += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+    }
   }
   for (const row of fillRows) console.log('FILL', JSON.stringify(row))
-  check('all shapes were measured', fillRows.length === zoomList.length * (shapeFilter?.length ?? 4), String(fillRows.length))
+  check('all shapes were measured', fillRows.length === zoomList.length * [...outlinesMain, ...outlinesVar].filter((o) => !shapeFilter || shapeFilter.includes(o.name)).length, String(fillRows.length))
   const worstSlit = Math.max(0, ...fillRows.map((row) => row.slit / Math.max(1, row.fill + row.slit)))
   const worstSpill = Math.max(0, ...fillRows.map((row) => row.spill))
   console.log('FILL worst slit share', worstSlit.toFixed(4), 'worst spill px', worstSpill)

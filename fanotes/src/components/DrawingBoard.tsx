@@ -11393,8 +11393,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return barrier
     }
     const found = findFillTwoPass(sheet, view, viewZoomRef.current, { x: point.x, y: point.y }, box.width, box.height, buildBarrier)
-    // Test hook: the checks read what a tap found. Nothing listens in the app.
-    ;(globalThis as { __fillTrace?: (info: unknown) => void }).__fillTrace?.({ kind: found?.result.kind ?? 'null', cell: found?.window.cell, cols: found?.window.cols, rows: found?.window.rows, zoom: viewZoomRef.current })
     if (!found) return false
     const { window: win, result } = found
     if (result.kind === 'open') {
