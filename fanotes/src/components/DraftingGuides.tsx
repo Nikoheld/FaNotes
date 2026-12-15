@@ -359,6 +359,8 @@ const COMPASS_TOUCH_ARC_PX = 44
 const COMPASS_HIT_PX = 24
 /** Half-width of the band along the circle that starts an arc, in screen px. */
 const COMPASS_RING_HIT_PX = 14
+/** Pen and mouse take the circle only this close (screen px); a finger the whole band above. */
+const COMPASS_RING_PEN_PX = 8
 
 /**
  * Static print of the compass: two slim legs, a low hinge and two grips, in the same glass-and-accent look as the
@@ -874,6 +876,21 @@ export function DraftingGuides({
     return distanceToDrawingEdgeMm(kind, pose, point.x, point.y, width, height) <= zone
   }
 
+  /**
+   * A pen or mouse only takes the circle when it lands within COMPASS_RING_PEN_PX of it (a finger gets the wider band):
+   * a label, a tick or a dot written next to the circle stays ordinary ink. Measured on the screen from the two grips.
+   */
+  const compassRingHit = (event: ReactPointerEvent<SVGElement>) => {
+    const root = event.currentTarget.ownerSVGElement
+    const needle = root?.querySelector('.lw-compass-needle-ring')?.getBoundingClientRect()
+    const lead = root?.querySelector('.lw-compass-lead-ring')?.getBoundingClientRect()
+    if (!needle || !lead) return true
+    const cx = needle.left + needle.width / 2
+    const cy = needle.top + needle.height / 2
+    const radius = Math.hypot(lead.left + lead.width / 2 - cx, lead.top + lead.height / 2 - cy)
+    return Math.abs(Math.hypot(event.clientX - cx, event.clientY - cy) - radius) <= COMPASS_RING_PEN_PX
+  }
+
   const beginDrag = (kind: DraftingKind, mode: DragMode, event: ReactPointerEvent<SVGElement>, fromChip = false) => {
     const pose = poseFor(kind)
     if (mode === 'move' && pose && penWantsEdge(kind, pose, event)) return
@@ -884,6 +901,7 @@ export function DraftingGuides({
       const gap = Math.abs(shortestAngleDelta(angleToPoint(pose.x, pose.y, at.x, at.y, width, height, box), pose.rotation))
       if (gap * pxPerMmOnDisplay(width, box) * (pose.radiusMm ?? 0) > COMPASS_TOUCH_ARC_PX * layerPerScreen) return
     }
+    if (kind === 'compass' && mode === 'draw' && event.pointerType !== 'touch' && !compassRingHit(event)) return
     event.stopPropagation()
     event.preventDefault()
     if (!pose) return

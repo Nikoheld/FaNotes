@@ -35,18 +35,17 @@ export type CompassSnapOptions = {
 type Vec = { x: number; y: number }
 type Circle = { cx: number; cy: number; r: number }
 
+/** What is known about a stroke without looking at its points again: its box (normalised), kept until the stroke changes. */
 type StrokeInfo = {
   count: number
-  width: number
-  height: number
   lastX: number
   lastY: number
   x0: number
   y0: number
   x1: number
   y1: number
-  targets: Vec[]
-  circle: Circle | null
+  /** Worked out only when the pointer comes near (and again when the sheet changes size). */
+  heavy: { width: number; height: number; targets: Vec[] | null; circle: Circle | null | undefined; rough: Circle | null } | null
 }
 
 const infoCache = new WeakMap<object, StrokeInfo>()
@@ -124,12 +123,12 @@ export const fitCircle = (points: ReadonlyArray<Vec>, width: number, height: num
   return null
 }
 
-const infoOf = (stroke: SnapStroke, sheet: SnapSheet): StrokeInfo | null => {
+const infoOf = (stroke: SnapStroke): StrokeInfo | null => {
   const count = stroke.points.length
   if (count < 1) return null
   const last = stroke.points[count - 1]
   const cached = infoCache.get(stroke)
-  if (cached && cached.count === count && cached.width === sheet.width && cached.height === sheet.height && cached.lastX === last.x && cached.lastY === last.y) return cached
+  if (cached && cached.count === count && cached.lastX === last.x && cached.lastY === last.y) return cached
   let x0 = Infinity
   let y0 = Infinity
   let x1 = -Infinity
@@ -140,21 +139,40 @@ const infoOf = (stroke: SnapStroke, sheet: SnapSheet): StrokeInfo | null => {
     if (point.y < y0) y0 = point.y
     if (point.y > y1) y1 = point.y
   }
-  const info: StrokeInfo = {
-    count,
-    width: sheet.width,
-    height: sheet.height,
-    lastX: last.x,
-    lastY: last.y,
-    x0,
-    y0,
-    x1,
-    y1,
-    targets: strokeSnapTargets(stroke, sheet.width, sheet.height).map((target) => ({ x: target.x, y: target.y })),
-    circle: count >= 8 ? fitCircle(stroke.points, sheet.width, sheet.height) : null,
-  }
+  const info: StrokeInfo = { count, lastX: last.x, lastY: last.y, x0, y0, x1, y1, heavy: null }
   infoCache.set(stroke, info)
   return info
+}
+
+/** Circle through three points of the stroke (pixel space): a cheap guess of where a circle's centre is. */
+const roughCircle = (points: ReadonlyArray<Vec>, width: number, height: number): Circle | null => {
+  const n = points.length
+  if (n < 8) return null
+  const a = points[0]
+  const b = points[Math.floor(n / 3)]
+  const c = points[Math.floor((2 * n) / 3)]
+  const ax = a.x * width
+  const ay = a.y * height
+  const bx = b.x * width - ax
+  const by = b.y * height - ay
+  const cx = c.x * width - ax
+  const cy = c.y * height - ay
+  const d = 2 * (bx * cy - by * cx)
+  if (Math.abs(d) < 1e-9) return null
+  const ux = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d
+  const uy = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d
+  const r = Math.hypot(ux, uy)
+  return Number.isFinite(r) && r >= 4 && r <= 6000 ? { cx: ax + ux, cy: ay + uy, r } : null
+}
+
+/** The expensive parts of a stroke, worked out on demand and cached per sheet size. */
+const heavyOf = (stroke: SnapStroke, info: StrokeInfo, sheet: SnapSheet) => {
+  let heavy = info.heavy
+  if (!heavy || heavy.width !== sheet.width || heavy.height !== sheet.height) {
+    heavy = { width: sheet.width, height: sheet.height, targets: null, circle: undefined, rough: roughCircle(stroke.points, sheet.width, sheet.height) }
+    info.heavy = heavy
+  }
+  return heavy
 }
 
 type Segment = { owner: number; ax: number; ay: number; bx: number; by: number }
@@ -207,13 +225,20 @@ export const snapCompassPoint = (
   for (let index = 0; index < strokes.length && segments.length < MAX_SEGMENTS * 4; index += 1) {
     const stroke = strokes[index]
     if (stroke.brush === 'fill' || (options.hideConstruction && stroke.construction === true)) continue
-    const info = infoOf(stroke, sheet)
-    if (!info || x < info.x0 - rx * 1.5 || x > info.x1 + rx * 1.5 || y < info.y0 - ry * 1.5 || y > info.y1 + ry * 1.5) continue
-    for (const target of info.targets) consider(target.x, target.y, 'point', Math.hypot(target.x * sheet.width - px, target.y * sheet.height - py))
-    if (info.circle) {
-      const { cx, cy } = info.circle
-      consider(cx / sheet.width, cy / sheet.height, 'centre', Math.hypot(cx - px, cy - py))
+    const info = infoOf(stroke)
+    if (!info) continue
+    const heavy = heavyOf(stroke, info, sheet)
+    const inBox = !(x < info.x0 - rx * 1.5 || x > info.x1 + rx * 1.5 || y < info.y0 - ry * 1.5 || y > info.y1 + ry * 1.5)
+    // An arc's centre lies outside its box: look at the circle only when the cheap guess of its centre is near the pointer.
+    const centreNear = heavy.rough !== null && Math.hypot(heavy.rough.cx - px, heavy.rough.cy - py) <= reachPx + 0.3 * heavy.rough.r
+    if (!inBox && !centreNear) continue
+    if (centreNear) {
+      if (heavy.circle === undefined) heavy.circle = fitCircle(stroke.points, sheet.width, sheet.height)
+      if (heavy.circle) consider(heavy.circle.cx / sheet.width, heavy.circle.cy / sheet.height, 'centre', Math.hypot(heavy.circle.cx - px, heavy.circle.cy - py))
     }
+    if (!inBox) continue
+    if (!heavy.targets) heavy.targets = strokeSnapTargets(stroke, sheet.width, sheet.height).map((target) => ({ x: target.x, y: target.y }))
+    for (const target of heavy.targets) consider(target.x, target.y, 'point', Math.hypot(target.x * sheet.width - px, target.y * sheet.height - py))
     const points = stroke.points
     for (let k = 1; k < points.length; k += 1) {
       const ax = points[k - 1].x * sheet.width

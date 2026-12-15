@@ -483,6 +483,7 @@ import {
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
+import { hasSameCircle } from '../lib/compassCircle'
 import { detentRadiusMm } from '../lib/compassSnap'
 import {
   MM_PER_INCH,
@@ -8239,6 +8240,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const g = growForPose(event.pose)
     const pose = compassPoseRef.current ?? event.pose
+    // The same circle again (same centre and radius to 0.1 mm) would only stack identical ink.
+    const radii = compassRadiiNorm(pose.radiusMm, g.sw, g.sh, g.display)
+    if (hasSameCircle(strokesRef.current, pose.x, pose.y, radii.rx, radii.ry, pose.radiusMm)) return
     const points = sampleCompassCircle(pose, g.sw, g.sh, g.display).map((point) => toPoint(point.x, point.y))
     beforeGestureRef.current = snapshotStrokes(strokesRef.current)
     commitReadyStrokes([makeStroke(points), ...centreMarkStrokes(pose, g)])

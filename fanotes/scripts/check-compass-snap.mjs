@@ -88,6 +88,64 @@ try {
   assert.equal(formatCompassRadius(42.5, 'cm'), '4,25 cm')
   assert.equal(formatCompassRadius(7, 'cm'), '7 mm')
   assert.equal(formatCompassRadius(25.4, 'in'), '1,00″')
+
+  // Big note: 1500 strokes, 120k ink points. The first move works out the boxes, later moves only look at what is near.
+  {
+    const rng = (() => { let a = 12345; return () => { a = (a * 1664525 + 1013904223) % 4294967296; return a / 4294967296 } })()
+    const big = []
+    for (let k = 0; k < 1500; k += 1) {
+      const cx = 40 + rng() * 820
+      const cy = 40 + rng() * 1190
+      const arc = k % 5 === 0
+      big.push({ points: Array.from({ length: 80 }, (_, i) => (arc
+        ? n(cx + 30 * Math.cos(i * 0.06), cy + 30 * Math.sin(i * 0.06))
+        : n(cx + i * 0.8 + 2 * Math.sin(i), cy + 6 * Math.sin(i * 0.3)))) })
+    }
+    const sizes = [sheet, { width: 900, height: 1500 }]
+    const times = []
+    let first = 0
+    for (let m = 0; m < 600; m += 1) {
+      const where = n(60 + (m * 37) % 780, 60 + (m * 91) % 1100)
+      const t0 = performance.now()
+      snapCompassPoint(where.x, where.y, big, m < 300 ? sizes[0] : sizes[1], reach)
+      const dt = performance.now() - t0
+      if (m === 0) first = dt
+      else times.push(dt)
+    }
+    times.sort((p, q) => p - q)
+    const p95 = times[Math.floor(times.length * 0.95)]
+    console.log(`compass-snap perf: 120k points, first move ${first.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${times[times.length - 1].toFixed(2)} ms`)
+    assert.ok(first < 100 && p95 < 8, `big note: first ${first}, p95 ${p95}`)
+    // The centre of a far arc is still found (it lies outside the arc's box).
+    const far = [{ points: Array.from({ length: 60 }, (_, i) => n(300 + 80 * Math.cos(-2.2 + i * 0.03), 400 + 80 * Math.sin(-2.2 + i * 0.03))) }, ...big.slice(0, 50)]
+    const centre = snapCompassPoint(n(303, 398).x, n(303, 398).y, far, sheet, reach)
+    near(px(centre), [300, 400], 1, 'arc centre outside its box')
+  }
+
+  // The same circle again is recognised (centre and radius within 0.1 mm), another one is not.
+  {
+    const { hasSameCircle } = await server.ssrLoadModule('/src/lib/compassCircle.ts')
+    const mmX = 0.01
+    const rx = 20 * mmX
+    const round = { points: Array.from({ length: 227 }, (_, k) => ({ x: 0.4 + rx * Math.cos(2 * Math.PI * k / 226), y: 0.5 + rx * Math.sin(2 * Math.PI * k / 226) })) }
+    assert.equal(hasSameCircle([round], 0.4, 0.5, rx, rx, 20), true)
+    assert.equal(hasSameCircle([round], 0.4 + 0.002, 0.5, rx, rx, 20), false, '0.2 mm off is another circle')
+    assert.equal(hasSameCircle([round], 0.4, 0.5, rx * 1.01, rx * 1.01, 20.2), false, 'another radius')
+    assert.equal(hasSameCircle([{ points: round.points.slice(0, 150) }], 0.4, 0.5, rx, rx, 20), false, 'an arc is not the whole circle')
+  }
+
+  // A pose saved with the old radius lock stays usable: the lock is dropped, the radius changes and survives.
+  {
+    const { asCompassPose, defaultCompassPose, clampCompassRadius } = await server.ssrLoadModule('/src/lib/draftingTools.ts')
+    const old = { x: 0.3, y: 0.4, rotation: 1, radiusMm: 40, locked: true, pinned: false }
+    const normal = asCompassPose(old)
+    assert.equal('locked' in normal, false, 'the legacy lock is dropped')
+    assert.equal(asCompassPose({ ...old, radiusMm: clampCompassRadius(55) }).radiusMm, 55, 'drag, +/- and typing set the radius of a formerly locked pose')
+    assert.equal('locked' in defaultCompassPose(), false, 'new poses carry no lock, older readers use their default')
+    assert.equal(normal.x, 0.3)
+    const fs = await import('node:fs')
+    for (const file of ['DraftingGuides.tsx', 'DraftingPanel.tsx']) assert.equal(/compass\??\.locked|pose\??\.locked|\.locked\b/u.test(fs.readFileSync(new URL(`../src/components/${file}`, import.meta.url), 'utf8')), false, `${file} never reads the lock`)
+  }
   console.log('compass-snap ok')
 } finally {
   await server.close()

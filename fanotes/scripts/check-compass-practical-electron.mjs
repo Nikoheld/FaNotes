@@ -351,6 +351,38 @@ try {
   }
   await shot('02-needle-on-centre')
 
+  // ---- 13. Writing next to the circle stays ink; a second tap on an existing circle adds nothing
+  await task('13 pen next to the circle: label 12 px away is ink, 3 px away starts an arc, a second tap draws nothing', async () => {
+    await moveNeedleTo(await tgt('C0'))
+    await radiusDrag(30, 90)
+    await circleTap()
+    await nextStroke()
+    await refreshRect()
+    const n = await needle()
+    const l = await lead()
+    const R = Math.hypot(l.x - n.x, l.y - n.y)
+    const a0 = Math.atan2(l.y - n.y, l.x - n.x)
+    // A label at a quarter turn from the pencil: a short stroke across the tangent, `gap` px outside the circle.
+    const along = (gap, quarter) => {
+      const a = a0 + quarter * Math.PI / 2
+      const base = { x: n.x + Math.cos(a) * (R + gap), y: n.y + Math.sin(a) * (R + gap) }
+      const tangent = { x: -Math.sin(a), y: Math.cos(a) }
+      return Array.from({ length: 6 }, (_, k) => ({ x: base.x + tangent.x * (k - 2.5) * 4, y: base.y + tangent.y * (k - 2.5) * 4 }))
+    }
+    await penDrag(along(12, 1))
+    const label = await nextStroke()
+    const labelStroke = label.ink.strokes[label.index]
+    await penDrag(along(3, 3))
+    const arc = await nextStroke()
+    const arcStroke = arc.ink.strokes[arc.index]
+    // A second tap on the same circle: nothing new is stored.
+    const before = known
+    await circleTap()
+    await sleep(2500)
+    const after = savedInk().strokes.length
+    return { labelIsInk: labelStroke.construction !== true, arcIsCompass: arcStroke.construction === true, newStrokesFromSecondTap: after - before }
+  })
+
   // ---- 12. A circle that crosses the top and left edge makes the sheet grow: nothing may jump
   await task('12 circle over the top and left edge (the sheet grows)', async () => {
     const directMm = (p) => [p.x * rect.width / ppm(), p.y * rect.height / ppm()]
@@ -370,15 +402,18 @@ try {
     const gAfter = await tgt('G')
     const aAfter = await tgt('A')
     const bAfter = await tgt('B')
+    // A second circle around the same needle: another radius, so it is not the same circle twice.
+    await radiusDrag(30, 180)
     await circleTap()
     const second = await nextStroke()
     const f2 = fit(second.ink, second.index)
+    const poseSecond = await poseMm()
     // An arc drawn by the pen over the grown sheet: no jump, every point on the circle.
     await refreshRect()
     const n = await needle()
-    const R = poseAfter.radius * ppm()
+    const R = poseSecond.radius * ppm()
     const arc = Array.from({ length: 25 }, (_, k) => {
-      const a = (100 + k * 8) * Math.PI / 180
+      const a = (-70 + k * 8) * Math.PI / 180
       return { x: n.x + Math.cos(a) * R, y: n.y + Math.sin(a) * R }
     })
     await penDrag(arc)
@@ -388,7 +423,7 @@ try {
     let worstRadial = 0
     let worstStep = 0
     pts.forEach((p, k) => {
-      worstRadial = Math.max(worstRadial, Math.abs(dist(p, centre) - poseAfter.radius))
+      worstRadial = Math.max(worstRadial, Math.abs(dist(p, centre) - poseSecond.radius))
       if (k) worstStep = Math.max(worstStep, dist(p, pts[k - 1]))
     })
     return {
@@ -396,7 +431,7 @@ try {
       needleVsInkPointMm: round(dist(poseAfter.needle, gAfter)),
       circleCentreVsNeedleMm: round(dist(f1.c, poseAfter.needle)),
       secondCircleCentreMm: round(dist(f1.c, f2.c)),
-      secondCircleRadiusMm: round(Math.abs(f1.r - f2.r)),
+      secondCircleRadiusMm: round(Math.abs(f2.r - poseSecond.radius)),
       olderInkDistanceChangeMm: round(Math.abs(dist(aAfter, bAfter) - dist(oldA, oldB))),
       arcWorstRadialMm: round(worstRadial),
       arcWorstStepMm: round(worstStep),
@@ -416,6 +451,12 @@ try {
     return { radiusErrMm: round(Math.abs(f.r - reference)), fitR: round(f.r), reference: round(reference), centreErrMm: round(dist(f.c, toMm(await needle()))), closureGapMm: round(f.gap), points: f.n, constructionFlag: f.constructionFlag }
   })
   await task('3b full circle drawn by a turn of the pen (hand error 0.4 mm)', async () => {
+    if (NEW) {
+      // The circle of task 3 is on the sheet already: a turn over it would (rightly) add nothing, so take another radius.
+      await radiusDrag(25)
+      gestureCount -= 1
+      reference = (await poseMm()).radius
+    }
     await refreshRect()
     const n = await needle()
     const l = await lead()
@@ -631,6 +672,8 @@ try {
     const g = results.tasks['12 circle over the top and left edge (the sheet grows)']
     check('the sheet really grew at the top or left in this case (the ink was stored relative to the new size)', Math.abs(g.grown?.inkShiftX ?? 0) > 1e-4 || Math.abs(g.grown?.inkShiftY ?? 0) > 1e-4, JSON.stringify(g.grown))
     check('after the growth the needle is still on the same ink point', g.needleVsInkPointMm < 0.02, JSON.stringify(g))
+    const w = results.tasks['13 pen next to the circle: label 12 px away is ink, 3 px away starts an arc, a second tap draws nothing']
+    check('a label 12 px from the circle is ink, 3 px away starts an arc, and a second tap on the same circle draws nothing', w.labelIsInk === true && w.arcIsCompass === true && w.newStrokesFromSecondTap === 0, JSON.stringify(w))
     check('after the growth the circle is centred on the needle and the next circle is concentric', g.circleCentreVsNeedleMm < 0.02 && g.secondCircleCentreMm < 0.02 && g.secondCircleRadiusMm < 0.02, JSON.stringify(g))
     check('after the growth older ink keeps its size and place relative to the ink', g.olderInkDistanceChangeMm < 0.02 && g.gAgainstAMm < 0.02, JSON.stringify(g))
     check('an arc over the grown sheet has no jump and stays on the circle', g.arcWorstRadialMm < 0.05 && g.arcWorstStepMm < 4, JSON.stringify(g))
