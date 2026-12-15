@@ -4312,10 +4312,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setDirty(drawnMeanwhile.length > 0)
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
-      loadedDrawingJsonRef.current = initialDrawingJson
       loadedPackedRef.current = packedInk ?? null
       frameScaleRef.current = { x: 1, y: 1 }
       frameTrustedRef.current = true
+      loadedDrawingJsonRef.current = initialDrawingJson
     }
     if (!packedInk?.columns) {
       try {

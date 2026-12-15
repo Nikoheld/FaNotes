@@ -3836,10 +3836,10 @@ export default function App({ startupBootstrap }: AppProps) {
       // cannot). Anything else, a board that is not open yet, a different page: the board is made again.
       const shown = drawingSessionRef.current
       if (document && shown.path === path && shown.key > 0 && shown.document?.id === document.id) {
-        const next = { ...shown, document }
-        drawingSessionRef.current = next
+        const nextSession = { ...shown, document, path }
+        drawingSessionRef.current = nextSession
         setExternalInkSeq((current) => current + 1)
-        setDrawingSession(next)
+        setDrawingSession(nextSession)
         return true
       }
       setDrawingSession({
