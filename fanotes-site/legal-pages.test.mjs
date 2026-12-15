@@ -11,7 +11,7 @@ const root = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(root, 'public')
 const read = (rel) => readFileSync(join(publicDir, rel), 'utf8')
 const PAGES = [
-  { path: '/privacy', file: 'privacy/index.html', canonical: 'https://fanotes.fasrv.ch/privacy/', de: '12. Dezember 2026', en: '12 December 2026' },
+  { path: '/privacy', file: 'privacy/index.html', canonical: 'https://fanotes.fasrv.ch/privacy/', de: '15. Dezember 2026', en: '15 December 2026' },
   { path: '/delete-account', file: 'delete-account/index.html', canonical: 'https://fanotes.fasrv.ch/delete-account/', de: '1. Dezember 2026', en: '1 December 2026' },
 ]
 

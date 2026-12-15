@@ -208,6 +208,15 @@ const batch = (extra = {}) => ({
   ...extra,
 })
 
+test('the graphics summary keeps fixed words only', () => {
+  const gpu = { canvas2d: 'disabled_software', compositing: 'enabled', rasterization: 'unavailable_off', webgl: 'NVIDIA GeForce RTX 1234', ozone: '/home/anna/x11', vendor: 'secret' }
+  const result = validateDiagnosticsPayload(batch({ perf: { memory: { processes: 6, totalMb: 900, mainRssMb: 150, gpu } } }))
+  assert.deepEqual(result.record.perf.memory.gpu, { canvas2d: 'disabled_software', compositing: 'enabled', rasterization: 'unavailable_off', webgl: 'unknown', ozone: 'unknown' })
+  assert.doesNotMatch(JSON.stringify(result.record), /anna|NVIDIA|secret/u)
+  const without = validateDiagnosticsPayload(batch({ perf: { memory: { processes: 6, totalMb: 900, mainRssMb: 150 } } }))
+  assert.equal('gpu' in without.record.perf.memory, false)
+})
+
 test('a batch keeps crashes and perf, and only keeps frames of the app itself', () => {
   const result = validateDiagnosticsPayload(batch())
   assert.equal(result.ok, true)
