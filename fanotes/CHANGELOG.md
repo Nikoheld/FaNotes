@@ -1,5 +1,11 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.2
+
+- Opening and updating a large handwritten note from another device no longer freezes the app for half a second per change. (#2045)
+- The compass is now a dial: a faint band shows the whole circle, degree ticks sit on its rim, arcs snap to 15/45/90 degrees and show their angle, and writing inside the circle is no longer blocked. (#2046)
+- Kanti+ TAM: a second school reads again (its cookie jar is looked up on the main thread) (#2047)
+
 ## 2026.12.2-beta.1
 
 - Text you type while another device changes the same note is no longer lost: both edits are merged, and the note stays editable. (#2043)
