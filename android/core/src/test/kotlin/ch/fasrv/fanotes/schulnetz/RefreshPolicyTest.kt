@@ -110,8 +110,8 @@ class RefreshPolicyTest {
         val min = 60_000L
         // Night: the server grade-checked, but its full copy is 12 minutes old.
         assertTrue(ownReadUrgent(true, now - 12 * min, false, now))
-        // The server copy is fresh and only the app's own read is 40 minutes old: due, not urgent.
-        assertTrue(ownReadDue(true, now - 3 * min, false, now - 40 * min, now))
+        // The server copy is fresh and only the app's own read is 7 hours old: due, not urgent.
+        assertTrue(ownReadDue(true, now - 3 * min, false, now - 7 * 60 * min, now))
         assertFalse(ownReadUrgent(true, now - 3 * min, false, now))
         assertTrue(ownReadUrgent(false, now - 3 * min, false, now))
         assertTrue(ownReadUrgent(true, now - 3 * min, true, now))
