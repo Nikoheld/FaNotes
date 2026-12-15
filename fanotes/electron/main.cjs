@@ -446,7 +446,11 @@ function diagnosticsService() {
           const kind = item.type === 'Browser' ? 'main' : item.type === 'Tab' ? 'renderer' : item.type === 'GPU' ? 'gpu' : item.type === 'Utility' ? 'utility' : 'other'
           byType[kind] += item.memory?.workingSetSize ?? 0
         }
+        // Software canvas on a blocklisted driver turns a repaint of 500 ms into seconds: say how the graphics run.
+        let gpu = null
+        try { gpu = require('./gpu-status.cjs').gpuSummary(app.getGPUFeatureStatus(), process.argv) } catch { /* not available */ }
         return {
+          ...(gpu ? { gpu } : {}),
           byType: Object.fromEntries(Object.entries(byType).map(([kind, kb]) => [kind, mb(kb)])),
           processes: metrics.length,
           totalMb: mb(metrics.reduce((sum, item) => sum + (item.memory?.workingSetSize ?? 0), 0)),

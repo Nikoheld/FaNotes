@@ -34,6 +34,8 @@ const MAIN_FILE = /^[A-Za-z0-9_.-]{1,60}\.(?:c|m)?js$/u
 const FUNCTION_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,60}(?:\.[A-Za-z_$][A-Za-z0-9_$]{0,60}){0,2}$/u
 const CRASH_TYPES = ['uncaughtException', 'unhandledRejection', 'render-process-gone', 'child-process-gone', 'renderer-error', 'renderer-rejection']
 const CRASH_PROCESSES = ['main', 'renderer', 'Utility', 'Zygote', 'Sandbox helper', 'GPU', 'Pepper Plugin', 'Pepper Plugin Broker', 'Unknown']
+const GPU_STATUS_WORDS = ['enabled', 'enabled_on', 'enabled_force', 'enabled_force_on', 'enabled_readback', 'disabled_software', 'disabled_off', 'disabled_off_ok', 'unavailable_software', 'unavailable_off', 'unavailable_off_ok']
+const GPU_OZONE_WORDS = ['x11', 'wayland', 'headless', 'drm', 'other', 'none']
 const GONE_REASONS = ['', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction']
 const APP_FRAME = /^ch\.fasrv\.fanotes(?:\.[A-Za-z_][A-Za-z0-9_]{0,60}){1,6}$/u
 const COUNTER_NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/u
@@ -286,6 +288,12 @@ export const validateDiagnosticsPayload = (body) => {
       }
     }
     if (perf.memory && typeof perf.memory === 'object') record.perf.memory = { processes: int(perf.memory.processes, 1000), totalMb: int(perf.memory.totalMb, 1_000_000), mainRssMb: int(perf.memory.mainRssMb, 1_000_000), ...(perf.memory.byType && typeof perf.memory.byType === 'object' ? { byType: Object.fromEntries(['main', 'renderer', 'gpu', 'utility', 'other'].map((kind) => [kind, int(perf.memory.byType[kind], 1_000_000)])) } : {}) }
+    if (record.perf.memory && isRecord(perf.memory.gpu)) {
+      // Fixed words only (see electron/gpu-status.cjs): anything else becomes "unknown".
+      const word = (value, list) => (list.includes(value) ? value : 'unknown')
+      const gpu = perf.memory.gpu
+      record.perf.memory.gpu = { ...Object.fromEntries(['canvas2d', 'compositing', 'rasterization', 'webgl'].map((key) => [key, word(gpu[key], GPU_STATUS_WORDS)])), ozone: word(gpu.ozone, GPU_OZONE_WORDS) }
+    }
   }
   // Sync and update counts (newer apps). Unknown words and keys never get through: see the sync-diag block.
   if (isRecord(body.sync)) {

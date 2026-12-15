@@ -28,7 +28,7 @@ const makeService = (settings, extra = {}) => {
     now: () => clock,
     isOnline: () => state.online,
     isIdle: () => state.idle,
-    memory: () => ({ processes: 5, totalMb: 800, mainRssMb: 150, byType: { main: 150, renderer: 400, gpu: 200, utility: 50, other: 0 } }),
+    memory: () => ({ processes: 5, totalMb: 800, mainRssMb: 150, byType: { main: 150, renderer: 400, gpu: 200, utility: 50, other: 0 }, gpu: require('../electron/gpu-status.cjs').gpuSummary({ '2d_canvas': 'disabled_software', gpu_compositing: 'enabled', rasterization: 'disabled_off', webgl: 'enabled', vendor: 'Secret GPU Inc' }, ['--ozone-platform=wayland'], 'linux', {}) }),
     setTimer: (fn, ms) => { const handle = { fn, ms, cleared: false, unref() {} }; timers.push(handle); return handle },
     clearTimer: (handle) => { handle.cleared = true },
     post: async (url, body, headers, signal) => { calls.push({ url, body, headers, signal }); return { status: state.status } },
@@ -408,6 +408,13 @@ const main = async () => {
   assert.equal(accepted.record.crashes.length, 2)
   assert.ok(accepted.record.perf.penLatency)
   assert.deepEqual(accepted.record.perf.memory.byType, { main: 150, renderer: 400, gpu: 200, utility: 50, other: 0 }, 'memory per process kind reaches the record')
+  assert.deepEqual(accepted.record.perf.memory.gpu, { canvas2d: 'disabled_software', compositing: 'enabled', rasterization: 'disabled_off', webgl: 'enabled', ozone: 'wayland' }, 'graphics summary reaches the record')
+  const gpuStatus = require('../electron/gpu-status.cjs')
+  assert.equal(gpuStatus.ozoneWord([], 'linux', { DISPLAY: ':0' }), 'x11')
+  assert.equal(gpuStatus.ozoneWord(['--ozone-platform-hint=x11', '--ozone-platform=wayland'], 'linux', {}), 'wayland')
+  assert.equal(gpuStatus.ozoneWord([], 'win32', {}), 'none')
+  assert.equal(gpuStatus.gpuSummary({ '2d_canvas': '/home/anna' }, [], 'linux', {}).canvas2d, 'unknown')
+  assert.equal(gpuStatus.gpuSummary(null), null)
   // Sent data is gone from the queue; at most once a day.
   assert.equal(s.service.preview(), null)
   s.service.recordRenderer({ k: 'feature', name: 'tool.eraser' })

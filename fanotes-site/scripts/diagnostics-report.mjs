@@ -46,6 +46,8 @@ export const aggregate = (records, sinceMs = 0, { installs: only = null, sentenc
   const penP50 = []
   const stallBatches = []
   const stallPhases = new Map()
+  const gpuSetups = new Map()
+  const gpuByInstall = new Map()
   const startups = []
   const notes = []
   let reports = 0
@@ -82,6 +84,8 @@ export const aggregate = (records, sinceMs = 0, { installs: only = null, sentenc
       const frame = entry.frames?.[0]
       bump(crashes, `${entry.type} ${entry.process}${entry.reason ? ` ${entry.reason}` : ''} ${entry.class} #${entry.hash}${frame ? ` @ ${frame.file}:${frame.line}` : ''}`, entry.count || 1)
     }
+    const gpu = record.perf?.memory?.gpu
+    if (gpu) gpuByInstall.set(`${record.installId}`, `${record.app?.platform || '?'} ${gpu.ozone} canvas ${gpu.canvas2d}, compositing ${gpu.compositing}, raster ${gpu.rasterization}, webgl ${gpu.webgl}`)
     if (record.perf?.penLatency?.p50) penP50.push(record.perf.penLatency.p50)
     if (record.perf?.stalls) {
       stallBatches.push(record.perf.stalls)
@@ -126,6 +130,7 @@ export const aggregate = (records, sinceMs = 0, { installs: only = null, sentenc
   startups.sort((a, b) => a - b)
   penP50.sort((a, b) => a - b)
   notes.sort((a, b) => a - b)
+  for (const setup of gpuByInstall.values()) bump(gpuSetups, setup)
   const top = (map, n = 15) => [...map].sort((a, b) => b[1] - a[1]).slice(0, n)
   return {
     reports, installs: installs.size, comments,
@@ -139,6 +144,7 @@ export const aggregate = (records, sinceMs = 0, { installs: only = null, sentenc
     versions: top(versions), platforms: top(platforms),
     topErrors: top(errors), topLogMessages: top(logErrors), topCrashes: top(crashes), penLatencyP50Ms: { p50: percentile(penP50, 0.5), p90: percentile(penP50, 0.9), samples: penP50.length }, features: top(features, 30),
     stalls: { batches: stallBatches.length, count: stallBatches.reduce((sum, item) => sum + item.count, 0), worstMs: Math.max(0, ...stallBatches.map((item) => item.maxMs)), mainLagWorstMs: Math.max(0, ...stallBatches.map((item) => item.mainLag?.maxMs ?? 0)), byPhase: top(stallPhases) },
+    gpu: top(gpuSetups),
     startupMs: { p50: percentile(startups, 0.5), p90: percentile(startups, 0.9), p99: percentile(startups, 0.99), samples: startups.length },
     vaultNotes: { p50: percentile(notes, 0.5), p90: percentile(notes, 0.9), samples: notes.length },
   }
@@ -170,6 +176,7 @@ export const formatReport = (report, days) => {
     `pen latency (per-install p50, ms)  p50 ${report.penLatencyP50Ms.p50 ?? '-'}  p90 ${report.penLatencyP50Ms.p90 ?? '-'}  (n=${report.penLatencyP50Ms.samples})`,
     `stalls >= 0.5 s: ${report.stalls.count} in ${report.stalls.batches} batches, worst ${report.stalls.worstMs} ms, main-process lag worst ${report.stalls.mainLagWorstMs} ms`,
     rows(report.stalls.byPhase),
+    ...(report.gpu.length ? ['graphics per install (latest report): window system, canvas / compositing / rasterization / webgl', rows(report.gpu)] : []),
     ...(report.mainLag.lengths.length ? ['main-process freezes by length', rows(report.mainLag.lengths), 'what had just begun', rows(report.mainLag.ops)] : []),
     ...(report.mainLag.pausesLeftOut ? [`sleep and pauses left out: ${report.mainLag.pausesLeftOut}`] : []),
     '', `sync: ${report.sync.cycles} cycles on ${report.sync.activeDays} active days (install x day)`,
