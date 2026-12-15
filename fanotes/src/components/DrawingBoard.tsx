@@ -77,8 +77,7 @@ import type { Stroke, StrokePoint } from '../../../src/types'
 import type { AppSettings, DrawingAsset, PackedInk, PaperStyle } from '../types'
 import { PAPER_STYLES, drawPaperBackground } from '../lib/paperStyles'
 import { MARKER_BRUSH, brushHasKeepColor, inkColorForBrush } from '../lib/inkOptionSurface'
-import { findEnclosedFill } from '../lib/inkFill'
-import { fillCellsToSheet, fillRasterWindow, insertFillStroke, sheetToFillCell } from '../lib/inkFillInsert'
+import { FILL_RASTER_POLICY, findFillTwoPass, fillCellsToSheet, insertFillStroke, type FillWindow } from '../lib/inkFillInsert'
 import { getConstructionView, setConstructionView, subscribeConstructionView } from '../lib/inkConstruction'
 import {
   addLayer,
@@ -299,7 +298,7 @@ import {
   readFunctionGraphStamp,
   type FunctionGraphStamp,
 } from '../lib/functionGraph'
-import { LASER_TRAIL_MS, paintLaserPointer, pushLaserSample, trimLaserSamples, type LaserSample } from '../lib/laserPointer'
+import { LASER_COLORS, createLaserPointer, laserColorById, loadLaserColorId, saveLaserColorId, type LaserPoint } from '../lib/laserPointer'
 import { loadToolMemory, saveToolMemory } from '../lib/toolMemory'
 import {
   INLINE_INK_ACTIVE_CLASS,
@@ -2239,9 +2238,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [graphXMax, setGraphXMax] = useState(DEFAULT_GRAPH_X_MAX)
   const graphPlaceRef = useRef<FunctionGraphStamp | null>(null)
   const graphPanelOpenRef = useRef(false)
-  const laserSamplesRef = useRef<LaserSample[]>([])
-  const laserLiveRef = useRef(false)
-  const laserPressedRef = useRef(false)
+  const [laserColorId, setLaserColorId] = useState(loadLaserColorId)
+  const laserColorIdRef = useRef(laserColorId)
+  laserColorIdRef.current = laserColorId
   const [penColor, setPenColor] = useState(settings.penColor)
   const [recentColors, setRecentColors] = useState<string[]>(readRecentColors)
   const [penWidth, setPenWidth] = useState(settings.penWidth)
@@ -7097,35 +7096,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (tool !== 'laser' || (inline && !inputActive)) return undefined
-    const canvas = document.createElement('canvas')
-    canvas.className = 'lw-laser-layer'
-    canvas.setAttribute('aria-hidden', 'true')
-    document.body.appendChild(canvas)
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const width = Math.max(1, window.innerWidth)
-      const height = Math.max(1, window.innerHeight)
-      canvas.width = Math.round(width * dpr)
-      canvas.height = Math.round(height * dpr)
-      canvas.style.width = `${width}px`
-      canvas.style.height = `${height}px`
-      canvas.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0)
-    }
-    resize()
-    let frame = 0
-    const paint = (now: number) => {
-      frame = 0
-      if (laserLiveRef.current && laserSamplesRef.current.length) {
-        const head = laserSamplesRef.current[laserSamplesRef.current.length - 1]
-        laserSamplesRef.current[laserSamplesRef.current.length - 1] = { x: head.x, y: head.y, t: now }
-      }
-      laserSamplesRef.current = trimLaserSamples(laserSamplesRef.current, now, LASER_TRAIL_MS)
-      paintLaserPointer(canvas, laserSamplesRef.current, now, laserLiveRef.current)
-      if (laserLiveRef.current || laserSamplesRef.current.length) frame = window.requestAnimationFrame(paint)
-    }
-    const kick = () => {
-      if (!frame) frame = window.requestAnimationFrame(paint)
-    }
+    const laser = createLaserPointer(document.body, {
+      getColor: () => laserColorById(laserColorIdRef.current).hex,
+      onPaint: (globalThis as { __laserStats?: (ms: number, points: number) => void }).__laserStats,
+    })
+    laser.resize()
+    const fingers = new Set<number>()
     const overSheet = (clientX: number, clientY: number) => {
       const hit = elementFromPointSafe(clientX, clientY)
       if (!(hit instanceof Element)) return false
@@ -7137,76 +7113,68 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const paper = hit.closest('.unified-paper')
       return Boolean(paper && board.contains(hit) && paper.contains(board))
     }
-    const stampOf = (event: PointerEvent) => event.timeStamp || performance.now()
     // The dot follows the pointer. The line is only the stroke while it is held down.
     const aim = (event: PointerEvent) => {
       if (event.pointerType === 'pen') {
         lastPenContactRef.current = performance.now()
         markPenContact(true)
       }
-      if (!overSheet(event.clientX, event.clientY)) {
-        if (laserLiveRef.current || laserPressedRef.current) {
-          laserLiveRef.current = false
-          laserPressedRef.current = false
-          laserSamplesRef.current = []
-          kick()
-        }
+      if (event.pointerType === 'touch') {
+        if (event.type === 'pointermove' && !fingers.has(event.pointerId)) return
+        // A second finger is a pinch or a pan: the laser steps aside.
+        if (fingers.size > 1) { laser.hide(); return }
+      }
+      // A held stroke keeps going over the toolbar or the margin; only the hover checks what is under the pointer.
+      if (!laser.pressed && !overSheet(event.clientX, event.clientY)) {
+        laser.hide()
         return
       }
-      if (laserPressedRef.current && event.type === 'pointermove' && event.pointerType === 'mouse' && event.buttons === 0) {
-        laserPressedRef.current = false
+      if (laser.pressed && event.type === 'pointermove' && event.pointerType === 'mouse' && event.buttons === 0) laser.release()
+      let points: LaserPoint[] | undefined
+      if (laser.pressed && event.type === 'pointermove' && typeof event.getCoalescedEvents === 'function') {
+        const list = event.getCoalescedEvents()
+        if (list.length > 1) points = list.map((item) => ({ x: item.clientX, y: item.clientY }))
       }
-      const sample = { x: event.clientX, y: event.clientY, t: stampOf(event) }
-      laserLiveRef.current = true
-      laserSamplesRef.current = laserPressedRef.current
-        ? pushLaserSample(laserSamplesRef.current, sample)
-        : [sample]
-      kick()
+      laser.aim(event.clientX, event.clientY, points)
     }
     const press = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') fingers.add(event.pointerId)
       if (event.button !== 0 && event.pointerType !== 'pen') return
+      if (fingers.size > 1) { laser.hide(); return }
       if (!overSheet(event.clientX, event.clientY)) return
-      laserPressedRef.current = true
-      laserSamplesRef.current = []
-      aim(event)
+      laser.press(event.clientX, event.clientY)
     }
     const release = (event: PointerEvent) => {
       if (event.pointerType === 'pen') markPenContact(false)
-      if (!laserPressedRef.current) return
-      laserPressedRef.current = false
-      const head = laserSamplesRef.current[laserSamplesRef.current.length - 1]
-      laserSamplesRef.current = head && event.pointerType !== 'touch'
-        ? [{ x: head.x, y: head.y, t: stampOf(event) }]
-        : []
-      if (!laserSamplesRef.current.length) laserLiveRef.current = false
-      kick()
+      fingers.delete(event.pointerId)
+      if (laser.pressed) laser.release()
+      // A finger or pen that lifts takes the dot with it; a mouse keeps pointing.
+      if (event.pointerType === 'touch' || event.type === 'pointercancel') laser.hide()
     }
     const leave = () => {
-      if (!laserLiveRef.current && !laserPressedRef.current) return
-      laserLiveRef.current = false
-      laserPressedRef.current = false
-      laserSamplesRef.current = []
-      kick()
+      fingers.clear()
+      if (laser.pressed) laser.release()
+      laser.hide()
     }
-    window.addEventListener('resize', resize)
+    window.addEventListener('resize', laser.resize)
     window.addEventListener('pointermove', aim, { passive: true })
     window.addEventListener('pointerdown', press, { passive: true })
     window.addEventListener('pointerup', release)
     window.addEventListener('pointercancel', release)
+    // The pen left its range or the mouse left the window: the dot goes. Moving between elements has a relatedTarget.
+    const out = (event: PointerEvent) => { if (event.relatedTarget === null && !laser.pressed) laser.hide() }
+    document.addEventListener('pointerout', out)
     window.addEventListener('blur', leave)
     return () => {
-      if (frame) window.cancelAnimationFrame(frame)
-      laserLiveRef.current = false
-      laserPressedRef.current = false
-      laserSamplesRef.current = []
+      document.removeEventListener('pointerout', out)
+      laser.destroy()
       markPenContact(false)
-      window.removeEventListener('resize', resize)
+      window.removeEventListener('resize', laser.resize)
       window.removeEventListener('pointermove', aim)
       window.removeEventListener('pointerdown', press)
       window.removeEventListener('pointerup', release)
       window.removeEventListener('pointercancel', release)
       window.removeEventListener('blur', leave)
-      canvas.remove()
     }
   }, [inline, inputActive, markPenContact, tool])
 
@@ -11690,40 +11658,42 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? { left: 0, top: 0, width: box.width, height: box.height }
       : { left: box.rect.left, top: box.rect.top, width: box.rect.width, height: box.rect.height }
     const view = box.rotated ? sheet : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
-    const win = fillRasterWindow(sheet, view)
-    if (!win) return false
-    const raster = document.createElement('canvas')
-    raster.width = win.cols
-    raster.height = win.rows
-    const context = raster.getContext('2d', { willReadFrequently: true })
-    if (!context) return false
-    const cellsWide = box.width / win.cell
-    const cellsHigh = box.height / win.cell
-    context.translate(-win.originX / win.cell, -win.originY / win.cell)
-    const margin = 40
-    for (const stroke of strokesRef.current) {
-      if (stroke.brush === FILL_BRUSH || !stroke.points.length) continue
-      let x0 = Infinity
-      let y0 = Infinity
-      let x1 = -Infinity
-      let y1 = -Infinity
-      for (const sample of stroke.points) {
-        if (sample.x < x0) x0 = sample.x
-        if (sample.x > x1) x1 = sample.x
-        if (sample.y < y0) y0 = sample.y
-        if (sample.y > y1) y1 = sample.y
+    const buildBarrier = (win: FillWindow) => {
+      const raster = document.createElement('canvas')
+      raster.width = win.cols
+      raster.height = win.rows
+      const context = raster.getContext('2d', { willReadFrequently: true })
+      if (!context) return new Uint8Array(win.cols * win.rows)
+      const cellsWide = box.width / win.cell
+      const cellsHigh = box.height / win.cell
+      context.translate(-win.originX / win.cell, -win.originY / win.cell)
+      const margin = 40
+      for (const stroke of strokesRef.current) {
+        if (stroke.brush === FILL_BRUSH || !stroke.points.length) continue
+        let x0 = Infinity
+        let y0 = Infinity
+        let x1 = -Infinity
+        let y1 = -Infinity
+        for (const sample of stroke.points) {
+          if (sample.x < x0) x0 = sample.x
+          if (sample.x > x1) x1 = sample.x
+          if (sample.y < y0) y0 = sample.y
+          if (sample.y > y1) y1 = sample.y
+        }
+        if (
+          x1 * box.width + margin < win.originX || x0 * box.width - margin > win.originX + win.cols * win.cell
+          || y1 * box.height + margin < win.originY || y0 * box.height - margin > win.originY + win.rows * win.cell
+        ) continue
+        drawInkStroke(context, stroke, cellsWide, cellsHigh, settings.smoothing, 1, sourceWidth, box.element.offsetWidth || sourceWidth, stroke.points.length)
       }
-      if (
-        x1 * box.width + margin < win.originX || x0 * box.width - margin > win.originX + win.cols * win.cell
-        || y1 * box.height + margin < win.originY || y0 * box.height - margin > win.originY + win.rows * win.cell
-      ) continue
-      drawInkStroke(context, stroke, cellsWide, cellsHigh, settings.smoothing, 1, sourceWidth, box.element.offsetWidth || sourceWidth, stroke.points.length)
+      const pixels = context.getImageData(0, 0, win.cols, win.rows).data
+      const barrier = new Uint8Array(win.cols * win.rows)
+      for (let index = 0; index < barrier.length; index += 1) barrier[index] = pixels[index * 4 + 3] > FILL_RASTER_POLICY.alphaThreshold ? 1 : 0
+      return barrier
     }
-    const pixels = context.getImageData(0, 0, win.cols, win.rows).data
-    const barrier = new Uint8Array(win.cols * win.rows)
-    for (let index = 0; index < barrier.length; index += 1) barrier[index] = pixels[index * 4 + 3] > 64 ? 1 : 0
-    const seed = sheetToFillCell(win, box.width, box.height, point.x, point.y)
-    const result = findEnclosedFill(barrier, win.cols, win.rows, seed.x, seed.y, { gapRadius: 3, tuckRadius: 1.5 })
+    const found = findFillTwoPass(sheet, view, viewZoomRef.current, { x: point.x, y: point.y }, box.width, box.height, buildBarrier)
+    if (!found) return false
+    const { window: win, result } = found
     if (result.kind === 'open') {
       setNotice({ kind: 'info', text: 'Diese Fläche ist nicht geschlossen.' })
       return true
@@ -12863,7 +12833,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           })}
         </div>}
 
-        {(tool === 'pen' || tool === 'eraser') && <i className="ftb-sep" aria-hidden="true" />}
+        {(tool === 'pen' || tool === 'eraser' || tool === 'laser') && <i className="ftb-sep" aria-hidden="true" />}
         {tool === 'pen' && inkMode === 'writing' ? (
           <div className="lw-pen-strip" data-ink-surface="pen-strip" aria-label="Stift">
           <div className="lw-draw-toolgroup lw-colors" aria-label="Stiftfarbe">
@@ -13014,7 +12984,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             </button>
           </div>
           {sizeChip('Größe', 'Radiergröße', eraserSize, 1, 72, 1, setEraserSize, String(eraserSize), Math.max(3, Math.min(12, eraserSize / 5)))}
-        </> : null}
+        </> : tool === 'laser' ? (
+          <div className="lw-draw-toolgroup lw-colors" role="radiogroup" aria-label="Laserfarbe">
+            {LASER_COLORS.map((color) => (
+              <button
+                key={color.id}
+                type="button"
+                role="radio"
+                className={laserColorId === color.id ? 'is-active' : ''}
+                aria-checked={laserColorId === color.id}
+                aria-label={`Laserfarbe ${color.label}`}
+                style={{ '--ink-color': color.hex } as React.CSSProperties}
+                onClick={() => { setLaserColorId(color.id); saveLaserColorId(color.id) }}
+              />
+            ))}
+          </div>
+        ) : null}
 
         <i className="ftb-sep" aria-hidden="true" />
         <ToolbarMenu className="lw-ink-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />} isolate>
