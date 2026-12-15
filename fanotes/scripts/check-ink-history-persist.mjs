@@ -11,7 +11,7 @@ const server = await createServer({
   server: { middlewareMode: true },
 })
 
-const { INK_HISTORY_LIMIT, decodeInkHistory, encodeInkHistory, trimUnreplayableHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
+const { INK_HISTORY_LIMIT, INK_HISTORY_MIN_STEPS, INK_HISTORY_REF_BUDGET, decodeInkHistory, encodeInkHistory, trimUnreplayableHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
@@ -67,6 +67,19 @@ try {
   const longUndo = Array.from({ length: INK_HISTORY_LIMIT + 5 }, () => [kept])
   const capped = encodeInkHistory(live, longUndo, [])
   assert.equal(capped.undo.length, INK_HISTORY_LIMIT)
+
+  // A big page: the saved history is bounded by steps x strokes, so an autosave of 8000 strokes does not write 80 full lists.
+  const bigLive = Array.from({ length: 8000 }, (_, index) => ({ index }))
+  const bigUndo = Array.from({ length: INK_HISTORY_LIMIT }, (_, step) => bigLive.slice(0, 8000 - INK_HISTORY_LIMIT + step))
+  const bigRedo = [bigLive.slice(0, 7000)]
+  const big = encodeInkHistory(bigLive, bigUndo, bigRedo)
+  const bigRefs = big.undo.reduce((sum, entry) => sum + entry.length, 0) + big.redo.reduce((sum, entry) => sum + entry.length, 0)
+  assert.ok(bigRefs <= INK_HISTORY_REF_BUDGET + 8000, `saved history of a big page holds ${bigRefs} references`)
+  assert.ok(big.undo.length >= INK_HISTORY_MIN_STEPS && big.undo.length < INK_HISTORY_LIMIT, `big page keeps ${big.undo.length} undo steps`)
+  assert.deepEqual(big.undo.at(-1)[0], { live: 0 }, 'the newest step is the one kept')
+  assert.equal(big.undo.at(-1).length, bigUndo.at(-1).length, 'the newest step is kept whole')
+  const small = encodeInkHistory(bigLive.slice(0, 200), Array.from({ length: INK_HISTORY_LIMIT }, () => bigLive.slice(0, 200)), [])
+  assert.equal(small.undo.length, INK_HISTORY_LIMIT, 'a small page keeps all steps')
 
   assert.match(board, /decodeInkHistory\(strokes, raw\.inkHistory/)
   assert.match(board, /undoRef\.current = history\.undo/)

@@ -69,7 +69,7 @@ export type DraftingPose = {
   flipped?: boolean
   /** Compass radius. */
   radiusMm?: number
-  /** Compass: radius locked to transfer a measure. */
+  /** Compass, older versions only: a radius lock. Never read any more; asCompassPose drops it. */
   locked?: boolean
   /** Dragging neither moves nor rotates the tool; drawing along it still works. */
   pinned?: boolean
@@ -299,7 +299,6 @@ export const defaultCompassPose = (): CompassPose => ({
   y: 0.36,
   rotation: -Math.PI / 5,
   radiusMm: COMPASS_DEFAULT_RADIUS_MM,
-  locked: false,
   pinned: false,
 })
 
@@ -313,11 +312,11 @@ export const clampCompassRadius = (mm: number) => (
   Math.min(COMPASS_MAX_RADIUS_MM, Math.max(COMPASS_MIN_RADIUS_MM, Number.isFinite(mm) ? mm : COMPASS_DEFAULT_RADIUS_MM))
 )
 
-export const asCompassPose = (pose: DraftingPose): CompassPose => ({
-  ...pose,
-  radiusMm: clampCompassRadius(pose.radiusMm ?? COMPASS_DEFAULT_RADIUS_MM),
-  locked: Boolean(pose.locked),
-})
+/** Normalised pose. The radius lock of older versions is gone: a pose that still carries `locked` is simply unlocked. */
+export const asCompassPose = (pose: DraftingPose): CompassPose => {
+  const { locked: _legacyLock, ...rest } = pose
+  return { ...rest, radiusMm: clampCompassRadius(pose.radiusMm ?? COMPASS_DEFAULT_RADIUS_MM) }
+}
 
 export const compassRadiiNorm = (
   radiusMm: number,
@@ -394,7 +393,9 @@ export const sampleCompassArc = (
       y: pose.y + Math.sin(toAngle) * ry,
     }]
   }
-  const steps = Math.max(1, Math.ceil(Math.abs(delta) / stepRad))
+  // A chord of the stored polyline leaves the true circle by at most 0.008 mm, so crossings read off it are exact to the millimetre.
+  const step = Math.min(stepRad, Math.sqrt(8 * 0.008 / Math.max(1, pose.radiusMm)))
+  const steps = Math.max(1, Math.ceil(Math.abs(delta) / step))
   const points: CompassSample[] = []
   for (let index = 1; index <= steps; index += 1) {
     const angle = fromAngle + delta * (index / steps)
