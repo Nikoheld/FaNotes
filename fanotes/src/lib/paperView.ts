@@ -154,6 +154,7 @@ const clearInlineViewStyle = (element: HTMLElement | null) => {
   element.style.removeProperty('transform-origin')
   element.style.removeProperty('will-change')
   element.style.removeProperty('--view-zoom')
+  element.style.removeProperty('--view-live')
   element.classList.remove('is-view-transformed', 'is-view-zoomed', 'is-view-rotated')
 }
 
@@ -310,6 +311,7 @@ export const applyPaperViewToElements = (
     target.classList.toggle('is-view-zoomed', zoom !== 1)
     target.classList.toggle('is-view-rotated', view.rotation !== 0)
     target.classList.remove('is-zoom-gesture')
+    target.style.removeProperty('--view-live')
   }
   if (paper && paper !== target) {
     stripLocalSheetZoom(paper)
@@ -855,6 +857,8 @@ export const applyPaperZoomGestureFrame = (
   if (plane.style.willChange === 'transform') plane.style.willChange = 'auto'
   if (!plane.classList.contains('is-zoom-gesture')) plane.classList.add('is-zoom-gesture')
   if (plane.style.transform !== preview.transform) plane.style.transform = preview.transform
+  // Chrome that keeps its on-screen size (selection grips, handles) divides by this on top of --view-zoom.
+  plane.style.setProperty('--view-live', String(preview.scale))
   retainPlainNoteText(text ?? null, decision)
   return true
 }
@@ -862,6 +866,7 @@ export const applyPaperZoomGestureFrame = (
 export const clearPaperZoomGestureFrame = (plane: HTMLElement | null, rotation: number) => {
   if (!plane) return
   plane.classList.remove('is-zoom-gesture')
+  plane.style.removeProperty('--view-live')
   if (plane.style.willChange === 'transform') plane.style.willChange = 'auto'
   if (rotation) {
     plane.style.transform = `rotate(${rotation}deg)`
