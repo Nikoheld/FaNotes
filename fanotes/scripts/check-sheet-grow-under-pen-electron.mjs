@@ -290,7 +290,8 @@ try {
         await showEdge(edge)
         const g = await geometry()
         const along = edge === 'top'
-          ? Math.max(g.paper.left, g.pane.left) + 120 + (kind === 'mouse' ? 220 : 0)
+          // From the right: the note's title sits at the top left and moves with every left grow.
+          ? Math.min(g.paper.right, g.pane.right) - (kind === 'mouse' ? 190 : 330)
           : Math.min(Math.max(g.paper.top, g.pane.top) + 120, g.pane.bottom - 460) + (kind === 'mouse' ? 220 : 0)
         // Inward unit vector and the edge line on screen.
         const edgeAt = edge === 'left' ? g.paper.left : edge === 'right' ? g.paper.right : g.paper.top
