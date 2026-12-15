@@ -105,7 +105,7 @@ const runOnce = () => {
   assert.match(settings, /settings-tablet-buttons/)
   // The laser pointer's own press handler (a later, separate tool) may ignore non-primary mouse buttons;
   // the drawing pointer-down handler must not, or a pen barrel button would be dropped.
-  const withoutLaserPress = board.replace(/const press = \(event: PointerEvent\) => \{\n\s*if \(event\.button !== 0 && event\.pointerType !== 'pen'\) return\n\s*if \(!overSheet/, 'const press = (event: PointerEvent) => {\n      if (!overSheet')
+  const withoutLaserPress = board.replace(/(const press = \(event: PointerEvent\) => \{\n\s*if \(event\.pointerType === 'touch'\) fingers\.add\(event\.pointerId\)\n\s*)if \(event\.button !== 0 && event\.pointerType !== 'pen'\) return\n/, '$1')
   assert.doesNotMatch(withoutLaserPress, /if \(event\.button !== 0 && event\.pointerType !== 'pen'\) return/)
   return {
     barrel: tabletButtonActionFromPointer(changed, barrel),

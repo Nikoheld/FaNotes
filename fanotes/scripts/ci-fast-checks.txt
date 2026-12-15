@@ -198,6 +198,8 @@ check-remote-support-ui.mjs
 check-ink-note-switch.mjs
 check-ink-fill-tools.mjs
 check-ink-fill.mjs
+check-ink-fill-corners.mjs
+check-laser-pointer.mjs
 check-pdf-camera.mjs
 check-famd.cjs
 check-famd-v2.cjs
