@@ -2,6 +2,8 @@ package ch.fasrv.fanotes.companion
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
@@ -11,6 +13,10 @@ import ch.fasrv.fanotes.schulnetz.slotFileName
 import ch.fasrv.fanotes.schulnetz.slotKey
 import ch.fasrv.fanotes.schulnetz.slotWebProfile
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /*
  * Storage of one school connection. Slot "" is the app's original storage (keys, files, cookie jar),
@@ -86,10 +92,19 @@ object SchoolCookies {
     /** True when a connection in [slot] can have a session of its own on this device. */
     fun isolated(slot: String): Boolean = slotWebProfile(slot) == null || profilesSupported()
 
+    /** The profiles' cookie jars, once looked up. A jar itself may be used from any thread. */
+    private val managers = ConcurrentHashMap<String, CookieManager>()
+
+    /**
+     * The cookie jar of [slot], from any thread. WebView's profile store may only be asked on the main thread (it
+     * throws an IllegalStateException elsewhere), so a background read has the lookup done there.
+     */
     fun manager(slot: String): CookieManager {
         val profile = slotWebProfile(slot) ?: return CookieManager.getInstance()
+        managers[profile]?.let { return it }
         check(profilesSupported()) { "WebView profiles are not supported" }
-        return ProfileStore.getInstance().getOrCreateProfile(profile).cookieManager
+        val found = onMainThread { ProfileStore.getInstance().getOrCreateProfile(profile).cookieManager }
+        return managers.putIfAbsent(profile, found) ?: found
     }
 
     /** Puts a WebView into the slot's profile. Must run before the WebView loads anything. */
@@ -108,11 +123,30 @@ object SchoolCookies {
             CookieManager.getInstance().flush()
             return
         }
+        managers.remove(profile)
         if (!profilesSupported()) return
         runCatching {
-            val store = ProfileStore.getInstance()
+            onMainThread {
+                val store = ProfileStore.getInstance()
             store.getProfile(profile)?.cookieManager?.let { it.removeAllCookies(null); it.flush() }
-            store.deleteProfile(profile)
+                store.deleteProfile(profile)
+            }
         }
+    }
+}
+
+/**
+ * Runs [block] on the main thread and returns its result; right away when already there. Waits at most
+ * [timeoutMs], so a busy main thread fails a background read instead of hanging it.
+ */
+internal fun <T> onMainThread(timeoutMs: Long = 10_000L, block: () -> T): T {
+    val main = Looper.getMainLooper()
+    if (Looper.myLooper() == main) return block()
+    val task = FutureTask(block)
+    check(Handler(main).post(task)) { "main thread gone" }
+    return try {
+        task.get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (failed: ExecutionException) {
+        throw failed.cause ?: failed
     }
 }
