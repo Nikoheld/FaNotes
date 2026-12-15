@@ -1417,6 +1417,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const modePathRef = useRef<string | null>(null)
   const drawingDirtyRef = useRef(false)
   const drawingSessionRef = useRef(drawingSession)
+  /** Counts the ink pages that arrived from a change of the file under the open note: the board takes them in place. */
+  const [externalInkSeq, setExternalInkSeq] = useState(0)
   const drawingSessionKeyRef = useRef(0)
   const drawingLoadRequestRef = useRef(0)
   const worksheetLoadRequestRef = useRef(0)
@@ -1681,6 +1683,12 @@ export default function App({ startupBootstrap }: AppProps) {
   // captures lives in the render's context, and the stale contexts that memoized callbacks keep alive
   // would then hold every earlier session's whole drawing JSON (one copy per note open, for good).
   const noteDrawingKey = noteDrawingSession.key
+  /** The open board could not take a changed page in place: make it again from the page it was handed. */
+  const reloadOpenBoardInk = useCallback(() => {
+    const shown = drawingSessionRef.current
+    if (!shown.document) return
+    setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(++drawingLoadRequestRef.current, shown.document)), path: shown.path })
+  }, [])
   drawingSessionRef.current = drawingSession
   // The dirty flag belongs to the mounted board. A board that just unmounted
   // still reports (its unmount save, a resize during teardown); those reports
@@ -3824,6 +3832,16 @@ export default function App({ startupBootstrap }: AppProps) {
       const requestId = ++drawingLoadRequestRef.current
       const document = await readNoteInk(path, fresh.content)
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return true
+      // The same page with more strokes: the open board keeps its picture and takes them (it hands the page back if it
+      // cannot). Anything else, a board that is not open yet, a different page: the board is made again.
+      const shown = drawingSessionRef.current
+      if (document && shown.path === path && shown.key > 0 && shown.document?.id === document.id) {
+        const next = { ...shown, document }
+        drawingSessionRef.current = next
+        setExternalInkSeq((current) => current + 1)
+        setDrawingSession(next)
+        return true
+      }
       setDrawingSession({
         ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)),
         path,
@@ -10366,6 +10384,8 @@ export default function App({ startupBootstrap }: AppProps) {
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}
+                        externalInkSeq={externalInkSeq}
+                        onExternalInkRefused={reloadOpenBoardInk}
                         inkPending={!pdfSide.board && noteDrawingPending}
                         title={`Handschrift · ${activeTab.title}`}
                         inline

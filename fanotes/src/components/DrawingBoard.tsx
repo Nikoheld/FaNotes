@@ -137,7 +137,7 @@ import type {
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
-import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
+import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_PAINT_POINTS, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
 import { followLineSample, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
@@ -485,6 +485,7 @@ import {
   growPageAroundLiveMark,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
+import { planExternalInk } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import {
@@ -1150,6 +1151,10 @@ export type DrawingBoardProps = {
   initialDrawingJson?: string | null
   /** Columns for a heavy page. The drawing JSON then only names each stroke. */
   packedInk?: PackedInk | null
+  /** Counts the pages that came from a change of the file under the open note (the sync, another program). */
+  externalInkSeq?: number
+  /** The new page cannot be taken into the open board (a stroke was removed or moved, the page changed): load it again. */
+  onExternalInkRefused?: () => void
   className?: string
   /** Renders the ink as a transparent layer on the normal note page. */
   inline?: boolean
@@ -1772,6 +1777,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   liveNote = null,
   initialDrawingJson,
   packedInk = null,
+  externalInkSeq = 0,
+  onExternalInkRefused,
   className = '',
   inline = false,
   inputActive = true,
@@ -2170,6 +2177,24 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const loadedDrawingIdRef = useRef<string | null | undefined>(undefined)
   /** Drawing JSON already applied for `loadedDrawingIdRef`, so a later payload can add strokes. */
   const loadedDrawingJsonRef = useRef<string | null>(null)
+  /** The columns of the page `loadedDrawingJsonRef` names (a plain page has none). */
+  const loadedPackedRef = useRef<PackedInk | null>(null)
+  /**
+   * How far the model has been scaled since the page `loadedDrawingJsonRef` names (the sheet's first measure, a resize):
+   * strokes that arrive in that page's frame are scaled the same. `frameTrustedRef` is false when that is not known
+   * (the model was scaled while its own save was in flight): such a page is loaded as a whole.
+   */
+  const frameScaleRef = useRef({ x: 1, y: 1 })
+  const frameTrustedRef = useRef(true)
+  const scaleEpochRef = useRef(0)
+  const authoredEpochRef = useRef(0)
+  const externalInkSeqRef = useRef(externalInkSeq)
+  externalInkSeqRef.current = externalInkSeq
+  const handledExternalSeqRef = useRef(externalInkSeq)
+  const onExternalInkRefusedRef = useRef(onExternalInkRefused)
+  onExternalInkRefusedRef.current = onExternalInkRefused
+  const externalInkTimerRef = useRef(0)
+  useEffect(() => () => window.clearTimeout(externalInkTimerRef.current), [])
   /** The last snapshot this board wrote; the session echoes it back after the save. */
   const authoredSaveRef = useRef<AuthoredInkSave | null>(null)
   const mathSolverHistoryRef = useRef<MathSolverHistoryEntry[]>([])
@@ -3631,6 +3656,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       && committedPlan
       && shownRows.drawing === shownDrawing
       && !inkHydratingRef.current
+      // A page still opening has no picture to keep: its first paint is sliced like any other heavy one.
+      && inkReadyRef.current
       && !activeStrokeRef.current
       && !inkRowsCoverVisible(shownRows, visibleRows, layoutHeight)
       && inkRowsCoverVisible(committedPlan, visibleRows, layoutHeight),
@@ -4051,6 +4078,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       nextJson: initialDrawingJson,
       authored: authoredSaveRef.current,
     })
+    if (step === 'mergeRemote' && externalInkSeqRef.current !== handledExternalSeqRef.current) {
+      // The file changed under the open note: its new strokes join the board, which keeps its picture (no reload).
+      handledExternalSeqRef.current = externalInkSeqRef.current
+      applyExternalInk(initialDrawingJson, packedInk, 0)
+      return
+    }
     if (step === 'mergeRemote') {
       if (exportingCanvasRef.current || restoringCanvasRef.current) {
         // Not into the model an export is about to replace: after the restore, against the restored strokes.
@@ -4059,6 +4092,69 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       mergeRemoteDocument(initialDrawingJson, openId)
       return
+    }
+    /**
+     * Takes the strokes appended to the page by another device. Waits while a stroke is being drawn or something of ours is
+     * unsaved or in flight; hands the page back to be loaded as a whole when it is not just more strokes at the end.
+     */
+    function applyExternalInk(json: string, packed: PackedInk | null | undefined, attempt: number) {
+      window.clearTimeout(externalInkTimerRef.current)
+      // Test-only: a check sets `window.__inkExternalTrace = []` and reads how each page that arrived was handled.
+      const trace = (event: string) => { const log = (window as unknown as { __inkExternalTrace?: unknown }).__inkExternalTrace; if (Array.isArray(log)) log.push(event) }
+      const refuse = (why = '') => { trace(`refused ${why}`); onExternalInkRefusedRef.current?.() }
+      if (activeStrokeRef.current || dirtyRef.current || exportingCanvasRef.current || restoringCanvasRef.current || inkHydratingRef.current || inkPaintJobRef.current) {
+        if (attempt >= 40) { refuse('busy'); return }
+        if (attempt === 0) trace(`waits ${[activeStrokeRef.current && 'stroke', dirtyRef.current && 'dirty', exportingCanvasRef.current && 'export', restoringCanvasRef.current && 'restore', inkHydratingRef.current && 'hydrating', inkPaintJobRef.current && 'paint job'].filter(Boolean).join()}`)
+        externalInkTimerRef.current = window.setTimeout(() => applyExternalInk(json, packed, attempt + 1), 250)
+        return
+      }
+      if (!frameTrustedRef.current) { refuse('frame'); return }
+      let plan: ReturnType<typeof planExternalInk>
+      let nextPage: Partial<DrawingDocument> & Record<string, unknown>
+      try {
+        const previousJson = loadedDrawingJsonRef.current
+        if (!previousJson) { refuse('no base'); return }
+        nextPage = JSON.parse(json) as typeof nextPage
+        plan = planExternalInk(
+          { page: JSON.parse(previousJson) as Record<string, unknown>, columns: loadedPackedRef.current?.columns },
+          { page: nextPage, columns: packed?.columns },
+          new Set(strokesRef.current.map((stroke) => (stroke as { id?: string }).id).filter((id): id is string => typeof id === 'string')),
+        )
+      } catch {
+        refuse('unreadable')
+        return
+      }
+      if (plan.kind === 'replace') { refuse(plan.reason); return }
+      let added: InkStroke[] = []
+      if (plan.kind === 'append') {
+        try {
+          const list = nextPage.strokes as unknown[]
+          added = safeInkStrokes(plan.add.map((index) => expandPackedStroke(list[index], packed ?? null)), initialColorRef.current)
+        } catch {
+          refuse('expand')
+          return
+        }
+        if (added.length !== plan.add.length) { refuse('normalized'); return }
+        // The page the strokes came in may be framed differently from the model now (the sheet was measured since).
+        const { x: scaleX, y: scaleY } = frameScaleRef.current
+        if (scaleX !== 1 || scaleY !== 1) for (const stroke of added) for (const point of stroke.points) { point.x *= scaleX; point.y *= scaleY }
+      }
+      loadedDrawingJsonRef.current = json
+      loadedPackedRef.current = packed ?? null
+      if (!added.length) return
+      strokesRef.current = [...strokesRef.current, ...added]
+      // A step back must not take the other device's strokes with it: every earlier state holds them too.
+      undoRef.current = undoRef.current.map((step) => [...step, ...added])
+      redoRef.current = redoRef.current.map((step) => [...step, ...added])
+      if (typeof nextPage.searchTranscript === 'string') {
+        searchTranscriptRef.current = nextPage.searchTranscript
+        setMarginTranscript(nextPage.searchTranscript)
+        transcriptUpdatedAtRef.current = typeof nextPage.transcriptUpdatedAt === 'string' ? nextPage.transcriptUpdatedAt : transcriptUpdatedAtRef.current
+      }
+      indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
+      bumpInkRevision({ updateTranscript: false })
+      updateHistoryState()
+      trace(`added ${added.length}`)
     }
     function mergeRemoteDocument(initialDrawingJson: string, openId: string | null) {
       const merged = strokesAfterRemoteJson(strokesRef.current, loadedDrawingJsonRef.current, initialDrawingJson)
@@ -4074,12 +4170,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         bumpInkRevision({ updateTranscript: false })
       }
       loadedDrawingJsonRef.current = initialDrawingJson
+      loadedPackedRef.current = null
       if (loadedDrawingIdRef.current !== openId) {
         loadedDrawingIdRef.current = openId
         if (openId) drawingIdRef.current = openId
       }
     }
-    if (step === 'acknowledge') loadedDrawingJsonRef.current = initialDrawingJson
+    if (step === 'acknowledge') {
+      loadedDrawingJsonRef.current = initialDrawingJson
+      loadedPackedRef.current = packedInk ?? null
+      // The page just saved is the model as it was then: from here on only later scaling counts.
+      frameTrustedRef.current = scaleEpochRef.current === authoredEpochRef.current
+      frameScaleRef.current = { x: 1, y: 1 }
+    }
     const sourceId = drawingId ?? null
     if (loadedDrawingIdRef.current === sourceId) return
     if (inkDocumentIsOwnSave(authoredSaveRef.current, sourceId, initialDrawingJson)) {
@@ -4200,7 +4303,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       undoRef.current = history.undo
       redoRef.current = history.redo
       // The board's first page: painted whole before the note's first frame.
-      if (loadedDrawingIdRef.current === undefined && inkPageIsHeavy(strokes)) openPaintRef.current = true
+      if (loadedDrawingIdRef.current === undefined && inkPageIsHeavy(strokes) && strokes.reduce((total, stroke) => total + stroke.points.length, 0) <= INK_OPEN_ONE_PASS_PAINT_POINTS) openPaintRef.current = true
       inkHydratingRef.current = false
       inkLoadFailedRef.current = false
       if (!inkPageIsHeavy(strokes)) markInkReadyRef.current()
@@ -4210,6 +4313,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
       loadedDrawingJsonRef.current = initialDrawingJson
+      loadedPackedRef.current = packedInk ?? null
+      frameScaleRef.current = { x: 1, y: 1 }
+      frameTrustedRef.current = true
     }
     if (!packedInk?.columns) {
       try {
@@ -4735,6 +4841,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const scaleNormalizedSpace = useCallback((scaleX: number, scaleY: number) => {
     if (scaleX === 1 && scaleY === 1) return
+    scaleEpochRef.current += 1
+    frameScaleRef.current = { x: frameScaleRef.current.x * scaleX, y: frameScaleRef.current.y * scaleY }
     forEachTrackedPoint((point) => {
       point.x *= scaleX
       point.y *= scaleY
@@ -7764,7 +7872,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium' | 'strong', paperStyle, squareMm: 0, math: false })
   // Read-only probes for the live-board check; they answer only while __beautifyTest is set.
   const hooks = window as unknown as Record<string, unknown>
-  if (inputActive) {
+  if (inputActive || beautifyTestFlag()) {
     hooks.__beautifyStrokes = () => (beautifyTestFlag() ? strokesRef.current : [])
     hooks.__beautifyPage = () => ({ width: sourceWidthRef.current, height: sourceHeightRef.current })
   }
@@ -9263,6 +9371,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const writeInkPage = useCallback(async (payload: DrawingSavePayload) => {
     authoredSaveRef.current = { id: payload.id || null, drawingJson: payload.drawingJson }
+    authoredEpochRef.current = scaleEpochRef.current
     const result = await onSaveDrawing(payload)
     if (result && typeof result === 'object' && 'id' in result && typeof result.id === 'string') {
       authoredSaveRef.current = { id: result.id, drawingJson: payload.drawingJson }

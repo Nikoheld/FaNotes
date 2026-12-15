@@ -225,3 +225,4 @@ check-tidy-stroke.mjs
 check-pen-width-scale.mjs
 check-brief-hints.mjs
 check-quick-access-held.mjs
+check-ink-external-reload.mjs

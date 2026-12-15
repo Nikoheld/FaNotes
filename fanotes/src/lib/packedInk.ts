@@ -11,6 +11,13 @@ export { expandPackedInk, expandPackedStroke, frameBudgetOpen, INK_FRAME_BUDGET_
  */
 export const INK_OPEN_ONE_PASS_POINTS = 300_000
 
+/**
+ * A page that opens paints in one pass only up to this many points. Above it the window keeps answering: the page is
+ * painted in slices across frames (the ink shows a moment after the text). One pass cost about 0.5 s per 100,000
+ * points on a canvas without a GPU, and a window that stays blocked that long is worse than ink that arrives later.
+ */
+export const INK_OPEN_ONE_PASS_PAINT_POINTS = 15_000
+
 /** Points in a packed page. */
 export const packedInkPoints = (packed: PackedInk) => packed.columns.length / Math.max(1, packed.stride)
 
