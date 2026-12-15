@@ -7767,11 +7767,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const beautifyAnimRef = useRef(0)
   const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium' | 'strong', paperStyle, squareMm: 0, math: false })
   // Read-only probes for the live-board check; they answer only while __beautifyTest is set.
-  const hooks = window as unknown as Record<string, unknown>
-  if (inputActive) {
-    hooks.__beautifyStrokes = () => (beautifyTestFlag() ? strokesRef.current : [])
-    hooks.__beautifyPage = () => ({ width: sourceWidthRef.current, height: sourceHeightRef.current })
-  }
+  // Installed in an effect and removed on unmount: a probe assigned while rendering stayed on `window` after the board
+  // closed, and its closure kept the whole scope of that board (every stroke of a closed 120k-point page, ~40 MB).
+  useEffect(() => {
+    if (!inputActive) return undefined
+    const hooks = window as unknown as Record<string, unknown>
+    const strokesProbe = () => (beautifyTestFlag() ? strokesRef.current : [])
+    const pageProbe = () => ({ width: sourceWidthRef.current, height: sourceHeightRef.current })
+    hooks.__beautifyStrokes = strokesProbe
+    hooks.__beautifyPage = pageProbe
+    return () => {
+      if (hooks.__beautifyStrokes === strokesProbe) delete hooks.__beautifyStrokes
+      if (hooks.__beautifyPage === pageProbe) delete hooks.__beautifyPage
+    }
+  }, [inputActive])
   beautifyLiveRef.current = {
     enabled: settings.beautifyHandwriting === true && window.fanotes?.platform !== 'web',
     strength: normalizeBeautifyStrength(settings.beautifyStrength),
