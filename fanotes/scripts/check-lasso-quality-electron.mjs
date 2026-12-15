@@ -135,7 +135,9 @@ try {
     check(`${label}: the lasso selects the handwriting`, Boolean(first), JSON.stringify(first))
     if (!first) return null
     const grip = await gripCenter('e')
-    const target = { x: grip.x + first.w * (FACTOR - 1), y: grip.y }
+    // The ink is the box minus its 10 px padding (a resize works on the ink itself, the box only shows it).
+    const padPx = 10 / 900 * await page.evaluate(() => document.querySelector('.lw-page-overlay').getBoundingClientRect().width)
+    const target = { x: grip.x + (first.w - 2 * padPx) * (FACTOR - 1), y: grip.y }
     // Shift (CDP modifier 8) is held: the free stretch along one axis; without it the grip scales evenly.
     const shift = { modifiers: 8 }
     await mouse('mouseMoved', grip, shift)
@@ -161,7 +163,7 @@ try {
     await sleep(1200)
     const after = await page.screenshot({ clip })
     fs.writeFileSync(path.join(shots, `${tag}${label}-after-commit.png`), after)
-    check(`${label}: the box grew ${FACTOR}x`, Math.abs(grown.w / first.w - FACTOR) < 0.05, `${(grown.w / first.w).toFixed(3)}`)
+    check(`${label}: the ink grew ${FACTOR}x (the box with its padding a bit less)`, Math.abs(grown.w / first.w - (FACTOR * (first.w - 2 * padPx) + 2 * padPx) / first.w) < 0.05, `${(grown.w / first.w).toFixed(3)}`)
     check(`${label}: no long task over 50 ms while stretching (one stray task up to 100 ms is machine noise)`, long.filter((ms) => ms > 50).length <= 1 && Math.max(0, ...long) <= 100, JSON.stringify(long.map(Math.round)))
 
     // 1. Point precision: the saved ink is the exact linear map along x, nothing else changed.

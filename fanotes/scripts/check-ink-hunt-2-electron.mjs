@@ -225,7 +225,7 @@ try {
           const kept = (a, b) => JSON.stringify({ ...a, points: undefined }) === JSON.stringify({ ...b, points: undefined }) && a.points.length === b.points.length
             && a.points.every((p, k) => p.pressure === b.points[k].pressure && p.t === b.points[k].t)
           check(`${label}: the even scale grows the box (factor ${factor.toFixed(2)})`, factor > 1.05 && factor < 1.6, String(factor))
-          check(`${label}: the even scale maps x and y by the same factor`, linear('plain') && linear('open') && evenY('plain') && evenY('open') && kept(after.plain, before.plain) && kept(after.open, before.open), `factor ${factor} centre ${centre}`)
+          check(`${label}: the even scale maps x and y by the same factor and takes the pen width along (construction lines keep theirs)`, linear('plain') && linear('open') && evenY('plain') && evenY('open') && kept({ ...after.plain, baseWidth: 0 }, { ...before.plain, baseWidth: 0 }) && Math.abs(after.plain.baseWidth / before.plain.baseWidth - factor) < 1e-6 && kept(after.open, before.open), `factor ${factor} centre ${centre}`)
           check(`${label}: the even scale keeps the box centred vertically`, Math.abs(centre - (Math.min(...ys) + Math.max(...ys)) / 2) < 0.005, `centre ${centre} ink ${Math.min(...ys)}..${Math.max(...ys)} layoutY ${layoutY}`)
         }
         check(`${label} ${mode}: layer, colour and width of the construction stroke are kept`, after.open.layerId === 'open' && after.open.construction === true && after.open.color === '#9aa3b0' && after.open.baseWidth === 2)

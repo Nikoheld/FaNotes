@@ -305,3 +305,22 @@ export const resizeInkStamp = <T extends StampLike>(stroke: T, scaleX: number, s
   }
   return next
 }
+
+/**
+ * The factors a resize of these strokes may use so that no stamp hits its own size limit: the box then shows exactly
+ * what the figures do (a stamp that stops growing while the box grows would snap back on release). Plain ink has no limit.
+ */
+export const stampFactorRange = (strokes: readonly StampLike[], indexes: readonly number[]): { min: number; max: number } => {
+  let min = 0
+  let max = Number.POSITIVE_INFINITY
+  for (const index of indexes) {
+    const stroke = strokes[index]
+    if (!stroke || !isStampStroke(stroke)) continue
+    const size = stroke.baseWidth
+    if (typeof size !== 'number' || !(size > 0)) continue
+    const limit = stroke.figureId || isGraphStamp(stroke) ? MAX_FIGURE_SIZE : MAX_SYMBOL_SIZE
+    max = Math.min(max, Math.max(1, limit / size))
+    min = Math.max(min, Math.min(1, Math.min(MIN_STAMP_SIZE, size) / size))
+  }
+  return { min, max }
+}

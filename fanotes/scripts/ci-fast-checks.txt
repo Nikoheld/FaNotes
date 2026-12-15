@@ -126,6 +126,7 @@ check-scribble-erase.mjs
 check-scroll-bound-to-text.mjs
 check-scroll-text.mjs
 check-select-lasso.mjs
+check-lasso-turn-logic.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
 check-serial-queue.mjs
