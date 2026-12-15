@@ -613,6 +613,8 @@ const centreGliding = new WeakSet<HTMLElement>()
 
 export const centrePageInViewportIfFits = (scroller: HTMLElement | null, sheet: HTMLElement | null) => {
   if (!scroller || centreGliding.has(scroller)) return false
+  // A zoom, a view reset or a sheet that no longer fits where it was: centre it again.
+  scroller.removeAttribute(PAPER_KEPT_IN_PLACE_ATTR)
   const next = centredScrollLeftInViewport(scroller, sheet)
   if (next === null) return false
   scroller.scrollLeft = next
@@ -626,6 +628,30 @@ export const centrePageInViewportIfFits = (scroller: HTMLElement | null, sheet: 
 export const PAPER_CENTRED_ATTR = 'data-page-centred'
 
 /**
+ * Set on the scroller when the held sheet grew while a pointer was down on it (a stroke, a compass arc or a picture
+ * drag crossed the edge). The grow pans the camera so that everything on the sheet stays where it is on screen;
+ * centring the wider sheet again moved it, with the ink already drawn, by half the new width while the pen kept
+ * going, so the stroke bent or broke. The sheet keeps its place (no jump on the lift either) until a zoom or a view
+ * reset centres it, or until it is no longer fully inside the window.
+ */
+export const PAPER_KEPT_IN_PLACE_ATTR = 'data-page-kept-in-place'
+
+/**
+ * Whether the centre hold leaves a held sheet where it is. `grewUnderPointer` is a sheet wider on screen than at the
+ * last hold while a pointer is down; `kept` is the attribute from an earlier such grow. While the pointer is down it
+ * never moves; after the lift it stays as long as it is fully inside the window.
+ */
+export const paperCentreHoldKeepsPlace = (
+  state: { kept: boolean; grewUnderPointer: boolean; pointerHeld: boolean },
+  page: { left: number; right: number },
+  view: { left: number; right: number },
+) => {
+  if (!state.kept && !state.grewUnderPointer) return false
+  if (state.pointerHeld) return true
+  return page.left >= view.left - 0.5 && page.right <= view.right + 0.5
+}
+
+/**
  * Re-centring a sheet after a sideways pan showed one frame off centre and the
  * next one back, so the page jittered under the fingers. While the sheet is
  * held the scroller takes no sideways pan at all: the attribute turns the
@@ -633,14 +659,29 @@ export const PAPER_CENTRED_ATTR = 'data-page-centred'
  * scroll offset themselves, ask `paperSidewaysPanHeld`. `centres` is false
  * for a sheet that is never re-centred (a typed note at 100%).
  */
-export const syncPaperCentreHold = (scroller: HTMLElement, sheet: HTMLElement | null, centres: boolean) => {
-  const width = centres ? pageBoxToCentre(scroller, sheet)?.getBoundingClientRect().width ?? 0 : 0
+export const syncPaperCentreHold = (scroller: HTMLElement, sheet: HTMLElement | null, centres: boolean, pointerHeld = false) => {
+  const box = centres ? pageBoxToCentre(scroller, sheet)?.getBoundingClientRect() ?? null : null
+  const width = box?.width ?? 0
   const held = width > 0 && scroller.clientWidth > 0 && width <= scroller.clientWidth + 1
   if (!held) {
     scroller.removeAttribute(PAPER_CENTRED_ATTR)
+    scroller.removeAttribute(PAPER_KEPT_IN_PLACE_ATTR)
     return false
   }
+  const heldBefore = Number(scroller.getAttribute(PAPER_CENTRED_ATTR) ?? 0)
   scroller.setAttribute(PAPER_CENTRED_ATTR, String(width))
+  if (box) {
+    const view = scroller.getBoundingClientRect()
+    const keep = paperCentreHoldKeepsPlace({
+      kept: scroller.getAttribute(PAPER_KEPT_IN_PLACE_ATTR) != null,
+      grewUnderPointer: pointerHeld && heldBefore > 0 && width > heldBefore + 0.5,
+      pointerHeld,
+    }, { left: box.left, right: box.left + width }, { left: view.left, right: view.left + scroller.clientWidth })
+    if (keep) {
+      scroller.setAttribute(PAPER_KEPT_IN_PLACE_ATTR, '')
+      return true
+    }
+  }
   // Nothing else can move it sideways now, so it must not stay off centre.
   centrePageInViewportIfFits(scroller, sheet)
   return true

@@ -197,6 +197,7 @@ check-ink-note-switch.mjs
 check-ink-fill-tools.mjs
 check-ink-fill.mjs
 check-pdf-camera.mjs
+check-sheet-grow-centre-hold.mjs
 check-famd.cjs
 check-famd-v2.cjs
 check-famd-open.cjs

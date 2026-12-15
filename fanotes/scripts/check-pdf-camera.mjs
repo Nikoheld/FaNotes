@@ -128,7 +128,7 @@ const pdfView = readFileSync(join(here, '../src/components/PdfNoteView.tsx'), 'u
 const paperViewSource = readFileSync(join(here, '../src/lib/paperView.ts'), 'utf8')
 const paperViewUi = readFileSync(join(here, '../src/components/PaperView.tsx'), 'utf8')
 assert.match(paperViewSource, /PDF_PAGE_COLUMN_SELECTOR/, 'zoom centres the PDF page column, not the wide plane')
-assert.match(paperViewUi, /syncPaperCentreHold\(scroller, plane, true\)/, 'a scroll while the sheet fits the window keeps it centred')
+assert.match(paperViewUi, /syncPaperCentreHold\(scroller, plane, true, pointerHeld\)/, 'a scroll while the sheet fits the window keeps it centred')
 assert.match(paperViewUi, /if \(!sidewaysHeld\(\)\) root\.scrollLeft -= dx/u, 'two fingers do not pan a held sheet sideways')
 assert.match(paperViewUi, /if \(!sidewaysHeld\(\)\) root\.scrollLeft = left - step\.dx/u, 'nor does the coast after them')
 assert.match(readFileSync(join(here, '../src/components/DrawingBoard.tsx'), 'utf8'), /if \(dx && !paperSidewaysPanHeld\(scroller\)\) scroller\.scrollLeft -= dx/u, 'nor one finger in pen mode')

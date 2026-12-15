@@ -509,7 +509,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       // and a PDF page narrower than the window, still get one clamp per frame.
       if (!sheetRecentres()) return
       clampPaperScrollerToZoomedSheet(scroller, plane)
-      syncPaperCentreHold(scroller, plane, true)
+      syncPaperCentreHold(scroller, plane, true, pointerHeld)
     }
     const sheetRecentres = () => (
       Math.abs(viewRef.current.zoom - 1) >= 0.001 || scroller.classList.contains('is-pdf-note')
@@ -526,7 +526,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         if (zoomGestureActiveRef.current || gesturePlane?.classList.contains('is-zoom-gesture')) return
         const page = scroller.querySelector<HTMLElement>(PDF_PAGE_COLUMN_SELECTOR)
         if (page) centreHoldObserver?.observe(page)
-        syncPaperCentreHold(scroller, gesturePlane ?? scroller.querySelector<HTMLElement>('.unified-paper'), sheetRecentres())
+        syncPaperCentreHold(scroller, gesturePlane ?? scroller.querySelector<HTMLElement>('.unified-paper'), sheetRecentres(), pointerHeld)
       })
     }
     const clampScroll = () => {
