@@ -121,6 +121,9 @@ jobs:
       - name: Strokes from another device never touch the pen, undo or redo
         if: matrix.part == 'open'
         run: npm run check:ink-history-external
+      - name: A section resize or layer change still undoes after strokes arrive
+        if: matrix.part == 'open'
+        run: npm run check:ink-arrival-steps
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
         run: npm run check:ink-big-save

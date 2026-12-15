@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
-const { planExternalInk, strokeFingerprint } = await server.ssrLoadModule('/src/lib/inkExternalReload.ts')
+const { planExternalInk, strokeFingerprint, arrivedStrokeScale, boardEditedSince } = await server.ssrLoadModule('/src/lib/inkExternalReload.ts')
 
 const stroke = (id, seed, count = 40) => ({ id, color: '#112233', baseWidth: 3, points: Array.from({ length: count }, (_, k) => ({ x: (seed + k * 0.002) % 1, y: 0.1 + k * 0.001, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
 const page = (strokes, extra = {}) => ({ schemaVersion: 1, title: 'T', sourceWidth: 900, sourceHeight: 1273, updatedAt: 'a', strokes, ...extra })
@@ -55,20 +55,52 @@ assert.equal(planExternalInk(plain(base), plain(plus, { updatedAt: 'b', searchTr
 assert.equal(planExternalInk(plain(base), plain([...base, stroke('big', 0.1, 40_000)])).kind, 'replace', 'a very big addition is left to the full load')
 assert.equal(planExternalInk(plain(base), plain([...base, { color: '#000', points: [] }])).kind, 'append', 'a new stroke needs no id')
 
-// After this board's own save the file holds the page with a whole-pixel box and the strokes rescaled by it: tolerant compare.
-const rounded = base.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p, x: p.x * 1.0000056, y: p.y * 1.0000056 })) }))
+// After this board's own save the file holds the page with a whole-pixel box and the strokes rescaled by the ratio of the boxes.
+const ratio = 1 + 3e-6
+const rescaled = (list, fn = (p) => p) => list.map((s) => ({ ...s, points: s.points.map((p) => fn({ ...p, x: p.x * ratio })) }))
 const savedPage = (list) => ({ page: page(list, { sourceWidth: 899.99 }) })
-assert.equal(planExternalInk(savedPage(base), plain([...rounded, stroke('n1', 0.5)]), undefined, true).kind, 'append', 'rounding after a save is the same page')
-assert.equal(planExternalInk(savedPage(base), plain([...rounded, stroke('n1', 0.5)])).kind, 'replace', 'exact compare refuses it (the base is a file read)')
-const shifted = base.map((s, i) => i === 7 ? { ...s, points: s.points.map((p) => ({ ...p, x: p.x + 0.002 })) } : s)
-assert.equal(planExternalInk(savedPage(base), plain([...shifted, stroke("n1", 0.5)]), undefined, true).kind, 'replace', 'a moved stroke is still a reload')
-assert.equal(planExternalInk(savedPage(base), plain([...base.map((s, i) => i === 3 ? { ...s, color: '#ff0000' } : s), stroke('n1', 0.5)]), undefined, true).kind, 'replace', 'a recolored stroke is still a reload')
-assert.equal(planExternalInk(savedPage(base), { page: page([...rounded, stroke('n1', 0.5)], { sourceHeight: 1500 }) }, undefined, true).kind, 'replace', 'a taller page is still a reload')
+const tol = (prev, next) => planExternalInk(prev, next, undefined, true)
+assert.equal(tol(savedPage(base), plain([...rescaled(base), stroke('n1', 0.5)])).kind, 'append', 'a few millionths of the page after a save is the same page')
+assert.equal(planExternalInk(savedPage(base), plain([...rescaled(base), stroke('n1', 0.5)])).kind, 'replace', 'exact compare refuses it (the base is a file read)')
+// One pixel (1/900 of the page) is not rounding: a nudge by the other device is a reload, however small.
+const nudged = (index, dx, dy = 0) => rescaled(base, (p) => p).map((s, i) => i === index ? { ...s, points: s.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) } : s)
+assert.equal(tol(savedPage(base), plain([...nudged(7, 1 / 900), stroke('n1', 0.5)])).kind, 'replace', 'a 1 px nudge in x')
+assert.equal(tol(savedPage(base), plain([...nudged(7, 0, 1 / 1273), stroke('n1', 0.5)])).kind, 'replace', 'a 1 px nudge in y')
+assert.equal(tol(savedPage(base), plain([...nudged(7, 0.6 / 900), stroke('n1', 0.5)])).kind, 'replace', 'more than half a pixel is a nudge')
+assert.equal(tol(savedPage(base), plain([...nudged(7, 0.1 / 900), stroke('n1', 0.5)])).kind, 'append', 'a tenth of a pixel is what saving moves')
+assert.equal(tol(savedPage(base), plain([...rescaled(base).map((s, i) => i === 3 ? { ...s, color: '#ff0000' } : s), stroke('n1', 0.5)])).kind, 'replace', 'a recolored stroke is still a reload')
+assert.equal(tol(savedPage(base), plain([...rescaled(base).map((s, i) => i === 3 ? { ...s, baseWidth: 4 } : s), stroke('n1', 0.5)])).kind, 'replace', 'a wider stroke is still a reload')
+assert.equal(tol(savedPage(base), plain([...rescaled(base, (p) => ({ ...p, pressure: p.pressure + 0.01 })), stroke('n1', 0.5)])).kind, 'replace', 'pressure is compared too')
+assert.equal(tol(savedPage(base), { page: page([...rescaled(base), stroke('n1', 0.5)], { sourceHeight: 1500 }) }).kind, 'replace', 'a taller page is still a reload')
+assert.equal(tol(savedPage(base), { page: page([...rescaled(base), stroke('n1', 0.5)], { sourceWidth: 900 }) }).kind, 'append', 'a box a hundredth of a pixel apart is the same box')
+assert.equal(tol(savedPage(base), { page: page([...rescaled(base), stroke('n1', 0.5)], { sourceWidth: 901 }) }).kind, 'replace', 'a box a pixel apart is another box')
+
+// The scale of strokes that wait: the page was judged when the model was at 1, the sheet was measured (x1.2) and saved while it
+// waited; the save made the new base. The arrived strokes still come in the old frame and are scaled by what happened since.
+{
+  const planned = { x: 1, y: 1 } // base scale when the page was judged
+  const rescaled = { x: 1.2, y: 1.1 } // the model, scaled meanwhile
+  assert.deepEqual(arrivedStrokeScale(rescaled, planned), { x: 1.2, y: 1.1 }, 'taken in the frame the page was judged in')
+  // The old code reset its scale at the save echo to 1: the strokes were then added unscaled (a factor of 1).
+  assert.notDeepEqual({ x: 1, y: 1 }, arrivedStrokeScale(rescaled, planned), 'the reset would have lost the 1.2')
+  assert.deepEqual(arrivedStrokeScale({ x: 1.2, y: 1.1 }, { x: 1.2, y: 1.1 }), { x: 1, y: 1 }, 'a page made after the rescale needs none')
+}
+// Edited while the page waited: by content, not by number (an erase and a new stroke keep the count).
+{
+  const a = {}; const b = {}; const c = {}; const fresh = {}
+  assert.equal(boardEditedSince([a, b, c], [a, b, c]), false)
+  assert.equal(boardEditedSince([a, b, c], [a, b, fresh]), true, 'one erased, one drawn: the same number, not the same strokes')
+  assert.equal(boardEditedSince([a, b, c], [a, b]), true)
+  assert.equal(boardEditedSince([a, b, c], [a, b, c, fresh]), true)
+}
 
 // The board takes it (source guard): the plan decides, a refusal loads the page as before.
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
 assert.ok(board.includes('planExternalInk('), 'DrawingBoard uses the plan')
 assert.ok(board.includes('onExternalInkRefused'), 'DrawingBoard hands a refusal back')
+assert.ok(board.includes('arrivedStrokeScale(') && board.includes('boardEditedSince('), 'DrawingBoard scales by the change since the plan and decides unsaved by content')
+assert.ok(board.includes("refuse('pdf')") && board.includes("refuse('live')"), 'a PDF sheet and a live note load the page as a whole')
+assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef'), 'no scale reset at the save echo')
 await server.close()
 console.log('ink external reload: ok')

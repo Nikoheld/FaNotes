@@ -501,6 +501,7 @@
     "check:ink-beta8-fixes": "node scripts/check-ink-beta8-fixes.mjs",
     "check:open-ink-reload": "node scripts/check-open-ink-reload.mjs",
     "check:ink-history-external": "node scripts/check-ink-history-external.mjs",
+    "check:ink-arrival-steps": "node scripts/check-ink-arrival-steps-electron.mjs",
     "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
     "check:ink-board-math": "node scripts/check-ink-board-math.mjs",
     "check:board-lifecycle": "node scripts/check-board-lifecycle.mjs",

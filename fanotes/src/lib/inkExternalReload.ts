@@ -69,9 +69,9 @@ export const strokeFingerprint = (stroke: RawStroke, columns: RawColumns): strin
   return `${count}:${state.a >>> 0}:${state.b >>> 0}:${JSON.stringify(rest)}`
 }
 
-const pageFieldsOf = (page: Record<string, unknown>) => {
+const pageFieldsOf = (page: Record<string, unknown>, withoutBox = false) => {
   const rest: Record<string, unknown> = {}
-  for (const key of Object.keys(page)) if (!IGNORED_PAGE_FIELDS.has(key)) rest[key] = page[key]
+  for (const key of Object.keys(page)) if (!IGNORED_PAGE_FIELDS.has(key) && !(withoutBox && BOX_FIELDS.has(key))) rest[key] = page[key]
   return JSON.stringify(rest)
 }
 
@@ -94,10 +94,20 @@ const samplesOf = (stroke: RawStroke, columns: RawColumns): number[] | null => {
   return out
 }
 
-/** Equal up to what saving the page rounds (the page box is whole pixels, the strokes are rescaled by it): 1e-4 of the value. */
-const closeNumbers = (a: number, b: number) => (a !== a && b !== b) || Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(a), Math.abs(b))
+/**
+ * What saving a page rounds: the page box is whole pixels (at most half a pixel from what was measured) and the positions
+ * move with it. A position is the same within half a pixel, every other number within 2e-5
+ * of itself. A stroke another device moved by a pixel (about 1e-3 of the page) differs.
+ */
+/**
+ * Saving rounds the page to whole pixels, so a position can come back up to half a pixel from where the board has it (measured
+ * after the board's own save: up to about a tenth of a pixel). More than that is a change by the other device.
+ */
+const POSITION_TOLERANCE_PX = 0.5
+const VALUE_TOLERANCE = 2e-5
+const closeValue = (a: number, b: number) => (a !== a && b !== b) || Math.abs(a - b) <= VALUE_TOLERANCE * Math.max(Math.abs(a), Math.abs(b)) + 1e-12
 const closeJson = (a: unknown, b: unknown): boolean => {
-  if (typeof a === 'number' && typeof b === 'number') return closeNumbers(a, b)
+  if (typeof a === 'number' && typeof b === 'number') return closeValue(a, b)
   if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => closeJson(item, b[index]))
   if (a && b && typeof a === 'object' && typeof b === 'object') {
     const keys = Object.keys(a as object)
@@ -105,13 +115,36 @@ const closeJson = (a: unknown, b: unknown): boolean => {
   }
   return a === b
 }
-const closeStrokes = (old: RawStroke, now: RawStroke, oldColumns: RawColumns, nowColumns: RawColumns) => {
+/** How far a position may move in saving, as a part of the page per axis (half a pixel, see POSITION_TOLERANCE_PX). */
+type SaveScale = { limitX: number; limitY: number }
+const closeStrokes = (old: RawStroke, now: RawStroke, oldColumns: RawColumns, nowColumns: RawColumns, scale: SaveScale) => {
   const left = samplesOf(old, oldColumns)
   const right = samplesOf(now, nowColumns)
   if (!left || !right || left.length !== right.length) return false
-  for (let index = 0; index < left.length; index += 1) if (!closeNumbers(left[index], right[index])) return false
+  for (let index = 0; index < left.length; index += 1) {
+    const field = index % STRIDE
+    const a = left[index]
+    const b = right[index]
+    if (field <= 1) {
+      if (!(Math.abs(a - b) <= (field === 0 ? scale.limitX : scale.limitY))) return false
+    } else if (!closeValue(a, b)) return false
+  }
   const rest = (stroke: RawStroke) => { const copy: Record<string, unknown> = {}; for (const key of Object.keys(stroke)) if (key !== 'points' && key !== 'famdOpen' && key !== 'famdPts') copy[key] = stroke[key]; return copy }
   return closeJson(rest(old), rest(now))
+}
+const BOX_FIELDS = new Set(['sourceWidth', 'sourceHeight'])
+/**
+ * The page box of a saved page against the one the board measured: whole pixels, so at most half a pixel apart. Returns how
+ * far a position may move in saving, per axis.
+ */
+const saveScaleOf = (previous: Record<string, unknown>, next: Record<string, unknown>): SaveScale | null => {
+  const pw = previous.sourceWidth
+  const nw = next.sourceWidth
+  const ph = previous.sourceHeight
+  const nh = next.sourceHeight
+  if (typeof pw !== 'number' || typeof nw !== 'number' || typeof ph !== 'number' || typeof nh !== 'number' || !(pw > 0) || !(nw > 0) || !(ph > 0) || !(nh > 0)) return null
+  if (Math.abs(pw - nw) > 0.5 + 1e-6 || Math.abs(ph - nh) > 0.5 + 1e-6) return null
+  return { limitX: POSITION_TOLERANCE_PX / Math.min(pw, nw), limitY: POSITION_TOLERANCE_PX / Math.min(ph, nh) }
 }
 
 /**
@@ -129,14 +162,22 @@ export const planExternalInk = (
   const before = previous.page.strokes
   const after = next.page.strokes
   if (!Array.isArray(before) || !Array.isArray(after)) return { kind: 'replace', reason: 'no strokes' }
-  if (tolerant ? !closeJson(JSON.parse(pageFieldsOf(previous.page)), JSON.parse(pageFieldsOf(next.page))) : pageFieldsOf(previous.page) !== pageFieldsOf(next.page)) return { kind: 'replace', reason: 'page fields' }
+  let scale: SaveScale = { limitX: 0, limitY: 0 }
+  if (tolerant) {
+    const box = saveScaleOf(previous.page, next.page)
+    if (!box) return { kind: 'replace', reason: 'page box' }
+    scale = box
+    if (pageFieldsOf(previous.page, true) !== pageFieldsOf(next.page, true)) return { kind: 'replace', reason: 'page fields' }
+  } else if (pageFieldsOf(previous.page) !== pageFieldsOf(next.page)) {
+    return { kind: 'replace', reason: 'page fields' }
+  }
   if (after.length < before.length) return { kind: 'replace', reason: 'fewer strokes' }
   for (let index = 0; index < before.length; index += 1) {
     const old = before[index] as RawStroke
     const now = after[index] as RawStroke
     if (!old || !now || typeof old !== 'object' || typeof now !== 'object') return { kind: 'replace', reason: 'unreadable stroke' }
     if (tolerant) {
-      if (!closeStrokes(old, now, previous.columns, next.columns)) return { kind: 'replace', reason: `a stroke changed (${index} of ${before.length})` }
+      if (!closeStrokes(old, now, previous.columns, next.columns, scale)) return { kind: 'replace', reason: `a stroke changed (${index} of ${before.length})` }
       continue
     }
     const was = strokeFingerprint(old, previous.columns)
@@ -155,3 +196,14 @@ export const planExternalInk = (
   if (points > maxAddedPoints) return { kind: 'replace', reason: 'too many new points' }
   return add.length ? { kind: 'append', add, points } : { kind: 'same' }
 }
+
+/**
+ * The factor that takes strokes from the frame of the page they came in (the model was `base` scaled then) to the model
+ * now (`current`): both are running products of the scalings since the board loaded its page.
+ */
+export const arrivedStrokeScale = (current: { x: number; y: number }, base: { x: number; y: number }) => ({ x: current.x / base.x, y: current.y / base.y })
+
+/** True when the board's strokes are not the ones it had (drawn, erased, undone, replaced), whatever their number. */
+export const boardEditedSince = (snapshot: ReadonlyArray<unknown>, current: ReadonlyArray<unknown>) => (
+  current.length !== snapshot.length || current.some((stroke, index) => stroke !== snapshot[index])
+)

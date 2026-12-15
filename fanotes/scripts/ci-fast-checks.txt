@@ -232,3 +232,4 @@ check-brief-hints.mjs
 check-quick-access-held.mjs
 check-ink-external-reload.mjs
 check-typing-arrival.mjs
+check-ink-step-carry.mjs

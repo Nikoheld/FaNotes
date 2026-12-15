@@ -150,15 +150,15 @@ try {
     lane += 1
     const y = 400 + lane * 40
     await pen('mousePressed', startX, y)
-    for (let i = 1; i <= 12; i += 1) { await pen('mouseMoved', startX + i * 9, y + Math.sin(i / 2) * 12); await sleep(16) }
+    for (let i = 1; i <= 12; i += 1) { await pen('mouseMoved', startX + i * 9 + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
     if (during) await during()
     const end = Date.now() + hold
     let midDone = false
     for (let w = 0; Date.now() < end; w += 1) {
       if (mid && !midDone && Date.now() > end - hold / 2) { midDone = true; await mid() }
-      await pen('mouseMoved', startX + 108 + (w % 8), y + 12 + (w % 5)); await sleep(60)
+      await pen('mouseMoved', startX + 108 + (w % 2 ? 24 : -24), y + 12 + (w % 3) * 18); await sleep(60)
     }
-    for (let i = 13; i <= 20; i += 1) { await pen('mouseMoved', startX + i * 9, y + Math.sin(i / 2) * 12); await sleep(16) }
+    for (let i = 13; i <= 20; i += 1) { await pen('mouseMoved', startX + i * 9 + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
     await pen('mouseReleased', startX + 180, y)
   }
 
@@ -199,20 +199,14 @@ try {
 
   // ── 4. undo and redo only touch my strokes ──
   await page.locator('.lw-drawing-board canvas').first().hover({ position: { x: 5, y: 5 } }).catch(() => undefined)
+  // Exactly one press per step: a press that does nothing is a failure (the strokes of this check are scribbles, which the
+  // pen's hold-still tidy leaves alone; a tidied stroke has two undo steps by design).
   const step = async (key, expected, label) => {
-    let presses = 0
-    let ids = await boardIds()
-    // A key press that changes nothing is pressed again (up to 3 times) and said: undo or redo with nothing to do changes nothing either.
-    while (presses < 3 && !(sameSet(ids, expected) && presses > 0)) {
-      await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
-      await page.keyboard.press(key)
-      presses += 1
-      await sleep(1200)
-      ids = await boardIds()
-      if (!sameSet(ids, expected) && presses === 1) console.log(`${label}: after the first press ${ids.length} strokes, expected ${expected.length}`)
-      if (sameSet(ids, expected)) break
-    }
-    check(label, sameSet(ids, expected), `${ids.length} strokes, expected ${expected.length}, ${presses} press(es)`)
+    await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
+    await page.keyboard.press(key)
+    await sleep(1200)
+    const ids = await boardIds()
+    check(label, sameSet(ids, expected), `${ids.length} strokes, expected ${expected.length}, one press`)
   }
   await step('Control+z', all.filter((id) => id !== mine), 'undo takes back my stroke only; the arrived strokes stay')
   await step('Control+z', all.filter((id) => id !== mine && id !== S0), 'undo again goes to my previous step, the arrived strokes stay')
