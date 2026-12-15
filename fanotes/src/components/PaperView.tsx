@@ -24,6 +24,7 @@ import {
   keepPaperTextOnCameraMove,
   centrePageInViewportIfFits,
   PAPER_CENTRED_ATTR,
+  PAPER_KEPT_IN_PLACE_ATTR,
   paperSidewaysPanHeld,
   syncPaperCentreHold,
   clearPaperZoomGestureFrame,
@@ -903,6 +904,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       centreHoldObserver?.disconnect()
       if (centreHoldFrame) window.cancelAnimationFrame(centreHoldFrame)
       scroller.removeAttribute(PAPER_CENTRED_ATTR)
+      scroller.removeAttribute(PAPER_KEPT_IN_PLACE_ATTR)
       window.removeEventListener('pagehide', saveNow)
       scroller.removeEventListener('scroll', clampScroll)
       scroller.removeEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
