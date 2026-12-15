@@ -2538,6 +2538,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // The shared text is the truth now; this is not an undo step. The editor reports it like any change,
         // so the app's copy and the autosave follow.
         dispatchInPlace(view, { ...outsideUpdate(view.state, current, null, shared), annotations: Transaction.addToHistory.of(false) })
+        // Reported at once: the shared text is not typing. While it waited for the report, a recovered file with the same
+        // edit could arrive as outside text and be merged in a second time.
+        changeSchedulerRef.current?.flush()
       }
       view.dispatch({ effects: [compartments.history.reconfigure([]), compartments.live.reconfigure(liveEditorExtension(liveNote))] })
     })

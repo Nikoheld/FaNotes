@@ -64,15 +64,33 @@ export const withOpenEnd = (state: EditorState, base: string, unsent: ChangeSet 
 }
 
 /**
+ * True when the editor already holds `change` (of `base`): one of the edits since `base` replaced the text the change
+ * replaces (or wrote where it inserts), and what it wrote there begins or ends with what the change brings. The same edit
+ * can reach an open note twice: a live-shared note takes the shared text over (which has the edit) and a moment later the
+ * recovered file (which has it too) comes in as outside text. Merged as two edits, the sentence stood there twice
+ * (2026-12-15).
+ */
+const alreadyMade = (change: TextChange, typed: ChangeSet, doc: string): boolean => {
+  let made: string | null = null
+  typed.iterChanges((fromA, toA, fromB, toB) => { if (made === null && fromA <= change.from && toA >= change.to) made = doc.slice(fromB, toB) })
+  if (made === null) return false
+  const written: string = made
+  // An insertion counts only where the edit wrote text of its own.
+  if (!written && change.insert) return false
+  return written.startsWith(change.insert) || written.endsWith(change.insert)
+}
+
+/**
  * The transaction that brings `next` into the editor. `base` is the text the new one replaces: what the app last had
  * from this editor. What was typed since (`unsent`, changes of `base`) is kept in its place, and the outside changes go
- * around it.
+ * around it. An outside change the typed edits already made is not made a second time.
  */
 export const outsideUpdate = (state: EditorState, base: string, unsent: ChangeSet | null, next: string): { changes: ChangeSet; selection?: EditorSelection } => {
   const known = unsent ? unsent.length === base.length && unsent.newLength === state.doc.length : base.length === state.doc.length
   const from = known ? base : state.doc.toString()
   const typed = known ? unsent : null
-  const changes = textChanges(from, next)
+  const doc = typed ? state.doc.toString() : ''
+  const changes = typed && !typed.empty ? textChanges(from, next).filter((change) => !alreadyMade(change, typed, doc)) : textChanges(from, next)
   const isLines = (change: TextChange) => change.from === change.to && change.insert.endsWith('\n') && (change.from === 0 || from[change.from - 1] === '\n')
   // New lines go above what was typed at the start of a line, everything else goes behind what was typed at its place.
   const part = (list: TextChange[], first: boolean) => {
