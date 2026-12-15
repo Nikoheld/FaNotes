@@ -201,6 +201,7 @@ check-ink-fill.mjs
 check-ink-fill-corners.mjs
 check-laser-pointer.mjs
 check-pdf-camera.mjs
+check-sheet-grow-centre-hold.mjs
 check-famd.cjs
 check-famd-v2.cjs
 check-famd-open.cjs
