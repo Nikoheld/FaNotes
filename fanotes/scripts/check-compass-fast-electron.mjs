@@ -110,6 +110,11 @@ try {
   const radiusPx = ref.rx * sourceWidth
   check('the reference circle was drawn', circle.points.length > 100 && radiusPx > 20, JSON.stringify({ n: circle.points.length, radiusPx }))
 
+  // The pen turn below would draw this very circle again, which the app (rightly) refuses: take the reference back first.
+  await page.keyboard.press('Control+z')
+  for (let waited = 0; waited < 15_000 && (savedInk().strokes ?? []).length !== before; waited += 400) await sleep(400)
+  check('the reference circle is undone in one step', (savedInk().strokes ?? []).length === before, `${(savedInk().strokes ?? []).length}`)
+
   /** Distances off the circle (px), the largest chord sagitta between neighbours (px) and the signed sweep (degrees). */
   const measure = (stroke) => {
     const unit = stroke.points.map((p) => ({ u: (p.x - ref.cx) / ref.rx, v: (p.y - ref.cy) / ref.ry }))
@@ -139,9 +144,9 @@ try {
   // the drafting panel on the right; once down, the pointer is captured and may pass under both.
   // 1. Clockwise 280° in 16 samples (17.5° apart: a 2 px chord gap at r 35 mm), over the sheet's ±180° seam.
   await drag(around(120, 400, 16))
-  const fast = (await readStrokes(before + 2)).at(-1)
+  const fast = (await readStrokes(before + 1)).at(-1)
   const a = measure(fast)
-  check('a fast stroke on the compass is stored', (await readStrokes(before + 2)).length === before + 2, JSON.stringify(a))
+  check('a fast stroke on the compass is stored', (await readStrokes(before + 1)).length === before + 1, JSON.stringify(a))
   check('every stored point lies on the compass circle (< 0.25 px)', a.maxOffPx < 0.25, JSON.stringify(a))
   check('no chord between stored points leaves the circle by 0.5 px or more', a.maxSagittaPx < 0.5, JSON.stringify(a))
   check('the stroke runs the whole 280° clockwise, without turning back', Math.abs(a.sweepDeg - 280) < 3 && a.reversals === 0, JSON.stringify(a))
@@ -149,9 +154,9 @@ try {
 
   // 2. A whole turn and a bit, counter-clockwise, 20 samples 19° apart: over the seam and past the start.
   await drag(around(150, -230, 20))
-  const loop = (await readStrokes(before + 3)).at(-1)
+  const loop = (await readStrokes(before + 2)).at(-1)
   const b = measure(loop)
-  check('a fast full circle is stored', (await readStrokes(before + 3)).length === before + 3, JSON.stringify(b))
+  check('a fast full circle is stored', (await readStrokes(before + 2)).length === before + 2, JSON.stringify(b))
   check('every point of the full circle lies on the circle', b.maxOffPx < 0.25, JSON.stringify(b))
   check('the full circle has no chord gap of 0.5 px or more', b.maxSagittaPx < 0.5, JSON.stringify(b))
   // A turn past 94 % closes to one clean circle (360°), whichever way round it was drawn.
