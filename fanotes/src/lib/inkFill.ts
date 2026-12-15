@@ -8,9 +8,10 @@
  *    so a hand-drawn shape with a hairline opening still fills.
  * 2. Flood the free cells from the tap (4-connected). Touching the raster
  *    border means the area is open: nothing is filled.
- * 3. Grow the area back through non-ink cells into the gap band, then
- *    `tuckRadius` more cells under the ink, so no paper seam shows between
- *    the fill and its outline. Fills paint under the ink.
+ * 3. Claim the non-ink cells left in the gap band (all the way into a narrow
+ *    tip), then tuck up to `tuckRadius` cells under the ink, never past its
+ *    middle line, so no paper seam shows between the fill and its outline and
+ *    nothing shows beyond the outline. Fills paint under the ink.
  * 4. Trace every boundary (outer edge and holes) along cell edges, drop
  *    collinear corners, simplify, and join all rings into one point list
  *    with zero-width bridges. Paint it with the even-odd rule.
@@ -244,7 +245,7 @@ export const findEnclosedFill = (
   options: FillOptions = {},
 ): FillResult => {
   const gapRadius = Math.max(0, options.gapRadius ?? 3)
-  const tuckRadius = Math.max(0, options.tuckRadius ?? 1.5)
+  const tuckRadius = Math.max(0, options.tuckRadius ?? 2)
   const sx = Math.floor(seedX)
   const sy = Math.floor(seedY)
   if (sx < 0 || sy < 0 || sx >= width || sy >= height) return { kind: 'outside' }
@@ -256,9 +257,13 @@ export const findEnclosedFill = (
 
   let seed = sy * width + sx
   if (barrier[seed]) return { kind: 'on-ink' }
+  // A tap in a channel narrower than the gap band has no free cell around it: the flood then
+  // runs through every non-ink cell (no gap closing) and must stay inside.
+  let narrow = false
   if (wall[seed]) {
-    seed = nearestFree(wall, width, height, sx, sy, Math.ceil(gapRadius) + 2)
-    if (seed < 0) return { kind: 'on-ink' }
+    const near = nearestFree(wall, width, height, sx, sy, Math.ceil(gapRadius) + 2)
+    if (near < 0) narrow = true
+    else seed = near
   }
 
   // 2. Flood.
@@ -268,45 +273,75 @@ export const findEnclosedFill = (
   let tail = 0
   region[seed] = 1
   queue[tail++] = seed
+  const stop = narrow ? barrier : wall
   while (head < tail) {
     const i = queue[head++]
     const x = i % width
     const y = (i - x) / width
     if (x === 0 || y === 0 || x === width - 1 || y === height - 1) return { kind: 'open' }
-    const around = [i - 1, i + 1, i - width, i + width]
-    for (const n of around) {
-      if (region[n] || wall[n]) continue
-      region[n] = 1
-      queue[tail++] = n
-    }
+    if (!region[i - 1] && !stop[i - 1]) { region[i - 1] = 1; queue[tail++] = i - 1 }
+    if (!region[i + 1] && !stop[i + 1]) { region[i + 1] = 1; queue[tail++] = i + 1 }
+    if (!region[i - width] && !stop[i - width]) { region[i - width] = 1; queue[tail++] = i - width }
+    if (!region[i + width] && !stop[i + width]) { region[i + width] = 1; queue[tail++] = i + width }
   }
 
-  // 3a. Grow through the gap band (non-ink cells only).
+  // 3a. Claim the non-ink cells the flood could not enter: the band next to the ink, down to the
+  // tip of a narrow wedge. Cells inside the area and cells of every other free region spread in
+  // lock step, each through non-ink cells only. A cell goes to whoever reaches it first (ties to
+  // the others), so a small gap lets the fill slip only about half way through it.
   const grown = region
-  const reach = new Int32Array(size).fill(-1)
+  const owner = new Uint8Array(size) // 1 = this fill, 2 = anything else free
   head = 0
   tail = 0
-  for (let i = 0; i < size; i += 1) if (region[i]) { reach[i] = 0; queue[tail++] = i }
-  const bandSteps = Math.ceil(gapRadius) + 1
+  // Other free regions block the spread, except tiny ones: those are pockets at a sharp corner
+  // beyond a narrow neck and belong to this fill (the spread below reaches them).
+  const minOther = Math.PI * (gapRadius * 1.5) ** 2
+  const part = new Int32Array(size)
+  const stack = new Int32Array(size)
+  for (let i0 = 0; i0 < size; i0 += 1) {
+    if (wall[i0] || region[i0] || part[i0]) continue
+    let count = 0
+    let edge = false
+    let top = 0
+    part[i0] = 1
+    stack[top++] = i0
+    const first = tail
+    while (top) {
+      const j = stack[--top]
+      queue[tail++] = j
+      count += 1
+      const x = j % width
+      const y = (j - x) / width
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) edge = true
+      if (x > 0 && !part[j - 1] && !wall[j - 1] && !region[j - 1]) { part[j - 1] = 1; stack[top++] = j - 1 }
+      if (x < width - 1 && !part[j + 1] && !wall[j + 1] && !region[j + 1]) { part[j + 1] = 1; stack[top++] = j + 1 }
+      if (y > 0 && !part[j - width] && !wall[j - width] && !region[j - width]) { part[j - width] = 1; stack[top++] = j - width }
+      if (y < height - 1 && !part[j + width] && !wall[j + width] && !region[j + width]) { part[j + width] = 1; stack[top++] = j + width }
+    }
+    if (count < minOther && !edge) tail = first
+    else for (let k = first; k < tail; k += 1) owner[queue[k]] = 2
+  }
+  for (let i = 0; i < size; i += 1) if (region[i]) { owner[i] = 1; queue[tail++] = i }
   while (head < tail) {
     const i = queue[head++]
-    if (reach[i] >= bandSteps) continue
     const x = i % width
-    const around = [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]
-    for (const n of around) {
-      if (n < 0 || n >= size || reach[n] !== -1 || barrier[n]) continue
-      reach[n] = reach[i] + 1
-      grown[n] = 1
-      queue[tail++] = n
-    }
+    const label = owner[i]
+    if (x > 0 && !owner[i - 1] && !barrier[i - 1]) { owner[i - 1] = label; if (label === 1) grown[i - 1] = 1; queue[tail++] = i - 1 }
+    if (x < width - 1 && !owner[i + 1] && !barrier[i + 1]) { owner[i + 1] = label; if (label === 1) grown[i + 1] = 1; queue[tail++] = i + 1 }
+    if (i >= width && !owner[i - width] && !barrier[i - width]) { owner[i - width] = label; if (label === 1) grown[i - width] = 1; queue[tail++] = i - width }
+    if (i + width < size && !owner[i + width] && !barrier[i + width]) { owner[i + width] = label; if (label === 1) grown[i + width] = 1; queue[tail++] = i + width }
   }
-  // 3b. Tuck under the ink edge.
+  // 3b. Tuck under the ink, but only up to its middle line: the cell must be nearer to this
+  // fill than to any non-ink cell outside it, so a thin border never shows fill beyond its edge.
   let final = grown
   if (tuckRadius > 0) {
     const toArea = chamferDistance(grown, width, height)
+    const elsewhere = new Uint8Array(size)
+    for (let i = 0; i < size; i += 1) elsewhere[i] = !barrier[i] && !grown[i] ? 1 : 0
+    const toElsewhere = chamferDistance(elsewhere, width, height)
     const tuckLimit = Math.round(tuckRadius * 3)
     final = new Uint8Array(size)
-    for (let i = 0; i < size; i += 1) final[i] = toArea[i] <= tuckLimit ? 1 : 0
+    for (let i = 0; i < size; i += 1) final[i] = grown[i] || (toArea[i] <= tuckLimit && toArea[i] < toElsewhere[i]) ? 1 : 0
   }
 
   let area = 0

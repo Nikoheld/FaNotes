@@ -1,4 +1,4 @@
-// Fill insertion order, raster window math, fill paint rule, midpoint snapping, palette migration, laser trail.
+// Fill insertion order, raster window math, fill paint rule, midpoint snapping, palette migration.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
@@ -9,7 +9,6 @@ try {
   const insert = await server.ssrLoadModule('/src/lib/inkFillInsert.ts')
   const mid = await server.ssrLoadModule('/src/lib/inkMidpoint.ts')
   const palette = await server.ssrLoadModule('/src/lib/inkPalette.ts')
-  const laser = await server.ssrLoadModule('/src/lib/laserPointer.ts')
   const paint = await server.ssrLoadModule('/src/lib/inkStrokePaint.ts')
 
   const box = (x0, y0, x1, y1, extra = {}) => ({ points: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], ...extra })
@@ -123,11 +122,7 @@ try {
   assert.equal(palette.ART_COLOR_CHOICES.length, 14)
   assert.equal(palette.QUICK_ART_COLOR_CHOICES[0], '#ffd000')
 
-  // Laser trail lasts longer.
-  assert.equal(laser.LASER_TRAIL_MS, 1200)
-  let samples = []
-  for (let i = 0; i < 400; i += 1) samples = laser.pushLaserSample(samples, { x: i * 5, y: 0, t: i })
-  assert.equal(samples.length, 180)
+  // The laser pointer has its own check (check-laser-pointer.mjs).
 
   console.log('ink-fill-tools ok')
 } finally {

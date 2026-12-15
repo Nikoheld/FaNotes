@@ -28,6 +28,7 @@ check-crypto-tools.mjs
 check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
+check-compass-snap.mjs
 check-drafting-tools.mjs
 check-drawing-mode.cjs
 check-editor-find.mjs
@@ -197,6 +198,8 @@ check-remote-support-ui.mjs
 check-ink-note-switch.mjs
 check-ink-fill-tools.mjs
 check-ink-fill.mjs
+check-ink-fill-corners.mjs
+check-laser-pointer.mjs
 check-pdf-camera.mjs
 check-famd.cjs
 check-famd-v2.cjs

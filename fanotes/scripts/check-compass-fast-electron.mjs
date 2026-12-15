@@ -81,14 +81,14 @@ try {
 
   await page.locator('.lw-ink-more button').first().click()
   await page.getByRole('menuitem', { name: 'Zirkel' }).first().click()
-  await page.waitForSelector('.lw-compass-needle-dot', { timeout: 10_000 })
+  await page.waitForSelector('.lw-compass-needle-ring', { timeout: 10_000 })
   await sleep(600)
   const centreOf = (selector) => page.evaluate((sel) => {
     const r = document.querySelector(sel).getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
   }, selector)
-  const needle = await centreOf('.lw-compass-needle-dot')
-  const lead = await centreOf('.lw-compass-lead-dot')
+  const needle = await centreOf('.lw-compass-needle-ring')
+  const lead = await centreOf('.lw-compass-lead-ring')
   const screenRadius = Math.hypot(lead.x - needle.x, lead.y - needle.y)
   const pencilAngle = Math.atan2(lead.y - needle.y, lead.x - needle.x)
   check('the compass is on the page with a usable radius', screenRadius > 60, `${screenRadius}`)
@@ -109,6 +109,12 @@ try {
   // Radius in source pixels (sheet x is a share of the source width).
   const radiusPx = ref.rx * sourceWidth
   check('the reference circle was drawn', circle.points.length > 100 && radiusPx > 20, JSON.stringify({ n: circle.points.length, radiusPx }))
+
+  // The pen turn below would draw this very circle again, which the app (rightly) refuses: take the reference back first.
+  await page.locator('.lw-tablet-canvas-live').first().focus().catch(() => {})
+  await page.keyboard.press('Control+z')
+  for (let waited = 0; waited < 15_000 && (savedInk().strokes ?? []).length !== before; waited += 400) await sleep(400)
+  check('the reference circle is undone in one step', (savedInk().strokes ?? []).length === before, `${(savedInk().strokes ?? []).length}`)
 
   /** Distances off the circle (px), the largest chord sagitta between neighbours (px) and the signed sweep (degrees). */
   const measure = (stroke) => {
@@ -139,9 +145,9 @@ try {
   // the drafting panel on the right; once down, the pointer is captured and may pass under both.
   // 1. Clockwise 280° in 16 samples (17.5° apart: a 2 px chord gap at r 35 mm), over the sheet's ±180° seam.
   await drag(around(120, 400, 16))
-  const fast = (await readStrokes(before + 2)).at(-1)
+  const fast = (await readStrokes(before + 1)).at(-1)
   const a = measure(fast)
-  check('a fast stroke on the compass is stored', (await readStrokes(before + 2)).length === before + 2, JSON.stringify(a))
+  check('a fast stroke on the compass is stored', (await readStrokes(before + 1)).length === before + 1, JSON.stringify(a))
   check('every stored point lies on the compass circle (< 0.25 px)', a.maxOffPx < 0.25, JSON.stringify(a))
   check('no chord between stored points leaves the circle by 0.5 px or more', a.maxSagittaPx < 0.5, JSON.stringify(a))
   check('the stroke runs the whole 280° clockwise, without turning back', Math.abs(a.sweepDeg - 280) < 3 && a.reversals === 0, JSON.stringify(a))
@@ -149,12 +155,13 @@ try {
 
   // 2. A whole turn and a bit, counter-clockwise, 20 samples 19° apart: over the seam and past the start.
   await drag(around(150, -230, 20))
-  const loop = (await readStrokes(before + 3)).at(-1)
+  const loop = (await readStrokes(before + 2)).at(-1)
   const b = measure(loop)
-  check('a fast full circle is stored', (await readStrokes(before + 3)).length === before + 3, JSON.stringify(b))
+  check('a fast full circle is stored', (await readStrokes(before + 2)).length === before + 2, JSON.stringify(b))
   check('every point of the full circle lies on the circle', b.maxOffPx < 0.25, JSON.stringify(b))
   check('the full circle has no chord gap of 0.5 px or more', b.maxSagittaPx < 0.5, JSON.stringify(b))
-  check('the full circle turns 380° counter-clockwise', Math.abs(b.sweepDeg + 380) < 3 && b.reversals === 0, JSON.stringify(b))
+  // A turn past 94 % closes to one clean circle (360°), whichever way round it was drawn.
+  check('the full circle closes to one turn without turning back', Math.abs(Math.abs(b.sweepDeg) - 360) < 3 && b.reversals === 0, JSON.stringify(b))
   await shot('02-fast-circle')
   console.log(JSON.stringify({ radiusPx, arc: a, circle: b }))
 } finally {
