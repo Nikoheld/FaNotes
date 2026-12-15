@@ -9,6 +9,7 @@
   "desktopName": "fanotes.desktop",
   "main": "electron/main.cjs",
   "scripts": {
+    "check:sync-realistic-stalls": "node scripts/check-sync-realistic-stalls.mjs",
     "postinstall": "node scripts/ensure-electron.cjs",
     "check:electron-install": "node scripts/check-ensure-electron.cjs",
     "check:linux-qa-platform": "node scripts/check-linux-qa-platform.cjs",
