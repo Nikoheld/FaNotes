@@ -1,5 +1,21 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.1
+
+- Text you type while another device changes the same note is no longer lost: both edits are merged, and the note stays editable. (#2043)
+- A live-shared note whose changes could not be saved at closing no longer gets the restored text twice at the next start. (#2042)
+- Writing near the left or right edge of the sheet at a low zoom no longer bends or breaks the stroke when the sheet grows; the sheet stays where it is under the pen. (#2044)
+- The Fill tool now reaches every corner under the border, and the Laser pointer is smoother, glows, keeps what you drew until you pause, and comes in four colours. (#2036)
+- The compass now snaps its needle to ink points and crossings, takes distances between two points as radius, draws a whole circle with one tap and arcs exactly where the pen touches. (#2039)
+- Long sessions: a closed handwriting page no longer stays in memory, and big pages save a smaller undo history. (#2038)
+- The lasso rotate handle has detents at 0, 45, 90 and so on, whole-degree steps, a live angle readout, a typed angle and arrow keys; the selection bar keeps one size at every zoom; scaling keeps the opposite corner in place and the pen width follows. (#2040)
+- Held straight lines snap to horizontal/vertical up to about 9 degrees and sit exactly where the pen touched; holding the pen at the end of any stroke now tidies it into straight lines and smooth curves; handwriting improvement has a new level "Stark". (#2037)
+- On Arch Linux with Hyprland, FaNotes now starts natively on Wayland when no pen is detected (sharp at any scale, fits half and quarter tiles) and returns to X11 by itself if that fails; Settings > Anzeigesystem lets you choose. (#2035)
+- Short hints like "nothing to undo" now vanish after a second, the sidebar no longer moves by itself, and pen widths start at 1. (#2033)
+- Markdown files (.md, .markdown) can now be opened with FaNotes from the file manager and are edited where they are, without copying them into the vault. (#2032)
+- Kanti+: TAM intranet works, two schools in one view, promotion by school (#2034)
+- Kanti+: far fewer wake-ups in the background, and a push shows its notice first (#2031)
+
 ## 2026.12.1
 
 - Neues Notizformat .fanote: eine Datei pro Notiz, automatisch umgewandelt, mit Backup und Rückgängig
