@@ -94,7 +94,7 @@ class TamClient(private val transport: TamTransport, private val pace: () -> Uni
             if (requests > 0) pace()
             requests += 1
             return runCatching { transport.exchange(TamRequest(method, url, form, headers)) }
-                .onFailure { trace("tam failed error=${it.javaClass.simpleName}") }
+                .onFailure { trace("tam failed error=${it.javaClass.simpleName}${tamErrorHint(it)}") }
                 .getOrNull()
         }
         /** The body of an ajax answer; null when the read failed. A signed-out answer ends the whole read. */
@@ -319,6 +319,12 @@ class TamClient(private val transport: TamTransport, private val pace: () -> Uni
 }
 
 /** OkHttp with the connection's own cookie jar (its WebView profile); the cookies of every hop go back into it. */
+/** A short reason for the log when it is plain words (never an address, an id or a value). */
+internal fun tamErrorHint(error: Throwable): String {
+    val text = error.message.orEmpty().trim().take(80)
+    return if (text.isNotEmpty() && Regex("""[A-Za-z ,.'-]+""").matches(text)) " reason=${text.replace(' ', '_')}" else ""
+}
+
 class OkHttpTamTransport(private val slot: String) : TamTransport {
     private val store = object : TamCookieStore {
         private val cookies get() = SchoolCookies.manager(slot)
