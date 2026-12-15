@@ -5814,7 +5814,7 @@ function registerIpcHandlers() {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
             const guardOf = expect && existing ? expect : null
-            written = content.length >= FAMD_ASYNC_CHARS || (existingMd?.length ?? 0) >= FAMD_ASYNC_CHARS
+            written = content.length >= FAMD_ASYNC_CHARS
               ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
               : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
           }
