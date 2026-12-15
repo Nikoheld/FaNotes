@@ -132,6 +132,10 @@ const measureInPage = async (page, beforePng, afterPng, clip, pathPoints, gapPoi
       const x = p.x + (q.x - p.x) * (s / len)
       const y = p.y + (q.y - p.y) * (s / len)
       if (walked < 3) continue
+      // Where something dark was there before (the note's title, older ink), new ink cannot be told apart: skip.
+      const px = Math.floor((x - clip.x) * scale)
+      const py = Math.floor((y - clip.y) * scale)
+      if (px >= 0 && py >= 0 && px < a.width && py < a.height && old[py * a.width + px]) continue
       gap = Math.max(gap, nearestInk(x, y))
     }
   }
