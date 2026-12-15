@@ -136,7 +136,7 @@ import type {
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
-import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_PAINT_POINTS, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
+import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
 import { followLineSample, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
@@ -3659,8 +3659,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       && committedPlan
       && shownRows.drawing === shownDrawing
       && !inkHydratingRef.current
-      // A page still opening has no picture to keep: its first paint is sliced like any other heavy one.
-      && inkReadyRef.current
       && !activeStrokeRef.current
       && !inkRowsCoverVisible(shownRows, visibleRows, layoutHeight)
       && inkRowsCoverVisible(committedPlan, visibleRows, layoutHeight),
@@ -4306,7 +4304,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       undoRef.current = history.undo
       redoRef.current = history.redo
       // The board's first page: painted whole before the note's first frame.
-      if (loadedDrawingIdRef.current === undefined && inkPageIsHeavy(strokes) && strokes.reduce((total, stroke) => total + stroke.points.length, 0) <= INK_OPEN_ONE_PASS_PAINT_POINTS) openPaintRef.current = true
+      if (loadedDrawingIdRef.current === undefined && inkPageIsHeavy(strokes)) openPaintRef.current = true
       inkHydratingRef.current = false
       inkLoadFailedRef.current = false
       if (!inkPageIsHeavy(strokes)) markInkReadyRef.current()

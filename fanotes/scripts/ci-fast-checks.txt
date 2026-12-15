@@ -230,8 +230,5 @@ check-tidy-stroke.mjs
 check-pen-width-scale.mjs
 check-brief-hints.mjs
 check-quick-access-held.mjs
-<<<<<<< HEAD
 check-ink-external-reload.mjs
-=======
 check-typing-arrival.mjs
->>>>>>> origin/main
