@@ -1,19 +1,41 @@
 // Turning an ink selection with the rotate handle: which angle the pen's position means.
 // Angles are degrees clockwise on screen, counted from the orientation the selection had when it was first turned
 // (0 puts it back exactly). The pointer's angle is followed without wrapping, so a turn can pass 180 degrees.
-// Detents catch the angle: strong ones at every 45 degrees, weak ones at the other multiples of 15. A caught angle is
-// held until the pen leaves a wider zone (hysteresis), so a tremble does not shake it loose. Alt gives whole degrees
+// Detents sit at every multiple of 15 degrees (the ones at 45, 90, ... are "strong", only for the look). The user's
+// "Einrasten beim Drehen" setting (turnSnapDegrees) is how far the pen may be from a detent and still be held there: one
+// zone for catching and letting go, the same for every detent. 0 (Aus) means no detents. Alt gives whole degrees
 // without detents; Shift gives plain 15 degree steps. Whole degrees always.
 
 export type TurnMode = 'detents' | 'steps' | 'free'
 
 export type TurnDetent = 'strong' | 'weak' | null
 
-/** How close (degrees) the pen has to come to catch a detent, and how far it has to go to let it go. */
-export const TURN_CAPTURE = { strong: 3, weak: 1 } as const
-export const TURN_RELEASE = { strong: 6, weak: 2.5 } as const
+/** The choices of the "Einrasten beim Drehen" setting, in degrees (0 = Aus). */
+export const TURN_SNAP_CHOICES = [0, 1, 3, 6] as const
 
-const kindOf = (angle: number): Exclude<TurnDetent, null> => (Math.abs(((angle % 45) + 45) % 45) < 1e-9 ? 'strong' : 'weak')
+export type TurnSnapDegrees = (typeof TURN_SNAP_CHOICES)[number]
+
+/** Default: the angle shows exactly 0 only while the pen is within 1 degree of it. */
+export const DEFAULT_TURN_SNAP: TurnSnapDegrees = 1
+
+/** A stored setting value as a known choice; anything else gives the default. */
+export const normalizeTurnSnap = (value: unknown): TurnSnapDegrees =>
+  (TURN_SNAP_CHOICES as readonly unknown[]).includes(value) ? value as TurnSnapDegrees : DEFAULT_TURN_SNAP
+
+/** Strong detents at every 45 degrees, weak ones at the other multiples of 15 (the hold zone is the same for both). */
+export const turnDetentKind = (angle: number): Exclude<TurnDetent, null> => (Math.abs(((angle % 45) + 45) % 45) < 1e-9 ? 'strong' : 'weak')
+
+/**
+ * The detent (a multiple of 15) that holds a pen at `raw` degrees with a hold zone of `snap` degrees, or null. `held` is
+ * the detent held on the previous move; it keeps holding while the pen is inside its zone.
+ */
+export const turnDetentAt = (raw: number, held: number | null, snap: number): number | null => {
+  const zone = normalizeTurnSnap(snap)
+  if (zone === 0 || !Number.isFinite(raw)) return null
+  if (held !== null && Math.abs(raw - held) <= zone) return held
+  const near = Math.round(raw / 15) * 15 || 0
+  return Math.abs(raw - near) <= zone ? near : null
+}
 
 export type TurnPick = { angle: number; held: number | null; detent: TurnDetent }
 
@@ -25,21 +47,17 @@ const whole = (value: number) => {
 
 /**
  * The angle for a pointer at `raw` degrees (unwrapped, from the original orientation). `held` is the detent caught on the
- * previous move (null when none); hand back the `held` of the result on the next call.
+ * previous move (null when none); hand back the `held` of the result on the next call. `snap` is the hold zone in
+ * degrees (the "Einrasten beim Drehen" setting; 0 = no detents).
  */
-export const pickTurnAngle = (raw: number, held: number | null, mode: TurnMode): TurnPick => {
+export const pickTurnAngle = (raw: number, held: number | null, mode: TurnMode, snap: number = DEFAULT_TURN_SNAP): TurnPick => {
   if (mode === 'free') return { angle: whole(raw), held: null, detent: null }
   if (mode === 'steps') {
     const angle = whole(Math.round(raw / 15) * 15)
-    return { angle, held: angle, detent: kindOf(angle) }
+    return { angle, held: angle, detent: turnDetentKind(angle) }
   }
-  if (held !== null) {
-    const kind = kindOf(held)
-    if (Math.abs(raw - held) <= TURN_RELEASE[kind]) return { angle: held, held, detent: kind }
-  }
-  const near = whole(Math.round(raw / 15) * 15)
-  const kind = kindOf(near)
-  if (Math.abs(raw - near) <= TURN_CAPTURE[kind]) return { angle: near, held: near, detent: kind }
+  const detent = turnDetentAt(raw, held, snap)
+  if (detent !== null) return { angle: detent, held: detent, detent: turnDetentKind(detent) }
   return { angle: whole(raw), held: null, detent: null }
 }
 

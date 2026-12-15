@@ -47,6 +47,7 @@ import {
   type SheetPoint,
 } from '../lib/draftingTools'
 import { boxReach, dialTickPaths, edgeCrossingAngle, pickStartAngle, pickSweep, sweepLabel } from '../lib/compassDial'
+import { DEFAULT_TURN_SNAP } from '../lib/inkTurnAngle'
 import { detentRadiusMm, formatCompassRadius, parseRadiusInput, snapCompassPoint, type CompassSnap, type CompassSnapKind, type SnapStroke } from '../lib/compassSnap'
 
 export type DraftingReadout = { text: string; x: number; y: number }
@@ -67,6 +68,8 @@ type DraftingGuidesProps = {
   hideConstruction?: boolean
   /** Paper grid pitch in millimetres (Kariert, Häuschen), null without a grid. */
   gridMm?: number | null
+  /** "Einrasten beim Drehen": the hold zone (degrees) of the compass sweep detents; 0 = none. */
+  turnSnap?: number
   /** The user grabbed a tool: it becomes the keyboard target. */
   onActivate?: (kind: DraftingKind) => void
   /** Desktop only: parallel shift and "through two points" buttons on the tools. */
@@ -483,6 +486,7 @@ export function DraftingGuides({
   snapInk,
   hideConstruction = false,
   gridMm = null,
+  turnSnap = DEFAULT_TURN_SNAP,
   onActivate,
   parallelTools = false,
   pickKind = null,
@@ -513,8 +517,8 @@ export function DraftingGuides({
   })
   // Unclamped up to the deepest page zoom (800 %), so the dial stays the same size on screen at every zoom.
   const unit1 = 1 / Math.min(10, Math.max(0.1, screenScale))
-  const latestRef = useRef({ sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, unit1 })
-  latestRef.current = { sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, unit1 }
+  const latestRef = useRef({ sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, turnSnap, unit1 })
+  latestRef.current = { sourceWidth, sourceHeight, viewport, ruler, setSquare, compass, settings, onMove, onCompassDraw, onActivate, snapInk, hideConstruction, gridMm, turnSnap, unit1 }
 
   useLayoutEffect(() => {
     const node = svgRef.current
@@ -652,9 +656,9 @@ export function DraftingGuides({
       drag.lastRawAngle = lastRaw + delta
       drag.rawSwept = rawSwept
       const start = drag.startAngle ?? origin.rotation
-      // The sweep from the (snapped) start to the pen, caught by 15/45/90 degree detents (Alt: free).
+      // The sweep from the (snapped) start to the pen, caught by the 15 degree detents within the "Einrasten beim Drehen" zone (Alt: free).
       const rawSweepDeg = ((drag.rawStartAngle ?? start) + rawSwept - start) * 180 / Math.PI
-      const pick = pickSweep(rawSweepDeg, drag.heldSweep ?? null, altKey)
+      const pick = pickSweep(rawSweepDeg, drag.heldSweep ?? null, altKey, latestRef.current.turnSnap)
       drag.heldSweep = pick.held
       const emittedFrom = drag.emittedAngle ?? start
       const emittedTo = start + pick.sweep * Math.PI / 180

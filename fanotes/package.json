@@ -149,6 +149,7 @@
     "check:lasso-turn-logic": "node scripts/check-lasso-turn-logic.mjs",
     "check:lasso-chrome-electron": "node scripts/check-lasso-chrome-electron.mjs",
     "check:lasso-turn-scale-electron": "node scripts/check-lasso-turn-scale-electron.mjs",
+    "check:turn-snap-electron": "node scripts/check-turn-snap-electron.mjs",
     "check:figure-resize-electron": "node scripts/check-figure-resize-electron.mjs",
     "check:lasso-paste-drag-electron": "node scripts/check-lasso-paste-drag-electron.mjs",
     "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",

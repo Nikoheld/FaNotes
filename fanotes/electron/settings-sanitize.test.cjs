@@ -70,3 +70,9 @@ test('the beautify strength accepts the strong level and an unknown one keeps th
   assert.equal(sanitizeSettings({ beautifyStrength: 'extreme' }, { beautifyStrength: 'medium' }).beautifyStrength, 'medium')
   assert.deepEqual(SETTINGS_SCHEMA.beautifyStrength.values, ['subtle', 'medium', 'strong'])
 })
+
+test('the turn snap zone keeps Aus/1/3/6 degrees and an unknown value falls back', () => {
+  assert.deepEqual(SETTINGS_SCHEMA.turnSnapDegrees.values, [0, 1, 3, 6])
+  for (const value of [0, 1, 3, 6]) assert.equal(sanitizeSettings({ turnSnapDegrees: value }, { turnSnapDegrees: 1 }).turnSnapDegrees, value)
+  for (const value of [2, 2.5, 7, -1, '3', null, true]) assert.equal(sanitizeSettings({ turnSnapDegrees: value }, {}, { turnSnapDegrees: 1 }).turnSnapDegrees, 1, String(value))
+})

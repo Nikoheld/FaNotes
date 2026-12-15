@@ -85,6 +85,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   beautifyStrength: { type: 'enum', values: ['subtle', 'medium', 'strong'] },
   scribbleEraseSensitivity: { type: 'number', min: 0, max: 100 },
   shapeSnapSensitivity: { type: 'number', min: 0, max: 100 },
+  turnSnapDegrees: { type: 'enum', values: [0, 1, 3, 6] },
   recognitionMode: { type: 'enum', values: ['auto', 'math', 'text'] },
   lastRecognitionMode: { type: 'enum', values: ['math', 'text'] },
   recognitionLanguage: { type: 'enum', values: ['de', 'en', 'fr'] },

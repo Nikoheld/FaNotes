@@ -1,4 +1,4 @@
-// Logic behind the lasso chrome: the rotate handle (detents with hysteresis, whole degrees, unwrapped pointer angle, exact
+// Logic behind the lasso chrome: the rotate handle (detents within the "Einrasten beim Drehen" zone, whole degrees, unwrapped pointer angle, exact
 // return to 0), where the floating bar goes (constant size, inside the view, off the selection), and how scaling treats the
 // ink's own box, the pen width and the limits.
 import assert from 'node:assert/strict'
@@ -15,29 +15,68 @@ try {
   const stamp = await server.ssrLoadModule('/src/lib/inkStamp.ts')
   const { pickTurnAngle, followPointerAngle, shownTurnAngle, sameOrientation } = turn
 
+  const { TURN_SNAP_CHOICES, DEFAULT_TURN_SNAP, normalizeTurnSnap } = turn
+  // The "Einrasten beim Drehen" setting: Aus, 1, 3, 6 degrees; 1 by default; anything else gives 1.
+  assert.deepEqual([...TURN_SNAP_CHOICES], [0, 1, 3, 6])
+  assert.equal(DEFAULT_TURN_SNAP, 1)
+  for (const value of [0, 1, 3, 6]) assert.equal(normalizeTurnSnap(value), value)
+  for (const value of [2, 2.5, -1, 7, '3', null, undefined, Number.NaN, {}]) assert.equal(normalizeTurnSnap(value), 1, `unknown ${String(value)} -> 1`)
   // Whole degrees, always.
   assert.equal(pickTurnAngle(37.4, null, 'detents').angle, 37)
   assert.equal(pickTurnAngle(37.6, null, 'free').angle, 38)
   assert.equal(Object.is(pickTurnAngle(-0.2, null, 'free').angle, 0), true, 'no negative zero')
-  // Strong detents catch within 3 degrees, weak ones within 1.
-  assert.deepEqual(pickTurnAngle(47.5, null, 'detents'), { angle: 45, held: 45, detent: 'strong' })
-  assert.deepEqual(pickTurnAngle(88, null, 'detents'), { angle: 90, held: 90, detent: 'strong' })
-  assert.deepEqual(pickTurnAngle(14.4, null, 'detents'), { angle: 15, held: 15, detent: 'weak' })
-  assert.equal(pickTurnAngle(17, null, 'detents').held, null)
-  assert.equal(pickTurnAngle(17, null, 'detents').angle, 17)
-  // Hysteresis: a held strong detent survives a 5 degree tremble and lets go beyond 6; a weak one at 2.5.
-  let pick = pickTurnAngle(90, null, 'detents')
-  for (const wobble of [93, 95, 86, 85.5, 94.9, 90.2]) { pick = pickTurnAngle(wobble, pick.held, 'detents'); assert.equal(pick.angle, 90, `held at ${wobble}`) }
-  pick = pickTurnAngle(96.5, pick.held, 'detents')
-  assert.equal(pick.angle, 97, 'let go beyond the release zone')
-  assert.equal(pick.held, null)
-  pick = pickTurnAngle(15, null, 'detents')
-  assert.equal(pickTurnAngle(17, pick.held, 'detents').angle, 15)
-  assert.equal(pickTurnAngle(18, pick.held, 'detents').angle, 18)
-  // The 45 zone leaves no unreachable gap for Alt, and Shift gives plain 15 degree steps.
-  assert.equal(pickTurnAngle(46.4, 45, 'free').angle, 46)
-  assert.equal(pickTurnAngle(52, null, 'steps').angle, 45)
-  assert.equal(pickTurnAngle(53, null, 'steps').angle, 60)
+  assert.equal(Object.is(pickTurnAngle(-0.2, null, 'detents', 0).angle, 0), true, 'no negative zero with the setting off')
+  // The default (1 degree): exactly 0 while the raw angle is within +-1, then whole degrees that follow the pen.
+  assert.deepEqual(pickTurnAngle(0.7, null, 'detents'), { angle: 0, held: 0, detent: 'strong' })
+  assert.deepEqual(pickTurnAngle(-1, null, 'detents'), { angle: 0, held: 0, detent: 'strong' })
+  assert.deepEqual(pickTurnAngle(1, 0, 'detents'), { angle: 0, held: 0, detent: 'strong' })
+  assert.deepEqual(pickTurnAngle(1.2, 0, 'detents'), { angle: 1, held: null, detent: null }, 'a held 0 lets go just past 1')
+  assert.equal(pickTurnAngle(2, 0, 'detents').angle, 2, 'a 2 degree turn is 2, not 0')
+  assert.equal(pickTurnAngle(-2, null, 'detents').angle, -2)
+  // A slow pen from 0 to 3 degrees: 0 up to 1, then 1, 2, 3 (never back to 0 once past the zone).
+  {
+    let held = null
+    const shown = []
+    for (let raw = 0; raw <= 3.0001; raw += 0.1) { const p = pickTurnAngle(raw, held, 'detents'); held = p.held; shown.push(p.angle) }
+    assert.deepEqual([...new Set(shown)], [0, 1, 2, 3], 'the default follows the pen right after 1 degree')
+  }
+  // Every value: the hold edges sit at +-value around every multiple of 15 (strong and weak alike), catch = release.
+  for (const snap of [1, 3, 6]) {
+    for (const detent of [0, 15, 45, 60, 90, -30, -45, 180, 345]) {
+      const kind = detent % 45 === 0 ? 'strong' : 'weak'
+      for (const side of [-1, 1]) {
+        assert.deepEqual(pickTurnAngle(detent + side * snap, null, 'detents', snap), { angle: detent, held: detent, detent: kind }, `${snap}: caught at ${detent}${side > 0 ? '+' : '-'}${snap}`)
+        assert.deepEqual(pickTurnAngle(detent + side * snap, detent, 'detents', snap), { angle: detent, held: detent, detent: kind }, `${snap}: held at the edge`)
+        const out = detent + side * (snap + 0.2)
+        assert.equal(pickTurnAngle(out, null, 'detents', snap).held, null, `${snap}: not caught at ${out}`)
+        assert.equal(pickTurnAngle(out, detent, 'detents', snap).held, null, `${snap}: released at ${out} (no wider release zone)`)
+        assert.equal(pickTurnAngle(out, detent, 'detents', snap).angle, Math.round(out) || 0, `${snap}: whole degrees past the edge`)
+      }
+    }
+  }
+  // 6 degrees keeps the old stickiness at 0: a 2 or 5 degree tremble stays on 0, 6.5 lets go.
+  {
+    let pick = pickTurnAngle(0, null, 'detents', 6)
+    for (const wobble of [2, 5, -4, 5.9, -6, 1]) { pick = pickTurnAngle(wobble, pick.held, 'detents', 6); assert.equal(pick.angle, 0, `6: held at ${wobble}`) }
+    assert.equal(pickTurnAngle(6.5, pick.held, 'detents', 6).angle, 7)
+    assert.equal(pickTurnAngle(2, null, 'detents', 3).angle, 0, '3: a 2 degree turn stays 0')
+  }
+  // Aus: no detents at all, whole degrees (like Alt).
+  for (const raw of [0.4, 0.7, 2, 44.6, 89.8, 91, -15.3]) {
+    const want = Math.round(raw) || 0
+    assert.deepEqual(pickTurnAngle(raw, null, 'detents', 0), { angle: want, held: null, detent: null }, `off: ${raw}`)
+    assert.deepEqual(pickTurnAngle(raw, 90, 'detents', 0), { angle: want, held: null, detent: null }, `off ignores a stale hold: ${raw}`)
+  }
+  // An unknown zone value is treated as the default.
+  assert.equal(pickTurnAngle(2, null, 'detents', 2.5).angle, 2)
+  assert.equal(pickTurnAngle(0.8, null, 'detents', 99).angle, 0)
+  // Shift gives plain 15 degree steps and Alt is free, whatever the setting.
+  for (const snap of [0, 1, 3, 6]) {
+    assert.deepEqual(pickTurnAngle(52, null, 'steps', snap), { angle: 45, held: 45, detent: 'strong' })
+    assert.deepEqual(pickTurnAngle(53, null, 'steps', snap), { angle: 60, held: 60, detent: 'weak' })
+    assert.deepEqual(pickTurnAngle(0.7, null, 'free', snap), { angle: 1, held: null, detent: null })
+    assert.deepEqual(pickTurnAngle(46.4, 45, 'free', snap), { angle: 46, held: null, detent: null })
+  }
   // Unwrapped pointer angle: a turn past 180 keeps counting.
   let total = 0
   let last = 170

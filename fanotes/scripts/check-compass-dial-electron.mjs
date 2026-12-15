@@ -1,6 +1,6 @@
 // Real Electron: the dial compass with the owner's own gestures (CDP pen pointer events, plus a mouse).
 //   1. A pen lands on the band 1.2 degrees past south and turns to 1.6 degrees past west: the stored arc starts exactly
-//      at 90 and ends exactly at 180 (start snap + strong sweep detent); the sweep pill reads 90° while the pen is held.
+//      at 90 and ends exactly at 180 (start snap + sweep detent, 3 degree zone); the sweep pill reads 90° while the pen is held.
 //   2. The same turn with Alt stays where the pen is (no snap at either end).
 //   3. A mouse arc of 44.2 degrees lands on 45.
 //   4. A tap on the band draws the whole circle.
@@ -38,7 +38,9 @@ const seeded = [{
   color: '#d62828', baseWidth: 4, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting',
   points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + 0.3 * k / 19, y: 0.92, t: k * 8, pressure: 0.5 })),
 }]
-const profile = createProfile('compass-dial-electron-', { theme: THEME })
+// A 3 degree "Einrasten beim Drehen" zone: the pen ends 1.6 degrees past the detent (a sloppy hand). The default 1 degree
+// zone is covered by check-compass-dial.mjs and check-turn-snap-electron.mjs.
+const profile = createProfile('compass-dial-electron-', { theme: THEME, turnSnapDegrees: 3 })
 const notePath = path.join(profile.vault, 'Zirkel.famd')
 fs.writeFileSync(notePath, serializeFamd('# Zirkel\n\n', {
   ...emptyFamdPayload(at),

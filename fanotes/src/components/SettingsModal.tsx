@@ -100,6 +100,7 @@ import {
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
 import { normalizeBeautifyStrength } from '../lib/inkBeautify'
+import { normalizeTurnSnap, TURN_SNAP_CHOICES } from '../lib/inkTurnAngle'
 
 const UPDATE_CHANNEL_COPY = {
   stable: {
@@ -242,6 +243,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey stift knopf mapping handschrift verschönern stärke der verschönerung beautify' },
   { label: 'Durchkritzel-Empfindlichkeit', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'löschen radierer scribble sensitivity' },
   { label: 'Form-Erkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'form zirkel kreis linie rechteck dreieck glätten snap stillhalten empfindlichkeit' },
+  { label: 'Einrasten beim Drehen', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'drehen rotieren drehgriff lasso auswahl zirkel winkel einrasten raster grad snap' },
   { label: 'Handschrifterkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'ocr text mathematik automatisch sprache konvertieren suchindex desktop zeilenmodell erkennungsmodus textsprache' },
   { label: 'Persönliche Handschrift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-ink-personal', keywords: 'handschrift stil wortschatz training export import persönliches modell desktop unsichtbarer suchindex zeichnung nach einfügen behalten' },
   { label: 'Randtranskript', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'transkript rand erkennung wort korrigieren handschrift tinte unsichtbar' },
@@ -1275,6 +1277,11 @@ export function SettingsModal({
                   )}
                   <SettingRow title="Durchkritzel-Empfindlichkeit" keys={['scribbleEraseSensitivity']} description="Niedrig verlangt mehr Überkreuzungen; hoch löscht schon nach einem kürzeren, eindeutigen Durchkritzeln."><Range value={settings.scribbleEraseSensitivity} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('scribbleEraseSensitivity', value)} /></SettingRow>
                   <SettingRow title="Form-Erkennung" keys={['shapeSnapSensitivity']} description="Wie bereitwillig Stillhalten eine Linie, einen Kreis oder ein Vieleck glättet. Niedrig nur bei sehr klaren Figuren; hoch früher und auch bei unsaubereren Strichen."><Range value={settings.shapeSnapSensitivity ?? 50} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('shapeSnapSensitivity', value)} /></SettingRow>
+                  <SettingRow title="Einrasten beim Drehen" keys={['turnSnapDegrees']} description="Wie nah der Drehgriff einer Lasso-Auswahl und der Zirkel an 0°, 15°, 45° … sein müssen, damit der Winkel dort stehen bleibt. Mit 1° zeigt der Winkel nur bis ±1° genau 0°. Umschalt dreht in 15°-Schritten, Alt immer frei.">
+                    <select aria-label="Einrasten beim Drehen" data-testid="turn-snap-setting" value={normalizeTurnSnap(settings.turnSnapDegrees)} onChange={(event) => update('turnSnapDegrees', normalizeTurnSnap(Number(event.target.value)))}>
+                      {TURN_SNAP_CHOICES.map((degrees) => <option key={degrees} value={degrees}>{degrees === 0 ? 'Aus' : `${degrees}°`}</option>)}
+                    </select>
+                  </SettingRow>
                   <SettingRow
                     title="Alte Notizen auf den aktuellen Standard"
                     description="Bringt vorhandene Handschrift auf die aktuelle scharfe HiDPI-Anzeige. Markdown, Tinte, Arbeitsblätter und Seitenstatistik bleiben erhalten. Es wird zuerst eine Kopie geprüft, bevor die Notiz ersetzt wird."

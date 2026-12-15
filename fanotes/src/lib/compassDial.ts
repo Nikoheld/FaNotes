@@ -1,32 +1,26 @@
 // The compass as a dial: what the pen's position means while an arc is drawn, and where an arc starts.
 // The sweep is counted in degrees from the start point (unwrapped, so an arc may pass 180). Detents catch it like the
-// lasso rotation (inkTurnAngle.ts): strong ones at every 45 degrees (90 included), weak ones at the other multiples of
-// 15. A caught sweep is held until the pen leaves a wider zone, so a trembling hand does not shake it loose. Between
-// detents, and always with Alt, the sweep follows the pen exactly (no whole-degree steps on the ink; the pill rounds).
-// The start point snaps to the four main directions of the page (0 = east, clockwise on screen) unless Alt is held;
-// an ink or ruler target near the start point wins over that.
-import { TURN_CAPTURE, TURN_RELEASE, type TurnDetent } from './inkTurnAngle'
+// lasso rotation (inkTurnAngle.ts) and with the same "Einrasten beim Drehen" setting: every multiple of 15 degrees holds
+// the sweep while the pen is within the setting's zone (strong ones at every 45 degrees only look different). Between
+// detents, with the setting off and always with Alt, the sweep follows the pen exactly (no whole-degree steps on the
+// ink; the pill rounds). The start point snaps to the four main directions of the page (0 = east, clockwise on screen)
+// unless Alt is held; an ink or ruler target near the start point wins over that.
+import { DEFAULT_TURN_SNAP, turnDetentAt, turnDetentKind, type TurnDetent } from './inkTurnAngle'
 
 export type SweepPick = { sweep: number; held: number | null; detent: TurnDetent }
 
 /** How close (degrees) the start point has to come to 0/90/180/270 to snap there. */
 export const START_SNAP_DEG = 3
 
-const detentKind = (angle: number): Exclude<TurnDetent, null> => (Math.abs(((angle % 45) + 45) % 45) < 1e-9 ? 'strong' : 'weak')
-
 /**
  * The sweep (degrees) for a pen at `raw` degrees from the start. `held` is the detent caught on the previous move (null
- * when none); hand back the `held` of the result on the next call. `free` (Alt) never snaps.
+ * when none); hand back the `held` of the result on the next call. `free` (Alt) never snaps. `snap` is the hold zone in
+ * degrees (the "Einrasten beim Drehen" setting; 0 = no detents).
  */
-export const pickSweep = (raw: number, held: number | null, free: boolean): SweepPick => {
+export const pickSweep = (raw: number, held: number | null, free: boolean, snap: number = DEFAULT_TURN_SNAP): SweepPick => {
   if (free || !Number.isFinite(raw)) return { sweep: Number.isFinite(raw) ? raw : 0, held: null, detent: null }
-  if (held !== null) {
-    const kind = detentKind(held)
-    if (Math.abs(raw - held) <= TURN_RELEASE[kind]) return { sweep: held, held, detent: kind }
-  }
-  const near = Math.round(raw / 15) * 15 || 0
-  const kind = detentKind(near)
-  if (Math.abs(raw - near) <= TURN_CAPTURE[kind]) return { sweep: near, held: near, detent: kind }
+  const detent = turnDetentAt(raw, held, snap)
+  if (detent !== null) return { sweep: detent, held: detent, detent: turnDetentKind(detent) }
   return { sweep: raw, held: null, detent: null }
 }
 
