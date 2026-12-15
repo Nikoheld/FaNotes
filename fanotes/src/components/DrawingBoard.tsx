@@ -138,7 +138,9 @@ import type {
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
-import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile, snapStrokeToShape } from '../lib/shapeSnap'
+import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
+import { snapOrTidy } from '../lib/strokeTidy'
+import { followLineSample, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
 import {
   PAPER_ZOOM_GESTURE_SETTLE_MS,
   VIEW_ROTATE_STEP,
@@ -2094,6 +2096,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const shapeDwellTimerRef = useRef<number | null>(null)
   const shapeLastMoveAtRef = useRef(0)
   const shapeSnappedRef = useRef(false)
+  // Where the pen touched down for the stroke in progress, and the straightened line that still follows the pen.
+  const penDownRef = useRef<{ x: number; y: number } | null>(null)
+  const lineFollowRef = useRef<LineFollow | null>(null)
+  // The freehand stroke a held-still tidy replaced: one undo brings it back.
+  const tidiedRawRef = useRef<InkStroke | null>(null)
   const mountedRef = useRef(true)
   const resourcesRef = useRef<RecognitionResources | null>(null)
   const recognitionRunRef = useRef(0)
@@ -5895,7 +5902,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
     if (strokeUsesDraftingTool(stroke.points)) return false
-    const snapped = snapStrokeToShape(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50)
+    const snapped = snapOrTidy(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50, penDownRef.current)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
       ...stroke,
@@ -5906,6 +5913,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     activeRenderedPointCountRef.current = 0
     liveCanvasHasInkRef.current = true
     shapeSnappedRef.current = true
+    tidiedRawRef.current = snapped.kind === 'figure' ? stroke : null
+    const lineEnd = snapped.kind === 'line' ? snapped.stroke.points.at(-1) : null
+    const lineStart = snapped.kind === 'line' ? snapped.stroke.points[0] : null
+    lineFollowRef.current = lineEnd && lineStart
+      ? startLineFollow(
+        { x: lineStart.x * sourceWidth, y: lineStart.y * sourceHeight },
+        { x: lineStart.x, y: lineStart.y },
+        { x: lineEnd.x * sourceWidth, y: lineEnd.y * sourceHeight },
+      )
+      : null
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
@@ -5968,12 +5985,39 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return paintLiveInk(context, stroke, previewPoints)
   }, [paintLiveInk, pointFromEvent, redraw])
 
+  /**
+   * After the hold straightened a line the pen is still down: the end follows
+   * it (axis-locked inside the limit, free outside), the start stays on the
+   * pen-down point. Nothing else is added to the stroke.
+   */
+  const followSnappedLine = useCallback((event: PointerEvent) => {
+    const follow = lineFollowRef.current
+    const stroke = activeStrokeRef.current
+    if (!follow || !stroke || event.type === 'pointerup' || event.type === 'pointercancel') return
+    const pen = pointFromEvent(event)
+    const template = stroke.points[0]
+    if (!pen || !template) return
+    const width = sourceWidthRef.current
+    const height = sourceHeightRef.current
+    const dead = (2.5 * width) / 210
+    const next = followLineSample(follow, { x: pen.x * width, y: pen.y * height }, readShapeSnapProfile().axisSnapRad, dead)
+    if (!next.changed) return
+    stroke.points = lineFollowPoints(follow, template, width, height)
+    activeRenderedPointCountRef.current = 0
+    liveCanvasHasInkRef.current = true
+    gestureChangedRef.current = true
+    scheduleRedraw()
+  }, [pointFromEvent, readShapeSnapProfile, scheduleRedraw])
+
   // deferPaint: the caller paints once for a whole batch of coalesced samples
   // (one canvas pass per input event instead of one per sample).
   const appendPointerEvent = useCallback((event: PointerEvent, deferPaint = false) => {
     // The clean figure is final until this pen lifts. Lift jitter and a
     // continued drag must not add a dot or start freehand on the same contact.
-    if (!shapeSnapAllowsLiveSample(shapeSnappedRef.current)) return
+    if (!shapeSnapAllowsLiveSample(shapeSnappedRef.current)) {
+      followSnappedLine(event)
+      return
+    }
     const canvas = canvasRef.current
     const originEl = (inline
       ? (canvas?.closest('.unified-paper') as HTMLElement | null)
@@ -6028,6 +6072,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setPageExtent(continued.grown.height, continued.grown.width, continued.grown.padX, continued.grown.padY)
     }
     point = { ...point, x: continued.current.x, y: continued.current.y }
+    if (existingCount === 0) penDownRef.current = { x: point.x, y: point.y }
     const jump = continued.action
     const scroller = originEl?.closest('.unified-note-view') as HTMLElement | null
     const diagnosticNow = performance.now()
@@ -6126,7 +6171,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       livePenHintRef.current = penOnSheet
       syncInkWindow()
     }
-  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, inline, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool])
+  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, followSnappedLine, inline, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool])
 
   const commitPendingSolverTap = useCallback(() => {
     const pending = pendingSolverTapRef.current
@@ -7540,6 +7585,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathCorrectionSession()
     clearShapeDwellTimer()
     shapeSnappedRef.current = false
+    lineFollowRef.current = null
+    penDownRef.current = null
+    tidiedRawRef.current = null
     shapeLastMoveAtRef.current = performance.now()
     beforeGestureRef.current = snapshotStrokes(strokesRef.current)
     gestureChangedRef.current = false
@@ -7668,7 +7716,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const beautifyPendingRef = useRef<InkStroke[]>([])
   const beautifyTimerRef = useRef(0)
   const beautifyAnimRef = useRef(0)
-  const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium', paperStyle, squareMm: 0, math: false })
+  const beautifyLiveRef = useRef({ enabled: false, strength: 'subtle' as 'subtle' | 'medium' | 'strong', paperStyle, squareMm: 0, math: false })
   // Read-only probes for the live-board check; they answer only while __beautifyTest is set.
   const hooks = window as unknown as Record<string, unknown>
   if (inputActive) {
@@ -8018,6 +8066,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (mayWipeLiveInk({ committedHasStroke, committedPaintRunning: Boolean(inkPaintJobRef.current) })) wipeLiveInk()
     activeRenderedPointCountRef.current = 0
     shapeSnappedRef.current = false
+    lineFollowRef.current = null
     endInteraction()
     // If zoom changed during the stroke, upgrade the backing store once the
     // pen lifts. Only a changed pixel size repaints the committed bitmap;
@@ -8030,6 +8079,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     if (gestureChangedRef.current) {
       pushInkUndoStep(undoRef.current, beforeGestureRef.current)
+      // A stroke tidied by the hold: the first undo gives the freehand stroke back, the second removes it.
+      const tidiedRaw = tidiedRawRef.current
+      const tidiedAt = tidiedRaw && activeStroke ? strokesRef.current.lastIndexOf(activeStroke) : -1
+      if (tidiedRaw && tidiedAt >= 0) {
+        const withRaw = snapshotStrokes(strokesRef.current)
+        withRaw[tidiedAt] = tidiedRaw
+        pushInkUndoStep(undoRef.current, withRaw)
+      }
+      tidiedRawRef.current = null
       const foreignStep = gestureToolRef.current === 'eraser' ? foreignEraseRef.current?.commit() ?? null : null
       if (foreignStep !== null) foreignStepsRef.current.set(beforeGestureRef.current, foreignStep)
       redoRef.current = []
@@ -8605,6 +8663,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionLoop([])
     setSelectionRect(null)
     shapeSnappedRef.current = false
+    lineFollowRef.current = null
     clearShapeDwellTimer()
     const pointerId = activePointerRef.current ?? lastCapturedPointerIdRef.current
     releaseInkPointerCaptures(
