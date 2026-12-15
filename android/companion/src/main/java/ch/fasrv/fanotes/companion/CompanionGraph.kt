@@ -1558,6 +1558,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val TAM_LAST_OK_PREF = "tam-last-ok-at"
         /** When the last good full TAM read ended (ms). */
         const val TAM_LAST_FULL_PREF = "tam-last-full-at"
+        /** A good TAM read this recent makes a read on opening the app unnecessary. */
+        const val TAM_FRESH_MS = 2 * 60_000L
         /** How the visible sign-in went: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
         const val TAM_LOGIN_METHOD_PREF = "tam-login-method"
         const val TAM_LOGIN_HOSTS_PREF = "tam-login-hosts"
@@ -2781,7 +2783,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private suspend fun refreshTam(caller: String): Boolean {
             val previous = snapshot.value
             val now = System.currentTimeMillis()
-            val light = tamReadLight(caller, prefs.getLong(TAM_LAST_OK_PREF, 0L), prefs.getLong(TAM_LAST_FULL_PREF, 0L), now)
+            val lastOk = prefs.getLong(TAM_LAST_OK_PREF, 0L)
+            // Opening the app right after a good read (such as the one at the end of a sign-in) reads nothing.
+            if (caller == "resume" && lastOk in (now - TAM_FRESH_MS)..now) {
+                schulnetzLog.info("tam read skipped caller=$caller reason=fresh")
+                return true
+            }
+            val light = tamReadLight(caller, lastOk, prefs.getLong(TAM_LAST_FULL_PREF, 0L), now)
             prefs.edit().putLong("last-check", now).putString("last-check-error", "").apply()
             var read = readTamOnce(previous, light)
             if (read.problem == TamProblem.SIGNED_OUT) {
