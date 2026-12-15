@@ -9,6 +9,7 @@ import { isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
+import { mergeArrivedText } from './arrivedText'
 import {
   companionToFollow,
   conflictCopyBase,
@@ -95,6 +96,8 @@ export type ExternalTabChangeDeps = {
   flushDocumentLayers: () => Promise<boolean>
   /** Take the text from disk for a tab without unsaved text; also reloads ink and statistics when `famdTouched`. */
   reloadCleanTab: (path: string, famdTouched: boolean, content?: string) => Promise<boolean>
+  /** Put `merged` (the typed text with the file's newer edits) into the tab; `disk` is what the file holds now. */
+  takeArrivedText: (path: string, merged: string, disk: string, famdTouched: boolean) => void
   /** Move an open note's tab, split, history and statistics to a new path; returns the unsaved text that now belongs to it. */
   retargetOpenNote: (from: string, to: string) => Array<[string, string]>
   saveContent: (path: string, content: string, options?: { quiet?: boolean }) => Promise<boolean>
@@ -278,7 +281,12 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       disk,
       hold: hold?.kind ?? null,
       heldExternal: hold?.external ?? null,
+      // A file outside the vault is someone else's document: there the person decides (ExternalChangeBanner).
+      merge: isExternalNotePath(path) ? undefined : mergeArrivedText,
     })
+    const change = job.change
+    const companion = tabVaultPaths(path)[1]
+    const famdTouched = noteFamily(path) === 'famd' || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
     switch (decision.action) {
       case 'none':
         return
@@ -299,15 +307,18 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
           d.tabsRef.current = d.tabsRef.current.map(settled)
           d.setTabs((current) => current.map(settled))
         }
-        const change = job.change
-        const companion = tabVaultPaths(path)[1]
-        const famdTouched = noteFamily(path) === 'famd' || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
         if (await d.reloadCleanTab(path, famdTouched, decision.content)) {
           d.setHold(path, null)
           return
         }
-        // Text was typed while the file was read: decide again with the text that is there now (it becomes a conflict).
-        if (attempt < 2) await reconcileTab(path, disk, job, snapshot, attempt + 1)
+        // Text was typed (or saved) while the file was read: decide again with what is there now.
+        if (attempt < 2) await reconcileTab(path, await readDisk(path), job, snapshot, attempt + 1)
+        return
+      }
+      case 'merge': {
+        // Typed here, changed elsewhere in other words: the tab gets both, and its next save writes both.
+        d.takeArrivedText(path, decision.content, decision.external, famdTouched)
+        d.setHold(path, null)
         return
       }
       case 'conflict': {
@@ -337,6 +348,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       return tree
     }
     const reads = new Map<string, TabDiskState>()
+    // What each tab was based on when its file was read: a save or a merge in between makes that read outdated.
+    const savedOf = (path: string) => d.tabsRef.current.find((tab) => tab.path === path)?.savedContent
+    const basedOn = new Map(targets.map((path) => [path, savedOf(path)]))
     for (const path of targets) {
       if (isPdfNotePath(path)) {
         // A PDF note has no text to read. Only the tree can tell that it is gone, and only a change list can say it may be.
@@ -352,7 +366,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const vanished = [...reads.values()].some((disk) => disk && !disk.exists)
     const snapshot = vanished ? await snapshotOnce() : null
     if (session !== d.vaultSessionGenerationRef.current) return
-    for (const [path, disk] of reads) await reconcileTab(path, disk, job, snapshot)
+    for (const [path, disk] of reads) await reconcileTab(path, savedOf(path) === basedOn.get(path) ? disk : await readDisk(path), job, snapshot)
   }
   const runJobRef = useRef(runJob)
   runJobRef.current = runJob
@@ -561,5 +575,13 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     enqueue({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() })
   ), [enqueue])
 
-  return { busyPath, checkPath, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
+  /**
+   * A save was refused because the file holds a version this tab has not seen: look at it now, outside the queue (the
+   * save may run inside a queued job), so that the next save carries both texts.
+   */
+  const settlePath = useCallback((path: string): Promise<void> => (
+    runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
+  ), [])
+
+  return { busyPath, checkPath, settlePath, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
 }

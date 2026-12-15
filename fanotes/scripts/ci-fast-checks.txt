@@ -218,3 +218,4 @@ check-conflict-diff-large.mjs
 check-math-superscripts.mjs
 check-conflict-queue.mjs
 check-pdf-form-fields.mjs
+check-typing-arrival.mjs

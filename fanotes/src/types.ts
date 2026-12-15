@@ -947,7 +947,8 @@ export type FaNotesApi = {
     modelId: 'qwen3-vl-2b-int4-npu'
     confidence: number
   }>
-  writeFile: (relativePath: string, content: string) => Promise<{ modifiedAt: string }>
+  /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE). */
+  writeFile: (relativePath: string, content: string, guard?: { expect: string[] }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
