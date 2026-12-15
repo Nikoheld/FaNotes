@@ -614,7 +614,7 @@ const centreGliding = new WeakSet<HTMLElement>()
 export const centrePageInViewportIfFits = (scroller: HTMLElement | null, sheet: HTMLElement | null) => {
   if (!scroller || centreGliding.has(scroller)) return false
   // A zoom, a view reset or a sheet that no longer fits where it was: centre it again.
-  scroller.removeAttribute(PAPER_KEPT_IN_PLACE_ATTR)
+  scroller.removeAttribute?.(PAPER_KEPT_IN_PLACE_ATTR)
   const next = centredScrollLeftInViewport(scroller, sheet)
   if (next === null) return false
   scroller.scrollLeft = next

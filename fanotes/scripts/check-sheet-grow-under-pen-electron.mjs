@@ -75,12 +75,28 @@ const measureInPage = async (page, beforePng, afterPng, clip, pathPoints, gapPoi
     }
     return best
   }
+  // Ink is dark on the (always white) paper; the grid is far lighter. Ink that was already in the clip before the
+  // stroke is left out with a 3 px margin: a grow re-rasterises it a fraction of a pixel off, which is not a move.
+  const dark = (data, i) => 255 - Math.min(data[i], data[i + 1], data[i + 2]) > 110
+  const old = new Uint8Array(a.width * a.height)
+  const reach = Math.ceil(3 * scale)
+  for (let y = 0; y < a.height; y += 1) {
+    for (let x = 0; x < a.width; x += 1) {
+      if (!dark(a.data, (y * a.width + x) * 4)) continue
+      for (let dy = -reach; dy <= reach; dy += 1) {
+        for (let dx = -reach; dx <= reach; dx += 1) {
+          const yy = y + dy
+          const xx = x + dx
+          if (yy >= 0 && yy < a.height && xx >= 0 && xx < a.width) old[yy * a.width + xx] = 1
+        }
+      }
+    }
+  }
   const ink = []
   for (let y = 0; y < b.height; y += 1) {
     for (let x = 0; x < b.width; x += 1) {
-      const i = (y * b.width + x) * 4
-      const diff = Math.max(Math.abs(b.data[i] - a.data[i]), Math.abs(b.data[i + 1] - a.data[i + 1]), Math.abs(b.data[i + 2] - a.data[i + 2]))
-      if (diff > 110) ink.push({ x: clip.x + (x + 0.5) / scale, y: clip.y + (y + 0.5) / scale })
+      if (old[y * b.width + x] || !dark(b.data, (y * b.width + x) * 4)) continue
+      ink.push({ x: clip.x + (x + 0.5) / scale, y: clip.y + (y + 0.5) / scale })
     }
   }
   let off = 0
@@ -131,7 +147,8 @@ try {
   const { page } = connected
   await dismissNotices(page)
   const cdp = await page.context().newCDPSession(page)
-  const shotUrl = async (clip) => `data:image/png;base64,${(await page.screenshot({ clip })).toString('base64')}`
+  // Straight from the compositor over CDP: Playwright's page.screenshot during a held mouse button ended the stroke.
+  const shotUrl = async (clip) => `data:image/png;base64,${(await cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...clip, scale: 1 } })).data}`
   const geometry = () => page.evaluate(() => {
     const paper = document.querySelector('.paper-view .unified-paper')
     const scroller = paper.closest('.unified-note-view')
@@ -183,9 +200,9 @@ try {
       const pts = segment(corners[i - 1], corners[i])
       await move(kind, pts)
       walked.push(...pts)
-      // The picture is taken while the pointer keeps moving: a pointer that rests snaps the stroke to a clean shape
-      // (pen, 700 ms) and a resting mouse button drops the rest of the stroke. Every ink pixel in it must lie on the
-      // whole path; the path up to this corner must be inked.
+      // The picture is taken while the pointer keeps moving (a pen that rests for 700 ms snaps the stroke to a clean
+      // shape). Every ink pixel in it must lie on the whole path; the path up to this corner must be inked. A mouse is
+      // captured after its last move, button still down: under Xvfb a capture mid-drag ends a synthetic mouse drag.
       if (i === holdAfter) held = { png: shotUrl(clip), walked: [...walked] }
     }
     await release(kind, corners.at(-1))
@@ -255,21 +272,24 @@ try {
     const base = []
     for (const kind of ['pen', 'mouse']) {
       const corners = [{ x: mid.x - 40, y: mid.y }, { x: mid.x + 30, y: mid.y + 50 }, { x: mid.x - 40, y: mid.y + 100 }, { x: mid.x - 40, y: mid.y }]
-      const result = await stroke(kind, corners, 2, `${label}-${kind}-middle`)
+      const result = await stroke(kind, corners, kind === 'pen' ? 2 : corners.length - 1, `${label}-${kind}-middle`)
       drawn += 1
       base.push(result)
       rows.push({ zoom: label, used: Math.round(used * 100), edge: 'middle', kind, ...result })
       mid.y += 150
     }
-    const tolerance = Math.max(...base.map((r) => Math.max(r.lifted.off, r.held?.off ?? 0))) + 3
-    const gapTolerance = Math.max(...base.map((r) => Math.max(r.lifted.gap, r.held?.gap ?? 0))) + 3
+    // Per pointer kind: the middle stroke of that kind (pen width, smoothing at this zoom) plus 3 px.
+    const baseOf = (kind) => base[kind === 'pen' ? 0 : 1]
+    const toleranceOf = (kind) => Math.max(baseOf(kind).lifted.off, baseOf(kind).held?.off ?? 0) + 3
+    const gapToleranceOf = (kind) => Math.max(baseOf(kind).lifted.gap, baseOf(kind).held?.gap ?? 0) + 3
+    for (const kind of ['pen', 'mouse']) check(`${label} ${kind}: a stroke in the middle of the sheet is drawn where the pointer went`, toleranceOf(kind) <= 9 && gapToleranceOf(kind) <= 6, JSON.stringify({ held: baseOf(kind).held, lifted: baseOf(kind).lifted }))
     for (const edge of ['left', 'top', 'right']) {
       for (const kind of ['pen', 'mouse']) {
         await showEdge(edge)
         const g = await geometry()
         const along = edge === 'top'
           ? Math.max(g.paper.left, g.pane.left) + 120 + (kind === 'mouse' ? 220 : 0)
-          : Math.max(g.paper.top, g.pane.top) + 120 + (kind === 'mouse' ? 220 : 0) + (edge === 'right' ? 400 : 0)
+          : Math.max(g.paper.top, g.pane.top) + 120 + (kind === 'mouse' ? 220 : 0)
         // Inward unit vector and the edge line on screen.
         const edgeAt = edge === 'left' ? g.paper.left : edge === 'right' ? g.paper.right : g.paper.top
         const inward = edge === 'right' ? -1 : 1
@@ -280,14 +300,15 @@ try {
         const corners = kind === 'pen'
           ? [pt(64, 0), pt(4, 50), pt(64, 100), pt(64, 0)]
           : [pt(6, 0), pt(70, 45), pt(10, 90)]
-        const result = await stroke(kind, corners, kind === 'pen' ? 2 : 1, `${label}-${kind}-${edge}`)
+        const result = await stroke(kind, corners, kind === 'pen' ? 2 : corners.length - 1, `${label}-${kind}-${edge}`)
         drawn += 1
         if (shots && kind === 'pen' && edge === 'left') {
-          const pane = (await geometry()).pane
-          await page.screenshot({ path: path.join(shots, `${label}-${theme}-left-pane.png`), clip: { x: pane.left, y: pane.top, width: pane.right - pane.left, height: Math.min(pane.bottom - pane.top, 620) } })
+          fs.writeFileSync(path.join(shots, `${label}-${theme}-left-window.png`), Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
         }
         rows.push({ zoom: label, used: Math.round(used * 100), edge, kind, ...result })
         const where = `${label} ${edge} ${kind}`
+        const tolerance = toleranceOf(kind)
+        const gapTolerance = gapToleranceOf(kind)
         check(`${where}: the ink is under the pen while it is down`, result.held && result.held.off <= tolerance && result.held.gap <= gapTolerance, JSON.stringify({ held: result.held && { off: result.held.off, gap: result.held.gap }, tolerance, gapTolerance }))
         check(`${where}: the ink is under the pen after it lifts`, result.lifted.off <= tolerance && result.lifted.gap <= gapTolerance, JSON.stringify({ lifted: result.lifted, tolerance, gapTolerance }))
         check(`${where}: the sheet does not jump when the pen lifts`, result.liftJump <= 1.5, `${result.liftJump} px`)
