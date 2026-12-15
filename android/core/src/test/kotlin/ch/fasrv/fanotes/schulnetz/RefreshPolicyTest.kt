@@ -26,11 +26,14 @@ class RefreshPolicyTest {
         val fresh = now - 2 * 60_000
         // Server copy fresh, own read recent: the server's copy is enough.
         assertFalse(ownReadDue(serverLinked = true, serverFetchedAt = fresh, serverNeedsReauth = false, lastOwnReadAt = now - 5 * 60_000, now = now))
+        // Opening the app every half hour or hour does not read Schulnetz again while the server copy is fresh.
+        assertFalse(ownReadDue(true, fresh, false, now - 60 * 60_000, now))
+        assertFalse(ownReadDue(true, fresh, false, now - 5 * 3_600_000L, now))
         // Server copy old, unknown, or the server needs a new sign-in.
         assertTrue(ownReadDue(true, now - SERVER_FRESH_MS, false, now - 60_000, now))
         assertTrue(ownReadDue(true, 0L, false, now - 60_000, now))
         assertTrue(ownReadDue(true, fresh, true, now - 60_000, now))
-        // The app's own read is old (Terminliste, start page appointments come from it).
+        // The app's own read is old: a safety net a few times a day.
         assertTrue(ownReadDue(true, fresh, false, now - OWN_READ_EVERY_MS, now))
         assertTrue(ownReadDue(true, fresh, false, 0L, now))
         // Without a server link the app is the only reader: at most once a minute, as before.
@@ -107,8 +110,8 @@ class RefreshPolicyTest {
         val min = 60_000L
         // Night: the server grade-checked, but its full copy is 12 minutes old.
         assertTrue(ownReadUrgent(true, now - 12 * min, false, now))
-        // The server copy is fresh and only the app's own read is 40 minutes old: due, not urgent.
-        assertTrue(ownReadDue(true, now - 3 * min, false, now - 40 * min, now))
+        // The server copy is fresh and only the app's own read is 7 hours old: due, not urgent.
+        assertTrue(ownReadDue(true, now - 3 * min, false, now - 7 * 60 * min, now))
         assertFalse(ownReadUrgent(true, now - 3 * min, false, now))
         assertTrue(ownReadUrgent(false, now - 3 * min, false, now))
         assertTrue(ownReadUrgent(true, now - 3 * min, true, now))

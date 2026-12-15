@@ -1951,8 +1951,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             withContext(Dispatchers.IO) {
                 gate.exclusive("refresh:$caller") {
                     schulnetzLog.info("refresh running caller=$caller lockHeld=true holder=${gate.holder.orEmpty()}")
+                    val cpuBefore = android.os.Process.getElapsedCpuTime()
+                    val wallBefore = System.currentTimeMillis()
                     val result = refreshLocked(caller)
                     lastRefreshAt = System.currentTimeMillis()
+                    // Processor time of the whole app process meanwhile (all threads, not the browser's own process).
+                    schulnetzLog.info("refresh done caller=$caller ms=${lastRefreshAt - wallBefore} cpuMs=${android.os.Process.getElapsedCpuTime() - cpuBefore} ok=${result.dataOk} own=${result.ownReadOk}")
                     // The last check moves only when something was really read; the own-read time only for the phone's own read.
                     val editor = prefs.edit()
                     if (result.dataOk) editor.putLong("last-check", lastRefreshAt)
