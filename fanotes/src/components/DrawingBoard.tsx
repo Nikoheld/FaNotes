@@ -236,7 +236,7 @@ import { isBriefHint } from '../lib/briefHint'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
-import { followPointerAngle, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
+import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
@@ -1144,6 +1144,7 @@ export type DrawingBoardProps = {
     | 'beautifyStrength'
     | 'scribbleEraseSensitivity'
     | 'shapeSnapSensitivity'
+    | 'turnSnapDegrees'
     | 'recognitionMode'
     | 'lastRecognitionMode'
     | 'recognitionLanguage'
@@ -10343,10 +10344,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [])
 
+  // The "Einrasten beim Drehen" zone, read on every pointer move so a changed setting applies to the next drag at once.
+  const turnSnapRef = useRef(normalizeTurnSnap(settings.turnSnapDegrees))
+  turnSnapRef.current = normalizeTurnSnap(settings.turnSnapDegrees)
+
   /**
    * The turn for the pointer at (x, y) of a rotate drag. The pointer's angle is followed without wrapping and mapped to a
-   * whole-degree angle from the selection's original orientation (detents with hysteresis; Shift: 15 degree steps; Alt: free).
-   * Keeps the last turn that fits the page.
+   * whole-degree angle from the selection's original orientation (detents within the "Einrasten beim Drehen" zone;
+   * Shift: 15 degree steps; Alt: free). Keeps the last turn that fits the page.
    */
   const inkTurnAt = (drag: NonNullable<typeof inkDragRef.current>, x: number, y: number, keys: { shift: boolean; alt: boolean }) => {
     const session = drag.session
@@ -10355,7 +10360,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const pointer = inkAngleAt(x, y, drag.pivotX, drag.pivotY, aspect)
     drag.rawAngle = followPointerAngle(drag.rawAngle, drag.pointerAngle, pointer)
     drag.pointerAngle = pointer
-    const pick = pickTurnAngle(drag.rawAngle, drag.held, keys.alt ? 'free' : keys.shift ? 'steps' : 'detents')
+    const pick = pickTurnAngle(drag.rawAngle, drag.held, keys.alt ? 'free' : keys.shift ? 'steps' : 'detents', turnSnapRef.current)
     drag.held = pick.held
     const commit = planInkRotation(drag.base, selectedStrokeIndexesRef.current, session.pivotX, session.pivotY, pick.angle, aspect)
     if (!commit) return
@@ -13667,6 +13672,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 snapInk={compassSnapInk}
                 hideConstruction={!draftingSettings.showConstruction}
                 gridMm={paperSquareStyleMm(paperStyle, settings.paperSquareMm)}
+                turnSnap={turnSnapRef.current}
                 onActivate={activateDraftingTool}
                 parallelTools={parallelTools}
                 pickKind={draftingPick?.kind ?? null}

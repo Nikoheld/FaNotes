@@ -12,7 +12,7 @@ export const SETTINGS_PAGE_KEYS: Partial<Record<SettingsPageId, ReadonlyArray<ke
   appearance: ['uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'compactMode', 'glassEffects', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize', 'lineHeight'],
   editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'showWordCount', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields', 'showOutline'],
   accessibility: ['reduceMotion', 'sidebarWidth', 'rightPanelWidth'],
-  drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
+  drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
   files: ['autosaveDelay', 'defaultFolder', 'dailyNotesFolder', 'dateFormat', 'experimentalNoteBackup'],
   addons: ['addonSource', 'addonsAutoUpdate'],
   updates: ['updateChannel', 'autoCheckUpdates', 'autoDownloadUpdates', 'installUpdatesOnQuit', 'backgroundUpdates'],
@@ -49,7 +49,7 @@ export const RESETTABLE_SETTING_KEYS: ReadonlyArray<keyof AppSettings> = [
   'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'vimMode',
   'showWordCount', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'showOutline', 'autosaveDelay', 'pdfFormFields',
   // Pen and handwriting tuning
-  'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity',
+  'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',
   'recognitionMode', 'marginTranscript', 'keepDrawingAfterInsert', 'autoOpenConversion',
   // Performance
   'memoryBudgetMb', 'ocrThreadLimit', 'desktopOcrModel', 'ocrModelKeepAliveSeconds', 'backgroundTaskLimit',

@@ -1,4 +1,4 @@
-// Logic check for the dial compass: the arc's sweep detents (capture and release like the lasso rotation, Alt free),
+// Logic check for the dial compass: the arc's sweep detents (the lasso rotation's "Einrasten beim Drehen" zone, Alt free),
 // where an arc starts (0/90/180/270 within 3 degrees, an ink or ruler target wins, Alt free), the ruler crossing, the
 // pill text and the degree ticks. Pure functions, no browser.
 import assert from 'node:assert/strict'
@@ -8,37 +8,46 @@ import { createServer } from 'vite'
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 try {
   const { pickSweep, pickStartAngle, edgeCrossingAngle, sweepLabel, dialTickPaths, boxReach, START_SNAP_DEG } = await server.ssrLoadModule('/src/lib/compassDial.ts')
-  const { TURN_CAPTURE, TURN_RELEASE } = await server.ssrLoadModule('/src/lib/inkTurnAngle.ts')
+  const { pickTurnAngle } = await server.ssrLoadModule('/src/lib/inkTurnAngle.ts')
   const near = (got, want, tol, what) => assert.ok(Math.abs(got - want) <= tol, `${what}: ${got} vs ${want}`)
   const deg = Math.PI / 180
 
-  // Same zones as the lasso rotation.
-  assert.deepEqual([TURN_CAPTURE.strong, TURN_RELEASE.strong, TURN_CAPTURE.weak, TURN_RELEASE.weak], [3, 6, 1, 2.5])
-
-  // Strong detents (every 45, so 90 too): caught within 3, held until 6 away.
-  assert.equal(pickSweep(88, null, false).sweep, 90, 'raw 88 is caught by 90')
-  assert.equal(pickSweep(88, null, false).detent, 'strong')
-  assert.equal(pickSweep(92, null, false).sweep, 90, 'raw 92 is caught by 90')
-  assert.equal(pickSweep(86.5, null, false).sweep, 86.5, 'raw 86.5 is not caught (3.5 away)')
-  assert.equal(pickSweep(43.2, null, false).sweep, 45, '45 is a strong detent')
-  assert.equal(pickSweep(95.5, 90, false).sweep, 90, 'a held 90 holds until 6 away')
-  assert.equal(pickSweep(95.5, null, false).sweep, 95.5, 'without the hold 95.5 is free')
-  assert.equal(pickSweep(96.5, 90, false).sweep, 96.5, 'released past 6')
-  assert.equal(pickSweep(96.5, 90, false).held, null)
-  // Weak detents (other multiples of 15): caught within 1, held until 2.5.
-  assert.equal(pickSweep(59.2, null, false).sweep, 60, 'raw 59.2 is caught by 60')
+  // The default zone is 1 degree around every multiple of 15 (strong at 45/90/..., weak at the others); catch = release.
+  assert.deepEqual(pickSweep(0.7, null, false), { sweep: 0, held: 0, detent: 'strong' }, 'raw 0.7 holds at 0')
+  assert.equal(pickSweep(2, 0, false).sweep, 2, 'a 2 degree sweep is 2, not 0')
+  assert.equal(pickSweep(1.3, 0, false).sweep, 1.3, 'between detents the sweep follows the pen exactly')
+  assert.equal(pickSweep(89.2, null, false).sweep, 90, 'raw 89.2 is caught by 90')
+  assert.equal(pickSweep(89.2, null, false).detent, 'strong')
+  assert.equal(pickSweep(88, null, false).sweep, 88, 'raw 88 is free with the default')
   assert.equal(pickSweep(59.2, null, false).detent, 'weak')
-  assert.equal(pickSweep(58.8, null, false).sweep, 58.8, 'raw 58.8 is not caught (1.2 away)')
-  assert.equal(pickSweep(62.4, 60, false).sweep, 60, 'a held 60 holds until 2.5 away')
-  assert.equal(pickSweep(62.6, 60, false).sweep, 62.6, 'released past 2.5')
-  // Between detents the sweep follows the pen exactly (no whole-degree steps on the ink).
   assert.equal(pickSweep(37.3, null, false).sweep, 37.3)
-  // Counter-clockwise works the same; never -0.
-  assert.equal(pickSweep(-88, null, false).sweep, -90)
+  assert.equal(pickSweep(-89.5, null, false).sweep, -90)
   assert.equal(Object.is(pickSweep(-0.5, null, false).sweep, -0), false, 'no -0')
   assert.equal(pickSweep(-0.5, null, false).sweep, 0)
-  // Alt: free, nothing held.
-  assert.deepEqual(pickSweep(88, 90, true), { sweep: 88, held: null, detent: null })
+  // Every value: the hold edges sit at +-value, the same for catching and letting go; the lasso picks the same detent.
+  for (const snap of [1, 3, 6]) {
+    for (const detent of [0, 15, 45, 60, 90, 120, -45, -75]) {
+      const kind = detent % 45 === 0 ? 'strong' : 'weak'
+      for (const side of [-1, 1]) {
+        const edge = detent + side * snap
+        assert.deepEqual(pickSweep(edge, null, false, snap), { sweep: detent, held: detent, detent: kind }, `${snap}: caught at ${edge}`)
+        assert.deepEqual(pickSweep(edge, detent, false, snap), { sweep: detent, held: detent, detent: kind }, `${snap}: held at ${edge}`)
+        const out = detent + side * (snap + 0.2)
+        assert.deepEqual(pickSweep(out, null, false, snap), { sweep: out, held: null, detent: null }, `${snap}: free at ${out}`)
+        assert.deepEqual(pickSweep(out, detent, false, snap), { sweep: out, held: null, detent: null }, `${snap}: released at ${out}`)
+        assert.equal(pickTurnAngle(edge, null, 'detents', snap).held, pickSweep(edge, null, false, snap).held, 'the lasso and the compass agree')
+      }
+    }
+  }
+  // 6 degrees: today's stickiness around 90 (95.5 still held, 96.5 free).
+  assert.equal(pickSweep(95.5, 90, false, 6).sweep, 90)
+  assert.equal(pickSweep(96.5, 90, false, 6).sweep, 96.5)
+  // Aus: no detents.
+  for (const raw of [0.3, 0.7, 44.8, 90, 91.7]) assert.deepEqual(pickSweep(raw, 90, false, 0), { sweep: raw, held: null, detent: null }, `off: ${raw}`)
+  // An unknown zone value is treated as the default.
+  assert.equal(pickSweep(2, null, false, 2.5).sweep, 2)
+  // Alt: free, nothing held, whatever the setting.
+  for (const snap of [0, 1, 3, 6]) assert.deepEqual(pickSweep(88, 90, true, snap), { sweep: 88, held: null, detent: null })
   assert.equal(pickSweep(91.7, null, true).sweep, 91.7)
   assert.equal(pickSweep(Number.NaN, null, false).sweep, 0, 'a broken angle gives no sweep')
 
@@ -59,14 +68,16 @@ try {
     assert.equal(last, 123)
     assert.deepEqual([...caught].sort((a, b) => a - b), [0, 15, 30, 45, 60, 75, 90, 105, 120], 'every detent on the way is felt')
   }
-  // A pen that ends 90 +- 2 lands on exactly 90, coming from either side; with Alt it stays raw.
-  for (const end of [88, 88.6, 91.4, 92]) {
-    let held = null
-    let pick = null
-    for (let raw = 0; raw <= end + 1e-9; raw += 0.5) { pick = pickSweep(raw, held, false); held = pick.held }
-    pick = pickSweep(end, held, false)
-    assert.equal(pick.sweep, 90, `pen at ${end} lands on 90`)
-    assert.equal(pickSweep(end, null, true).sweep, end, `Alt keeps ${end}`)
+  // A pen that ends 90 +- the zone lands on exactly 90, coming from either side; with Alt it stays raw.
+  for (const [snap, ends] of [[1, [89, 89.4, 90.6, 91]], [3, [87, 88.6, 91.4, 93]], [6, [84, 88, 92, 96]]]) {
+    for (const end of ends) {
+      let held = null
+      let pick = null
+      for (let raw = 0; raw <= end + 1e-9; raw += 0.5) { pick = pickSweep(raw, held, false, snap); held = pick.held }
+      pick = pickSweep(end, held, false, snap)
+      assert.equal(pick.sweep, 90, `${snap}: pen at ${end} lands on 90`)
+      assert.equal(pickSweep(end, null, true, snap).sweep, end, `Alt keeps ${end}`)
+    }
   }
 
   // Start angle: 0/90/180/270 within 3 degrees, Alt free, a target wins.
@@ -103,7 +114,7 @@ try {
     const ruler = body.indexOf('edgeCrossingAngle(')
     const plain = body.lastIndexOf('pickStartAngle(raw, false)')
     assert.ok(body.indexOf('if (free) return raw') >= 0 && ink > 0 && ruler > ink && plain > ruler, 'order: Alt, ink, ruler, 0/90/180/270')
-    assert.ok(/pickSweep\(rawSweepDeg, drag\.heldSweep \?\? null, altKey\)/u.test(source), 'the arc uses the sweep detents with Alt free')
+    assert.ok(/pickSweep\(rawSweepDeg, drag\.heldSweep \?\? null, altKey, latestRef\.current\.turnSnap\)/u.test(source), 'the arc uses the sweep detents with the turn snap setting and Alt free')
     for (const gone of ['lw-compass-leg', 'lw-compass-hinge', 'lw-compass-grab', 'lw-compass-span']) assert.equal(source.includes(gone), false, `${gone} is gone`)
   }
 

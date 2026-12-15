@@ -235,6 +235,8 @@ export type AppSettings = {
   scribbleEraseSensitivity: number
   /** 0 = nur sehr klare Figuren, 50 = normal, 100 = früher und großzügiger glätten. */
   shapeSnapSensitivity: number
+  /** "Einrasten beim Drehen": how far (degrees) the pen may be from a 15 degree detent of the lasso rotate handle and the compass sweep and still be held there. 0 = Aus. */
+  turnSnapDegrees: 0 | 1 | 3 | 6
   recognitionMode: 'auto' | 'math' | 'text'
   lastRecognitionMode: 'math' | 'text'
   recognitionLanguage: 'de' | 'en' | 'fr'

@@ -82,6 +82,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   beautifyStrength: 'subtle',
   scribbleEraseSensitivity: 50,
   shapeSnapSensitivity: 50,
+  turnSnapDegrees: 1,
   recognitionMode: 'auto',
   lastRecognitionMode: 'text',
   recognitionLanguage: 'de',

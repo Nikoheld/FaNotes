@@ -1,6 +1,6 @@
 // Real Electron: turning and scaling a lasso selection with the pen.
-//   Rotate handle: whole degrees always; strong detents every 45 degrees and weak ones every 15 that the pen stays in
-//   through a tremble; Alt = free; angles count from the original orientation, so going back to 0 gives the exact first
+//   Rotate handle: whole degrees always; with the 6 degree "Einrasten beim Drehen" zone, detents every 15 degrees that
+//   the pen stays in through a tremble; Alt = free; angles count from the original orientation, so going back to 0 gives the exact first
 //   ink; passing 180 keeps counting; a farther pen turns finer; arrow keys turn 1 degree; the angle can be typed.
 //   Grips: the opposite corner of the ink stays exactly put, the box does not jump on release, an even scale takes the pen
 //   width along, a stretch keeps it, tiny selections keep eight separate grips, one undo step per gesture, also on a
@@ -33,7 +33,9 @@ const line = (color, from, to, pressure = 0.5, width = 8) => ({
 })
 // A magenta "L" (the selection), a cyan bar that must never move, and a short green dash far away (a tiny selection).
 const strokes = [line('#ff00ff', [0.12, 0.34], [0.12, 0.46], 0.3), line('#ff00ff', [0.12, 0.46], [0.34, 0.46], 0.7), line('#00ffff', [0.62, 0.4], [0.8, 0.4]), line('#00aa00', [0.55, 0.7], [0.5575, 0.7], 0.5, 3)]
-const profile = createProfile('lasso-turn-scale-', { theme: process.env.LASSO_THEME || 'light' })
+// The widest "Einrasten beim Drehen" zone (6 degrees): the tremble and return-to-0 cases below need a sticky detent.
+// The default 1 degree zone has its own check (check-turn-snap-electron.mjs).
+const profile = createProfile('lasso-turn-scale-', { theme: process.env.LASSO_THEME || 'light', turnSnapDegrees: 6 })
 const notePath = path.join(profile.vault, 'Drehen.famd')
 fs.writeFileSync(notePath, serializeFamd('# Drehen\n\n', {
   ...emptyFamdPayload(at),
@@ -200,8 +202,9 @@ try {
   await lassoL()
   const handle2 = await centre('.lw-selection-rotate')
   const reads2 = []
-  await drag([handle2, ...arcTo(0, 200, radius)], { hold: async () => { reads2.push(await readout()) } })
-  check('a turn past 180 degrees keeps counting', reads2.at(-1) === '-160°', JSON.stringify(reads2.slice(-6)))
+  // 202: 7 degrees off the nearest detent, so it is free even with the 6 degree zone.
+  await drag([handle2, ...arcTo(0, 202, radius)], { hold: async () => { reads2.push(await readout()) } })
+  check('a turn past 180 degrees keeps counting', reads2.at(-1) === '-158°', JSON.stringify(reads2.slice(-6)))
   await undoBack()
 
   // Farther from the handle turns finer: the same sideways pen movement (20 px) turns three times less at three times the distance.
