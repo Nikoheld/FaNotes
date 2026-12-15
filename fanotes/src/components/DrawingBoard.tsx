@@ -1076,7 +1076,7 @@ type DrawingDocument = {
 type PlannedExternalInk = {
   added: InkStroke[]
   nextPage: Partial<DrawingDocument> & Record<string, unknown>
-  baseScale: { x: number; y: number }
+  baseScale: ModelMap
   snapshot: InkStroke[]
   waited: boolean
 }
