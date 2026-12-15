@@ -15,8 +15,12 @@ const val FOREGROUND_DEBOUNCE_MS = 30_000L
 /** The server's copy is fresh enough to show when it is younger than this. */
 const val SERVER_FRESH_MS = 10 * 60_000L
 
-/** The app reads Schulnetz itself on opening at most this often while the server copy is fresh. */
-const val OWN_READ_EVERY_MS = 30 * 60_000L
+/**
+ * The app reads Schulnetz itself on opening at most this often while the server copy is fresh. The server reads
+ * the same pages every few minutes, so the phone's own read is only a safety net: each one loads nine pages in a
+ * hidden browser and the whole school year's timetable (2.3 MB), which costs far more battery than it brings.
+ */
+const val OWN_READ_EVERY_MS = 6 * 3_600_000L
 
 /** Without a server link the app is the only reader; it reads at most this often on opening. */
 const val LOCAL_READ_EVERY_MS = 60_000L
