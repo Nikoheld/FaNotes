@@ -191,6 +191,8 @@ try {
    */
   const stroke = async (kind, corners, holdAfter, name) => {
     const clip = clipAround(corners)
+    const pane = (await geometry()).pane
+    if (corners.some((p) => p.x < pane.left + 2 || p.x > pane.right - 2 || p.y < pane.top + 2 || p.y > pane.bottom - 2)) throw new Error(`${name}: the stroke would leave the note pane ${JSON.stringify({ corners, pane })}`)
     const blank = await shotUrl(clip)
     const before = await geometry()
     await press(kind, corners[0])
@@ -268,7 +270,7 @@ try {
     let drawn = 0
     // Baseline: the same shapes in the middle of the sheet, where nothing grows.
     const g0 = await geometry()
-    const mid = { x: (Math.max(g0.paper.left, g0.pane.left) + Math.min(g0.paper.right, g0.pane.right)) / 2, y: Math.max(g0.paper.top, g0.pane.top) + 330 }
+    const mid = { x: (Math.max(g0.paper.left, g0.pane.left) + Math.min(g0.paper.right, g0.pane.right)) / 2, y: Math.min(Math.max(g0.paper.top, g0.pane.top) + 230, g0.pane.bottom - 380) }
     const base = []
     for (const kind of ['pen', 'mouse']) {
       const corners = [{ x: mid.x - 40, y: mid.y }, { x: mid.x + 30, y: mid.y + 50 }, { x: mid.x - 40, y: mid.y + 100 }, { x: mid.x - 40, y: mid.y }]
@@ -289,7 +291,7 @@ try {
         const g = await geometry()
         const along = edge === 'top'
           ? Math.max(g.paper.left, g.pane.left) + 120 + (kind === 'mouse' ? 220 : 0)
-          : Math.max(g.paper.top, g.pane.top) + 120 + (kind === 'mouse' ? 220 : 0)
+          : Math.min(Math.max(g.paper.top, g.pane.top) + 120, g.pane.bottom - 460) + (kind === 'mouse' ? 220 : 0)
         // Inward unit vector and the edge line on screen.
         const edgeAt = edge === 'left' ? g.paper.left : edge === 'right' ? g.paper.right : g.paper.top
         const inward = edge === 'right' ? -1 : 1
