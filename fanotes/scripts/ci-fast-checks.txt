@@ -28,6 +28,7 @@ check-crypto-tools.mjs
 check-custom-css.mjs
 check-delete-confirm.mjs
 check-desktop-handwriting.mjs
+check-compass-snap.mjs
 check-drafting-tools.mjs
 check-drawing-mode.cjs
 check-editor-find.mjs
@@ -126,6 +127,7 @@ check-scribble-erase.mjs
 check-scroll-bound-to-text.mjs
 check-scroll-text.mjs
 check-select-lasso.mjs
+check-lasso-turn-logic.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
 check-serial-queue.mjs
@@ -171,6 +173,7 @@ check-welcome-note.cjs
 check-first-run-onboarding.cjs
 check-enhanced-math.cjs
 check-startup-preflight.cjs
+check-display-mode.cjs
 check-i18n-translate.mjs
 check-i18n-mixed.mjs
 check-i18n-catalog.mjs
@@ -220,6 +223,8 @@ check-conflict-diff-large.mjs
 check-math-superscripts.mjs
 check-conflict-queue.mjs
 check-pdf-form-fields.mjs
+check-axis-snap.mjs
+check-tidy-stroke.mjs
 check-pen-width-scale.mjs
 check-brief-hints.mjs
 check-quick-access-held.mjs

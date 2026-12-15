@@ -54,6 +54,7 @@ on:
       - 'fanotes/scripts/check-laser-fill-electron.mjs'
       - 'fanotes/src/lib/laserPointer.ts'
       - 'fanotes/src/lib/inkFill.ts'
+      - 'fanotes/scripts/check-compass-practical-electron.mjs'
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
       - 'fanotes/scripts/check-ink-hunt-electron.mjs'

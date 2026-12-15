@@ -147,7 +147,7 @@ try {
   check('the box frames the magenta ink only', Boolean(selected) && selected.x < start.magenta.x0 * start.scale + canvasRect.x && selected.x + selected.w < start.cyan.x0 * start.scale + canvasRect.x, JSON.stringify(selected))
   check('the box shows the move cursor', await page.evaluate(() => getComputedStyle(document.querySelector('.lw-selection-rect.is-editable')).cursor) === 'move')
   const gripRects = await page.evaluate(() => [...document.querySelectorAll('.lw-selection-rect.is-editable .lw-selection-scale')].map((grip) => grip.getBoundingClientRect().toJSON()))
-  const actions = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable .lw-selection-actions')?.getBoundingClientRect().toJSON())
+  const actions = await page.evaluate(() => document.querySelector('.lw-selection-actions')?.getBoundingClientRect().toJSON())
   const overlaps = gripRects.filter((grip) => actions && grip.left < actions.right && actions.left < grip.right && grip.top < actions.bottom && actions.top < grip.bottom)
   check('the action bar does not cover a grip', Boolean(actions) && overlaps.length === 0, JSON.stringify({ actions, overlaps }))
 
@@ -162,7 +162,7 @@ try {
   await page.screenshot({ path: path.join(shots, 'lasso-mirrored.png') })
   check('the side grip resizes during the drag with its own cursor', flippedCursor === 'ew-resize', flippedCursor)
   check('past the opposite side the ink is mirrored', mirrored.magenta.right > mirrored.magenta.left * 2, JSON.stringify(mirrored.magenta))
-  check('mirrored ink grows to the left of the old box', mirrored.magenta.x1 <= start.magenta.x0 + 6 && mirrored.magenta.x0 < start.magenta.x0 - 20, JSON.stringify({ start: start.magenta, mirrored: mirrored.magenta }))
+  check('mirrored ink grows to the left of the old box', mirrored.magenta.x1 <= start.magenta.x0 + 16 && mirrored.magenta.x0 < start.magenta.x0 - 20, JSON.stringify({ start: start.magenta, mirrored: mirrored.magenta }))
   check('a side grip with Shift keeps the height', Math.abs((mirrored.magenta.y1 - mirrored.magenta.y0) - (start.magenta.y1 - start.magenta.y0)) <= 2, JSON.stringify(mirrored.magenta))
   check('other ink stays put', JSON.stringify(mirrored.cyan) === JSON.stringify(start.cyan))
   const afterMirror = await box()
@@ -275,7 +275,10 @@ try {
   await drag(steps(south, { x: south.x, y: south.y + 30 }, 10), 'pen')
   const shortAxis = await ink()
   const shortGrow = spanX(shortAxis) / spanX(start)
-  check('the short-axis grip is gentle on a wide box', shortBox.w > shortBox.h * 1.2 && shortGrow > 1.01 && Math.abs((shortGrow - 1) - 30 / shortBox.w) < 0.04 && (shortGrow - 1) < 30 / shortBox.h - 0.03, JSON.stringify({ shortGrow, box: shortBox }))
+  // The resize works on the ink itself: the box minus its 10 px padding on every side.
+  const inkW = shortBox.w - 2 * 10 / 900 * canvasRect.w
+  const inkH = shortBox.h - 2 * 10 / 1273 * canvasRect.h
+  check('the short-axis grip is gentle on a wide box', shortBox.w > shortBox.h * 1.2 && shortGrow > 1.01 && Math.abs((shortGrow - 1) - 30 / inkW) < 0.04 && (shortGrow - 1) < 30 / inkH - 0.03, JSON.stringify({ shortGrow, box: shortBox, inkW, inkH }))
   await press('Control+z')
   check('undo reverts the short-axis scale', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
 

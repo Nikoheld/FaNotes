@@ -9,7 +9,6 @@ const {
   cleanupStaleSingletonLocks,
   configureDesktopGpu,
   configureLeanChromiumStartup,
-  applyLinuxOzoneLaunchEnvironment,
   configureLinuxGraphics,
   configureLinuxInputPlatform,
   hyprlandFocusedMonitorScale,
@@ -316,17 +315,13 @@ try {
   assert.equal(ozonePlan.platform, 'x11')
   assert.equal(ozonePlan.env.ELECTRON_OZONE_PLATFORM_HINT, 'x11')
   assert.deepEqual(ozonePlan.argv, ['--ozone-platform=x11', '--ozone-platform-hint=x11'])
-  const launchEnv = {}
-  const launchArgv = ['fanotes']
-  const injected = applyLinuxOzoneLaunchEnvironment(launchEnv, launchArgv)
-  assert.equal(injected.ozone, 'x11')
-  assert.equal(launchEnv.ELECTRON_OZONE_PLATFORM_HINT, 'x11')
-  assert.deepEqual(launchArgv, ['fanotes', '--ozone-platform=x11', '--ozone-platform-hint=x11'])
-  assert.equal(
-    linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"'),
-    'export ELECTRON_OZONE_PLATFORM_HINT=x11\nexec "${APPDIR}/fanotes" --ozone-platform=x11 --ozone-platform-hint=x11 ${extra_args[@]+"${extra_args[@]}"} "$@"',
-  )
-  assert.equal(linuxOzoneDesktopExec(), 'fanotes --ozone-platform=x11 --ozone-platform-hint=x11')
+  const wayPlan = linuxOzoneLaunchPlan('wayland')
+  assert.deepEqual(wayPlan.argv, ['--ozone-platform=wayland', '--ozone-platform-hint=wayland'])
+  const appRunBlock = linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"')
+  assert.match(appRunBlock, /fanotes_pick_display/u, 'the launcher decides X11 or Wayland itself')
+  assert.match(appRunBlock, /--ozone-platform=x11 --ozone-platform-hint=x11/u)
+  assert.match(appRunBlock, /--ozone-platform=wayland --ozone-platform-hint=wayland/u)
+  assert.equal(linuxOzoneDesktopExec(), 'fanotes', 'the desktop entry passes no Ozone flags: the launcher decides')
 
   const leanChromium = mockCommandLine({ 'disable-features': 'ExistingFeature' })
   configureLeanChromiumStartup({ commandLine: leanChromium })
@@ -368,18 +363,15 @@ try {
   const installArch = fs.readFileSync(path.join(root, 'packaging', 'INSTALL_ARCH.md'), 'utf8')
   const desktopSource = fs.readFileSync(path.join(root, 'packaging', 'fanotes.desktop'), 'utf8')
   const pkgbuildSource = fs.readFileSync(path.join(root, 'packaging', 'PKGBUILD'), 'utf8')
-  const applyAt = mainSource.indexOf('applyLinuxOzoneLaunchEnvironment()')
-  const electronAt = mainSource.indexOf("require('electron')")
-  assert.ok(applyAt !== -1 && electronAt !== -1 && applyAt < electronAt, 'Ozone argv/env must be injected before require(electron)')
+  assert.match(mainSource, /configureLinuxDisplay\(app\)/u, 'main.cjs decides X11 or Wayland and restarts once when it started on the other one')
+  assert.doesNotMatch(mainSource, /applyLinuxOzoneLaunchEnvironment/u, 'switches added after startup only reach child processes and strand the window')
   assert.match(desktopSource, new RegExp(`^Exec=${linuxOzoneDesktopExec().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')} %U$`, 'mu'))
   assert.match(desktopSource, /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;$/mu, 'the package registers fanotes:// share links and .fanote notes')
-  assert.match(pkgbuildSource, /ELECTRON_OZONE_PLATFORM_HINT=x11/u)
-  assert.match(pkgbuildSource, /--ozone-platform=x11 --ozone-platform-hint=x11/u)
-  assert.match(installArch, /Ozone X11/u, 'Arch notes must describe Ozone X11 as the Linux seat-sharing path')
+  assert.match(pkgbuildSource, /install -Dm755 "\$\{srcdir\}\/fanotes-launcher\.sh" "\$\{pkgdir\}\/usr\/bin\/fanotes"/u, 'the package installs the generated launcher')
+  assert.match(installArch, /Ozone X11/u, 'Arch notes must describe Ozone X11 as the pen-safe path')
   assert.match(installArch, /source =/u, 'Arch notes must mention Hyprland source includes for force_zero_scaling')
   assert.doesNotMatch(installArch, /Electron erkennt eine Wayland-Sitzung/u)
-  assert.doesNotMatch(installArch, /fanotes --ozone-platform=x11/u, 'X11 is the built-in default, not an optional fallback')
-  assert.match(mainSource, /configureLinuxInputPlatform\(app\)/)
+  assert.match(mainSource, /configureLinuxInputPlatform\(app,/u)
   assert.match(mainSource, /linuxWindowFrameOptions\(\)/, 'the shipped window chrome helper must create the Linux window')
   assert.doesNotMatch(mainSource, /titleBarStyle:\s*'hidden'|titleBarOverlay/u, 'Hyprland decorations need the compositor-owned frame')
   assert.doesNotMatch(mainSource, /evdev|uinput|virtual tablet/i)
@@ -389,7 +381,7 @@ try {
   assert.deepEqual(packageMetadata.build.asarUnpack, ['dist/ocr/pylaia-iam.onnx', 'dist/ocr/fanotes-ink/ink.onnx'])
   const hardeningSource = fs.readFileSync(path.join(root, 'scripts', 'harden-appimage.cjs'), 'utf8')
   assert.match(hardeningSource, /linuxOzoneAppRunExecLine\(/u, 'AppRun must be generated from the shipped Ozone helper, not a copy')
-  assert.deepEqual(packageMetadata.build?.appImage?.executableArgs, [...ozonePlan.argv])
+  assert.equal(packageMetadata.build?.appImage?.executableArgs, undefined, 'AppRun carries no fixed Ozone flags')
   assert.doesNotMatch(mainSource.slice(0, 4000), /require\('\.\/updater\.cjs'\)/u, 'Der Updater darf den Main-Prozess nicht vor dem Fenster blockieren.')
   assert.doesNotMatch(mainSource.slice(0, 4000), /onnxruntime|native-ocr\.cjs/u, 'Die native OCR-Laufzeit darf nicht während des Starts geladen werden.')
   assert.match(mainSource, /function ensureUpdateManager\(\)[\s\S]*require\('\.\/updater\.cjs'\)/u)

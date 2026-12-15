@@ -129,7 +129,7 @@ echo "$XDG_SESSION_TYPE"
 
 ### Hyprland und andere Wayland-Desktops
 
-Unter Linux startet FaNotes immer mit Ozone X11. Stift und Trackpad teilen denselben Seat — nach dem Schreiben kannst du sofort mit zwei Fingern scrollen. Ein extra `--ozone-platform=x11` ist nicht nötig:
+Unter Linux startet FaNotes mit Ozone X11, außer auf Hyprland ohne Stift (dort nativ Wayland, mit automatischem Rückfall auf X11; siehe `docs/HYPRLAND.md`). Der Start läuft über den Launcher `/usr/bin/fanotes`. Stift und Trackpad teilen denselben Seat — nach dem Schreiben kannst du sofort mit zwei Fingern scrollen. Ein extra `--ozone-platform=x11` ist nicht nötig:
 
 ```bash
 fanotes
@@ -342,7 +342,7 @@ echo "$XDG_SESSION_TYPE"
 
 ### Hyprland and other Wayland desktops
 
-On Linux, FaNotes always starts with Ozone X11. The pen and the trackpad share the same seat, so you can scroll with two fingers right after writing. An extra `--ozone-platform=x11` is not required:
+On Linux, FaNotes starts with Ozone X11, except on Hyprland without a pen (native Wayland there, with an automatic fall back to X11; see `docs/HYPRLAND.md`). Starting goes through the launcher `/usr/bin/fanotes`. The pen and the trackpad share the same seat, so you can scroll with two fingers right after writing. An extra `--ozone-platform=x11` is not required:
 
 ```bash
 fanotes

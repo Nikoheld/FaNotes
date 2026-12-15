@@ -65,11 +65,19 @@ const curve = (low: number, mid: number, high: number, t: number) => (
 )
 
 /**
- * Tilt below which a straightened line becomes exactly horizontal or vertical.
- * It stays small at every sensitivity: a line drawn on purpose at 6–10° kept
- * its slant only on a low slider, and on max even 18° went flat.
+ * Tilt below which a straightened line becomes exactly horizontal or vertical,
+ * at the top of the slider. A quick hand line aimed at an axis misses it by a
+ * few degrees (more when it is short), and about one in ten of them missed the
+ * old 4 degrees (modelled in scripts/check-axis-snap.mjs), while a line meant
+ * to be slanted is 12 degrees or more. A slant below
+ * the limit stays possible: draw it without the hold, or after the hold drag
+ * the end out of the axis and back to the angle wanted (the line follows the
+ * pen, see lineFollow.ts).
  */
-export const AXIS_SNAP_MAX_DEG = 4
+export const AXIS_SNAP_MAX_DEG = 9
+/** The same limit at the low and middle slider position. */
+export const AXIS_SNAP_MIN_DEG = 5
+export const AXIS_SNAP_MID_DEG = 8
 
 /**
  * 0 = nur sehr klare Figuren, 50 = bisheriges Verhalten, 100 = auch grob
@@ -82,7 +90,7 @@ export const shapeSnapProfile = (sensitivity = SHAPE_SNAP_SENSITIVITY_DEFAULT) =
     minConfidence: curve(0.88, 0.72, 0.4, t),
     dwellMs: Math.round(lerp(1_100, 300, t)),
     hintMs: Math.round(lerp(400, 120, t)),
-    axisSnapRad: curve(2, 3, AXIS_SNAP_MAX_DEG, t) * Math.PI / 180,
+    axisSnapRad: curve(AXIS_SNAP_MIN_DEG, AXIS_SNAP_MID_DEG, AXIS_SNAP_MAX_DEG, t) * Math.PI / 180,
     loosen: curve(0.76, 1, 1.75, t),
     // Two samples are a segment. A higher minimum dropped short lines.
     minPoints: 2,
@@ -292,6 +300,35 @@ const sampleEllipse = (
   return toStrokePoints(points, template, sourceWidth, sourceHeight)
 }
 
+/**
+ * Index where a line really starts. A pen that lands with a small hook (the
+ * first samples run off the line before it heads along it) would make a clean
+ * line look bent; the fit then starts after the hook. Only the first few
+ * samples near the touch-down point can be a hook, and only when dropping them
+ * clearly straightens the stroke.
+ */
+const leadingHookEnd = (pts: Phys[], length: number): number => {
+  const n = pts.length
+  if (n < 8) return 0
+  const reach = Math.max(22, length * 0.12)
+  const end = pts[n - 1]
+  const maxDevFrom = (from: number) => {
+    const a = pts[from]
+    let worst = 0
+    for (let index = from; index < n; index += 1) worst = Math.max(worst, distToSegment(pts[index].x, pts[index].y, a.x, a.y, end.x, end.y))
+    return worst
+  }
+  const base = maxDevFrom(0)
+  let best = 0
+  let bestDev = base
+  for (let from = 1; from <= Math.min(6, n - 4); from += 1) {
+    if (hypot(pts[from].x - pts[0].x, pts[from].y - pts[0].y) > reach) break
+    const dev = maxDevFrom(from)
+    if (dev < bestDev) { best = from; bestDev = dev }
+  }
+  return bestDev < base * 0.6 ? best : 0
+}
+
 /** Mean radial error allowed for a ring that was drawn past its start. */
 const OVERLAP_MAX_RESIDUAL = 0.07
 
@@ -456,6 +493,8 @@ export const snapStrokeToShape = (
   sourceWidth: number,
   sourceHeight: number,
   sensitivity = SHAPE_SNAP_SENSITIVITY_DEFAULT,
+  /** Where the pen touched down, 0..1 of the page. Defaults to the first sample. */
+  penDown?: { x: number; y: number } | null,
 ): ShapeSnapResult | null => {
   const profile = shapeSnapProfile(sensitivity)
   const loose = profile.loosen
@@ -469,6 +508,8 @@ export const snapStrokeToShape = (
 
   const start = pts[0]
   const end = pts[pts.length - 1]
+  // The axis lock keeps the pen-down coordinate exactly, whatever the first samples did.
+  const anchor = penDown ? { x: penDown.x * sourceWidth, y: penDown.y * sourceHeight } : { x: start.x, y: start.y }
   const chord = hypot(end.x - start.x, end.y - start.y)
   // Ends meet relative to the figure. The old absolute gap (18px) was longer
   // than a short line, so that line was treated as closed and never snapped.
@@ -479,21 +520,27 @@ export const snapStrokeToShape = (
 
   // --- Line (open, almost straight). No minimum length: a short hold still snaps. ---
   let lineScore = 0
+  const lineEnd: { x: number; y: number } = end
   if (!closed && chord > 0) {
     let maxDev = 0
     let sumDev = 0
-    const nx = (end.x - start.x) / chord
-    const ny = (end.y - start.y) / chord
+    // A pen that lands with a small hook (the first samples run off the line)
+    // still draws a line: the fit starts after the hook, the anchor stays the pen-down point.
+    const lineFrom = leadingHookEnd(pts, length)
+    const fitStart = pts[lineFrom]
+    const fitChord = hypot(end.x - fitStart.x, end.y - fitStart.y)
+    const nx = (end.x - fitStart.x) / Math.max(1e-6, fitChord)
+    const ny = (end.y - fitStart.y) / Math.max(1e-6, fitChord)
     for (const point of pts) {
-      const along = (point.x - start.x) * nx + (point.y - start.y) * ny
-      const px = start.x + nx * along
-      const py = start.y + ny * along
+      const along = (point.x - fitStart.x) * nx + (point.y - fitStart.y) * ny
+      const px = fitStart.x + nx * along
+      const py = fitStart.y + ny * along
       const dev = hypot(point.x - px, point.y - py)
       maxDev = Math.max(maxDev, dev)
       sumDev += dev
     }
     const meanDev = sumDev / pts.length
-    const straight = chord / Math.max(1, length)
+    const straight = fitChord / Math.max(1, lineFrom > 0 ? pathLength(pts.slice(lineFrom)) : length)
     const minStraight = 0.9 - (loose - 1) * 0.11
     if (straight >= minStraight && maxDev <= Math.max(6 * loose, chord * 0.055 * loose) && meanDev <= Math.max(3.5 * loose, chord * 0.03 * loose)) {
       lineScore = clamp01((straight - (minStraight - 0.02)) / (0.12 * Math.min(1, loose))) * clamp01(1 - meanDev / Math.max(4 * loose, chord * 0.045 * loose))
@@ -609,13 +656,19 @@ export const snapStrokeToShape = (
   }
 
   const minConfidence = profile.minConfidence
-  const line = lineScore >= minConfidence
+  const lineVertices = lineScore >= minConfidence ? snapLineToAxis(anchor, lineEnd, profile.axisSnapRad) : null
+  const line = lineVertices
     ? {
         kind: 'line' as const,
         confidence: lineScore,
         stroke: {
           ...stroke,
-          points: samplePolyline(snapLineToAxis(start, end, pts, profile.axisSnapRad), false, template, sourceWidth, sourceHeight),
+          points: pinToAxis(
+            samplePolyline(lineVertices, false, template, sourceWidth, sourceHeight),
+            penDown ?? { x: stroke.points[0].x, y: stroke.points[0].y },
+            lineVertices[0].y === lineVertices[1].y,
+            lineVertices[0].x === lineVertices[1].x,
+          ),
         },
       }
     : null
@@ -659,7 +712,7 @@ export const snapStrokeToShape = (
         confidence: squareScore,
         stroke: {
           ...stroke,
-          points: samplePolyline(regularizeRectangle(quadVertices, true), true, template, sourceWidth, sourceHeight),
+          points: samplePolyline(regularizeRectangle(quadVertices, true, profile.axisSnapRad), true, template, sourceWidth, sourceHeight),
         },
       }
     : null
@@ -670,7 +723,7 @@ export const snapStrokeToShape = (
         confidence: rectangleScore,
         stroke: {
           ...stroke,
-          points: samplePolyline(regularizeRectangle(quadVertices, false), true, template, sourceWidth, sourceHeight),
+          points: samplePolyline(regularizeRectangle(quadVertices, false, profile.axisSnapRad), true, template, sourceWidth, sourceHeight),
         },
       }
     : null
@@ -678,28 +731,37 @@ export const snapStrokeToShape = (
   return pickBest([line, circle, oval, triangle, square, rectangle], minConfidence, profile.ambiguity)
 }
 
-/** If a straightened stroke is nearly axis-aligned, lock it to horizontal or vertical. */
-const snapLineToAxis = (
+/** Axis-locked points reuse the pen-down number itself, so no division rounding can move the line. */
+export const pinToAxis = (
+  points: StrokePoint[],
+  anchorNorm: { x: number; y: number },
+  horizontal: boolean,
+  vertical: boolean,
+): StrokePoint[] => {
+  if (horizontal === vertical) return points
+  return points.map((point) => (horizontal ? { ...point, y: anchorNorm.y } : { ...point, x: anchorNorm.x }))
+}
+
+/**
+ * If a straightened stroke is nearly axis-aligned, lock it to horizontal or
+ * vertical. The line keeps the coordinate of the point where the pen touched
+ * down: a horizontal line has exactly the y of `start`, a vertical one exactly
+ * its x. (The mean of all samples, used before, moved the line off the pen.)
+ */
+export const snapLineToAxis = (
   start: { x: number; y: number },
   end: { x: number; y: number },
-  pts: Array<{ x: number; y: number }>,
   axisSnapRad: number,
 ) => {
   const dx = end.x - start.x
   const dy = end.y - start.y
   const tilt = Math.atan2(Math.abs(dy), Math.abs(dx))
-  if (tilt <= axisSnapRad) {
-    const y = pts.reduce((sum, point) => sum + point.y, 0) / Math.max(1, pts.length)
-    return [{ x: start.x, y }, { x: end.x, y }]
-  }
-  if (tilt >= Math.PI / 2 - axisSnapRad) {
-    const x = pts.reduce((sum, point) => sum + point.x, 0) / Math.max(1, pts.length)
-    return [{ x, y: start.y }, { x, y: end.y }]
-  }
+  if (tilt <= axisSnapRad) return [{ x: start.x, y: start.y }, { x: end.x, y: start.y }]
+  if (tilt >= Math.PI / 2 - axisSnapRad) return [{ x: start.x, y: start.y }, { x: start.x, y: end.y }]
   return [start, end]
 }
 
-const regularizeRectangle = (vertices: Array<{ x: number; y: number }>, forceSquare: boolean) => {
+const regularizeRectangle = (vertices: Array<{ x: number; y: number }>, forceSquare: boolean, axisSnapRad: number) => {
   const center = centroidOf(vertices)
   const edge = {
     x: vertices[1].x - vertices[0].x,
@@ -707,7 +769,7 @@ const regularizeRectangle = (vertices: Array<{ x: number; y: number }>, forceSqu
   }
   let rotation = Math.atan2(edge.y, edge.x)
   const snapped = Math.round(rotation / (Math.PI / 2)) * (Math.PI / 2)
-  if (Math.abs(rotation - snapped) < (AXIS_SNAP_MAX_DEG * 1.5 * Math.PI) / 180) rotation = snapped
+  if (Math.abs(rotation - snapped) < axisSnapRad) rotation = snapped
   const cos = Math.cos(-rotation)
   const sin = Math.sin(-rotation)
   let maxX = 0
