@@ -23,7 +23,7 @@ for (const text of [preflight, main]) {
   assert.ok(!/appendSwitch\(\s*['"]disable-touch/u.test(text), 'no disable-touch* switch')
   assert.ok(!/(?:disable|enable)-features[^\n]*(?:Touch|Pointer)/u.test(text.replace(/\/\/.*$/gmu, '')), 'no touch/pointer feature may be switched off')
 }
-assert.ok(/commandLine\.appendSwitch\('ozone-platform', 'x11'\)/u.test(preflight), 'Linux uses X11/XWayland, where XInput2 delivers touch')
+assert.ok(/commandLine\.appendSwitch\('ozone-platform', 'x11'\)/u.test(preflight) || /--ozone-platform=x11/u.test(readFileSync(join(root, 'electron', 'display-mode.cjs'), 'utf8')), 'Linux starts on X11/XWayland unless Hyprland without a pen picks native Wayland; X11 is where XInput2 delivers touch')
 const mainWindow = main.slice(main.indexOf('mainWindow = new BrowserWindow('), main.indexOf('mainWindow = new BrowserWindow(') + 1500)
 assert.ok(!/transparent:\s*true/u.test(mainWindow), 'a transparent window would not receive touch on Windows')
 assert.ok(!/-webkit-app-region/u.test(read('src/styles.css')), 'drag regions swallow touch')

@@ -50,6 +50,7 @@ import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
+import { LinuxDisplaySettingsSection } from './LinuxDisplaySettingsSection'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -213,6 +214,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
+  { label: 'Anzeigesystem (Wayland, X11)', detail: 'Darstellung', section: 'appearance', target: 'settings-linux-display', keywords: 'wayland x11 xwayland hyprland linux fenster scharf unscharf skalierung fractional stift anzeige' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
   { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe hyprland omarchy desktop wal matugen' },
   { label: 'Arbeitsflächen-Design', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'hintergrund verlauf mesh papier clean' },
@@ -1105,6 +1107,8 @@ export function SettingsModal({
                     <Toggle label="Glas-Effekte" checked={settings.glassEffects} onChange={(value) => update('glassEffects', value)} />
                   </SettingRow>
                 </div>
+
+                {platform === 'linux' && <LinuxDisplaySettingsSection />}
 
                 <div id="settings-typography" className="setting-card">
                   <div className="setting-card-title"><Keyboard size={16} /><span>Typografie</span></div>

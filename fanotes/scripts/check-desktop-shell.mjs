@@ -146,6 +146,10 @@ if (process.platform !== 'win32') {
   assert.deepEqual(shell.minimumWindowSize({ width: 300, height: 200 }), { width: 640, height: 440 })
   assert.deepEqual(shell.minimumWindowSize({ width: 1920, height: 1040 }), { width: 940, height: 640 })
   assert.deepEqual(shell.minimumWindowSize(null), { width: 940, height: 640 })
+  // A tiling session (Hyprland) gets a tile of half or a quarter of the screen: smaller minimum, whatever the work area.
+  assert.deepEqual(shell.minimumWindowSize({ width: 1920, height: 1040 }, { tiling: true }), { width: 560, height: 420 })
+  assert.deepEqual(shell.minimumWindowSize(null, { tiling: true }), { width: 560, height: 420 })
+  assert.match(shell.TILING_PAGE_CSS, /min-width: 0/)
   const restored = shell.restoreWindowState({ width: 1480, height: 940 }, [{ x: 0, y: 0, width: 1093, height: 582 }])
   assert.equal(restored.height, 582, 'a restored window is clamped to a small work area')
   assert.match(read('electron/main.cjs'), /minWidth: minimumSize\.width/)
