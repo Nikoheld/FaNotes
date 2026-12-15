@@ -7,7 +7,9 @@
 //   2. The live cache was saved before the typing, so the file (saved or recovered) looked like an offline edit of the
 //      cache; it was made again on the cached lineage although the server had it already (lib/collab/liveChannel.ts).
 // Both with the texts of the flow, plus the cases next to them: the other side wrote more, an ordinary offline edit
-// still merges, typing in between stays. Run: node scripts/check-restore-once.mjs
+// still merges, typing in between stays. Then 50,000 random inserts from both sides at the same place, each route: a
+// short insert of the other side is never taken for the same edit, nothing of either side is lost.
+// Run: node scripts/check-restore-once.mjs
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -141,6 +143,127 @@ try {
   await test('live: an offline edit elsewhere merges with what the other person wrote', async () => {
     const { text } = await reopen({ typed: '', local: `# Notiz offline\n\nErster Satz äöü.`, peer: ' Anna.' })
     assert.equal(text, '# Notiz offline\n\nErster Satz äöü. Anna.')
+  })
+  // ── 3. Two people writing at the same place: nothing of either is dropped ──
+  // Random inserts of 1-20 characters (words, umlauts, punctuation, list markers, digits, spaces, line breaks) from both
+  // sides at the same place. Every character of both stays, except where one insert is the same edit as the start or end
+  // of the other: at least 8 characters, cut between words (identical inserts of 8 or more are the plain case).
+  // RESTORE_ONCE_ROUNDS (default 50000) and RESTORE_ONCE_SEED change the run.
+  const rounds = Number(process.env.RESTORE_ONCE_ROUNDS) || 50_000
+  let seed = Number(process.env.RESTORE_ONCE_SEED) || 11
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+  const pick = (list) => list[Math.floor(random() * list.length)]
+  const PIECES = ['und', 'Hallo', 'Wörter', 'äöü', 'Übung', 'ß', 'e', 'a', 'He', 'llo', 'and more', '.', ',', '!', '- ', '- [ ] ', '1. ', '12', '7', ' ', ' ', '\n', 'Satz', 'Ungespeichert:']
+  const write = (min, max) => {
+    const length = min + Math.floor(random() * (max - min + 1))
+    let text = ''
+    while (text.length < length) text += pick(PIECES)
+    return text.slice(0, length)
+  }
+  /** Two inserts: unrelated, identical, or one the start or end of the other. */
+  const pair = () => {
+    const a = write(1, 20)
+    const mode = random()
+    if (mode < 0.2) return [a, a]
+    if (mode < 0.4) {
+      const cut = 1 + Math.floor(random() * a.length)
+      const part = random() < 0.5 ? a.slice(0, cut) : a.slice(a.length - cut)
+      return random() < 0.5 ? [a, part] : [part, a]
+    }
+    return [a, write(1, 20)]
+  }
+  const WORD = /[\p{L}\p{N}_]/u
+  const cutBetweenWords = (text, at) => at <= 0 || at >= text.length || !(WORD.test(text[at - 1]) && WORD.test(text[at]))
+  /** The shorter insert may stand for a part of the longer one only as the same edit (written out here, not imported). */
+  const sameEdit = (whole, part) => part.length >= 8 && ((whole.startsWith(part) && cutBetweenWords(whole, part.length)) || (whole.endsWith(part) && cutBetweenWords(whole, whole.length - part.length)))
+  const counted = (text) => [...text].sort().join('')
+  /** Null when the merge kept everything (or merged a same edit), else what went wrong. */
+  const judge = (base, a, b, result) => {
+    if (counted(result) === counted(base + a + b)) return null
+    const [long, short] = a.length >= b.length ? [a, b] : [b, a]
+    if (sameEdit(long, short) && counted(result) === counted(base + long)) return null
+    return `lost text: base ${JSON.stringify(base)}, mine ${JSON.stringify(a)}, theirs ${JSON.stringify(b)} -> ${JSON.stringify(result)}`
+  }
+  const insertAt = (text, at, insert) => `${text.slice(0, at)}${insert}${text.slice(at)}`
+  await test('short inserts of the other side are never taken for the same edit', async () => {
+    const editorWith = (base, at, mine, theirs) => {
+      let state = EditorState.create({ doc: base })
+      const first = state.update(outsideUpdate(state, base, null, insertAt(base, at, mine)))
+      state = first.state
+      return state.update(outsideUpdate(state, base, first.changes, insertAt(base, at, theirs))).state.doc.toString()
+    }
+    for (const [mine, theirs] of [['Satz.', '.'], ['Wörter e', 'e'], ['- [ ] Einkaufen', '- [ ] '], ['and more', 'a'], ['12', '1']]) {
+      const result = editorWith('Liste:\n', 7, mine, theirs)
+      assert.equal(result.length, 'Liste:\n'.length + mine.length + theirs.length, `editor ${JSON.stringify(mine)} / ${JSON.stringify(theirs)} -> ${JSON.stringify(result)}`)
+    }
+    // Offline on the laptop, live on the phone, at the same place.
+    for (const [offline, phone] of [['a', 'and more'], ['Hello world', 'He'], ['- ', '- [ ] x'], ['7', '7']]) {
+      const base = 'Notiz: '
+      const cached = new Y.Doc()
+      cached.getText('text').insert(0, base)
+      const cache = Y.encodeStateAsUpdate(cached)
+      const other = new Y.Doc()
+      Y.applyUpdate(other, cache)
+      const vector = Y.encodeStateVector(other)
+      other.getText('text').insert(base.length, phone)
+      const updates = [{ q: 1, d: b64(cache) }, { q: 2, d: b64(Y.encodeStateAsUpdate(other, vector)) }]
+      const port = { async send() { return { q: 3 } }, async fetch(since) { return { seq: 2, snapshot: null, updates: updates.filter((item) => item.q > since) } } }
+      const store = { async load() { return { state: cache, pending: null, seq: 1 } }, async save() {} }
+      const channel = new LiveChannel({ port, keys: null, channel: 'restore-once-short', deviceId: 'laptop', canWrite: true, store, serverCompacts: true })
+      await channel.open(`${base}${offline}`, true)
+      const result = channel.text.toString()
+      await channel.close()
+      assert.equal(result.length, base.length + offline.length + phone.length, `live ${JSON.stringify(offline)} / ${JSON.stringify(phone)} -> ${JSON.stringify(result)}`)
+    }
+  })
+  const cases = () => Array.from({ length: rounds }, () => {
+    const base = write(0, 30)
+    const at = Math.floor(random() * (base.length + 1))
+    const [a, b] = pair()
+    return { base, at, a, b }
+  })
+  await test(`editor: ${rounds} inserts at the same place from both sides lose nothing`, () => {
+    const losses = []
+    let merged = 0
+    for (const { base, at, a, b } of cases()) {
+      // Mine arrives first (shared text taken over, or typed), theirs as outside text on the same base.
+      let state = EditorState.create({ doc: base })
+      const mine = state.update(outsideUpdate(state, base, null, insertAt(base, at, a)))
+      state = mine.state
+      const result = state.update(outsideUpdate(state, base, mine.changes, insertAt(base, at, b))).state.doc.toString()
+      const problem = judge(base, a, b, result)
+      if (problem) losses.push(problem)
+      else if (result.length < base.length + a.length + b.length) merged += 1
+    }
+    console.log(`      ${merged} merged as the same edit, ${losses.length} losses`)
+    assert.equal(losses.length, 0, losses.slice(0, 5).join('\n'))
+  })
+
+  await test(`live: ${rounds} offline inserts against the other person's live inserts at the same place lose nothing`, async () => {
+    const losses = []
+    let merged = 0
+    for (const { base, at, a, b } of cases()) {
+      const cached = new Y.Doc()
+      cached.getText('text').insert(0, base)
+      const cache = Y.encodeStateAsUpdate(cached)
+      const phone = new Y.Doc()
+      Y.applyUpdate(phone, cache)
+      const vector = Y.encodeStateVector(phone)
+      phone.getText('text').insert(at, b)
+      const updates = [{ q: 1, d: b64(cache) }, { q: 2, d: b64(Y.encodeStateAsUpdate(phone, vector)) }]
+      const port = { async send() { return { q: 3 } }, async fetch(since) { return { seq: 2, snapshot: null, updates: updates.filter((item) => item.q > since) } } }
+      const store = { async load() { return { state: cache, pending: null, seq: 1 } }, async save() {} }
+      const channel = new LiveChannel({ port, keys: null, channel: 'restore-once-fuzz', deviceId: 'laptop', canWrite: true, store, serverCompacts: true })
+      const opened = await channel.open(insertAt(base, at, a), true)
+      const result = channel.text.toString()
+      await channel.close()
+      if (!opened.ok) { losses.push(`not opened: ${JSON.stringify({ base, at, a, b })}`); continue }
+      const problem = judge(base, a, b, result)
+      if (problem) losses.push(problem)
+      else if (result.length < base.length + a.length + b.length) merged += 1
+    }
+    console.log(`      ${merged} merged as the same edit, ${losses.length} losses`)
+    assert.equal(losses.length, 0, losses.slice(0, 5).join('\n'))
   })
 } finally {
   await server.close()

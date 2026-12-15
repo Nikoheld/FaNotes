@@ -15,6 +15,7 @@
 // The merged text is persisted by the app through the normal share file path.
 import * as Y from 'yjs'
 import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from '../sync/crypto'
+import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
@@ -69,9 +70,11 @@ export function remainderOf(base: Y.Doc, baseText: string, span: { from: number;
   const removed = baseText.slice(span.from, span.to)
   // Untouched there (or what the edit removes is still there): nothing of it reached the others.
   if (live === removed || (removed && live.includes(removed))) return 'merge'
-  if (live.startsWith(span.insert) || live.endsWith(span.insert)) return null
-  if (live && span.insert.startsWith(live)) return { at: end.index, insert: span.insert.slice(live.length) }
-  if (live && span.insert.endsWith(live)) return { at: start.index, insert: span.insert.slice(0, span.insert.length - live.length) }
+  // Only a long match cut between words is the same edit (sameEdit.ts); a short one may be the other person's own text.
+  if (sameEditAt(live, span.insert)) return null
+  const part = sameEditAt(span.insert, live)
+  if (part === 'start') return { at: end.index, insert: span.insert.slice(live.length) }
+  if (part === 'end') return { at: start.index, insert: span.insert.slice(0, span.insert.length - live.length) }
   return 'merge'
 }
 

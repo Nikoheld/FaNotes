@@ -3,6 +3,7 @@
 // the caret, the selection, the scroll position and the undo steps stay with the text around them.
 import { ChangeSet, EditorSelection, type EditorState, type SelectionRange } from '@codemirror/state'
 import { diffOps, type TextChange } from './aiActions/diff'
+import { sameEditAt } from './sameEdit'
 import { minimalReplacement } from './textReplacement'
 
 /** CodeMirror joins its lines with \n, whatever the file uses. */
@@ -64,20 +65,27 @@ export const withOpenEnd = (state: EditorState, base: string, unsent: ChangeSet 
 }
 
 /**
- * True when the editor already holds `change` (of `base`): one of the edits since `base` replaced the text the change
- * replaces (or wrote where it inserts), and what it wrote there begins or ends with what the change brings. The same edit
- * can reach an open note twice: a live-shared note takes the shared text over (which has the edit) and a moment later the
- * recovered file (which has it too) comes in as outside text. Merged as two edits, the sentence stood there twice
- * (2026-12-15).
+ * True when the edits since `base` (`typed`, giving `doc`) already made the whole outside change from `base` to `next`.
+ * The same edit can reach an open note twice: a live-shared note takes the shared text over (which has the edit) and a
+ * moment later the recovered file (which has it too) comes in as outside text. Merged as two edits, the sentence stood
+ * there twice (2026-12-15). Both are compared as one span each (the word-by-word changes split an insert into pieces,
+ * and a short piece would be kept twice). The outside insert has to stand at the start or end of what the edits wrote at
+ * that very place, as the same edit (long enough, cut between words: sameEdit.ts); anything else is merged as before.
  */
-const alreadyMade = (change: TextChange, typed: ChangeSet, doc: string): boolean => {
-  let made: string | null = null
-  typed.iterChanges((fromA, toA, fromB, toB) => { if (made === null && fromA <= change.from && toA >= change.to) made = doc.slice(fromB, toB) })
-  if (made === null) return false
-  const written: string = made
-  // An insertion counts only where the edit wrote text of its own.
-  if (!written && change.insert) return false
-  return written.startsWith(change.insert) || written.endsWith(change.insert)
+const alreadyMade = (base: string, next: string, typed: ChangeSet, doc: string): boolean => {
+  let fromA = Infinity
+  let toA = -1
+  let fromB = 0
+  let toB = 0
+  typed.iterChangedRanges((changeFromA, changeToA, changeFromB, changeToB) => {
+    if (changeFromA < fromA) { fromA = changeFromA; fromB = changeFromB }
+    if (changeToA > toA) { toA = changeToA; toB = changeToB }
+  })
+  if (toA < 0) return false
+  const theirs = minimalReplacement(base, next)
+  if (theirs.from < fromA || theirs.to > toA) return false
+  const at = sameEditAt(doc.slice(fromB, toB), theirs.insert)
+  return (at === 'start' && theirs.from === fromA) || (at === 'end' && theirs.to === toA)
 }
 
 /**
@@ -90,7 +98,7 @@ export const outsideUpdate = (state: EditorState, base: string, unsent: ChangeSe
   const from = known ? base : state.doc.toString()
   const typed = known ? unsent : null
   const doc = typed ? state.doc.toString() : ''
-  const changes = typed && !typed.empty ? textChanges(from, next).filter((change) => !alreadyMade(change, typed, doc)) : textChanges(from, next)
+  const changes = typed && !typed.empty && alreadyMade(from, next, typed, doc) ? [] : textChanges(from, next)
   const isLines = (change: TextChange) => change.from === change.to && change.insert.endsWith('\n') && (change.from === 0 || from[change.from - 1] === '\n')
   // New lines go above what was typed at the start of a line, everything else goes behind what was typed at its place.
   const part = (list: TextChange[], first: boolean) => {
