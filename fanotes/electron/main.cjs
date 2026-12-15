@@ -144,6 +144,7 @@ const {
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
+const { assertHeldVersion, expectedVersions, sameFileIdentity, staleNoteError } = require('./note-save-guard.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
@@ -1558,6 +1559,9 @@ async function atomicWriteFile(targetPath, data, options = {}) {
     await handle.sync()
     await handle.close()
     handle = null
+    // A save that expects the file as it was read: nothing may have replaced it since (a working copy reloaded with
+    // another device's version waits for this write's lock, but may have run just before it).
+    if (options.unchangedSince && !sameFileIdentity(await fsp.lstat(targetPath).catch(() => null), options.unchangedSince)) throw staleNoteError(targetPath)
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
     else await renameWithRetry(temporaryPath, targetPath)
 
@@ -2677,6 +2681,23 @@ function fanoteDiag(what, event) {
   console.log(`[test-diag] fanote ${what} ${archivePath ? path.basename(archivePath) : ''} ${JSON.stringify(rest)}`)
 }
 
+/**
+ * App checks only (never in a packaged app): FANOTES_TEST_SYNC_HOLD names a file `{ "pattern": "...", "ms": 3000 }`. The
+ * next sync write of a matching path takes it away and waits that long before its compare-and-swap, so a check types at
+ * the moment another device's version lands (check-typing-during-sync.mjs, phase "moment").
+ */
+function testSyncWriteHold() {
+  const control = !app.isPackaged ? process.env.FANOTES_TEST_SYNC_HOLD : ''
+  if (!control) return undefined
+  return async (relativePath) => {
+    let order = null
+    try { order = JSON.parse(await fsp.readFile(control, 'utf8')) } catch { return }
+    if (!new RegExp(order.pattern, 'u').test(relativePath)) return
+    await fsp.rm(control, { force: true })
+    await new Promise((resolve) => setTimeout(resolve, Math.min(Number(order.ms) || 0, 30_000)))
+  }
+}
+
 /** Shorter idle/preview timings for the app checks; never in a packaged app. */
 function fanoteTestTimings() {
   if (app.isPackaged || !process.env.FANOTES_FANOTE_TEST_TIMINGS) return undefined
@@ -2965,10 +2986,11 @@ function fanoteSyncHooks() {
       if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root, 2_000, typing ? Infinity : LONG_WRITING_MS)
     },
     // A pull is about to replace this archive: whatever its working copy holds is packed first, so the write's
-    // compare-and-swap refuses (the engine then merges the two edits instead of the pack ending in a conflict copy).
-    beforeArchiveWrite: async (root, relativePath) => {
-      if (!fanoteVaultInstance || root !== currentVaultPath) return
-      await fanoteVaultInstance.flush(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true }), 'sync')
+    // compare-and-swap refuses (the engine then merges the two edits instead of the pack ending in a conflict copy), and
+    // the copy is reloaded before an editor save can land in it (FanoteSessions.replaceArchive).
+    aroundArchiveWrite: async (root, relativePath, write) => {
+      const archive = fanoteVaultInstance && root === currentVaultPath ? await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true }).catch(() => null) : null
+      return archive ? fanoteVaultInstance.replaceArchive(root, archive, write) : write()
     },
     afterWrite: changed,
     afterRemove: changed,
@@ -5693,7 +5715,9 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.writeFile, (_event, relativePath, content) => {
+  handle(IPC.writeFile, (_event, relativePath, content, guard) => {
+    // The versions of the text the window's save was made from (fingerprints): the file must hold one of them.
+    const expect = expectedVersions(guard)
     // A Markdown file outside the vault: written in place, never copied into the vault (external-md.cjs).
     const outside = externalMarkdown().lookup(relativePath)
     if (outside) return externalMarkdownWrite(outside, content, {})
@@ -5784,17 +5808,21 @@ function registerIpcHandlers() {
                 if (error?.code === 'ENOENT') return 0
                 throw error
               })
+            // A guarded save (`expect`) is checked on the text read here for the rewrite: in the worker for a large note.
+            // A refusal (NOTE_STALE) from the worker reaches the window with that word in its message.
+            const guardOf = expect && existing ? expect : null
             written = size >= FAMD_ASYNC_CHARS
-              ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES)
-              : rewriteFamdText(await readOptionalNoteFile(normalizedRelativePath), markdownBody)
+              ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf)
+              : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
+            const guardOf = expect && existing ? expect : null
             written = content.length >= FAMD_ASYNC_CHARS
-              ? await composeMarkdownOffThread(existingMd, content)
-              : composeMarkdownSave(existingMd, content)
+              ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
+              : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
           }
-          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
+          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
           rememberNoteWrite(normalizedRelativePath)
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
@@ -8671,6 +8699,7 @@ function registerIpcHandlers() {
     // .fanote archives: settled working copies are packed before a scan; an archive the sync wrote or removed
     // reloads (or waits to merge in) its open working copy at once.
     ...fanoteSyncHooks(),
+    holdWrite: testSyncWriteHold(),
     vaultRoot: () => assertCurrentVaultRoot(),
     userDataDirectory: app.getPath('userData'),
     safeStorage,

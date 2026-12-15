@@ -2,11 +2,12 @@ export const WATCH_LIST_LIMIT: number
 export const OWN_WRITE_MEMORY: number
 export const BLIND_RENAME_LIMIT: number
 
-export function normalizeNoteText(text: unknown): string
-export function sameNoteText(left: unknown, right: unknown): boolean
-export function noteTextFingerprint(text: unknown): string
+export { normalizeNoteText, sameNoteText, noteTextFingerprint } from '../../electron/noteTextMark.mjs'
+
 export function rememberOwnWrite(list: readonly string[] | undefined | null, body: unknown): string[]
 export function isOwnWrite(list: readonly string[] | undefined | null, text: unknown): boolean
+export function savableVersions(list: readonly string[] | undefined | null, savedContent: string): string[]
+export function isSavedVersion(list: readonly string[] | undefined | null, savedContent: string, text: unknown): boolean
 
 export type NormalizedVaultChange = {
   added: string[]
@@ -38,6 +39,8 @@ export type TabReconcileFacts = {
   hold?: TabHoldKind | null
   /** The file's text when the pause for a conflict began. */
   heldExternal?: string | null
+  /** Puts two edits of `base` together, or returns null when they clash (`mergeArrivedText`). */
+  merge?: (base: string, mine: string, theirs: string) => string | null
 }
 export type TabReconcileDecision =
   | { action: 'none' }
@@ -45,6 +48,7 @@ export type TabReconcileDecision =
   | { action: 'adopt' }
   | { action: 'release' }
   | { action: 'deleted' }
+  | { action: 'merge'; content: string; external: string }
   | { action: 'conflict'; external: string }
 export function decideTabReconcile(facts: TabReconcileFacts): TabReconcileDecision
 

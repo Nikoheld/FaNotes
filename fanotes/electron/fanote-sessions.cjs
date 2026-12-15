@@ -979,37 +979,61 @@ class FanoteSessions {
   archiveChanged(archivePath) {
     const session = this.get(archivePath)
     if (!session) return Promise.resolve({ action: 'none' })
+    return this.withLock(archivePath, () => this.archiveChangedLocked(archivePath))
+  }
+
+  /**
+   * The sync replaces an archive (`write`, its compare-and-swap included) while the session is locked: edits in the
+   * working copy are packed first (the compare-and-swap then refuses and the engine merges them), and the copy is
+   * reloaded before an editor can write into it again. An editor save that comes in between waits for the lock and
+   * then finds a file it did not read (NOTE_STALE): the window merges it with the typed text. Without the lock it could
+   * land between the write and the reload, and the next pack met two edits of the same entry (a conflict copy).
+   */
+  replaceArchive(archivePath, write) {
+    if (!this.get(archivePath)) return write()
     return this.withLock(archivePath, async () => {
-      const live = this.get(archivePath)
-      if (!live) return { action: 'none' }
-      // Cheap first: an archive with the size, time and inode of our own last write did not change.
-      const info = await fsp.lstat(archivePath).catch(() => null)
-      if (info && live.archiveIdentity && store.fileIdentity(info) === live.archiveIdentity) return { action: 'none' }
-      await this.refreshDirty(live)
-      let onDisk = null
-      try {
-        onDisk = await store.readFanoteFile(archivePath)
-      } catch (error) {
-        if (error?.code === 'ENOENT') {
-          if (live.dirty) return { action: 'pending' }
-          await this.dropLocked(live)
-          return { action: 'closed' }
-        }
-        return { action: 'unreadable' }
+      const session = this.get(archivePath)
+      if (session && !session.readOnly) {
+        await this.refreshDirty(session)
+        if (session.dirty || session.needsRewrite) await this.packLocked(archivePath, { reason: 'sync' }).catch(() => undefined)
       }
-      if (onDisk.sha256 === live.archiveSha256) {
-        live.archiveIdentity = store.fileIdentity(onDisk.info)
-        return { action: 'none' }
-      }
-      if (live.dirty) return { action: 'pending' }
-      try {
-        await this.reloadLocked(live, onDisk)
-      } catch (error) {
-        if (error?.code === 'fanote-working-copy-changed') return { action: 'pending' }
-        throw error
-      }
-      return { action: 'reloaded' }
+      const written = await write()
+      if (this.get(archivePath)) await this.archiveChangedLocked(archivePath).catch((error) => this.log('fanote: reloading after a sync write failed', { archivePath, error: String(error?.message || error) }))
+      return written
     })
+  }
+
+  /** archiveChanged with the session's lock held. */
+  async archiveChangedLocked(archivePath) {
+    const live = this.get(archivePath)
+    if (!live) return { action: 'none' }
+    // Cheap first: an archive with the size, time and inode of our own last write did not change.
+    const info = await fsp.lstat(archivePath).catch(() => null)
+    if (info && live.archiveIdentity && store.fileIdentity(info) === live.archiveIdentity) return { action: 'none' }
+    await this.refreshDirty(live)
+    let onDisk = null
+    try {
+      onDisk = await store.readFanoteFile(archivePath)
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        if (live.dirty) return { action: 'pending' }
+        await this.dropLocked(live)
+        return { action: 'closed' }
+      }
+      return { action: 'unreadable' }
+    }
+    if (onDisk.sha256 === live.archiveSha256) {
+      live.archiveIdentity = store.fileIdentity(onDisk.info)
+      return { action: 'none' }
+    }
+    if (live.dirty) return { action: 'pending' }
+    try {
+      await this.reloadLocked(live, onDisk)
+    } catch (error) {
+      if (error?.code === 'fanote-working-copy-changed') return { action: 'pending' }
+      throw error
+    }
+    return { action: 'reloaded' }
   }
 
   /** True when the archive on disk is not the file this copy last read or wrote (size, time or inode differ). */

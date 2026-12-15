@@ -123,7 +123,8 @@ import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
-import { decideUntypedSave, sameNoteText, type TabDiskState } from './lib/externalTabs.mjs'
+import { decideUntypedSave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
+import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -1399,6 +1400,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, setHold: setTabHold, noteOwnWrite, moveTabState, pruneTabState } = useTabHolds()
   const parkHeldTabRef = useRef<(path: string) => Promise<boolean>>(async () => true)
   const checkTabPathRef = useRef<(path: string) => Promise<void>>(async () => undefined)
+  const settleTabPathRef = useRef<(path: string) => Promise<void>>(async () => undefined)
   const settingsTimer = useRef<number | null>(null)
   const pageStatsRef = useRef(new Map<string, PageStatsSession>())
   /** A failed page-stats read. Saving must not invent a fresh session over the companion. */
@@ -3164,7 +3166,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
   }, [])
 
-  const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }): Promise<boolean> => {
+  const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean; retry?: number }): Promise<boolean> => {
     const timer = saveTimers.current.get(path)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(path)
@@ -3191,6 +3193,10 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // A Markdown file outside the vault: written in place by the main process, with nothing of FaNotes added to it.
     const outside = isExternalNotePath(path)
+    // The versions this text was made from. The file may hold one of them, nothing else: a version written meanwhile
+    // (the sync merged another device's edit into it) is refused, merged into the tab and saved with it.
+    const basedOn = tabsRef.current.find((candidate) => candidate.path === path)
+    const expect = basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
     if (outside && options?.untyped) return true
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3216,7 +3222,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect ? { expect } : undefined)
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3265,13 +3271,25 @@ export default function App({ startupBootstrap }: AppProps) {
       // in trailing whitespace (stripFamdPayload trims it), and pushing that
       // trimmed body back replaced the document after every autosave — a new
       // empty line was dropped and the cursor snapped to the last line with text.
-      setTabs((current) => current.map((tab) => (
-        tab.path === path ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab
-      )))
+      const settled = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
+      // What the next save expects in the file, before React has rendered.
+      tabsRef.current = tabsRef.current.map(settled)
+      setTabs((current) => current.map(settled))
       saveFailuresRef.current.delete(path)
       setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
       return true
     } catch (error) {
+      if (isStaleNoteError(error) && (options?.retry ?? 0) < 3) {
+        // The file holds a version this text was not made from: the tab takes it in (both edits), then saves that.
+        return saveAfterStale({
+          settle: () => settleTabPathRef.current(path),
+          pending: () => pendingWrites.current.get(path),
+          held: () => Boolean(tabHoldsRef.current[path]),
+          othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
+          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          setState: setSaveState,
+        })
+      }
       setSaveState('error')
       const failures = (saveFailuresRef.current.get(path) ?? 0) + 1
       saveFailuresRef.current.set(path, failures)
@@ -3293,7 +3311,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       return false
     }
-  }, [flushPageStats, noteOwnWrite, pushEditableShare, tabHoldsRef, toast])
+  }, [flushPageStats, noteOwnWrite, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
   const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
   saveContentRef.current = (path, content) => saveContent(path, content)
 
@@ -3814,7 +3832,10 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const fresh = content === undefined ? await readNoteTab(path) : { content }
       const open = tabsRef.current.find((candidate) => candidate.path === path)
-      if (!open || open.content !== open.savedContent || pendingWrites.current.has(path)) return false
+      // Typed meanwhile, or saved or reloaded meanwhile (then the text read may be older than the file).
+      if (!open || open.content !== open.savedContent || open.savedContent !== tab.savedContent || pendingWrites.current.has(path)) return false
+      // The tab knows this version now: a later save may replace it.
+      noteOwnWrite(path, fresh.content)
       showTabsNow((current) => current.map((candidate) => candidate.path === path && candidate.content === candidate.savedContent ? { ...candidate, content: fresh.content, savedContent: fresh.content } : candidate))
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
@@ -3851,7 +3872,41 @@ export default function App({ startupBootstrap }: AppProps) {
       // The note vanished between the change list and the read; the next tree refresh reflects that.
       return false
     }
-  }, [activatePageStats, preparePageStats, readNoteTab, setTabHold])
+  }, [activatePageStats, noteOwnWrite, preparePageStats, readNoteTab, setTabHold])
+
+  /**
+   * Text typed here and a newer version of the file, put together (`merged`, from useExternalTabChanges): the tab shows
+   * it at once (the editor keeps the caret and the keys it has not reported yet), counts the file's version as saved and
+   * writes the merge with the next autosave. Ink the other side added is loaded like for a reload.
+   */
+  const takeArrivedText = useCallback((path: string, merged: string, disk: string, famdTouched: boolean) => {
+    const timer = saveTimers.current.get(path)
+    if (timer) window.clearTimeout(timer)
+    saveTimers.current.delete(path)
+    noteOwnWrite(path, disk)
+    const unsaved = !sameNoteText(merged, disk)
+    // Set before the editor sees the text: it may report keys it still held right away.
+    if (unsaved) pendingWrites.current.set(path, merged)
+    else pendingWrites.current.delete(path)
+    const take = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, content: merged, savedContent: unsaved ? disk : merged } : tab)
+    tabsRef.current = tabsRef.current.map(take)
+    showTabsNow((current) => current.map(take))
+    scheduleTagIndex(path, merged)
+    if (unsaved && !saveTimers.current.has(path)) {
+      saveTimers.current.set(path, window.setTimeout(() => {
+        saveTimers.current.delete(path)
+        const latest = pendingWrites.current.get(path)
+        if (latest !== undefined && !tabHoldsRef.current[path]) void saveContentRef.current?.(path, latest)
+      }, settingsRef.current.autosaveDelay))
+    }
+    if (!famdTouched || activePathRef.current !== path || drawingDirtyRef.current) return
+    // The other device's strokes: the board shows them before anything is drawn on top.
+    const requestId = ++drawingLoadRequestRef.current
+    void readNoteInk(path, merged).then((document) => {
+      if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return
+      setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
+    }, () => undefined)
+  }, [noteOwnWrite, scheduleTagIndex, showTabsNow, tabHoldsRef])
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
   const applyRemoteChanges = useCallback(async ({ written, removed }: { written: string[]; removed: string[] }) => {
@@ -3895,7 +3950,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     for (const path of touched) {
       const famdPath = companionNotePath(path, '.famd')
-      await reloadCleanTab(path, archiveTouched.has(path) || written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))
+      // Text typed meanwhile is not lost and does not hide the other device's edit: the tab merges both now.
+      if (!await reloadCleanTab(path, archiveTouched.has(path) || written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))) void checkTabPathRef.current?.(path)
     }
   }, [reloadCleanTab, refreshTree, syncPathNotes])
 
@@ -5860,6 +5916,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     flushDocumentLayers,
     reloadCleanTab,
+    takeArrivedText,
     retargetOpenNote,
     saveContent,
     refreshTree,
@@ -5868,6 +5925,7 @@ export default function App({ startupBootstrap }: AppProps) {
   })
   parkHeldTabRef.current = externalTabs.parkHeldTab
   checkTabPathRef.current = externalTabs.checkPath
+  settleTabPathRef.current = externalTabs.settlePath
   useExternalFilePolling(tabsRef, externalTabs.checkPath)
 
   const moveEntry = useCallback(async (path: string, destFolder = ''): Promise<string | undefined> => {

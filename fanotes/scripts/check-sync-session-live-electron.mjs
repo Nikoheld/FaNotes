@@ -1,7 +1,7 @@
 // Real app, two devices (Electron under Xvfb, temp profiles, synthetic vault) against fanotes-site run locally:
 // ink drawn on device A in its open note (still unpacked, in the working copy) while device B's stroke on the same note
 // has already reached the server. A's sync pull must not replace the archive under the unpacked edit: the host packs the
-// working copy first (electron/sync.cjs beforeArchiveWrite), the write's compare-and-swap refuses, and the engine merges
+// working copy first (electron/sync.cjs aroundArchiveWrite), the write's compare-and-swap refuses, and the engine merges
 // both devices' strokes. Expected: no conflict copy on either device, all three strokes on disk on both, and the open
 // note on A shows all three strokes after the reload (read back from the committed canvas).
 // Not in CI (needs Xvfb, a vite build and playwright-core):

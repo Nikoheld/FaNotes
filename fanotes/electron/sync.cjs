@@ -293,14 +293,17 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null) {
  * @param {(root: string) => Promise<void>} [deps.beforeScan]
  *   awaited before every scan: the .fanote session layer packs dirty working copies into their archives here, so the
  *   scan (and the upload) sees the notes as the user left them. A rejection does not stop the scan.
- * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeArchiveWrite]
- *   awaited (outside the write queue) before a guarded write of a `.fanote`: the session layer packs that note's
- *   working copy, even an unsettled one, so the compare-and-swap below sees the archive with the user's edits and
- *   refuses the write when they changed it; the engine then merges instead of replacing the archive.
+ * @param {(root: string, relativePath: string, write: () => Promise<object>) => Promise<object>} [deps.aroundArchiveWrite]
+ *   runs a guarded write of a `.fanote` (`write`, outside the write queue): the session layer packs that note's
+ *   working copy, even an unsettled one, so the compare-and-swap sees the archive with the user's edits and refuses the
+ *   write when they changed it (the engine then merges instead of replacing the archive); and it writes and reloads the
+ *   copy under the session's lock, so no editor save lands between the two (FanoteSessions.replaceArchive).
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterWrite]
  *   called after sync wrote a `.fanote` (a download, a merge): the session layer reloads clean working copies
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
  *   called after sync removed a `.fanote` that existed
+ * @param {(relativePath: string) => Promise<void>} [deps.holdWrite]
+ *   app checks only: awaited in the write queue before the compare-and-swap, so a check can type at that very moment
  */
 /**
  * The vault paths this device's sync state knows (tracked files and pending deletes), or null when this vault never
@@ -319,7 +322,7 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, beforeArchiveWrite = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, holdWrite = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -465,8 +468,8 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
-      if (expect && FANOTE_PATH.test(normalizedPath)) await Promise.resolve().then(() => beforeArchiveWrite(root, normalizedPath)).catch(() => undefined)
-      const written = await serialize(root, normalizedPath, async () => {
+      const replace = () => serialize(root, normalizedPath, async () => {
+        await holdWrite(normalizedPath)
         const { target, relativePath: normalized, exists, base = root } = await locate(root, relativePath, { allowMissing: true, forChange: true })
         // Compare-and-swap: the engine decided on the bytes it read earlier; a save that landed since (the write
         // queue serialises it with this write) must not be replaced. Checked here, inside the queue, so nothing can
@@ -481,6 +484,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
       })
+      const written = expect && FANOTE_PATH.test(normalizedPath) ? await aroundArchiveWrite(root, normalizedPath, replace) : await replace()
       // Outside the write queue: the hook may take its own locks (a working copy being reloaded).
       if (FANOTE_PATH.test(written.path)) await Promise.resolve().then(() => afterWrite(written.path)).catch(() => undefined)
       return written
