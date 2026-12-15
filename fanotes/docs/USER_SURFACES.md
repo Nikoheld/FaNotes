@@ -92,7 +92,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | 500% zoom keep-vs-window | `src/lib/inkWindowPlan.ts` | `export const planInkWindow` |
 | Ink slice in paper layout px (bottom of the sheet at zoom) | `src/lib/inkWindowPlan.ts` | `export const measureVisibleInkLayout` |
 | Slice move copies the bitmap, paints one band | `src/components/DrawingBoard.tsx` | `const shiftInkWindowBitmap` |
-| Lasso rotate handle (drag, Shift 15°) | `src/components/DrawingBoard.tsx` | `data-rotate className="lw-selection-rotate"` |
+| Lasso rotate handle (drag with detents, Alt free, arrow keys, typed angle) | `src/components/DrawingBoard.tsx` | `className="lw-selection-rotate"` |
 | Lasso ±90° buttons, Ctrl+R / Ctrl+Shift+R | `src/components/DrawingBoard.tsx` | `const rotateSelectedInk` |
 | Lasso rotation math (page aspect, clamp) | `src/lib/inkSelect.ts` | `export const planInkRotation` |
 | Slice box + bitmap change in one pass (no jump frame) | `src/components/DrawingBoard.tsx` | `const planInkWindowNow` |
@@ -303,7 +303,7 @@ End-to-end encrypted synchronisation of the whole vault (notes, `.famd` companio
 | Native window frame | `electron/startup-preflight.cjs` | `linuxWindowFrameOptions` |
 | BrowserWindow | `electron/main.cjs` | `linuxWindowFrameOptions()` |
 | AppImage AppRun Ozone | `scripts/harden-appimage.cjs` | `linuxOzoneAppRunExecLine` |
-| Desktop Exec | `packaging/fanotes.desktop` | `ozone-platform=x11` |
+| Desktop Exec | `packaging/fanotes.desktop` | `Exec=fanotes %U` |
 | Windows pen-only default | `electron/ink-defaults.cjs` | `defaultPenOnlyForPlatform` |
 | Wacom pen/tablet button map | `src/lib/tabletButtons.ts` | `export const tabletButtonActionFromPointer` |
 | Wacom button Settings | `src/components/SettingsModal.tsx` | `settings-tablet-buttons` |

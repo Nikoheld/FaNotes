@@ -290,8 +290,8 @@ try {
   assert.match(drag, /inkMovePendingRef\.current/)
   const flushMove = board.slice(board.indexOf('const flushInkMove = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
   assert.match(flushMove, /commitTransformedInk\(moveInkSelection\(strokesRef\.current, selectedStrokeIndexesRef\.current, dx, dy\)\)/)
-  assert.match(drag, /drag\.target = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
-  assert.match(drag, /drag\.applied = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
+  assert.match(drag, /drag\.target = resizeInkRect\(drag\.tight, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
+  assert.match(drag, /drag\.applied = resizeInkRect\(drag\.tight, drag\.handle, dx, dy, \{\s*freeStretch: event\.shiftKey/)
   assert.doesNotMatch(board, /keepProportions/)
   assert.match(board, /title='Ziehen skaliert gleichmässig · Umschalt streckt frei · über die andere Seite hinaus spiegelt'/)
   assert.match(flushMove, /resizeInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, next\)/)
@@ -482,7 +482,7 @@ try {
   const factor = grow.scaleX
   assert.ok(near(grown[1].baseWidth, 72 * factor), `figure size follows the grip: ${grown[1].baseWidth}`)
   assert.ok(Math.abs(grown[1].figureLineWidth - 5 * factor) <= 0.125, 'the line grows with the figure')
-  assert.equal(grown[0].baseWidth, 3, 'a handwriting pen width stays put')
+  assert.ok(near(grown[0].baseWidth, 3 * factor), 'an even scale takes the handwriting pen width along (a bigger word is not thinner)')
   // Same origin for the whole selection: the figure's centre and the handwriting map around one anchor.
   for (const [before, after] of [[writing.points[0], grown[0].points[0]], [square.points[0], grown[1].points[0]]]) {
     assert.ok(near(after.x, grow.anchorX + (before.x - grow.anchorX) * factor))

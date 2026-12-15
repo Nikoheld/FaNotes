@@ -135,7 +135,7 @@ const angleOf = (result) => {
   return Math.atan2(-(b.y - a.y) * HEIGHT, (b.x - a.x) * WIDTH) * 180 / Math.PI
 }
 for (const sensitivity of [0, 50, 100]) {
-  for (const degrees of [6, 8, 12, 15]) {
+  for (const degrees of [10.5, 12, 15, 20]) {
     const result = snapStrokeToShape(tilted(degrees), WIDTH, HEIGHT, sensitivity)
     assert.equal(result?.kind, 'line', `${degrees}° at ${sensitivity}`)
     assert.ok(Math.abs(angleOf(result) - degrees) < 0.5, `${degrees}° line keeps its slant at ${sensitivity} (got ${angleOf(result).toFixed(2)}°)`)
@@ -145,7 +145,11 @@ for (const sensitivity of [0, 50, 100]) {
   const nearly = snapStrokeToShape(tilted(1.5), WIDTH, HEIGHT, sensitivity)
   assert.ok(Math.abs(angleOf(nearly)) < 1e-6, `a 1.5° line goes flat at ${sensitivity}`)
 }
-assert.ok(shapeSnapProfile(100).axisSnapRad <= 4.01 * Math.PI / 180)
+assert.ok(shapeSnapProfile(100).axisSnapRad <= 9.01 * Math.PI / 180)
+// The limit now is 5 / 8 / 9 degrees: a 6 degree line goes flat at 50 and 100, a 10 degree line keeps its slant at 100.
+assert.ok(Math.abs(angleOf(snapStrokeToShape(tilted(6), WIDTH, HEIGHT, 50))) < 1e-6, '6° goes flat at 50')
+assert.ok(Math.abs(angleOf(snapStrokeToShape(tilted(6), WIDTH, HEIGHT, 0)) - 6) < 0.5, '6° keeps its slant at 0')
+assert.ok(Math.abs(angleOf(snapStrokeToShape(tilted(10), WIDTH, HEIGHT, 100)) - 10) < 0.5, '10° keeps its slant at 100')
 
 // Letters and scribbles stay freehand even at max.
 const letters = {

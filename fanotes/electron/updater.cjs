@@ -190,13 +190,17 @@ const MAX_RELAUNCH_ARG_LENGTH = 1024
  * URL arguments, one-shot FaNotes arguments and debugging ports are dropped.
  * @param {string[]} argv process.argv; element 0 is the executable
  */
-const collectRelaunchArgs = (argv) => {
+const collectRelaunchArgs = (argv, env = process.env) => {
   if (!Array.isArray(argv)) return []
   const kept = []
+  // The launcher puts --ozone-platform on the command line itself (electron/display-mode.cjs). Handing it to the new
+  // version would freeze today's choice; the new launcher decides again. A flag the person typed stays.
+  const launcherOzone = env?.FANOTES_DISPLAY_APPLIED === '1'
   for (const arg of argv.slice(1)) {
     if (typeof arg !== 'string' || arg.length < 3 || arg.length > MAX_RELAUNCH_ARG_LENGTH) continue
     if (!arg.startsWith('--') || arg.includes('\0') || /[\r\n]/u.test(arg)) continue
     if (ONE_SHOT_SWITCH.test(arg)) continue
+    if (launcherOzone && /^--ozone-platform(?:-hint)?=/u.test(arg)) continue
     kept.push(arg)
     if (kept.length >= MAX_RELAUNCH_ARGS) break
   }

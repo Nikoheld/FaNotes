@@ -31,18 +31,18 @@ if (process.argv.slice(1).includes('--fanotes-self-test')) {
 }
 
 const {
-  applyLinuxOzoneLaunchEnvironment,
   cleanupStaleSingletonLocks,
   configureDesktopGpu,
   configureLeanChromiumStartup,
   configureLinuxGraphics,
+  configureLinuxDisplay,
   configureLinuxInputPlatform,
   refreshHyprlandMonitorScale,
+  relaunchArgsFor,
   linuxWindowFrameOptions,
   readStartupResourceLimits,
 } = require('./startup-preflight.cjs')
-// Ozone is chosen in Chromium C++ before most JS runs. Mutate argv/env first.
-applyLinuxOzoneLaunchEnvironment()
+const displayMode = require('./display-mode.cjs')
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
 // QA only (never in a packaged build): lets an e2e run pretend to be another version, e.g. to test the "Was ist neu" card after an upgrade.
@@ -199,6 +199,17 @@ protocol.registerSchemesAsPrivileged([{
 
 app.setName('FaNotes')
 
+// X11 or native Wayland (electron/display-mode.cjs). Chromium picks its platform in native code before this file runs,
+// so a start without the launcher that landed on the other one restarts once with the right flags.
+const linuxDisplay = configureLinuxDisplay(app)
+if (linuxDisplay.relaunch) {
+  console.info(`FaNotes: restarting on ${linuxDisplay.platform} (${linuxDisplay.reason}).`)
+  process.env.FANOTES_DISPLAY_APPLIED = '1'
+  app.relaunch({ args: linuxDisplay.relaunchArgs })
+  app.exit(0)
+  return
+}
+
 const APP_DATA_RESET_MARKER = '.fanotes-reset-pending.json'
 const APP_DATA_RESET_COMPLETE = '.fanotes-reset-complete'
 const LEGACY_MIGRATION_COMPLETE = '.fanotes-legacy-migration-v1-complete'
@@ -254,14 +265,81 @@ completePendingAppDataReset()
 const startupResourceLimits = readStartupResourceLimits(app.getPath('userData'))
 configureLeanChromiumStartup(app, startupResourceLimits)
 configureDesktopGpu(app)
-const linuxInputStartup = configureLinuxInputPlatform(app)
+const linuxInputStartup = configureLinuxInputPlatform(app, process.env, undefined, { displayPlatform: linuxDisplay.effective })
 const graphicsStartup = configureLinuxGraphics(app)
-if (linuxInputStartup.ozone === 'x11') {
+if (process.platform === 'linux') {
+  if (linuxDisplay.effective !== 'wayland' && linuxDisplay.dir) displayMode.reconcileFailure(linuxDisplay.dir, process.versions.electron)
   console.info(
-    linuxInputStartup.hyprlandZeroScaling
-      ? `FaNotes: Linux Ozone X11 plus HiDPI-Skalierung ${linuxInputStartup.scaleFactor} aus ${linuxInputStartup.scaleSource} (Hyprland force_zero_scaling).`
-      : 'FaNotes: Linux Ozone X11, damit Trackpad und Stift denselben Seat teilen.',
+    linuxInputStartup.ozone === 'wayland'
+      ? `FaNotes: Linux Ozone Wayland (${linuxDisplay.reason || linuxDisplay.source}): Chromium skaliert über fractional-scale selbst.`
+      : linuxInputStartup.hyprlandZeroScaling
+        ? `FaNotes: Linux Ozone X11 plus HiDPI-Skalierung ${linuxInputStartup.scaleFactor} aus ${linuxInputStartup.scaleSource} (Hyprland force_zero_scaling).`
+        : `FaNotes: Linux Ozone X11 (${linuxDisplay.reason || linuxDisplay.source}).`,
   )
+}
+/**
+ * A native Wayland start is a trial until its first window has been painted: a start that dies, never shows a window or
+ * loses its GPU process is remembered (display-failed) and restarts on X11 by itself. electron/display-mode.cjs.
+ */
+let waylandTrialOpen = false
+let waylandTrialTimer = null
+// Only the instance that holds the single-instance lock settles a trial, and only its own file (display-mode.cjs).
+function startWaylandTrial() {
+  if (linuxInputStartup.ozone !== 'wayland' || !linuxDisplay.dir || waylandTrialOpen) return
+  // The launcher (AppRun, /usr/bin/fanotes) has written the trial file and waits for this process; a bare start writes its own.
+  if (!process.env.FANOTES_TRIAL_FILE) displayMode.beginTrial(linuxDisplay.dir)
+  waylandTrialOpen = true
+  // Test runs only (FANOTES_TEST_RUN): FANOTES_TEST_WAYLAND_TRIAL=timeout acts as if no window showed within 25 seconds,
+  // =gpu as if the GPU process was lost, so a packaged build can prove the fall back to X11.
+  const forced = testRun ? process.env.FANOTES_TEST_WAYLAND_TRIAL : ''
+  if (forced === 'gpu') setTimeout(() => failWaylandTrial('GPU process crashed (forced by a test)'), 3_000).unref?.()
+  waylandTrialTimer = setTimeout(() => {
+    if (forced === 'timeout') { failWaylandTrial('no window after 25 seconds (forced by a test)'); return }
+    // A window that exists works, even when the compositor has not mapped it (a hidden special workspace, a locked
+    // session, a monitor that is off): never restart under a person who can already be using the app.
+    if (BrowserWindow.getAllWindows().length > 0) confirmWaylandStart('window exists, not shown yet')
+    else failWaylandTrial('no window after 25 seconds')
+  }, forced === 'timeout' ? 3_000 : 25_000)
+  waylandTrialTimer.unref?.()
+  app.on('child-process-gone', (_event, details) => {
+    // A clean exit is the GPU process leaving on purpose (--disable-gpu); only a dead one means Wayland rendering failed.
+    if (details?.type === 'GPU' && ['crashed', 'abnormal-exit', 'launch-failed', 'integrity-failure', 'killed', 'oom'].includes(details.reason)) failWaylandTrial(`GPU process ${details.reason}`)
+  })
+}
+function confirmWaylandStart(why = '') {
+  if (!waylandTrialOpen || (testRun && process.env.FANOTES_TEST_WAYLAND_TRIAL)) return
+  waylandTrialOpen = false
+  clearTimeout(waylandTrialTimer)
+  displayMode.confirmTrial(linuxDisplay.dir)
+  if (why) console.info(`FaNotes: native Wayland start confirmed (${why}).`)
+}
+/**
+ * app.exit is not enough once the GPU process is gone: in a real AppImage the main thread hung in shutdown and the process
+ * kept a broken window. A detached helper ends it for certain if it is still there after a few seconds.
+ */
+function leaveForCertain(code) {
+  try {
+    require('node:child_process').spawn('sh', ['-c', `sleep 4; kill -KILL ${process.pid} 2>/dev/null`], { detached: true, stdio: 'ignore' }).unref()
+  } catch { /* the helper is a safety net only */ }
+  app.exit(code)
+}
+function failWaylandTrial(reason) {
+  if (!waylandTrialOpen) return
+  waylandTrialOpen = false
+  clearTimeout(waylandTrialTimer)
+  console.error(`FaNotes: native Wayland did not work (${reason}); restarting on X11. Choose Wayland again in the settings to retry.`)
+  if (process.env.FANOTES_TRIAL_FILE) {
+    // The launcher is still waiting for this process and still has the trial file: it notes the failure and starts X11 itself
+    // (from the AppImage's own mount, which this process's execPath may no longer be once the launcher is gone).
+    displayMode.markTrialGaveUp(linuxDisplay.dir)
+    leaveForCertain(displayMode.WAYLAND_GAVE_UP_EXIT)
+    return
+  }
+  displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
+  process.env.FANOTES_DISPLAY_APPLIED = '1'
+  const appImage = typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
+  app.relaunch(appImage ? { execPath: appImage, args: relaunchArgsFor('x11') } : { args: relaunchArgsFor('x11') })
+  leaveForCertain(0)
 }
 /**
  * Asks Hyprland for the focused monitor's scale without blocking startup (async, after `ready`),
@@ -269,16 +347,21 @@ if (linuxInputStartup.ozone === 'x11') {
  */
 const refreshLinuxMonitorScale = async () => {
   if (linuxInputStartup.ozone !== 'x11') return
-  const { monitorScale, stale } = await refreshHyprlandMonitorScale(linuxInputStartup).catch(() => ({ monitorScale: null, stale: false }))
+  const { monitorScale, stale, zeroScalingChanged } = await refreshHyprlandMonitorScale(linuxInputStartup).catch(() => ({ monitorScale: null, stale: false }))
   if (!monitorScale) return
   linuxInputStartup.monitorScale = monitorScale
+  if (zeroScalingChanged !== undefined) {
+    console.info(currentUiLanguage() === 'en'
+      ? `FaNotes: Hyprland force_zero_scaling is now ${zeroScalingChanged ? 'on' : 'off'}; the window scale follows at the next start.`
+      : `FaNotes: Hyprland force_zero_scaling ist jetzt ${zeroScalingChanged ? 'an' : 'aus'}; die Fensterskalierung folgt beim nächsten Start.`)
+  }
   if (!linuxInputStartup.hyprlandZeroScaling && monitorScale !== 1) {
     console.info(
       currentUiLanguage() === 'en'
         ? `FaNotes: The Hyprland monitor scales by ${monitorScale}; the XWayland window is upscaled and looks blurry. `
-          + 'Set `xwayland { force_zero_scaling = true }` in hyprland.conf for a sharp window — FaNotes then applies the monitor scale itself.'
+          + 'Choose Wayland in the settings (Display system) for a sharp window, or set `xwayland { force_zero_scaling = true }` in Hyprland.'
         : `FaNotes: Der Hyprland-Monitor skaliert mit ${monitorScale}; das XWayland-Fenster wird hochskaliert und wirkt unscharf. `
-          + 'Scharf wird es mit `xwayland { force_zero_scaling = true }` in der hyprland.conf — FaNotes übernimmt dann die Monitor-Skalierung selbst.',
+          + 'Scharf wird es mit Wayland (Einstellungen, Anzeigesystem) oder mit `xwayland { force_zero_scaling = true }` in Hyprland.',
     )
   }
   if (stale) {
@@ -554,6 +637,8 @@ const IPC = Object.freeze({
   setFullscreen: 'fanotes:window-fullscreen',
   uiZoom: 'fanotes:ui-zoom',
   tabletDetect: 'fanotes:tablet-detect',
+  displayModeGet: 'fanotes:display-mode-get',
+  displayModeSet: 'fanotes:display-mode-set',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
@@ -2241,6 +2326,7 @@ function bootstrapData() {
     linuxRuntime: {
       platform: process.platform,
       ozone: linuxInputStartup.ozone || (process.platform === 'linux' ? 'x11' : ''),
+      displayReason: linuxDisplay.reason || '',
       sessionType: process.env.XDG_SESSION_TYPE || '',
       desktop: process.env.XDG_CURRENT_DESKTOP || '',
       hyprland: Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE) || /hyprland/i.test(process.env.XDG_CURRENT_DESKTOP || ''),
@@ -7143,6 +7229,7 @@ function registerIpcHandlers() {
       },
     })
     subjectBookWindow.setMenuBarVisibility(false)
+    if (tilingSession) applyTilingPageLayout(subjectBookWindow)
     forwardLockedSheetZoom(subjectBookWindow.webContents)
     subjectBookWindow.webContents.on('will-attach-webview', (event) => event.preventDefault())
     subjectBookWindow.webContents.on('will-navigate', (event, navigationUrl) => {
@@ -8675,6 +8762,29 @@ function registerIpcHandlers() {
     },
   })
   handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
+  // Settings > Anzeigesystem: X11 or native Wayland (electron/display-mode.cjs). The choice applies at the next start.
+  const displayModeSnapshot = () => {
+    const state = linuxDisplay.dir ? displayMode.readDisplayState(linuxDisplay.dir) : { preference: null, failed: null }
+    return {
+      supported: process.platform === 'linux',
+      mode: state.preference ?? 'auto',
+      active: linuxInputStartup.ozone === 'wayland' ? 'wayland' : 'x11',
+      reason: linuxDisplay.reason || '',
+      // --ozone-platform on the command line (a desktop entry, a shell alias) beats the setting: say so in the card.
+      byStartCommand: linuxDisplay.source === 'cli',
+      waylandFailed: Boolean(state.failed),
+      waylandSession: displayMode.hasWaylandSession(process.env),
+      hyprland: displayMode.isHyprlandSession(process.env),
+      penPresent: Boolean(linuxDisplay.penPresent),
+      monitorScale: linuxInputStartup.monitorScale ?? null,
+      zeroScaling: Boolean(linuxInputStartup.hyprlandZeroScaling),
+    }
+  }
+  handle(IPC.displayModeGet, async () => displayModeSnapshot())
+  handle(IPC.displayModeSet, async (_event, mode) => {
+    if (process.platform !== 'linux' || !linuxDisplay.dir || !displayMode.setDisplayPreference(linuxDisplay.dir, mode)) throw new Error('Das Anzeigesystem konnte nicht gespeichert werden.')
+    return displayModeSnapshot()
+  })
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender
     const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')
@@ -8985,6 +9095,13 @@ function trackWindowState(win, initial) {
   if (initial?.maximized) win.maximize()
 }
 
+/** True when a tiling compositor decides the window size (Hyprland): smaller minimum, page without its own minimum. */
+const tilingSession = process.platform === 'linux' && displayMode.isHyprlandSession(process.env)
+function applyTilingPageLayout(win) {
+  // Every document of the window (a reload included) gets the CSS again; it replaces body{min-width:940px;min-height:620px}.
+  win.webContents.on('dom-ready', () => { win.webContents.insertCSS(shellState.TILING_PAGE_CSS).catch(() => {}) })
+}
+
 async function createWindow() {
   const themeHint = readThemeHint()
   const savedShell = readWindowState()
@@ -8996,7 +9113,8 @@ async function createWindow() {
   // The 940x640 minimum is cut to the work area so the bottom of the UI is never off-screen on small laptops.
   let primaryWorkArea = null
   try { primaryWorkArea = require('electron').screen.getPrimaryDisplay().workArea } catch { /* defaults below */ }
-  const minimumSize = shellState.minimumWindowSize(primaryWorkArea)
+  // Hyprland tiles windows: a smaller minimum and a page that follows it (the tile is half or a quarter of the screen).
+  const minimumSize = shellState.minimumWindowSize(primaryWorkArea, { tiling: tilingSession })
   const fitToWorkArea = (value, available) => (available > 0 ? Math.min(value, available) : value)
   diagnosticsServiceInstance?.enter('window')
   mainWindow = new BrowserWindow({
@@ -9030,9 +9148,12 @@ async function createWindow() {
     },
   })
   accessibilityGuard?.afterFirstWindow()
+  if (tilingSession) applyTilingPageLayout(mainWindow)
   markStartPhase('window')
   mainWindow.webContents.once('dom-ready', () => markStartPhase('dom'))
-  mainWindow.once('ready-to-show', () => markStartPhase('paint'))
+  mainWindow.once('ready-to-show', () => { markStartPhase('paint'); confirmWaylandStart() })
+  // ready-to-show waits for a mapped window; a page that loaded fine is just as good a sign (hidden workspace, locked session).
+  mainWindow.webContents.once('did-finish-load', () => confirmWaylandStart('page loaded'))
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)
@@ -9555,6 +9676,7 @@ const deliverShareOpen = () => {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
+  startWaylandTrial()
   // Begin the one-time local profile migration while Electron is bringing up
   // Chromium. Acquiring the singleton first keeps concurrent launches from
   // racing over the same profile.

@@ -1,3 +1,4 @@
+import { penWidthShown, penWidthStored } from '../lib/penWidthScale'
 import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
 import { FanoteFormatSettings } from './FanoteFormatSettings'
 import { FULL_RESET_KEEPS_TEXT, FULL_RESET_RESETS_TEXT, SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
@@ -49,6 +50,7 @@ import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
+import { LinuxDisplaySettingsSection } from './LinuxDisplaySettingsSection'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -97,6 +99,7 @@ import {
 } from '../lib/sync/share'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
+import { normalizeBeautifyStrength } from '../lib/inkBeautify'
 
 const UPDATE_CHANNEL_COPY = {
   stable: {
@@ -212,6 +215,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
+  { label: 'Anzeigesystem (Wayland, X11)', detail: 'Darstellung', section: 'appearance', target: 'settings-linux-display', keywords: 'wayland x11 xwayland hyprland linux fenster scharf unscharf skalierung fractional stift anzeige' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
   { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe hyprland omarchy desktop wal matugen' },
   { label: 'Arbeitsflächen-Design', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'hintergrund verlauf mesh papier clean' },
@@ -1105,6 +1109,8 @@ export function SettingsModal({
                   </SettingRow>
                 </div>
 
+                {platform === 'linux' && <LinuxDisplaySettingsSection />}
+
                 <div id="settings-typography" className="setting-card">
                   <div className="setting-card-title"><Keyboard size={16} /><span>Typografie</span></div>
                   <SettingRow title="Oberflächen-Schrift" keys={['uiFont']} description="Schrift der Menüs, Listen und Einstellungen.">
@@ -1215,7 +1221,7 @@ export function SettingsModal({
                     </div>
                   </SettingRow>
                   <SettingRow title="Stiftfarbe" keys={['penColor']} description="Farbe für neue Striche."><input className="color-input" type="color" value={settings.penColor} onChange={(event) => update('penColor', event.target.value)} /></SettingRow>
-                  <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={settings.penWidth} min={0.1} max={18} step={0.1} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
+                  <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={Math.round(penWidthShown(settings.penWidth) * 10) / 10} min={1} max={penWidthShown(18)} step={0.1} suffix=" px" onChange={(value) => update('penWidth', penWidthStored(value))} /></SettingRow>
                   <SettingRow title="Druckempfindlichkeit" keys={['pressureEnabled']} description="Nutzt den Druckwert deines Stifts."><Toggle label="Druckempfindlichkeit" checked={settings.pressureEnabled} onChange={(value) => update('pressureEnabled', value)} /></SettingRow>
                   <SettingRow title="Nur Stift" keys={['penOnly']} description="Im Handschriftmodus schreiben nur echte Stifte; ein Finger verschiebt das Blatt. Unter Windows standardmäßig an." more="Finger, Handfläche und Maus zeichnen nicht (pointerType pen). Zoom und Tasten bleiben nutzbar."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
                   <div id="settings-tablet-buttons" className="tablet-button-map">
@@ -1259,10 +1265,11 @@ export function SettingsModal({
                     </SettingRow>
                   )}
                   {!isWeb && settings.beautifyHandwriting === true && (
-                    <SettingRow title="Stärke der Verschönerung" keys={['beautifyStrength']} description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus.">
-                      <select aria-label="Stärke der Verschönerung" value={settings.beautifyStrength === 'medium' ? 'medium' : 'subtle'} onChange={(event) => update('beautifyStrength', event.target.value === 'medium' ? 'medium' : 'subtle')}>
+                    <SettingRow title="Stärke der Verschönerung" keys={['beautifyStrength']} description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus; Stark gleicht zusätzlich Grundlinie, Schräglage und Abstände der Buchstaben an. Es bleibt deine Handschrift.">
+                      <select aria-label="Stärke der Verschönerung" value={normalizeBeautifyStrength(settings.beautifyStrength)} onChange={(event) => update('beautifyStrength', normalizeBeautifyStrength(event.target.value))}>
                         <option value="subtle">Dezent</option>
                         <option value="medium">Mittel</option>
+                        <option value="strong">Stark</option>
                       </select>
                     </SettingRow>
                   )}

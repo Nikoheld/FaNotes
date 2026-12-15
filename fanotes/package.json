@@ -19,6 +19,7 @@
     "check:main-units": "node --test electron/unsaved-work.test.cjs electron/sync.test.cjs electron/folder-locations.test.cjs electron/ink-ocr.test.cjs electron/addons.test.cjs electron/pdfium.test.cjs electron/handwriting-learning.test.cjs electron/atomic-file.test.cjs electron/fanote-zip-pool.test.cjs electron/native-ocr.test.cjs electron/enhanced-math.test.cjs electron/qwen-vision.test.cjs electron/grok-build.test.cjs electron/atomic-json.test.cjs electron/lm-studio.test.cjs electron/file-write-coordinator.test.cjs electron/worksheet-document.test.cjs electron/keyed-queue.test.cjs electron/ai-provider.test.cjs electron/delta.test.cjs electron/startup-preflight.test.cjs electron/famd-format.test.cjs electron/famd-limit.test.cjs electron/note-history.test.cjs electron/onenote-importer.test.cjs electron/subject-book.test.cjs electron/german-search.test.cjs electron/i18n.test.cjs electron/preload.test.cjs electron/settings-sanitize.test.cjs electron/relocate-path.test.cjs electron/vault-exclusions.test.cjs electron/ocr-limits.test.cjs electron/tree-reader.test.cjs electron/tree-live-locations.test.cjs electron/single-flight.test.cjs electron/update-lock.test.cjs electron/text-decode.test.cjs electron/local-mcp-calendar.test.cjs electron/fanote-history.test.cjs electron/onenote-imported-note.test.cjs electron/office-pdf-names.test.cjs electron/html-file.test.cjs",
     "check:hyprland-theme-unit": "node --test electron/hyprland-theme.test.cjs",
     "check:hyprland-theme": "node scripts/check-hyprland-theme.mjs",
+    "check:hyprland-tiling-electron": "node scripts/check-hyprland-tiling-electron.mjs",
     "check:settings-layout": "node scripts/check-settings-layout.mjs",
     "check:settings-search": "node scripts/check-settings-search.mjs",
     "check:control-design": "node scripts/check-control-design.mjs",
@@ -101,6 +102,8 @@
     "check:share-pdf-pages": "node scripts/check-share-pdf-pages.mjs",
     "check:share-poll-cost": "node scripts/check-share-poll-cost.mjs",
     "check:no-periodic-stalls": "node scripts/check-no-periodic-stalls.mjs",
+    "check:soak-long-session": "FANOTES_SOAK_QUICK=1 FANOTES_SOAK_ASSERT=1 node scripts/soak-long-session.mjs",
+    "soak:long-session": "node scripts/soak-long-session.mjs",
     "check:sync-stalls": "node scripts/check-sync-stalls.mjs",
     "check:sync-ink-stalls": "node scripts/check-sync-ink-stalls.mjs",
     "check:ink-sync-soon": "node scripts/check-ink-sync-soon.mjs",
@@ -139,6 +142,9 @@
     "check:qol-night-pen-3": "node scripts/check-qol-night-pen-3.mjs",
     "check:select-lasso": "node scripts/check-select-lasso.mjs",
     "check:lasso-electron": "node scripts/check-lasso-electron.mjs",
+    "check:lasso-turn-logic": "node scripts/check-lasso-turn-logic.mjs",
+    "check:lasso-chrome-electron": "node scripts/check-lasso-chrome-electron.mjs",
+    "check:lasso-turn-scale-electron": "node scripts/check-lasso-turn-scale-electron.mjs",
     "check:figure-resize-electron": "node scripts/check-figure-resize-electron.mjs",
     "check:lasso-paste-drag-electron": "node scripts/check-lasso-paste-drag-electron.mjs",
     "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",
@@ -147,6 +153,8 @@
     "check:section-pictures-electron": "node scripts/check-section-pictures-electron.mjs",
     "check:ink-tools-electron": "node scripts/check-ink-tools-electron.mjs",
     "check:compass-fast-electron": "node scripts/check-compass-fast-electron.mjs",
+    "check:held-line-electron": "node scripts/check-held-line-electron.mjs",
+    "check:beautify-strong-electron": "node scripts/check-beautify-strong-electron.mjs",
     "check:ink-stamps-electron": "node scripts/check-ink-stamps-electron.mjs",
     "check:ink-export-remote-electron": "node scripts/check-ink-export-remote-electron.mjs",
     "check:construction-layers": "node scripts/check-construction-layers.mjs",
@@ -275,7 +283,7 @@
     "check:pen-marker": "node scripts/check-pen-marker.mjs",
     "check:pen-marker-electron": "node scripts/check-pen-marker-electron.mjs",
     "check:live-translucent-ink": "node scripts/check-live-translucent-ink.mjs",
-    "check:shape-snap": "node scripts/check-shape-snap-hold.mjs && node scripts/check-shape-snap-rough.mjs",
+    "check:shape-snap": "node scripts/check-shape-snap-hold.mjs && node scripts/check-shape-snap-rough.mjs && node scripts/check-axis-snap.mjs && node scripts/check-tidy-stroke.mjs",
     "check:menus": "node scripts/check-menu-ux.cjs",
     "check:desktop-shell": "node scripts/check-desktop-shell.mjs",
     "check:keyboard-toolbar": "node scripts/check-keyboard-toolbar.mjs",
@@ -302,6 +310,7 @@
     "check:startup-critical-path": "node scripts/check-startup-critical-path.cjs",
     "measure:startup": "node scripts/measure-startup.mjs",
     "check:startup": "node scripts/check-startup-preflight.cjs",
+    "check:display-mode": "node scripts/check-display-mode.cjs",
     "check:startup-bundle": "node scripts/check-startup-bundle.mjs",
     "check:surfaces": "node scripts/check-user-surfaces.cjs && node scripts/check-note-outline.mjs",
     "check:everyday": "node scripts/check-note-everyday.mjs",
@@ -470,6 +479,11 @@
     "check:bug-pen-layer": "node scripts/check-bug-pen-layer.mjs",
     "check:latest-bug": "node scripts/check-latest-bug.mjs",
     "check:ink-notice-dismiss": "node scripts/check-ink-notice-dismiss.mjs",
+    "check:sidebar-calm-electron": "node scripts/check-sidebar-calm-electron.mjs",
+    "check:calm-hints-electron": "node scripts/check-calm-hints-electron.mjs",
+    "check:pen-width-scale": "node scripts/check-pen-width-scale.mjs",
+    "check:quick-access-held": "node scripts/check-quick-access-held.mjs",
+    "check:brief-hints": "node scripts/check-brief-hints.mjs",
     "check:ink-note-switch": "node scripts/check-ink-note-switch.mjs",
     "check:heavy-ink": "node scripts/check-heavy-ink.mjs",
     "check:ink-erase-persist": "node scripts/check-ink-erase-persist.mjs",
@@ -788,11 +802,6 @@
       "artifactName": "FaNotes-Portable-${version}-x64.${ext}",
       "requestExecutionLevel": "user"
     },
-    "appImage": {
-      "executableArgs": [
-        "--ozone-platform=x11",
-        "--ozone-platform-hint=x11"
-      ]
-    }
+    "appImage": {}
   }
 }

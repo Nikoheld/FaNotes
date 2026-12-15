@@ -1,6 +1,15 @@
 /** How many undo or redo steps a page keeps, in memory and on disk. */
 export const INK_HISTORY_LIMIT = 80
 
+/**
+ * Every persisted step lists a reference for each stroke the page had at that moment, so the saved history grows with
+ * steps x strokes (80 x 8000 strokes = 8.6 MB of JSON written, sent and uploaded on every autosave of a big page, and
+ * 90 ms to build it). A page keeps all 80 steps until that product reaches this budget; a bigger page saves its newest
+ * steps only (at least INK_HISTORY_MIN_STEPS of undo). The session itself still undoes 80 steps in memory.
+ */
+export const INK_HISTORY_REF_BUDGET = 60_000
+export const INK_HISTORY_MIN_STEPS = 5
+
 export type InkStrokeRef =
   | { readonly live: number }
   | { readonly extra: number }
@@ -15,6 +24,20 @@ const isIndex = (value: unknown, length: number): value is number => (
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < length
 )
 
+const refCount = (stack: readonly (readonly unknown[])[]): number => stack.reduce((sum, step) => sum + step.length, 0)
+
+/** The newest steps whose references fit the budget; the newest `minKeep` steps stay whatever their size. */
+const withinRefBudget = <T>(stack: readonly (readonly T[])[], budget: number, minKeep: number): (readonly T[])[] => {
+  let used = 0
+  let keep = 0
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    used += stack[index].length
+    if (keep >= minKeep && used > budget) break
+    keep += 1
+  }
+  return stack.slice(stack.length - keep)
+}
+
 /**
  * Stroke snapshots share objects with the live page. Persist that sharing as
  * indexes so a closed app can undo without storing the whole page 80 times.
@@ -25,8 +48,8 @@ export const encodeInkHistory = <T extends object>(
   undo: readonly (readonly T[])[],
   redo: readonly (readonly T[])[],
 ): EncodedInkHistory<T> | null => {
-  const undoStack = undo.slice(-INK_HISTORY_LIMIT)
-  const redoStack = redo.slice(-INK_HISTORY_LIMIT)
+  const undoStack = withinRefBudget(undo.slice(-INK_HISTORY_LIMIT), INK_HISTORY_REF_BUDGET, INK_HISTORY_MIN_STEPS)
+  const redoStack = withinRefBudget(redo.slice(-INK_HISTORY_LIMIT), Math.max(0, INK_HISTORY_REF_BUDGET - refCount(undoStack)), 1)
   if (!undoStack.length && !redoStack.length) return null
   const liveIndex = new Map<T, number>()
   live.forEach((stroke, index) => {
