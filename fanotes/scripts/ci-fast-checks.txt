@@ -76,6 +76,7 @@ check-latest-bug.mjs
 check-line-at-stylus.mjs
 check-live-ink-handoff.mjs
 check-live-translucent-ink.mjs
+check-restore-once.mjs
 check-long-down-stay.mjs
 check-markdown-code.mjs
 check-marker-compact.mjs

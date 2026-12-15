@@ -528,7 +528,10 @@ section('live', async () => {
     command(bob, 'close')
     ok('live-shared: closing afterwards asks nothing', await gone(again.app))
     ok('live-shared: the text is still complete', sameText(read(bob, relative), EXPECTED), JSON.stringify(read(bob, relative)))
-    ok('live-shared: alice loses nothing', fs.readFileSync(path.join(alice.vault, 'Gemeinsam.md'), 'utf8').startsWith(ORIGINAL.trimEnd()))
+    const aliceText = fs.readFileSync(path.join(alice.vault, 'Gemeinsam.md'), 'utf8')
+    ok('live-shared: alice loses nothing', aliceText.startsWith(ORIGINAL.trimEnd()))
+    // The edit reached her through the live session as well: once, like on bob's side (it stood there twice, CI 2026-12-14).
+    ok('live-shared: alice has the sentence at most once', aliceText.split(ADDED).length <= 2, JSON.stringify(aliceText))
   } catch (error) {
     if (shots) for (const [index, { page }] of apps.entries()) await page.screenshot({ path: path.join(shots, `live-failure-${index}.png`) }).catch(() => {})
     throw error

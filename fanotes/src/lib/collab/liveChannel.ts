@@ -15,6 +15,7 @@
 // The merged text is persisted by the app through the normal share file path.
 import * as Y from 'yjs'
 import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from '../sync/crypto'
+import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
@@ -51,6 +52,31 @@ export type LiveChannelOptions = {
 export type LiveOpenResult =
   | { ok: true; text: string; /** The local file had changes the live state could not take over. Keep them as a copy. */ diverged: string | null }
   | { ok: false; reason: 'offline' | 'denied' | 'idle' }
+
+/**
+ * What of an edit the live state still lacks. `span` changes `baseText`, the cached state in `base`; `doc` holds that state
+ * merged with everything the server had. A device that closed within a second of typing sent the edit but never cached
+ * it, so its file (saved at the close, or put back by the recovery at the next start) differs from the cache by an edit the
+ * others already have. Making it again on the cached lineage wrote the text twice (2026-12-15). Returns null when the live
+ * text already has the edit, the part still missing (to insert at `at` in `doc`) when it has only a part of it, and
+ * 'merge' when the place was not touched by that edit: then it is an ordinary offline edit.
+ */
+export function remainderOf(base: Y.Doc, baseText: string, span: { from: number; to: number; insert: string }, doc: Y.Doc): { at: number; insert: string } | null | 'merge' {
+  const source = base.getText('text')
+  const start = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromTypeIndex(source, span.from, -1), doc)
+  const end = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromTypeIndex(source, span.to, 0), doc)
+  if (!start || !end || end.index < start.index) return 'merge'
+  const live = doc.getText('text').toString().slice(start.index, end.index)
+  const removed = baseText.slice(span.from, span.to)
+  // Untouched there (or what the edit removes is still there): nothing of it reached the others.
+  if (live === removed || (removed && live.includes(removed))) return 'merge'
+  // Only a long match cut between words is the same edit (sameEdit.ts); a short one may be the other person's own text.
+  if (sameEditAt(live, span.insert)) return null
+  const part = sameEditAt(span.insert, live)
+  if (part === 'start') return { at: end.index, insert: span.insert.slice(live.length) }
+  if (part === 'end') return { at: start.index, insert: span.insert.slice(0, span.insert.length - live.length) }
+  return 'merge'
+}
 
 export const LOCAL_ORIGIN = 'live-local'
 const REMOTE_ORIGIN = 'live-remote'
@@ -228,15 +254,22 @@ export class LiveChannel {
         const base = new Y.Doc()
         Y.applyUpdate(base, baseState)
         const span = minimalReplacement(baseDocText, localText)
-        base.transact(() => {
-          const ytext = base.getText('text')
-          if (span.to > span.from) ytext.delete(span.from, span.to - span.from)
-          if (span.insert) ytext.insert(span.from, span.insert)
-        })
-        const edit = Y.encodeStateAsUpdate(base, baseVector)
+        const rest = remainderOf(base, baseDocText, span, this.doc)
+        if (rest === 'merge') {
+          base.transact(() => {
+            const ytext = base.getText('text')
+            if (span.to > span.from) ytext.delete(span.from, span.to - span.from)
+            if (span.insert) ytext.insert(span.from, span.insert)
+          })
+          const edit = Y.encodeStateAsUpdate(base, baseVector)
+          if (this.options.canWrite) Y.applyUpdate(this.doc, edit, LOCAL_ORIGIN)
+          else diverged = localText
+        } else if (rest && this.options.canWrite) {
+          this.doc.transact(() => { this.text.insert(rest.at, rest.insert) }, LOCAL_ORIGIN)
+        } else if (rest) {
+          diverged = localText
+        }
         base.destroy()
-        if (this.options.canWrite) Y.applyUpdate(this.doc, edit, LOCAL_ORIGIN)
-        else diverged = localText
       } else {
         diverged = localText
       }

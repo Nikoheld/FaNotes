@@ -3,6 +3,7 @@
 // the caret, the selection, the scroll position and the undo steps stay with the text around them.
 import { ChangeSet, EditorSelection, type EditorState, type SelectionRange } from '@codemirror/state'
 import { diffOps, type TextChange } from './aiActions/diff'
+import { sameEditAt } from './sameEdit'
 import { minimalReplacement } from './textReplacement'
 
 /** CodeMirror joins its lines with \n, whatever the file uses. */
@@ -64,15 +65,40 @@ export const withOpenEnd = (state: EditorState, base: string, unsent: ChangeSet 
 }
 
 /**
+ * True when the edits since `base` (`typed`, giving `doc`) already made the whole outside change from `base` to `next`.
+ * The same edit can reach an open note twice: a live-shared note takes the shared text over (which has the edit) and a
+ * moment later the recovered file (which has it too) comes in as outside text. Merged as two edits, the sentence stood
+ * there twice (2026-12-15). Both are compared as one span each (the word-by-word changes split an insert into pieces,
+ * and a short piece would be kept twice). The outside insert has to stand at the start or end of what the edits wrote at
+ * that very place, as the same edit (long enough, cut between words: sameEdit.ts); anything else is merged as before.
+ */
+const alreadyMade = (base: string, next: string, typed: ChangeSet, doc: string): boolean => {
+  let fromA = Infinity
+  let toA = -1
+  let fromB = 0
+  let toB = 0
+  typed.iterChangedRanges((changeFromA, changeToA, changeFromB, changeToB) => {
+    if (changeFromA < fromA) { fromA = changeFromA; fromB = changeFromB }
+    if (changeToA > toA) { toA = changeToA; toB = changeToB }
+  })
+  if (toA < 0) return false
+  const theirs = minimalReplacement(base, next)
+  if (theirs.from < fromA || theirs.to > toA) return false
+  const at = sameEditAt(doc.slice(fromB, toB), theirs.insert)
+  return (at === 'start' && theirs.from === fromA) || (at === 'end' && theirs.to === toA)
+}
+
+/**
  * The transaction that brings `next` into the editor. `base` is the text the new one replaces: what the app last had
  * from this editor. What was typed since (`unsent`, changes of `base`) is kept in its place, and the outside changes go
- * around it.
+ * around it. An outside change the typed edits already made is not made a second time.
  */
 export const outsideUpdate = (state: EditorState, base: string, unsent: ChangeSet | null, next: string): { changes: ChangeSet; selection?: EditorSelection } => {
   const known = unsent ? unsent.length === base.length && unsent.newLength === state.doc.length : base.length === state.doc.length
   const from = known ? base : state.doc.toString()
   const typed = known ? unsent : null
-  const changes = textChanges(from, next)
+  const doc = typed ? state.doc.toString() : ''
+  const changes = typed && !typed.empty && alreadyMade(from, next, typed, doc) ? [] : textChanges(from, next)
   const isLines = (change: TextChange) => change.from === change.to && change.insert.endsWith('\n') && (change.from === 0 || from[change.from - 1] === '\n')
   // New lines go above what was typed at the start of a line, everything else goes behind what was typed at its place.
   const part = (list: TextChange[], first: boolean) => {
