@@ -141,8 +141,8 @@ try {
   const toScreen = (m) => ({ x: rect.left + m[0] * ppm(), y: rect.top + m[1] * ppm() })
   const toMm = (p) => [(p.x - rect.left) / ppm(), (p.y - rect.top) / ppm()]
   const aim = (m) => { const p = toScreen(m); return { x: p.x + HAND.x, y: p.y + HAND.y } }
-  const needle = async () => centreOf('.lw-compass-needle-ring')
-  const lead = async () => centreOf('.lw-compass-lead-ring')
+  const needle = async () => centreOf('.lw-compass-centre')
+  const lead = async () => centreOf('.lw-compass-handle-ring')
   const poseMm = async () => {
     await refreshRect()
     const n = await needle()
@@ -306,7 +306,7 @@ try {
   }
   await page.locator('.lw-ink-more button').first().click()
   await page.getByRole('menuitem', { name: 'Zirkel' }).first().click()
-  await page.waitForSelector('.lw-compass-needle-ring', { timeout: 10_000 })
+  await page.waitForSelector('.lw-compass-centre', { timeout: 10_000 })
   await sleep(600)
   await refreshRect()
   results.pxPerMm = ppm()
@@ -629,7 +629,7 @@ try {
     await sleep(500)
     await page.locator('.lw-ink-more button').first().click()
     await page.getByRole('menuitem', { name: 'Zirkel' }).first().click()
-    await page.waitForSelector('.lw-compass-needle-ring', { timeout: 10_000 })
+    await page.waitForSelector('.lw-compass-centre', { timeout: 10_000 })
     await sleep(500)
     await refreshRect()
     await shot(`11-zoom-${percent}`)
