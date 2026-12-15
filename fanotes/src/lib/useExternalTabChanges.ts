@@ -456,6 +456,18 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     d.toast('Die Datei wurde inzwischen gelöscht. Wähle „Wiederherstellen“ oder „Speichern unter“.', 'info')
   }
 
+  /**
+   * The tab counts `version` as the file's version it is based on: its guarded save (it expects the versions it was
+   * made from) may then replace that version, e.g. after the person chose to keep the typed text.
+   */
+  const rebaseTab = (path: string, version: string) => {
+    const d = depsRef.current
+    const rebased = (candidate: NoteTab) => (candidate.path === path ? { ...candidate, savedContent: version } : candidate)
+    d.tabsRef.current = d.tabsRef.current.map(rebased)
+    d.setTabs((current) => current.map(rebased))
+    d.ownWritesRef.current.set(path, rememberOwnWrite(d.ownWritesRef.current.get(path), version))
+  }
+
   /** Conflict: the typed text stays; the file's version is kept next to it as a conflict copy. */
   const keepMine = (path: string) => withBusy(path, async () => {
     const d = depsRef.current
@@ -467,12 +479,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       readDisk: () => readDisk(path),
       heldExternal: hold.external ?? null,
       writeConflictCopy: async (text) => Boolean(await writeConflictCopy(path, text)),
-      rebase: (version) => {
-        const rebased = (candidate: NoteTab) => (candidate.path === path ? { ...candidate, savedContent: version } : candidate)
-        d.tabsRef.current = d.tabsRef.current.map(rebased)
-        d.setTabs((current) => current.map(rebased))
-        d.ownWritesRef.current.set(path, rememberOwnWrite(d.ownWritesRef.current.get(path), version))
-      },
+      rebase: (version) => rebaseTab(path, version),
       release: () => d.setHold(path, null),
       save: (text) => d.saveContent(path, text),
     })
@@ -542,6 +549,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       if (target !== path) d.retargetOpenNote(path, target)
       d.setHold(path, null)
       d.setHold(target, null)
+      // The new file holds the template of a new note: the typed text replaces it.
+      const fresh = await readDisk(target)
+      if (fresh?.exists) rebaseTab(target, fresh.content)
       await d.saveContent(target, text)
       await d.refreshTree().catch(() => undefined)
       d.toast('Notiz wiederhergestellt.', 'success')
@@ -568,6 +578,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       const created = await window.fanotes.createNote(isExternalNotePath(path) ? '' : folderOf(path), `${stem}.md`)
       d.retargetOpenNote(path, created.relativePath)
       d.setHold(path, null)
+      // The new file holds the template of a new note: the typed text replaces it.
+      const fresh = await readDisk(created.relativePath)
+      if (fresh?.exists) rebaseTab(created.relativePath, fresh.content)
       await d.saveContent(created.relativePath, text)
       await d.refreshTree().catch(() => undefined)
       d.toast('Notiz unter neuem Namen gespeichert.', 'success')

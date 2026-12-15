@@ -21,13 +21,13 @@ const expectedVersions = (guard) => (Array.isArray(guard?.expect) ? guard.expect
 const heldVersion = (source) => noteTextFingerprint(stripFamdPayload(stripBom(String(source ?? ''))))
 
 /**
- * Throws NOTE_STALE when `source` (the file as the save just read it, to rewrite it) holds a version the save was not
+ * `source`, or NOTE_STALE when it (the file as the save just read it, to rewrite it) holds a version the save was not
  * made from. Checked on the text the save reads anyway (in the famd worker for a large note), so a guarded save costs
  * no extra read; the rename then checks that the file is still the one read (atomicWriteFile `unchangedSince`).
  */
 const assertHeldVersion = (source, expect, target) => {
-  if (!expect || !source) return
-  if (!expect.includes(heldVersion(source))) throw staleNoteError(target)
+  if (expect && source && !expect.includes(heldVersion(source))) throw staleNoteError(target)
+  return source
 }
 
 module.exports = { assertHeldVersion, expectedVersions, heldVersion, sameFileIdentity, staleNoteError }

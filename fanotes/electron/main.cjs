@@ -5805,28 +5805,18 @@ function registerIpcHandlers() {
                 throw error
               })
             // A guarded save (`expect`) is checked on the text read here for the rewrite: in the worker for a large note.
+            // A refusal (NOTE_STALE) from the worker reaches the window with that word in its message.
             const guardOf = expect && existing ? expect : null
-            if (size >= FAMD_ASYNC_CHARS) {
-              written = await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf).catch((error) => {
-                throw /NOTE_STALE/u.test(String(error?.message)) ? staleNoteError(target) : error
-              })
-            } else {
-              const source = await readOptionalNoteFile(normalizedRelativePath)
-              assertHeldVersion(source, guardOf, target)
-              written = rewriteFamdText(source, markdownBody)
-            }
+            written = size >= FAMD_ASYNC_CHARS
+              ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf)
+              : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
             const guardOf = expect && existing ? expect : null
-            if (content.length >= FAMD_ASYNC_CHARS || (existingMd?.length ?? 0) >= FAMD_ASYNC_CHARS) {
-              written = await composeMarkdownOffThread(existingMd, content, guardOf, target).catch((error) => {
-                throw /NOTE_STALE/u.test(String(error?.message)) ? staleNoteError(target) : error
-              })
-            } else {
-              assertHeldVersion(existingMd, guardOf, target)
-              written = composeMarkdownSave(existingMd, content)
-            }
+            written = content.length >= FAMD_ASYNC_CHARS || (existingMd?.length ?? 0) >= FAMD_ASYNC_CHARS
+              ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
+              : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
           }
           await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
           rememberNoteWrite(normalizedRelativePath)
