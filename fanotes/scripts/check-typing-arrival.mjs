@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const STAMP_INK = '2026-12-01T08:00:00.000Z'
+const FUZZ = Number(process.env.TYPING_ARRIVAL_FUZZ || 100_000)
 const require = createRequire(import.meta.url)
 const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 let failed = 0
@@ -103,6 +105,191 @@ await test('a save expects the version it was made from, or an own write still o
   assert.ok(!tabs.savableVersions(own, m).includes(noteTextFingerprint(w2)))
   // A note opened without any write yet: its loaded text.
   assert.deepEqual(tabs.savableVersions(undefined, s0), [noteTextFingerprint(s0)])
+})
+
+await test('two insertions at one place that end alike keep every typed character (review 2026-12-15)', () => {
+  assert.equal(mergeArrivedText('Intro', 'Intro and more.', 'Intro\n\nNew para.'), 'Intro and more.\n\nNew para.')
+  assert.equal(mergeArrivedText('Intro', 'Intro: we should buy milk and eggs today.', 'Intro\n\n- buy milk and eggs today.'), 'Intro: we should buy milk and eggs today.\n\n- buy milk and eggs today.')
+  // Two new paragraphs at one place: both stay (the sync's line merge, src/lib/sync/autoMerge.ts).
+  assert.ok(['Mine.', 'Theirs.'].every((part) => mergeArrivedText('Intro', 'Intro\n\nMine.', 'Intro\n\nTheirs.')?.includes(part)))
+})
+await test(`fuzz: in every merge of two insertions, every character either side typed is there (${FUZZ} cases)`, () => {
+  // Insertions only, at any character, often at the same place: then the merged text holds exactly the base plus what
+  // both typed. Each side writes with its own capital letters, so no two insertions are the same text, but they share
+  // small letters, punctuation, spaces and line breaks (a tail both end with, a new paragraph).
+  let seed = 20261215
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+  const pick = (list) => list[Math.floor(random() * list.length)]
+  const word = (letters) => Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(letters)).join('')
+  const baseOf = () => Array.from({ length: Math.floor(random() * 7) }, () => pick(['ab', 'cd e', ' ', '.', '\n', '\n\n', 'abc.', 'e'])).join('')
+  const insertOf = (letters) => pick(['', '', ' ', ', ', ': ', '\n', '\n\n', '\n\n- ']) + word(letters) + pick(['', '.', ' abc.', ' ab', '\n', ' ', '!'])
+  const typed = (base, letters) => {
+    let text = base
+    for (let count = 1 + Math.floor(random() * 2); count > 0; count -= 1) {
+      const at = Math.floor(random() * (text.length + 1))
+      text = text.slice(0, at) + insertOf(letters) + text.slice(at)
+    }
+    return text
+  }
+  const counts = (text) => { const map = new Map(); for (const char of text) if (!/\s/u.test(char)) map.set(char, (map.get(char) ?? 0) + 1); return map }
+  let merged = 0
+  for (let round = 0; round < FUZZ; round += 1) {
+    const base = baseOf()
+    const mine = typed(base, 'MNOP')
+    const theirs = typed(base, 'WXYZ')
+    const result = mergeArrivedText(base, mine, theirs)
+    if (result === null) continue
+    merged += 1
+    const [b, m, t, r] = [base, mine, theirs, result].map(counts)
+    for (const char of new Set([...m.keys(), ...t.keys(), ...r.keys()])) {
+      const expected = (m.get(char) ?? 0) + (t.get(char) ?? 0) - (b.get(char) ?? 0)
+      if ((r.get(char) ?? 0) !== expected) assert.fail(`round ${round}: ${JSON.stringify(char)} ${r.get(char) ?? 0}x, typed ${expected}x\nbase ${JSON.stringify(base)}\nmine ${JSON.stringify(mine)}\ntheirs ${JSON.stringify(theirs)}\nmerged ${JSON.stringify(result)}`)
+    }
+  }
+  assert.ok(merged > FUZZ / 4, `only ${merged} of ${FUZZ} merged`)
+})
+
+// ── The save of a tab against the file's versions, with App's steps (saveContentUntracked, useExternalTabChanges) ──
+const { keepTypedVersion, saveAfterStale, isStaleNoteError } = await vite.ssrLoadModule('/src/lib/tabSaveFlow.ts')
+/** One open tab and its file; `write` is main's guarded writeFile, `settle` the tab's reconcile, `save` App's save. */
+const tabWithFile = (text) => {
+  const app = { file: text, copies: [], own: [], tab: { content: text, savedContent: text }, hold: null, pending: undefined, state: 'saved', decisions: [] }
+  app.write = (next, expect) => {
+    if (expect && !expect.includes(noteTextFingerprint(app.file))) throw new Error('NOTE_STALE: the file holds another version')
+    app.file = next
+  }
+  app.settle = async () => {
+    const decision = tabs.decideTabReconcile({ content: app.tab.content, savedContent: app.tab.savedContent, ownWrites: app.own, disk: { exists: true, content: app.file }, hold: app.hold?.kind ?? null, heldExternal: app.hold?.external ?? null, merge: mergeArrivedText })
+    app.decisions.push(decision.action)
+    if (decision.action === 'release') app.hold = null
+    if (decision.action === 'adopt') { app.tab.savedContent = app.file; app.pending = undefined }
+    if (decision.action === 'reload') { app.own = tabs.rememberOwnWrite(app.own, decision.content); app.tab = { content: decision.content, savedContent: decision.content } }
+    if (decision.action === 'merge') {
+      app.own = tabs.rememberOwnWrite(app.own, decision.external)
+      app.tab = { content: decision.content, savedContent: decision.external }
+      app.pending = tabs.sameNoteText(decision.content, decision.external) ? undefined : decision.content
+    }
+    if (decision.action === 'conflict') app.hold = { kind: 'conflict', external: decision.external }
+  }
+  app.save = async (next, retry = 0) => {
+    if (app.hold) return false
+    app.state = 'saving'
+    const expect = tabs.savableVersions(app.own, app.tab.savedContent)
+    app.own = tabs.rememberOwnWrite(app.own, next)
+    try {
+      app.write(next, expect)
+      app.tab.savedContent = next
+      if (app.pending === next) app.pending = undefined
+      app.state = 'saved'
+      return true
+    } catch (error) {
+      if (isStaleNoteError(error) && retry < 3) {
+        return saveAfterStale({ settle: app.settle, pending: () => app.pending, held: () => Boolean(app.hold), othersPending: () => false, save: (latest) => app.save(latest, retry + 1), setState: (state) => { app.state = state } })
+      }
+      app.state = 'error'
+      return false
+    }
+  }
+  app.type = (next) => { app.tab.content = next; app.pending = next }
+  // The banner's "Meine Fassung behalten" (useExternalTabChanges keepMine).
+  app.keepMine = async () => {
+    if (app.hold?.kind !== 'conflict') return 'no hold'
+    return keepTypedVersion(app.pending ?? app.tab.content, {
+      readDisk: async () => ({ exists: true, content: app.file }),
+      heldExternal: app.hold.external,
+      writeConflictCopy: async (copy) => { app.copies.push(copy); return true },
+      rebase: (version) => { app.tab.savedContent = version; app.own = tabs.rememberOwnWrite(app.own, version) },
+      release: () => { app.hold = null },
+      save: (next) => app.save(next),
+    })
+  }
+  return app
+}
+
+await test('the same words changed on both sides: the save stops at the banner and the indicator does not stay on "saving"', async () => {
+  const app = tabWithFile('# N\n\nEins zwei drei.')
+  app.type('# N\n\nEins ZWEI drei.')
+  app.file = '# N\n\nEins 2 drei.'
+  assert.equal(await app.save(app.pending), false)
+  assert.equal(app.hold?.kind, 'conflict')
+  assert.equal(app.state, 'saved', 'the banner speaks now; "Speichern…" would never end')
+  assert.equal(app.file, '# N\n\nEins 2 drei.', 'nothing overwritten')
+})
+await test('"Meine Fassung behalten" saves the typed text, with exactly one conflict copy', async () => {
+  const app = tabWithFile('# N\n\nEins zwei drei.')
+  app.type('# N\n\nEins ZWEI drei.')
+  app.file = '# N\n\nEins 2 drei.'
+  await app.save(app.pending)
+  assert.equal(await app.keepMine(), 'saved')
+  assert.equal(app.file, '# N\n\nEins ZWEI drei.')
+  assert.equal(app.hold, null)
+  assert.equal(await app.keepMine(), 'no hold', 'a second click finds nothing to decide')
+  assert.deepEqual(app.copies, ['# N\n\nEins 2 drei.'])
+  assert.equal(app.state, 'saved')
+  // A version that arrives after the choice is merged, not written over.
+  app.type('# N\n\nEins ZWEI drei.\n\nNoch mehr.')
+  app.file = '# N\n\nVorne neu.\n\nEins ZWEI drei.'
+  assert.equal(await app.save(app.pending), true)
+  assert.equal(app.file, '# N\n\nVorne neu.\n\nEins ZWEI drei.\n\nNoch mehr.')
+})
+await test('a file back at an older own version (history restore) while text is typed: merged or held, never stuck', async () => {
+  const app = tabWithFile('# N\n\nEins.\n\nDrei.')
+  app.type('# N\n\nEins.\n\nZwei.\n\nDrei.')
+  await app.save(app.pending)
+  app.type('# N\n\nEins. Mehr.\n\nZwei.\n\nDrei.')
+  await app.save(app.pending)
+  // The history puts back the first saved version; meanwhile more is typed further down.
+  app.file = '# N\n\nEins.\n\nZwei.\n\nDrei.'
+  app.type('# N\n\nEins. Mehr.\n\nZwei.\n\nDrei. Noch.')
+  await app.settle()
+  assert.notEqual(app.decisions.at(-1), 'none', 'the restored version is not this tab\'s own save')
+  assert.equal(await app.save(app.pending), true)
+  assert.equal(app.state, 'saved')
+  assert.equal(app.file, '# N\n\nEins.\n\nZwei.\n\nDrei. Noch.', 'the restore stays where nothing was typed; the typed words stay')
+  // The restore touches the words being typed: the banner asks, the indicator ends, nothing is written over.
+  const near = tabWithFile('# N\n\nA.')
+  near.type('# N\n\nA. B.')
+  await near.save(near.pending)
+  near.file = '# N\n\nA.'
+  near.type('# N\n\nA. B. C.')
+  assert.equal(await near.save(near.pending), false)
+  assert.equal(near.hold?.kind, 'conflict')
+  assert.equal(near.state, 'saved')
+  assert.equal(near.file, '# N\n\nA.')
+  // A clean tab takes the restored version.
+  const clean = tabWithFile('# N\n\nA.')
+  clean.type('# N\n\nA. B.')
+  await clean.save(clean.pending)
+  clean.file = '# N\n\nA.'
+  await clean.settle()
+  assert.equal(clean.tab.content, '# N\n\nA.')
+})
+
+await test('main checks a guarded save on the very text it rewrites (in the famd worker for a large note), no identity shortcut', async () => {
+  const pool = require('../electron/famdOpenPool.cjs')
+  const famdCjs = require('../electron/famd.cjs')
+  const { heldVersion } = require('../electron/note-save-guard.cjs')
+  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-held-version-'))
+  try {
+    const file = path.join(folder, 'Gross.famd')
+    const strokes = Array.from({ length: 20 }, (_, index) => ({ id: `s${index}`, color: '#123', baseWidth: 3, points: Array.from({ length: 50 }, (_, k) => ({ x: k / 100, y: index / 40, t: k, pressure: 0.5 })) }))
+    fs.writeFileSync(file, famdCjs.composeFamdCompanion('', '# Gross\n\nVom Tablet.', { strokes, updatedAt: STAMP_INK }))
+    const held = heldVersion(fs.readFileSync(file, 'utf8'))
+    assert.equal(held, noteTextFingerprint('# Gross\n\nVom Tablet.'), 'the ink does not count, the text does')
+    const refused = await pool.rewriteText(file, '# Gross\n\nGetippt.', 40 * 1024 * 1024, [noteTextFingerprint('# Gross')]).then(() => 'written', (error) => String(error.message))
+    assert.match(refused, /NOTE_STALE/u)
+    assert.match(await pool.rewriteText(file, '# Gross\n\nGetippt.', 40 * 1024 * 1024, [held]), /Getippt\./u)
+    assert.match(await pool.composeMarkdown('# Alt\n', '# Neu\n', [noteTextFingerprint('# Anders')], file).then(() => 'written', (error) => String(error.message)), /NOTE_STALE/u)
+    await pool.close()
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true })
+  }
+  // A file identity remembered after the write (outside the session lock) let a reload pass as "ours" (review 2026-12-15).
+  const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
+  assert.ok(!/textWriteIdentity/u.test(main), 'no remembered identity lets a save skip the check')
+  assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 2, 'both in-thread rewrites (.famd, .md) check the text they read')
+  assert.match(main, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES, guardOf\)/u)
+  assert.match(main, /composeMarkdownOffThread\(existingMd, content, guardOf, target\)/u)
 })
 
 // ── 3. A .fanote note: the sync writes the archive while the editor saves into the open working copy ──

@@ -124,6 +124,7 @@ import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
 import { decideUntypedSave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
+import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -3270,12 +3271,16 @@ export default function App({ startupBootstrap }: AppProps) {
       setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
       return true
     } catch (error) {
-      if (/NOTE_STALE/u.test(error instanceof Error ? error.message : String(error)) && (options?.retry ?? 0) < 3) {
+      if (isStaleNoteError(error) && (options?.retry ?? 0) < 3) {
         // The file holds a version this text was not made from: the tab takes it in (both edits), then saves that.
-        await settleTabPathRef.current(path)
-        const latest = pendingWrites.current.get(path)
-        if (latest === undefined || tabHoldsRef.current[path]) return latest === undefined
-        return saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 })
+        return saveAfterStale({
+          settle: () => settleTabPathRef.current(path),
+          pending: () => pendingWrites.current.get(path),
+          held: () => Boolean(tabHoldsRef.current[path]),
+          othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
+          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          setState: setSaveState,
+        })
       }
       setSaveState('error')
       const failures = (saveFailuresRef.current.get(path) ?? 0) + 1

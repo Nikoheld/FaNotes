@@ -33,6 +33,9 @@ export const savableVersions = (list, savedContent) => {
   return [base, ...(at < 0 ? writes : writes.slice(0, at))]
 }
 
+/** The file holds `savedContent` or an own write after it: a save made from the tab may replace it. */
+export const isSavedVersion = (list, savedContent, text) => savableVersions(list, savedContent).includes(noteTextFingerprint(text))
+
 /**
  * The change list of the vault watcher as App may rely on it. The payload crosses
  * IPC unchecked; a list that reached the cap may be incomplete.
@@ -99,8 +102,10 @@ export const decideTabReconcile = (facts) => {
   if (!disk) return { action: 'none' }
   if (!disk.exists) return hold === 'deleted' ? { action: 'none' } : { action: 'deleted' }
   const onDisk = disk.content
-  // The file is what this tab last read or wrote (the watcher also reports the app's own autosaves).
-  if (sameNoteText(onDisk, savedContent) || isOwnWrite(ownWrites, onDisk)) return hold ? { action: 'release' } : { action: 'none' }
+  // The file is what this tab last read or wrote (the watcher also reports the app's own autosaves). Only a version the
+  // next save may replace counts (savableVersions): an older own write that came back (a history restore, an older
+  // version from the sync) is someone else's edit now, else every save were refused while this said "nothing to do".
+  if (isSavedVersion(ownWrites, savedContent, onDisk)) return hold ? { action: 'release' } : { action: 'none' }
   // Somebody else wrote it. The typed text may already be the same.
   if (sameNoteText(onDisk, content)) return { action: 'adopt' }
   if (sameNoteText(content, savedContent)) return { action: 'reload', content: onDisk }
@@ -126,7 +131,7 @@ export const decideUntypedSave = (facts) => {
   if (!sameNoteText(content, savedContent)) return { action: 'write' }
   if (!disk) return { action: 'write' }
   if (!disk.exists) return { action: 'skip' }
-  if (sameNoteText(disk.content, savedContent) || isOwnWrite(ownWrites, disk.content)) return { action: 'write' }
+  if (isSavedVersion(ownWrites, savedContent, disk.content)) return { action: 'write' }
   return { action: 'skip' }
 }
 

@@ -72,12 +72,13 @@ function composeFile(filePath, markdown, paperStyle, maxChars, inkJson) {
   return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(typeof inkJson === 'string' ? { inkJson } : {}) })
 }
 
-function composeMarkdown(existing, content) {
-  return ask({ op: 'composeMarkdown', existing, content })
+/** `expect`: the versions a guarded save may replace (note-save-guard.cjs); the worker refuses others with NOTE_STALE. */
+function composeMarkdown(existing, content, expect = null, filePath = null) {
+  return ask({ op: 'composeMarkdown', existing, content, ...(expect ? { expect, filePath } : {}) })
 }
 
-function rewriteText(filePath, markdown, maxChars) {
-  return ask({ op: 'rewriteText', filePath, markdown, maxChars })
+function rewriteText(filePath, markdown, maxChars, expect = null) {
+  return ask({ op: 'rewriteText', filePath, markdown, maxChars, ...(expect ? { expect } : {}) })
 }
 
 /** The drawing's top-level fields, parsed in the worker; `strokes` is [] or null. */

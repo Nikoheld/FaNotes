@@ -5,26 +5,18 @@ import { editorLineEndings, textChanges } from './outsideText'
 import type { TextChange } from './aiActions/diff'
 
 /**
- * Two insertions at the very same place: what both begin and end with counts once. What is left may only be one side's,
- * or a new paragraph (it starts with a blank line) that goes behind the other side's words (typed at the end of a line
- * while the other device added a paragraph below it). Two different words or lines at one place: null, that order would
- * be a guess.
+ * Two insertions at the very same place. The same text on both sides counts once. A new paragraph (it starts with a blank
+ * line) goes whole behind the other side's words (typed at the end of a line while the other device added a paragraph
+ * below it). Anything else: null, the order would be a guess. Nothing is trimmed: a tail both happen to end with (a
+ * full stop, "today.") is typed twice, so it stays twice (2026-12-15: trimming it dropped half a typed sentence).
  */
 const paragraph = (text: string) => /^\n[^\S\n]*\n/u.test(text)
 
 const insertBoth = (mine: string, theirs: string): string | null => {
-  const most = Math.min(mine.length, theirs.length)
-  let head = 0
-  while (head < most && mine[head] === theirs[head]) head += 1
-  let tail = 0
-  while (tail < most - head && mine[mine.length - 1 - tail] === theirs[theirs.length - 1 - tail]) tail += 1
-  const [left, right] = [mine, theirs].map((text) => text.slice(head, text.length - tail))
-  let middle: string
-  if (!left || !right) middle = left + right
-  else if (paragraph(right) && !paragraph(left)) middle = left + right
-  else if (paragraph(left) && !paragraph(right)) middle = right + left
-  else return null
-  return mine.slice(0, head) + middle + mine.slice(mine.length - tail)
+  if (mine === theirs) return mine
+  if (paragraph(theirs) && !paragraph(mine)) return mine + theirs
+  if (paragraph(mine) && !paragraph(theirs)) return theirs + mine
+  return null
 }
 
 /** Between two changes of different sides there is a word or a blank line that neither touched. */

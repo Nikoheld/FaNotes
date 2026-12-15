@@ -10,6 +10,7 @@ import { isExternalNotePath } from './externalNote'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
+import { keepTypedVersion } from './tabSaveFlow'
 import {
   companionToFollow,
   conflictCopyBase,
@@ -462,17 +463,25 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || hold?.kind !== 'conflict') return
     const mine = d.pendingWrites.current.get(path) ?? tab.content
-    const disk = await readDisk(path)
-    if (disk && !disk.exists) { turnedDeleted(path); return }
-    const theirs = disk?.exists ? disk.content : (hold.external ?? '')
-    try {
-      if (!sameNoteText(theirs, mine) && !await writeConflictCopy(path, theirs)) throw new Error('no copy')
-    } catch {
+    const result = await keepTypedVersion(mine, {
+      readDisk: () => readDisk(path),
+      heldExternal: hold.external ?? null,
+      writeConflictCopy: async (text) => Boolean(await writeConflictCopy(path, text)),
+      rebase: (version) => {
+        const rebased = (candidate: NoteTab) => (candidate.path === path ? { ...candidate, savedContent: version } : candidate)
+        d.tabsRef.current = d.tabsRef.current.map(rebased)
+        d.setTabs((current) => current.map(rebased))
+        d.ownWritesRef.current.set(path, rememberOwnWrite(d.ownWritesRef.current.get(path), version))
+      },
+      release: () => d.setHold(path, null),
+      save: (text) => d.saveContent(path, text),
+    })
+    if (result === 'deleted') { turnedDeleted(path); return }
+    if (result === 'no-copy') {
       d.toast('Die andere Fassung konnte nicht als Konfliktkopie gesichert werden. Es wurde nichts überschrieben.', 'error')
       return
     }
-    d.setHold(path, null)
-    const saved = await d.saveContent(path, mine)
+    const saved = result === 'saved'
     await d.refreshTree().catch(() => undefined)
     if (saved) d.toast(isExternalNotePath(path) ? 'Deine Fassung steht jetzt in der Datei. Die andere Fassung liegt im FaNotes-Datenordner (Ordner „external-recovery“).' : 'Deine Fassung bleibt. Die andere Fassung liegt als Konfliktkopie daneben.', 'success')
   })

@@ -7,6 +7,7 @@ export { normalizeNoteText, sameNoteText, noteTextFingerprint } from '../../elec
 export function rememberOwnWrite(list: readonly string[] | undefined | null, body: unknown): string[]
 export function isOwnWrite(list: readonly string[] | undefined | null, text: unknown): boolean
 export function savableVersions(list: readonly string[] | undefined | null, savedContent: string): string[]
+export function isSavedVersion(list: readonly string[] | undefined | null, savedContent: string, text: unknown): boolean
 
 export type NormalizedVaultChange = {
   added: string[]

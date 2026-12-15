@@ -144,8 +144,7 @@ const {
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
-const { noteTextFingerprint } = require('./noteTextMark.mjs')
-const { expectedVersions, sameFileIdentity, staleNoteError } = require('./note-save-guard.cjs')
+const { assertHeldVersion, expectedVersions, sameFileIdentity, staleNoteError } = require('./note-save-guard.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
@@ -1528,9 +1527,6 @@ async function atomicWrite(targetPath, data, options = {}) {
   }
   return atomicWriteFile(targetPath, data, options)
 }
-
-/** The file as this process last wrote it (a text save): the next save need not read it to know it is unchanged. */
-const textWriteIdentity = new Map()
 
 async function atomicWriteFile(targetPath, data, options = {}) {
   const directory = path.dirname(targetPath)
@@ -5778,10 +5774,6 @@ function registerIpcHandlers() {
           if (existing && (existing.mode & 0o222) === 0) {
             throw Object.assign(new Error('EPERM: Die Datei ist schreibgeschützt.'), { code: 'EPERM' })
           }
-          if (expect && existing && !sameFileIdentity(existing, textWriteIdentity.get(target))) {
-            const held = await readRegularFileNoFollow(target, noteByteLimit(normalizedRelativePath)).catch(() => null)
-            if (held && !expect.includes(noteTextFingerprint(toLf(stripFamdPayload(stripBom(held.toString('utf8'))))))) throw staleNoteError(target)
-          }
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           if (path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd') {
             invalidateFamdCompanion(normalizedRelativePath)
@@ -5812,15 +5804,29 @@ function registerIpcHandlers() {
                 if (error?.code === 'ENOENT') return 0
                 throw error
               })
-            written = size >= FAMD_ASYNC_CHARS
-              ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES)
-              : rewriteFamdText(await readOptionalNoteFile(normalizedRelativePath), markdownBody)
+            // A guarded save (`expect`) is checked on the text read here for the rewrite: in the worker for a large note.
+            const guardOf = expect && existing ? expect : null
+            if (size >= FAMD_ASYNC_CHARS) {
+              written = await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf).catch((error) => {
+                throw /NOTE_STALE/u.test(String(error?.message)) ? staleNoteError(target) : error
+              })
+            } else {
+              const source = await readOptionalNoteFile(normalizedRelativePath)
+              assertHeldVersion(source, guardOf, target)
+              written = rewriteFamdText(source, markdownBody)
+            }
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
-            written = content.length >= FAMD_ASYNC_CHARS
-              ? await composeMarkdownOffThread(existingMd, content)
-              : composeMarkdownSave(existingMd, content)
+            const guardOf = expect && existing ? expect : null
+            if (content.length >= FAMD_ASYNC_CHARS || (existingMd?.length ?? 0) >= FAMD_ASYNC_CHARS) {
+              written = await composeMarkdownOffThread(existingMd, content, guardOf, target).catch((error) => {
+                throw /NOTE_STALE/u.test(String(error?.message)) ? staleNoteError(target) : error
+              })
+            } else {
+              assertHeldVersion(existingMd, guardOf, target)
+              written = composeMarkdownSave(existingMd, content)
+            }
           }
           await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
           rememberNoteWrite(normalizedRelativePath)
@@ -5834,8 +5840,6 @@ function registerIpcHandlers() {
           await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
-          if (textWriteIdentity.size > 200) textWriteIdentity.clear()
-          textWriteIdentity.set(target, info)
           return { modifiedAt: info.mtime.toISOString() }
         })
       },
