@@ -1691,6 +1691,37 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!shown.document) return
     setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(++drawingLoadRequestRef.current, shown.document)), path: shown.path })
   }, [])
+  /**
+   * The page another device (or another program) changed, for the note that is open: the same page with more strokes goes
+   * to the open board, which keeps its picture and takes them (it hands the page back if it cannot). Anything else, a board
+   * that is not open yet, a different page: the board is made again.
+   */
+  const showArrivedInk = useCallback((path: string, document: Awaited<ReturnType<typeof readNoteInk>>, requestId: number) => {
+    const shown = drawingSessionRef.current
+    const inPlace = Boolean(document && shown.path === path && shown.key > 0 && shown.document?.id === document.id)
+    const log = (window as unknown as { __inkExternalTrace?: unknown }).__inkExternalTrace // test-only
+    if (Array.isArray(log)) log.push(inPlace ? 'arrived: the open board' : `arrived: a new board (${shown.path === path}, ${shown.key}, ${shown.document?.id}, ${document?.id})`)
+    if (inPlace && document) {
+      const nextSession = { ...shown, document, path }
+      drawingSessionRef.current = nextSession
+      setExternalInkSeq((current) => current + 1)
+      setDrawingSession(nextSession)
+      return
+    }
+    setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
+  }, [])
+  // Test-only, like `__injectRemoteChange`: the page of the open note as the file has it now reaches the board at once,
+  // as when a change is applied just as the pen touches down (the sync layer holds a change back while a stroke is drawn).
+  useEffect(() => {
+    const hooks = window as unknown as { __beautifyTest?: unknown; __injectRemoteInk?: () => Promise<void> }
+    hooks.__injectRemoteInk = async () => {
+      const path = activePathRef.current
+      if (!hooks.__beautifyTest || !path) return
+      const tab = tabsRef.current.find((candidate) => candidate.path === path)
+      showArrivedInk(path, await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? ''), ++drawingLoadRequestRef.current)
+    }
+    return () => { delete hooks.__injectRemoteInk }
+  }, [showArrivedInk])
   drawingSessionRef.current = drawingSession
   // The dirty flag belongs to the mounted board. A board that just unmounted
   // still reports (its unmount save, a resize during teardown); those reports
@@ -3853,26 +3884,13 @@ export default function App({ startupBootstrap }: AppProps) {
       const requestId = ++drawingLoadRequestRef.current
       const document = await readNoteInk(path, fresh.content)
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return true
-      // The same page with more strokes: the open board keeps its picture and takes them (it hands the page back if it
-      // cannot). Anything else, a board that is not open yet, a different page: the board is made again.
-      const shown = drawingSessionRef.current
-      if (document && shown.path === path && shown.key > 0 && shown.document?.id === document.id) {
-        const nextSession = { ...shown, document, path }
-        drawingSessionRef.current = nextSession
-        setExternalInkSeq((current) => current + 1)
-        setDrawingSession(nextSession)
-        return true
-      }
-      setDrawingSession({
-        ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)),
-        path,
-      })
+      showArrivedInk(path, document, requestId)
       return true
     } catch {
       // The note vanished between the change list and the read; the next tree refresh reflects that.
       return false
     }
-  }, [activatePageStats, noteOwnWrite, preparePageStats, readNoteTab, setTabHold])
+  }, [activatePageStats, noteOwnWrite, preparePageStats, readNoteTab, setTabHold, showArrivedInk])
 
   /**
    * Text typed here and a newer version of the file, put together (`merged`, from useExternalTabChanges): the tab shows
@@ -3904,9 +3922,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++drawingLoadRequestRef.current
     void readNoteInk(path, merged).then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return
-      setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
+      showArrivedInk(path, document, requestId)
     }, () => undefined)
-  }, [noteOwnWrite, scheduleTagIndex, showTabsNow, tabHoldsRef])
+  }, [noteOwnWrite, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
   const applyRemoteChanges = useCallback(async ({ written, removed }: { written: string[]; removed: string[] }) => {
@@ -3986,6 +4004,13 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
   syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
+  // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
+  // (the sync layer itself holds a change back while the note is busy). Does nothing unless the check set `__beautifyTest`.
+  useEffect(() => {
+    const hooks = window as unknown as { __beautifyTest?: unknown; __injectRemoteChange?: (change: { written: string[]; removed: string[] }) => void }
+    hooks.__injectRemoteChange = (change) => { if (hooks.__beautifyTest) void syncDepsRef.current.applyRemoteChanges(change) }
+    return () => { delete hooks.__injectRemoteChange }
+  }, [])
 
   // Desktop: link shares carry PDF notes, handwriting pages and pictures (their files are uploaded once by hash).
   useEffect(() => {

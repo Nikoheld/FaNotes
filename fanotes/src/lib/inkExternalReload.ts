@@ -75,38 +75,80 @@ const pageFieldsOf = (page: Record<string, unknown>) => {
   return JSON.stringify(rest)
 }
 
+/** Flat samples (x, y, pressure, time, tiltX, tiltY per point; NaN for an absent field) of a stroke, whatever its layout. */
+const samplesOf = (stroke: RawStroke, columns: RawColumns): number[] | null => {
+  const open = stroke.famdOpen as { at?: unknown; n?: unknown } | undefined
+  const out: number[] = []
+  if (open && typeof open === 'object') {
+    const at = Number(open.at)
+    const count = Number(open.n)
+    if (!columns || !Number.isInteger(at) || at < 0 || !Number.isInteger(count) || count < 0 || (at + count) * STRIDE > columns.length) return null
+    for (let index = at * STRIDE, end = (at + count) * STRIDE; index < end; index += 1) out.push(columns[index])
+    return out
+  }
+  if (!Array.isArray(stroke.points)) return null
+  for (const point of stroke.points as Array<Record<string, unknown> | null>) {
+    if (!point || typeof point !== 'object') return null
+    for (const key of ['x', 'y', 'pressure', 't', 'tiltX', 'tiltY']) out.push(absent(point[key]) ? Number.NaN : (point[key] as number))
+  }
+  return out
+}
+
+/** Equal up to what saving the page rounds (the page box is whole pixels, the strokes are rescaled by it): 1e-4 of the value. */
+const closeNumbers = (a: number, b: number) => (a !== a && b !== b) || Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(a), Math.abs(b))
+const closeJson = (a: unknown, b: unknown): boolean => {
+  if (typeof a === 'number' && typeof b === 'number') return closeNumbers(a, b)
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => closeJson(item, b[index]))
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const keys = Object.keys(a as object)
+    return keys.length === Object.keys(b as object).length && keys.every((key) => key in (b as object) && closeJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+  }
+  return a === b
+}
+const closeStrokes = (old: RawStroke, now: RawStroke, oldColumns: RawColumns, nowColumns: RawColumns) => {
+  const left = samplesOf(old, oldColumns)
+  const right = samplesOf(now, nowColumns)
+  if (!left || !right || left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) if (!closeNumbers(left[index], right[index])) return false
+  const rest = (stroke: RawStroke) => { const copy: Record<string, unknown> = {}; for (const key of Object.keys(stroke)) if (key !== 'points' && key !== 'famdOpen' && key !== 'famdPts') copy[key] = stroke[key]; return copy }
+  return closeJson(rest(old), rest(now))
+}
+
 /**
- * `previous` is the page the board holds (what it loaded or last saved), `next` the one that arrived; `present` are the
- * ids of the strokes the board shows now (it may have drawn more since, and saved). Append only: every earlier stroke
- * is in the new page unchanged and in the same order, the rest follow at the end and are not on the board yet.
+ * `previous` is the page the board holds (what it loaded, took or saved last), `next` the one
+ * that arrived. Strokes have no ids in a note drawn here, so they are told apart by their place: append only, every earlier
+ * stroke is in the new page unchanged and in the same order, the rest follow at the end.
  */
 export const planExternalInk = (
   previous: { page: Record<string, unknown>; columns?: RawColumns },
   next: { page: Record<string, unknown>; columns?: RawColumns },
-  present: ReadonlySet<string>,
   maxAddedPoints = 30_000,
+  /** `previous` is what this board saved (the file keeps it with a whole-pixel page box): compare with rounding, not exactly. */
+  tolerant = false,
 ): ExternalInkPlan => {
   const before = previous.page.strokes
   const after = next.page.strokes
   if (!Array.isArray(before) || !Array.isArray(after)) return { kind: 'replace', reason: 'no strokes' }
-  if (pageFieldsOf(previous.page) !== pageFieldsOf(next.page)) return { kind: 'replace', reason: 'page fields' }
+  if (tolerant ? !closeJson(JSON.parse(pageFieldsOf(previous.page)), JSON.parse(pageFieldsOf(next.page))) : pageFieldsOf(previous.page) !== pageFieldsOf(next.page)) return { kind: 'replace', reason: 'page fields' }
   if (after.length < before.length) return { kind: 'replace', reason: 'fewer strokes' }
   for (let index = 0; index < before.length; index += 1) {
     const old = before[index] as RawStroke
     const now = after[index] as RawStroke
-    if (!old || !now || typeof old.id !== 'string' || old.id !== now.id) return { kind: 'replace', reason: 'order or ids' }
+    if (!old || !now || typeof old !== 'object' || typeof now !== 'object') return { kind: 'replace', reason: 'unreadable stroke' }
+    if (tolerant) {
+      if (!closeStrokes(old, now, previous.columns, next.columns)) return { kind: 'replace', reason: `a stroke changed (${index} of ${before.length})` }
+      continue
+    }
     const was = strokeFingerprint(old, previous.columns)
-    if (was === null || was !== strokeFingerprint(now, next.columns)) return { kind: 'replace', reason: 'a stroke changed' }
+    if (was === null || was !== strokeFingerprint(now, next.columns)) return { kind: 'replace', reason: `a stroke changed (${index} of ${before.length})` }
   }
   const add: number[] = []
   let points = 0
-  const seen = new Set<string>(before.map((stroke) => (stroke as RawStroke).id as string))
+  const seen = new Set<string>()
+  for (const stroke of after as RawStroke[]) if (typeof stroke?.id === 'string') { if (seen.has(stroke.id)) return { kind: 'replace', reason: 'a stroke id twice' }; seen.add(stroke.id) }
   for (let index = before.length; index < after.length; index += 1) {
     const stroke = after[index] as RawStroke
-    if (!stroke || typeof stroke !== 'object' || typeof stroke.id !== 'string' || seen.has(stroke.id)) return { kind: 'replace', reason: 'new stroke without an id' }
-    seen.add(stroke.id)
-    // Already on the board (it was drawn here and saved, the other device has it too): nothing to add, and it must not appear twice.
-    if (present.has(stroke.id)) continue
+    if (!stroke || typeof stroke !== 'object') return { kind: 'replace', reason: 'unreadable stroke' }
     add.push(index)
     points += pointCount(stroke)
   }

@@ -24,23 +24,23 @@ const pack = (strokes) => {
 }
 const base = Array.from({ length: 30 }, (_, i) => stroke(`s${i}`, i / 40))
 const plain = (list, extra) => ({ page: page(list, extra) })
-const ids = (list) => new Set(list.map((s) => s.id))
 
-assert.equal(planExternalInk(plain(base), plain(base), ids(base)).kind, 'same')
+assert.equal(planExternalInk(plain(base), plain(base)).kind, 'same')
 const plus = [...base, stroke('n1', 0.5), stroke('n2', 0.6)]
-let plan = planExternalInk(plain(base), plain(plus), ids(base))
+let plan = planExternalInk(plain(base), plain(plus))
 assert.deepEqual(plan, { kind: 'append', add: [30, 31], points: 80 })
 // The same change between a plain page and a packed one (the file is repacked once it is heavy).
-plan = planExternalInk(plain(base), pack(plus), ids(base))
+plan = planExternalInk(plain(base), pack(plus))
 assert.deepEqual(plan.add, [30, 31], 'plain before, packed after')
-plan = planExternalInk(pack(base), pack(plus), ids(base))
+plan = planExternalInk(pack(base), pack(plus))
 assert.deepEqual(plan.add, [30, 31], 'packed both')
 assert.equal(strokeFingerprint(base[3], null), strokeFingerprint(pack(base).page.strokes[3], pack(base).columns), 'one stroke, one fingerprint in both layouts')
-// A stroke drawn here and saved, which the other side has too, is not added twice.
-assert.equal(planExternalInk(plain(base), plain(plus), ids([...base, plus[30]])).add.join(), '31')
-assert.equal(planExternalInk(plain(base), plain(plus), ids(plus)).kind, 'same')
+// Strokes drawn here have no id: they are told apart by their place.
+const bare = (list) => list.map(({ id, ...rest }) => rest)
+assert.deepEqual(planExternalInk(plain(bare(base)), plain(bare(plus))).add, [30, 31], 'strokes without ids')
+assert.equal(planExternalInk(plain(bare(base)), plain(bare([...base.slice(0, 5), stroke('x', 0.9), ...base.slice(6)]))).kind, 'replace', 'a stroke swapped, no ids')
 
-const replaced = (next, reason) => assert.equal(planExternalInk(plain(base), next, ids(base)).kind, 'replace', reason)
+const replaced = (next, reason) => assert.equal(planExternalInk(plain(base), next).kind, 'replace', reason)
 replaced(plain(base.slice(0, 29)), 'a stroke removed')
 replaced(plain([base[1], base[0], ...base.slice(2)]), 'reordered')
 replaced(plain([...base.slice(0, 5), stroke('moved', 0.9), ...base.slice(6)]), 'another id')
@@ -51,9 +51,19 @@ replaced(plain(base.map((s, i) => (i === 7 ? { ...s, points: s.points.map((p, k)
 replaced(plain([...base, stroke('s3', 0.3)]), 'an id twice')
 replaced(plain(plus, { sourceHeight: 2000 }), 'the page grew')
 replaced(plain(plus, { sections: [{ id: 'x' }] }), 'a section')
-assert.equal(planExternalInk(plain(base), plain(plus, { updatedAt: 'b', searchTranscript: 'abc', inkHistory: { undo: [] } }), ids(base)).kind, 'append', 'times, transcript and history do not matter')
-assert.equal(planExternalInk(plain(base), plain([...base, stroke('big', 0.1, 40_000)]), ids(base)).kind, 'replace', 'a very big addition is left to the full load')
-assert.equal(planExternalInk(plain(base), plain([...base, { color: '#000', points: [] }]), ids(base)).kind, 'replace', 'no id')
+assert.equal(planExternalInk(plain(base), plain(plus, { updatedAt: 'b', searchTranscript: 'abc', inkHistory: { undo: [] } })).kind, 'append', 'times, transcript and history do not matter')
+assert.equal(planExternalInk(plain(base), plain([...base, stroke('big', 0.1, 40_000)])).kind, 'replace', 'a very big addition is left to the full load')
+assert.equal(planExternalInk(plain(base), plain([...base, { color: '#000', points: [] }])).kind, 'append', 'a new stroke needs no id')
+
+// After this board's own save the file holds the page with a whole-pixel box and the strokes rescaled by it: tolerant compare.
+const rounded = base.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p, x: p.x * 1.0000056, y: p.y * 1.0000056 })) }))
+const savedPage = (list) => ({ page: page(list, { sourceWidth: 899.99 }) })
+assert.equal(planExternalInk(savedPage(base), plain([...rounded, stroke('n1', 0.5)]), undefined, true).kind, 'append', 'rounding after a save is the same page')
+assert.equal(planExternalInk(savedPage(base), plain([...rounded, stroke('n1', 0.5)])).kind, 'replace', 'exact compare refuses it (the base is a file read)')
+const shifted = base.map((s, i) => i === 7 ? { ...s, points: s.points.map((p) => ({ ...p, x: p.x + 0.002 })) } : s)
+assert.equal(planExternalInk(savedPage(base), plain([...shifted, stroke("n1", 0.5)]), undefined, true).kind, 'replace', 'a moved stroke is still a reload')
+assert.equal(planExternalInk(savedPage(base), plain([...base.map((s, i) => i === 3 ? { ...s, color: '#ff0000' } : s), stroke('n1', 0.5)]), undefined, true).kind, 'replace', 'a recolored stroke is still a reload')
+assert.equal(planExternalInk(savedPage(base), { page: page([...rounded, stroke('n1', 0.5)], { sourceHeight: 1500 }) }, undefined, true).kind, 'replace', 'a taller page is still a reload')
 
 // The board takes it (source guard): the plan decides, a refusal loads the page as before.
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')

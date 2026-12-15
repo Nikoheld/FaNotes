@@ -118,6 +118,9 @@ jobs:
       - name: A stroke drawn while a heavy note restores is kept
         if: matrix.part == 'open'
         run: npm run check:ink-open-draw
+      - name: Strokes from another device never touch the pen, undo or redo
+        if: matrix.part == 'open'
+        run: npm run check:ink-history-external
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
         run: npm run check:ink-big-save

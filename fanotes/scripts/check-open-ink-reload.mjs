@@ -1,8 +1,7 @@
 // An open handwritten note of 120k points and another device that keeps changing it: the window's long tasks (50 ms and more)
 // at the open and per applied change, and the ink after 50 changes against the file, point by point. Real Electron under
 // Xvfb, temp profile, signed in to fanotes-site/server.mjs on a local port; the other device is the sync engine in this
-// process. The pen is on, so a change that arrives while a stroke is drawn is tried as well, and so is one that removes a stroke
-// (the board is loaded again then).
+// process. The history side (a change while the pen is down, undo, redo, removal) is check-ink-history-external.mjs.
 //   OPEN_INK_CHANGES=50   changes by the other device      OPEN_INK_POINTS=120000   size of the note
 //   OPEN_INK_PROFILE=<dir> one .cpuprofile per phase       OPEN_INK_OUT=<file>      result as JSON
 //   OPEN_INK_BASELINE=1   report only (no limits)           OPEN_INK_MAX_MS=100      limit of the longest task
@@ -241,61 +240,7 @@ try {
   const reloaded = await boardStrokes()
   check('the board is what a fresh load of the file shows, point by point', sameInk(onBoard, reloaded) === '', sameInk(onBoard, reloaded))
 
-  // ── A change arrives while a stroke is being drawn ──
-  if (!(await page.locator('.lw-drawing-board.is-input-active').count())) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
-  const box = await page.locator('.lw-drawing-board canvas').first().boundingBox()
-  const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && type !== 'mouseReleased' ? 'left' : 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.4, tangentialPressure: 0, tiltX: 0, tiltY: 0 })
-  // The sheet is taller than the window: draw inside what is on screen.
-  const startX = box.x + box.width / 2 - 100
-  const startY = 520
-  await page.evaluate(() => { window.__inkDropTrace = [] })
-  await pen('mousePressed', startX, startY)
-  console.log(`pen down at ${Math.round(startX)},${Math.round(startY)} on ${await page.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return `${el?.tagName}.${el?.className}`.slice(0, 120) }, [startX, startY])}; drop trace: ${JSON.stringify(await page.evaluate(() => window.__inkDropTrace))}`)
-  for (let i = 1; i <= 12; i += 1) { await pen('mouseMoved', startX + i * 9, startY + Math.sin(i / 2) * 12); await sleep(16) }
-  model.strokes.push(makeStroke('tablet'))
-  await tabletWrite(NOTE)
-  await tabletSync()
-  await kick()
-  // The file with the other device's stroke is on disk while the pen is still down.
-  // The pen keeps moving (a pen held still ends its stroke after a while) until the file is on disk.
-  let wobble = 0
-  const mover = (async () => { for (; wobble >= 0; wobble += 1) { await pen('mouseMoved', startX + 12 * 9 + (wobble % 8), startY + 12 + (wobble % 5)); await sleep(80) } })()
-  await waitSynced(async () => (await diskStrokes().catch(() => [])).length >= onBoard.length + 1, 'the other device\'s stroke on disk', 25_000).catch(() => console.log('the file did not reach the disk while the pen was down (sync waits for unsaved ink)'))
-  await sleep(1500)
-  const midStroke = (await page.evaluate(() => window.__beautifyStrokes?.().length ?? 0))
-  const waitedFor = await page.evaluate(() => window.__inkExternalTrace.slice(-3))
-  check('the board says it waits for the stroke', waitedFor.some((event) => event.startsWith('waits') && event.includes('stroke')), JSON.stringify(waitedFor))
-  check('the stroke being drawn is untouched while the change waits', midStroke === onBoard.length, `${midStroke} against ${onBoard.length}`)
-  wobble = -1
-  await mover
-  for (let i = 13; i <= 20; i += 1) { await pen('mouseMoved', startX + i * 9, startY + Math.sin(i / 2) * 12); await sleep(16) }
-  await pen('mouseReleased', startX + 20 * 9, startY)
-  await wait(async () => (await page.evaluate(() => window.__beautifyStrokes?.().length ?? 0)) >= onBoard.length + 2, 'my stroke and the tablet\'s stroke', 60_000).catch(() => undefined)
-  await sleep(3000)
-  console.log(`after the pen: board ${(await boardStrokes()).length} strokes (was ${onBoard.length}), disk ${(await diskStrokes()).length}, pen on: ${await page.locator('.lw-drawing-board.is-input-active').count()}, box ${JSON.stringify(box)}`)
-  const afterPen = await boardStrokes()
-  console.log(`last strokes on the board: ${afterPen.slice(-4).map((stroke) => stroke.id).join(', ')}; trace: ${JSON.stringify(await page.evaluate(() => window.__inkExternalTrace.slice(-4)))}`)
-  const tabletIds = model.strokes.map((stroke) => stroke.id)
-  check('my stroke and the other device\'s are both on the board, once', afterPen.length === onBoard.length + 2 && tabletIds.every((id) => afterPen.filter((stroke) => stroke.id === id).length === 1), `${afterPen.length} strokes`)
-  // Undo takes back my stroke only.
-  await page.keyboard.press('Control+z')
-  await sleep(800)
-  const afterUndo = await boardStrokes()
-  check('undo takes back my stroke and nothing of the other device', afterUndo.length === afterPen.length - 1 && tabletIds.every((id) => afterUndo.some((stroke) => stroke.id === id)), `${afterUndo.length} strokes`)
-  await page.keyboard.press('Control+y')
-  await sleep(500)
-
-  // ── A stroke removed by the other device: the board is loaded again, with the same result as a reload ──
-  await sleep(5000)
-  const known = (await boardStrokes()).map((stroke) => stroke.id)
-  const victim = model.strokes[10].id
-  model.strokes.splice(10, 1)
-  await tabletWrite(NOTE)
-  await tabletSync()
-  await kick()
-  await waitSynced(async () => !(await page.evaluate((id) => (window.__beautifyStrokes?.() ?? []).some((stroke) => stroke.id === id), victim)), 'the removed stroke is gone', 90_000).catch(() => undefined)
-  const afterRemoval = await boardStrokes()
-  check('a removed stroke is gone, the rest is there', !afterRemoval.some((stroke) => stroke.id === victim) && known.filter((id) => id !== victim).every((id) => afterRemoval.some((stroke) => stroke.id === id)), `${afterRemoval.length} strokes`)
+  // Pen down, undo, redo and a stroke removed by the other device: scripts/check-ink-history-external.mjs.
   if (PROFILE) fs.writeFileSync(path.join(PROFILE, 'summary.json'), JSON.stringify(result.top, null, 1))
 } finally {
   await stop(app, browser)
