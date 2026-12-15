@@ -151,7 +151,7 @@ const runOnce = () => {
   const appendAt = board.indexOf('const appendPointerEvent = useCallback')
   const appendEnd = board.indexOf('const commitPendingSolverTap', appendAt)
   const appendBody = board.slice(appendAt, appendEnd)
-  const guardAt = appendBody.indexOf('if (!shapeSnapAllowsLiveSample(shapeSnappedRef.current)) return')
+  const guardAt = appendBody.indexOf('if (!shapeSnapAllowsLiveSample(shapeSnappedRef.current)) {')
   const pushAt = appendBody.indexOf('stroke.points.push(point)')
   assert.ok(guardAt >= 0 && pushAt > guardAt, 'append must drop samples before it pushes a point')
   assert.equal(appendBody.includes('shapeSnappedRef.current = false'), false)
@@ -165,7 +165,7 @@ const runOnce = () => {
   assert.ok(finishSlice.includes('shapeSnapAllowsLiveSample(shapeSnappedRef.current) && resolveInkFinishSample(native)'))
   assert.ok(board.includes('const livePredicted = shapeSnapAllowsLiveSample(shapeSnappedRef.current) && !draftingLockRef.current ? predicted : []'))
 
-  const downAt = board.indexOf('shapeSnappedRef.current = false\n    shapeLastMoveAtRef.current = performance.now()')
+  const downAt = board.indexOf('penDownRef.current = null\n    tidiedRawRef.current = null\n    shapeLastMoveAtRef.current = performance.now()')
   const downAppend = board.indexOf('appendPointerEvent(event.nativeEvent)', downAt)
   assert.ok(downAt > 0 && downAppend > downAt, 'the next pen-down clears the hold before its first sample')
 

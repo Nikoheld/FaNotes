@@ -69,7 +69,7 @@ if [[ "\${FANOTES_NO_PREWARM:-}" != 1 ]]; then
 fi
 
 # Sicherheit ist eine harte Anforderung: die Chromium-Sandbox bleibt aktiv.
-# Ozone X11 must be on the real argv before the Electron binary starts.
+# X11 or native Wayland must be on the real argv before the Electron binary starts (electron/display-mode.cjs).
 ${linuxAppRunPreamble('"${APPDIR}/fanotes"')}
 ${linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"')}
 `
@@ -141,8 +141,8 @@ ${linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"')}
     if (/^\s*export\s+\w*NO_SANDBOX/m.test(verifiedLauncher) || /^exec .*--no-sandbox/m.test(verifiedLauncher) || /Exec=.*--no-sandbox/m.test(verifiedDesktop)) {
       throw new Error('Die Sandbox-Härtung konnte im fertigen AppImage nicht bestätigt werden.')
     }
-    if (!verifiedLauncher.includes('ELECTRON_OZONE_PLATFORM_HINT=x11') || !verifiedLauncher.includes('--ozone-platform=x11')) {
-      throw new Error('Das AppImage startet Electron nicht mit Ozone X11.')
+    if (!verifiedLauncher.includes('fanotes_pick_display') || !verifiedLauncher.includes('--ozone-platform=x11')) {
+      throw new Error('Das AppImage wählt Ozone X11 oder Wayland nicht selbst.')
     }
 
     await fsp.rename(outputPath, appImagePath)
