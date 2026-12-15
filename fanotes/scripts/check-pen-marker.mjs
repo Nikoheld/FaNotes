@@ -31,17 +31,18 @@ const test = async (name, run) => {
 
 try {
   const { stepPenWidth, PEN_WIDTH_MIN } = await server.ssrLoadModule('/src/lib/penShortcuts.ts')
+  const penScale = await server.ssrLoadModule('/src/lib/penWidthScale.ts')
   const { readSavedInkStrokes } = await server.ssrLoadModule('/src/lib/inkDocument.ts')
   const { inkStrokeBitmapWidth, inkBrushPlan, markerKnockoutFraction } = await server.ssrLoadModule('/src/lib/inkStrokePaint.ts')
   const { sanitizeSettings } = require('../electron/settings-sanitize.cjs')
 
-  await test('width steps: 0.1 below one, 0.5 above, never under 0.1', () => {
+  await test('width steps: tenths below the shown 2, halves above, never under the shown 1', () => {
+    const { penWidthShown } = penScale
     assert.equal(PEN_WIDTH_MIN, 0.1)
-    assert.equal(stepPenWidth(1, -1), 0.9)
-    assert.equal(stepPenWidth(0.9, 1), 1)
-    assert.equal(stepPenWidth(0.3, -1), 0.2)
+    assert.equal(stepPenWidth(1, -1), 0.91)
+    assert.equal(stepPenWidth(0.91, 1), 1)
     assert.equal(stepPenWidth(0.1, -1), 0.1)
-    assert.equal(stepPenWidth(0.4, 1), 0.5)
+    assert.equal(penWidthShown(stepPenWidth(0.19, -1)), 1)
     assert.equal(stepPenWidth(1, 1), 1.5)
     assert.equal(stepPenWidth(18, 1), 18)
   })

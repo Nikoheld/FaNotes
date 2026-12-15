@@ -63,3 +63,10 @@ test('every enum rule lists distinct values and every range is ordered', () => {
     if (rule.type === 'number') assert.ok(rule.min <= rule.max, key)
   }
 })
+
+test('the beautify strength accepts the strong level and an unknown one keeps the stored value', () => {
+  assert.equal(sanitizeSettings({ beautifyStrength: 'strong' }, { beautifyStrength: 'subtle' }).beautifyStrength, 'strong')
+  // An older app that does not know a level keeps what it had (here the value a newer app wrote is simply refused).
+  assert.equal(sanitizeSettings({ beautifyStrength: 'extreme' }, { beautifyStrength: 'medium' }).beautifyStrength, 'medium')
+  assert.deepEqual(SETTINGS_SCHEMA.beautifyStrength.values, ['subtle', 'medium', 'strong'])
+})

@@ -2,7 +2,8 @@
 //   - Two same-colour Marker strokes that overlap are one even surface: no darker or lighter line in the
 //     overlap or along its edge (pixel test on the committed canvas).
 //   - The Marker width survives a tool switch and an app restart.
-//   - A pen width of 0.3 can be set on the width slider, is drawn thinner than 1 px and is saved as 0.3.
+//   - A shown pen width of 1.2 (stored 0.28, the hairline range) can be set on the width slider, is drawn thinner than 1 px and is saved.
+//     The slider shows widths from 1 up; the stored width is the shown one minus 1 (hairlines are stretched over 1 to 2).
 // Needs `vite build`, xvfb-run and playwright-core. Synthetic vault and temp profile only.
 //   PEN_MARKER_SHOTS=<dir> saves screenshots.
 import { spawnSync } from 'node:child_process'
@@ -37,7 +38,10 @@ fs.writeFileSync(notePath, serializeFamd('# Marker\n\n', {
   textFields: [],
 }))
 
-const MARKER_WIDTH = 14
+const MARKER_WIDTH = 14 // stored; the slider and the chip show 15
+const MARKER_SHOWN = MARKER_WIDTH + 1
+const HAIR_SHOWN = 1.2
+const HAIR_STORED = 0.28
 const session = async (run) => {
   const app = launch(profile)
   let browser = null
@@ -102,11 +106,11 @@ try {
     // ---- Hairline pen: 0.3 ----------------------------------------------------------------
     await drag(steps({ x: canvas.x + canvas.w * 0.2, y: 130 }, { x: canvas.x + canvas.w * 0.6, y: 130 }))
     await waitStrokes(1)
-    await setChipWidth(0.3)
-    check('the pen width chip shows 0.3', (await chipText()).includes('0.3'), await chipText())
+    await setChipWidth(HAIR_SHOWN)
+    check('the pen width chip shows 1.2', (await chipText()).includes('1.2'), await chipText())
     await drag(steps({ x: canvas.x + canvas.w * 0.2, y: 170 }, { x: canvas.x + canvas.w * 0.6, y: 170 }))
     let strokes = await waitStrokes(2)
-    check('a pen width of 0.3 is saved as 0.3', strokes.length === 2 && Math.abs(strokes[1].baseWidth - 0.3) < 1e-6, JSON.stringify(strokes.map((stroke) => stroke.baseWidth)))
+    check('a shown pen width of 1.2 is saved as the stored 0.28', strokes.length === 2 && Math.abs(strokes[1].baseWidth - HAIR_STORED) < 1e-6, JSON.stringify(strokes.map((stroke) => stroke.baseWidth)))
     // Thinner than a pixel: the line's alpha stays well under a full pixel's, and the control line is solid.
     const lineAlpha = (y) => page.evaluate((screenY) => {
       const el = document.querySelector('.paper-view .lw-tablet-canvas-committed')
@@ -119,13 +123,13 @@ try {
     }, y)
     const controlCoverage = await lineAlpha(130)
     const hairCoverage = await lineAlpha(170)
-    check('a 0.3 pen line is about 0.3 px thick, the 3.5 line about 3.5', hairCoverage > 0.15 && hairCoverage < 0.6 && controlCoverage > 2.8, `hair=${hairCoverage.toFixed(2)} control=${controlCoverage.toFixed(2)}`)
+    check('a 0.3 pen line is about 0.3 px thick, the 3.5 line about 3.5', hairCoverage > 0.12 && hairCoverage < 0.6 && controlCoverage > 2.8, `hair=${hairCoverage.toFixed(2)} control=${controlCoverage.toFixed(2)}`)
     await shot('hairline-pen')
 
     // ---- Marker: width and overlap --------------------------------------------------------
     await page.locator('button[aria-label="Marker"]').first().click()
     await sleep(500)
-    await setChipWidth(MARKER_WIDTH)
+    await setChipWidth(MARKER_SHOWN)
     const y0 = 300
     await drag(steps({ x: canvas.x + canvas.w * 0.2, y: y0 }, { x: canvas.x + canvas.w * 0.7, y: y0 }))
     await drag(steps({ x: canvas.x + canvas.w * 0.3, y: y0 + MARKER_WIDTH * 0.45 }, { x: canvas.x + canvas.w * 0.8, y: y0 + MARKER_WIDTH * 0.45 }))
@@ -158,14 +162,14 @@ try {
     await sleep(400)
     await page.locator('button[aria-label="Marker"]').first().click()
     await sleep(500)
-    check('the marker width survives a tool switch', (await chipText()).includes(String(MARKER_WIDTH)), await chipText())
+    check('the marker width survives a tool switch', (await chipText()).includes(String(MARKER_SHOWN)), await chipText())
   })
 
   // ---- Restart ------------------------------------------------------------------------
   await session(async ({ page, shot, chipText }) => {
     await page.locator('button[aria-label="Marker"]').first().click()
     await sleep(500)
-    check('the marker width survives a restart', (await chipText()).includes(String(MARKER_WIDTH)), await chipText())
+    check('the marker width survives a restart', (await chipText()).includes(String(MARKER_SHOWN)), await chipText())
     await shot('marker-after-restart')
   })
 } finally {

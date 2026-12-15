@@ -16,6 +16,7 @@
 //   FANOTES_INK_EVAL_ONLY=cursive,math npm run eval:ink-recognition
 //   FANOTES_INK_EVAL_OUT=/path/report.json npm run eval:ink-recognition
 //   FANOTES_INK_EVAL_NO_THRESHOLDS=1 ...             # report only (baseline runs)
+//   FANOTES_INK_EVAL_BEAUTIFY=subtle|medium|strong ... # recognise the ink after the handwriting beautifier (text categories only)
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -167,9 +168,30 @@ for (const text of ['x = (5 + 3) / 2', '2xt 3=1', 'E=mcz', '3 + 4 × 5', '100 = 
   await harness.recognizeInk(warm.strokes, 'en', warm.width, warm.height)
 }
 
+/** The same ink after the handwriting beautifier. The real lines get a page size at which one line is ~11 mm tall. */
+const beautifyMode = process.env.FANOTES_INK_EVAL_BEAUTIFY
+const beautified = (ink, category) => {
+  if (!beautifyMode || /^math|^not-formula/u.test(category)) return ink
+  let pageWidth = ink.width
+  let pageHeight = ink.height
+  if (category === 'real') {
+    // A real line is traced in fragments: scale the page so that the whole line (ascenders to descenders) is ~11 mm tall.
+    const ys = ink.strokes.flatMap((stroke) => stroke.points.map((p) => p.y * ink.height))
+    const lambda = ((Math.max(...ys) - Math.min(...ys)) * 210) / (11 * ink.width)
+    pageWidth = ink.width * lambda
+    pageHeight = ink.height * lambda
+  }
+  const result = harness.beautifyInk(
+    ink.strokes.map((stroke) => ({ points: stroke.points, pressureEnabled: false, purpose: 'handwriting', brush: 'fineliner' })),
+    { pageWidth, pageHeight, strength: beautifyMode, paperStep: null },
+  )
+  console.error(`beautify ${category}: ${result.changed}/${ink.strokes.length} strokes changed`)
+  return { ...ink, strokes: ink.strokes.map((stroke, index) => (result.points[index] ? { ...stroke, points: result.points[index] } : stroke)) }
+}
+
 const rows = []
 for (const entry of selected) {
-  const ink = entry.make()
+  const ink = beautified(entry.make(), entry.category)
   if (entry.vocabulary) harness.setInkPersonalVocabulary(entry.language, entry.vocabulary)
   const calls = inferenceCalls
   const started = performance.now()
