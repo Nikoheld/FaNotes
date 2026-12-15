@@ -71,6 +71,8 @@ const runLevel = async (level) => {
     await sleep(3500)
     const stored = strokesNow()
     if (shots) {
+      // The whole window too, so the theme (side bar, tool row, desk around the sheet) shows.
+      await page.screenshot({ path: path.join(shots, `${level}-${theme}-window.png`) })
       const height = Math.ceil(real.sourceHeight * scale) + 80
       await page.screenshot({ path: path.join(shots, `${level}-${theme}.png`), clip: { x: Math.max(0, sheet.x), y: Math.max(0, top - 4), width: Math.min(sheet.w, 1440 - Math.max(0, sheet.x)), height: Math.min(height, 940 - Math.max(0, top - 4)) } })
     }
