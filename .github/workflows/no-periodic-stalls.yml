@@ -37,6 +37,10 @@ on:
       - 'fanotes/src/components/MarkdownEditor.tsx'
       - 'fanotes/src/lib/outsideText.ts'
       - 'fanotes/src/lib/useExternalTabChanges.ts'
+      - 'fanotes/src/lib/arrivedText.ts'
+      - 'fanotes/src/lib/externalTabs.mjs'
+      - 'fanotes/electron/noteTextMark.mjs'
+      - 'fanotes/electron/note-save-guard.cjs'
       - 'fanotes/src/lib/sync/inkPace.ts'
       - 'fanotes/src/lib/inkAutosave.ts'
       - 'fanotes/electron/preload.cjs'
@@ -173,7 +177,8 @@ jobs:
         timeout-minutes: 16
         env:
           TYPING_SYNC_ROUNDS: '8'
-        run: npm run check:typing-during-sync || { echo "::warning::typing during sync check failed once; retrying"; npm run check:typing-during-sync; }
+        # No retry: a retry hid the word lost while both devices wrote (1 run in 4, 2026-12-14); a failure is a finding.
+        run: npm run check:typing-during-sync
       - name: A note open in pen mode that another device changed is not uploaded again and again (409 storm)
         if: matrix.part == 'idle'
         timeout-minutes: 8

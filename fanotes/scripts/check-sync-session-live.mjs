@@ -1,6 +1,6 @@
 // The real session layer under the real sync host: ink drawn on device A (in its open note's working copy, not
 // packed yet) while device B's edit of the same note arrives. The pull must not replace the archive under the unpacked
-// edit: the host packs the working copy first (electron/sync.cjs beforeArchiveWrite), the write's compare-and-swap
+// edit: the host packs the working copy first (electron/sync.cjs aroundArchiveWrite), the write's compare-and-swap
 // refuses, and the engine merges both devices' strokes. No conflict copy, no lost stroke, and the working copy shows
 // the merge. FanoteVault (electron/fanote-mount.cjs) and createSyncHost (electron/sync.cjs) are the production modules.
 import assert from 'node:assert/strict'
@@ -200,7 +200,7 @@ const realDevice = (name, base) => {
     safeStorage: { isEncryptionAvailable: () => false },
     trashItem: async (target) => { fs.rmSync(target) },
     beforeScan: async (root) => { await mount.packSettled(root) },
-    beforeArchiveWrite: async (root, relative) => { await mount.flush(root, absolute(relative), 'sync') },
+    aroundArchiveWrite: (root, relative, write) => mount.replaceArchive(root, absolute(relative), write),
     afterWrite: async (relative) => { await mount.archiveChanged(vaultDir, absolute(relative)) },
   })
   const wire = createWire()

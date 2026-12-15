@@ -467,6 +467,14 @@ class FanoteVault {
     await this.snapshotPrevious(root, archivePath, new Uint8Array(bytes), archive.manifest, { force: true })
   }
 
+  /** The sync replaces an archive: see FanoteSessions.replaceArchive. */
+  replaceArchive(root, archivePath, write) {
+    const sessions = this.byRoot.get(this.rootKey(root))
+    if (!sessions) return write()
+    store.forgetPeek(archivePath)
+    return sessions.replaceArchive(archivePath, write)
+  }
+
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */
   async archiveChanged(root, archivePath) {
     const sessions = this.byRoot.get(this.rootKey(root))

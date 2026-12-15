@@ -8,9 +8,13 @@
 //            text and the caret are exactly where they belong (2026-12-12: the app handed an older text back, about 1 of
 //            50 words got its last letter behind the caret)
 //   both     words typed into the note while the tablet changes other lines of the same note: both are in it at the end
+//   moment   the same with the order fixed (2026-12-14, 1 run in 4 of "both" lost the word being typed): the app's sync
+//            write of the tablet's version is held (FANOTES_TEST_SYNC_HOLD, electron/main.cjs) while keys are typed, so
+//            unsaved keys meet the arriving version every time, before and after it is written
 // scripts/check-editor-outside-text.mjs has the same rules without the app, with the order of events fixed.
-//   TYPING_SYNC_KINDS=fanote,famd  TYPING_SYNC_ROUNDS=15  TYPING_SYNC_CPU=4 (CDP throttle)  TYPING_SYNC_LOAD=250 (ms of
-//   the longest artificial freeze)  TYPING_SYNC_REPORT=1 (count the bad words only, for an older build)
+//   TYPING_SYNC_KINDS=fanote,famd  TYPING_SYNC_PHASES=arrival,typing,both,moment,split  TYPING_SYNC_ROUNDS=15  TYPING_SYNC_CPU=4
+//   (CDP throttle)  TYPING_SYNC_LOAD=250 (ms of the longest artificial freeze)  TYPING_SYNC_REPORT=1 (count the bad words
+//   only, for an older build)
 // Needs `vite build` (dist/), xvfb-run, openssl and playwright-core (PLAYWRIGHT_CORE).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -25,6 +29,7 @@ const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
 if (skip) { console.log(`typing during sync: skipped (${skip})`); process.exit(0) }
 
 const KINDS = (process.env.TYPING_SYNC_KINDS || 'fanote,famd').split(',')
+const PHASES = new Set((process.env.TYPING_SYNC_PHASES || 'arrival,typing,both,moment,split').split(','))
 const ROUNDS = Number(process.env.TYPING_SYNC_ROUNDS || 15)
 const CPU = Number(process.env.TYPING_SYNC_CPU || 4)
 const LOAD = Number(process.env.TYPING_SYNC_LOAD || 250)
@@ -101,6 +106,9 @@ const run = async (kind) => {
   }
   await tabletDraws(0)
 
+  // The app's next sync write of a path matching `pattern` waits `ms` before its compare-and-swap (main.cjs testSyncWriteHold).
+  const hold = path.join(profile.temporary, 'sync-hold.json')
+  process.env.FANOTES_TEST_SYNC_HOLD = hold
   const app = launch(profile, front.args)
   let browser = null
   try {
@@ -190,79 +198,113 @@ const run = async (kind) => {
     await openFile(page, 'Tippen')
     await page.locator('.cm-content').first().waitFor()
     await sleep(1500)
-    if (process.env.TYPING_SYNC_PHASES !== 'typing') await arrival('main pane')
+    if (PHASES.has('arrival')) await arrival('main pane')
 
     // ── Words typed while big notes come in and the window is slow ──
-    await toCaretLine()
-    await sleep(1500)
-    if (CPU > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU })
-    await page.evaluate((longest) => {
-      const freeze = () => {
-        const end = performance.now() + Math.random() * longest
-        while (performance.now() < end);
-        window.__load = setTimeout(freeze, Math.random() * 120)
-      }
-      if (longest) freeze()
-    }, LOAD)
     let running = true
-    const drawing = (async () => { for (let turn = 1; running; turn += 1) { await tabletDraws(turn); await sleep(1200) } })()
-    let wrong = 0
-    let { text: expected, head } = await state()
-    for (let round = 1; round <= ROUNDS; round += 1) {
-      const word = ` ${Array.from({ length: 9 }, () => 'bcdfghklmnprstvw'[Math.floor(Math.random() * 16)]).join('')}`
-      for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(30 + Math.random() * 180) }
-      await sleep(600)
-      expected = expected.slice(0, head) + word + expected.slice(head)
-      head += word.length
-      const now = await state()
-      if (now.text !== expected || now.head !== head) {
-        wrong += 1
-        console.log(`${kind} word ${round}: typed ${JSON.stringify(word)}, in the note ${JSON.stringify(now.text.slice(head - 20, head + 2))}, caret ${now.head - head}`)
-        await toCaretLine()
-        ;({ text: expected, head } = await state())
+    if (PHASES.has('typing')) {
+      await toCaretLine()
+      await sleep(1500)
+      if (CPU > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU })
+      await page.evaluate((longest) => {
+        const freeze = () => {
+          const end = performance.now() + Math.random() * longest
+          while (performance.now() < end);
+          window.__load = setTimeout(freeze, Math.random() * 120)
+        }
+        if (longest) freeze()
+      }, LOAD)
+      const drawing = (async () => { for (let turn = 1; running; turn += 1) { await tabletDraws(turn); await sleep(1200) } })()
+      let wrong = 0
+      let { text: expected, head } = await state()
+      for (let round = 1; round <= ROUNDS; round += 1) {
+        const word = ` ${Array.from({ length: 9 }, () => 'bcdfghklmnprstvw'[Math.floor(Math.random() * 16)]).join('')}`
+        for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(30 + Math.random() * 180) }
+        await sleep(600)
+        expected = expected.slice(0, head) + word + expected.slice(head)
+        head += word.length
+        const now = await state()
+        if (now.text !== expected || now.head !== head) {
+          wrong += 1
+          console.log(`${kind} word ${round}: typed ${JSON.stringify(word)}, in the note ${JSON.stringify(now.text.slice(head - 20, head + 2))}, caret ${now.head - head}`)
+          await toCaretLine()
+          ;({ text: expected, head } = await state())
+        }
       }
+      running = false
+      await drawing
+      await page.evaluate(() => clearTimeout(window.__load))
+      if (CPU > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+      ok(`${kind}: every word typed during the sync is whole and the caret behind it`, wrong === 0, `${wrong} of ${ROUNDS} wrong`)
     }
-    running = false
-    await drawing
-    await page.evaluate(() => clearTimeout(window.__load))
-    if (CPU > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
-    ok(`${kind}: every word typed during the sync is whole and the caret behind it`, wrong === 0, `${wrong} of ${ROUNDS} wrong`)
 
-    if (process.env.TYPING_SYNC_PHASES === 'typing') return
     // ── Both write in the same note ──
-    await toCaretLine()
-    const start = (await state()).text
-    const line = start.slice(start.lastIndexOf('\n', (await state()).head - 1) + 1, (await state()).head)
-    let typed = ''
-    let turns = 0
-    running = true
-    const writing = (async () => {
-      while (running) {
-        await tabletSync()
-        const text = await onTablet()
-        turns += 1
-        tabletFiles.set(OPEN, { bytes: await bytesOf(text.replace(/^Absatz 5\b.*$/mu, `Absatz 5 Tablet ${turns}`).replace(/^Absatz 55\b.*$/mu, `Absatz 55 Tablet ${turns}`)), mtimeMs: Date.now() })
-        await tabletSync()
-        await sleep(900)
+    if (PHASES.has('both')) {
+      await toCaretLine()
+      const start = (await state()).text
+      const line = start.slice(start.lastIndexOf('\n', (await state()).head - 1) + 1, (await state()).head)
+      let typed = ''
+      let turns = 0
+      running = true
+      const writing = (async () => {
+        while (running) {
+          await tabletSync()
+          const text = await onTablet()
+          turns += 1
+          tabletFiles.set(OPEN, { bytes: await bytesOf(text.replace(/^Absatz 5\b.*$/mu, `Absatz 5 Tablet ${turns}`).replace(/^Absatz 55\b.*$/mu, `Absatz 55 Tablet ${turns}`)), mtimeMs: Date.now() })
+          await tabletSync()
+          await sleep(900)
+        }
+      })()
+      for (let round = 0; round < 10; round += 1) {
+        const word = ` wort${round}`
+        for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(40 + Math.random() * 120) }
+        typed += word
+        const now = await state()
+        if (!now.text.slice(0, now.head).endsWith(`\n${line}${typed}`)) { ok(`${kind}: both write, word ${round}`, false, JSON.stringify(now.text.slice(Math.max(0, now.head - 60), now.head + 20))); break }
+        await sleep(round % 3 === 2 ? 5000 : 300)
       }
-    })()
-    for (let round = 0; round < 10; round += 1) {
-      const word = ` wort${round}`
-      for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(40 + Math.random() * 120) }
-      typed += word
-      const now = await state()
-      if (!now.text.slice(0, now.head).endsWith(`\n${line}${typed}`)) { ok(`${kind}: both write, word ${round}`, false, JSON.stringify(now.text.slice(Math.max(0, now.head - 60), now.head + 20))); break }
-      await sleep(round % 3 === 2 ? 5000 : 300)
+      running = false
+      await writing
+      await until(async () => { await tabletSync(); const [here, there] = [(await state()).text.trimEnd(), (await onTablet()).trimEnd()]; return here === there && here.includes(`Tablet ${turns}`) }, 'both devices have the same text', 60_000, 700).catch(() => undefined)
+      const [here, there] = [(await state()).text, await onTablet()]
+      ok(`${kind}: both write in the note, both texts are in it on both devices`, [here, there].every((text) => text.includes(`\n${line}${typed}\n`) && text.includes(`Absatz 5 Tablet ${turns}\n`) && text.includes(`Absatz 55 Tablet ${turns}\n`)), `${turns} changes; same: ${here.trimEnd() === there.trimEnd()}`)
+      const copies = fs.readdirSync(profile.vault).filter((name) => name.includes('(Konflikt'))
+      ok(`${kind}: no conflict copy`, copies.length === 0, copies.join())
     }
-    running = false
-    await writing
-    await until(async () => { await tabletSync(); const [here, there] = [(await state()).text.trimEnd(), (await onTablet()).trimEnd()]; return here === there && here.includes(`Tablet ${turns}`) }, 'both devices have the same text', 60_000, 700).catch(() => undefined)
-    const [here, there] = [(await state()).text, await onTablet()]
-    ok(`${kind}: both write in the note, both texts are in it on both devices`, [here, there].every((text) => text.includes(`\n${line}${typed}\n`) && text.includes(`Absatz 5 Tablet ${turns}\n`) && text.includes(`Absatz 55 Tablet ${turns}\n`)), `${turns} changes; same: ${here.trimEnd() === there.trimEnd()}`)
-    const copies = fs.readdirSync(profile.vault).filter((name) => name.includes('(Konflikt'))
-    ok(`${kind}: no conflict copy`, copies.length === 0, copies.join())
+
+    // ── The tablet's version is written while keys are typed ──
+    if (PHASES.has('moment')) {
+      await toCaretLine()
+      const start = await state()
+      const line = start.text.slice(start.text.lastIndexOf('\n', start.head - 1) + 1, start.head)
+      let typed = ''
+      let lost = false
+      for (let round = 1; round <= 3 && !lost; round += 1) {
+        fs.writeFileSync(hold, JSON.stringify({ pattern: `^${OPEN.replace('.', '\\.')}$`, ms: 1500 }))
+        await tabletEdits((text) => text.replace(/^Absatz 7\b.*$/mu, `Absatz 7 Moment ${round}`))
+        // The app has the tablet's version and holds its write: keys typed now are unsaved when it is written, and
+        // the next ones come while the window takes it in.
+        await until(() => !fs.existsSync(hold), 'the app writes the tablet\'s version', 60_000, 20)
+        const word = ` jetzt${round} und${round}`
+        for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(140) }
+        typed += word
+        await sleep(300)
+        const now = await state()
+        lost = !now.text.slice(0, now.head).endsWith(`\n${line}${typed}`)
+        ok(`${kind}: typed while the tablet's version ${round} lands, every key is there`, !lost, JSON.stringify(now.text.slice(Math.max(0, now.head - 60), now.head + 20)))
+        ok(`${kind}: typed while the tablet's version ${round} lands, the note stays writable`, await inEditor('return view.state.readOnly') === false)
+        await until(async () => (await state()).text.includes(`Absatz 7 Moment ${round}\n`), 'the tablet\'s version in the editor', 30_000, 100).catch(() => undefined)
+      }
+      await until(async () => { await tabletSync(); const [here, there] = [(await state()).text.trimEnd(), (await onTablet()).trimEnd()]; return here === there && here.includes(typed) }, 'both devices have the same text', 60_000, 700).catch(() => undefined)
+      const [here, there] = [(await state()).text, await onTablet()]
+      ok(`${kind}: typed while the tablet's versions land, both are in it on both devices`, [here, there].every((text) => text.includes(`\n${line}${typed}\n`) && /Absatz 7 Moment \d\n/u.test(text)), `same: ${here.trimEnd() === there.trimEnd()}`)
+      const copies = fs.readdirSync(profile.vault).filter((name) => name.includes('(Konflikt'))
+      ok(`${kind}: typed while the tablet's versions land, no conflict copy`, copies.length === 0, copies.join())
+    }
 
     // ── The second pane ──
+    if (!PHASES.has('split')) return
     await openFile(page, 'Andere')
     await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
     await page.locator('[role=menuitem]', { hasText: 'Geteilte Ansicht' }).click()

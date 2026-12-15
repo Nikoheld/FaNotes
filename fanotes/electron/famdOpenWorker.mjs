@@ -9,6 +9,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const { composeFamdCompanion, openFamdFile, rewriteFamdText } = require('./famd.cjs')
 const { composeMarkdownSave } = require('./markdown-save.cjs')
+const { assertHeldVersion } = require('./note-save-guard.cjs')
 
 const readOptional = (filePath) => {
   try {
@@ -51,11 +52,14 @@ parentPort.on('message', (message) => {
       if (message.maxChars && existing.length > message.maxChars) {
         throw new Error('Die Datei ist zu groß.')
       }
+      // A guarded text save: the file must hold a version the window's text was made from (note-save-guard.cjs).
+      assertHeldVersion(existing, message.expect ?? null, message.filePath)
       parentPort.postMessage({ id, ok: true, result: rewriteFamdText(existing, message.markdown) })
       return
     }
     if (message?.op === 'composeMarkdown') {
       // A large `.md` save: the main thread already read the file and only writes the result.
+      assertHeldVersion(message.existing ?? null, message.expect ?? null, message.filePath ?? 'note')
       parentPort.postMessage({ id, ok: true, result: composeMarkdownSave(message.existing ?? null, message.content) })
       return
     }

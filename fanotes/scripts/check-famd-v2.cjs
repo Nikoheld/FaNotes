@@ -381,8 +381,9 @@ const checkCreate = () => {
   const writeAt = main.indexOf('const size = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)')
   assert.ok(writeAt >= 0)
   const writeWindow = main.slice(writeAt, main.indexOf('} else {', writeAt))
-  assert.match(writeWindow, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES\)/)
-  assert.match(writeWindow, /rewriteFamdText\(await readOptionalNoteFile\(normalizedRelativePath\), markdownBody\)/)
+  // A guarded save (note-save-guard.cjs) is checked on the text read for the rewrite.
+  assert.match(writeWindow, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES, guardOf\)/)
+  assert.match(writeWindow, /rewriteFamdText\(assertHeldVersion\(await readOptionalNoteFile\(normalizedRelativePath\), guardOf, target\), markdownBody\)/)
   assert.match(writeWindow, /if \(error\?\.code === 'ENOENT'\) return 0\n\s+throw error/)
   assert.equal(writeWindow.split('catch').length - 1, 1, 'the ENOENT fall-through is the only catch')
   console.log('create ok')
