@@ -353,6 +353,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /** Every school connection and which one the app shows. */
     var connections by mutableStateOf(graph.connections.value)
     var tamCalendarLink by mutableStateOf("")
+    /** The shown TAM connection keeps a saved password for signing in again by itself. */
+    var tamPasswordSaved by mutableStateOf(false)
     var notes by mutableStateOf<List<VaultNode>>(emptyList())
     var noteFolder by mutableStateOf("")
     var writtenNotes by mutableStateOf(0)
@@ -971,6 +973,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         settings = graph.notifySettings()
         unrevealedIds = graph.unrevealedGradeIds()
         tamCalendarLink = if (shownProvider == SchoolProvider.TAM) graph.current().tamCalendarUrl() else ""
+        tamPasswordSaved = shownProvider == SchoolProvider.TAM && graph.current().tamPasswordSaved()
         reload()
     }
 
@@ -1167,6 +1170,18 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         return text
     }
 
+    /** Re-reads whether the shown TAM connection keeps a saved password (the settings page asks when it opens). */
+    fun refreshTamPasswordState() {
+        tamPasswordSaved = shownProvider == SchoolProvider.TAM && graph.current().tamPasswordSaved()
+    }
+
+    /** Deletes the saved TAM password of the shown connection. */
+    fun forgetTamPassword() {
+        val deleted = graph.current().forgetTamPassword("user")
+        refreshTamPasswordState()
+        message = t(if (deleted) R.string.tam_password_removed else R.string.tam_password_remove_failed)
+    }
+
     fun saveTamCalendarLink(url: String) {
         when (graph.current().setTamCalendarUrl(url)) {
             TamLinkResult.SAVED -> {
@@ -1185,14 +1200,17 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val provider = SchulnetzLoginBridge.provider
         val loginMethod = SchulnetzLoginBridge.loginMethod
         val loginHosts = SchulnetzLoginBridge.loginHosts
+        val credential = SchulnetzLoginBridge.tamCredential
+        SchulnetzLoginBridge.tamCredential = null
         SchulnetzLoginBridge.loginMethod = ""
         SchulnetzLoginBridge.loginHosts = emptyList()
         SchulnetzLoginBridge.landingHtml = ""
         SchulnetzLoginBridge.landingUrl = ""
         SchulnetzLoginBridge.provider = ""
         if (SchoolProvider.of(provider) == SchoolProvider.TAM) {
-            graph.finishTamLogin(true, html, loginMethod, loginHosts)
-            message = t(R.string.tam_connected)
+            graph.finishTamLogin(true, html, loginMethod, loginHosts, credential)
+            refreshTamPasswordState()
+            message = t(if (credential?.save == true) R.string.tam_connected_password_saved else R.string.tam_connected)
             return
         }
         // The page and cookies of the connection that is signing in, not of the one shown.

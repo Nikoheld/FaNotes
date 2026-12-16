@@ -2155,4 +2155,14 @@
         <item quantity="many">%d tratti</item>
         <item quantity="other">%d tratti</item>
     </plurals>
+    <string name="tam_password_save_title">Restare connesso a TAM?</string>
+    <string name="tam_password_save_body">TAM chiude la tua sessione dopo un po\'. Kanti+ può conservare la tua password cifrata su questo telefono e usarla solo per riconnetterti a TAM da solo. Non viene mai inviata altrove. Puoi rimuoverla in qualsiasi momento nelle impostazioni.</string>
+    <string name="tam_password_save">Salva password</string>
+    <string name="tam_password_not_now">Non ora</string>
+    <string name="tam_connected_password_saved">Intranet TAM collegata. Kanti+ ti riconnette da solo.</string>
+    <string name="tam_password_removed">Password rimossa da questo telefono.</string>
+    <string name="tam_password_saved_body">La tua password TAM è salvata cifrata su questo telefono. Kanti+ la usa solo per riconnetterti quando TAM chiude la tua sessione.</string>
+    <string name="tam_password_none_body">Nessuna password salvata. Se accedi con nome utente e password, Kanti+ ti chiede se può conservarla per riconnetterti da solo.</string>
+    <string name="tam_password_remove">Rimuovi la password salvata</string>
+    <string name="tam_password_remove_failed">Al momento non è possibile rimuovere la password. Riprova.</string>
 </resources>

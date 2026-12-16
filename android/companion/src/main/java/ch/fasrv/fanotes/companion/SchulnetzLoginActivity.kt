@@ -56,6 +56,8 @@ internal interface LoginHost {
     /** The page cannot run here at all (no WebView profiles): the waiting sign-in ends as cancelled. */
     fun refuse(tam: Boolean)
     fun deskPrefs(): DeskPrefs
+    /** TAM: the user name of the password the connection keeps; the same user's new password replaces it without asking. */
+    fun tamSavedUser(): String? = null
 }
 
 private class GraphLoginHost(private val graph: CompanionGraph) : LoginHost {
@@ -63,6 +65,7 @@ private class GraphLoginHost(private val graph: CompanionGraph) : LoginHost {
     override fun consumeOauthPermit() = graph.consumeOauthPermit()
     override fun refuse(tam: Boolean) { if (tam) graph.finishTamLogin(false) else graph.finishVisibleLogin(null) }
     override fun deskPrefs() = graph.deskPrefs()
+    override fun tamSavedUser() = graph.tamSavedUserForLogin()
 }
 
 /** Why the sign-in page shows a card instead of leaving the person in front of a dead page. */
@@ -82,6 +85,8 @@ internal class LoginUi {
     var problem by mutableStateOf<LoginProblem?>(null)
     /** The page has text, but it may still look white (a drawing problem): the bar offers "Seite bleibt leer?". */
     var offerBlankHelp by mutableStateOf(false)
+    /** TAM: signed in with the password form; the user is asked whether Kanti+ may keep the password. */
+    var askSavePassword by mutableStateOf(false)
 }
 
 /**
@@ -121,6 +126,8 @@ class SchulnetzLoginActivity : ComponentActivity() {
     private var lastSize = ""
     private var pageStartedAt = 0L
     private var webFrame: LinearLayout? = null
+    /** TAM: what the user typed into the school's password form (main thread only, never logged). */
+    private var typedCredential: Pair<String, String>? = null
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() { webView?.takeIf { it.canGoBack() }?.goBack() }
     }
@@ -187,6 +194,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
                         offerBlankHelp = ui.offerBlankHelp && ui.problem == null,
                         onBlankHelp = ::blankHelp,
                     )
+                    if (ui.askSavePassword) SavePasswordDialog(onSave = { finishTamSignIn(save = true) }, onSkip = { finishTamSignIn(save = false) })
                 }
             }
         }
@@ -228,6 +236,8 @@ class SchulnetzLoginActivity : ComponentActivity() {
         prepareWebView(web, slot)
         applyMode(web)
         web.webViewClient = LoginClient()
+        // TAM only: the password form hands what the user typed to Kanti+, which asks before keeping it.
+        if (tam && !viewOnly) web.addJavascriptInterface(TamCapture(), TAM_CAPTURE_BRIDGE)
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 // Errors only, without the page's text: shape, source host and path, line.
@@ -337,8 +347,13 @@ class SchulnetzLoginActivity : ComponentActivity() {
             showProblem(LoginProblem.LoadFailed(url.takeIf { browserOpenable(it) }))
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            if (webView === view) injectTamCapture(view, url)
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             if (webView !== view || isDestroyed || isFinishing) return
+            injectTamCapture(view, url)
             ui.loading = false
             back.isEnabled = view.canGoBack()
             host.log("login page finished host=${hostOf(url)} path=${loginLogPath(url)} ms=${SystemClock.elapsedRealtime() - pageStartedAt}")
@@ -347,7 +362,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
             view.evaluateJavascript(HTML_JS) { raw ->
                 val html = decodeJsString(raw)
                 val done = if (tam) tamSignedIn(url, html, base) else isLoggedInLanding(url, html)
-                if (webView === view && !isFinishing && !isDestroyed && !viewOnly && done) {
+                if (webView === view && !isFinishing && !isDestroyed && !viewOnly && !signedIn && done) {
                     signedIn = true
                     host.log("login landing reached mode=${if (compat) "compat" else "normal"} pages=$pages")
                     // A sign-in that only worked in compatibility mode starts there next time.
@@ -359,7 +374,14 @@ class SchulnetzLoginActivity : ComponentActivity() {
                         tamTracker.visit(url)
                         SchulnetzLoginBridge.loginMethod = tamTracker.method
                         SchulnetzLoginBridge.loginHosts = tamTracker.hosts
-                        host.log("login method=${tamTracker.method} hosts=${tamTracker.hosts.size}")
+                        host.log("login method=${tamTracker.method} hosts=${tamTracker.hosts.size} typed=${typedCredential != null}")
+                        runCatching { SchoolCookies.manager(slot).flush() }
+                        if (tamTracker.method == TAM_METHOD_FORM && typedCredential != null) {
+                            // A kept password is replaced by the new one; otherwise the user decides.
+                            if (host.tamSavedUser() == typedCredential?.first) finishTamSignIn(save = true) else ui.askSavePassword = true
+                            return@evaluateJavascript
+                        }
+                        typedCredential = null
                     }
                     runCatching { SchoolCookies.manager(slot).flush() }
                     setResult(RESULT_OK); finish()
@@ -465,6 +487,39 @@ class SchulnetzLoginActivity : ComponentActivity() {
         } catch (error: SecurityException) {
             host.log("login app hand-off refused scheme=$scheme error=${error.javaClass.simpleName}")
             showProblem(LoginProblem.AppMissing(webView?.url?.takeIf { browserOpenable(it) }))
+        }
+    }
+
+    /** Adds the password-form listener to a TAM page (only on https intranet.tam.ch; the script runs once per page). */
+    private fun injectTamCapture(view: WebView, url: String?) {
+        if (!tam || viewOnly || signedIn) return
+        val uri = runCatching { java.net.URI(url.orEmpty()) }.getOrNull() ?: return
+        if (!uri.scheme.equals("https", true) || !uri.host.equals(TAM_HOST, true)) return
+        view.evaluateJavascript(TAM_CAPTURE_JS, null)
+    }
+
+    /** The TAM sign-in is done: hands the typed password over (kept only with [save]) and closes the page. */
+    internal fun finishTamSignIn(save: Boolean) {
+        ui.askSavePassword = false
+        val typed = typedCredential
+        typedCredential = null
+        // Without "save" the password itself stays here; only the choice goes on.
+        if (typed != null) SchulnetzLoginBridge.tamCredential = TamCredential(typed.first, if (save) typed.second else "", save)
+        host.log("login password choice save=$save")
+        setResult(RESULT_OK)
+        finish()
+    }
+
+    /** Receives the TAM password form's values from [TAM_CAPTURE_JS]; any other page or value is ignored. */
+    private inner class TamCapture {
+        @android.webkit.JavascriptInterface
+        fun offer(user: String?, password: String?) {
+            val u = user.orEmpty()
+            val p = password.orEmpty()
+            handler.post {
+                if (isDestroyed || signedIn) return@post
+                if (tamCaptureAccepted(webView?.url, u, p)) typedCredential = u to p
+            }
         }
     }
 
@@ -622,10 +677,23 @@ private fun LoginProblemCard(problem: LoginProblem, onRetry: () -> Unit, onOpenB
     }
 }
 
+@Composable
+private fun SavePasswordDialog(onSave: () -> Unit, onSkip: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onSkip,
+        title = { Text(t(R.string.tam_password_save_title)) },
+        text = { Text(t(R.string.tam_password_save_body)) },
+        confirmButton = { TextButton(onClick = onSave) { Text(t(R.string.tam_password_save)) } },
+        dismissButton = { TextButton(onClick = onSkip) { Text(t(R.string.tam_password_not_now)) } },
+    )
+}
+
 object SchulnetzLoginBridge {
     var landingUrl = ""; var landingHtml = ""; var provider = ""
     /** TAM only: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
     var loginMethod = ""; var loginHosts: List<String> = emptyList()
+    /** TAM only: the password the user typed into the school's form, and whether to keep it. Taken once. */
+    @Volatile var tamCredential: TamCredential? = null
 }
 internal fun prepareWebView(web: WebView, slot: String = ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT) {
     val cookies = SchoolCookies.manager(slot)

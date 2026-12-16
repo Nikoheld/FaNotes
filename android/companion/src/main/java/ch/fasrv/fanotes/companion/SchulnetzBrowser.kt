@@ -165,6 +165,39 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         return page
     }
 
+    /**
+     * A TAM connection only: fills the school's password form of the page this browser shows (the login page
+     * [root] just landed on) with the saved [user] and [password] and sends it, then reads the page it ends on.
+     * Never logs the values; the script is built by [tamPasswordSubmitScript].
+     */
+    fun submitTamPassword(root: String, user: String, password: String): LoadedPage {
+        if (Looper.myLooper() == Looper.getMainLooper()) return LoadedPage(root, root, 0, "", "main-thread")
+        if (!tam) return LoadedPage(root, root, 0, "", "blocked")
+        val here = runCatching { URI(currentUrl()) }.getOrNull()
+        if (here == null || !here.scheme.equals("https", true) || !here.host.equals(ch.fasrv.fanotes.schulnetz.TAM_HOST, true)) {
+            return LoadedPage(root, root, 0, "", "no-page")
+        }
+        val slot = open(root)
+        val script = tamPasswordSubmitScript(slot.nonce, ch.fasrv.fanotes.schulnetz.tamSlug(root), user, password)
+        webHandler.post {
+            if (slot.generation != generation.get() || slot.done.get()) return@post
+            val view = ensure()
+            // The page the form leads to finishes this slot.
+            view.webViewClient = client(slot, root)
+            view.evaluateJavascript(script, null)
+        }
+        val raw = await(slot, root)
+        val page = when {
+            // The script refused (no matching form, another page): nothing was sent, and no old page is an answer.
+            raw.error?.startsWith("tam-password-") == true -> raw.copy(body = "")
+            // A late event of the old login page was read instead of TAM's answer.
+            raw.body.contains(TAM_SUBMITTED_MARK) -> raw.copy(body = "", error = "stale-page")
+            else -> raw
+        }
+        log.info("tam password form answered status=${page.status} bytes=${page.body.length} error=${page.error.orEmpty()} final=${pageToken(page.finalUrl)}")
+        return page
+    }
+
     private fun fetchDocument(url: String): LoadedPage {
         val target = runCatching { URI(url) }.getOrNull()
         val origin = if (target?.host.isNullOrBlank()) url else "https://${target.host}/aksa/"
