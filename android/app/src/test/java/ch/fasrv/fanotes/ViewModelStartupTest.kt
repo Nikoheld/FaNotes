@@ -461,12 +461,23 @@ class ViewModelStartupTest {
         model.saveInBackground()
         idle()
         model.updateMarkdown("# A\n\ncommitted after pause\n")
+        // The main looper's clock stands still here: an autosave delay would never end, only an immediate save lands.
         settle("saved while in the background") { file("A.md").readText().contains("committed after pause") }
+        // The file is on disk once the IO write ends, before that save returns on the main thread. An edit made before
+        // it returns is written by the same save at once (a newer revision is saved again before saveNow returns), so
+        // the foreground edit below waits for the end of this save.
+        settle("background save finished") { !model.unsaved.value }
         // Back in the foreground the autosave delay applies again.
         model.appResumed()
         model.updateMarkdown("# A\n\nforeground edit\n")
         idle()
+        // An immediate save would have begun its disk write on the main thread already: let any such write end first.
+        model.awaitDiskWrites(5_000)
         assertFalse(file("A.md").readText().contains("foreground edit"))
+        assertTrue(model.unsaved.value)
+        // Once the autosave delay has passed (virtual time of the main looper), the edit is written.
+        advance(ch.fasrv.fanotes.desk.editorMetrics(model.deskSettings.value).autosaveMs)
+        settle("autosaved in the foreground") { file("A.md").readText().contains("foreground edit") }
     }
 
     @Test
