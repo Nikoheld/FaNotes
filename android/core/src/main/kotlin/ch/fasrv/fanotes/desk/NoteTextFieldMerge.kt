@@ -16,7 +16,15 @@ import ch.fasrv.fanotes.json.jsonString
 
 data class NoteTextFieldTombstone(val id: String, val deletedAt: Long)
 
-data class NoteTextFieldOps(val upserts: List<NoteTextField>, val deletes: List<NoteTextFieldTombstone>)
+/**
+ * One side's changes. [bases] holds the copy each changed box was edited from (none for a new box), so the receiver
+ * can merge part by part ([combineNoteTextFields]); without it the whole-box rule applies.
+ */
+data class NoteTextFieldOps(
+    val upserts: List<NoteTextField>,
+    val deletes: List<NoteTextFieldTombstone>,
+    val bases: List<NoteTextField> = emptyList(),
+)
 
 data class NoteTextFieldMergeResult(val fields: List<NoteTextField>, val tombstones: List<NoteTextFieldTombstone>)
 
@@ -113,6 +121,64 @@ fun sameNoteTextFieldContent(left: NoteTextField, right: NoteTextField): Boolean
 
 private fun stampOf(field: NoteTextField?): Long = field?.updatedAt ?: 0L
 
+/** Same place on the page; numbers compare as numbers (0.0 equals -0.0, as on the desktop). */
+private fun sameNoteTextFieldPlace(left: NoteTextField, right: NoteTextField): Boolean {
+    val leftAspect = left.aspect
+    val rightAspect = right.aspect
+    return left.page == right.page &&
+        left.side == right.side &&
+        left.x == right.x &&
+        left.y == right.y &&
+        left.width == right.width &&
+        (if (leftAspect == null || rightAspect == null) leftAspect == null && rightAspect == null else leftAspect == rightAspect)
+}
+
+/**
+ * Same text and style: whatever differs between the two copies (if anything) is only the place. A box changed only
+ * that way (a section edit moved it) never keeps a box alive that the other side deleted (desktop `sameNoteTextFieldWords`).
+ */
+private fun sameNoteTextFieldWords(left: NoteTextField, right: NoteTextField): Boolean =
+    left.text == right.text && left.fontSize == right.fontSize && left.color == right.color && left.bold == right.bold
+
+/**
+ * Three-way merge of one box both sides changed since [base], part by part, as on the desktop
+ * (`combineNoteTextFields`): the place (page, side, x, y with its aspect, width), the text, the size, the colour and
+ * bold. A part only one side changed comes from that side, so a section move on one device and typing on another both
+ * survive; a part both changed comes from the newer edit (a tie keeps [local]). The result carries the newer stamp.
+ */
+fun combineNoteTextFields(
+    base: NoteTextField,
+    local: NoteTextField,
+    remote: NoteTextField,
+    stamp: (NoteTextField) -> Long = ::stampOf,
+): NoteTextField {
+    val localNewer = stamp(local) >= stamp(remote)
+    fun part(same: (NoteTextField, NoteTextField) -> Boolean): NoteTextField {
+        val localChanged = !same(local, base)
+        val remoteChanged = !same(remote, base)
+        return when {
+            localChanged && remoteChanged -> if (localNewer) local else remote
+            localChanged -> local
+            else -> remote
+        }
+    }
+    val place = part(::sameNoteTextFieldPlace)
+    val newest = maxOf(stamp(local), stamp(remote))
+    return (if (localNewer) local else remote).copy(
+        page = place.page,
+        side = place.side,
+        x = place.x,
+        y = place.y,
+        aspect = place.aspect,
+        width = place.width,
+        text = part { a, b -> a.text == b.text }.text,
+        fontSize = part { a, b -> a.fontSize == b.fontSize }.fontSize,
+        color = part { a, b -> a.color == b.color }.color,
+        bold = part { a, b -> a.bold == b.bold }.bold,
+        updatedAt = newest.takeIf { it > 0 },
+    )
+}
+
 fun parseNoteTextFieldTombstones(array: JsonValue.Arr?): List<NoteTextFieldTombstone> {
     val latest = LinkedHashMap<String, Long>()
     for (item in array?.items.orEmpty()) {
@@ -175,21 +241,28 @@ fun diffNoteTextFields(base: List<NoteTextField>, local: List<NoteTextField>, no
     val baseById = base.associateBy { it.id }
     val localIds = HashSet<String>()
     val upserts = ArrayList<NoteTextField>()
+    val bases = ArrayList<NoteTextField>()
     for (box in local) {
         localIds += box.id
         val before = baseById[box.id]
         if (before != null && sameNoteTextFieldContent(before, box)) continue
         val updatedAt = if (stampOf(box) > stampOf(before)) box.updatedAt!! else maxOf(now, stampOf(before) + 1)
         upserts += box.copy(updatedAt = updatedAt)
+        if (before != null) bases += before
     }
-    val deletes = base.filter { it.id !in localIds }.map { NoteTextFieldTombstone(it.id, maxOf(now, stampOf(it) + 1)) }
-    return NoteTextFieldOps(upserts, deletes)
+    val gone = base.filter { it.id !in localIds }
+    val deletes = gone.map { NoteTextFieldTombstone(it.id, maxOf(now, stampOf(it) + 1)) }
+    return NoteTextFieldOps(upserts, deletes, bases + gone)
 }
 
 /**
  * Applies one side's changes to the boxes stored on disk. Per box the newer edit wins; a delete and an edit of the
  * same box are compared by time, so typed text is never lost to an older delete and a delete is never undone by an
- * older edit. At the very same millisecond the box stays.
+ * older edit. At the very same millisecond the box stays. With the copy an op was made from, a delete removes a box
+ * only when that copy had its text and style, and typing made since that copy keeps a deleted box, whatever the
+ * stamps: typed text is never lost to a delete. When the ops carry the copy a box was edited from
+ * ([NoteTextFieldOps.bases]) and the stored box changed too, both edits are kept part by part
+ * ([combineNoteTextFields]).
  */
 fun applyNoteTextFieldOps(
     current: List<NoteTextField>,
@@ -203,19 +276,39 @@ fun applyNoteTextFieldOps(
     for (entry in tombstones) dead[entry.id] = entry.deletedAt
     val ceiling = now + NOTE_TEXT_FIELD_CLOCK_SKEW_MS
     fun seen(stamp: Long) = minOf(stamp, ceiling)
+    val bases = ops.bases.associateBy { it.id }
     for (raw in ops.upserts) {
         val updatedAt = seen(stampOf(raw).takeIf { it > 0 } ?: now)
         val existing = fields[raw.id]
+        val before = bases[raw.id]
+        if (existing != null && before != null && !sameNoteTextFieldContent(existing, before)) {
+            // The stored box changed since this side read it: keep what each side changed.
+            fields[raw.id] = combineNoteTextFields(before, raw.copy(updatedAt = updatedAt), existing) { seen(stampOf(it)) }
+            dead.remove(raw.id)
+            continue
+        }
+        // Deleted on disk (tombstone, or one that expired) while this side only moved the box: the delete stands.
+        if (existing == null && before != null && sameNoteTextFieldWords(before, raw)) continue
         if (existing != null && seen(stampOf(existing)) > updatedAt) continue
         val deletedAt = dead[raw.id]
-        if (deletedAt != null && updatedAt < seen(deletedAt)) continue
+        // Typed (or restyled) here since this side's base: whoever deleted the box had not seen that, so the box stays
+        // with it, whatever the stamps. Without a base, the time rule.
+        val typedHere = before != null && !sameNoteTextFieldWords(before, raw)
+        if (deletedAt != null && updatedAt < seen(deletedAt) && !typedHere) continue
         fields[raw.id] = raw.copy(updatedAt = updatedAt)
         dead.remove(raw.id)
     }
     for (gone in ops.deletes) {
         val deletedAt = seen(gone.deletedAt.takeIf { it > 0 } ?: now)
         val existing = fields[gone.id]
-        if (existing != null && seen(stampOf(existing)) >= deletedAt) continue
+        val before = bases[gone.id]
+        if (existing != null) {
+            // With the copy this side deleted: the delete goes through only if that copy had the text and style stored
+            // now (a move it had not seen does not matter); typing it had not seen keeps the box, whatever the stamps.
+            // Without a base (an older build), the newer of the edit and the delete wins.
+            val keep = if (before != null) !sameNoteTextFieldWords(before, existing) else seen(stampOf(existing)) >= deletedAt
+            if (keep) continue
+        }
         fields.remove(gone.id)
         dead[gone.id] = maxOf(deletedAt, dead[gone.id] ?: 0L)
     }
@@ -231,7 +324,9 @@ private fun pickBox(base: NoteTextField?, local: NoteTextField, remote: NoteText
     sameNoteTextFieldContent(local, remote) -> remote
     base != null && sameNoteTextFieldContent(local, base) -> remote
     base != null && sameNoteTextFieldContent(remote, base) -> local
-    // Both sides changed it (or nothing is known about the common state): the newer edit wins, a tie stays local.
+    // Both sides changed it: each keeps what it changed (a move here, typing there); a part both changed goes to the newer edit.
+    base != null -> combineNoteTextFields(base, local, remote)
+    // Nothing is known about the common state: the newer edit wins, a tie stays local.
     else -> if (stampOf(remote) > stampOf(local)) remote else local
 }
 
@@ -249,7 +344,8 @@ fun mergeNoteTextFields(base: List<NoteTextField>, local: List<NoteTextField>, r
         val before = baseById[box.id]
         val stored = remoteById[box.id]
         if (stored == null) {
-            if (before != null && sameNoteTextFieldContent(box, before)) continue
+            // Deleted elsewhere: it stays gone unless its text or style was edited here (a move alone does not keep it).
+            if (before != null && sameNoteTextFieldWords(box, before)) continue
             merged += box
             continue
         }
@@ -258,7 +354,8 @@ fun mergeNoteTextFields(base: List<NoteTextField>, local: List<NoteTextField>, r
     for (stored in remote) {
         if (stored.id in seen) continue
         val before = baseById[stored.id]
-        if (before != null && sameNoteTextFieldContent(stored, before)) continue
+        // Deleted here: it stays gone unless its text or style was edited elsewhere (a move alone does not keep it).
+        if (before != null && sameNoteTextFieldWords(stored, before)) continue
         merged += stored
     }
     return merged.take(NOTE_TEXT_FIELD_LIMIT)

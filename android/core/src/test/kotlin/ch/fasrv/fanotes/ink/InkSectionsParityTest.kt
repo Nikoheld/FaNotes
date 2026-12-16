@@ -38,26 +38,32 @@ class InkSectionsParityTest {
         SheetPictureSpan(entry.string("id")!!, entry.double("top")!!, entry.double("bottom")!!)
     }
 
-    private fun run(document: InkDocument, pictures: List<SheetPictureSpan>, op: JsonValue.Obj): Pair<SectionEdit, JsonValue.Obj?> {
+    /** Text boxes are given like pictures: top and bottom edge in paper widths. */
+    private fun textBoxesOf(state: JsonValue.Obj): List<SheetTextBoxSpan> = state.array("textFields")?.items.orEmpty().map {
+        val entry = it as JsonValue.Obj
+        SheetTextBoxSpan(entry.string("id")!!, entry.double("top")!!, entry.double("bottom")!!)
+    }
+
+    private fun run(document: InkDocument, pictures: List<SheetPictureSpan>, boxes: List<SheetTextBoxSpan>, op: JsonValue.Obj): Pair<SectionEdit, JsonValue.Obj?> {
         val id = op.string("id") ?: ""
         return when (val kind = op.string("kind")) {
-            "insert" -> (if (op.bool("nested") == true) insertSubsectionWithPictures(document, op.double("y")!!, pictures, id)
-            else insertSectionWithPictures(document, op.double("y")!!, pictures, id)) to null
-            "toggle" -> toggleSectionWithPictures(document, id, pictures) to null
-            "remove" -> removeSectionWithPictures(document, id, pictures) to null
-            "merge" -> mergeSectionsWithPictures(document, op.array("ids")!!.items.map { (it as JsonValue.Str).value }, pictures) to null
-            "resize" -> resizeSectionBodyWithPictures(document, id, op.double("deltaPx")!!, pictures) to null
-            "header" -> moveSectionHeaderWithPictures(document, id, op.double("deltaPx")!!, pictures) to null
-            "reorder" -> reorderSectionWithPictures(document, id, op.double("toIndex")!!.toInt(), pictures) to null
-            "room" -> growSectionRoomWithPictures(document, op.double("strokeIndex")!!.toInt(), pictures) to null
+            "insert" -> (if (op.bool("nested") == true) insertSubsectionWithPictures(document, op.double("y")!!, pictures, id, textBoxes = boxes)
+            else insertSectionWithPictures(document, op.double("y")!!, pictures, id, textBoxes = boxes)) to null
+            "toggle" -> toggleSectionWithPictures(document, id, pictures, textBoxes = boxes) to null
+            "remove" -> removeSectionWithPictures(document, id, pictures, textBoxes = boxes) to null
+            "merge" -> mergeSectionsWithPictures(document, op.array("ids")!!.items.map { (it as JsonValue.Str).value }, pictures, textBoxes = boxes) to null
+            "resize" -> resizeSectionBodyWithPictures(document, id, op.double("deltaPx")!!, pictures, textBoxes = boxes) to null
+            "header" -> moveSectionHeaderWithPictures(document, id, op.double("deltaPx")!!, pictures, textBoxes = boxes) to null
+            "reorder" -> reorderSectionWithPictures(document, id, op.double("toIndex")!!.toInt(), pictures, textBoxes = boxes) to null
+            "room" -> growSectionRoomWithPictures(document, op.double("strokeIndex")!!.toInt(), pictures, textBoxes = boxes) to null
             "edges" -> setSectionEdges(document, id, op.double("left"), op.double("right")) to null
             "title" -> setSectionTitle(document, id, op.string("value")!!) to null
             "page" -> pageEdit(growInkPage(document, op.double("width")!!, op.double("height")!!, op.double("padX")!!, op.double("padY")!!)) to null
             "extend" -> pageEdit(extendPage(document, op.double("width")!!, op.double("height")!!)) to null
             "resizeTo" -> {
-                val target = sectionBodyResizeTarget(document, id, op.double("endY")!!, pictures)
+                val target = sectionBodyResizeTarget(document, id, op.double("endY")!!, pictures, textBoxes = boxes)
                 val result = target?.let { JsonValue.Obj().put("deltaPx", jsonNumber(it.deltaPx)).put("y", jsonNumber(it.guideY)) }
-                resizeSectionBodyToWithPictures(document, id, op.double("endY")!!, pictures) to result
+                resizeSectionBodyToWithPictures(document, id, op.double("endY")!!, pictures, textBoxes = boxes) to result
             }
             "drag" -> {
                 val target = sectionDragTarget(document, id, op.double("pointerY")!!, op.double("topY")!!)
@@ -67,14 +73,15 @@ class InkSectionsParityTest {
                         .put("raisePx", it.raisePx?.let(::jsonNumber) ?: JsonValue.Null)
                         .put("markY", it.markY?.let(::jsonNumber) ?: JsonValue.Null)
                 }
-                dragSectionWithPictures(document, id, op.double("pointerY")!!, op.double("topY")!!, pictures) to result
+                dragSectionWithPictures(document, id, op.double("pointerY")!!, op.double("topY")!!, pictures, textBoxes = boxes) to result
             }
             else -> fail("unknown op $kind")
         }
     }
 
     /** A page grow moves no picture; the desktop reports none for it either. */
-    private fun pageEdit(document: InkDocument) = SectionPicturesEdit(document, emptyMap(), hiddenSectionPictureIds(document))
+    private fun pageEdit(document: InkDocument) =
+        SectionPicturesEdit(document, emptyMap(), hiddenSectionPictureIds(document), hiddenTextBoxes = hiddenSectionTextBoxIds(document))
 
     private fun near(expected: Double, actual: Double) = abs(expected - actual) <= 1e-9 || (expected.isNaN() && actual.isNaN())
 
@@ -163,7 +170,7 @@ class InkSectionsParityTest {
             val input = vector.obj("input")!!
             val want = vector.obj("output")!!
             val document = documentOf(input)
-            val (edit, result) = run(document, picturesOf(input), vector.obj("op")!!)
+            val (edit, result) = run(document, picturesOf(input), textBoxesOf(input), vector.obj("op")!!)
             val got = edit.document
             val found = ArrayList<String>()
             if (!near(want.double("height")!!, got.sourceHeight)) found += "height ${want.double("height")} != ${got.sourceHeight}"
@@ -173,14 +180,20 @@ class InkSectionsParityTest {
             compare(want.array("sections")!!, sections, "sections", found)
             if (edit.changed) {
                 compare(want.obj("moves")!!, JsonValue.Obj().also { obj -> edit.moves.forEach { (id, y) -> obj.put(id, jsonNumber(y)) } }, "moves", found)
+                compare(want.obj("textMoves")!!, JsonValue.Obj().also { obj -> edit.textBoxMoves.forEach { (id, y) -> obj.put(id, jsonNumber(y)) } }, "textMoves", found)
             } else {
-                // Nothing changed: Android reports no moves; the desktop reports every picture at the place it had.
+                // Nothing changed: Android reports no moves; the desktop reports every picture and box at the place it had.
                 val places = picturesOf(input).associate { it.id to it.top }
                 for ((id, y) in want.obj("moves")!!.fields) if (!near(places.getValue(id), (y as JsonValue.Num).value)) found += "moves.$id moved in a no-op"
+                val boxPlaces = textBoxesOf(input).associate { it.id to it.top }
+                for ((id, y) in want.obj("textMoves")!!.fields) if (!near(boxPlaces.getValue(id), (y as JsonValue.Num).value)) found += "textMoves.$id moved in a no-op"
+                if (edit.textBoxMoves.isNotEmpty()) found += "a no-op reported text box moves"
                 if (edit.document !== document) found += "a no-op returned a new document"
             }
             val hidden = want.array("hidden")!!.items.map { (it as JsonValue.Str).value }.toSet()
             if (hidden != edit.hidden) found += "hidden pictures $hidden != ${edit.hidden}"
+            val hiddenBoxes = want.array("hiddenTextFields")!!.items.map { (it as JsonValue.Str).value }.toSet()
+            if (hiddenBoxes != edit.hiddenTextBoxes) found += "hidden text boxes $hiddenBoxes != ${edit.hiddenTextBoxes}"
             val wantResult = vector["result"]
             if (wantResult is JsonValue.Obj) compare(wantResult, result, "result", found)
             unknownFieldsKept(input["sections"], sections, name, found)
@@ -203,5 +216,36 @@ class InkSectionsParityTest {
         assertTrue("\"futureBox\":[1,2,3]" in text, text)
         assertTrue("\"futureParked\":\"yes\"" in text, text)
         assertEquals(3, Regex("\"futureField\"").findAll(text).count())
+    }
+    @Test
+    fun textBoxesTakeTheirPlacesLikeTheDesktop() {
+        val stream = InkSectionsParityTest::class.java.classLoader!!.getResourceAsStream("sections/vectors.json")!!
+        val cases = (parseJson(stream.bufferedReader().readText()) as JsonValue.Obj).array("textFieldMoves")!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= 7)
+        val problems = ArrayList<String>()
+        for (case in cases) {
+            val name = case.string("name")!!
+            val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(case.array("fields"))
+            val sheet = case.obj("sheet")!!
+            val width = sheet.double("width")!!
+            val height = sheet.double("height")!!
+            // Android gets the tops as paper widths, as SectionPicturesEdit.textBoxMoves reports them.
+            val moves = case.obj("tops")!!.fields.mapValues { (_, value) -> (value as JsonValue.Num).value / width }
+            val got = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(fields, moves, width, height)
+            val want = case.array("output")!!.items.map { it as JsonValue.Obj }
+            if (got.size != want.size) { problems += "$name: ${got.size} boxes"; continue }
+            want.forEachIndexed { index, expected ->
+                val field = got[index]
+                if (field.id != expected.string("id")) problems += "$name[$index]: id ${field.id}"
+                if (!near(expected.double("y")!!, field.y)) problems += "$name[$index]: y ${expected.double("y")} != ${field.y}"
+                val aspect = expected.double("aspect")
+                if (aspect == null && field.aspect != null || aspect != null && (field.aspect == null || !near(aspect, field.aspect!!))) problems += "$name[$index]: aspect $aspect != ${field.aspect}"
+                if (field.text != expected.string("text") || field.x != expected.double("x") || field.width != expected.double("width")) problems += "$name[$index]: changed more than y"
+                if (field.color != expected.string("color") || field.bold != (expected.bool("bold") == true)) problems += "$name[$index]: style changed"
+                if (field.updatedAt != expected.double("updatedAt")?.toLong()) problems += "$name[$index]: stamp changed"
+            }
+            if (got.zip(fields).all { (a, b) -> a == b } && got !== fields) problems += "$name: an unmoved list must come back as itself"
+        }
+        assertTrue(problems.isEmpty(), problems.joinToString("\n"))
     }
 }

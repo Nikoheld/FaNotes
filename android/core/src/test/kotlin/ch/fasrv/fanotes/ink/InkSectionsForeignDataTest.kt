@@ -110,4 +110,40 @@ class InkSectionsForeignDataTest {
         val after = open.toJson().stringify()
         assertTrue("\"odd\":1" in after && "parked?" in after && "{\"id\":\"p\"}" in after, after)
     }
+    @Test
+    fun textBoxPlacesKeepTheirUnknownFieldsAndUnreadableEntries() {
+        val doc = documentWith(
+            """[{"id":"a","top":0.1,"bodyTop":0.136,"collapsed":true,"hidden":{"widthPx":900,"heightPx":300,"strokes":[],""" +
+                """"textFields":[{"id":"tf-1.a","y":0.25,"futureNote":"kept"},{"id":"not a box id","y":0.5},{"id":"tf-2","y":"x"}]}},""" +
+                """{"id":"b","top":0.5,"bodyTop":0.536,"collapsed":false,"hidden":null}]""",
+        )
+        val box = sectionsOf(doc).first().hidden!!
+        assertEquals(listOf("tf-1.a"), box.textBoxes.map { it.id })
+        assertEquals(setOf("tf-1.a"), hiddenSectionTextBoxIds(doc))
+        // A fold elsewhere writes the folded box place back with its unknown field, and the unreadable entries.
+        val other = saved(toggleSection(doc, "b"))
+        val places = stored(other).first().obj("hidden")!!.array("textFields")!!.items.map { it.stringify() }
+        assertEquals(listOf("""{"id":"tf-1.a","y":0.25,"futureNote":"kept"}""", """{"id":"not a box id","y":0.5}""", """{"id":"tf-2","y":"x"}"""), places)
+        // Unfolding brings the box back (a move for it) and keeps what no client reads on the open section.
+        val edit = toggleSectionWithPictures(other, "a", textBoxes = listOf(SheetTextBoxSpan("tf-1.a", 5.0, 5.1)))
+        assertTrue("tf-1.a" in edit.textBoxMoves, edit.textBoxMoves.toString())
+        assertTrue(edit.hiddenTextBoxes.isEmpty())
+        val open = saved(edit.document)
+        assertEquals("""{"textFields":[{"id":"not a box id","y":0.5},{"id":"tf-2","y":"x"}]}""", sectionsOf(open).first().rawHidden!!.stringify())
+        // Folding again takes them into the new box.
+        val folded = saved(toggleSection(open, "a"))
+        assertEquals(2, sectionsOf(folded).first().hidden!!.rawTextBoxes.size)
+    }
+
+    @Test
+    fun aTextBoxListHoldingSomethingElseIsKept() {
+        val doc = documentWith(
+            """[{"id":"a","top":0.1,"bodyTop":0.136,"collapsed":true,"hidden":{"widthPx":900,"heightPx":300,"strokes":[],"textFields":{"id":"t"}}},""" +
+                """{"id":"b","top":0.5,"bodyTop":0.536,"collapsed":false,"hidden":null}]""",
+        )
+        val other = saved(toggleSection(toggleSection(doc, "b"), "b"))
+        assertTrue("{\"id\":\"t\"}" in other.toJson().stringify(), other.toJson().stringify())
+        val open = saved(toggleSection(other, "a"))
+        assertTrue("{\"id\":\"t\"}" in open.toJson().stringify(), open.toJson().stringify())
+    }
 }

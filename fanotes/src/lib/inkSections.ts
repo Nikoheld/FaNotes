@@ -68,9 +68,17 @@ export type HiddenSectionInk<S extends SectionStroke> = {
    * is kept here; the picture itself stays a worksheet of the note.
    */
   pictures?: HiddenSectionPicture[]
+  /**
+   * Text boxes placed on the sheet (note text field ids) whose top edge was inside this body when it folded, kept
+   * like `pictures`: `y` is the box's top edge, 0–1 of `heightPx` from the body top. The box itself, with its text,
+   * stays in the note's text fields; only its place while folded is kept here. Older builds ignore the key and show
+   * the box at the place it had before the fold.
+   */
+  textFields?: HiddenSectionTextField[]
 }
 
 export type HiddenSectionPicture = { id: string; y: number }
+export type HiddenSectionTextField = { id: string; y: number }
 
 export type InkSection<S extends SectionStroke = SectionStroke> = {
   id: string
@@ -962,24 +970,29 @@ export type SerializedSection = {
   width?: number
   /** Omitted when the band has no typed title, so older drawings stay valid. */
   title?: string
-  hidden: { widthPx: number; heightPx: number; strokes: unknown[]; sections?: SerializedSection[]; pictures?: HiddenSectionPicture[] } | null
+  hidden: { widthPx: number; heightPx: number; strokes: unknown[]; sections?: SerializedSection[]; pictures?: HiddenSectionPicture[]; textFields?: HiddenSectionTextField[] } | null
 }
 
-/** Picture places of a folded body as saved; anything malformed is dropped (the picture then simply shows). */
-export const readHiddenPictures = (value: unknown): HiddenSectionPicture[] => {
+const readHiddenPlaces = (value: unknown, idPattern: RegExp): { id: string; y: number }[] => {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
-  const pictures: HiddenSectionPicture[] = []
+  const places: { id: string; y: number }[] = []
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') continue
     const { id, y } = entry as { id?: unknown; y?: unknown }
-    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/u.test(id) || seen.has(id)) continue
+    if (typeof id !== 'string' || !idPattern.test(id) || seen.has(id)) continue
     if (typeof y !== 'number' || !Number.isFinite(y)) continue
     seen.add(id)
-    pictures.push({ id, y: Math.min(1, Math.max(0, y)) })
+    places.push({ id, y: Math.min(1, Math.max(0, y)) })
   }
-  return pictures
+  return places
 }
+
+/** Picture places of a folded body as saved; anything malformed is dropped (the picture then simply shows). */
+export const readHiddenPictures = (value: unknown): HiddenSectionPicture[] => readHiddenPlaces(value, /^[a-zA-Z0-9_-]{1,96}$/u)
+
+/** Text box places of a folded body as saved (ids as `noteTextField.ts` allows them); a malformed one is dropped and its box simply shows. */
+export const readHiddenTextFields = (value: unknown): HiddenSectionTextField[] => readHiddenPlaces(value, /^[a-zA-Z0-9._-]{1,96}$/u)
 
 /** Worksheet ids of every picture folded away in these sections, nested subsections included. */
 export const hiddenSectionPictureIds = <S extends SectionStroke>(sections: readonly InkSection<S>[]): string[] => {
@@ -988,6 +1001,20 @@ export const hiddenSectionPictureIds = <S extends SectionStroke>(sections: reado
     for (const section of list) {
       if (!section.hidden) continue
       for (const picture of section.hidden.pictures ?? []) ids.push(picture.id)
+      walk(section.hidden.sections)
+    }
+  }
+  walk(sections)
+  return ids
+}
+
+/** Ids of every text box folded away in these sections, nested subsections included. */
+export const hiddenSectionTextFieldIds = <S extends SectionStroke>(sections: readonly InkSection<S>[]): string[] => {
+  const ids: string[] = []
+  const walk = (list: readonly InkSection<S>[]) => {
+    for (const section of list) {
+      if (!section.hidden) continue
+      for (const field of section.hidden.textFields ?? []) ids.push(field.id)
       walk(section.hidden.sections)
     }
   }
@@ -1010,6 +1037,7 @@ const serializeOne = <S extends SectionStroke>(section: InkSection<S>): Serializ
     strokes: section.hidden.strokes,
     ...(section.hidden.sections.length ? { sections: sortSections(section.hidden.sections).map(serializeOne) } : {}),
     ...(section.hidden.pictures?.length ? { pictures: section.hidden.pictures.map(({ id, y }) => ({ id, y })) } : {}),
+    ...(section.hidden.textFields?.length ? { textFields: section.hidden.textFields.map(({ id, y }) => ({ id, y })) } : {}),
   } : null,
 })
 
@@ -1038,8 +1066,10 @@ const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: 
       if (Number.isFinite(widthPx) && widthPx > 0 && Number.isFinite(heightPx) && heightPx > 0) {
         const nested = allowNested ? readSectionList(raw.hidden.sections, parseStrokes, false) : []
         const pictures = readHiddenPictures(raw.hidden.pictures)
+        const textFields = readHiddenTextFields(raw.hidden.textFields)
         hidden = {
           ...(pictures.length ? { pictures } : {}),
+          ...(textFields.length ? { textFields } : {}),
           widthPx,
           heightPx,
           strokes: parseStrokes(raw.hidden.strokes),

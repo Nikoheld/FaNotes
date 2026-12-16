@@ -17,7 +17,9 @@ import java.util.UUID
  * band's left and right edges (0–1 of the sheet), shared by every band; changing them moves no ink.
  *
  * Every operation here takes an [InkDocument] and returns a new one; nothing is mutated. The `…WithPictures` variants
- * also move placed pictures like ink and report where they went (see [SectionPicturesEdit]).
+ * also move placed pictures and text boxes (note text fields) like ink and report where they went (see
+ * [SectionPicturesEdit]): a picture or box whose top lies in a header or body moves with that band, and one whose top
+ * lies in a body folds away with it and comes back on unfold.
  *
  * Nothing stored is dropped: unknown fields of a section and of its hidden box are written back as they were, and a
  * stored section this client cannot use (bad edges, a subsection without its section) stays in the file verbatim.
@@ -57,6 +59,17 @@ data class HiddenSectionPicture(
     val extra: JsonValue.Obj? = null,
 )
 
+/**
+ * A text box (note text field) folded away with a body: its id and top edge, 0–1 of the hidden box height. The box
+ * itself, with its text, stays in the note's `textFields`; only its place while folded is kept here (`hidden.textFields`).
+ */
+data class HiddenSectionTextBox(
+    val id: String,
+    val y: Double,
+    /** Other fields of the stored entry, written back unchanged. */
+    val extra: JsonValue.Obj? = null,
+)
+
 data class HiddenSectionInk(
     /** Sheet px the hidden strokes are normalised against. */
     val widthPx: Double,
@@ -75,6 +88,10 @@ data class HiddenSectionInk(
     val rawSections: List<JsonValue> = emptyList(),
     /** Picture entries that could not be read; written back while the body stays folded. */
     val rawPictures: List<JsonValue> = emptyList(),
+    /** Text boxes folded away with this body (stored as `textFields`). */
+    val textBoxes: List<HiddenSectionTextBox> = emptyList(),
+    /** Text box entries that could not be read; written back while the body stays folded. */
+    val rawTextBoxes: List<JsonValue> = emptyList(),
 )
 
 data class InkSection(
@@ -105,7 +122,8 @@ data class InkSection(
  * The result of a section operation: the new [document], the new top edge (paper widths, the unit of a worksheet's
  * `placement.y`) of every picture on show whose place the edit decided ([moves]), and the worksheet ids folded away in
  * collapsed bodies afterwards ([hidden]). [changed] is false when the operation did nothing (then [document] is the
- * input). [sectionId] names the section an insert created.
+ * input). [sectionId] names the section an insert created. [textBoxMoves] and [hiddenTextBoxes] are the same for the
+ * text boxes given as [SheetTextBoxSpan]s (top edge in paper widths; apply them with `noteTextFieldsAfterSectionEdit`).
  */
 data class SectionPicturesEdit(
     val document: InkDocument,
@@ -113,6 +131,8 @@ data class SectionPicturesEdit(
     val hidden: Set<String>,
     val changed: Boolean = true,
     val sectionId: String? = null,
+    val textBoxMoves: Map<String, Double> = emptyMap(),
+    val hiddenTextBoxes: Set<String> = emptySet(),
 )
 
 typealias SectionEdit = SectionPicturesEdit
@@ -122,6 +142,13 @@ typealias SectionEdit = SectionPicturesEdit
  * its `placement.y`. One paper width is the sheet width ([InkDocument.sourceWidth]).
  */
 data class SheetPictureSpan(val id: String, val top: Double, val bottom: Double)
+
+/**
+ * A text box (note text field) on a handwriting sheet as the section edit sees it: [id] is the field id, [top] and
+ * [bottom] its edges in paper widths from the sheet top (the field's `y * aspect`, see `sectionTextBoxSpans`), like a
+ * picture. One paper width is the sheet width. Boxes on a PDF page are never given.
+ */
+data class SheetTextBoxSpan(val id: String, val top: Double, val bottom: Double)
 
 // ── Reading and writing ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -184,8 +211,10 @@ fun readSectionTitle(value: String?): String = if (value == null) "" else clipSe
 fun typedSectionTitle(value: String): String = clipSectionTitle(value.replace(TITLE_CONTROL, ""))
 
 private val SECTION_KNOWN_FIELDS = setOf("id", "top", "bodyTop", "collapsed", "parentId", "left", "width", "title", "hidden")
-private val HIDDEN_KNOWN_FIELDS = setOf("widthPx", "heightPx", "strokes", "sections", "pictures")
+private val HIDDEN_KNOWN_FIELDS = setOf("widthPx", "heightPx", "strokes", "sections", "pictures", "textFields")
 private val PICTURE_ID = Regex("^[a-zA-Z0-9_-]{1,96}$")
+/** Desktop `readHiddenTextFields`: the ids `noteTextField.ts` allows. */
+private val TEXT_BOX_ID = Regex("^[a-zA-Z0-9._-]{1,96}$")
 
 /** JavaScript `Number(value)` for the values a section field can hold; a missing field is NaN. */
 private fun jsNumberOf(value: JsonValue?): Double = when (value) {
@@ -267,6 +296,7 @@ private fun readHidden(obj: JsonValue.Obj, ownerId: String, allowNested: Boolean
     // A subsection's own box has no parked bands (one level only); a stored `sections` there stays as an unknown field.
     val known = if (allowNested) HIDDEN_KNOWN_FIELDS else HIDDEN_KNOWN_FIELDS - "sections"
     val (pictures, rawPictures) = readHiddenPictures(obj["pictures"])
+    val (textPlaces, rawTextBoxes) = readHiddenPlaces(obj["textFields"], TEXT_BOX_ID)
     return HiddenSectionInk(
         widthPx = widthPx,
         heightPx = heightPx,
@@ -281,6 +311,8 @@ private fun readHidden(obj: JsonValue.Obj, ownerId: String, allowNested: Boolean
         pictures = pictures,
         rawSections = nested?.second.orEmpty().map { it.deepCopy() } + (if (allowNested) misplaced(obj["sections"]) else emptyList()),
         rawPictures = rawPictures + misplaced(obj["pictures"]),
+        textBoxes = textPlaces.map { (id, y, extra) -> HiddenSectionTextBox(id, y, extra) },
+        rawTextBoxes = rawTextBoxes + misplaced(obj["textFields"]),
     )
 }
 
@@ -293,24 +325,38 @@ private fun misplaced(value: JsonValue?): List<JsonValue> =
 
 /** Desktop `readHiddenPictures`; entries it would drop are returned second, to be kept verbatim while folded. */
 private fun readHiddenPictures(value: JsonValue?): Pair<List<HiddenSectionPicture>, List<JsonValue>> {
-    val items = (value as? JsonValue.Arr)?.items ?: return emptyList<HiddenSectionPicture>() to emptyList()
+    val (places, raw) = readHiddenPlaces(value, PICTURE_ID)
+    return places.map { (id, y, extra) -> HiddenSectionPicture(id, y, extra) } to raw
+}
+
+private data class HiddenPlace(val id: String, val y: Double, val extra: JsonValue.Obj?)
+
+/** Desktop `readHiddenPlaces` (pictures and text boxes); entries it would drop are returned second, to be kept verbatim. */
+private fun readHiddenPlaces(value: JsonValue?, idPattern: Regex): Pair<List<HiddenPlace>, List<JsonValue>> {
+    val items = (value as? JsonValue.Arr)?.items ?: return emptyList<HiddenPlace>() to emptyList()
     val seen = HashSet<String>()
-    val pictures = ArrayList<HiddenSectionPicture>()
+    val places = ArrayList<HiddenPlace>()
     val raw = ArrayList<JsonValue>()
     for (item in items) {
         val entry = item as? JsonValue.Obj
         val id = entry?.string("id")
         val y = entry?.get("y") as? JsonValue.Num
-        if (entry == null || id == null || !PICTURE_ID.matches(id) || id in seen || y == null || !y.value.isFinite()) {
+        if (entry == null || id == null || !idPattern.matches(id) || id in seen || y == null || !y.value.isFinite()) {
             raw += item.deepCopy()
             continue
         }
         seen += id
         val extra = entry.fields.filterKeys { it != "id" && it != "y" }.takeIf { it.isNotEmpty() }
             ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, v) -> v.deepCopy() })) }
-        pictures += HiddenSectionPicture(id, y.value.coerceIn(0.0, 1.0), extra)
+        places += HiddenPlace(id, y.value.coerceIn(0.0, 1.0), extra)
     }
-    return pictures to raw
+    return places to raw
+}
+
+private fun placeJson(id: String, y: Double, extra: JsonValue.Obj?): JsonValue.Obj = JsonValue.Obj().also { entry ->
+    entry.put("id", jsonString(id))
+    entry.put("y", jsonNumber(y))
+    extra?.fields?.forEach { (key, value) -> if (key != "id" && key != "y") entry.put(key, value.deepCopy()) }
 }
 
 /** Desktop `serializeOne`, then the fields this client does not know. */
@@ -336,13 +382,10 @@ private fun HiddenSectionInk.toJson(): JsonValue.Obj = JsonValue.Obj().also { ob
         obj.put("sections", JsonValue.Arr((sections.sortedBy { it.top }.map { it.toJson() } + rawSections.map { it.deepCopy() }).toMutableList()))
     }
     if (pictures.isNotEmpty() || rawPictures.isNotEmpty()) {
-        obj.put("pictures", JsonValue.Arr((pictures.map { picture ->
-            JsonValue.Obj().also { entry ->
-                entry.put("id", jsonString(picture.id))
-                entry.put("y", jsonNumber(picture.y))
-                picture.extra?.fields?.forEach { (key, value) -> if (key != "id" && key != "y") entry.put(key, value.deepCopy()) }
-            }
-        } + rawPictures.map { it.deepCopy() }).toMutableList()))
+        obj.put("pictures", JsonValue.Arr((pictures.map { placeJson(it.id, it.y, it.extra) } + rawPictures.map { it.deepCopy() }).toMutableList()))
+    }
+    if (textBoxes.isNotEmpty() || rawTextBoxes.isNotEmpty()) {
+        obj.put("textFields", JsonValue.Arr((textBoxes.map { placeJson(it.id, it.y, it.extra) } + rawTextBoxes.map { it.deepCopy() }).toMutableList()))
     }
     extra?.fields?.forEach { (key, value) -> if (key !in obj.fields) obj.put(key, value.deepCopy()) }
 }
@@ -373,7 +416,7 @@ fun sectionHasHandwrittenTitle(document: InkDocument, id: String): Boolean = sec
 /** Strokes folded away in a collapsed section, its parked subsections' folded strokes included (desktop badge count). */
 fun hiddenSectionStrokeCount(section: InkSection): Int {
     val hidden = section.hidden ?: return 0
-    return hidden.strokes.count { pictureIdOf(it) == null } + hidden.sections.sumOf { child -> child.hidden?.strokes?.count { pictureIdOf(it) == null } ?: 0 }
+    return hidden.strokes.count { placedIdOf(it) == null } + hidden.sections.sumOf { child -> child.hidden?.strokes?.count { placedIdOf(it) == null } ?: 0 }
 }
 
 /** One section as a UI shows it. [right] is the band's right edge (stored as `width`). */
@@ -426,6 +469,20 @@ fun hiddenSectionPictureIds(document: InkDocument): Set<String> {
     return ids
 }
 
+/** Ids of every text box folded away in these sections, nested subsections included. Desktop `hiddenSectionTextFieldIds`. */
+fun hiddenSectionTextBoxIds(document: InkDocument): Set<String> {
+    val ids = LinkedHashSet<String>()
+    fun walk(list: List<InkSection>) {
+        for (section in list) {
+            val hidden = section.hidden ?: continue
+            hidden.textBoxes.forEach { ids += it.id }
+            walk(hidden.sections)
+        }
+    }
+    walk(sectionsOf(document))
+    return ids
+}
+
 // ── Operations ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 private fun newSectionId() = "section-${UUID.randomUUID().toString().take(8)}"
@@ -439,15 +496,15 @@ fun sectionInsertNotice(before: InkDocument, after: InkDocument): String =
  * [SECTION_MIN_BODY_PX] against a header right below) and everything from [y] down moves by that. Unchanged when [y]
  * is inside a header. A section inserted through a body adopts the subsections below it. Desktop `insertSectionAt`.
  */
-fun insertSectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId()): SectionEdit =
-    SectionWork(document, pictures).run { finish(insert(y, id, nested = false)) }
+fun insertSectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(insert(y, id, nested = false)) }
 
 /**
  * A subsection header at [y]: only inside an open section's body (or a subsection's, then it becomes a sibling),
  * [SUBSECTION_HEADER_PX] tall, body kept at least [SUBSECTION_MIN_BODY_PX]. Desktop `insertSubsectionAt`.
  */
-fun insertSubsectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId()): SectionEdit =
-    SectionWork(document, pictures).run { finish(insert(y, id, nested = true)) }
+fun insertSubsectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(insert(y, id, nested = true)) }
 
 fun insertSection(document: InkDocument, y: Double): InkDocument = insertSectionWithPictures(document, y).document
 
@@ -458,8 +515,8 @@ fun insertSubsection(document: InkDocument, y: Double): InkDocument = insertSubs
  * it into the section and pulls everything below up; the page shrinks by the body. An expand reverses it; parked
  * subsections come back as they were (a collapsed one stays collapsed). Desktop `toggleSection`.
  */
-fun toggleSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(toggle(id)) }
+fun toggleSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(toggle(id)) }
 
 fun toggleSection(document: InkDocument, id: String): InkDocument = toggleSectionWithPictures(document, id).document
 
@@ -467,8 +524,8 @@ fun toggleSection(document: InkDocument, id: String): InkDocument = toggleSectio
  * Dissolves [id] and its subsections. The ink stays where it is; a collapsed band (or subsection) is expanded first
  * so nothing folded is lost. Desktop `removeSection`.
  */
-fun removeSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(remove(id)) }
+fun removeSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(remove(id)) }
 
 fun removeSection(document: InkDocument, id: String): InkDocument = removeSectionWithPictures(document, id).document
 
@@ -477,8 +534,8 @@ fun removeSection(document: InkDocument, id: String): InkDocument = removeSectio
  * removed (with their subsections). Collapsed ones are expanded first. Ink stays. Desktop `commitMerge`.
  * Unchanged when fewer than two usable bands are named.
  */
-fun mergeSectionsWithPictures(document: InkDocument, ids: List<String>, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(merge(ids)) }
+fun mergeSectionsWithPictures(document: InkDocument, ids: List<String>, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(merge(ids)) }
 
 fun mergeSections(document: InkDocument, ids: List<String>): InkDocument = mergeSectionsWithPictures(document, ids).document
 
@@ -492,8 +549,8 @@ fun planSectionMerge(document: InkDocument, ids: List<String>): SectionMergePlan
  * the page grows or shrinks. A shrink stops at the body's ink (and pictures) plus the write margin, or at
  * [SECTION_RESIZE_MIN_BODY_PX]. Desktop `resizeSectionBody` (keyboard Alt+arrows use ±48 px, Shift ±192 px).
  */
-fun resizeSectionBodyWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(shiftSection(id, deltaPx, header = false) != 0.0) }
+fun resizeSectionBodyWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(shiftSection(id, deltaPx, header = false) != 0.0) }
 
 /** A drag of the height bar: where it would end ([guideY], 0–1 of the sheet) and the px the drop applies. */
 data class SectionResizeTarget(val deltaPx: Double, val guideY: Double)
@@ -502,29 +559,29 @@ data class SectionResizeTarget(val deltaPx: Double, val guideY: Double)
  * The height bar dragged so the body ends at [endY] (0–1 of the sheet, the pointer minus where it grabbed the bar).
  * Desktop `beginBodyResizeDrag` → `targetFor`. Null when [id] has no header below it (no bar).
  */
-fun sectionBodyResizeTarget(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionResizeTarget? =
-    SectionWork(document, pictures).bodyResizeTarget(id, endY)
+fun sectionBodyResizeTarget(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionResizeTarget? =
+    SectionWork(document, pictures, textBoxes).bodyResizeTarget(id, endY)
 
 /** Drop of the height bar at [endY]: [sectionBodyResizeTarget], then [resizeSectionBodyWithPictures]. */
-fun resizeSectionBodyToWithPictures(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit {
-    val target = sectionBodyResizeTarget(document, id, endY, pictures)
-    if (target == null || target.deltaPx == 0.0) return SectionWork(document, pictures).finish(false)
-    return resizeSectionBodyWithPictures(document, id, target.deltaPx, pictures)
+fun resizeSectionBodyToWithPictures(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit {
+    val target = sectionBodyResizeTarget(document, id, endY, pictures, textBoxes)
+    if (target == null || target.deltaPx == 0.0) return SectionWork(document, pictures, textBoxes).finish(false)
+    return resizeSectionBodyWithPictures(document, id, target.deltaPx, pictures, textBoxes)
 }
 
 /**
  * Moves [id]'s header by [deltaPx]: up into the free room above it (stops at the ink and minimum body above), or down,
  * which adds room above. Everything from the header down moves with it. Desktop `raiseSection` (Alt+Up ±48/192 px).
  */
-fun moveSectionHeaderWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(shiftSection(id, deltaPx, header = true) != 0.0) }
+fun moveSectionHeaderWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(shiftSection(id, deltaPx, header = true) != 0.0) }
 
 /**
  * Moves [id] to [toIndex] among its siblings (0 is the top). Header, body ink, pictures and subsections travel
  * together; the page size does not change. Desktop `moveSectionTo` / `reorderSection` (Up/Down arrows ±1).
  */
-fun reorderSectionWithPictures(document: InkDocument, id: String, toIndex: Int, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(reorder(id, toIndex)) }
+fun reorderSectionWithPictures(document: InkDocument, id: String, toIndex: Int, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(reorder(id, toIndex)) }
 
 /** Where a dragged header lands: a sibling slot ([reorderTo]) or a move into the free room above ([raisePx]). */
 data class SectionDragTarget(
@@ -544,12 +601,12 @@ fun sectionDragTarget(document: InkDocument, id: String, pointerY: Double, topY:
     SectionWork(document, emptyList()).dragTarget(id, pointerY, topY)
 
 /** Drops a header drag: [sectionDragTarget], then the reorder or the raise. */
-fun dragSectionWithPictures(document: InkDocument, id: String, pointerY: Double, topY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit {
+fun dragSectionWithPictures(document: InkDocument, id: String, pointerY: Double, topY: Double, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit {
     val target = sectionDragTarget(document, id, pointerY, topY)
     return when {
-        target?.reorderTo != null -> reorderSectionWithPictures(document, id, target.reorderTo, pictures)
-        target?.raisePx != null -> moveSectionHeaderWithPictures(document, id, target.raisePx, pictures)
-        else -> SectionWork(document, pictures).finish(false)
+        target?.reorderTo != null -> reorderSectionWithPictures(document, id, target.reorderTo, pictures, textBoxes)
+        target?.raisePx != null -> moveSectionHeaderWithPictures(document, id, target.raisePx, pictures, textBoxes)
+        else -> SectionWork(document, pictures, textBoxes).finish(false)
     }
 }
 
@@ -557,8 +614,8 @@ fun dragSectionWithPictures(document: InkDocument, id: String, pointerY: Double,
  * After the pen stroke at [strokeIndex] (in [InkDocument.strokes]) lands in an open body with a header below, the body
  * grows so the pen keeps the write margin before that header. Desktop `ensureSectionRoom` (`planBodyRoom` + `growBodyRoom`).
  */
-fun growSectionRoomWithPictures(document: InkDocument, strokeIndex: Int, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
-    SectionWork(document, pictures).run { finish(bodyRoom(strokeIndex)) }
+fun growSectionRoomWithPictures(document: InkDocument, strokeIndex: Int, pictures: List<SheetPictureSpan> = emptyList(), textBoxes: List<SheetTextBoxSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures, textBoxes).run { finish(bodyRoom(strokeIndex)) }
 
 /**
  * Sets the band edges (0–1 of the sheet) from [id]'s band: [left] and/or [right] (the stored `width`); a missing side

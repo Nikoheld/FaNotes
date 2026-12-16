@@ -289,6 +289,75 @@ fun noteTextFieldsAfterOriginGrow(
     return if (changed) remapped else fields
 }
 
+/** Desktop `noteTextFieldTopPx`: sheet px from the sheet's top to a box's top edge, where a note sheet shows it. */
+fun noteTextFieldTopPx(field: NoteTextField, sourceWidth: Double, sourceHeight: Double): Double {
+    if (!(sourceWidth > 0.0) || !(sourceHeight > 0.0)) return 0.0
+    return noteTextFieldYOnSheet(field, sourceHeight / sourceWidth) * sourceHeight
+}
+
+/**
+ * The text boxes of a handwriting note as a section edit takes them (desktop `readSectionPictures`): top and bottom
+ * edge in paper widths (sheet widths from the top), for the `…WithPictures(…, textBoxes = …)` operations. [heightPx]
+ * is the height a box is drawn with, in sheet px; without it the desktop's stand-in height (font size × 1.5 + 8) is
+ * used. Boxes of a PDF side page are left out. Boxes folded away in a section may be given: the edit skips them.
+ */
+fun sectionTextBoxSpans(
+    fields: List<NoteTextField>,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    heightPx: (NoteTextField) -> Double? = { null },
+): List<ch.fasrv.fanotes.ink.SheetTextBoxSpan> {
+    if (!(sourceWidth > 0.0) || !(sourceHeight > 0.0)) return emptyList()
+    return fields.filter { !it.side }.map { field ->
+        val top = noteTextFieldTopPx(field, sourceWidth, sourceHeight)
+        val height = heightPx(field)?.takeIf { it.isFinite() && it > 0.0 } ?: (field.fontSize * 1.5 + 8.0)
+        ch.fasrv.fanotes.ink.SheetTextBoxSpan(field.id, top / sourceWidth, (top + height) / sourceWidth)
+    }
+}
+
+/**
+ * The boxes after a section edit (desktop `noteTextFieldsAfterSectionMoves`): every box in [moves] (top edge in paper
+ * widths, [ch.fasrv.fanotes.ink.SectionPicturesEdit.textBoxMoves]) takes that place on the sheet the edit left
+ * ([sourceWidth] × [sourceHeight], the edit's document). Only `y` changes, against the box's basis (`aspect`; a box
+ * without one gets the sheet's); a box below what its basis reaches gets a taller basis. The text and every other
+ * field stay. A box within half a sheet px of its place is left untouched. Returns [fields] itself when nothing moved.
+ */
+fun noteTextFieldsAfterSectionMoves(
+    fields: List<NoteTextField>,
+    moves: Map<String, Double>,
+    sourceWidth: Double,
+    sourceHeight: Double,
+): List<NoteTextField> {
+    if (!(sourceWidth > 0.0) || !(sourceHeight > 0.0) || moves.isEmpty()) return fields
+    var changed = false
+    val next = fields.map { field ->
+        val move = moves[field.id]
+        if (move == null || !move.isFinite() || field.side) return@map field
+        val px = max(0.0, move * sourceWidth)
+        if (kotlin.math.abs(px - noteTextFieldTopPx(field, sourceWidth, sourceHeight)) < 0.5) return@map field
+        var aspect = field.aspect ?: noteTextFieldSheetAspect(sourceWidth, sourceHeight)
+        val y: Double
+        if (aspect == null) {
+            y = min(1.0, px / sourceHeight)
+        } else {
+            var at = px / (aspect * sourceWidth)
+            if (at > 1.0) {
+                aspect = clampBasis(kotlin.math.ceil(px / sourceWidth * 1e6) / 1e6) ?: aspect
+                at = min(1.0, px / (aspect * sourceWidth))
+            }
+            y = at
+        }
+        if (kotlin.math.abs(y - field.y) < 1e-9 && aspect == field.aspect) return@map field
+        changed = true
+        field.copy(y = y, aspect = aspect)
+    }
+    return if (changed) next else fields
+}
+
+/** Desktop `clampAspect`. */
+private fun clampBasis(value: Double): Double? =
+    value.takeIf { it.isFinite() && it in 0.05..200.0 }?.let { Math.round(it * 1e6) / 1e6 }
+
 /** Sheet fractions for the field origin. Without frames the stored point is already on the sheet. */
 fun noteTextFieldOrigin(
     field: NoteTextField,

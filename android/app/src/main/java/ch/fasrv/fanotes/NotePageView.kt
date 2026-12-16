@@ -3560,6 +3560,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
             }
             return
         }
+        if (!ink.noteTextFieldShown(id)) {
+            // Its section was folded: the text typed so far is stored, then the editor closes with the hidden box.
+            dismissNoteTextField()
+            post { onNoteTextFieldClosed() }
+            return
+        }
         val live = if (openNoteFieldId == id) noteField.text?.toString() else null
         val rect = ink.noteTextFieldScreenRect(id, live) ?: return
         if (openNoteFieldId != id) {
@@ -3614,6 +3620,14 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     private fun dismissNoteTextField() {
         val open = openNoteFieldId != null || noteField.visibility == VISIBLE
+        // Whatever the field holds is stored before it goes away (the text watcher normally did that already).
+        openNoteFieldId?.let { id ->
+            val text = noteField.text?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
+            if (!writingNoteField && text != acceptedNoteText && ink.noteTextFields.any { it.id == id }) {
+                acceptedNoteText = text
+                onNoteTextFieldText(id, text)
+            }
+        }
         requestedNoteFieldId = null
         if (!open && ink.activeNoteTextFieldId == null) return
         suppressNoteClose = true
