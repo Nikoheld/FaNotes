@@ -613,8 +613,11 @@ export const keepSectionEdgesOnPage = <S extends SectionStroke>(
     for (const section of list) {
       const left = Number.isFinite(section.left) ? section.left : 0
       const right = Number.isFinite(section.width) ? section.width : 1
-      const nextLeft = remap(left)
-      const nextRight = remap(right)
+      // A narrow band can end up under the minimum span of a wider sheet: the left edge stays on its ink and the
+      // right edge is pushed out to the minimum, which is what a reload of the saved edges would show anyway.
+      const fitted = fitSectionRight(Math.max(0, remap(left)), remap(right))
+      const nextLeft = fitted.left
+      const nextRight = fitted.width
       if (Math.abs(nextLeft - left) > 1e-9 || Math.abs(nextRight - right) > 1e-9) moved = true
       section.left = nextLeft
       section.width = nextRight

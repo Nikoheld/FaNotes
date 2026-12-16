@@ -828,6 +828,14 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   const rescaled = [band(0.2, 0.7)]
   keepSectionEdgesOnPage(rescaled, { prev: 900 / 1153, next: 1, pad: 0 })
   assert.ok(Math.abs(rescaled[0].left * 1153 - 180) < 1e-6 && Math.abs(rescaled[0].width * 1153 - 630) < 1e-6, 'a rescale keeps both edges on their paper pixel')
+  // The stored rule stays: right edge 0.28–1 and left ≤ right − 0.28 of the sheet. A band at the minimum span keeps
+  // its left edge on the ink and its right edge moves out to the minimum of the wider sheet.
+  const narrow = [band(0.3, 0.58)]
+  keepSectionEdgesOnPage(narrow, { prev: 900 / 1153, next: 1, pad: 0 })
+  assert.ok(Math.abs(narrow[0].left * 1153 - 270) < 1e-6, 'a narrow band keeps its left edge on its paper pixel')
+  assert.ok(Math.abs(narrow[0].width - narrow[0].left - 0.28) < 1e-9, 'and the minimum span of the sheet')
+  const reread = deserializeSections(serializeSections(narrow), () => [])[0]
+  assert.ok(Math.abs(reread.left - narrow[0].left) < 1e-9 && Math.abs(reread.width - narrow[0].width) < 1e-9, 'a reload reads the same edges back')
 }
 
 // ── Pictures folded away in a section keep their place in the saved section ──
