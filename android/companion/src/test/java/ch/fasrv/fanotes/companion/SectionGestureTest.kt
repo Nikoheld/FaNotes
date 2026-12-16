@@ -101,7 +101,7 @@ class SectionGestureTest {
     @Test
     fun menuAndMergePicksReportTheirTaps() {
         val (view, session, host) = setup()
-        val menu = geometry(view, "b").menu
+        val menu = geometry(view, "b").menu!!
         tap(view, menu.centerX, menu.centerY, MotionEvent.TOOL_TYPE_STYLUS)
         assertEquals(listOf("b"), host!!.menus)
         view.sectionMergePicking = true
@@ -180,7 +180,7 @@ class SectionGestureTest {
     @Test
     fun theGripDropsTheHeaderWhereTheFingerLifts() {
         val (view, _, host) = setup()
-        val grip = geometry(view, "b").grip
+        val grip = geometry(view, "b").grip!!
         drag(view, grip.centerX to grip.centerY, grip.centerX to 200f)
         val (id, pointerY, topY) = host!!.dragged.single()
         assertEquals("b", id)
@@ -277,10 +277,11 @@ class SectionGestureTest {
     @Test
     fun aPenStrokeBesideTheHeightBarDrawsInkAndATouchOnTheBarDoesNot() {
         val (view, session, host) = setup()
-        val bar = geometry(view, "a").heightBar!!
+        val g = geometry(view, "a")
+        val bar = g.heightBar!!
         val d = view.resources.displayMetrics.density
-        // The bar is 48 x 16 dp: 12 dp above its centre is outside it.
-        assertEquals(16f * d, bar.bottom - bar.top, 0.01f)
+        // The bar is 48 x 16 dp (times the header's size unit): 12 dp above its centre is outside it.
+        assertEquals(16f * d * g.unit, bar.bottom - bar.top, 0.01f)
         val y = bar.centerY - 12f * d
         val script = script()
         view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, bar.centerX, y, pen))
@@ -294,7 +295,7 @@ class SectionGestureTest {
     fun aNavigatingFingerQuicklyDraggingTheGripPansInsteadOfDraggingTheSection() {
         val (view, session, host) = setup()
         penTap(view)
-        val grip = geometry(view, "b").grip
+        val grip = geometry(view, "b").grip!!
         val top = view.pageTop
         val strokes = session.document.strokes.size
         drag(view, grip.centerX to grip.centerY, grip.centerX to grip.centerY - 60f)
@@ -307,7 +308,7 @@ class SectionGestureTest {
     fun aNavigatingFingerHoldingTheGripFirstDragsTheSection() {
         val (view, _, host) = setup()
         penTap(view)
-        val grip = geometry(view, "b").grip
+        val grip = geometry(view, "b").grip!!
         val script = script()
         view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, grip.centerX, grip.centerY))
         script.time += 400
@@ -332,7 +333,7 @@ class SectionGestureTest {
     @Test
     fun aPenGestureIgnoresAPalmThatLandsBesideIt() {
         val (view, _, host) = setup()
-        val grip = geometry(view, "b").grip
+        val grip = geometry(view, "b").grip!!
         val script = script()
         fun event(action: Int, ys: FloatArray, xs: FloatArray, tools: IntArray): MotionEvent {
             val props = Array(xs.size) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = tools[i] } }

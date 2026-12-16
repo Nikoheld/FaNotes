@@ -4,7 +4,6 @@ import ch.fasrv.fanotes.ink.SUBSECTION_WIDTH_MIN
 import ch.fasrv.fanotes.ink.clampSectionLeft
 import ch.fasrv.fanotes.ink.clampSectionWidth
 import kotlin.math.max
-import kotlin.math.min
 
 /** A screen rectangle in view px. Plain floats so the geometry runs in unit tests without Android. */
 data class SectionBox(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -56,7 +55,10 @@ sealed interface SectionChromeHit {
 /** A finger that only navigates must rest this long on a height bar, grip or width edge before it drags; moving sooner pans. */
 const val SECTION_HOLD_MS = 300L
 
-/** Fixed sizes of the chrome in dp; they do not scale with the zoom. */
+/**
+ * Sizes of the chrome in dp at full size. A header shorter on screen than [FULL_HEADER] shrinks its chrome with it, so
+ * the chrome of one band never reaches into the next one; below [COMPACT_BELOW] only the arrow is left.
+ */
 object SectionDp {
     const val ARROW = 32f
     const val ARROW_INSET = 6f
@@ -77,9 +79,15 @@ object SectionDp {
     const val EDGE_PILL_H = 32f
     /** Hits under 44 dp are padded to this. */
     const val MIN_HIT = 40f
+    /** A header at least this tall on screen shows the chrome at full size. */
+    const val FULL_HEADER = 40f
+    /** A header shorter than this on screen is compact: the arrow only; a tap on the rest of it opens the menu. */
+    const val COMPACT_BELOW = 20f
+    /** The arrow's tap zone in a compact header, from the band's left edge. */
+    const val COMPACT_ARROW_ZONE = 44f
 }
 
-/** Where every part of one band's chrome sits on screen. A part that does not apply is null. */
+/** Where every part of one band's chrome sits on screen. A part that does not apply (or has no room) is null. */
 class SectionChrome(
     val band: SectionBand,
     /** The header on screen (band width, header height). */
@@ -87,14 +95,18 @@ class SectionChrome(
     /** Screen y of the body's bottom edge; the header's bottom for a collapsed band. */
     val bodyEndY: Float,
     val arrow: SectionBox,
-    val grip: SectionBox,
-    val menu: SectionBox,
+    val grip: SectionBox?,
+    val menu: SectionBox?,
     val pick: SectionBox?,
     val title: SectionBox?,
-    /** The height bar's hit box; null when the band is collapsed or nothing follows its body. */
+    /** The height bar's hit box; null when the band is collapsed, nothing follows its body or the header is compact. */
     val heightBar: SectionBox?,
-    val leftEdge: SectionBox,
-    val rightEdge: SectionBox,
+    val leftEdge: SectionBox?,
+    val rightEdge: SectionBox?,
+    /** Chrome size relative to full size (0-1): the header's screen height over [SectionDp.FULL_HEADER]. */
+    val unit: Float,
+    /** The header is too short for more than the arrow (see [SectionDp.COMPACT_BELOW]). */
+    val compact: Boolean,
 )
 
 fun sectionChrome(band: SectionBand, view: SectionView, mergePicking: Boolean = false): SectionChrome {
@@ -104,26 +116,29 @@ fun sectionChrome(band: SectionBand, view: SectionView, mergePicking: Boolean = 
     val top = view.screenY(band.top)
     val bodyTop = view.screenY(band.bodyTop)
     val header = SectionBox(left, top, right, bodyTop)
+    val unit = (header.height / (SectionDp.FULL_HEADER * d)).coerceIn(0f, 1f)
+    val compact = header.height < SectionDp.COMPACT_BELOW * d
+    // Every size below is d * unit: the chrome is never taller than the header, so neighbouring bands never overlap.
+    val u = d * unit
     val cy = header.centerY
-    fun square(x: Float, size: Float) = SectionBox(x, cy - size * d / 2f, x + size * d, cy + size * d / 2f)
-    val arrow = square(left + SectionDp.ARROW_INSET * d, SectionDp.ARROW)
-    val grip = square(arrow.right + SectionDp.GRIP_GAP * d, SectionDp.GRIP)
-    val menu = square(right - (SectionDp.MENU_INSET + SectionDp.MENU) * d, SectionDp.MENU)
-    val pick = if (mergePicking) square(right - SectionDp.PICK_FROM_RIGHT * d - SectionDp.PICK * d, SectionDp.PICK) else null
-    val titleLeft = grip.right + SectionDp.TITLE_GAP * d
-    val titleRight = (pick?.left ?: menu.left) - SectionDp.TITLE_GAP * d
+    fun square(x: Float, size: Float) = SectionBox(x, cy - size * u / 2f, x + size * u, cy + size * u / 2f)
+    val arrow = square(left + SectionDp.ARROW_INSET * u, SectionDp.ARROW)
+    val grip = if (compact) null else square(arrow.right + SectionDp.GRIP_GAP * u, SectionDp.GRIP)
+    val menu = if (compact) null else square(right - (SectionDp.MENU_INSET + SectionDp.MENU) * u, SectionDp.MENU)
+    val pick = if (mergePicking) square(right - SectionDp.PICK_FROM_RIGHT * u - SectionDp.PICK * u, SectionDp.PICK) else null
+    val titleLeft = (grip ?: arrow).right + SectionDp.TITLE_GAP * u
+    val titleRight = (pick?.left ?: menu?.left ?: right) - SectionDp.TITLE_GAP * u
     val title = if (titleRight > titleLeft) SectionBox(titleLeft, top, titleRight, bodyTop) else null
     val endY = if (band.collapsed) bodyTop else view.screenY(band.bodyEnd)
-    // A bar needs an open body with a header below it (core's height bar).
-    val resizable = !band.collapsed && band.resizable
+    // A bar needs an open body with a header below it (core's height bar) and a header tall enough to work with.
+    val resizable = !band.collapsed && band.resizable && !compact
     val centre = (left + right) / 2f
-    val heightBar = if (resizable) SectionBox(centre - SectionDp.HEIGHT_W * d / 2f, endY - SectionDp.HEIGHT_H * d / 2f, centre + SectionDp.HEIGHT_W * d / 2f, endY + SectionDp.HEIGHT_H * d / 2f) else null
+    val heightBar = if (resizable) SectionBox(centre - SectionDp.HEIGHT_W * u / 2f, endY - SectionDp.HEIGHT_H * u / 2f, centre + SectionDp.HEIGHT_W * u / 2f, endY + SectionDp.HEIGHT_H * u / 2f) else null
     // The edge strips sit on the header (as the desktop's handles do), so ink beside a body is never taken by them.
-    val half = SectionDp.EDGE_HIT * d / 2f
-    val stripTop = min(top, cy - SectionDp.EDGE_PILL_H * d / 2f)
-    val stripBottom = max(bodyTop, cy + SectionDp.EDGE_PILL_H * d / 2f)
-    return SectionChrome(band, header, endY, arrow, grip, menu, pick, title, heightBar,
-        SectionBox(left - half, stripTop, left + half, stripBottom), SectionBox(right - half, stripTop, right + half, stripBottom))
+    val half = SectionDp.EDGE_HIT * u / 2f
+    val leftEdge = if (compact) null else SectionBox(left - half, top, left + half, bodyTop)
+    val rightEdge = if (compact) null else SectionBox(right - half, top, right + half, bodyTop)
+    return SectionChrome(band, header, endY, arrow, grip, menu, pick, title, heightBar, leftEdge, rightEdge, unit, compact)
 }
 
 /** Bands that have any part on screen: the header, or the height bar at the body's end. */
@@ -143,24 +158,36 @@ fun visibleSectionGeometries(bands: List<SectionBand>, view: SectionView, mergeP
 /**
  * The chrome under a touch at ([x], [y]) view px, or null. Order: pick, arrow, grip, menu, height bar, width edges,
  * title. While [mergePicking] a tap anywhere on a header picks it. While [placing] nothing is hit (the tap places).
- * Taps are padded to 40 dp (kept inside their header); drags use their visible size. Where boxes meet, the earlier kind wins.
+ * Taps are padded to 40 dp (kept inside their header); drags use their visible size. Where boxes meet, the earlier kind
+ * wins. A compact header: its left [SectionDp.COMPACT_ARROW_ZONE] is the arrow, the rest opens the menu.
  */
 fun hitSection(bands: List<SectionBand>, x: Float, y: Float, view: SectionView, mergePicking: Boolean = false, placing: Boolean = false): SectionChromeHit? {
     if (placing || bands.isEmpty()) return null
     val geos = visibleSectionGeometries(bands, view, mergePicking)
     val min = SectionDp.MIN_HIT * view.density
+    val zone = SectionDp.COMPACT_ARROW_ZONE * view.density
     // Taps (arrow, menu, pick, title) get a 40 dp pad but never reach out of their header; drags (height bar, grip,
     // width edges) keep their visible size so ink and pans beside them are not taken.
     fun first(box: (SectionChrome) -> SectionBox?, make: (String) -> SectionChromeHit, padded: Boolean): SectionChromeHit? {
         for (geo in geos) {
             val raw = box(geo) ?: continue
-            val hit = if (padded) raw.paddedTo(min).let { it.copy(top = maxOf(it.top, geo.header.top), bottom = minOf(it.bottom, geo.header.bottom)) } else raw
+            // A padded tap stays inside its header and leaves the width edges' strips to the edges.
+            val inLeft = geo.header.left + (geo.leftEdge?.width ?: 0f) / 2f
+            val inRight = geo.header.right - (geo.rightEdge?.width ?: 0f) / 2f
+            val hit = if (padded) raw.paddedTo(min).let {
+                it.copy(left = maxOf(it.left, minOf(inLeft, raw.left)), right = minOf(it.right, maxOf(inRight, raw.right)),
+                    top = maxOf(it.top, geo.header.top), bottom = minOf(it.bottom, geo.header.bottom))
+            } else raw
             if (hit.contains(x, y)) return make(geo.band.id)
         }
         return null
     }
+    fun compactArrow(geo: SectionChrome): SectionBox? =
+        if (!geo.compact) null else geo.header.copy(right = minOf(geo.header.right, geo.header.left + zone))
     return first({ it.pick }, SectionChromeHit::Pick, true)
         ?: first({ it.arrow }, SectionChromeHit::Arrow, true)
+        ?: first(::compactArrow, SectionChromeHit::Arrow, false)
+        ?: (if (mergePicking) null else first({ if (it.compact) it.header else null }, SectionChromeHit::Menu, false))
         ?: first({ it.grip }, SectionChromeHit::Grip, false)
         ?: first({ it.menu }, SectionChromeHit::Menu, true)
         ?: first({ it.heightBar }, SectionChromeHit::HeightBar, false)
