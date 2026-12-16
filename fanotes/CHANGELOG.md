@@ -1,5 +1,13 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.3
+
+- Sections keep the same width on every window, display scale and zoom (#2050)
+- Kanti+: handwriting sections like the desktop (#2052)
+- Android no longer drops section titles, widths and subsections when a note grows or a section changes, draws narrowed sections like the desktop, and can insert a section from the More menu. (#2051)
+- Rotate handle and compass: "Snap while turning" setting, default 1° (#2049)
+- Kanti+: the phone reads Schulnetz itself at most every 6 hours while the server's copy is fresh (#2048)
+
 ## 2026.12.2-beta.2
 
 - Opening and updating a large handwritten note from another device no longer freezes the app for half a second per change. (#2045)
