@@ -47,7 +47,8 @@ class ConnectionSecrets(private val context: Context, private val slot: String) 
     }
 
     private fun key(): SecretKey {
-        testKey?.let { return it() }
+        // Debug builds only (the unit tests); a release build always uses the keystore.
+        if (BuildConfig.DEBUG) testKey?.let { return it() }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -62,7 +63,7 @@ class ConnectionSecrets(private val context: Context, private val slot: String) 
 
     internal companion object {
         private const val ALIAS = "kanti-connection-secrets"
-        /** Tests only (Robolectric has no Android keystore): the key, or a throw for a keystore that refuses. */
+        /** Tests only (Robolectric has no Android keystore): the key, or a throw for a keystore that refuses. Ignored in release builds. */
         @Volatile internal var testKey: (() -> SecretKey)? = null
     }
 }
