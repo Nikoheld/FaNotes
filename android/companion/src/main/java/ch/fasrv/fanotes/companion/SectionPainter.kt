@@ -24,10 +24,15 @@ class SectionMergeShow(val picks: List<String>, val keeperId: String?, val remov
 /**
  * Draws handwriting sections (desktop `lw-ink-section*`, DrawingBoard.tsx): header bands, typed titles and the
  * collapsed look in sheet space, and the touch chrome (arrow, grip, menu, edges, height bar, merge checks) in screen
- * space with fixed dp sizes. The editor and the read view share it; the reader draws no chrome but a static chevron.
+ * space in dp, shrunk with a header that is short on screen (see [SectionChrome.unit]). The editor and the read view share it; the reader draws no chrome but a static chevron.
  * Not thread-safe: one drawing thread per instance (the read view makes one per painter).
  */
 class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
+    companion object {
+        /** A pill whose text would be smaller than this on screen is left out. */
+        const val PILL_TEXT_MIN_DP = 7f
+    }
+
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
@@ -157,6 +162,9 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
         return rect.left
     }
 
+    /** The shortest pill text: the folded stroke count alone, or "" when nothing is folded away. */
+    private fun shortPill(band: SectionBand): String = if (band.hiddenStrokes > 0) band.hiddenStrokes.toString() else ""
+
     /** The pill text of [band]: "Eingeklappt" and, when ink is folded away, "N Striche". */
     fun pillLabel(band: SectionBand): String {
         checkLanguage()
@@ -172,6 +180,24 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
 
     // ---- editor: titles in sheet space, chrome in screen space ----------------------------------------------------
 
+    /**
+     * The collapsed pill that fits [geo]'s title room: the full text, else the count alone, else none (""). Its text is
+     * at least [PILL_TEXT_MIN_DP] tall; a header too short for that shows no pill.
+     */
+    fun fittedPill(geo: SectionChrome, view: SectionView): String {
+        val band = geo.band
+        val box = geo.title ?: return ""
+        if (!band.collapsed) return ""
+        val unit = view.density * geo.unit
+        if (12f * unit < PILL_TEXT_MIN_DP * view.density) return ""
+        // The pill may take at most two thirds of the room, so a title keeps some.
+        val room = box.width * 2f / 3f
+        val full = pillLabel(band)
+        if (pillWidth(full, unit) <= room) return full
+        val short = shortPill(band)
+        return if (short.isNotEmpty() && pillWidth(short, unit) <= room) short else ""
+    }
+
     /** Titles of the visible bands in sheet space; [canvas] is scaled by the view's scale. */
     fun drawTitles(canvas: Canvas, geos: List<SectionChrome>, view: SectionView) {
         checkLanguage()
@@ -179,7 +205,8 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
             val box = geo.title ?: continue
             val band = geo.band
             var right = box.right
-            if (band.collapsed) right = min(right, box.right - pillWidth(pillLabel(band), view.density) - SectionDp.TITLE_GAP * view.density)
+            val pill = fittedPill(geo, view)
+            if (pill.isNotEmpty()) right = min(right, box.right - pillWidth(pill, view.density * geo.unit) - SectionDp.TITLE_GAP * view.density * geo.unit)
             val placeholder = label(R.string.section_title_hint)
             drawTitle(canvas, band, view.sheetX(box.left).toFloat(), view.sheetX(right).toFloat(), placeholder)
         }
@@ -188,15 +215,14 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     /** The chrome of the visible bands in screen space (canvas unscaled). */
     fun drawChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView, merge: SectionMergeShow?) {
         checkLanguage()
-        val d = view.density
         for (geo in geos) {
             val band = geo.band
-            if (band.collapsed) {
-                val right = (geo.pick?.left ?: geo.menu.left) - 6f * d
-                drawPill(canvas, pillLabel(band), right, geo.header.centerY, d)
-            }
-            drawEdge(canvas, geo.leftEdge.centerX + 3.5f * d, geo.header.centerY, d)
-            drawEdge(canvas, geo.rightEdge.centerX - 3.5f * d, geo.header.centerY, d)
+            // Every size follows the header: d * unit (unit 1 for a header that is tall enough on screen).
+            val d = view.density * geo.unit
+            val pill = fittedPill(geo, view)
+            if (pill.isNotEmpty()) drawPill(canvas, pill, geo.title!!.right, geo.header.centerY, d)
+            geo.leftEdge?.let { drawEdge(canvas, it.centerX + 3.5f * d, geo.header.centerY, d) }
+            geo.rightEdge?.let { drawEdge(canvas, it.centerX - 3.5f * d, geo.header.centerY, d) }
             geo.heightBar?.let { bar ->
                 rect.set(bar.centerX - SectionDp.HEIGHT_PILL_W * d / 2f, bar.centerY - 6f * d - SectionDp.HEIGHT_PILL_H * d / 2f,
                     bar.centerX + SectionDp.HEIGHT_PILL_W * d / 2f, bar.centerY - 6f * d + SectionDp.HEIGHT_PILL_H * d / 2f)
@@ -204,8 +230,8 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
                 canvas.drawRoundRect(rect, 2f * d, 2f * d, fill)
             }
             drawArrow(canvas, geo.arrow, !band.collapsed, d)
-            drawGrip(canvas, geo.grip, d)
-            drawMenu(canvas, geo.menu, d)
+            geo.grip?.let { drawGrip(canvas, it, d) }
+            geo.menu?.let { drawMenu(canvas, it, d) }
             geo.pick?.let { drawCheck(canvas, it, merge?.picks?.contains(band.id) == true, band.id == merge?.keeperId, d) }
         }
     }
@@ -319,8 +345,11 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
             val cy = ((band.top + band.bodyTop) / 2.0).toFloat()
             var right = r - 14f
             if (band.collapsed) {
-                val label = pillLabel(band)
-                right = drawPill(canvas, label, right, cy, 1.25f) - 10f
+                // The pill only where it fits right of the chevron, as in the editor: full, else the count, else none.
+                val room = (right - (l + 40f)) * 2f / 3f
+                val label = pillLabel(band).takeIf { pillWidth(it, 1.25f) <= room }
+                    ?: shortPill(band).takeIf { it.isNotEmpty() && pillWidth(it, 1.25f) <= room }
+                if (label != null) right = drawPill(canvas, label, right, cy, 1.25f) - 10f
             }
             val s = 6f
             path.reset()
