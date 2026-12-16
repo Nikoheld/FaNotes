@@ -52,6 +52,55 @@ export const sameNoteTextFieldContent = (left, right) => (
   && sameNoteTextFieldForm(left.form, right.form)
 )
 
+/**
+ * The parts of a box that different edits change on their own. A section edit on a handwriting sheet moves the place
+ * of every box below it while another window or device may be typing into one of them; a restyle and typing are just
+ * as independent. A merge takes each part from the side that changed it, so a move never takes back typed text and
+ * typed text never takes back a move. Only when both sides changed the same part does the newer edit win that part.
+ * The place is one part on purpose: `y` is measured against `aspect`, and a drag sets x and y (and maybe the page)
+ * together, so they always come from one edit.
+ */
+const NOTE_TEXT_FIELD_PARTS = [
+  {
+    keys: ['page', 'side', 'x', 'y', 'aspect', 'width', 'form'],
+    same: (left, right) => (
+      left.page === right.page
+      && Boolean(left.side) === Boolean(right.side)
+      && left.x === right.x
+      && left.y === right.y
+      && (left.aspect ?? null) === (right.aspect ?? null)
+      && left.width === right.width
+      && sameNoteTextFieldForm(left.form, right.form)
+    ),
+  },
+  { keys: ['text'], same: (left, right) => left.text === right.text },
+  { keys: ['fontSize'], same: (left, right) => left.fontSize === right.fontSize },
+  { keys: ['color'], same: (left, right) => (left.color ?? null) === (right.color ?? null) },
+  { keys: ['bold'], same: (left, right) => Boolean(left.bold) === Boolean(right.bold) },
+]
+
+/**
+ * Three-way merge of one box both sides changed since `base`, part by part (see NOTE_TEXT_FIELD_PARTS). A part only
+ * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`). The
+ * result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
+ */
+export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
+  const localNewer = stamp(local) >= stamp(remote)
+  const out = { ...(localNewer ? local : remote) }
+  for (const part of NOTE_TEXT_FIELD_PARTS) {
+    const localChanged = !part.same(local, base)
+    const remoteChanged = !part.same(remote, base)
+    const source = localChanged && remoteChanged ? (localNewer ? local : remote) : localChanged ? local : remote
+    for (const key of part.keys) {
+      if (source[key] === undefined) delete out[key]
+      else out[key] = source[key]
+    }
+  }
+  const updatedAt = Math.max(stamp(local), stamp(remote))
+  if (updatedAt > 0) out.updatedAt = updatedAt
+  return out
+}
+
 export const noteTextFieldsEqual = (left, right) => (
   left.length === right.length
   && left.every((box, index) => (
@@ -74,12 +123,15 @@ export const persistableNoteTextFields = (local, base) => {
 /**
  * What this window changed relative to the disk state it last saw (`base`).
  * Only changed boxes are sent: an untouched stale copy must never overwrite
- * an edit another window made in the meantime.
+ * an edit another window made in the meantime. `bases` holds the copy each
+ * changed box was edited from, so the receiver can tell which parts of it
+ * this window changed (a section move changes only the place, not the text).
  */
 export const diffNoteTextFields = (base, local, now) => {
   const baseById = byId(base)
   const localIds = new Set()
   const upserts = []
+  const bases = []
   for (const box of local) {
     localIds.add(box.id)
     const before = baseById.get(box.id)
@@ -87,13 +139,14 @@ export const diffNoteTextFields = (base, local, now) => {
     // A change always carries a stamp newer than the copy it replaces.
     const updatedAt = stampOf(box) > stampOf(before) ? box.updatedAt : Math.max(now, stampOf(before) + 1)
     upserts.push({ ...box, updatedAt })
+    if (before) bases.push(before)
   }
   const deletes = []
   for (const before of base ?? []) {
     if (localIds.has(before.id)) continue
     deletes.push({ id: before.id, deletedAt: Math.max(now, stampOf(before) + 1) })
   }
-  return { upserts, deletes }
+  return bases.length ? { upserts, deletes, bases } : { upserts, deletes }
 }
 
 /**
@@ -101,12 +154,17 @@ export const diffNoteTextFields = (base, local, now) => {
  * the per-file write queue). Per box the newer edit wins; a delete and an edit
  * of the same box are compared by time, so typed text is never lost to an older
  * delete and a delete is never undone by an older edit. At the very same
- * millisecond the box stays.
+ * millisecond the box stays. When the window sent the copy it edited from
+ * (`ops.bases`) and the disk changed that box too, both edits are kept part by
+ * part (combineNoteTextFields): a section move in one window and typing in
+ * another both survive, whichever is newer. Ops without a base (older builds,
+ * a new box) keep the whole-box rule.
  *
  * @returns {{ fields: object[], tombstones: object[] }}
  */
 export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
   const fields = byId(current)
+  const bases = byId(ops?.bases)
   const dead = new Map((tombstones ?? []).map((entry) => [entry.id, entry.deletedAt]))
   // Stamps from a clock far ahead count as "a little ahead", on both sides of every comparison:
   // a box (or tombstone) written by such a device must not become impossible to edit here.
@@ -115,6 +173,13 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
   for (const raw of ops?.upserts ?? []) {
     const updatedAt = seen(stampOf(raw) || now)
     const existing = fields.get(raw.id)
+    const before = bases.get(raw.id)
+    if (existing && before && !sameNoteTextFieldContent(existing, before)) {
+      // The disk copy changed since this window read it: keep what each side changed.
+      fields.set(raw.id, combineNoteTextFields(before, { ...raw, updatedAt }, existing, (box) => seen(stampOf(box))))
+      dead.delete(raw.id)
+      continue
+    }
     if (existing && seen(stampOf(existing)) > updatedAt) continue
     const deletedAt = dead.get(raw.id)
     if (deletedAt !== undefined && updatedAt < seen(deletedAt)) continue
@@ -140,7 +205,9 @@ const pickBox = (base, local, remote) => {
   if (sameNoteTextFieldContent(local, remote)) return remote
   if (base && sameNoteTextFieldContent(local, base)) return remote
   if (base && sameNoteTextFieldContent(remote, base)) return local
-  // Both sides changed it (or nothing is known about the common state): the newer edit wins, a tie stays local.
+  // Both sides changed it: each keeps what it changed (a move here, typing there); a part both changed goes to the newer edit.
+  if (base) return combineNoteTextFields(base, local, remote)
+  // Nothing is known about the common state: the newer edit wins, a tie stays local.
   return stampOf(remote) > stampOf(local) ? remote : local
 }
 

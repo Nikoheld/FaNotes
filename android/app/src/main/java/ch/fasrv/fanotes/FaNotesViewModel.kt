@@ -2145,6 +2145,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         remapPath(note.path, path, next)?.let { moved -> open.value = note.copy(path = moved, title = ch.fasrv.fanotes.vault.titleOf(moved)) }
                     }
                     noteTextFieldBase = noteTextFieldBase?.let { (base, fields) -> (remapPath(base, path, next) ?: base) to fields }
+                    splitTextFieldBase = splitTextFieldBase?.let { (base, fields) -> (remapPath(base, path, next) ?: base) to fields }
                     splitNote?.let { note ->
                         remapPath(note.path, path, next)?.let { moved ->
                             splitNote = note.copy(path = moved, title = ch.fasrv.fanotes.vault.titleOf(moved))
@@ -2415,12 +2416,28 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         withContext(kotlinx.coroutines.NonCancellable) {
             splitSaveMutex.withLock {
                 val current = splitNote?.takeIf { it.path == note.path } ?: note
+                // The boxes as last read or saved: a fold moved some in the payload, and the disk may hold newer typing.
+                val base = splitTextFieldBase?.takeIf { it.first == current.path }?.second
                 try {
                     val saved = withContext(Dispatchers.IO) {
-                        graph.store.save(current.copy(markdown = text), document, text, guardDisk = true)
+                        graph.store.save(current.copy(markdown = text), document, text, textFieldBase = base, guardDisk = true)
                     }
                     // The split may have been closed or switched to another note while the file was written.
-                    if (splitNote?.path == note.path) splitNote = saved
+                    val live = splitNote
+                    if (live?.path == note.path) {
+                        splitTextFieldBase = saved.path to ch.fasrv.fanotes.desk.parseNoteTextFields(saved.payload.array("textFields"))
+                        // A fold during the write moved boxes after this save read them: those places stay for the next save.
+                        splitNote = if (live.payload === current.payload) saved else saved.copy(
+                            payload = ch.fasrv.fanotes.desk.writeNoteTextFields(
+                                saved.payload,
+                                ch.fasrv.fanotes.desk.mergeNoteTextFields(
+                                    ch.fasrv.fanotes.desk.parseNoteTextFields(current.payload.array("textFields")),
+                                    ch.fasrv.fanotes.desk.parseNoteTextFields(live.payload.array("textFields")),
+                                    ch.fasrv.fanotes.desk.parseNoteTextFields(saved.payload.array("textFields")),
+                                ),
+                            ),
+                        )
+                    }
                 } catch (error: ch.fasrv.fanotes.vault.NoteChangedOnDiskException) {
                     message.value = "„${note.title}“ wurde inzwischen anderswo geändert. Deine Version liegt in „${error.conflictPath.substringAfterLast('/')}“."
                     refreshTree()
@@ -2940,7 +2957,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             marks.undo(readPdfMarks(markdown.value), session.changeCount)?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
             return
         }
-        if (session.undo()) noteChanged()
+        val stamp = session.undoStamp
+        if (session.undo()) {
+            // An undone section edit (insert, fold, unfold) puts the text boxes it moved back as well.
+            sectionBoxHistory().undo(stamp)?.let(::restoreTextBoxPlaces)
+            noteChanged()
+        }
     }
 
     fun redo() {
@@ -2954,7 +2976,59 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             marks.redo(readPdfMarks(markdown.value))?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
             return
         }
-        if (session.redo()) noteChanged()
+        if (session.redo()) {
+            sectionBoxHistory().redo(session.undoStamp)?.let(::restoreTextBoxPlaces)
+            noteChanged()
+        }
+    }
+
+    /** Undo in the split pane: its ink, and the places of the text boxes a section edit there moved. */
+    fun undoSplit() {
+        if (!splitSession.canUndo) return
+        val stamp = splitSession.undoStamp
+        if (!splitSession.undo()) return
+        splitSectionBoxHistory().undo(stamp)?.let(::restoreSplitTextBoxPlaces)
+        splitChanged()
+    }
+
+    fun redoSplit() {
+        if (!splitSession.canRedo || !splitSession.redo()) return
+        splitSectionBoxHistory().redo(splitSession.undoStamp)?.let(::restoreSplitTextBoxPlaces)
+        splitChanged()
+    }
+
+    private val sectionBoxes = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+    private val splitSectionBoxes = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+
+    /** Section edits of the open note that moved text boxes, tied to their ink undo steps (one history per loaded note). */
+    private fun sectionBoxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
+        val key = open.value?.let { "${it.path}#${session.generation}" }
+        if (sectionBoxes.key != key) sectionBoxes.reset(key)
+        return sectionBoxes
+    }
+
+    private fun splitSectionBoxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
+        val key = splitNote?.let { "${it.path}#${splitSession.generation}" }
+        if (splitSectionBoxes.key != key) splitSectionBoxes.reset(key)
+        return splitSectionBoxes
+    }
+
+    /** Puts the open note's boxes at the places of an undo or redo; only y and its basis change, the text stays. */
+    private fun restoreTextBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
+        val source = open.value ?: return
+        if (source.kind == NoteKind.PDF) return
+        val next = ch.fasrv.fanotes.desk.noteTextFieldsWithPlaces(noteTextFields.value, places)
+        if (next === noteTextFields.value) return
+        open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
+        noteTextFields.value = next
+    }
+
+    private fun restoreSplitTextBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
+        val note = splitNote ?: return
+        val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        val next = ch.fasrv.fanotes.desk.noteTextFieldsWithPlaces(fields, places)
+        if (next === fields) return
+        splitNote = note.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(note.payload, next))
     }
 
     /** Ink undo plus the PDF text marks ([ch.fasrv.fanotes.desk.PdfMarkHistory]). */
@@ -3071,14 +3145,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             onSplitNote -> splitSheets
             else -> emptyList()
         }
-        val boxes = if (onOpenNote) sectionTextBoxSpans(target.document) else emptyList()
+        val boxes = when {
+            onOpenNote -> sectionTextBoxSpans(target.document)
+            onSplitNote -> splitNote?.let { textBoxSpansOf(ch.fasrv.fanotes.desk.parseNoteTextFields(it.payload.array("textFields")), target.document) }.orEmpty()
+            else -> emptyList()
+        }
         val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(target.document, id, ch.fasrv.fanotes.desk.sectionPictureSpans(sheets), textBoxes = boxes)
         target.updateDocument(edit.document)
         if (onOpenNote) {
             applySectionPictures(edit)
             applySectionTextBoxes(edit)
         }
-        if (onSplitNote) applySplitSectionPictures(edit)
+        if (onSplitNote) {
+            applySplitSectionPictures(edit)
+            applySplitSectionTextBoxes(edit)
+        }
     }
 
     /** Placed pictures of the open handwriting note on show, with their aspect. */
@@ -3098,10 +3179,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * height is the box as InkSurfaceView draws it, one line per source line (wrapping is not known here).
      */
     private fun sectionTextBoxSpans(document: ch.fasrv.fanotes.ink.InkDocument): List<ch.fasrv.fanotes.ink.SheetTextBoxSpan> {
-        if (open.value?.kind == NoteKind.PDF || noteTextFields.value.isEmpty()) return emptyList()
-        return ch.fasrv.fanotes.desk.sectionTextBoxSpans(noteTextFields.value, document.sourceWidth, document.sourceHeight) { field ->
+        if (open.value?.kind == NoteKind.PDF) return emptyList()
+        return textBoxSpansOf(noteTextFields.value, document)
+    }
+
+    private fun textBoxSpansOf(fields: List<ch.fasrv.fanotes.desk.NoteTextField>, document: ch.fasrv.fanotes.ink.InkDocument): List<ch.fasrv.fanotes.ink.SheetTextBoxSpan> {
+        if (fields.isEmpty()) return emptyList()
+        return ch.fasrv.fanotes.desk.sectionTextBoxSpans(fields, document.sourceWidth, document.sourceHeight) { field ->
             kotlin.math.max(38.0, field.text.ifEmpty { " " }.lines().size * field.fontSize * 1.35 + 12.0)
         }
+    }
+
+    /** The split pane's note: the places a fold there gave its text boxes go into its payload (the pane shows no boxes). */
+    private fun applySplitSectionTextBoxes(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
+        val note = splitNote ?: return
+        if (note.kind == NoteKind.PDF || edit.textBoxMoves.isEmpty()) return
+        val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(fields, edit.textBoxMoves, edit.document.sourceWidth, edit.document.sourceHeight)
+        if (moved === fields) return
+        splitSectionBoxHistory().record(splitSession.undoStamp, fields, moved)
+        splitNote = note.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(note.payload, moved))
     }
 
     /**
@@ -3110,14 +3207,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun applySectionTextBoxes(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
         val source = open.value ?: return
-        if (source.kind == NoteKind.PDF || edit.textBoxMoves.isEmpty()) return
+        if (source.kind == NoteKind.PDF) return
+        // A box being typed in that the fold takes away: its editor closes (NotePageView stores the text first).
+        if (noteTextFieldFocus.value?.let { it in edit.hiddenTextBoxes } == true) noteTextFieldFocus.value = null
+        if (edit.textBoxMoves.isEmpty()) return
+        val before = noteTextFields.value
         val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(
-            noteTextFields.value,
+            before,
             edit.textBoxMoves,
             edit.document.sourceWidth,
             edit.document.sourceHeight,
         )
-        if (moved === noteTextFields.value) return
+        if (moved === before) return
+        sectionBoxHistory().record(session.undoStamp, before, moved)
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, moved))
         noteTextFields.value = moved
     }
@@ -4434,6 +4536,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
     val splitSession = InkSession(newInkDocument("Spalte", "dots", isoNow()))
     private var splitNote: OpenNote? = null
+    /** The split note's text boxes as last read or saved there: the base its saves merge the disk against. */
+    private var splitTextFieldBase: Pair<String, List<ch.fasrv.fanotes.desk.NoteTextField>>? = null
     private var splitSaveJob: kotlinx.coroutines.Job? = null
     private var splitSaveGeneration = 0
     private var splitGeneration = 0
@@ -5938,8 +6042,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val main = open.value ?: return
         if (swappedSplit(main.path, split.path) == null) return
         saveNow()
+        val splitBase = splitTextFieldBase?.takeIf { it.first == split.path }?.second
         val savedSplit = withContext(Dispatchers.IO) {
-            graph.store.save(split, splitSession.document, split.markdown)
+            graph.store.save(split, splitSession.document, split.markdown, textFieldBase = splitBase)
         }
         // The main pane may have switched notes during the two saves; then there is nothing left to swap.
         if (open.value?.path != main.path) return
@@ -5949,6 +6054,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         session.replace(savedSplit.document)
         splitSession.replace(mainDocument)
         splitNote = mainNote.copy(markdown = mainMarkdown, document = mainDocument)
+        splitTextFieldBase = noteTextFieldBase?.takeIf { it.first == mainNote.path }
         splitMarkdown.value = mainMarkdown
         splitFolded.value = foldsForSections(mainMarkdown, mainDocument)
         splitPath.value = mainNote.path
@@ -6087,6 +6193,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (reload && splitUnsaved.value) return@launch
             splitSession.replace(note.document)
             splitNote = note
+            splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
             splitMarkdown.value = note.markdown
             splitFolded.value = foldsForSections(note.markdown, note.document)
             rememberTab(path)

@@ -21,6 +21,8 @@ export type NoteTextFieldTombstone = { id: string; deletedAt: number }
 export type NoteTextFieldOps<T extends MergeableTextField = MergeableTextField> = {
   upserts: T[]
   deletes: NoteTextFieldTombstone[]
+  /** The copy each changed box was edited from (by id; none for a new box). Lets the receiver merge part by part. */
+  bases?: T[]
 }
 
 export const NOTE_TEXT_FIELD_LIMIT: number
@@ -30,6 +32,7 @@ export const NOTE_TEXT_FIELD_CLOCK_SKEW_MS: number
 
 export function sameNoteTextFieldForm(left: object | null | undefined, right: object | null | undefined): boolean
 export function sameNoteTextFieldContent(left: MergeableTextField, right: MergeableTextField): boolean
+export function combineNoteTextFields<T extends MergeableTextField>(base: T, local: T, remote: T, stamp?: (box: T) => number): T
 export function noteTextFieldsEqual(left: readonly MergeableTextField[], right: readonly MergeableTextField[]): boolean
 export function persistableNoteTextFields<T extends MergeableTextField>(local: readonly T[], base: readonly MergeableTextField[] | null | undefined): T[]
 export function diffNoteTextFields<T extends MergeableTextField>(base: readonly T[] | null | undefined, local: readonly T[], now: number): NoteTextFieldOps<T>

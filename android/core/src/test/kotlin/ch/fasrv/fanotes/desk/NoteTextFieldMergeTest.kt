@@ -186,4 +186,49 @@ class NoteTextFieldMergeTest {
         assertEquals(2.25, parseNoteTextFieldList(listOf(basis.copy(aspect = 2.25))).single().aspect)
         assertNull(parseNoteTextFieldList(listOf(basis.copy(aspect = 0.0))).single().aspect, "an implausible basis is ignored")
     }
+
+    // A section edit moved every box below it (new y and basis, new stamp) while another device typed into one of them.
+    private val base = NoteTextField(id = "tf-1", page = 1, x = 0.2, y = 0.5, width = 0.3, text = "old", fontSize = 16, updatedAt = 100, aspect = 1.4)
+    private val moved = base.copy(y = 0.6, aspect = 1.6, updatedAt = 300)
+    private val typed = base.copy(text = "typed on B", updatedAt = 200)
+
+    private fun assertMovedAndTyped(result: NoteTextField, stamp: Long, what: String) {
+        assertEquals("typed on B", result.text, "$what: the typed text stays")
+        assertEquals(listOf(0.6, 1.6), listOf(result.y, result.aspect), "$what: the move stays, y with its basis")
+        assertEquals(stamp, result.updatedAt, "$what: the newer stamp")
+    }
+
+    @Test
+    fun aSectionMoveNeverTakesBackTextTypedOnAnotherDeviceAndTypingNeverTakesBackTheMove() {
+        assertMovedAndTyped(mergeNoteTextFields(listOf(base), listOf(moved), listOf(typed)).single(), 300, "move newer, local")
+        assertMovedAndTyped(mergeNoteTextFields(listOf(base), listOf(typed), listOf(moved)).single(), 300, "move newer, remote")
+        assertMovedAndTyped(mergeNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 400)), listOf(moved)).single(), 400, "typing newer")
+
+        // The save path: this device's ops (with the copies they were made from) applied on top of the disk.
+        val ops = diffNoteTextFields(listOf(base), listOf(moved.copy(updatedAt = 100)), 300)
+        assertEquals(listOf("tf-1"), ops.bases.map { it.id }, "the ops carry the copy each box was edited from")
+        assertMovedAndTyped(applyNoteTextFieldOps(listOf(typed), emptyList(), ops, 1000).fields.single(), 300, "apply, the disk has the typing")
+        val typingOps = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), 400)
+        assertMovedAndTyped(applyNoteTextFieldOps(listOf(moved), emptyList(), typingOps, 1000).fields.single(), 400, "apply, the disk has the move")
+        assertMovedAndTyped(noteTextFieldsForSave(listOf(base), listOf(moved), emptyList(), listOf(typed), emptyList(), 1000).fields.single(), 300, "save over a disk another device changed")
+
+        // Ops without bases (an older build) keep the whole-box rule; the disk unchanged since the base takes the op as is.
+        assertEquals("old", applyNoteTextFieldOps(listOf(typed), emptyList(), NoteTextFieldOps(listOf(moved), emptyList()), 1000).fields.single().text)
+        assertEquals(moved, applyNoteTextFieldOps(listOf(base), emptyList(), ops, 1000).fields.single())
+    }
+
+    @Test
+    fun eachPartOfABoxComesFromTheSideThatChangedIt() {
+        val bothTyped = mergeNoteTextFields(listOf(base), listOf(moved.copy(text = "typed on A")), listOf(typed)).single()
+        assertEquals("typed on A", bothTyped.text, "both typed: the newer text, as before")
+        assertEquals(0.6, bothTyped.y)
+        val restyled = base.copy(bold = true, color = "#c62f4a", fontSize = 20, updatedAt = 250)
+        val styled = mergeNoteTextFields(listOf(base), listOf(restyled), listOf(moved.copy(text = "neu"))).single()
+        assertEquals(listOf<Any?>(true, "#c62f4a", 20, "neu", 0.6, 1.6), listOf(styled.bold, styled.color, styled.fontSize, styled.text, styled.y, styled.aspect))
+        val regrown = base.copy(y = 0.3, aspect = 2.8, updatedAt = 150)
+        val place = mergeNoteTextFields(listOf(base), listOf(regrown), listOf(moved)).single()
+        assertEquals(listOf(0.6, 1.6), listOf(place.y, place.aspect), "both moved it: the newer place as a whole, never a y with the other basis")
+        val tie = mergeNoteTextFields(listOf(base), listOf(typed.copy(text = "here")), listOf(typed.copy(text = "there"))).single()
+        assertEquals("here", tie.text, "a tie stays local")
+    }
 }

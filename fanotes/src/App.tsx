@@ -272,6 +272,7 @@ import {
   parseNoteTextFields,
   patchNoteTextField,
   placeNoteTextField,
+  takeNoteTextFieldPlaces,
   type NoteTextField,
 } from './lib/noteTextField'
 import { formFieldTextBox, textBoxOfFormField } from './lib/pdfForm/fit'
@@ -1346,6 +1347,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   const textFieldBasesRef = useRef(new Map<string, NoteTextField[]>())
+  /** A remap (page grow, section edit) that came while the note's boxes were still being read; applied once they are. */
+  const pendingTextFieldPlacesRef = useRef<{ path: string; fields: readonly NoteTextField[] } | null>(null)
+  const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
   const textFieldDirtyRef = useRef(false)
   const textFieldSavePathRef = useRef<string | null>(null)
   const textFieldTimerRef = useRef<number | null>(null)
@@ -1991,6 +1995,7 @@ export default function App({ startupBootstrap }: AppProps) {
           noteTextFieldsRef.current = loadedFields
           setNoteTextFields(loadedFields)
         }
+        applyPendingTextFieldPlacesRef.current(path)
       }
       // A failed read (null) says nothing about the stored backups: never treat it as an empty list.
       if (!fields) {
@@ -4814,16 +4819,25 @@ export default function App({ startupBootstrap }: AppProps) {
     if (isPdfActive) return
     const path = activeTab?.path
     if (!path || fields === noteTextFieldsRef.current) return
-    if (textFieldSavePathRef.current !== path || !textFieldBasesRef.current.has(path)) return
-    if (!sameMarkIds(fields, noteTextFieldsRef.current)) return
-    // A remap moves boxes (page grow, section edit, basis); it never changes what they say. Only the geometry is
-    // taken, onto the newest boxes, so a remap built from a list a keystroke older cannot undo that keystroke.
-    const placed = new Map(fields.map((field) => [field.id, field]))
-    rememberNoteTextFields(path, noteTextFieldsRef.current.map((field) => {
-      const moved = placed.get(field.id)
-      return moved ? { ...field, x: moved.x, y: moved.y, width: moved.width, ...(moved.aspect !== undefined ? { aspect: moved.aspect } : {}) } : field
-    }), true)
+    if (textFieldSavePathRef.current !== path) return
+    // The note's boxes are still being read: the places wait for them (applyPendingTextFieldPlaces) instead of being dropped.
+    if (!textFieldBasesRef.current.has(path)) {
+      pendingTextFieldPlacesRef.current = { path, fields }
+      return
+    }
+    // A remap moves boxes (page grow, section edit, basis); it never changes what they say. Only the places are
+    // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
+    // and a box added meanwhile neither blocks it nor is touched.
+    const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
+    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
+  applyPendingTextFieldPlacesRef.current = (path: string) => {
+    const pending = pendingTextFieldPlacesRef.current
+    if (!pending || pending.path !== path) return
+    pendingTextFieldPlacesRef.current = null
+    const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, pending.fields)
+    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true)
+  }
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {
     // The list on screen can be empty only because the read failed or has not finished:

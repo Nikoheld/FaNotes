@@ -7,7 +7,8 @@
 // sheet, a mouse drag of a header's move grip. Positions are read on screen (sheet px from the band overlay) and
 // from the saved note.
 //   1. folding "Eins" hides its box; the box in the header of "Zwei" and the one in its body move up with it
-//   2. unfolding puts every box back where it was
+//   2. unfolding puts every box back where it was; then text typed into the box in "Eins" (click, keys) survives
+//      folding "Eins" right away and unfolding it, on screen and in the saved note, exactly as typed
 //   3. dragging the height bar of "Eins" down moves the boxes of "Zwei" down; Ctrl+Z and Ctrl+Shift+Z move them
 //      back and forth with the ink
 //   4. a section inserted above the box in "Zwei" (pen mode, tool menu, tap) pushes that box down with the ink
@@ -194,6 +195,32 @@ try {
   await toggle('Eins')
   const unfolded = await layout()
   check('unfolding brings every box back where it was', ['tf-a', 'tf-h', 'tf-b'].every((id) => near(unfolded.boxes[id], start.boxes[id])), JSON.stringify({ start: start.boxes, now: unfolded.boxes }))
+
+  // Type into the box in "Eins", then fold "Eins" straight away (the click on the arrow ends the typing) and unfold.
+  const typedText = `${TEXTS['tf-a']} – noch getippt äöü`
+  const areaOf = (id) => page.locator(`textarea[data-note-text-field="${id}"]`)
+  const areaValue = (id) => page.evaluate((id) => document.querySelector(`textarea[data-note-text-field="${id}"]`)?.value ?? null, id)
+  // A click on the shown text of the box starts editing it, as for a user.
+  const shown = page.locator('.note-text-field', { has: areaOf('tf-a') }).locator('.note-text-field-render')
+  await shown.scrollIntoViewIfNeeded()
+  await shown.click()
+  await sleep(400)
+  check('the click opens the box for typing', await page.evaluate(() => document.activeElement?.matches?.('textarea[data-note-text-field="tf-a"]') ?? false))
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(' – noch getippt äöü', { delay: 25 })
+  check('the keys land in the box', await areaValue('tf-a') === typedText, JSON.stringify(await areaValue('tf-a')))
+  await toggle('Eins')
+  const typedFolded = await layout()
+  check('folding right after typing hides the box with its body', typedFolded.boxes['tf-a'] === null, JSON.stringify(typedFolded.boxes))
+  const typedSaved = await savedWhen((state) => state.sections.Eins?.collapsed && state.boxes['tf-a']?.text === typedText)
+  check('the typed text is saved while the box is folded away', typedSaved?.boxes['tf-a']?.text === typedText, JSON.stringify(typedSaved?.boxes['tf-a']))
+  await toggle('Eins')
+  check('unfolding shows the typed text exactly', await areaValue('tf-a') === typedText, JSON.stringify(await areaValue('tf-a')))
+  const typedBack = await layout()
+  check('and the box is back in its place', near(typedBack.boxes['tf-a'], start.boxes['tf-a']), JSON.stringify({ was: start.boxes['tf-a'], now: typedBack.boxes['tf-a'] }))
+  const typedOpen = await savedWhen((state) => !state.sections.Eins?.collapsed && state.boxes['tf-a']?.text === typedText)
+  check('the saved note holds the typed text after the unfold', typedOpen?.boxes['tf-a']?.text === typedText, JSON.stringify(typedOpen?.boxes['tf-a']))
+  TEXTS['tf-a'] = typedText
 
   // ── 3. Drag the height bar of "Eins" down; undo; redo ───────────────────────────────────────────────────────
   await reveal(start.headers.Zwei, 0.4)

@@ -37,6 +37,7 @@
     "check:vault-watch": "node scripts/check-vault-watch.cjs",
     "check:new-folder-visible": "node scripts/check-new-folder-visible.mjs",
     "check:external-tabs-desktop": "node scripts/check-external-tabs-desktop.mjs",
+    "check:note-text-field-merge": "node scripts/check-note-text-field-merge.mjs",
     "check:note-state": "node scripts/check-note-state-electron.mjs",
     "check:note-scroll": "node scripts/check-note-scroll-restore-electron.mjs",
     "check:quit-save-failed": "node scripts/check-quit-save-failed.mjs",

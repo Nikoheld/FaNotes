@@ -44,7 +44,8 @@ const {
   hiddenSectionPictureIds,
   hiddenSectionTextFieldIds,
 } = await server.ssrLoadModule('/src/lib/inkSections.ts')
-const { noteTextFieldsAfterSectionMoves, noteTextFieldTopPx } = await server.ssrLoadModule('/src/lib/noteTextField.ts')
+const { noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, takeNoteTextFieldPlaces } = await server.ssrLoadModule('/src/lib/noteTextField.ts')
+const { SHEET_SECTION_TEXT_FIELDS_EVENT, publishSectionTextFields, sectionHiddenTextFields } = await server.ssrLoadModule('/src/lib/sheetImage.ts')
 
 // ── A tiny model of the board ────────────────────────────────────────────────
 // Strokes are 0–1 of the sheet; the page grows and shrinks by re-normalising
@@ -895,14 +896,32 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   const pdf = [box('e', 0.3, { side: true })]
   assert.equal(noteTextFieldsAfterSectionMoves(pdf, { e: 100 }, sheet), pdf, 'a box on a PDF side page never moves with a sheet')
 
-  const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
-  assert.match(board, /textFieldStandIn\(field\.id, top \/ layoutHeight, \(top \+ height\) \/ layoutHeight\)/, 'a section edit takes the boxes on show as stand-ins with their height')
-  assert.match(board, /publishSectionTextFields\(paper, hiddenFields\)/, 'the text box layer learns which boxes are folded')
-  assert.match(board, /noteTextFieldsAfterSectionMoves\(textFieldsRef\.current, fieldTops/, 'the boxes take the places the edit gave them')
-  const layer = readFileSync(new URL('../src/components/NoteTextFieldLayer.tsx', import.meta.url), 'utf8')
-  assert.match(layer, /SHEET_SECTION_TEXT_FIELDS_EVENT/, 'the layer hides folded boxes')
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  assert.match(app, /A remap moves boxes \(page grow, section edit, basis\); it never changes what they say/, 'a remap takes only the geometry, never older text')
+  // The remap the App applies: the places of a (maybe one keystroke older) copy, taken onto the newest boxes.
+  const typed = [box('a', 0.2, { aspect: 2.5, text: 'getippt nach der Kopie', updatedAt: 2 }), box('b', 0.5, { aspect: 1.4 }), box('new', 0.7, { text: 'neu' })]
+  const placedCopy = [box('a', 0.3, { aspect: 3, text: 'alt', updatedAt: 1 }), box('b', 0.6), box('gone', 0.1)]
+  const taken = takeNoteTextFieldPlaces(typed, placedCopy)
+  assert.deepEqual(taken.map((field) => field.id), ['a', 'b', 'new'], 'a box added meanwhile stays, a box deleted meanwhile stays gone')
+  assert.equal(taken[0].text, 'getippt nach der Kopie', 'the newest text stays: a remap never takes back a keystroke')
+  assert.equal(taken[0].updatedAt, 2, 'and the stamp of that edit stays')
+  assert.deepEqual([taken[0].y, taken[0].aspect], [0.3, 3], 'y comes with its own basis')
+  assert.equal('aspect' in taken[1], false, 'a copy without a basis takes the basis away too, never pairs a new y with an old basis')
+  assert.equal(taken[1].y, 0.6)
+  assert.equal(taken[2], typed[2], 'a box the copy does not know is not touched')
+  assert.equal(takeNoteTextFieldPlaces(typed, typed.map((field) => ({ ...field, text: 'egal' }))), typed, 'same places: the same list, nothing to save')
+
+  // How the board tells the text box layer which boxes a fold holds: a value on the paper plus an event on change.
+  const paper = new EventTarget()
+  paper.dataset = {}
+  const heard = []
+  paper.addEventListener(SHEET_SECTION_TEXT_FIELDS_EVENT, (event) => heard.push(event.detail.hidden))
+  publishSectionTextFields(paper, ['tf-b', 'tf-a', 'tf-b'])
+  assert.deepEqual([...sectionHiddenTextFields(paper)], ['tf-a', 'tf-b'], 'a layer mounting later reads the folded boxes from the paper')
+  publishSectionTextFields(paper, ['tf-a', 'tf-b'])
+  assert.equal(heard.length, 1, 'the same list again is not announced again')
+  publishSectionTextFields(paper, [])
+  assert.deepEqual(heard, [['tf-a', 'tf-b'], []], 'an unfold announces the empty list')
+  assert.equal('sectionHiddenTextFields' in paper.dataset, false, 'and clears the value')
+  assert.equal(sectionHiddenTextFields(null).size, 0)
 }
 
 await server.close()

@@ -749,10 +749,13 @@ class InkSurfaceView @JvmOverloads constructor(
         )
     }
 
-    /** Screen rect of a note text field. Null until the sheet has a size. */
+    /** False for a box a collapsed section holds: it is neither drawn nor edited until the section opens. */
+    fun noteTextFieldShown(id: String): Boolean = shownNoteTextFields.any { it.id == id }
+
+    /** Screen rect of a note text field on show. Null until the sheet has a size, and for a folded box. */
     fun noteTextFieldScreenRect(id: String, liveText: String? = null): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
         if (width <= 0 || height <= 0) return null
-        val field = noteTextFields.firstOrNull { it.id == id } ?: return null
+        val field = shownNoteTextFields.firstOrNull { it.id == id } ?: return null
         val scale = pixelsPerPageUnit()
         val sheetWidth = sessionWidth()
         val sheetHeight = sessionHeight()

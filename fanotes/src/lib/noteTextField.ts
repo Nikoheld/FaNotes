@@ -416,6 +416,29 @@ export const noteTextFieldsAfterSectionMoves = (
 }
 
 /**
+ * The places of `placed` (a copy of the boxes a layout moved: page grow, section edit, basis stamp) taken onto
+ * `current`, the newest boxes, by id. Only x, y, width and the basis of y (`aspect`) come over, y and its basis always
+ * together; the text, style and stamp of `current` stay, so a copy one keystroke older never takes back typed text.
+ * A box only `current` has (added meanwhile) stays as it is; a box only `placed` has (deleted meanwhile) stays gone.
+ * Returns `current` itself when nothing changes.
+ */
+export const takeNoteTextFieldPlaces = (
+  current: readonly NoteTextField[],
+  placed: readonly NoteTextField[],
+): readonly NoteTextField[] => {
+  const byId = new Map(placed.map((field) => [field.id, field]))
+  let changed = false
+  const next = current.map((field) => {
+    const moved = byId.get(field.id)
+    if (!moved || (moved.x === field.x && moved.y === field.y && moved.width === field.width && moved.aspect === field.aspect)) return field
+    changed = true
+    const { aspect: _stale, ...rest } = field
+    return { ...rest, x: moved.x, y: moved.y, width: moved.width, ...(moved.aspect !== undefined ? { aspect: moved.aspect } : {}) }
+  })
+  return changed ? next : current
+}
+
+/**
  * Give boxes without a basis the one of the sheet they are on now (y is a
  * fraction of it). Called before the sheet can change, so old files get
  * their basis as soon as the owner starts to edit.

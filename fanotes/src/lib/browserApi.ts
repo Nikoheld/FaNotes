@@ -1998,8 +1998,11 @@ export function createBrowserApi(): FaNotesApi {
       const path = normalizePath(rawPath)
       refuseArchiveWrite(path)
       const famdPath = companionNotePath(path, '.famd')
-      const source = rawOps && typeof rawOps === 'object' ? rawOps as { upserts?: unknown; deletes?: unknown } : {}
-      const ops = { upserts: parseNoteTextFields(source.upserts), deletes: parseNoteTextFieldTombstones(source.deletes) }
+      const source = rawOps && typeof rawOps === 'object' ? rawOps as { upserts?: unknown; deletes?: unknown; bases?: unknown } : {}
+      const upserts = parseNoteTextFields(source.upserts)
+      const sent = new Set(upserts.map((field) => field.id))
+      const bases = parseNoteTextFields(source.bases).filter((field) => sent.has(field.id))
+      const ops = { upserts, deletes: parseNoteTextFieldTombstones(source.deletes), bases }
       // Another tab of this vault may have written the note since this page loaded it, so the
       // merge reads the stored record and writes it back inside one readwrite transaction.
       const transaction = database.transaction('files', 'readwrite')
