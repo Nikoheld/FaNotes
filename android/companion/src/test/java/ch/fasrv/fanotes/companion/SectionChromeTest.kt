@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.ink.SUBSECTION_WIDTH_MIN
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -9,16 +10,16 @@ import org.junit.Test
 class SectionChromeTest {
     private val density = 2f
 
-    private fun band(id: String, top: Double, bodyTop: Double, bodyEnd: Double, left: Double = 0.0, width: Double = 1.0, collapsed: Boolean = false, parent: String? = null) =
-        SectionBand(id, parent, top, bodyTop, bodyEnd, left, width, "", collapsed, 0, false)
+    private fun band(id: String, top: Double, bodyTop: Double, bodyEnd: Double, left: Double = 0.0, right: Double = 1.0, collapsed: Boolean = false, parent: String? = null, resizable: Boolean = true) =
+        SectionBand(id, parent, top, bodyTop, bodyEnd, left, right, "", collapsed, 0, false, resizable)
 
     private fun view(scale: Float = 0.5f, pageY: Float = 0f, density: Float = this.density, viewHeight: Float = 800f) =
         SectionView(scale, 0f, pageY, density, 900.0, 1800.0, 900f * scale, viewHeight)
 
-    private val bands = listOf(band("a", 100.0, 172.0, 700.0), band("b", 700.0, 772.0, 1800.0))
+    private val bands = listOf(band("a", 100.0, 172.0, 700.0), band("b", 700.0, 772.0, 1800.0, resizable = false))
 
     private fun geo(id: String, v: SectionView = view(), merge: Boolean = false, list: List<SectionBand> = bands) =
-        sectionGeometry(list.first { it.id == id }, v, merge)
+        sectionChrome(list.first { it.id == id }, v, merge)
 
     private fun hit(box: SectionBox, v: SectionView = view(), merge: Boolean = false, list: List<SectionBand> = bands) =
         hitSection(list, box.centerX, box.centerY, v, merge)
@@ -54,10 +55,10 @@ class SectionChromeTest {
     @Test
     fun hitOrderPicksTheSmallControlsBeforeTheTitle() {
         val g = geo("a")
-        assertEquals(SectionHit.Arrow("a"), hit(g.arrow))
-        assertEquals(SectionHit.Grip("a"), hit(g.grip))
-        assertEquals(SectionHit.Menu("a"), hit(g.menu))
-        assertEquals(SectionHit.Title("a"), hit(g.title!!))
+        assertEquals(SectionChromeHit.Arrow("a"), hit(g.arrow))
+        assertEquals(SectionChromeHit.Grip("a"), hit(g.grip))
+        assertEquals(SectionChromeHit.Menu("a"), hit(g.menu))
+        assertEquals(SectionChromeHit.Title("a"), hit(g.title!!))
         assertNull(hitSection(bands, 200f, 300f, view()))
     }
 
@@ -69,7 +70,7 @@ class SectionChromeTest {
         assertEquals(24f * density, bar.height, 0.01f)
         assertEquals(view().screenY(700.0), bar.centerY, 0.01f)
         assertEquals(g.header.centerX, bar.centerX, 0.01f)
-        assertEquals(SectionHit.HeightBar("a"), hit(bar))
+        assertEquals(SectionChromeHit.HeightBar("a"), hit(bar))
         // A collapsed band has no body: no bar, nothing to hit at its old body edge.
         val folded = listOf(band("a", 100.0, 172.0, 172.0, collapsed = true), bands[1])
         assertNull(geo("a", list = folded).heightBar)
@@ -79,10 +80,10 @@ class SectionChromeTest {
 
     @Test
     fun widthEdgesSitOnTheHeaderAtBothSides() {
-        val list = listOf(band("a", 100.0, 172.0, 700.0, left = 0.1, width = 0.7))
+        val list = listOf(band("a", 100.0, 172.0, 700.0, left = 0.1, right = 0.7))
         val g = geo("a", list = list)
-        assertEquals(SectionHit.LeftEdge("a"), hitSection(list, g.header.left - 6f, g.header.centerY, view()))
-        assertEquals(SectionHit.RightEdge("a"), hitSection(list, g.header.right + 6f, g.header.centerY, view()))
+        assertEquals(SectionChromeHit.LeftEdge("a"), hitSection(list, g.header.left - 6f, g.header.centerY, view()))
+        assertEquals(SectionChromeHit.RightEdge("a"), hitSection(list, g.header.right + 6f, g.header.centerY, view()))
         assertEquals(20f * density, g.leftEdge.width, 0.01f)
         // Beside the body the strip does not grab ink: only the header carries it.
         assertNull(hitSection(list, g.header.left - 6f, view().screenY(400.0), view()))
@@ -90,22 +91,22 @@ class SectionChromeTest {
 
     @Test
     fun aSubsectionIsIndentedByItsOwnLeftEdge() {
-        val list = listOf(band("a", 100.0, 172.0, 700.0), band("s", 300.0, 348.0, 500.0, left = 0.1, width = 0.8, parent = "a"))
+        val list = listOf(band("a", 100.0, 172.0, 700.0), band("s", 300.0, 348.0, 500.0, left = 0.1, right = 0.9, parent = "a"))
         val top = geo("a", list = list)
         val sub = geo("s", list = list)
         assertEquals(0.1f * 900f * 0.5f, sub.header.left - top.header.left, 0.01f)
         assertEquals(sub.header.left + 6f * density, sub.arrow.left, 0.01f)
         assertEquals(48f * 0.5f, sub.header.height, 0.01f)
-        assertEquals(SectionHit.Arrow("s"), hit(sub.arrow, list = list))
+        assertEquals(SectionChromeHit.Arrow("s"), hit(sub.arrow, list = list))
     }
 
     @Test
     fun smallHitsArePaddedToFortyDp() {
         val g = geo("a", view(density = 1f))
         // The grip is 28 dp; 6 dp past its edge (still inside 40 dp) it is still the grip.
-        assertEquals(SectionHit.Grip("a"), hitSection(bands, g.grip.centerX, g.grip.top - 5f, view(density = 1f)))
+        assertEquals(SectionChromeHit.Grip("a"), hitSection(bands, g.grip.centerX, g.grip.top - 5f, view(density = 1f)))
         // The menu likewise.
-        assertEquals(SectionHit.Menu("a"), hitSection(bands, g.menu.centerX, g.menu.bottom + 3f, view(density = 1f)))
+        assertEquals(SectionChromeHit.Menu("a"), hitSection(bands, g.menu.centerX, g.menu.bottom + 3f, view(density = 1f)))
     }
 
     @Test
@@ -125,10 +126,10 @@ class SectionChromeTest {
         val g = geo("a", merge = true)
         val pick = g.pick!!
         assertEquals(28f * density, pick.width, 0.01f)
-        assertEquals(SectionHit.Pick("a"), hit(pick, merge = true))
+        assertEquals(SectionChromeHit.Pick("a"), hit(pick, merge = true))
         // The title area is a pick now, the arrow still works.
-        assertEquals(SectionHit.Pick("a"), hit(g.title!!, merge = true))
-        assertEquals(SectionHit.Arrow("a"), hit(g.arrow, merge = true))
+        assertEquals(SectionChromeHit.Pick("a"), hit(g.title!!, merge = true))
+        assertEquals(SectionChromeHit.Arrow("a"), hit(g.arrow, merge = true))
         assertNull(geo("a", merge = false).pick)
     }
 
@@ -140,21 +141,22 @@ class SectionChromeTest {
 
     @Test
     fun edgeDragsStayWithinTheDesktopLimits() {
-        val b = band("a", 100.0, 172.0, 700.0, left = 0.1, width = 0.6)
-        // Left edge dragged far right: at least the minimum span stays.
+        val b = band("a", 100.0, 172.0, 700.0, left = 0.1, right = 0.7)
+        // Left edge dragged far right: the span stays at least the minimum; the right edge stays.
         val l = draggedLeftEdge(b, 900.0, 900.0)
-        assertEquals(0.7 - SECTION_WIDTH_MIN, l.first, 1e-9)
-        assertEquals(SECTION_WIDTH_MIN, l.second, 1e-9)
-        // Left edge dragged off the sheet: stops at 0 and the right edge stays at 0.7.
+        assertEquals(0.7 - SUBSECTION_WIDTH_MIN, l.first, 1e-9)
+        assertEquals(0.7, l.second, 1e-9)
+        // Left edge dragged off the sheet: stops at 0.
         val l2 = draggedLeftEdge(b, -50.0, 900.0)
         assertEquals(0.0, l2.first, 1e-9)
         assertEquals(0.7, l2.second, 1e-9)
-        // Right edge dragged beyond the sheet: stops at the right edge of the sheet.
+        // Right edge dragged beyond the sheet: stops at the sheet's right edge, the left edge stays.
         val r = draggedRightEdge(b, 2000.0, 900.0)
         assertEquals(0.1, r.first, 1e-9)
-        assertEquals(0.9, r.second, 1e-9)
+        assertEquals(1.0, r.second, 1e-9)
+        // Dragged left past the minimum span: the span stays at the minimum.
         val r2 = draggedRightEdge(b, 0.0, 900.0)
-        assertEquals(SECTION_WIDTH_MIN, r2.second, 1e-9)
+        assertEquals(0.1 + SUBSECTION_WIDTH_MIN, r2.second, 1e-9)
         assertNotNull(r2)
     }
 }

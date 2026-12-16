@@ -16,10 +16,14 @@ interface SectionHost {
     fun openSectionMenu(id: String)
     fun editSectionTitle(id: String)
     fun toggleMergePick(id: String)
-    /** The body of [id] was dragged to end at sheet px [bodyEndPx]. */
-    fun resizeSectionBody(id: String, bodyEndPx: Double)
-    /** The edges of [id] were dragged to [left] and [width], the span (0-1 of the sheet width); the right edge is left + width. */
-    fun setSectionEdges(id: String, left: Double, width: Double)
-    /** The header of [id] was dropped at sheet px [yPx]. */
-    fun dragSection(id: String, yPx: Double)
+    /** The height bar of [id] was dropped so the body ends at [endY] (0-1 of the sheet height: the pointer minus where it grabbed). */
+    fun resizeSectionBody(id: String, endY: Double)
+    /** Where the body of [id] would really end for a drag to [endY] (it stops at its ink), 0-1 of the sheet; null: no guide. */
+    fun sectionResizeGuide(id: String, endY: Double): Double?
+    /** The edges of [id] were dragged to [left] and [right] (0-1 of the sheet width; [right] is the stored `width`). */
+    fun setSectionEdges(id: String, left: Double, right: Double)
+    /** The header of [id] was dropped: [pointerY] is the pointer, [topY] where the header top would land (0-1 of the sheet height). */
+    fun dragSection(id: String, pointerY: Double, topY: Double)
+    /** Where the drop of [id] would land (0-1 of the sheet height), or null when there is no guide. */
+    fun sectionDragGuide(id: String, pointerY: Double, topY: Double): Double?
 }

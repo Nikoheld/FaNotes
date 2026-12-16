@@ -2149,6 +2149,7 @@
     <string name="section_dissolve_hint">La scrittura resta sul foglio.</string>
     <string name="section_title_dialog">Titolo della sezione</string>
     <string name="section_menu_label">Menu della sezione</string>
+    <string name="section_subsection_blocked">Una sottosezione va nel corpo di una sezione aperta. Tocca lì.</string>
     <plurals name="section_strokes">
         <item quantity="one">%d tratto</item>
         <item quantity="other">%d tratti</item>

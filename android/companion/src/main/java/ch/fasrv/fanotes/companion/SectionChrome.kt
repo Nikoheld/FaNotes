@@ -1,5 +1,8 @@
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.ink.SUBSECTION_WIDTH_MIN
+import ch.fasrv.fanotes.ink.clampSectionLeft
+import ch.fasrv.fanotes.ink.clampSectionWidth
 import kotlin.math.max
 import kotlin.math.min
 
@@ -38,16 +41,16 @@ class SectionView(
 }
 
 /** What a touch on a band's chrome found. */
-sealed interface SectionHit {
+sealed interface SectionChromeHit {
     val id: String
-    data class Arrow(override val id: String) : SectionHit
-    data class Grip(override val id: String) : SectionHit
-    data class Menu(override val id: String) : SectionHit
-    data class Pick(override val id: String) : SectionHit
-    data class HeightBar(override val id: String) : SectionHit
-    data class LeftEdge(override val id: String) : SectionHit
-    data class RightEdge(override val id: String) : SectionHit
-    data class Title(override val id: String) : SectionHit
+    data class Arrow(override val id: String) : SectionChromeHit
+    data class Grip(override val id: String) : SectionChromeHit
+    data class Menu(override val id: String) : SectionChromeHit
+    data class Pick(override val id: String) : SectionChromeHit
+    data class HeightBar(override val id: String) : SectionChromeHit
+    data class LeftEdge(override val id: String) : SectionChromeHit
+    data class RightEdge(override val id: String) : SectionChromeHit
+    data class Title(override val id: String) : SectionChromeHit
 }
 
 /** Fixed sizes of the chrome in dp; they do not scale with the zoom. */
@@ -73,7 +76,7 @@ object SectionDp {
 }
 
 /** Where every part of one band's chrome sits on screen. A part that does not apply is null. */
-class SectionGeometry(
+class SectionChrome(
     val band: SectionBand,
     /** The header on screen (band width, header height). */
     val header: SectionBox,
@@ -90,10 +93,10 @@ class SectionGeometry(
     val rightEdge: SectionBox,
 )
 
-fun sectionGeometry(band: SectionBand, view: SectionView, mergePicking: Boolean = false): SectionGeometry {
+fun sectionChrome(band: SectionBand, view: SectionView, mergePicking: Boolean = false): SectionChrome {
     val d = view.density
     val left = view.screenX(band.left * view.sheetWidth)
-    val right = view.screenX((band.left + band.width) * view.sheetWidth)
+    val right = view.screenX(band.right * view.sheetWidth)
     val top = view.screenY(band.top)
     val bodyTop = view.screenY(band.bodyTop)
     val header = SectionBox(left, top, right, bodyTop)
@@ -107,28 +110,28 @@ fun sectionGeometry(band: SectionBand, view: SectionView, mergePicking: Boolean 
     val titleRight = (pick?.left ?: menu.left) - SectionDp.TITLE_GAP * d
     val title = if (titleRight > titleLeft) SectionBox(titleLeft, top, titleRight, bodyTop) else null
     val endY = if (band.collapsed) bodyTop else view.screenY(band.bodyEnd)
-    // A bar needs a header below the body (the last body runs to the sheet's end: nothing to move).
-    val resizable = !band.collapsed && band.bodyEnd > band.bodyTop + 0.5 && band.bodyEnd < view.sheetHeight - 0.5
+    // A bar needs an open body with a header below it (core's height bar).
+    val resizable = !band.collapsed && band.resizable
     val centre = (left + right) / 2f
     val heightBar = if (resizable) SectionBox(centre - SectionDp.HEIGHT_W * d / 2f, endY - SectionDp.HEIGHT_H * d / 2f, centre + SectionDp.HEIGHT_W * d / 2f, endY + SectionDp.HEIGHT_H * d / 2f) else null
     // The edge strips sit on the header (as the desktop's handles do), so ink beside a body is never taken by them.
     val half = SectionDp.EDGE_HIT * d / 2f
     val stripTop = min(top, cy - SectionDp.MIN_HIT * d / 2f)
     val stripBottom = max(bodyTop, cy + SectionDp.MIN_HIT * d / 2f)
-    return SectionGeometry(band, header, endY, arrow, grip, menu, pick, title, heightBar,
+    return SectionChrome(band, header, endY, arrow, grip, menu, pick, title, heightBar,
         SectionBox(left - half, stripTop, left + half, stripBottom), SectionBox(right - half, stripTop, right + half, stripBottom))
 }
 
 /** Bands that have any part on screen: the header, or the height bar at the body's end. */
-fun visibleSectionGeometries(bands: List<SectionBand>, view: SectionView, mergePicking: Boolean = false): List<SectionGeometry> {
+fun visibleSectionGeometries(bands: List<SectionBand>, view: SectionView, mergePicking: Boolean = false): List<SectionChrome> {
     if (bands.isEmpty()) return emptyList()
     val margin = SectionDp.MIN_HIT * view.density
-    val out = ArrayList<SectionGeometry>(bands.size)
+    val out = ArrayList<SectionChrome>(bands.size)
     for (band in bands) {
         val topY = view.screenY(band.top)
         val endY = view.screenY(max(band.bodyEnd, band.bodyTop))
         if (max(topY, endY) < -margin || topY > view.viewHeight + margin) continue
-        out += sectionGeometry(band, view, mergePicking)
+        out += sectionChrome(band, view, mergePicking)
     }
     return out
 }
@@ -138,34 +141,34 @@ fun visibleSectionGeometries(bands: List<SectionBand>, view: SectionView, mergeP
  * title. While [mergePicking] a tap anywhere on a header picks it. While [placing] nothing is hit (the tap places).
  * Small hits are padded to 40 dp; where two pads meet, the earlier kind in the order wins.
  */
-fun hitSection(bands: List<SectionBand>, x: Float, y: Float, view: SectionView, mergePicking: Boolean = false, placing: Boolean = false): SectionHit? {
+fun hitSection(bands: List<SectionBand>, x: Float, y: Float, view: SectionView, mergePicking: Boolean = false, placing: Boolean = false): SectionChromeHit? {
     if (placing || bands.isEmpty()) return null
     val geos = visibleSectionGeometries(bands, view, mergePicking)
     val min = SectionDp.MIN_HIT * view.density
-    fun first(box: (SectionGeometry) -> SectionBox?, make: (String) -> SectionHit): SectionHit? {
+    fun first(box: (SectionChrome) -> SectionBox?, make: (String) -> SectionChromeHit): SectionChromeHit? {
         for (geo in geos) if (box(geo)?.paddedTo(min)?.contains(x, y) == true) return make(geo.band.id)
         return null
     }
-    return first({ it.pick }, SectionHit::Pick)
-        ?: first({ it.arrow }, SectionHit::Arrow)
-        ?: first({ it.grip }, SectionHit::Grip)
-        ?: first({ it.menu }, SectionHit::Menu)
-        ?: first({ it.heightBar }, SectionHit::HeightBar)
-        ?: first({ it.leftEdge }, SectionHit::LeftEdge)
-        ?: first({ it.rightEdge }, SectionHit::RightEdge)
-        ?: if (mergePicking) first({ it.header }, SectionHit::Pick) else first({ it.title }, SectionHit::Title)
+    return first({ it.pick }, SectionChromeHit::Pick)
+        ?: first({ it.arrow }, SectionChromeHit::Arrow)
+        ?: first({ it.grip }, SectionChromeHit::Grip)
+        ?: first({ it.menu }, SectionChromeHit::Menu)
+        ?: first({ it.heightBar }, SectionChromeHit::HeightBar)
+        ?: first({ it.leftEdge }, SectionChromeHit::LeftEdge)
+        ?: first({ it.rightEdge }, SectionChromeHit::RightEdge)
+        ?: if (mergePicking) first({ it.header }, SectionChromeHit::Pick) else first({ it.title }, SectionChromeHit::Title)
 }
 
-/** The new edges after dragging the left edge of [band] to sheet x [sheetX]: the right edge stays (desktop clamps). */
+/** The (left, right) edges after dragging the left edge of [band] to sheet x [sheetX]: the right edge stays; core's clamps. */
 fun draggedLeftEdge(band: SectionBand, sheetX: Double, sheetWidth: Double): Pair<Double, Double> {
-    val right = (band.left + band.width).coerceIn(SECTION_WIDTH_MIN, 1.0)
-    val left = (sheetX / sheetWidth).coerceIn(0.0, max(0.0, right - SECTION_WIDTH_MIN))
-    return left to right - left
+    val right = clampSectionWidth(band.right)
+    val left = clampSectionLeft(sheetX / sheetWidth, right)
+    return left to right
 }
 
-/** The new edges after dragging the right edge of [band] to sheet x [sheetX]: the left edge stays. */
+/** The (left, right) edges after dragging the right edge of [band] to sheet x [sheetX]: the left edge stays. */
 fun draggedRightEdge(band: SectionBand, sheetX: Double, sheetWidth: Double): Pair<Double, Double> {
-    val left = clampSectionLeft(band.left, 1.0)
-    val right = (sheetX / sheetWidth).coerceIn(min(1.0, left + SECTION_WIDTH_MIN), 1.0)
-    return left to right - left
+    val left = band.left
+    val right = clampSectionWidth(maxOf(sheetX / sheetWidth, left + SUBSECTION_WIDTH_MIN))
+    return left to right
 }

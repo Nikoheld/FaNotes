@@ -4,14 +4,8 @@ import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import ch.fasrv.fanotes.companion.SectionFixtures.decorate
-import ch.fasrv.fanotes.desk.PlacedSheet
-import ch.fasrv.fanotes.desk.SheetImagePlacement
-import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.sectionsOf
-import ch.fasrv.fanotes.ink.withSections
 import ch.fasrv.fanotes.json.JsonValue
-import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
@@ -45,102 +39,56 @@ class SectionOpsTest {
         val expected = others(doc)
         val results = listOf(
             SectionOps.insert(doc, 0.3, emptyList()),
+            SectionOps.insertSubsection(doc, 0.3, emptyList()),
             SectionOps.toggle(doc, "a", emptyList()),
             SectionOps.setTitle(doc, "a", "Zellen"),
-            SectionOps.setEdges(doc, "a", 0.1, 0.6),
+            SectionOps.setEdges(doc, "a", 0.1, 0.7),
+            SectionOps.resizeBody(doc, "a", 0.6, emptyList()),
+            SectionOps.drag(doc, "b", 0.0, 0.0, emptyList()),
+            SectionOps.merge(doc, listOf("a", "b"), emptyList()),
+            SectionOps.remove(doc, "a", emptyList()),
         )
-        results.forEach { assertNotNull(it) }
+        results.forEachIndexed { index, edit -> assertNotNull("op $index changed nothing", edit) }
         results.forEach { assertEquals(expected, others(it!!.document)) }
     }
 
     @Test
-    fun insertAndFoldKeepTheTitleEdgesAndParentOfEverySection() {
-        var doc = SectionFixtures.twoSections()
-        doc = decorate(doc, "a", title = "Zellteilung", left = 0.1, width = 0.8)
-        doc = decorate(doc, "b", title = "Mitose", parentId = "a")
-        val inserted = SectionOps.insert(doc, 0.3, emptyList())!!.document
-        val folded = SectionOps.toggle(inserted, "a", emptyList())
-        // "a" has a subsection: core cannot fold it yet, so nothing happens (and nothing is lost).
-        assertNull(folded)
-        val bands = sectionBands(inserted).associateBy { it.id }
-        assertEquals("Zellteilung", bands.getValue("a").title)
-        assertEquals(0.1, bands.getValue("a").left, 1e-9)
-        assertEquals(0.7, bands.getValue("a").width, 1e-9)
-        assertEquals("Mitose", bands.getValue("b").title)
-        assertEquals("a", bands.getValue("b").parentId)
-        assertEquals(3, bands.size)
-        // A section without children folds and unfolds with its title and edges intact.
-        val plain = decorate(SectionFixtures.twoSections(), "b", title = "Bilanz", left = 0.2, width = 0.9)
-        val down = SectionOps.toggle(plain, "b", emptyList())!!.document
-        assertTrue(sectionBands(down).first { it.id == "b" }.collapsed)
-        assertEquals("Bilanz", sectionBands(down).first { it.id == "b" }.title)
-        val up = SectionOps.toggle(down, "b", emptyList())!!.document
-        val back = sectionBands(up).first { it.id == "b" }
-        assertFalse(back.collapsed)
-        assertEquals("Bilanz", back.title)
-        assertEquals(0.2, back.left, 1e-9)
-        assertEquals(0.7, back.width, 1e-9)
-        assertEquals(plain.strokes.size, up.strokes.size)
-    }
-
-    @Test
-    fun aBlockedInsertAndAnUnknownIdChangeNothing() {
+    fun nothingToDoIsNullNotAnEmptyEdit() {
         val doc = SectionFixtures.twoSections()
-        // 0.06 lies in the header of "a".
+        // 0.06 lies in the header of "a": blocked.
         assertTrue(SectionOps.insertBlocked(doc, 0.06))
         assertNull(SectionOps.insert(doc, 0.06, emptyList()))
         assertNull(SectionOps.toggle(doc, "nope", emptyList()))
         assertNull(SectionOps.setTitle(doc, "nope", "x"))
         assertNull(SectionOps.setEdges(doc, "nope", 0.1, 0.5))
+        // A subsection needs the body of an open section: above the first header it has none.
+        assertNull(SectionOps.insertSubsection(doc, 0.01, emptyList()))
+        // The same title or edges again change nothing.
+        val titled = SectionOps.setTitle(doc, "a", "Ein Titel")!!.document
+        assertNull(SectionOps.setTitle(titled, "a", "Ein Titel"))
+        assertNull(SectionOps.setEdges(doc, "a", 0.0, 1.0))
     }
 
     @Test
-    fun titleAndEdgesWriteOnlyTheStoredEntryAndNeverMoveInk() {
+    fun titleAndEdgesChangeNoInkAndFoldKeepsThemBoth() {
         val doc = SectionFixtures.twoSections()
         val titled = SectionOps.setTitle(doc, "a", "  Ein Titel  ")!!
-        assertTrue(titled.extrasOnly)
-        assertTrue(titled.document.strokes === doc.strokes)
+        assertTrue(titled.moves.isEmpty())
+        assertEquals(doc.strokes, titled.document.strokes)
         assertEquals(doc.sourceHeight, titled.document.sourceHeight, 0.0)
         assertEquals("Ein Titel", sectionBands(titled.document).first { it.id == "a" }.title)
-        // The same title again, or clearing an empty title, is no edit.
-        assertNull(SectionOps.setTitle(titled.document, "a", "Ein Titel"))
-        assertNull(SectionOps.setTitle(doc, "a", ""))
-        val cleared = SectionOps.setTitle(titled.document, "a", "")!!.document
-        val entry = (cleared.extras["sections"] as JsonValue.Arr).items.map { it as JsonValue.Obj }.first { it.string("id") == "a" }
-        assertNull(entry["title"])
-        // Edges: every section takes them, stored as desktop does (left when above 0, width = right edge when below 1).
-        val edged = SectionOps.setEdges(doc, "a", 0.1, 0.6)!!
-        assertTrue(edged.document.strokes === doc.strokes)
-        val raw = (edged.document.extras["sections"] as JsonValue.Arr).items.map { it as JsonValue.Obj }
-        assertTrue(raw.all { it.double("left") == 0.1 && Math.abs(it.double("width")!! - 0.7) < 1e-9 })
-        // Back to the full sheet removes both keys, as the desktop's serializer leaves them out.
-        val full = SectionOps.setEdges(edged.document, "a", 0.0, 1.0)!!.document
-        val rawFull = (full.extras["sections"] as JsonValue.Arr).items.map { it as JsonValue.Obj }
-        assertTrue(rawFull.all { it["left"] == null && it["width"] == null })
-        assertNull(SectionOps.setEdges(full, "a", 0.0, 1.0))
-    }
-
-    @Test
-    fun aFoldIsRefusedWhereCoreCouldLoseSubsections() {
-        val parked = SectionFixtures.collapsedWithInk().let { doc ->
-            val extras = JsonValue.Obj(LinkedHashMap(doc.extras.fields))
-            val entry = (extras["sections"] as JsonValue.Arr).items.single() as JsonValue.Obj
-            val hidden = entry.obj("hidden")!!
-            hidden.put("sections", JsonValue.Arr(mutableListOf(JsonValue.Obj().also { it.put("id", jsonString("child")) })))
-            doc.copy(extras = extras)
-        }
-        assertNull(SectionOps.toggle(parked, "c", emptyList()))
-    }
-
-    @Test
-    fun theStubsSayNotAvailableByReturningNull() {
-        val doc = SectionFixtures.twoSections()
-        assertNull(SectionOps.insertSubsection(doc, 0.2, emptyList()))
-        assertNull(SectionOps.resizeBody(doc, "a", 900.0, emptyList()))
-        assertNull(SectionOps.merge(doc, listOf("a", "b"), emptyList()))
-        assertNull(SectionOps.drag(doc, "b", 100.0, emptyList()))
-        assertNull(SectionOps.remove(doc, "a", emptyList()))
-        assertNull(SectionOps.bodyRoom(doc, SectionFixtures.stroke(0.4), emptyList()))
+        val edged = SectionOps.setEdges(titled.document, "a", 0.1, 0.7)!!
+        assertEquals(doc.strokes, edged.document.strokes)
+        // Edges are shared by every section (desktop applySharedSectionEdges).
+        assertTrue(sectionBands(edged.document).all { it.left == 0.1 && it.right == 0.7 })
+        val down = SectionOps.toggle(edged.document, "b", emptyList())!!.document
+        val up = SectionOps.toggle(down, "b", emptyList())!!.document
+        val b = sectionBands(up).first { it.id == "b" }
+        assertFalse(b.collapsed)
+        assertEquals(0.1, b.left, 1e-9)
+        assertEquals(0.7, b.right, 1e-9)
+        assertEquals("Ein Titel", sectionBands(up).first { it.id == "a" }.title)
+        assertEquals(doc.strokes.size, up.strokes.size)
     }
 
     // ---- pictures through the editor ------------------------------------------------------------------------------

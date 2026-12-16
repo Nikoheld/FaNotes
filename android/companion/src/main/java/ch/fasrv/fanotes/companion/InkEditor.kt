@@ -165,7 +165,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             drawRuling(canvas, doc, scale)
         }
         // Section bands lie under the ink.
-        if (sectionView != null) sectionPainter.drawBands(canvas, bands, doc.sourceWidth, scale, camera.pageY, sheetBottom, if (sectionMergePicking) sectionPicks else null)
+        if (sectionView != null) sectionPainter.drawBands(canvas, bands, doc.sourceWidth, scale, camera.pageY, sheetBottom, mergeShow())
         canvas.restore()
         // The strokes and the page size always come from the same document, so a grow mid-stroke never misplaces ink.
         tiles.setContent(doc.strokes, doc.sourceWidth, doc.sourceHeight, doc.originX, doc.originY, session.lastDelta)
@@ -206,40 +206,57 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         return bandsCache
     }
 
+    private var mergeFor: InkDocument? = null
+    private var mergePicksFor: List<String> = emptyList()
+    private var mergeCache: SectionMergeShow? = null
+
+    /** The merge being picked, as core would do it now: the band that stays and the ones that go. Null when not picking. */
+    private fun mergeShow(): SectionMergeShow? {
+        if (!sectionMergePicking) return null
+        val doc = session.document
+        if (mergeFor !== doc || mergePicksFor != sectionPicks) {
+            val plan = if (sectionPicks.size >= 2) planSectionMerge(doc, sectionPicks) else null
+            mergeCache = SectionMergeShow(sectionPicks, plan?.keeperId, plan?.removeIds?.toSet().orEmpty())
+            mergeFor = doc; mergePicksFor = sectionPicks
+        }
+        return mergeCache
+    }
+
     /** The bands as drawn: the one whose edge is being dragged shows its new width. */
     private fun shownBands(): List<SectionBand> {
         val all = bands()
         val gesture = sectionGesture ?: return all
         val id = gesture.hit?.id ?: return all
-        if (!gesture.moved || (gesture.hit !is SectionHit.LeftEdge && gesture.hit !is SectionHit.RightEdge)) return all
-        return all.map { if (it.id == id) it.copy(left = gesture.left, width = gesture.width) else it }
+        if (!gesture.moved || (gesture.hit !is SectionChromeHit.LeftEdge && gesture.hit !is SectionChromeHit.RightEdge)) return all
+        return all.map { if (it.id == id) it.copy(left = gesture.left, right = gesture.right) else it }
     }
 
-    private fun drawSectionChrome(canvas: Canvas, geos: List<SectionGeometry>, view: SectionView) {
-        sectionPainter.drawChrome(canvas, geos, view, SectionChromeState(if (sectionMergePicking) sectionPicks else null))
+    private fun drawSectionChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView) {
+        sectionPainter.drawChrome(canvas, geos, view, SectionChromeState(mergeShow()))
         val d = view.density
         val gesture = sectionGesture
         if (sectionPlacing != null) {
             val y = gesture?.y ?: lastPlaceY
             if (y >= 0f) sectionPainter.drawGuide(canvas, y, t(if (sectionPlacing == SectionPlacing.SUB) R.string.subsection_guide else R.string.section_guide), view.viewWidth, d)
         } else if (gesture != null && gesture.moved) {
-            when (val hit = gesture.hit) {
-                is SectionHit.HeightBar -> bands().firstOrNull { it.id == hit.id }?.let { band ->
-                    sectionPainter.drawGuide(canvas, view.screenY(band.bodyEnd + (view.sheetY(gesture.y) - view.sheetY(gesture.downY))), t(R.string.section_height_guide), view.viewWidth, d)
-                }
-                is SectionHit.Grip -> sectionPainter.drawGuide(canvas, gesture.y, t(R.string.section_position_guide), view.viewWidth, d)
+            val guide = gesture.guideY ?: return
+            when (gesture.hit) {
+                is SectionChromeHit.HeightBar -> sectionPainter.drawGuide(canvas, view.screenY(guide * view.sheetHeight), t(R.string.section_height_guide), view.viewWidth, d)
+                is SectionChromeHit.Grip -> sectionPainter.drawGuide(canvas, view.screenY(guide * view.sheetHeight), t(R.string.section_position_guide), view.viewWidth, d)
                 else -> Unit
             }
         }
     }
 
     /** One touch that began on section chrome (or a placing tap): it owns the pointer sequence until it ends. */
-    private class SectionGesture(val hit: SectionHit?, val nested: Boolean, val downX: Float, val downY: Float, val finger: Boolean) {
+    private class SectionGesture(val hit: SectionChromeHit?, val nested: Boolean, val downX: Float, val downY: Float, val finger: Boolean) {
         var moved = false
         var x = downX
         var y = downY
         var left = 0.0
-        var width = 1.0
+        var right = 1.0
+        /** Where a height or reorder drop would land, 0-1 of the sheet height (from the host); null: no guide. */
+        var guideY: Double? = null
     }
 
     private fun cancelSection() {
@@ -269,11 +286,11 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                     val view = sectionViewOrNull(scale) ?: return false
                     val hit = hitSection(bands(), event.x, event.y, view, sectionMergePicking) ?: return false
                     // The pen writes a title; a finger edits it only when it does not draw itself.
-                    if (hit is SectionHit.Title && !(finger && (sawStylus || panning || textMode))) return false
+                    if (hit is SectionChromeHit.Title && !(finger && (sawStylus || panning || textMode))) return false
                     val band = bands().firstOrNull { it.id == hit.id }
                     sectionGesture = SectionGesture(hit, false, event.x, event.y, finger).also {
                         it.left = band?.left ?: 0.0
-                        it.width = band?.width ?: 1.0
+                        it.right = band?.right ?: 1.0
                     }
                 }
                 abortFling()
@@ -310,18 +327,32 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         }
     }
 
-    private fun updateSectionDrag(gesture: SectionGesture) {
-        val hit = gesture.hit
-        if (hit !is SectionHit.LeftEdge && hit !is SectionHit.RightEdge) return
-        val band = bands().firstOrNull { it.id == hit.id } ?: return
+    /** The sheet y change of a drag in sheet px, and the view that maps it. */
+    private fun sectionDragView(): SectionView {
         val doc = session.document
         val scale = displayedScale(width.toFloat(), doc.sourceWidth, camera.zoom)
-        val view = SectionView(scale, camera.pageX, camera.pageY, resources.displayMetrics.density, doc.sourceWidth, doc.sourceHeight, width.toFloat(), height.toFloat())
-        val edgeX = if (hit is SectionHit.LeftEdge) band.left * doc.sourceWidth else (band.left + band.width) * doc.sourceWidth
-        val x = edgeX + (view.sheetX(gesture.x) - view.sheetX(gesture.downX))
-        val edges = if (hit is SectionHit.LeftEdge) draggedLeftEdge(band, x, doc.sourceWidth) else draggedRightEdge(band, x, doc.sourceWidth)
-        gesture.left = edges.first
-        gesture.width = edges.second
+        return SectionView(scale, camera.pageX, camera.pageY, resources.displayMetrics.density, doc.sourceWidth, doc.sourceHeight, width.toFloat(), height.toFloat())
+    }
+
+    private fun updateSectionDrag(gesture: SectionGesture) {
+        val hit = gesture.hit ?: return
+        val host = sectionHost ?: return
+        val band = bands().firstOrNull { it.id == hit.id } ?: return
+        val doc = session.document
+        val view = sectionDragView()
+        val dy = view.sheetY(gesture.y) - view.sheetY(gesture.downY)
+        when (hit) {
+            is SectionChromeHit.LeftEdge, is SectionChromeHit.RightEdge -> {
+                val edgeX = (if (hit is SectionChromeHit.LeftEdge) band.left else band.right) * doc.sourceWidth
+                val x = edgeX + (view.sheetX(gesture.x) - view.sheetX(gesture.downX))
+                val edges = if (hit is SectionChromeHit.LeftEdge) draggedLeftEdge(band, x, doc.sourceWidth) else draggedRightEdge(band, x, doc.sourceWidth)
+                gesture.left = edges.first
+                gesture.right = edges.second
+            }
+            is SectionChromeHit.HeightBar -> gesture.guideY = host.sectionResizeGuide(hit.id, (band.bodyEnd + dy) / doc.sourceHeight)
+            is SectionChromeHit.Grip -> gesture.guideY = host.sectionDragGuide(hit.id, view.sheetY(gesture.y) / doc.sourceHeight, (band.top + dy) / doc.sourceHeight)
+            else -> Unit
+        }
     }
 
     private fun finishSectionGesture(host: SectionHost, gesture: SectionGesture) {
@@ -338,19 +369,22 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             return
         }
         when (hit) {
-            is SectionHit.Arrow -> if (!gesture.moved) host.toggleSection(hit.id)
-            is SectionHit.Menu -> if (!gesture.moved) host.openSectionMenu(hit.id)
-            is SectionHit.Pick -> if (!gesture.moved) host.toggleMergePick(hit.id)
-            is SectionHit.Title -> if (!gesture.moved) host.editSectionTitle(hit.id)
-            is SectionHit.HeightBar -> if (gesture.moved) {
+            is SectionChromeHit.Arrow -> if (!gesture.moved) host.toggleSection(hit.id)
+            is SectionChromeHit.Menu -> if (!gesture.moved) host.openSectionMenu(hit.id)
+            is SectionChromeHit.Pick -> if (!gesture.moved) host.toggleMergePick(hit.id)
+            is SectionChromeHit.Title -> if (!gesture.moved) host.editSectionTitle(hit.id)
+            is SectionChromeHit.HeightBar -> if (gesture.moved) {
                 val band = bands().firstOrNull { it.id == hit.id } ?: return
-                host.resizeSectionBody(hit.id, band.bodyEnd + (view.sheetY(gesture.y) - view.sheetY(gesture.downY)))
+                host.resizeSectionBody(hit.id, (band.bodyEnd + (view.sheetY(gesture.y) - view.sheetY(gesture.downY))) / doc.sourceHeight)
             }
-            is SectionHit.LeftEdge, is SectionHit.RightEdge -> if (gesture.moved) {
+            is SectionChromeHit.LeftEdge, is SectionChromeHit.RightEdge -> if (gesture.moved) {
                 val band = bands().firstOrNull { it.id == hit.id } ?: return
-                if (gesture.left != band.left || gesture.width != band.width) host.setSectionEdges(hit.id, gesture.left, gesture.width)
+                if (gesture.left != band.left || gesture.right != band.right) host.setSectionEdges(hit.id, gesture.left, gesture.right)
             }
-            is SectionHit.Grip -> if (gesture.moved) host.dragSection(hit.id, view.sheetY(gesture.y))
+            is SectionChromeHit.Grip -> if (gesture.moved) {
+                val band = bands().firstOrNull { it.id == hit.id } ?: return
+                host.dragSection(hit.id, view.sheetY(gesture.y) / doc.sourceHeight, (band.top + (view.sheetY(gesture.y) - view.sheetY(gesture.downY))) / doc.sourceHeight)
+            }
         }
     }
 

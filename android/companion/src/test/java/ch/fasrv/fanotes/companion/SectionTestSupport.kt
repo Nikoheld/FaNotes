@@ -6,10 +6,9 @@ import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.newInkDocument
+import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.withSections
 import ch.fasrv.fanotes.json.JsonValue
-import ch.fasrv.fanotes.json.jsonNumber
-import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.stringify
 
 /** Synthetic section fixtures: nothing here comes from a real note. */
@@ -23,22 +22,17 @@ object SectionFixtures {
     fun base(strokes: List<InkStroke> = emptyList()): InkDocument =
         newInkDocument("Synthetic", "blank", "2026-12-01T08:00:00.000Z").copy(sourceWidth = W, sourceHeight = H, strokes = strokes)
 
-    /** Sets the desktop-only fields (title, edges, parent) of the stored entry [id]. */
-    fun decorate(doc: InkDocument, id: String, title: String? = null, left: Double? = null, width: Double? = null, parentId: String? = null): InkDocument {
-        val extras = JsonValue.Obj(LinkedHashMap(doc.extras.fields))
-        val list = (extras["sections"] as JsonValue.Arr).items.map { item ->
-            val entry = item as JsonValue.Obj
-            if (entry.string("id") != id) return@map item
-            val copy = JsonValue.Obj(LinkedHashMap(entry.fields))
-            title?.let { copy.put("title", jsonString(it)) }
-            left?.let { copy.put("left", jsonNumber(it)) }
-            width?.let { copy.put("width", jsonNumber(it)) }
-            parentId?.let { copy.put("parentId", jsonString(it)) }
-            copy
-        }
-        extras.put("sections", JsonValue.Arr(list.toMutableList()))
-        return doc.copy(extras = extras)
-    }
+    /** Sets the title, edges (right edge = stored `width`) and parent of section [id]. */
+    fun decorate(doc: InkDocument, id: String, title: String? = null, left: Double? = null, right: Double? = null, parentId: String? = null): InkDocument =
+        withSections(doc, sectionsOf(doc).map { section ->
+            if (section.id != id) section else section.copy(
+                title = title ?: section.title, left = left ?: section.left, width = right ?: section.width, parentId = parentId ?: section.parentId,
+            )
+        })
+
+    /** A stroke of [points] samples starting at [y] (0-1), so tests can tell strokes apart by their point count. */
+    fun strokeOf(y: Double, points: Int, x: Double = 0.3) =
+        InkStroke((0 until points).map { StrokePoint(x + it * 0.01, y + it * 0.001, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 3.0, true, "#202333")
 
     /** Two top-level sections: "a" at 0.05..0.09 and "b" at 0.5..0.54, with a stroke in each body. */
     fun twoSections(): InkDocument {

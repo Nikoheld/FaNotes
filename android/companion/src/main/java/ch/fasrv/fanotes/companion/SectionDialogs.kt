@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import ch.fasrv.fanotes.ink.SECTION_TITLE_MAX
 import ch.fasrv.fanotes.ink.sectionsOf
 
 /** The bar above the toolbar while a section is being placed or sections are picked for a merge. */

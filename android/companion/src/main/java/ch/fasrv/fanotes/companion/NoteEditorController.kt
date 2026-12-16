@@ -18,6 +18,7 @@ import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSession
+import ch.fasrv.fanotes.ink.SectionEdit
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.famd.FamdTooLargeException
 import ch.fasrv.fanotes.json.JsonLimitException
@@ -158,7 +159,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         document = next
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
         changed()
-        if (drawn && added > 0) growBodyAfterStroke()
+        // Only a pen stroke grows a body: not an erase, undo or redo (they never add exactly one stroke).
+        if (drawn && added == 1) growBodyAfterStroke()
     }
 
     private fun rememberSheet(doc: InkDocument) {
@@ -299,7 +301,14 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
      */
     private fun applySection(ink: InkSession, edit: SectionEdit?, failure: String = t(R.string.section_not_available)): Boolean {
         if (edit == null) { sectionSay(failure); return false }
-        if (edit.extrasOnly || sheets.isEmpty()) ink.updateDocument(edit.document) else ink.replace(edit.document)
+        // One undo step unless a picture is involved: its place lives in its own file and an ink undo could not put it
+        // back (the desktop resets history for those edits too).
+        val pictureFree = sheets.isEmpty() || (edit.moves.isEmpty() && edit.hidden == ch.fasrv.fanotes.ink.hiddenSectionPictureIds(ink.document))
+        // An edit of the extras only (title, edges) leaves the very same stroke list in place, so it is no undo step.
+        val before = ink.document
+        val next = if (edit.moves.isEmpty() && edit.document.sourceHeight == before.sourceHeight && edit.document.sourceWidth == before.sourceWidth &&
+            edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = before.strokes) else edit.document
+        if (pictureFree) ink.updateDocument(next) else ink.replace(next)
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
         if (changes.isNotEmpty()) {
             val aspects = sheets.associate { it.id to it.aspect }
@@ -360,7 +369,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         sectionPlacing = null
         val ink = sectionSession() ?: return
         if (!y.isFinite()) return
-        if (nested) { applySection(ink, SectionOps.insertSubsection(ink.document, y, sheets)); return }
+        if (nested) {
+            if (applySection(ink, SectionOps.insertSubsection(ink.document, y, sheets), t(R.string.section_subsection_blocked))) sectionSay(t(R.string.section_place_done))
+            return
+        }
         if (SectionOps.insertBlocked(ink.document, y)) { sectionSay(t(R.string.section_place_blocked)); return }
         if (applySection(ink, SectionOps.insert(ink.document, y, sheets))) sectionSay(t(R.string.section_place_done))
     }
@@ -378,7 +390,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun setSectionTitle(id: String, title: String) {
         sectionTitleEdit = null
         val ink = sectionSession() ?: return
-        val edit = SectionOps.setTitle(ink.document, id, title) ?: return
+        // A save with nothing changed is no edit and no notice.
+        val edit = SectionOps.setTitle(ink.document, id, title.trim()) ?: return
         applySection(ink, edit)
     }
 
@@ -395,19 +408,33 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (applySection(ink, SectionOps.merge(ink.document, picks, sheets))) sectionMergePicks = null
     }
 
-    override fun resizeSectionBody(id: String, bodyEndPx: Double) {
+    override fun resizeSectionBody(id: String, endY: Double) {
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.resizeBody(ink.document, id, bodyEndPx, sheets))
+        applySection(ink, SectionOps.resizeBody(ink.document, id, endY, sheets))
     }
 
-    override fun setSectionEdges(id: String, left: Double, width: Double) {
-        val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.setEdges(ink.document, id, left, width))
+    override fun sectionResizeGuide(id: String, endY: Double): Double? {
+        val ink = session ?: return null
+        if (!sectionsEnabled || !sheetsReady) return null
+        return SectionOps.resizeGuide(ink.document, id, endY, sheets)
     }
 
-    override fun dragSection(id: String, yPx: Double) {
+    override fun setSectionEdges(id: String, left: Double, right: Double) {
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.drag(ink.document, id, yPx, sheets))
+        applySection(ink, SectionOps.setEdges(ink.document, id, left, right))
+    }
+
+    override fun dragSection(id: String, pointerY: Double, topY: Double) {
+        val ink = sectionSession() ?: return
+        // A drop that changes nothing (back on its own place) is no edit and no notice.
+        val edit = SectionOps.drag(ink.document, id, pointerY, topY, sheets) ?: return
+        applySection(ink, edit)
+    }
+
+    override fun sectionDragGuide(id: String, pointerY: Double, topY: Double): Double? {
+        val ink = session ?: return null
+        if (!sectionsEnabled) return null
+        return SectionOps.dragGuide(ink.document, id, pointerY, topY)
     }
 
     /** "Abschnitt auflösen": the header goes, the ink stays on the page. */
@@ -429,8 +456,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (!sectionsEnabled || !sheetsReady) return
         val ink = session ?: return
         if (ink.document.extras["sections"] == null) return
-        val stroke = ink.document.strokes.lastOrNull() ?: return
-        val edit = SectionOps.bodyRoom(ink.document, stroke, sheets) ?: return
+        val edit = SectionOps.bodyRoom(ink.document, ink.document.strokes.lastIndex, sheets) ?: return
         applySection(ink, edit)
     }
     fun undo() { if (session?.undo() == true) inkChanged(drawn = false) }

@@ -14,11 +14,14 @@ import android.text.TextUtils
 import kotlin.math.max
 import kotlin.math.min
 
+/**
+ * A merge being picked: the [picks], the band that would stay ([keeperId], core's `planSectionMerge`) and the bands
+ * that would go ([removeIds], picked or not). The painter only draws it.
+ */
+class SectionMergeShow(val picks: List<String>, val keeperId: String?, val removeIds: Set<String>)
+
 /** What the editor shows of the current section interaction; the painter only draws it. */
-class SectionChromeState(
-    /** Ids picked for a merge; null when not picking. */
-    val mergePicks: List<String>? = null,
-)
+class SectionChromeState(val merge: SectionMergeShow? = null)
 
 /**
  * Draws handwriting sections (desktop `lw-ink-section*`, DrawingBoard.tsx): header bands, typed titles and the
@@ -52,16 +55,15 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
 
     /**
      * Band fills and borders, in sheet space ([canvas] scaled by [scale]). Drawn before the ink so the handwriting lies
-     * over them. [picks] are the ids chosen for a merge (null: not merging).
+     * over them. [merge] is the merge being picked (null: not merging).
      */
-    fun drawBands(canvas: Canvas, bands: List<SectionBand>, sheetWidth: Double, scale: Float, top: Float, bottom: Float, picks: List<String>? = null) {
+    fun drawBands(canvas: Canvas, bands: List<SectionBand>, sheetWidth: Double, scale: Float, top: Float, bottom: Float, merge: SectionMergeShow? = null) {
         if (bands.isEmpty()) return
         val hair = 1f / scale.coerceAtLeast(1e-6f)
-        val keeper = picks?.takeIf { it.size >= 2 }?.let { ids -> bands.filter { it.id in ids }.minByOrNull { it.top }?.id }
         for (band in bands) {
             if (band.bodyTop < top || band.top > bottom) continue
             val l = (band.left * sheetWidth).toFloat()
-            val r = ((band.left + band.width) * sheetWidth).toFloat()
+            val r = (band.right * sheetWidth).toFloat()
             val t = band.top.toFloat()
             val b = band.bodyTop.toFloat()
             val kind = if (band.collapsed) 2 else if (band.isSubsection) 1 else 0
@@ -89,9 +91,14 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
                 line.color = alpha(accent, .55f)
                 canvas.drawLine(l + 1.5f, t, l + 1.5f, b, line)
             }
-            if (picks != null && band.id in picks) {
+            if (merge != null && band.id in merge.removeIds && band.id !in merge.picks) {
+                // Dropped by the merge though not picked: tinted.
+                fill.color = alpha(accent, .12f)
+                canvas.drawRect(l, t, r, b, fill)
+            }
+            if (merge != null && band.id in merge.picks) {
                 line.strokeWidth = 2f
-                line.color = alpha(accent, if (band.id == keeper) .95f else .5f)
+                line.color = alpha(accent, if (band.id == merge.keeperId) .95f else .5f)
                 rect.set(l + 1f, t + 1f, r - 1f, b - 1f)
                 canvas.drawRect(rect, line)
             }
@@ -145,7 +152,7 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     // ---- editor: titles in sheet space, chrome in screen space ----------------------------------------------------
 
     /** Titles of the visible bands in sheet space; [canvas] is scaled by the view's scale. */
-    fun drawTitles(canvas: Canvas, geos: List<SectionGeometry>, view: SectionView) {
+    fun drawTitles(canvas: Canvas, geos: List<SectionChrome>, view: SectionView) {
         for (geo in geos) {
             val box = geo.title ?: continue
             val band = geo.band
@@ -157,10 +164,9 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     }
 
     /** The chrome of the visible bands in screen space (canvas unscaled). */
-    fun drawChrome(canvas: Canvas, geos: List<SectionGeometry>, view: SectionView, state: SectionChromeState) {
+    fun drawChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView, state: SectionChromeState) {
         val d = view.density
-        val picks = state.mergePicks
-        val keeper = picks?.takeIf { it.size >= 2 }?.let { ids -> geos.map { it.band }.filter { it.id in ids }.minByOrNull { it.top }?.id }
+        val merge = state.merge
         for (geo in geos) {
             val band = geo.band
             if (band.collapsed) {
@@ -178,7 +184,7 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
             drawArrow(canvas, geo.arrow, !band.collapsed, d)
             drawGrip(canvas, geo.grip, d)
             drawMenu(canvas, geo.menu, d)
-            geo.pick?.let { drawCheck(canvas, it, picks.orEmpty().contains(band.id), band.id == keeper, d) }
+            geo.pick?.let { drawCheck(canvas, it, merge?.picks?.contains(band.id) == true, band.id == merge?.keeperId, d) }
         }
     }
 
@@ -285,7 +291,7 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
         for (band in bands) {
             if (band.bodyTop < top || band.top > bottom) continue
             val l = (band.left * sheetWidth).toFloat()
-            val r = ((band.left + band.width) * sheetWidth).toFloat()
+            val r = (band.right * sheetWidth).toFloat()
             val cy = ((band.top + band.bodyTop) / 2.0).toFloat()
             var right = r - 14f
             if (band.collapsed) {

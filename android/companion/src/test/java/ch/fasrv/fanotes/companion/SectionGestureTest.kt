@@ -33,15 +33,18 @@ class SectionGestureTest {
         val placed = ArrayList<Pair<Double, Boolean>>()
         val resized = ArrayList<Pair<String, Double>>()
         val edges = ArrayList<Triple<String, Double, Double>>()
-        val dragged = ArrayList<Pair<String, Double>>()
+        val dragged = ArrayList<Triple<String, Double, Double>>()
+        val guides = ArrayList<Double>()
         override fun placeSection(y: Double, nested: Boolean) { placed += y to nested }
         override fun toggleSection(id: String) { toggled += id }
         override fun openSectionMenu(id: String) { menus += id }
         override fun editSectionTitle(id: String) { titles += id }
         override fun toggleMergePick(id: String) { picks += id }
-        override fun resizeSectionBody(id: String, bodyEndPx: Double) { resized += id to bodyEndPx }
-        override fun setSectionEdges(id: String, left: Double, width: Double) { edges += Triple(id, left, width) }
-        override fun dragSection(id: String, yPx: Double) { dragged += id to yPx }
+        override fun resizeSectionBody(id: String, endY: Double) { resized += id to endY }
+        override fun sectionResizeGuide(id: String, endY: Double): Double? { guides += endY; return endY }
+        override fun setSectionEdges(id: String, left: Double, right: Double) { edges += Triple(id, left, right) }
+        override fun dragSection(id: String, pointerY: Double, topY: Double) { dragged += Triple(id, pointerY, topY) }
+        override fun sectionDragGuide(id: String, pointerY: Double, topY: Double): Double? { guides += topY; return topY }
     }
 
     @Before
@@ -59,9 +62,9 @@ class SectionGestureTest {
     private fun sectionView(view: CompanionInkView, document: ch.fasrv.fanotes.ink.InkDocument) =
         SectionView(0.5f, 0f, 0f, view.resources.displayMetrics.density, document.sourceWidth, document.sourceHeight, w.toFloat(), h.toFloat())
 
-    private fun geometry(view: CompanionInkView, id: String): SectionGeometry {
+    private fun geometry(view: CompanionInkView, id: String): SectionChrome {
         val document = view.session.document
-        return sectionGeometry(sectionBands(document).first { it.id == id }, sectionView(view, document))
+        return sectionChrome(sectionBands(document).first { it.id == id }, sectionView(view, document))
     }
 
     /** A script whose events lie ten seconds after the last one, past the palm window that follows any pen contact. */
@@ -100,7 +103,7 @@ class SectionGestureTest {
         tap(view, menu.centerX, menu.centerY, MotionEvent.TOOL_TYPE_STYLUS)
         assertEquals(listOf("b"), host!!.menus)
         view.sectionMergePicking = true
-        val pick = sectionGeometry(sectionBands(session.document).first { it.id == "a" }, sectionView(view, session.document), mergePicking = true)
+        val pick = sectionChrome(sectionBands(session.document).first { it.id == "a" }, sectionView(view, session.document), mergePicking = true)
         tap(view, pick.title!!.centerX, pick.title!!.centerY)
         assertEquals(listOf("a"), host.picks)
         assertEquals(0, session.document.strokes.size)
@@ -147,8 +150,10 @@ class SectionGestureTest {
         assertEquals(1, host!!.resized.size)
         val (id, end) = host.resized.single()
         assertEquals("a", id)
-        // 40 screen px at scale 0.5 are 80 sheet px.
-        assertEquals(0.5 * doc.sourceHeight + 80.0, end, 1.5)
+        // 40 screen px at scale 0.5 are 80 sheet px: the body ends at (900 + 80) / 1800 of the sheet.
+        assertEquals((0.5 * doc.sourceHeight + 80.0) / doc.sourceHeight, end, 1e-3)
+        // The guide followed the drag through the host.
+        assertTrue(host.guides.isNotEmpty())
         assertEquals(0, session.document.strokes.size)
     }
 
@@ -158,16 +163,16 @@ class SectionGestureTest {
         val g = geometry(view, "a")
         val y = g.header.centerY
         drag(view, g.header.left + 1f to y, g.header.left + 120f to y)
-        val (id, left, span) = host!!.edges.single()
+        val (id, left, right) = host!!.edges.single()
         assertEquals("a", id)
         // The finger moved 119 screen px: 238 sheet px at scale 0.5.
         assertEquals(119f / 0.5 / 900.0, left, 0.02)
-        assertEquals(1.0, left + span, 1e-9)
+        assertEquals(1.0, right, 1e-9)
         assertEquals(0, session.document.strokes.size)
         // A drag beyond the minimum span stops at the minimum.
         host.edges.clear()
         drag(view, g.header.left + 1f to y, w.toFloat() to y)
-        assertEquals(1.0 - SECTION_WIDTH_MIN, host.edges.single().second, 1e-9)
+        assertEquals(1.0 - ch.fasrv.fanotes.ink.SUBSECTION_WIDTH_MIN, host.edges.single().second, 1e-9)
     }
 
     @Test
@@ -175,9 +180,11 @@ class SectionGestureTest {
         val (view, _, host) = setup()
         val grip = geometry(view, "b").grip
         drag(view, grip.centerX to grip.centerY, grip.centerX to 200f)
-        val (id, y) = host!!.dragged.single()
+        val (id, pointerY, topY) = host!!.dragged.single()
         assertEquals("b", id)
-        assertEquals(400.0, y, 1.0)
+        // The pointer lifted at screen y 200 = sheet y 400 of 1800; the header top moved by the same 250 px up.
+        assertEquals(400.0 / 1800.0, pointerY, 1e-3)
+        assertEquals((0.5 * 1800.0 + (400.0 - (grip.centerY / 0.5))) / 1800.0, topY, 1e-3)
     }
 
     @Test
