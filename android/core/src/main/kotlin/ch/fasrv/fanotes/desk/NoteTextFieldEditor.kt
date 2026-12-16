@@ -91,6 +91,18 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
         return set(fields.map { byId[it.id] ?: it })
     }
 
+    /**
+     * A handwriting section edit gave boxes new places ([moves]: top edge in paper widths, see
+     * [ch.fasrv.fanotes.ink.SectionPicturesEdit.textBoxMoves]) on the sheet it left ([sourceWidth] × [sourceHeight]).
+     * Only `y` and its basis change (desktop `noteTextFieldsAfterSectionMoves`); like [afterGrow] nothing is stamped
+     * here, the save stamps what differs from [base].
+     */
+    fun afterSectionMoves(moves: Map<String, Double>, sourceWidth: Double, sourceHeight: Double): Boolean =
+        set(noteTextFieldsAfterSectionMoves(fields, moves, sourceWidth, sourceHeight))
+
+    /** An undo or redo of a section edit: the places ([SectionTextBoxHistory]) by id; text typed since stays. */
+    fun withPlaces(places: Map<String, SectionTextBoxHistory.Place>): Boolean = set(noteTextFieldsWithPlaces(fields, places))
+
     /** Writes the boxes and tombstones into [payload] (an empty list removes its key, as the desktop does). */
     fun writeInto(payload: JsonValue.Obj) {
         val written = writeNoteTextFieldsAndTombstones(payload, fields, tombstones)

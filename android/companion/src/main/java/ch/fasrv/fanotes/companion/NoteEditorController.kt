@@ -129,7 +129,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 pdfSetup = null
                 markerToRecord = null
                 boxes = NoteTextFieldEditor(loaded.payload)
-                textFields = boxes!!.fields
+                boxHistory.reset(null)
+                showBoxes()
                 selectedTextField = null
                 rememberSheet(loaded.document)
                 loadSectionSheets(loaded)
@@ -160,6 +161,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (drawn && added > 0) graph.accountStats.record(ch.fasrv.fanotes.desk.AccountActivity(path, strokes = added.toLong()))
         if (next != null && !isPdf) followSheetGrow(next)
         document = next
+        // A fold or unfold (or its undo) hides or shows the boxes its body holds.
+        showBoxes()
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
         changed()
     }
@@ -175,7 +178,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
         if (grew) boxes?.let { editor ->
             if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
-                textFields = editor.fields
+                showBoxes()
             }
         }
         rememberSheet(doc)
@@ -204,9 +207,23 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     // ---- text boxes ------------------------------------------------------------------------------------------------
 
     private fun boxesChanged() {
-        val editor = boxes ?: return
-        textFields = editor.fields
+        if (boxes == null) return
+        showBoxes()
         changed()
+    }
+
+    /**
+     * [textFields] is what the views show and edit: every box except those a folded section holds (`hidden.textFields`,
+     * as on the desktop), which are neither drawn nor hit until the section opens. The editor keeps them all and saves
+     * them all. A box being edited that a fold takes away closes; its text is already stored.
+     */
+    private fun showBoxes() {
+        val editor = boxes ?: return
+        val doc = session?.document
+        val folded = if (isPdf || doc == null || doc.extras["sections"] == null || editor.fields.isEmpty()) emptySet()
+            else ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(doc)
+        textFields = if (folded.isEmpty()) editor.fields else editor.fields.filter { it.id !in folded }
+        if (selectedTextField != null && selectedTextField in folded) selectedTextField = null
     }
 
     override fun selectTextField(id: String?) {
@@ -311,7 +328,22 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val before = ink.document
         val next = if (edit.moves.isEmpty() && edit.document.sourceHeight == before.sourceHeight && edit.document.sourceWidth == before.sourceWidth &&
             edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = before.strokes) else edit.document
+        // Boxes keep their place on the paper through a change of the sheet size (a box without its own basis would
+        // otherwise follow the sheet's height); then the edit's moves.
+        val editor = boxes?.takeIf { !isPdf }
+        val boxesBefore = editor?.fields
+        if (editor != null) {
+            val pins = if (next.sourceWidth != before.sourceWidth || next.sourceHeight != before.sourceHeight) pinnedBoxPlaces(editor.fields, before) else emptyMap()
+            val moves = pins + edit.textBoxMoves
+            if (moves.isNotEmpty()) editor.afterSectionMoves(moves, next.sourceWidth, next.sourceHeight)
+        }
         if (pictureFree) ink.updateDocument(next) else ink.replace(next)
+        if (editor != null && boxesBefore != null) {
+            // Undo and redo of this ink step put the boxes back or move them again (one history per loaded page).
+            if (pictureFree) boxHistory().record(ink.undoStamp, boxesBefore, editor.fields)
+            // The boxes are already on the new sheet: the sheet-grow rule must not move them a second time.
+            rememberSheet(next)
+        }
         if (changes.isNotEmpty()) {
             // The records are written only once the ink is safely saved (see saveLocked); later moves win.
             for ((id, place) in changes) pendingPlacements[id] = place to sheets.firstOrNull { it.id == id }?.aspect
@@ -365,16 +397,16 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val ink = sectionSession() ?: return
         if (!y.isFinite()) return
         if (nested) {
-            if (applySection(ink, SectionOps.insertSubsection(ink.document, y, sheets), t(R.string.section_subsection_blocked))) sectionSay(t(R.string.section_place_done))
+            if (applySection(ink, SectionOps.insertSubsection(ink.document, y, sheets, sectionBoxSpans(ink.document)), t(R.string.section_subsection_blocked))) sectionSay(t(R.string.section_place_done))
             return
         }
         if (SectionOps.insertBlocked(ink.document, y)) { sectionSay(t(R.string.section_place_blocked)); return }
-        if (applySection(ink, SectionOps.insert(ink.document, y, sheets))) sectionSay(t(R.string.section_place_done))
+        if (applySection(ink, SectionOps.insert(ink.document, y, sheets, sectionBoxSpans(ink.document)))) sectionSay(t(R.string.section_place_done))
     }
 
     override fun toggleSection(id: String) {
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.toggle(ink.document, id, sheets))
+        applySection(ink, SectionOps.toggle(ink.document, id, sheets, sectionBoxSpans(ink.document)))
     }
 
     override fun openSectionMenu(id: String) { if (sectionsEnabled) sectionMenu = id }
@@ -400,18 +432,18 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val picks = sectionMergePicks ?: return
         val ink = sectionSession() ?: return
         if (picks.size < 2) return
-        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets))) sectionMergePicks = null
+        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
     }
 
     override fun resizeSectionBody(id: String, endY: Double) {
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.resizeBody(ink.document, id, endY, sheets))
+        applySection(ink, SectionOps.resizeBody(ink.document, id, endY, sheets, sectionBoxSpans(ink.document)))
     }
 
     override fun sectionResizeGuide(id: String, endY: Double): Double? {
         val ink = session ?: return null
         if (!sectionsEnabled || !sheetsReady) return null
-        return SectionOps.resizeGuide(ink.document, id, endY, sheets)
+        return SectionOps.resizeGuide(ink.document, id, endY, sheets, sectionBoxSpans(ink.document))
     }
 
     override fun setSectionEdges(id: String, left: Double, right: Double) {
@@ -422,7 +454,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     override fun dragSection(id: String, pointerY: Double, topY: Double) {
         val ink = sectionSession() ?: return
         // A drop that changes nothing (back on its own place) is no edit and no notice.
-        val edit = SectionOps.drag(ink.document, id, pointerY, topY, sheets) ?: return
+        val edit = SectionOps.drag(ink.document, id, pointerY, topY, sheets, sectionBoxSpans(ink.document)) ?: return
         applySection(ink, edit)
     }
 
@@ -436,7 +468,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun removeSection(id: String) {
         sectionMenu = null
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.remove(ink.document, id, sheets))
+        applySection(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
@@ -456,11 +488,68 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (ink.document.extras["sections"] == null) return
         val index = ink.document.strokes.indexOfLast { it === stroke }
         if (index < 0) return
-        val edit = SectionOps.bodyRoom(ink.document, index, sheets) ?: return
+        val edit = SectionOps.bodyRoom(ink.document, index, sheets, sectionBoxSpans(ink.document)) ?: return
         applySection(ink, edit)
     }
-    fun undo() { if (session?.undo() == true) inkChanged(drawn = false) }
-    fun redo() { if (session?.redo() == true) inkChanged(drawn = false) }
+    fun undo() {
+        val ink = session ?: return
+        val stamp = ink.undoStamp
+        if (!ink.undo()) return
+        // An undone section edit puts the text boxes it moved back as well (only their places; typing stays).
+        boxHistory().undo(stamp)?.let(::restoreBoxPlaces)
+        inkChanged(drawn = false)
+    }
+    fun redo() {
+        val ink = session ?: return
+        if (!ink.redo()) return
+        boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
+        inkChanged(drawn = false)
+    }
+
+    /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
+    private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+
+    private fun boxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
+        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
+        if (boxHistory.key != key) boxHistory.reset(key)
+        return boxHistory
+    }
+
+    private fun restoreBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
+        val editor = boxes ?: return
+        if (isPdf) return
+        editor.withPlaces(places)
+        // The places belong to the sheet the undo or redo brings back: the sheet-grow rule must not move them again.
+        session?.document?.let(::rememberSheet)
+    }
+
+    /**
+     * The sheet's text boxes as a section edit takes them: top and bottom edge in paper widths, with the height each
+     * box is drawn with here (wrapped lines included). None on a PDF note. Folded boxes are given too; the edit skips them.
+     */
+    private fun sectionBoxSpans(document: InkDocument): List<ch.fasrv.fanotes.ink.SheetTextBoxSpan> {
+        if (isPdf) return emptyList()
+        val fields = boxes?.fields.orEmpty()
+        if (fields.isEmpty()) return emptyList()
+        // The height bar asks on every frame of a drag: measured once per box list and sheet size.
+        spanCache?.let { (key, spans) -> if (key.first === fields && key.second == document.sourceWidth && key.third == document.sourceHeight) return spans }
+        val surface = NoteTextFieldSurface.sheet(document.sourceWidth, document.sourceHeight)
+        val painter = TextBoxPainter()
+        val spans = ch.fasrv.fanotes.desk.sectionTextBoxSpans(fields, document.sourceWidth, document.sourceHeight) { field ->
+            surface.box(field)?.let { box ->
+                painter.layout(field, box.width.toFloat(), box.fontPx.toFloat(), (ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_MIN_HEIGHT_EM * box.fontPx).toFloat()).height.toDouble()
+            }
+        }
+        spanCache = Triple(fields, document.sourceWidth, document.sourceHeight) to spans
+        return spans
+    }
+    private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
+
+    /** Every sheet box's place now, in paper widths of [document]: kept as it is when the sheet changes size. */
+    private fun pinnedBoxPlaces(fields: List<NoteTextField>, document: InkDocument): Map<String, Double> {
+        if (!(document.sourceWidth > 0.0)) return emptyMap()
+        return fields.filter { !it.side && it.aspect == null }.associate { it.id to ch.fasrv.fanotes.desk.noteTextFieldTopPx(it, document.sourceWidth, document.sourceHeight) / document.sourceWidth }
+    }
     private fun changed() {
         if (readOnly) return
         revision++; dirty = true; error = null
@@ -515,7 +604,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             note = saved
             if (editor != null) {
                 editor.saved(sentBoxes, saved.payload)
-                textFields = editor.fields
+                showBoxes()
                 if (selectedTextField != null && editor.field(selectedTextField!!) == null) selectedTextField = null
             }
             if (marker != null) markerToRecord = null
