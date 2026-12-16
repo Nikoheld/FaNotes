@@ -2152,6 +2152,7 @@
     <string name="section_subsection_blocked">Une sous-section se place dans le corps d’une section ouverte. Touchez là.</string>
     <plurals name="section_strokes">
         <item quantity="one">%d trait</item>
+        <item quantity="many">%d traits</item>
         <item quantity="other">%d traits</item>
     </plurals>
 </resources>

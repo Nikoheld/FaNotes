@@ -2152,6 +2152,7 @@
     <string name="section_subsection_blocked">Una sottosezione va nel corpo di una sezione aperta. Tocca lì.</string>
     <plurals name="section_strokes">
         <item quantity="one">%d tratto</item>
+        <item quantity="many">%d tratti</item>
         <item quantity="other">%d tratti</item>
     </plurals>
 </resources>
