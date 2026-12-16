@@ -7,96 +7,115 @@ import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import java.util.UUID
 
-/** Header band height on the 900-wide sheet. Matches `SECTION_HEADER_PX`. */
+/*
+ * Collapsible handwriting sections, the Android port of desktop `fanotes/src/lib/inkSections.ts` (format and
+ * operations) and of the section handlers of `DrawingBoard.tsx` (the page grow and shrink around each operation).
+ *
+ * A section is a band on the ink sheet: a header (typed title or handwriting) and a body down to the next header.
+ * A subsection is the same band one level inside a section. Collapsing lifts the body ink (and parked subsections and
+ * placed pictures) off the sheet and pulls everything below up; expanding puts it back. `left` and `width` are the
+ * band's left and right edges (0–1 of the sheet), shared by every band; changing them moves no ink.
+ *
+ * Every operation here takes an [InkDocument] and returns a new one; nothing is mutated. The `…WithPictures` variants
+ * also move placed pictures like ink and report where they went (see [SectionPicturesEdit]).
+ *
+ * Nothing stored is dropped: unknown fields of a section and of its hidden box are written back as they were, and a
+ * stored section this client cannot use (bad edges, a subsection without its section) stays in the file verbatim.
+ */
+
+/** Height of the title band in sheet px. Desktop `SECTION_HEADER_PX`. */
 const val SECTION_HEADER_PX = 72.0
+/** A subsection header is shorter so it reads as nested. Desktop `SUBSECTION_HEADER_PX`. */
+const val SUBSECTION_HEADER_PX = 48.0
+/** Room kept below the lowest stroke of a body. Desktop `SECTION_BODY_MARGIN_PX` (= `WRITE_MARGIN_X`). */
+const val SECTION_BODY_MARGIN_PX = WRITE_MARGIN_X
+/** Least body height under a new header when another header follows. Desktop `SECTION_MIN_BODY_PX`. */
+const val SECTION_MIN_BODY_PX = 144.0
+/** Shortest body the height bar can be dragged to. Desktop `SECTION_RESIZE_MIN_BODY_PX`. */
+const val SECTION_RESIZE_MIN_BODY_PX = 32.0
+/** Shortest body kept when a subsection is inserted against the next header. Desktop `SUBSECTION_MIN_BODY_PX`. */
+const val SUBSECTION_MIN_BODY_PX = 96.0
+/** Narrowest band, as a fraction of the sheet (right edge minus left edge). Desktop `SUBSECTION_WIDTH_MIN`. */
+const val SUBSECTION_WIDTH_MIN = 0.28
+const val SUBSECTION_WIDTH_MAX = 1.0
+/** Typed title length in UTF-16 units. Desktop `SECTION_TITLE_MAX`. */
+const val SECTION_TITLE_MAX = 120
+/** The page never shrinks below this (desktop `WRITE_SLACK_HEIGHT`) and never grows past [WRITE_CAP_HEIGHT]. */
+const val SECTION_SHEET_MIN_HEIGHT = WRITE_MARGIN_Y
+
 const val SECTION_PLACE_HINT = "Auf das Blatt tippen, wo der Abschnitt beginnen soll · Esc bricht ab."
 const val SECTION_PLACE_BLOCKED = "Hier ist bereits ein Abschnittstitel."
 const val SECTION_PLACE_DONE = "Abschnitt eingefügt · Titel in die Kopfzeile schreiben, Pfeil klappt den Inhalt ein."
 const val SECTION_PLACE_CANCELLED = "Abschnitt nicht eingefügt."
 const val SECTION_GUIDE_LABEL = "Neuer Abschnitt"
-const val SECTION_BODY_MARGIN_PX = 108.0
-/** Least body height under a new header when another header follows. Matches `SECTION_MIN_BODY_PX`. */
-const val SECTION_MIN_BODY_PX = 144.0
+
+/** A placed picture folded away with a body: worksheet id and top edge, 0–1 of the hidden box height. */
+data class HiddenSectionPicture(
+    val id: String,
+    val y: Double,
+    /** Other fields of the stored entry, written back unchanged. */
+    val extra: JsonValue.Obj? = null,
+)
 
 data class HiddenSectionInk(
+    /** Sheet px the hidden strokes are normalised against. */
     val widthPx: Double,
     val heightPx: Double,
+    /** Body ink, x 0–1 of [widthPx], y 0–1 of [heightPx] from the body top. */
     val strokes: List<InkStroke>,
     /** Stored strokes that did not parse. Kept verbatim so a re-save never drops ink we could not read. */
     val rawStrokes: List<JsonValue> = emptyList(),
-    /**
-     * Fields of the stored hidden object this app does not edit, written back unchanged: desktop `sections`
-     * (parked subsections) and `pictures` (placed pictures folded away with the body, `{id, y}`, y in 0-1 of the
-     * hidden box). [toggleSectionWithPictures] fills and empties `pictures`; plain [toggleSection] leaves a
-     * picture at its saved place, as before.
-     */
+    /** Fields of the stored hidden object this client does not know, written back unchanged. */
     val extra: JsonValue.Obj? = null,
+    /** Subsections parked in this body; their `top`/`bodyTop` are 0–1 of this box, not of the sheet. */
+    val sections: List<InkSection> = emptyList(),
+    /** Placed pictures folded away with this body. */
+    val pictures: List<HiddenSectionPicture> = emptyList(),
+    /** Parked entries that could not be read; written back while the body stays folded. */
+    val rawSections: List<JsonValue> = emptyList(),
+    /** Picture entries that could not be read; written back while the body stays folded. */
+    val rawPictures: List<JsonValue> = emptyList(),
 )
 
 data class InkSection(
     val id: String,
+    /** Header top edge, 0–1 of the sheet (of the parent's hidden box while parked). */
     val top: Double,
+    /** Header bottom edge = body top. */
     val bodyTop: Double,
     val collapsed: Boolean = false,
     val hidden: HiddenSectionInk? = null,
-    /** The stored `hidden` object when it could not be read (bad width or height); written back unchanged. */
+    /** The stored `hidden` value when it could not be used (bad box, or on an open section); written back unchanged. */
     val rawHidden: JsonValue? = null,
+    /** Null for a section; a subsection names its section (one level only). */
+    val parentId: String? = null,
+    /** Left edge of the band, 0–1 of the sheet. */
+    val left: Double = 0.0,
+    /** Right edge of the band, 0–1 of the sheet (the desktop calls it `width`). */
+    val width: Double = 1.0,
+    /** Typed title; empty when there is none (the header may still hold handwriting, see [sectionHeaderStrokeIndexes]). */
+    val title: String = "",
+    /** Fields of the stored section this client does not know, written back unchanged. */
+    val extra: JsonValue.Obj? = null,
+) {
+    val isSubsection: Boolean get() = parentId != null
+}
+
+/**
+ * The result of a section operation: the new [document], the new top edge (paper widths, the unit of a worksheet's
+ * `placement.y`) of every picture on show whose place the edit decided ([moves]), and the worksheet ids folded away in
+ * collapsed bodies afterwards ([hidden]). [changed] is false when the operation did nothing (then [document] is the
+ * input). [sectionId] names the section an insert created.
+ */
+data class SectionPicturesEdit(
+    val document: InkDocument,
+    val moves: Map<String, Double>,
+    val hidden: Set<String>,
+    val changed: Boolean = true,
+    val sectionId: String? = null,
 )
 
-fun sectionsOf(document: InkDocument): List<InkSection> {
-    val raw = document.extras["sections"] ?: return emptyList()
-    return parseSections(raw)
-}
-
-fun withSections(document: InkDocument, sections: List<InkSection>): InkDocument {
-    val extras = document.extras.deepCopy() as JsonValue.Obj
-    // Entries we cannot read (no top, bad body, not an object) stay in the file as they are.
-    val unreadable = (document.extras["sections"] as? JsonValue.Arr)?.items.orEmpty()
-        .filter { parseSection(it) == null }.map { it.deepCopy() }
-    if (sections.isEmpty() && unreadable.isEmpty()) extras.fields.remove("sections")
-    else extras.put("sections", JsonValue.Arr((sections.map { it.toJson() } + unreadable).toMutableList()))
-    return document.copy(extras = extras)
-}
-
-/** Done when a header was added, blocked when the tap landed on an existing title. */
-fun sectionInsertNotice(before: InkDocument, after: InkDocument): String =
-    if (sectionsOf(after).size == sectionsOf(before).size) SECTION_PLACE_BLOCKED else SECTION_PLACE_DONE
-
-fun insertSection(document: InkDocument, y: Double): InkDocument {
-    val sections = sectionsOf(document).toMutableList()
-    if (sections.any { y >= it.top && y < it.bodyTop }) return document
-    // Same as desktop planInsertSection/insertSection: the page grows by the header (plus room so the new body is not
-    // squeezed against a header right below), every mark keeps its paper pixel (y * scale), and what lies at or below
-    // the new header then moves down by the grow.
-    val height = document.sourceHeight
-    val yPx = y * height
-    var growPx = SECTION_HEADER_PX
-    val nextPx = sections.map { it.top * height }.filter { it >= yPx }.minOrNull()
-    if (nextPx != null && nextPx - yPx < SECTION_MIN_BODY_PX) growPx += SECTION_MIN_BODY_PX - (nextPx - yPx)
-    val newHeight = height + growPx
-    val scale = height / newHeight
-    val shift = growPx / newHeight
-    val boundary = y * scale
-    val grown = document.copy(sourceHeight = newHeight)
-    val shifted = grown.copy(
-        strokes = grown.strokes.map { stroke ->
-            val below = strokeTop(stroke) * scale >= boundary
-            stroke.copy(points = stroke.points.map { it.copy(y = it.y * scale + if (below) shift else 0.0) })
-        },
-    )
-    val moved = sections.map { existing ->
-        existing.copy(
-            top = existing.top * scale + if (existing.top * scale >= boundary) shift else 0.0,
-            bodyTop = existing.bodyTop * scale + if (existing.bodyTop * scale >= boundary) shift else 0.0,
-        )
-    }
-    val section = InkSection(
-        id = "section-${UUID.randomUUID().toString().take(8)}",
-        top = boundary,
-        bodyTop = (yPx + SECTION_HEADER_PX) / newHeight,
-    )
-    return withSections(shifted, moved + section)
-}
+typealias SectionEdit = SectionPicturesEdit
 
 /**
  * A placed picture (worksheet record) as the section edit sees it: top and bottom edge in paper widths, the unit of
@@ -104,280 +123,480 @@ fun insertSection(document: InkDocument, y: Double): InkDocument {
  */
 data class SheetPictureSpan(val id: String, val top: Double, val bottom: Double)
 
-/**
- * A section edit with pictures: the new [document], the new top edge (paper widths) of every picture that is on show
- * afterwards and whose place the edit decided ([moves]), and the pictures a folded body now holds ([hidden]).
- */
-data class SectionPicturesEdit(val document: InkDocument, val moves: Map<String, Double>, val hidden: Set<String>)
+// ── Reading and writing ─────────────────────────────────────────────────────────────────────────────────────────────
 
-private const val PICTURE_MARK = "sheet-picture:"
+/** The usable sections, sorted by `top` (stable). Desktop `deserializeSections`. */
+fun sectionsOf(document: InkDocument): List<InkSection> {
+    val raw = document.extras["sections"] as? JsonValue.Arr ?: return emptyList()
+    return readSectionArray(raw.items).accepted
+}
+
+/** Writes [sections] (sorted by top, desktop `serializeSections`) plus every stored entry this client could not use. */
+fun withSections(document: InkDocument, sections: List<InkSection>): InkDocument {
+    val extras = document.extras.deepCopy() as JsonValue.Obj
+    val unreadable = (document.extras["sections"] as? JsonValue.Arr)?.items?.let { readSectionArray(it).rejected }.orEmpty()
+        .map { it.deepCopy() }
+    if (sections.isEmpty() && unreadable.isEmpty()) extras.fields.remove("sections")
+    else extras.put("sections", JsonValue.Arr((sections.sortedBy { it.top }.map { it.toJson() } + unreadable).toMutableList()))
+    return document.copy(extras = extras)
+}
+
+/** Keeps a right edge inside the limits; anything not finite is the sheet's right edge. Desktop `clampSectionWidth`. */
+fun clampSectionWidth(value: Double): Double =
+    if (!value.isFinite()) 1.0 else minOf(SUBSECTION_WIDTH_MAX, maxOf(SUBSECTION_WIDTH_MIN, value))
+
+/** Keeps a left edge on the sheet and the minimum span away from [right]. Desktop `clampSectionLeft`. */
+fun clampSectionLeft(value: Double, right: Double): Double {
+    val edge = if (right.isFinite()) right else SUBSECTION_WIDTH_MAX
+    val maxLeft = maxOf(0.0, edge - SUBSECTION_WIDTH_MIN)
+    if (!value.isFinite()) return 0.0
+    return minOf(maxLeft, maxOf(0.0, value))
+}
+
+private val TITLE_CONTROL = Regex("[\\u0000-\\u001f\\u007f]")
+
+/** Cuts to [SECTION_TITLE_MAX] UTF-16 units without leaving half a surrogate pair at the cut. */
+internal fun clipSectionTitle(title: String): String {
+    val clipped = if (title.length > SECTION_TITLE_MAX) title.substring(0, SECTION_TITLE_MAX) else title
+    return if (clipped.isNotEmpty() && clipped.last().isHighSurrogate()) clipped.dropLast(1) else clipped
+}
+
+/** A saved or pasted title: no control characters, no surrounding space, capped. Desktop `readSectionTitle`. */
+fun readSectionTitle(value: String?): String = if (value == null) "" else clipSectionTitle(value.replace(TITLE_CONTROL, "").trim())
+
+/** A title as typed (desktop `setSectionTitle`): control characters out, capped, not trimmed (the save trims). */
+fun typedSectionTitle(value: String): String = clipSectionTitle(value.replace(TITLE_CONTROL, ""))
+
+private val SECTION_KNOWN_FIELDS = setOf("id", "top", "bodyTop", "collapsed", "parentId", "left", "width", "title", "hidden")
+private val HIDDEN_KNOWN_FIELDS = setOf("widthPx", "heightPx", "strokes", "sections", "pictures")
 private val PICTURE_ID = Regex("^[a-zA-Z0-9_-]{1,96}$")
 
-/** A picture is a two-point stroke (top and bottom edge) while the edit runs, like the desktop stand-in. */
-private fun pictureStandIn(id: String, top: Double, bottom: Double) = InkStroke(
-    listOf(
-        StrokePoint(0.5, top, 0.0, 0.5, 0.0, 0.0, "pen"),
-        StrokePoint(0.5, maxOf(top, bottom), 0.0, 0.5, 0.0, 0.0, "pen"),
-    ),
-    0.0, false, PICTURE_MARK + id,
-)
+/** JavaScript `Number(value)` for the values a section field can hold; a missing field is NaN. */
+private fun jsNumberOf(value: JsonValue?): Double = when (value) {
+    null -> Double.NaN
+    is JsonValue.Num -> value.value
+    is JsonValue.Null -> 0.0
+    is JsonValue.Bool -> if (value.value) 1.0 else 0.0
+    is JsonValue.Str -> value.value.trim().let { if (it.isEmpty()) 0.0 else it.toDoubleOrNull() ?: Double.NaN }
+    else -> Double.NaN
+}
 
-private fun pictureIdOf(stroke: InkStroke): String? =
-    if (stroke.color.startsWith(PICTURE_MARK)) stroke.color.removePrefix(PICTURE_MARK) else null
+private class ReadSections(val accepted: List<InkSection>, val rejected: List<JsonValue>)
+private class ReadEntry(val section: InkSection, val hadParent: Boolean, val raw: JsonValue)
 
-/** Picture places of a folded body as saved; malformed entries are dropped (the picture then simply shows). */
-private fun hiddenPicturePlaces(extra: JsonValue.Obj?): List<Pair<String, Double>> {
-    val items = extra?.array("pictures")?.items ?: return emptyList()
-    val seen = HashSet<String>()
-    val places = ArrayList<Pair<String, Double>>()
+private fun readSectionArray(items: List<JsonValue>): ReadSections {
+    val (parsed, rejected) = readSectionList(items, allowNested = true)
+    val topLevel = parsed.filter { it.section.parentId == null && !it.hadParent }.mapTo(HashSet()) { it.section.id }
+    val accepted = ArrayList<InkSection>()
+    val dropped = ArrayList(rejected)
+    for (entry in parsed) {
+        val keep = if (entry.section.parentId == null) !entry.hadParent else entry.section.parentId in topLevel
+        if (keep) accepted += entry.section else dropped += entry.raw
+    }
+    return ReadSections(accepted.sortedBy { it.top }, dropped)
+}
+
+/** Desktop `readSectionList`: entries with unusable edges are returned as rejected (kept verbatim by the caller). */
+private fun readSectionList(items: List<JsonValue>, allowNested: Boolean): Pair<List<ReadEntry>, List<JsonValue>> {
+    val out = ArrayList<ReadEntry>()
+    val rejected = ArrayList<JsonValue>()
     for (item in items) {
-        val entry = item as? JsonValue.Obj ?: continue
-        val id = entry.string("id") ?: continue
-        val y = entry.double("y") ?: continue
-        if (!PICTURE_ID.matches(id) || !y.isFinite() || !seen.add(id)) continue
-        places += id to y.coerceIn(0.0, 1.0)
+        val obj = item as? JsonValue.Obj
+        if (obj == null) { rejected += item; continue }
+        val top = jsNumberOf(obj["top"])
+        val bodyTop = jsNumberOf(obj["bodyTop"])
+        if (!top.isFinite() || !bodyTop.isFinite() || bodyTop <= top || top < 0 || bodyTop > 1.5) { rejected += item; continue }
+        val rawId = (obj["id"] as? JsonValue.Str)?.value
+        val id = if (rawId != null && rawId.length <= 64) rawId else "section-${out.size + 1}"
+        val rawParent = (obj["parentId"] as? JsonValue.Str)?.value
+        val hadParent = !rawParent.isNullOrEmpty()
+        val parentId = if (hadParent && rawParent!!.length <= 64 && rawParent != id) rawParent else null
+        val width = clampSectionWidth(jsNumberOf(obj["width"]))
+        val left = clampSectionLeft(jsNumberOf(obj["left"]), width)
+        val collapsed = (obj["collapsed"] as? JsonValue.Bool)?.value == true
+        val hiddenValue = obj["hidden"]
+        val hidden = (hiddenValue as? JsonValue.Obj)?.let { readHidden(it, id, allowNested) }
+        val used = if (collapsed) hidden else null
+        val rawHidden = if (used == null && hiddenValue != null && hiddenValue !is JsonValue.Null) hiddenValue.deepCopy() else null
+        val extra = obj.fields.filterKeys { it !in SECTION_KNOWN_FIELDS }.takeIf { it.isNotEmpty() }
+            ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, value) -> value.deepCopy() })) }
+        out += ReadEntry(
+            InkSection(
+                id = id,
+                top = top,
+                bodyTop = bodyTop,
+                collapsed = collapsed,
+                hidden = used,
+                rawHidden = rawHidden,
+                parentId = parentId,
+                left = left,
+                width = width,
+                title = readSectionTitle((obj["title"] as? JsonValue.Str)?.value),
+                extra = extra,
+            ),
+            hadParent,
+            item,
+        )
     }
-    return places
+    return out to rejected
 }
 
-/** Worksheet ids of every picture folded away in this document's sections. */
-fun hiddenSectionPictureIds(document: InkDocument): Set<String> =
-    sectionsOf(document).flatMapTo(LinkedHashSet()) { section ->
-        if (section.collapsed) hiddenPicturePlaces(section.hidden?.extra).map { it.first } else emptyList()
-    }
-
-private fun withPictureStandIns(document: InkDocument, pictures: List<SheetPictureSpan>): InkDocument {
-    val folded = hiddenSectionPictureIds(document)
-    val unit = document.sourceWidth / document.sourceHeight.coerceAtLeast(1.0)
-    val standIns = pictures.filter { it.id !in folded && PICTURE_ID.matches(it.id) && it.top.isFinite() && it.bottom.isFinite() }
-        .distinctBy { it.id }
-        .map { pictureStandIn(it.id, it.top * unit, it.bottom * unit) }
-    return if (standIns.isEmpty()) document else document.copy(strokes = document.strokes + standIns)
-}
-
-/** Takes the stand-ins out of [edited]: folded ones become the body's `pictures`, the others report where they went. */
-private fun settlePictures(before: InkDocument, edited: InkDocument): SectionPicturesEdit {
-    val sections = sectionsOf(edited).map { section ->
-        val hidden = section.hidden ?: return@map section
-        val inside = hidden.strokes.filter { pictureIdOf(it) != null }
-        if (inside.isEmpty()) return@map section
-        val places = LinkedHashMap<String, Double>()
-        hiddenPicturePlaces(hidden.extra).forEach { places[it.first] = it.second }
-        for (stroke in inside) places[pictureIdOf(stroke)!!] = strokeTop(stroke).coerceIn(0.0, 1.0)
-        val extra = JsonValue.Obj(LinkedHashMap(hidden.extra?.fields.orEmpty()))
-        extra.put("pictures", JsonValue.Arr(places.map { (id, y) ->
-            JsonValue.Obj().also { it.put("id", jsonString(id)); it.put("y", jsonNumber(y)) }
-        }.toMutableList()))
-        section.copy(hidden = hidden.copy(strokes = hidden.strokes.filter { pictureIdOf(it) == null }, extra = extra))
-    }
-    val moves = LinkedHashMap<String, Double>()
-    val kept = ArrayList<InkStroke>(edited.strokes.size)
-    for (stroke in edited.strokes) {
-        val id = pictureIdOf(stroke)
-        if (id == null) kept += stroke else moves[id] = strokeTop(stroke) * edited.sourceHeight / edited.sourceWidth
-    }
-    // The expand appends opaque strokes after every stroke it saw, stand-ins included.
-    val added = edited.opaqueStrokes.drop(before.opaqueStrokes.size)
-    val opaque = before.opaqueStrokes + added.mapIndexed { offset, raw ->
-        raw.copy(index = kept.size + before.opaqueStrokes.size + offset)
-    }
-    val settled = withSections(edited.copy(strokes = kept, opaqueStrokes = opaque), sections)
-    return SectionPicturesEdit(settled, moves, hiddenSectionPictureIds(settled))
-}
-
-/** [insertSection] that moves the placed [pictures] like ink (desktop `planInsertSection` with picture stand-ins). */
-fun insertSectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan>): SectionPicturesEdit {
-    val next = insertSection(withPictureStandIns(document, pictures), y)
-    return settlePictures(document, next)
-}
-
-/**
- * [toggleSection] for a note with placed [pictures]: they shift by the same amounts as the ink, a fold takes the ones
- * whose top lies in the body into the section's `hidden.pictures` (and [SectionPicturesEdit.hidden]), an unfold puts
- * them back at the saved place and drops the entries.
- */
-fun toggleSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan>): SectionPicturesEdit {
-    val section = sectionsOf(document).find { it.id == id } ?: return SectionPicturesEdit(document, emptyMap(), hiddenSectionPictureIds(document))
-    val standIn = withPictureStandIns(document, pictures)
-    val next = if (section.collapsed) {
-        val hidden = section.hidden
-        val places = hiddenPicturePlaces(hidden?.extra)
-        val prepared = if (hidden == null || places.isEmpty()) section else {
-            val rest = hidden.extra?.fields.orEmpty().filterKeys { it != "pictures" }
-            section.copy(hidden = hidden.copy(
-                strokes = hidden.strokes + places.map { (pictureId, y) -> pictureStandIn(pictureId, y, y) },
-                extra = rest.takeIf { it.isNotEmpty() }?.let { JsonValue.Obj(LinkedHashMap(it)) },
-            ))
-        }
-        expand(standIn, prepared)
-    } else {
-        collapse(standIn, section)
-    }
-    return settlePictures(document, next)
-}
-
-fun toggleSection(document: InkDocument, id: String): InkDocument {
-    val sections = sectionsOf(document)
-    val section = sections.find { it.id == id } ?: return document
-    return if (section.collapsed) expand(document, section) else collapse(document, section)
-}
-
-private fun collapse(document: InkDocument, section: InkSection): InkDocument {
-    val sections = sectionsOf(document)
-    val nextTop = sections.filter { it.top > section.bodyTop }.minOfOrNull { it.top }
-    val lowest = document.strokes.filter { strokeTop(it) >= section.bodyTop && (nextTop == null || strokeTop(it) < nextTop) }
-        .maxOfOrNull { strokeBottom(it) }
-    val bodyEnd = nextTop ?: if (lowest == null || lowest <= section.bodyTop) section.bodyTop else lowest + SECTION_BODY_MARGIN_PX / document.sourceHeight
-    val hiddenPx = ((bodyEnd - section.bodyTop) * document.sourceHeight).coerceAtLeast(0.0)
-    if (hiddenPx <= 0.0) {
-        return withSections(document, sections.map { if (it.id == section.id) it.copy(collapsed = true, hidden = null) else it })
-    }
-    val hiddenStrokes = document.strokes.filter { strokeTop(it) >= section.bodyTop && strokeTop(it) < bodyEnd }
-    val normalized = hiddenStrokes.map { stroke ->
-        stroke.copy(points = stroke.points.map { point ->
-            // Not clamped: a stroke crossing the next header keeps its tail below 1, like desktop, and expand puts it back.
-            point.copy(y = (point.y - section.bodyTop) * document.sourceHeight / hiddenPx)
-        })
-    }
-    val delta = hiddenPx / document.sourceHeight
-    val kept = document.strokes.filter { it !in hiddenStrokes }.map { shiftStroke(it, bodyEnd, -delta) }
-    val shiftedSections = sections.map { current ->
-        val top = if (current.top >= bodyEnd) current.top - delta else current.top
-        val body = if (current.id == section.id) current.bodyTop else if (current.bodyTop >= bodyEnd) current.bodyTop - delta else current.bodyTop
-        if (current.id == section.id) {
-            current.copy(collapsed = true, top = top, bodyTop = body, hidden = HiddenSectionInk(document.sourceWidth, hiddenPx, normalized))
-        } else {
-            current.copy(top = top, bodyTop = body)
-        }
-    }
-    val shrunkHeight = (document.sourceHeight - hiddenPx).coerceAtLeast(64.0)
-    val scale = document.sourceHeight / shrunkHeight
-    return withSections(
-        document.copy(
-            sourceHeight = shrunkHeight,
-            strokes = kept.map { stroke -> stroke.copy(points = stroke.points.map { it.copy(y = it.y * scale) }) },
-        ),
-        shiftedSections.map { it.copy(top = it.top * scale, bodyTop = it.bodyTop * scale) },
+private fun readHidden(obj: JsonValue.Obj, ownerId: String, allowNested: Boolean): HiddenSectionInk? {
+    val widthPx = jsNumberOf(obj["widthPx"])
+    val heightPx = jsNumberOf(obj["heightPx"])
+    if (!widthPx.isFinite() || widthPx <= 0 || !heightPx.isFinite() || heightPx <= 0) return null
+    val stored = (obj["strokes"] as? JsonValue.Arr)?.items.orEmpty()
+    val parsed = stored.map { (it as? JsonValue.Obj)?.let(::parseStroke) }
+    val nested = if (allowNested) readSectionList((obj["sections"] as? JsonValue.Arr)?.items.orEmpty(), allowNested = false) else null
+    // A subsection's own box has no parked bands (one level only); a stored `sections` there stays as an unknown field.
+    val known = if (allowNested) HIDDEN_KNOWN_FIELDS else HIDDEN_KNOWN_FIELDS - "sections"
+    val (pictures, rawPictures) = readHiddenPictures(obj["pictures"])
+    return HiddenSectionInk(
+        widthPx = widthPx,
+        heightPx = heightPx,
+        strokes = parsed.filterNotNull(),
+        rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null }.map { it.deepCopy() },
+        extra = obj.fields.filterKeys { it !in known }.takeIf { it.isNotEmpty() }
+            ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, value) -> value.deepCopy() })) },
+        sections = nested?.first.orEmpty().map { entry ->
+            val width = clampSectionWidth(entry.section.width)
+            entry.section.copy(parentId = ownerId, width = width, left = clampSectionLeft(entry.section.left, width))
+        },
+        pictures = pictures,
+        rawSections = nested?.second.orEmpty().map { it.deepCopy() },
+        rawPictures = rawPictures,
     )
 }
 
-private fun expand(document: InkDocument, section: InkSection): InkDocument {
-    val hidden = section.hidden
-    val hiddenPx = hidden?.heightPx ?: 0.0
-    val grownHeight = document.sourceHeight + hiddenPx
-    val scale = document.sourceHeight / grownHeight
-    val delta = if (grownHeight == 0.0) 0.0 else hiddenPx / grownHeight
-    val boundary = section.bodyTop * scale
-    val moved = document.strokes.map { stroke ->
-        val scaled = stroke.copy(points = stroke.points.map { it.copy(y = it.y * scale) })
-        if (strokeTop(scaled) < boundary) scaled else shiftStroke(scaled, boundary, delta)
+/** Desktop `readHiddenPictures`; entries it would drop are returned second, to be kept verbatim while folded. */
+private fun readHiddenPictures(value: JsonValue?): Pair<List<HiddenSectionPicture>, List<JsonValue>> {
+    val items = (value as? JsonValue.Arr)?.items ?: return emptyList<HiddenSectionPicture>() to emptyList()
+    val seen = HashSet<String>()
+    val pictures = ArrayList<HiddenSectionPicture>()
+    val raw = ArrayList<JsonValue>()
+    for (item in items) {
+        val entry = item as? JsonValue.Obj
+        val id = entry?.string("id")
+        val y = entry?.get("y") as? JsonValue.Num
+        if (entry == null || id == null || !PICTURE_ID.matches(id) || id in seen || y == null || !y.value.isFinite()) {
+            raw += item.deepCopy()
+            continue
+        }
+        seen += id
+        val extra = entry.fields.filterKeys { it != "id" && it != "y" }.takeIf { it.isNotEmpty() }
+            ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, v) -> v.deepCopy() })) }
+        pictures += HiddenSectionPicture(id, y.value.coerceIn(0.0, 1.0), extra)
     }
-    val restored = hidden?.strokes.orEmpty().map { stroke ->
-        stroke.copy(points = stroke.points.map { point ->
-            point.copy(
-                x = point.x * (hidden?.widthPx ?: document.sourceWidth) / document.sourceWidth,
-                y = (section.bodyTop * document.sourceHeight + point.y * hiddenPx) / grownHeight,
-            )
-        })
-    }
-    val sections = sectionsOf(document).map { current ->
-        val top = if (current.id == section.id) current.top * scale else if (current.top >= section.bodyTop) current.top * scale + delta else current.top * scale
-        val body = if (current.id == section.id) current.bodyTop * scale else if (current.bodyTop >= section.bodyTop) current.bodyTop * scale + delta else current.bodyTop * scale
-        if (current.id == section.id) current.copy(top = top, bodyTop = body, collapsed = false, hidden = null, rawHidden = null) else current.copy(top = top, bodyTop = body)
-    }
-    // Hidden ink we could not read has no place on the page, but it stays in the file as an opaque stroke.
-    val unreadable = hidden?.rawStrokes.orEmpty() + listOfNotNull(section.rawHidden)
-    val opaque = document.opaqueStrokes + unreadable.mapIndexed { offset, raw ->
-        OpaqueStroke(moved.size + restored.size + document.opaqueStrokes.size + offset, raw.deepCopy())
-    }
-    return withSections(document.copy(sourceHeight = grownHeight, strokes = moved + restored, opaqueStrokes = opaque), sections)
+    return pictures to raw
 }
 
-/**
- * Paper inserted on the left ([padX] sheet px) while a section is collapsed: its hidden ink is x 0–1 of the sheet
- * width at collapse, so without this the expand put it back [padX] too far left. Widening the hidden box by the pad
- * and moving its strokes right keeps the stored format (desktop `HiddenSectionInk`) and the ink on its paper.
- */
-fun keepHiddenSectionInkOnPage(document: InkDocument, padX: Double): InkDocument {
-    if (!(padX > 0.0) || !padX.isFinite()) return document
-    val sections = sectionsOf(document)
-    if (sections.none { it.hidden != null }) return document
-    return withSections(document, sections.map { section ->
-        val hidden = section.hidden ?: return@map section
-        val width = hidden.widthPx + padX
-        section.copy(hidden = hidden.copy(
-            widthPx = width,
-            strokes = hidden.strokes.map { stroke ->
-                stroke.copy(points = stroke.points.map { it.copy(x = (it.x * hidden.widthPx + padX) / width) })
-            },
-        ))
-    })
-}
-
-/** Stored bounds when every coordinate is finite (no walk); the walk otherwise, as before. */
-private fun strokeTop(stroke: InkStroke) = stroke.bounds()[1].takeUnless { it.isNaN() } ?: stroke.points.minOf { it.y }
-private fun strokeBottom(stroke: InkStroke) = stroke.bounds()[3].takeUnless { it.isNaN() } ?: stroke.points.maxOf { it.y }
-
-private fun shiftStroke(stroke: InkStroke, boundary: Double, delta: Double): InkStroke {
-    if (strokeTop(stroke) < boundary) return stroke
-    return stroke.copy(points = stroke.points.map { it.copy(y = it.y + delta) })
-}
-
-private fun InkSection.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
+/** Desktop `serializeOne`, then the fields this client does not know. */
+internal fun InkSection.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("id", jsonString(id))
     obj.put("top", jsonNumber(top))
     obj.put("bodyTop", jsonNumber(bodyTop))
     obj.put("collapsed", jsonBool(collapsed))
-    obj.put("hidden", hidden?.toJson() ?: rawHidden?.deepCopy())
+    if (parentId != null) obj.put("parentId", jsonString(parentId))
+    if (left != 0.0 && !left.isNaN()) obj.put("left", jsonNumber(left))
+    if (width != 1.0) obj.put("width", jsonNumber(width))
+    val typed = title.trim()
+    if (typed.isNotEmpty()) obj.put("title", jsonString(clipSectionTitle(typed)))
+    obj.put("hidden", hidden?.toJson() ?: rawHidden?.deepCopy() ?: JsonValue.Null)
+    extra?.fields?.forEach { (key, value) -> if (key !in SECTION_KNOWN_FIELDS) obj.put(key, value.deepCopy()) }
 }
-
-private val HIDDEN_KNOWN_FIELDS = setOf("widthPx", "heightPx", "strokes")
 
 private fun HiddenSectionInk.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("widthPx", jsonNumber(widthPx))
     obj.put("heightPx", jsonNumber(heightPx))
     obj.put("strokes", JsonValue.Arr((strokes.map { it.toJson() } + rawStrokes.map { it.deepCopy() }).toMutableList()))
-    extra?.fields?.forEach { (key, value) -> if (key !in HIDDEN_KNOWN_FIELDS) obj.put(key, value.deepCopy()) }
-}
-
-private fun parseSections(value: JsonValue): List<InkSection> {
-    val items = (value as? JsonValue.Arr)?.items ?: return emptyList()
-    return items.mapNotNull(::parseSection).sortedBy { it.top }
-}
-
-private fun parseSection(item: JsonValue): InkSection? {
-    val obj = item as? JsonValue.Obj ?: return null
-    val top = obj.double("top") ?: return null
-    val bodyTop = obj.double("bodyTop") ?: return null
-    if (bodyTop <= top) return null
-    val collapsed = obj.bool("collapsed") == true
-    val hiddenValue = obj["hidden"]
-    val hiddenObj = obj.obj("hidden")
-    var hidden: HiddenSectionInk? = null
-    var rawHidden: JsonValue? = null
-    if (hiddenObj != null) {
-        val width = hiddenObj.double("widthPx")
-        val height = hiddenObj.double("heightPx")
-        if (collapsed && width != null && height != null) {
-            val stored = hiddenObj.array("strokes")?.items.orEmpty()
-            val parsed = stored.map { (it as? JsonValue.Obj)?.let(::parseStroke) }
-            hidden = HiddenSectionInk(
-                width,
-                height,
-                parsed.filterNotNull(),
-                rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null },
-                extra = hiddenObj.fields.filterKeys { it !in HIDDEN_KNOWN_FIELDS }
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, value) -> value.deepCopy() })) },
-            )
-        } else {
-            rawHidden = hiddenObj
-        }
-    } else if (hiddenValue != null && hiddenValue !is JsonValue.Null) {
-        rawHidden = hiddenValue
+    if (sections.isNotEmpty() || rawSections.isNotEmpty()) {
+        obj.put("sections", JsonValue.Arr((sections.sortedBy { it.top }.map { it.toJson() } + rawSections.map { it.deepCopy() }).toMutableList()))
     }
-    return InkSection(obj.string("id") ?: "section", top, bodyTop, collapsed, hidden, rawHidden)
+    if (pictures.isNotEmpty() || rawPictures.isNotEmpty()) {
+        obj.put("pictures", JsonValue.Arr((pictures.map { picture ->
+            JsonValue.Obj().also { entry ->
+                entry.put("id", jsonString(picture.id))
+                entry.put("y", jsonNumber(picture.y))
+                picture.extra?.fields?.forEach { (key, value) -> if (key != "id" && key != "y") entry.put(key, value.deepCopy()) }
+            }
+        } + rawPictures.map { it.deepCopy() }).toMutableList()))
+    }
+    extra?.fields?.forEach { (key, value) -> if (key !in obj.fields) obj.put(key, value.deepCopy()) }
 }
+
+// ── Read model ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Sections only (no subsections), sorted by top. The n-th one goes with the n-th markdown heading. */
+fun topLevelSections(document: InkDocument): List<InkSection> = sectionsOf(document).filter { it.parentId == null }
+
+/** Index among sections only; a subsection does not take a heading slot. -1 for a subsection or an unknown id. */
+fun topLevelSectionIndex(document: InkDocument, id: String): Int = topLevelSections(document).indexOfFirst { it.id == id }
+
+/**
+ * Header-ink rule (desktop `isInHeader` / `headerStrokeCount`): a stroke belongs to a section's handwritten title when
+ * its top lies in the header band, `top <= strokeTop < bodyTop`, whatever its x. Indexes into [InkDocument.strokes].
+ */
+fun sectionHeaderStrokeIndexes(document: InkDocument, id: String): List<Int> {
+    val section = sectionsOf(document).find { it.id == id } ?: return emptyList()
+    return document.strokes.indices.filter { index ->
+        val top = sectionStrokeTop(document.strokes[index])
+        top >= section.top && top < section.bodyTop
+    }
+}
+
+/** True when the section's header holds ink (desktop `titledSectionIds`): the placeholder is then not shown. */
+fun sectionHasHandwrittenTitle(document: InkDocument, id: String): Boolean = sectionHeaderStrokeIndexes(document, id).isNotEmpty()
+
+/** Strokes folded away in a collapsed section, its parked subsections' folded strokes included (desktop badge count). */
+fun hiddenSectionStrokeCount(section: InkSection): Int {
+    val hidden = section.hidden ?: return 0
+    return hidden.strokes.count { pictureIdOf(it) == null } + hidden.sections.sumOf { child -> child.hidden?.strokes?.count { pictureIdOf(it) == null } ?: 0 }
+}
+
+/** One section as a UI shows it. [right] is the band's right edge (stored as `width`). */
+data class SectionInfo(
+    val id: String,
+    val parentId: String?,
+    val title: String,
+    val left: Double,
+    val right: Double,
+    val top: Double,
+    val bodyTop: Double,
+    val collapsed: Boolean,
+    val hiddenStrokeCount: Int,
+    val headerHasInk: Boolean,
+)
+
+/** The read model per section, sorted by top. */
+fun sectionInfos(document: InkDocument): List<SectionInfo> {
+    val sections = sectionsOf(document)
+    if (sections.isEmpty()) return emptyList()
+    val tops = document.strokes.map(::sectionStrokeTop)
+    return sections.map { section ->
+        val right = clampSectionWidth(section.width)
+        SectionInfo(
+            id = section.id,
+            parentId = section.parentId,
+            title = section.title,
+            left = clampSectionLeft(section.left, right),
+            right = right,
+            top = section.top,
+            bodyTop = section.bodyTop,
+            collapsed = section.collapsed,
+            hiddenStrokeCount = hiddenSectionStrokeCount(section),
+            headerHasInk = tops.any { it >= section.top && it < section.bodyTop },
+        )
+    }
+}
+
+/** Worksheet ids of every picture folded away in these sections, nested subsections included. Desktop `hiddenSectionPictureIds`. */
+fun hiddenSectionPictureIds(document: InkDocument): Set<String> {
+    val ids = LinkedHashSet<String>()
+    fun walk(list: List<InkSection>) {
+        for (section in list) {
+            val hidden = section.hidden ?: continue
+            hidden.pictures.forEach { ids += it.id }
+            walk(hidden.sections)
+        }
+    }
+    walk(sectionsOf(document))
+    return ids
+}
+
+// ── Operations ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+private fun newSectionId() = "section-${UUID.randomUUID().toString().take(8)}"
+
+/** Done when a header was added, blocked when the tap landed on an existing title. */
+fun sectionInsertNotice(before: InkDocument, after: InkDocument): String =
+    if (sectionsOf(after).size == sectionsOf(before).size) SECTION_PLACE_BLOCKED else SECTION_PLACE_DONE
+
+/**
+ * A section header at [y] (0–1 of the sheet). The page grows by the header (plus room so the new body keeps
+ * [SECTION_MIN_BODY_PX] against a header right below) and everything from [y] down moves by that. Unchanged when [y]
+ * is inside a header. A section inserted through a body adopts the subsections below it. Desktop `insertSectionAt`.
+ */
+fun insertSectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId()): SectionEdit =
+    SectionWork(document, pictures).run { finish(insert(y, id, nested = false)) }
+
+/**
+ * A subsection header at [y]: only inside an open section's body (or a subsection's, then it becomes a sibling),
+ * [SUBSECTION_HEADER_PX] tall, body kept at least [SUBSECTION_MIN_BODY_PX]. Desktop `insertSubsectionAt`.
+ */
+fun insertSubsectionWithPictures(document: InkDocument, y: Double, pictures: List<SheetPictureSpan> = emptyList(), id: String = newSectionId()): SectionEdit =
+    SectionWork(document, pictures).run { finish(insert(y, id, nested = true)) }
+
+fun insertSection(document: InkDocument, y: Double): InkDocument = insertSectionWithPictures(document, y).document
+
+fun insertSubsection(document: InkDocument, y: Double): InkDocument = insertSubsectionWithPictures(document, y).document
+
+/**
+ * Collapses or expands [id]. A collapse lifts the body ink, the subsections in it and the pictures whose top lies in
+ * it into the section and pulls everything below up; the page shrinks by the body. An expand reverses it; parked
+ * subsections come back as they were (a collapsed one stays collapsed). Desktop `toggleSection`.
+ */
+fun toggleSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(toggle(id)) }
+
+fun toggleSection(document: InkDocument, id: String): InkDocument = toggleSectionWithPictures(document, id).document
+
+/**
+ * Dissolves [id] and its subsections. The ink stays where it is; a collapsed band (or subsection) is expanded first
+ * so nothing folded is lost. Desktop `removeSection`.
+ */
+fun removeSectionWithPictures(document: InkDocument, id: String, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(remove(id)) }
+
+fun removeSection(document: InkDocument, id: String): InkDocument = removeSectionWithPictures(document, id).document
+
+/**
+ * Merges the bands [ids]: the topmost stays and covers every band down through the lowest chosen one; those are
+ * removed (with their subsections). Collapsed ones are expanded first. Ink stays. Desktop `commitMerge`.
+ * Unchanged when fewer than two usable bands are named.
+ */
+fun mergeSectionsWithPictures(document: InkDocument, ids: List<String>, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(merge(ids)) }
+
+fun mergeSections(document: InkDocument, ids: List<String>): InkDocument = mergeSectionsWithPictures(document, ids).document
+
+/** What a merge of [ids] would do now: the band that stays and the bands removed. Null when nothing would merge. Desktop `planMergeSections`. */
+data class SectionMergePlan(val keeperId: String, val removeIds: List<String>)
+
+fun planSectionMerge(document: InkDocument, ids: List<String>): SectionMergePlan? = SectionWork(document, emptyList()).planMerge(ids)
+
+/**
+ * Moves the bottom edge of [id]'s body (the next header) by [deltaPx] sheet px; everything below moves with it and
+ * the page grows or shrinks. A shrink stops at the body's ink (and pictures) plus the write margin, or at
+ * [SECTION_RESIZE_MIN_BODY_PX]. Desktop `resizeSectionBody` (keyboard Alt+arrows use ±48 px, Shift ±192 px).
+ */
+fun resizeSectionBodyWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(shiftSection(id, deltaPx, header = false) != 0.0) }
+
+/** A drag of the height bar: where it would end ([guideY], 0–1 of the sheet) and the px the drop applies. */
+data class SectionResizeTarget(val deltaPx: Double, val guideY: Double)
+
+/**
+ * The height bar dragged so the body ends at [endY] (0–1 of the sheet, the pointer minus where it grabbed the bar).
+ * Desktop `beginBodyResizeDrag` → `targetFor`. Null when [id] has no header below it (no bar).
+ */
+fun sectionBodyResizeTarget(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionResizeTarget? =
+    SectionWork(document, pictures).bodyResizeTarget(id, endY)
+
+/** Drop of the height bar at [endY]: [sectionBodyResizeTarget], then [resizeSectionBodyWithPictures]. */
+fun resizeSectionBodyToWithPictures(document: InkDocument, id: String, endY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit {
+    val target = sectionBodyResizeTarget(document, id, endY, pictures)
+    if (target == null || target.deltaPx == 0.0) return SectionWork(document, pictures).finish(false)
+    return resizeSectionBodyWithPictures(document, id, target.deltaPx, pictures)
+}
+
+/**
+ * Moves [id]'s header by [deltaPx]: up into the free room above it (stops at the ink and minimum body above), or down,
+ * which adds room above. Everything from the header down moves with it. Desktop `raiseSection` (Alt+Up ±48/192 px).
+ */
+fun moveSectionHeaderWithPictures(document: InkDocument, id: String, deltaPx: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(shiftSection(id, deltaPx, header = true) != 0.0) }
+
+/**
+ * Moves [id] to [toIndex] among its siblings (0 is the top). Header, body ink, pictures and subsections travel
+ * together; the page size does not change. Desktop `moveSectionTo` / `reorderSection` (Up/Down arrows ±1).
+ */
+fun reorderSectionWithPictures(document: InkDocument, id: String, toIndex: Int, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(reorder(id, toIndex)) }
+
+/** Where a dragged header lands: a sibling slot ([reorderTo]) or a move into the free room above ([raisePx]). */
+data class SectionDragTarget(
+    /** Sibling index for [reorderSectionWithPictures], or null. */
+    val reorderTo: Int?,
+    /** Negative px for [moveSectionHeaderWithPictures], or null. */
+    val raisePx: Double?,
+    /** Where to draw the drop guide, 0–1 of the sheet; null when there is no guide. */
+    val markY: Double?,
+)
+
+/**
+ * A header dragged by its move grip: [pointerY] is the pointer, [topY] where the header top would land (pointer minus
+ * the grab offset), both 0–1 of the sheet. Desktop `planSectionDrag` (as `beginSectionReorderDrag` uses it).
+ */
+fun sectionDragTarget(document: InkDocument, id: String, pointerY: Double, topY: Double): SectionDragTarget? =
+    SectionWork(document, emptyList()).dragTarget(id, pointerY, topY)
+
+/** Drops a header drag: [sectionDragTarget], then the reorder or the raise. */
+fun dragSectionWithPictures(document: InkDocument, id: String, pointerY: Double, topY: Double, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit {
+    val target = sectionDragTarget(document, id, pointerY, topY)
+    return when {
+        target?.reorderTo != null -> reorderSectionWithPictures(document, id, target.reorderTo, pictures)
+        target?.raisePx != null -> moveSectionHeaderWithPictures(document, id, target.raisePx, pictures)
+        else -> SectionWork(document, pictures).finish(false)
+    }
+}
+
+/**
+ * After the pen stroke at [strokeIndex] (in [InkDocument.strokes]) lands in an open body with a header below, the body
+ * grows so the pen keeps the write margin before that header. Desktop `ensureSectionRoom` (`planBodyRoom` + `growBodyRoom`).
+ */
+fun growSectionRoomWithPictures(document: InkDocument, strokeIndex: Int, pictures: List<SheetPictureSpan> = emptyList()): SectionEdit =
+    SectionWork(document, pictures).run { finish(bodyRoom(strokeIndex)) }
+
+/**
+ * Sets the band edges (0–1 of the sheet) from [id]'s band: [left] and/or [right] (the stored `width`); a missing side
+ * keeps [id]'s. The pair is clamped like the desktop (span at least [SUBSECTION_WIDTH_MIN]) and copied onto every
+ * section, parked ones included. No ink and no page change. Desktop `applySharedSectionEdges`.
+ */
+fun setSectionEdges(document: InkDocument, id: String, left: Double? = null, right: Double? = null): SectionEdit =
+    SectionWork(document, emptyList()).run { finish(sharedEdges(id, left, right)) }
+
+/** The typed title of [id] (control characters out, max [SECTION_TITLE_MAX]). No ink moves. Desktop `setSectionTitle`. */
+fun setSectionTitle(document: InkDocument, id: String, title: String): SectionEdit =
+    SectionWork(document, emptyList()).run { finish(title(id, title)) }
+
+/**
+ * Paper inserted on the left ([padX] sheet px) while a section is collapsed: its hidden ink is x 0–1 of the sheet
+ * width at collapse, so without this the expand put it back [padX] too far left. Widening the hidden box by the pad
+ * and moving its strokes right keeps the stored format (desktop `keepHiddenSectionInkOnPage`), parked subsections too.
+ */
+fun keepHiddenSectionInkOnPage(document: InkDocument, padX: Double): InkDocument {
+    if (!(padX > 0.0) || !padX.isFinite()) return document
+    val sections = sectionsOf(document)
+    if (sections.none { it.hidden != null }) return document
+    fun visit(list: List<InkSection>): List<InkSection> = list.map { section ->
+        val hidden = section.hidden ?: return@map section
+        if (!(hidden.widthPx > 0.0)) return@map section
+        val width = hidden.widthPx + padX
+        section.copy(hidden = hidden.copy(
+            widthPx = width,
+            strokes = hidden.strokes.map { stroke ->
+                stroke.copy(points = stroke.points.map { if (it.x.isFinite()) it.copy(x = (it.x * hidden.widthPx + padX) / width) else it })
+            },
+            sections = visit(hidden.sections),
+        ))
+    }
+    return withSections(document, visit(sections))
+}
+
+/**
+ * The page's x axis was remapped (x' = (x * prev + pad) / next, a left pad or a wider sheet): the band edges are x
+ * fractions of the same sheet and take the same map, parked bands too. Desktop `keepSectionEdgesOnPage`.
+ */
+fun keepSectionEdgesOnPage(document: InkDocument, prev: Double, next: Double, pad: Double): InkDocument {
+    if (!(prev > 0.0) || !(next > 0.0) || !pad.isFinite()) return document
+    val sections = sectionsOf(document)
+    if (sections.isEmpty()) return document
+    fun remap(value: Double) = (value * prev + pad) / next
+    var moved = false
+    fun visit(list: List<InkSection>): List<InkSection> = list.map { section ->
+        val left = if (section.left.isFinite()) section.left else 0.0
+        val right = if (section.width.isFinite()) section.width else 1.0
+        val nextLeft = remap(left)
+        val nextRight = remap(right)
+        if (kotlin.math.abs(nextLeft - left) > 1e-9 || kotlin.math.abs(nextRight - right) > 1e-9) moved = true
+        val hidden = section.hidden
+        section.copy(left = nextLeft, width = nextRight, hidden = hidden?.copy(sections = visit(hidden.sections)))
+    }
+    val remapped = visit(sections)
+    return if (moved) withSections(document, remapped) else document
+}
+
+// ── Lasso ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 fun pointInPolygon(x: Double, y: Double, polygon: List<StrokePoint>): Boolean {
     var inside = false

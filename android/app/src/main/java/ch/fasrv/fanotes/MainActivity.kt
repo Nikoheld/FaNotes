@@ -3542,6 +3542,11 @@ private fun EditorMoreMenu(
     MoreGroup("In die Notiz") {
         MoreAction("Textfeld einfügen") { model.performDesktopCommand("text-field") }
         MoreAction("Blatt", onImportSheet)
+        // A handwriting section (desktop "Abschnitt"): the next tap on the sheet places its header.
+        if (noteKind != NoteKind.PDF) MoreAction("Abschnitt") {
+            model.openEditorMenu(null)
+            model.setPlacingSection(true)
+        }
     }
     MoreGroup("Teilen und Exportieren") {
         // The share link uploads the note's text and ink, not the PDF: a PDF note would reach the reader as ink on a blank page (A-46).

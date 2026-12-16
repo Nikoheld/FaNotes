@@ -650,9 +650,11 @@ fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk 
         // Every stroke is read through the grow; no point is rewritten (see InkStroke.frames).
         strokes = reframeAll(document.strokes, FrameOp(width, grown.width, grown.padX, height, grown.height, grown.padY)),
     )
-    return GrownInk(keepHiddenSectionInkOnPage(remapSectionBands(remapped, height, grown.height, grown.padY), grown.padX), grown.padX, grown.padY)
+    val bands = remapSectionBands(remapped, height, grown.height, grown.padY)
+    return GrownInk(remapSectionEdgesX(keepHiddenSectionInkOnPage(bands, grown.padX), width, grown.width, grown.padX), grown.padX, grown.padY)
 }
 
+/** Section headers are y fractions of the sheet: a grow moves them like ink. Every other section field is kept. */
 private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHeight: Double, padY: Double): InkDocument {
     val sections = sectionsOf(document)
     if (sections.isEmpty()) return document
@@ -662,6 +664,13 @@ private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHei
             bodyTop = keepMarkOnPage(section.bodyTop, prevHeight, nextHeight, padY),
         )
     })
+}
+
+/** The band edges are x fractions of the sheet: a left pad or a wider sheet remaps them like ink (desktop `setPageExtent`). */
+private fun remapSectionEdgesX(document: InkDocument, prevWidth: Double, nextWidth: Double, padX: Double): InkDocument {
+    val pad = if (padX.isFinite()) max(0.0, padX) else 0.0
+    if (kotlin.math.abs(nextWidth - prevWidth) < STAY_PUT_PAD_EPSILON && pad == 0.0) return document
+    return keepSectionEdgesOnPage(document, prevWidth, nextWidth, pad)
 }
 
 /**
@@ -682,7 +691,7 @@ fun extendPage(document: InkDocument, targetWidth: Double, targetHeight: Double)
         document.sourceHeight,
         height,
         0.0,
-    )
+    ).let { remapSectionEdgesX(it, document.sourceWidth, width, 0.0) }
 }
 
 /** [strokes] read through one more page grow [op]; shares every point. */

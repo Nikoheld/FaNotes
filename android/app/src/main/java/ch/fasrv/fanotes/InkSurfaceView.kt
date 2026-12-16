@@ -74,7 +74,6 @@ import ch.fasrv.fanotes.ink.SCRIBBLE_ERASE_NOTICE_TEXT
 import ch.fasrv.fanotes.ink.ShapeSnapWatch
 import ch.fasrv.fanotes.ink.detectScribbleEraseOverHandwriting
 import ch.fasrv.fanotes.ink.hiddenSectionPictureIds
-import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.shapeRecognizedNotice
 import ch.fasrv.fanotes.ink.shapeSnapProfile
 import ch.fasrv.fanotes.ink.snapStrokeToShape
@@ -137,6 +136,9 @@ data class PaperCameraSample(
     val pageWidth: Double,
     val pageHeight: Double,
 )
+
+/** Sheet px added around the section fold arrow so a finger or pen tap on it lands (desktop 30 px box). */
+private const val SECTION_TOUCH_SLOP_PX = 9.0
 
 class InkSurfaceView @JvmOverloads constructor(
     context: Context,
@@ -1589,7 +1591,9 @@ class InkSurfaceView @JvmOverloads constructor(
             else -> tool == PointerTool.ERASER || inkTool == InkTool.ERASER
         }
         val (x, y) = screenToNorm(event.getX(index), event.getY(index))
-        val sectionHit = sectionsOf(current.document).firstOrNull { y >= it.top && y < it.bodyTop && x < 0.08 }
+        // The fold arrow where the desktop draws it (at the band's left edge), grown to a touch target.
+        val sectionHit = ch.fasrv.fanotes.ink.sectionHitAt(current.document, x, y, SECTION_TOUCH_SLOP_PX)
+            ?.takeIf { it.part == ch.fasrv.fanotes.ink.SectionHitPart.TOGGLE }
         when {
             inkTool == InkTool.LASER && !eraser -> {
                 lasering = true
@@ -1641,7 +1645,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 }
             }
             sectionHit != null && !eraser -> {
-                onToggleSection(sectionHit.id)
+                onToggleSection(sectionHit.sectionId)
                 refresh()
                 onPenActive(false)
                 inkPointer = MotionEvent.INVALID_POINTER_ID
@@ -2185,6 +2189,58 @@ class InkSurfaceView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Section bands as the desktop lays them out (`sectionGeometry`): the header between the band's left and right
+     * edge, the fold arrow 14 px in from its left edge, the typed title, the body rail and the band edges.
+     */
+    private fun drawSectionBands(canvas: Canvas, document: ch.fasrv.fanotes.ink.InkDocument, scale: Float) {
+        val bands = ch.fasrv.fanotes.ink.sectionGeometry(document)
+        if (bands.isEmpty()) return
+        val sheetW = document.sourceWidth * scale
+        val sheetH = document.sourceHeight * scale
+        fun sx(value: Double) = pageLeft + (value * sheetW).toFloat()
+        fun sy(value: Double) = pageTop + (value * sheetH).toFloat()
+        val line = scale.coerceAtLeast(1f)
+        val ink = Color.parseColor("#252630")
+        for (band in bands) {
+            val sub = band.parentId != null
+            ruling.color = accentColor
+            ruling.alpha = if (band.collapsed) 46 else if (sub) 52 else 34
+            canvas.drawRect(sx(band.header.left), sy(band.header.top), sx(band.header.right), sy(band.header.bottom), ruling)
+            ruling.alpha = 90
+            canvas.drawRect(sx(band.header.left), sy(band.header.top), sx(band.header.right), sy(band.header.top) + line, ruling)
+            canvas.drawRect(sx(band.header.left), sy(band.header.bottom) - line, sx(band.header.right), sy(band.header.bottom), ruling)
+            if (sub) canvas.drawRect(sx(band.header.left), sy(band.header.top), sx(band.header.left) + 3f * line, sy(band.header.bottom), ruling)
+            band.body?.let { body ->
+                ruling.alpha = 70
+                val top = sy(body.top)
+                val bottom = sy(body.bottom)
+                if (band.left > 0.0) canvas.drawRect(sx(band.left) - line, top, sx(band.left) + line, bottom, ruling)
+                canvas.drawRect(sx(band.right) - line, top, sx(band.right) + line, bottom, ruling)
+                ruling.alpha = 60
+                canvas.drawRect(sx(band.railX), top, sx(band.railX) + 2f * line, bottom, ruling)
+            }
+            val toggle = band.toggle
+            val arrowSize = ((toggle.bottom - toggle.top) * sheetH).toFloat() * 0.8f
+            textPaint.color = accentColor
+            textPaint.textSize = arrowSize
+            val arrow = if (band.collapsed) "▸" else "▾"
+            val arrowX = (sx(toggle.left) + sx(toggle.right)) / 2f - textPaint.measureText(arrow) / 2f
+            canvas.drawText(arrow, arrowX, (sy(toggle.top) + sy(toggle.bottom)) / 2f + arrowSize * 0.35f, textPaint)
+            val title = band.title.trim()
+            if (title.isNotEmpty()) {
+                val field = band.titleField
+                textPaint.color = ink
+                textPaint.textSize = ((if (sub) 18.0 else 22.0) * scale).toFloat()
+                canvas.save()
+                canvas.clipRect(sx(field.left), sy(band.header.top), sx(field.right), sy(band.header.bottom))
+                canvas.drawText(title, sx(field.left), (sy(band.header.top) + sy(band.header.bottom)) / 2f + textPaint.textSize * 0.35f, textPaint)
+                canvas.restore()
+            }
+        }
+        textPaint.color = ink
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
@@ -2254,17 +2310,7 @@ class InkSurfaceView @JvmOverloads constructor(
             }
         }
         if (midpointMode) drawMidpointOverlay(canvas, scale)
-        sectionsOf(current.document).forEach { section ->
-            val top = pageTop + (section.top * current.document.sourceHeight * scale).toFloat()
-            val bottom = pageTop + (section.bodyTop * current.document.sourceHeight * scale).toFloat()
-            ruling.color = accentColor
-            ruling.alpha = 40
-            canvas.drawRect(pageLeft, top, pageLeft + pageWidth, bottom, ruling)
-            textPaint.color = accentColor
-            textPaint.textSize = 18f * resources.displayMetrics.density
-            canvas.drawText(if (section.collapsed) "▸" else "▾", pageLeft + 8f, bottom - 8f, textPaint)
-            textPaint.color = Color.parseColor("#252630")
-        }
+        drawSectionBands(canvas, current.document, scale)
         if (placingSection && !sectionGuideY.isNaN()) {
             val guide = pageTop + (sectionGuideY * current.document.sourceHeight * scale).toFloat()
             ruling.color = accentColor
