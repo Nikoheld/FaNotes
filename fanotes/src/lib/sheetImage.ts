@@ -146,3 +146,24 @@ export const publishSectionPictures = (paper: HTMLElement, detail: SheetSectionP
   else delete paper.dataset.sectionHiddenPictures
   paper.dispatchEvent(new CustomEvent<SheetSectionPicturesDetail>(SHEET_SECTION_PICTURES_EVENT, { detail }))
 }
+
+/**
+ * Text boxes and handwriting sections, like the pictures above. The board moves a box with the ink through the note's
+ * text fields and tells the text box layer which boxes a folded body holds (`hidden`); the layer hides those. The list
+ * also stays on the paper as `data-section-hidden-text-fields`, so a layer that mounts later knows it at once.
+ */
+export const SHEET_SECTION_TEXT_FIELDS_EVENT = 'fanotes:sheet-section-text-fields'
+export type SheetSectionTextFieldsDetail = { hidden: string[] }
+
+export const sectionHiddenTextFields = (paper: HTMLElement | null): Set<string> => (
+  new Set((paper?.dataset.sectionHiddenTextFields ?? '').split(' ').filter(Boolean))
+)
+
+export const publishSectionTextFields = (paper: HTMLElement, hidden: readonly string[]) => {
+  const ids = [...new Set(hidden)].sort()
+  const value = ids.join(' ')
+  if ((paper.dataset.sectionHiddenTextFields ?? '') === value) return
+  if (value) paper.dataset.sectionHiddenTextFields = value
+  else delete paper.dataset.sectionHiddenTextFields
+  paper.dispatchEvent(new CustomEvent<SheetSectionTextFieldsDetail>(SHEET_SECTION_TEXT_FIELDS_EVENT, { detail: { hidden: ids } }))
+}

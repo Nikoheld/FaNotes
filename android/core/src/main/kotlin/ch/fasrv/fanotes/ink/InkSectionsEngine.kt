@@ -12,12 +12,13 @@ import kotlin.math.min
  * The section operations, ported line by line from desktop `inkSections.ts` and the section handlers of
  * `DrawingBoard.tsx`. The desktop mutates points in place and grows or shrinks the page around each step
  * (`setPageExtent` remaps every tracked point y' = y * prev / next). [SectionWork] is that board for one operation:
- * a mutable copy of the strokes, picture stand-ins and sections, the same steps in the same order, then [finish]
+ * a mutable copy of the strokes, picture and text box stand-ins and sections, the same steps in the same order, then [finish]
  * builds the new immutable document. Keep the order of the steps as on the desktop: the parity fixtures
  * (`fanotes/scripts/generate-android-section-fixtures.mjs`) compare the results to 1e-9.
  */
 
 private const val PICTURE_MARK = "sheet-picture:"
+private const val TEXT_BOX_MARK = "sheet-text-field:"
 
 /** Keys of a usable hidden box: a stored `hidden` with any of them is more than what an expand leaves behind. */
 private val BOX_FIELDS = setOf("widthPx", "heightPx", "strokes", "sections")
@@ -28,14 +29,25 @@ private fun jsRound(value: Double): Double = floor(value + 0.5)
 internal fun pictureIdOf(stroke: InkStroke): String? =
     if (stroke.color.startsWith(PICTURE_MARK)) stroke.color.removePrefix(PICTURE_MARK) else null
 
-/** A picture is a two-point stroke (top and bottom edge) while an edit runs, like the desktop stand-in. */
-private fun pictureStandIn(id: String, top: Double, bottom: Double) = InkStroke(
+internal fun textBoxIdOf(stroke: InkStroke): String? =
+    if (stroke.color.startsWith(TEXT_BOX_MARK)) stroke.color.removePrefix(TEXT_BOX_MARK) else null
+
+/** A picture or text box stand-in: never saved, never counted as ink. */
+internal fun placedIdOf(stroke: InkStroke): String? = pictureIdOf(stroke) ?: textBoxIdOf(stroke)
+
+private fun standIn(mark: String, id: String, top: Double, bottom: Double) = InkStroke(
     listOf(
         StrokePoint(0.5, top, 0.0, 0.0, 0.0, 0.0, "section"),
         StrokePoint(0.5, max(top, bottom), 0.0, 0.0, 0.0, 0.0, "section"),
     ),
-    0.0, false, PICTURE_MARK + id,
+    0.0, false, mark + id,
 )
+
+/** A picture is a two-point stroke (top and bottom edge) while an edit runs, like the desktop stand-in. */
+private fun pictureStandIn(id: String, top: Double, bottom: Double) = standIn(PICTURE_MARK, id, top, bottom)
+
+/** A text box likewise (desktop `textFieldStandIn`). */
+private fun textBoxStandIn(id: String, top: Double, bottom: Double) = standIn(TEXT_BOX_MARK, id, top, bottom)
 
 /** Desktop `strokeTop`: the smallest y; non-finite samples do not count. */
 internal fun sectionStrokeTop(stroke: InkStroke): Double {
@@ -55,7 +67,9 @@ internal fun sectionStrokeBottom(stroke: InkStroke): Double {
 }
 
 /** A stroke during an operation: the moves since the start are recorded and applied once at the end. */
-private class WStroke(val base: InkStroke, val picture: String?) {
+private class WStroke(val base: InkStroke, val picture: String?, val textBox: String? = null) {
+    val placed: Boolean get() = picture != null || textBox != null
+
     var top = sectionStrokeTop(base)
     var bottom = sectionStrokeBottom(base)
     /** Each entry: [delta] for a shift, [prev, next] for a page remap. */
@@ -102,16 +116,19 @@ private class WHidden(
     var pictures: MutableList<HiddenSectionPicture>?,
     var rawSections: List<JsonValue>,
     var rawPictures: List<JsonValue>,
+    var textBoxes: MutableList<HiddenSectionTextBox>? = null,
+    var rawTextBoxes: List<JsonValue> = emptyList(),
 ) {
     fun toHidden(): HiddenSectionInk = HiddenSectionInk(
         widthPx, heightPx, strokes.toList(), rawStrokes, extra, sections.map { it.toSection() }, pictures.orEmpty().toList(), rawSections, rawPictures,
+        textBoxes.orEmpty().toList(), rawTextBoxes,
     )
 
     companion object {
         fun of(hidden: HiddenSectionInk): WHidden = WHidden(
             hidden.widthPx, hidden.heightPx, hidden.strokes.toMutableList(), hidden.rawStrokes, hidden.extra,
             hidden.sections.mapTo(ArrayList()) { WSection.of(it) }, hidden.pictures.toMutableList().takeIf { it.isNotEmpty() },
-            hidden.rawSections, hidden.rawPictures,
+            hidden.rawSections, hidden.rawPictures, hidden.textBoxes.toMutableList().takeIf { it.isNotEmpty() }, hidden.rawTextBoxes,
         )
     }
 }
@@ -142,12 +159,16 @@ private class WSection(
 private class ResizePlan(val deltaPx: Double, val next: WSection)
 private class Span(val start: Double, val end: Double)
 
-internal class SectionWork(private val document: InkDocument, pictures: List<SheetPictureSpan>) {
+internal class SectionWork(
+    private val document: InkDocument,
+    pictures: List<SheetPictureSpan>,
+    textBoxes: List<SheetTextBoxSpan> = emptyList(),
+) {
     private val width = document.sourceWidth
     private var height = document.sourceHeight
     /** Desktop `strokesRef`: the ink, plus picture stand-ins an expand brought back. */
     private val ink: MutableList<WStroke> = document.strokes.mapTo(ArrayList(document.strokes.size)) { WStroke(it, null) }
-    /** Desktop `pictureStandInsRef`: the pictures on show when the edit began. */
+    /** Desktop `pictureStandInsRef`: the pictures, then the text boxes, on show when the edit began. */
     private val standIns: MutableList<WStroke>
     /** Desktop `sectionsRef`, in its order (sorted by top at the start of every operation). */
     private val sections: MutableList<WSection> = sectionsOf(document).mapTo(ArrayList()) { WSection.of(it) }
@@ -161,6 +182,10 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
         standIns = pictures.filter { it.id !in folded && it.top.isFinite() && it.bottom.isFinite() }
             .distinctBy { it.id }
             .mapTo(ArrayList()) { WStroke(pictureStandIn(it.id, it.top * unit, it.bottom * unit), it.id) }
+        val foldedBoxes = hiddenSectionTextBoxIds(document)
+        textBoxes.filter { it.id !in foldedBoxes && it.top.isFinite() && it.bottom.isFinite() }
+            .distinctBy { it.id }
+            .mapTo(standIns) { WStroke(textBoxStandIn(it.id, it.top * unit, it.bottom * unit), null, it.id) }
     }
 
     /** Every stroke the desktop tracks (`forEachTrackedStroke`); also what `withSectionPictures` hands a plan. */
@@ -340,12 +365,15 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
         section.rawHidden = null
         var keptExtra: JsonValue.Obj? = null
         var keptPictures: List<JsonValue> = emptyList()
+        var keptTextBoxes: List<JsonValue> = emptyList()
         val leftOver = previous is JsonValue.Obj && previous.fields.keys.none { it in BOX_FIELDS } &&
-            (previous["pictures"] == null || previous["pictures"] is JsonValue.Arr)
+            (previous["pictures"] == null || previous["pictures"] is JsonValue.Arr) &&
+            (previous["textFields"] == null || previous["textFields"] is JsonValue.Arr)
         if (leftOver) {
             previous as JsonValue.Obj
-            keptExtra = JsonValue.Obj(LinkedHashMap(previous.fields.filterKeys { it != "pictures" })).takeIf { it.fields.isNotEmpty() }
+            keptExtra = JsonValue.Obj(LinkedHashMap(previous.fields.filterKeys { it != "pictures" && it != "textFields" })).takeIf { it.fields.isNotEmpty() }
             keptPictures = (previous["pictures"] as? JsonValue.Arr)?.items?.toList().orEmpty()
+            keptTextBoxes = (previous["textFields"] as? JsonValue.Arr)?.items?.toList().orEmpty()
         } else if (previous != null) {
             addedOpaque += previous
         }
@@ -380,6 +408,8 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
             pictures = null,
             rawSections = emptyList(),
             rawPictures = keptPictures,
+            textBoxes = null,
+            rawTextBoxes = keptTextBoxes,
         )
         section.collapsed = true
         // Edges sitting exactly on the body end land exactly on this body top: the expand shifts from that edge.
@@ -403,13 +433,18 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
             val obj = JsonValue.Obj()
             box.extra?.fields?.forEach { (key, value) -> obj.put(key, value.deepCopy()) }
             if (box.rawPictures.isNotEmpty()) obj.put("pictures", JsonValue.Arr(box.rawPictures.map { it.deepCopy() }.toMutableList()))
+            if (box.rawTextBoxes.isNotEmpty()) obj.put("textFields", JsonValue.Arr(box.rawTextBoxes.map { it.deepCopy() }.toMutableList()))
             obj.takeIf { it.fields.isNotEmpty() }
         }
         if (hidden != null) {
             val pictures = hidden.pictures
             if (!pictures.isNullOrEmpty()) hidden.strokes.addAll(pictures.map { pictureStandIn(it.id, it.y, it.y) })
+            val boxes = hidden.textBoxes
+            if (!boxes.isNullOrEmpty()) hidden.strokes.addAll(boxes.map { textBoxStandIn(it.id, it.y, it.y) })
             hidden.pictures = null
             hidden.rawPictures = emptyList()
+            hidden.textBoxes = null
+            hidden.rawTextBoxes = emptyList()
         }
         growSheetBy(hidden?.heightPx ?: 0.0)
         section.collapsed = false
@@ -427,7 +462,7 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
             val restored = stroke.copy(points = stroke.points.map { point ->
                 point.copy(x = point.x * hidden.widthPx / width, y = (bodyTopPx + point.y * hidden.heightPx) / height)
             })
-            ink += WStroke(restored, pictureIdOf(restored))
+            ink += WStroke(restored, pictureIdOf(restored), textBoxIdOf(restored))
         }
         for (child in hidden.sections) {
             fun fromBox(y: Double) = if (hidden.heightPx > 0) (bodyTopPx + y * hidden.heightPx) / height else section.bodyTop
@@ -723,26 +758,33 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
     // ── Result (DrawingBoard finishSectionPictures + commitSections) ──
 
     fun finish(changed: Boolean): SectionEdit {
-        if (!changed) return SectionEdit(document, emptyMap(), hiddenSectionPictureIds(document), changed = false)
+        if (!changed) {
+            return SectionEdit(document, emptyMap(), hiddenSectionPictureIds(document), changed = false, hiddenTextBoxes = hiddenSectionTextBoxIds(document))
+        }
         fun settle(list: List<WSection>) {
             for (section in list) {
                 val hidden = section.hidden ?: continue
-                val inside = hidden.strokes.filter { pictureIdOf(it) != null }
+                val inside = hidden.strokes.filter { placedIdOf(it) != null }
                 if (inside.isNotEmpty()) {
-                    hidden.strokes = hidden.strokes.filterTo(ArrayList()) { pictureIdOf(it) == null }
+                    hidden.strokes = hidden.strokes.filterTo(ArrayList()) { placedIdOf(it) == null }
                     val places = LinkedHashMap<String, HiddenSectionPicture>()
                     hidden.pictures?.forEach { places[it.id] = it }
+                    val boxes = LinkedHashMap<String, HiddenSectionTextBox>()
+                    hidden.textBoxes?.forEach { boxes[it.id] = it }
                     for (stroke in inside) {
-                        val id = pictureIdOf(stroke)!!
-                        places[id] = HiddenSectionPicture(id, sectionStrokeTop(stroke).coerceIn(0.0, 1.0))
+                        val y = sectionStrokeTop(stroke).coerceIn(0.0, 1.0)
+                        val pictureId = pictureIdOf(stroke)
+                        if (pictureId != null) places[pictureId] = HiddenSectionPicture(pictureId, y)
+                        else textBoxIdOf(stroke)?.let { boxes[it] = HiddenSectionTextBox(it, y) }
                     }
-                    hidden.pictures = places.values.toMutableList()
+                    if (places.isNotEmpty()) hidden.pictures = places.values.toMutableList()
+                    if (boxes.isNotEmpty()) hidden.textBoxes = boxes.values.toMutableList()
                 }
                 settle(hidden.sections)
             }
         }
         settle(sections)
-        val kept = ink.filter { it.picture == null }.map { it.result() }
+        val kept = ink.filter { !it.placed }.map { it.result() }
         val opaque = document.opaqueStrokes + addedOpaque.mapIndexed { offset, raw ->
             OpaqueStroke(kept.size + document.opaqueStrokes.size + offset, raw)
         }
@@ -752,11 +794,15 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
             addedRawSections,
         )
         val hidden = hiddenSectionPictureIds(next)
+        val hiddenBoxes = hiddenSectionTextBoxIds(next)
         val moves = LinkedHashMap<String, Double>()
-        for (stroke in standIns + ink.filter { it.picture != null }) {
-            val id = stroke.picture ?: continue
-            if (id !in hidden && width > 0) moves[id] = stroke.top * height / width
+        val boxMoves = LinkedHashMap<String, Double>()
+        for (stroke in standIns + ink.filter { it.placed }) {
+            val picture = stroke.picture
+            val box = stroke.textBox
+            if (picture != null && picture !in hidden && width > 0) moves[picture] = stroke.top * height / width
+            if (box != null && box !in hiddenBoxes && width > 0) boxMoves[box] = stroke.top * height / width
         }
-        return SectionEdit(next, moves, hidden, changed = true, sectionId = createdId)
+        return SectionEdit(next, moves, hidden, changed = true, sectionId = createdId, textBoxMoves = boxMoves, hiddenTextBoxes = hiddenBoxes)
     }
 }

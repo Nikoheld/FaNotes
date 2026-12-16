@@ -42,7 +42,9 @@ const {
   sortSections,
   topLevelSectionIndex,
   hiddenSectionPictureIds,
+  hiddenSectionTextFieldIds,
 } = await server.ssrLoadModule('/src/lib/inkSections.ts')
+const { noteTextFieldsAfterSectionMoves, noteTextFieldTopPx } = await server.ssrLoadModule('/src/lib/noteTextField.ts')
 
 // ── A tiny model of the board ────────────────────────────────────────────────
 // Strokes are 0–1 of the sheet; the page grows and shrinks by re-normalising
@@ -864,6 +866,43 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   const round = serializeSections(sections)
   assert.deepEqual(round[0].hidden.pictures, [{ id: 'ws1', y: 0.25 }, { id: 'ws3', y: 1 }], 'folded picture places are saved')
   assert.equal('pictures' in serializeSections(deserializeSections([{ id: 's2', top: 0.1, bodyTop: 0.13, collapsed: true, hidden: { widthPx: 900, heightPx: 400, strokes: [] } }], () => []))[0].hidden, false, 'a fold without pictures saves as before')
+}
+
+// ── Text boxes folded away in a section keep their place too; a section edit moves a box's y, never its text ──
+{
+  const saved = [{ id: 's1', top: 0.1, bodyTop: 0.13, collapsed: true, hidden: { widthPx: 900, heightPx: 400, strokes: [], pictures: [{ id: 'ws1', y: 0.2 }], textFields: [{ id: 'tf-1.a', y: 0.25 }, { id: 'tf-1.a', y: 0.5 }, { id: 'bad id', y: 0.1 }, { id: 'tf-2', y: null }, { id: 'tf-3', y: -2 }], sections: [{ id: 'c1', top: 0.5, bodyTop: 0.6, collapsed: true, parentId: 's1', hidden: { widthPx: 900, heightPx: 100, strokes: [], textFields: [{ id: 'tf-4', y: 0.1 }] } }] } }]
+  const sections = deserializeSections(saved, (raw) => (Array.isArray(raw) ? raw : []))
+  assert.deepEqual(sections[0].hidden.textFields, [{ id: 'tf-1.a', y: 0.25 }, { id: 'tf-3', y: 0 }], 'folded box places are read (dots allowed in ids), malformed and repeated ones dropped')
+  assert.deepEqual(hiddenSectionTextFieldIds(sections).sort(), ['tf-1.a', 'tf-3', 'tf-4'], 'a box parked in a folded subsection counts as folded')
+  assert.deepEqual(hiddenSectionPictureIds(sections), ['ws1'], 'pictures and boxes are kept apart')
+  const round = serializeSections(sections)
+  assert.deepEqual(round[0].hidden.textFields, [{ id: 'tf-1.a', y: 0.25 }, { id: 'tf-3', y: 0 }], 'folded box places are saved')
+  assert.deepEqual(round[0].hidden.sections[0].hidden.textFields, [{ id: 'tf-4', y: 0.1 }], 'and those of a parked subsection')
+  assert.equal('textFields' in serializeSections(deserializeSections([{ id: 's2', top: 0.1, bodyTop: 0.13, collapsed: true, hidden: { widthPx: 900, heightPx: 400, strokes: [] } }], () => []))[0].hidden, false, 'a fold without boxes saves as before')
+
+  const sheet = { width: 900, height: 2400 }
+  const box = (id, y, extra = {}) => ({ id, page: 1, x: 0.2, y, width: 0.3, text: `Text ${id}`, fontSize: 16, ...extra })
+  const fields = [box('a', 0.2, { aspect: 2.5, color: '#c62f4a', bold: true, updatedAt: 1700000000000 }), box('b', 0.5), box('c', 0.4, { aspect: 2.5 })]
+  assert.equal(noteTextFieldTopPx(fields[0], sheet), 450, 'a box with a basis sits y * aspect sheet widths down')
+  const moved = noteTextFieldsAfterSectionMoves(fields, { a: 900, b: 1200.3, c: 1300 }, sheet)
+  assert.equal(noteTextFieldTopPx(moved[0], sheet), 900, 'a moved box takes its new top')
+  assert.deepEqual({ ...moved[0], y: 0 }, { ...fields[0], y: 0 }, 'only y changes: text, style, stamp and basis stay')
+  assert.equal(moved[1], fields[1], 'a box within half a px of its place is not touched (no basis written)')
+  assert.ok(Math.abs(noteTextFieldTopPx(moved[2], sheet) - 1300) < 1e-6, 'every named box moves')
+  assert.equal(noteTextFieldsAfterSectionMoves(fields, {}, sheet), fields, 'nothing moved: the same list')
+  const low = noteTextFieldsAfterSectionMoves([box('d', 0.9, { aspect: 1.2 })], { d: 2000 }, sheet)[0]
+  assert.ok(low.y <= 1 && low.aspect > 1.2 && Math.abs(low.y * low.aspect * 900 - 2000) < 0.01, 'a box below what its basis reaches gets a taller basis and keeps its place')
+  const pdf = [box('e', 0.3, { side: true })]
+  assert.equal(noteTextFieldsAfterSectionMoves(pdf, { e: 100 }, sheet), pdf, 'a box on a PDF side page never moves with a sheet')
+
+  const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
+  assert.match(board, /textFieldStandIn\(field\.id, top \/ layoutHeight, \(top \+ height\) \/ layoutHeight\)/, 'a section edit takes the boxes on show as stand-ins with their height')
+  assert.match(board, /publishSectionTextFields\(paper, hiddenFields\)/, 'the text box layer learns which boxes are folded')
+  assert.match(board, /noteTextFieldsAfterSectionMoves\(textFieldsRef\.current, fieldTops/, 'the boxes take the places the edit gave them')
+  const layer = readFileSync(new URL('../src/components/NoteTextFieldLayer.tsx', import.meta.url), 'utf8')
+  assert.match(layer, /SHEET_SECTION_TEXT_FIELDS_EVENT/, 'the layer hides folded boxes')
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /A remap moves boxes \(page grow, section edit, basis\); it never changes what they say/, 'a remap takes only the geometry, never older text')
 }
 
 await server.close()

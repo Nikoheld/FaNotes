@@ -74,6 +74,7 @@ import ch.fasrv.fanotes.ink.SCRIBBLE_ERASE_NOTICE_TEXT
 import ch.fasrv.fanotes.ink.ShapeSnapWatch
 import ch.fasrv.fanotes.ink.detectScribbleEraseOverHandwriting
 import ch.fasrv.fanotes.ink.hiddenSectionPictureIds
+import ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds
 import ch.fasrv.fanotes.ink.shapeRecognizedNotice
 import ch.fasrv.fanotes.ink.shapeSnapProfile
 import ch.fasrv.fanotes.ink.snapStrokeToShape
@@ -288,6 +289,25 @@ class InkSurfaceView @JvmOverloads constructor(
 
     var placingNoteText = false
     var noteTextFields: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
+    private var shownFieldsSource: List<ch.fasrv.fanotes.desk.NoteTextField>? = null
+    private var shownFieldsSections: Any? = null
+    private var shownFieldsList: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
+
+    /**
+     * The text boxes on show: a box a collapsed section holds (`hidden.textFields`, as on the desktop) is left out,
+     * so it is neither drawn nor hit until the section opens again. Same list object while neither changes.
+     */
+    private val shownNoteTextFields: List<ch.fasrv.fanotes.desk.NoteTextField>
+        get() {
+            val source = noteTextFields
+            val sections = session?.document?.extras?.get("sections")
+            if (shownFieldsSource === source && shownFieldsSections === sections) return shownFieldsList
+            shownFieldsSource = source
+            shownFieldsSections = sections
+            val folded = if (sections == null || source.isEmpty()) emptySet() else session?.document?.let(::hiddenSectionTextBoxIds).orEmpty()
+            shownFieldsList = if (folded.isEmpty()) source else source.filter { it.id !in folded }
+            return shownFieldsList
+        }
     var activeNoteTextFieldId: String? = null
     var onPlaceTextField: (ch.fasrv.fanotes.desk.NoteTextField) -> Unit = {}
     var onTextFieldMessage: (String) -> Unit = {}
@@ -767,7 +787,7 @@ class InkSurfaceView @JvmOverloads constructor(
         if (sheetWidth <= 0.0 || sheetHeight <= 0.0) return null
         val scale = pixelsPerPageUnit().coerceAtLeast(0.0001f)
         val (sx, sy) = normToScreen(x, y)
-        return noteTextFields.asReversed().firstOrNull { field ->
+        return shownNoteTextFields.asReversed().firstOrNull { field ->
             val box = noteTextBox(field, scale) ?: return@firstOrNull false
             sx >= box.first.x && sx <= box.first.x + box.second.width && sy >= box.first.y && sy <= box.first.y + box.second.height
         }
@@ -794,10 +814,10 @@ class InkSurfaceView @JvmOverloads constructor(
      * False when no field is there.
      */
     private fun tapNoteTextField(screenX: Float, screenY: Float): Boolean {
-        if (noteTextFields.isEmpty()) return false
+        if (shownNoteTextFields.isEmpty()) return false
         val (ux, uy) = unrotate(screenX, screenY)
         val scale = pixelsPerPageUnit().coerceAtLeast(0.0001f)
-        for (field in noteTextFields.asReversed()) {
+        for (field in shownNoteTextFields.asReversed()) {
             if (field.id == activeNoteTextFieldId) continue
             val (origin, layout) = noteTextBox(field, scale) ?: continue
             val localX = ux - origin.x
@@ -2352,7 +2372,7 @@ class InkSurfaceView @JvmOverloads constructor(
             canvas.drawText(ch.fasrv.fanotes.ink.SECTION_GUIDE_LABEL, pageLeft + 12f, guide - 6f, textPaint)
             textPaint.color = Color.parseColor("#252630")
         }
-        noteTextFields.forEach { field ->
+        shownNoteTextFields.forEach { field ->
             if (field.id == activeNoteTextFieldId) return@forEach
             val box = noteTextBox(field, scale) ?: return@forEach
             textBoxes.draw(canvas, box.second, field, box.first.x, box.first.y, resources.displayMetrics.density, ch.fasrv.fanotes.desk.ChromeText.ui("Text eingeben …"), noteTextFontPx(field, scale))

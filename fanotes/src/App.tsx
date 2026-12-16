@@ -4816,7 +4816,13 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!path || fields === noteTextFieldsRef.current) return
     if (textFieldSavePathRef.current !== path || !textFieldBasesRef.current.has(path)) return
     if (!sameMarkIds(fields, noteTextFieldsRef.current)) return
-    rememberNoteTextFields(path, fields, true)
+    // A remap moves boxes (page grow, section edit, basis); it never changes what they say. Only the geometry is
+    // taken, onto the newest boxes, so a remap built from a list a keystroke older cannot undo that keystroke.
+    const placed = new Map(fields.map((field) => [field.id, field]))
+    rememberNoteTextFields(path, noteTextFieldsRef.current.map((field) => {
+      const moved = placed.get(field.id)
+      return moved ? { ...field, x: moved.x, y: moved.y, width: moved.width, ...(moved.aspect !== undefined ? { aspect: moved.aspect } : {}) } : field
+    }), true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {

@@ -7,8 +7,10 @@
 // The operations are the real functions of src/lib/inkSections.ts. Around them, `Board` repeats the steps the
 // section handlers of DrawingBoard.tsx take (insertSectionAt, insertSubsectionAt, toggleSection, removeSection,
 // applySectionShift, beginBodyResizeDrag, commitMerge, ensureSectionRoom, moveSectionTo, beginSectionReorderDrag,
-// setSectionTitle, setSubsectionWidth/Left) with the page grow and shrink of setPageExtent and the picture stand-ins
-// of begin/finishSectionPictures. Keep it in step with those handlers.
+// setSectionTitle, setSubsectionWidth/Left) with the page grow and shrink of setPageExtent and the picture and text
+// box stand-ins of begin/finishSectionPictures. Keep it in step with those handlers. Text boxes are given like
+// pictures (top and bottom edge in paper widths, the unit `y * aspect` of a note text field), so their moves are
+// paper widths too.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,9 +22,11 @@ const out = resolve(here, '../../android/core/src/test/resources/sections/vector
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 let S
 let G
+let T
 try {
   S = await server.ssrLoadModule('/src/lib/inkSections.ts')
   G = await server.ssrLoadModule('/src/lib/inkGrowRemap.ts')
+  T = await server.ssrLoadModule('/src/lib/noteTextField.ts')
 } finally {
   await server.close()
 }
@@ -40,6 +44,15 @@ const pictureStandIn = (id, top, bottom) => ({
   pressureEnabled: false,
   points: [S.sectionPoint(0.5, top), S.sectionPoint(0.5, Math.max(top, bottom))],
 })
+const textFieldIdOf = (stroke) => stroke.sheetTextFieldId
+const textFieldStandIn = (id, top, bottom) => ({
+  sheetTextFieldId: id,
+  color: '#000000',
+  baseWidth: 0,
+  pressureEnabled: false,
+  points: [S.sectionPoint(0.5, top), S.sectionPoint(0.5, Math.max(top, bottom))],
+})
+const isPlacedStandIn = (stroke) => Boolean(pictureIdOf(stroke) || textFieldIdOf(stroke))
 const cloneSectionStroke = (stroke, points) => ({ ...stroke, points })
 const copyStrokes = (raw) => (Array.isArray(raw) ? raw.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) })) : [])
 
@@ -50,6 +63,7 @@ class Board {
     this.strokes = copyStrokes(state.strokes)
     this.sections = S.deserializeSections(structuredClone(state.sections ?? []), copyStrokes)
     this.pictures = state.pictures ?? []
+    this.textFields = state.textFields ?? []
     this.standIns = []
   }
 
@@ -89,52 +103,70 @@ class Board {
   }
 
   beginSectionPictures() {
-    const folded = new Set(S.hiddenSectionPictureIds(this.sections))
-    const unit = this.width / Math.max(1, this.height)
-    this.standIns = this.pictures.filter((picture) => !folded.has(picture.id)).map((picture) => pictureStandIn(picture.id, picture.top * unit, picture.bottom * unit))
+    this.standIns = this.readStandIns()
   }
 
   readStandIns() {
     const folded = new Set(S.hiddenSectionPictureIds(this.sections))
+    const foldedFields = new Set(S.hiddenSectionTextFieldIds(this.sections))
     const unit = this.width / Math.max(1, this.height)
-    return this.pictures.filter((picture) => !folded.has(picture.id)).map((picture) => pictureStandIn(picture.id, picture.top * unit, picture.bottom * unit))
+    return [
+      ...this.pictures.filter((picture) => !folded.has(picture.id)).map((picture) => pictureStandIn(picture.id, picture.top * unit, picture.bottom * unit)),
+      ...this.textFields.filter((field) => !foldedFields.has(field.id)).map((field) => textFieldStandIn(field.id, field.top * unit, field.bottom * unit)),
+    ]
   }
 
   withSectionPictures(strokes) { return this.standIns.length ? [...strokes, ...this.standIns] : strokes }
 
   revealSectionPictures(section) {
     const hidden = section.hidden
-    if (!hidden?.pictures?.length) return
-    hidden.strokes = [...hidden.strokes, ...hidden.pictures.map((picture) => pictureStandIn(picture.id, picture.y, picture.y))]
+    if (!hidden?.pictures?.length && !hidden?.textFields?.length) return
+    hidden.strokes = [
+      ...hidden.strokes,
+      ...(hidden.pictures ?? []).map((picture) => pictureStandIn(picture.id, picture.y, picture.y)),
+      ...(hidden.textFields ?? []).map((field) => textFieldStandIn(field.id, field.y, field.y)),
+    ]
     delete hidden.pictures
+    delete hidden.textFields
   }
 
   finishSectionPictures(live) {
     const before = this.standIns
     this.standIns = []
+    const place = (stroke) => Math.min(1, Math.max(0, S.strokeTop(stroke)))
     const settle = (list) => {
       for (const section of list) {
         const hidden = section.hidden
         if (!hidden) continue
-        const inside = hidden.strokes.filter((stroke) => pictureIdOf(stroke))
+        const inside = hidden.strokes.filter(isPlacedStandIn)
         if (inside.length) {
-          hidden.strokes = hidden.strokes.filter((stroke) => !pictureIdOf(stroke))
-          const places = new Map((hidden.pictures ?? []).map((picture) => [picture.id, picture]))
-          for (const stroke of inside) places.set(pictureIdOf(stroke), { id: pictureIdOf(stroke), y: Math.min(1, Math.max(0, S.strokeTop(stroke))) })
-          hidden.pictures = [...places.values()]
+          hidden.strokes = hidden.strokes.filter((stroke) => !isPlacedStandIn(stroke))
+          const pictures = new Map((hidden.pictures ?? []).map((picture) => [picture.id, picture]))
+          const fields = new Map((hidden.textFields ?? []).map((field) => [field.id, field]))
+          for (const stroke of inside) {
+            if (pictureIdOf(stroke)) pictures.set(pictureIdOf(stroke), { id: pictureIdOf(stroke), y: place(stroke) })
+            else fields.set(textFieldIdOf(stroke), { id: textFieldIdOf(stroke), y: place(stroke) })
+          }
+          if (pictures.size) hidden.pictures = [...pictures.values()]
+          if (fields.size) hidden.textFields = [...fields.values()]
         }
         settle(hidden.sections)
       }
     }
     settle(this.sections)
-    const kept = live.some((stroke) => pictureIdOf(stroke)) ? live.filter((stroke) => !pictureIdOf(stroke)) : live
+    const kept = live.some(isPlacedStandIn) ? live.filter((stroke) => !isPlacedStandIn(stroke)) : live
     const hidden = S.hiddenSectionPictureIds(this.sections)
+    const hiddenFields = S.hiddenSectionTextFieldIds(this.sections)
     const folded = new Set(hidden)
-    for (const stroke of [...before, ...live.filter((entry) => pictureIdOf(entry))]) {
+    const foldedFields = new Set(hiddenFields)
+    for (const stroke of [...before, ...live.filter(isPlacedStandIn)]) {
       const id = pictureIdOf(stroke)
-      if (!folded.has(id)) this.moves[id] = S.strokeTop(stroke) * this.height / this.width
+      const fieldId = textFieldIdOf(stroke)
+      if (id && !folded.has(id)) this.moves[id] = S.strokeTop(stroke) * this.height / this.width
+      if (fieldId && !foldedFields.has(fieldId)) this.textMoves[fieldId] = S.strokeTop(stroke) * this.height / this.width
     }
     this.hidden = hidden
+    this.hiddenTextFields = hiddenFields
     return kept
   }
 
@@ -334,11 +366,17 @@ class Board {
 
   run(op) {
     this.moves = {}
+    this.textMoves = {}
     this.hidden = S.hiddenSectionPictureIds(this.sections)
+    this.hiddenTextFields = S.hiddenSectionTextFieldIds(this.sections)
     const result = this.dispatch(op)
     // The worksheet records take the places the edit reported (FaNotesViewModel.applySectionPictures does the same).
     this.pictures = this.pictures.map((picture) => (
       this.moves[picture.id] === undefined ? picture : { id: picture.id, top: this.moves[picture.id], bottom: this.moves[picture.id] + picture.bottom - picture.top }
+    ))
+    // The note's text fields likewise (DrawingBoard finishSectionPictures → noteTextFieldsAfterSectionMoves).
+    this.textFields = this.textFields.map((field) => (
+      this.textMoves[field.id] === undefined ? field : { id: field.id, top: this.textMoves[field.id], bottom: this.textMoves[field.id] + field.bottom - field.top }
     ))
     return result
   }
@@ -395,6 +433,7 @@ class Board {
       strokes: this.strokes.map(({ points, color, baseWidth, pressureEnabled }) => ({ color, baseWidth, pressureEnabled, points: points.map(({ x, y }) => ({ x, y, t: 0, pressure: 0.5 })) })),
       sections: JSON.parse(JSON.stringify(S.serializeSections(this.sections))),
       pictures: this.pictures,
+      ...(this.textFields.length ? { textFields: this.textFields } : {}),
     }
   }
 }
@@ -449,6 +488,25 @@ const unknownFields = (() => {
   return state
 })()
 
+// Text boxes (paper widths, like pictures; the sheet is 900 px wide): t0 above every band, t1 in the body of a1, t2 in
+// the header of b, t3 in the body of c. withBoth adds the pictures too.
+const paper = (px) => px / 900
+const withText = { ...narrow, textFields: [
+  { id: 't0', top: paper(100), bottom: paper(130) },
+  { id: 'tf-1.x', top: paper(900), bottom: paper(960) },
+  { id: 't2', top: paper(1130), bottom: paper(1160) },
+  { id: 't3', top: paper(2000), bottom: paper(2040) },
+] }
+const withBoth = { ...withText, pictures: withPictures.pictures }
+const textSubFolded = build(withBoth, [{ kind: 'toggle', id: 'a1' }])
+const textParentFolded = build(textSubFolded, [{ kind: 'toggle', id: 'a' }])
+const textUnknown = (() => {
+  const state = structuredClone(textSubFolded)
+  const a1 = state.sections.find((section) => section.id === 'a1')
+  a1.hidden.textFields = a1.hidden.textFields.map((field) => ({ ...field, futureField: 'kept' }))
+  return state
+})()
+
 const cases = [
   ['insert into a plain page', plain, { kind: 'insert', y: at(300, H), id: 's1' }],
   ['insert right above a header keeps the minimum body', threeBands, { kind: 'insert', y: at(1000, H + 216), id: 's2' }],
@@ -499,6 +557,23 @@ const cases = [
   // the 0.28 minimum span is kept after the remap (desktop keepSectionEdgesOnPage).
   ['page: full-width bands stay on both sheet edges through a left pad', withSub, { kind: 'page', width: 1020, height: withSub.height, padX: 120, padY: 0 }],
   ['page: a right-only narrowed band keeps its left edge on the sheet edge', build(withSub, [{ kind: 'edges', id: 'a', right: 0.6 }]), { kind: 'page', width: 1300, height: withSub.height, padX: 0, padY: 0 }],
+  // Text boxes go with the ink like pictures: a box whose top is in a header or body moves with that band.
+  ['text boxes: insert a section above a box moves it down', withBoth, { kind: 'insert', y: at(1500, H + 264), id: 'tx1' }],
+  ['text boxes: insert a section above every box', withText, { kind: 'insert', y: at(60, H + 264), id: 'tx2' }],
+  ['text boxes: fold a body; a box in its header stays, the one below moves up', withBoth, { kind: 'toggle', id: 'b' }],
+  ['text boxes: fold a subsection folds its box', withBoth, { kind: 'toggle', id: 'a1' }],
+  ['text boxes: unfold brings the box back', textSubFolded, { kind: 'toggle', id: 'a1' }],
+  ['text boxes: fold the section around a folded subsection', textSubFolded, { kind: 'toggle', id: 'a' }],
+  ['text boxes: unfold the section, the subsection stays folded', textParentFolded, { kind: 'toggle', id: 'a' }],
+  ['text boxes: remove a folded section brings its boxes back', textParentFolded, { kind: 'remove', id: 'a' }],
+  ['text boxes: merge with a folded subsection', textSubFolded, { kind: 'merge', ids: ['a', 'b'] }],
+  ['text boxes: grow a body', withText, { kind: 'resize', id: 'b', deltaPx: 100 }],
+  ['text boxes: shrink a body stops at a box', withText, { kind: 'resize', id: 'a1', deltaPx: -900 }],
+  ['text boxes: drag the height bar', withText, { kind: 'resizeTo', id: 'a1', endY: at(800, H + 264) }],
+  ['text boxes: move a header down', withText, { kind: 'header', id: 'b', deltaPx: 50 }],
+  ['text boxes: reorder the top section to the bottom', withBoth, { kind: 'reorder', id: 'a', toIndex: 2 }],
+  ['text boxes: drag a header down past a sibling', withText, { kind: 'drag', id: 'a', pointerY: at(1600, H + 264), topY: at(1580, H + 264) }],
+  ['text boxes: unknown fields of a folded box place', textUnknown, { kind: 'toggle', id: 'b' }],
   ['page: a minimum-span band keeps its left edge and the minimum span', build(withSub, [{ kind: 'edges', id: 'a', left: 0.3, right: 0.58 }]), { kind: 'page', width: 1500, height: withSub.height, padX: 0, padY: 0 }],
 ]
 
@@ -520,11 +595,28 @@ const vectors = cases.map(([name, input, op]) => {
     input,
     op,
     result: result && typeof result === 'object' ? result : null,
-    output: { ...board.state(), pictures: undefined, moves: board.moves, hidden: board.hidden },
+    output: { ...board.state(), pictures: undefined, textFields: undefined, moves: board.moves, hidden: board.hidden, textMoves: board.textMoves, hiddenTextFields: board.hiddenTextFields },
   }
 })
 
-const text = `${JSON.stringify({ generatedBy: 'fanotes/scripts/generate-android-section-fixtures.mjs', vectors }, null, 1)}\n`
+// The note's text fields take the places a section edit gave their boxes (DrawingBoard finishSectionPictures →
+// noteTextFieldsAfterSectionMoves; Android noteTextFieldsAfterSectionMoves). Tops are sheet px here; Android gets
+// them as paper widths (top / sheet width).
+const box = (id, y, extra = {}) => ({ id, page: 1, x: 0.1, y, width: 0.32, text: `Text ${id}`, fontSize: 16, ...extra })
+const textFieldMoveCases = [
+  ['a box with a basis moves down', [box('a', 0.2, { aspect: 2.5 })], { a: 900 }, { width: 900, height: 2400 }],
+  ['a box with a basis moves up', [box('a', 0.4, { aspect: 2.5 })], { a: 100 }, { width: 900, height: 2400 }],
+  ['a box without a basis gets the sheet one', [box('a', 0.25)], { a: 1200 }, { width: 900, height: 2400 }],
+  ['a box below its basis gets a taller basis', [box('a', 0.9, { aspect: 1.2 })], { a: 2000 }, { width: 900, height: 2600 }],
+  ['an unmoved box keeps its stored y and missing basis', [box('a', 0.25), box('b', 0.5, { aspect: 2 })], { a: 600, b: 900.2 }, { width: 900, height: 2400 }],
+  ['only the named boxes move; text and style stay', [box('a', 0.1, { aspect: 2, color: '#c62f4a', bold: true, updatedAt: 1700000000000 }), box('b', 0.3, { aspect: 2 })], { a: 450 }, { width: 900, height: 1800 }],
+  ['a top above the sheet clamps to it', [box('a', 0.1, { aspect: 2 })], { a: -40 }, { width: 900, height: 1800 }],
+]
+const textFieldMoves = textFieldMoveCases.map(([name, fields, tops, sheet]) => ({
+  name, fields, tops, sheet, output: T.noteTextFieldsAfterSectionMoves(fields, tops, sheet),
+}))
+
+const text = `${JSON.stringify({ generatedBy: 'fanotes/scripts/generate-android-section-fixtures.mjs', vectors, textFieldMoves }, null, 1)}\n`
 if (process.argv.includes('--check')) {
   const current = readFileSync(out, 'utf8')
   if (current !== text) {

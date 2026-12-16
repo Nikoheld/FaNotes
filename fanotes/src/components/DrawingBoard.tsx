@@ -200,7 +200,7 @@ import { formatPenWidth, penWidthShown, penWidthStored } from '../lib/penWidthSc
 import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
-import { publishSectionPictures, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetPictureUnitPx } from '../lib/sheetImage'
+import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetPictureUnitPx } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
@@ -385,6 +385,7 @@ import {
   type InkSection,
   type SerializedSection,
   hiddenSectionPictureIds,
+  hiddenSectionTextFieldIds,
   SECTION_HEADER_PX,
   SECTION_TITLE_MAX,
   SUBSECTION_WIDTH_MIN,
@@ -455,7 +456,7 @@ import {
   paperRulingTileOrigin,
 } from '../lib/paperRuling'
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
-import { noteTextFieldsAfterOriginGrow, type NoteTextField } from '../lib/noteTextField'
+import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
 import {
   applyVisualGrowCorrection,
@@ -629,6 +630,17 @@ const pictureStandIn = (id: string, top: number, bottom: number): PictureStandIn
   pressureEnabled: false,
   points: [sectionPoint(0.5, top), sectionPoint(0.5, Math.max(top, bottom))],
 } as unknown as PictureStandIn)
+/** A text box placed on the sheet stands in the same way (its top and bottom edge) while a section edit runs. */
+type TextFieldStandIn = InkStroke & { sheetTextFieldId: string }
+const textFieldIdOf = (stroke: InkStroke) => (stroke as Partial<TextFieldStandIn>).sheetTextFieldId
+const textFieldStandIn = (id: string, top: number, bottom: number): TextFieldStandIn => ({
+  sheetTextFieldId: id,
+  color: '#000000',
+  baseWidth: 0,
+  pressureEnabled: false,
+  points: [sectionPoint(0.5, top), sectionPoint(0.5, Math.max(top, bottom))],
+} as unknown as TextFieldStandIn)
+const isPlacedStandIn = (stroke: InkStroke) => Boolean(pictureIdOf(stroke) || textFieldIdOf(stroke))
 
 /** A section resize, or with `header` a move of that section into the free room above it. */
 type SectionShiftStep = { sectionId: string; deltaPx: number; header?: boolean }
@@ -4823,7 +4835,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * remapping the live array alone left those at pre-grow coordinates, so
    * undo after a grow brought them back shifted.
    */
-  /** Stand-ins for placed pictures, only while a section edit runs (`pictureStandIn`). */
+  /** Stand-ins for placed pictures and text boxes, only while a section edit runs (`pictureStandIn`, `textFieldStandIn`). */
   const pictureStandInsRef = useRef<InkStroke[]>([])
   /** Layout px of the 0–1 sheet's height while those stand-ins are out (the paper lays the sheet out scaled). */
   const pictureSheetLayoutRef = useRef(0)
@@ -6638,8 +6650,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // next section and a move or resize slid the ink out from under it.
 
   /**
-   * The pictures on show as stand-ins (0–1 of the sheet), and the sheet's layout px per sheet px. Reads only:
-   * `beginSectionPictures` keeps them for an edit, a height drag only asks where its floor is.
+   * The pictures and text boxes on show as stand-ins (0–1 of the sheet), and the sheet's layout px per sheet px.
+   * Reads only: `beginSectionPictures` keeps them for an edit, a height drag only asks where its floor is.
    */
   const readSectionPictures = useCallback((): { standIns: InkStroke[]; layoutScale: number } => {
     const paper = resolvePaperElement()
@@ -6649,80 +6661,126 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const overlay = paper.querySelector<HTMLElement>('.lw-ink-sections')
     const layoutHeight = overlay?.offsetHeight ?? 0
     const layoutScale = layoutHeight > 0 ? layoutHeight / Math.max(1, sheetPx().height) : 0
+    if (!(layoutHeight > 0)) return { standIns: [], layoutScale }
     const pictures = readSheetPictures(paper)
     const unit = sheetPictureUnitPx(paper)
-    if (!pictures.length || !(unit > 0) || !(layoutHeight > 0)) return { standIns: [], layoutScale }
-    return { standIns: pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight)), layoutScale }
+    const standIns: InkStroke[] = unit > 0 ? pictures.map((picture) => pictureStandIn(picture.id, picture.top * unit / layoutHeight, picture.bottom * unit / layoutHeight)) : []
+    // Text boxes: the top edge from the note's text fields (the layer's own rule), the height as the layer shows it.
+    const sheet = { width: paper.offsetWidth, height: paper.offsetHeight }
+    const folded = new Set(hiddenSectionTextFieldIds(sectionsRef.current))
+    if (sheet.width > 1 && sheet.height > 1) {
+      for (const field of textFieldsRef.current) {
+        if (folded.has(field.id) || field.side || field.form) continue
+        const top = noteTextFieldTopPx(field, sheet)
+        const box = paper.querySelector<HTMLElement>(`[data-note-text-field="${CSS.escape(field.id)}"]`)?.closest<HTMLElement>('.note-text-field')
+        const height = box && box.offsetHeight > 0 ? box.offsetHeight : field.fontSize * 1.5 + 8
+        standIns.push(textFieldStandIn(field.id, top / layoutHeight, (top + height) / layoutHeight))
+      }
+    }
+    return { standIns, layoutScale }
   }, [resolvePaperElement, sheetPx])
 
-  /** Picks up the pictures on show as stand-ins, so the section edit that follows moves them with the ink. */
+  /** Picks up the pictures and text boxes on show as stand-ins, so the section edit that follows moves them with the ink. */
   const beginSectionPictures = useCallback(() => {
     const { standIns, layoutScale } = readSectionPictures()
     pictureStandInsRef.current = standIns
     pictureSheetLayoutRef.current = layoutScale
   }, [readSectionPictures])
 
-  /** The strokes a section plan looks at: the ink plus the pictures on show. */
+  /** The strokes a section plan looks at: the ink plus the pictures and text boxes on show. */
   const withSectionPictures = useCallback((strokes: InkStroke[]): InkStroke[] => (
     pictureStandInsRef.current.length ? [...strokes, ...pictureStandInsRef.current] : strokes
   ), [])
 
-  /** Pictures folded away in `section` come back as stand-ins in its hidden ink, so the expand puts them back like strokes. */
+  /** Pictures and text boxes folded away in `section` come back as stand-ins in its hidden ink, so the expand puts them back like strokes. */
   const revealSectionPictures = useCallback((section: InkSection<InkStroke>) => {
     const hidden = section.hidden
-    if (!hidden?.pictures?.length) return
-    hidden.strokes = [...hidden.strokes, ...hidden.pictures.map((picture) => pictureStandIn(picture.id, picture.y, picture.y))]
+    if (!hidden?.pictures?.length && !hidden?.textFields?.length) return
+    hidden.strokes = [
+      ...hidden.strokes,
+      ...(hidden.pictures ?? []).map((picture) => pictureStandIn(picture.id, picture.y, picture.y)),
+      ...(hidden.textFields ?? []).map((field) => textFieldStandIn(field.id, field.y, field.y)),
+    ]
     delete hidden.pictures
+    delete hidden.textFields
   }, [])
 
   /**
-   * Ends the edit: stand-ins a fold took into a body become that body's picture places, the others tell their
-   * picture where it went. Returns `live` without stand-ins. Every path through a section edit ends here.
+   * Ends the edit: stand-ins a fold took into a body become that body's picture and text box places, the others
+   * tell their picture or text box where it went. Returns `live` without stand-ins. Every path through a section
+   * edit ends here.
    */
   const finishSectionPictures = useCallback((live: InkStroke[]): InkStroke[] => {
     const before = pictureStandInsRef.current
     pictureStandInsRef.current = []
+    const place = (stroke: InkStroke) => Math.min(1, Math.max(0, strokeTop(stroke)))
     const settle = (list: readonly InkSection<InkStroke>[]) => {
       for (const section of list) {
         const hidden = section.hidden
         if (!hidden) continue
-        const inside = hidden.strokes.filter((stroke) => pictureIdOf(stroke))
+        const inside = hidden.strokes.filter(isPlacedStandIn)
         if (inside.length) {
-          hidden.strokes = hidden.strokes.filter((stroke) => !pictureIdOf(stroke))
-          const places = new Map((hidden.pictures ?? []).map((picture) => [picture.id, picture]))
-          for (const stroke of inside) places.set(pictureIdOf(stroke)!, { id: pictureIdOf(stroke)!, y: Math.min(1, Math.max(0, strokeTop(stroke))) })
-          hidden.pictures = [...places.values()]
+          hidden.strokes = hidden.strokes.filter((stroke) => !isPlacedStandIn(stroke))
+          const pictures = new Map((hidden.pictures ?? []).map((picture) => [picture.id, picture]))
+          const fields = new Map((hidden.textFields ?? []).map((field) => [field.id, field]))
+          for (const stroke of inside) {
+            const pictureId = pictureIdOf(stroke)
+            const fieldId = textFieldIdOf(stroke)
+            if (pictureId) pictures.set(pictureId, { id: pictureId, y: place(stroke) })
+            else if (fieldId) fields.set(fieldId, { id: fieldId, y: place(stroke) })
+          }
+          if (pictures.size) hidden.pictures = [...pictures.values()]
+          if (fields.size) hidden.textFields = [...fields.values()]
         }
         settle(hidden.sections)
       }
     }
     settle(sectionsRef.current)
-    const kept = live.some((stroke) => pictureIdOf(stroke)) ? live.filter((stroke) => !pictureIdOf(stroke)) : live
+    const kept = live.some(isPlacedStandIn) ? live.filter((stroke) => !isPlacedStandIn(stroke)) : live
     const paper = resolvePaperElement()
     const hidden = hiddenSectionPictureIds(sectionsRef.current)
+    const hiddenFields = hiddenSectionTextFieldIds(sectionsRef.current)
     if (!paper) return kept
     const moves: Record<string, number> = {}
-    const shown = [...before, ...live.filter((stroke) => pictureIdOf(stroke))]
+    const fieldTops: Record<string, number> = {}
+    const shown = [...before, ...live.filter(isPlacedStandIn)]
     if (shown.length) {
       const unit = sheetPictureUnitPx(paper)
       // Same layout scale as at the start: the sheet may have grown or shrunk by the edit, the scale did not.
       const layoutHeight = sheetPx().height * pictureSheetLayoutRef.current
       const folded = new Set(hidden)
+      const foldedFields = new Set(hiddenFields)
       for (const stroke of shown) {
-        const id = pictureIdOf(stroke)!
-        if (!folded.has(id) && unit > 0 && layoutHeight > 0) moves[id] = strokeTop(stroke) * layoutHeight / unit
+        const id = pictureIdOf(stroke)
+        const fieldId = textFieldIdOf(stroke)
+        if (id && !folded.has(id) && unit > 0 && layoutHeight > 0) moves[id] = strokeTop(stroke) * layoutHeight / unit
+        if (fieldId && !foldedFields.has(fieldId) && layoutHeight > 0) fieldTops[fieldId] = strokeTop(stroke) * layoutHeight
       }
     }
     publishSectionPictures(paper, { moves, hidden })
+    publishSectionTextFields(paper, hiddenFields)
+    // The boxes take their new place in the note's text fields (geometry only: App keeps the newest text).
+    const placed = noteTextFieldsAfterSectionMoves(textFieldsRef.current, fieldTops, { width: paper.offsetWidth, height: paper.offsetHeight })
+    if (placed !== textFieldsRef.current) {
+      textFieldsRef.current = placed
+      onTextFieldsExtentRef.current?.(placed)
+    }
     return kept
   }, [resolvePaperElement, sheetPx])
 
-  // A loaded or synced note may hold folded pictures: their layers hide them (and show the others).
+  // A loaded or synced note may hold folded pictures and text boxes: their layers hide them (and show the others).
   useEffect(() => {
     const paper = resolvePaperElement()
     if (!paper || paper.classList.contains('is-pdf-note')) return
     publishSectionPictures(paper, { moves: {}, hidden: hiddenSectionPictureIds(sections) })
+    publishSectionTextFields(paper, hiddenSectionTextFieldIds(sections))
   }, [resolvePaperElement, sections])
+  // The paper outlives the board (a note without a board may open next, maybe a copy with the same box ids): no box
+  // stays hidden for a fold of a board that is gone.
+  useEffect(() => {
+    const paper = resolvePaperElement()
+    return () => { if (paper) publishSectionTextFields(paper, []) }
+  }, [resolvePaperElement])
 
   /**
    * Ink moved, so the committed bitmap is repainted and the page saved. Collapse

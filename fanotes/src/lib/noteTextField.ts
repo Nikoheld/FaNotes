@@ -370,6 +370,51 @@ export const noteTextFieldYOnSheet = (field: Pick<NoteTextField, 'y' | 'aspect'>
   return Math.max(0, Math.min(1, field.y * field.aspect / sheetAspect))
 }
 
+/** Layout px from the sheet's top to a box's top edge, on a sheet `width` × `height` layout px: where the layer shows it. */
+export const noteTextFieldTopPx = (field: Pick<NoteTextField, 'y' | 'aspect'>, sheet: { width: number; height: number }): number => {
+  if (!(sheet.width > 0) || !(sheet.height > 0)) return 0
+  return noteTextFieldYOnSheet(field, sheet.height / sheet.width) * sheet.height
+}
+
+/**
+ * Boxes after a handwriting section edit (insert, height change, move, fold, unfold) moved them with the ink:
+ * `tops` holds the new top edge of each moved box, layout px from the top of a sheet `sheet.width` px wide and
+ * `sheet.height` px tall. Only `y` changes, measured against the box's basis (`aspect`; a box without one gets the
+ * sheet's). A box that now sits lower than its basis reaches gets a taller basis, so `y` stays 0–1 and the box
+ * keeps its place. The text and every other field stay as they are. Returns `fields` itself when nothing moved.
+ */
+export const noteTextFieldsAfterSectionMoves = (
+  fields: readonly NoteTextField[],
+  tops: Readonly<Record<string, number>>,
+  sheet: { width: number; height: number },
+): readonly NoteTextField[] => {
+  if (!(sheet.width > 0) || !(sheet.height > 0)) return fields
+  let changed = false
+  const next = fields.map((field) => {
+    const top = Object.prototype.hasOwnProperty.call(tops, field.id) ? tops[field.id] : undefined
+    // A box on a PDF page (side page, form fit) is never on a handwriting sheet.
+    if (top === undefined || !Number.isFinite(top) || field.side || field.form) return field
+    const px = Math.max(0, top)
+    // Where it is shown now: a box the edit did not move keeps its stored y (and its missing basis) untouched.
+    if (Math.abs(px - noteTextFieldTopPx(field, sheet)) < 0.5) return field
+    let aspect = field.aspect ?? clampAspect(sheet.height / sheet.width)
+    let y: number
+    if (aspect === undefined) {
+      y = Math.min(1, px / sheet.height)
+    } else {
+      y = px / (aspect * sheet.width)
+      if (y > 1) {
+        aspect = clampAspect(Math.ceil((px / sheet.width) * 1e6) / 1e6) ?? aspect
+        y = Math.min(1, px / (aspect * sheet.width))
+      }
+    }
+    if (Math.abs(y - field.y) < 1e-9 && aspect === field.aspect) return field
+    changed = true
+    return { ...field, y, ...(aspect !== undefined ? { aspect } : {}) }
+  })
+  return changed ? next : fields
+}
+
 /**
  * Give boxes without a basis the one of the sheet they are on now (y is a
  * fraction of it). Called before the sheet can change, so old files get

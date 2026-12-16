@@ -26,6 +26,7 @@ import {
 import { readUsedSheetZoom } from '../lib/paperView'
 import { paperPagesSized, watchNoteEdits, watchPaperPages } from '../lib/watchPaperPages'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
+import { SHEET_SECTION_TEXT_FIELDS_EVENT, sectionHiddenTextFields } from '../lib/sheetImage'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
@@ -289,10 +290,29 @@ export function NoteTextFieldLayer({
     unlockSelectionRef.current = null
   }
   useEffect(() => () => { unlockSelectionRef.current?.(); unlockSelectionRef.current = null }, [])
+  // Boxes folded away with a handwriting section body (lib/sheetImage.ts): not shown until the body opens again.
+  const [sectionHidden, setSectionHidden] = useState<ReadonlySet<string>>(() => new Set())
+  useLayoutEffect(() => {
+    if (pdf) {
+      setSectionHidden((current) => (current.size ? new Set() : current))
+      return undefined
+    }
+    const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!paper) return undefined
+    const read = () => {
+      const next = sectionHiddenTextFields(paper)
+      setSectionHidden((current) => (current.size === next.size && [...next].every((id) => current.has(id)) ? current : next))
+    }
+    read()
+    paper.addEventListener(SHEET_SECTION_TEXT_FIELDS_EVENT, read)
+    return () => paper.removeEventListener(SHEET_SECTION_TEXT_FIELDS_EVENT, read)
+  }, [pdf, noteKey])
   // The boxes on screen. Edits and the basis stamp below always work on the whole list.
   const fields = useMemo(
-    () => (pdf && sidePages === false ? allFields.filter((field) => !field.side) : allFields),
-    [allFields, pdf, sidePages],
+    () => (pdf
+      ? sidePages === false ? allFields.filter((field) => !field.side) : allFields
+      : sectionHidden.size ? allFields.filter((field) => !sectionHidden.has(field.id)) : allFields),
+    [allFields, pdf, sectionHidden, sidePages],
   )
   const fieldsRef = useRef(allFields)
   fieldsRef.current = allFields
@@ -309,6 +329,9 @@ export function NoteTextFieldLayer({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   useEffect(() => { onSelectedChange?.(selectedId) }, [selectedId, onSelectedChange])
   useEffect(() => () => onSelectedChange?.(null), [onSelectedChange])
+  useEffect(() => {
+    if (sectionHidden.size) setSelectedId((current) => (current && sectionHidden.has(current) ? null : current))
+  }, [sectionHidden])
   const previousSelectedRef = useRef<string | null>(null)
   const composingRef = useRef(false)
   const onTextRef = useRef(onText)

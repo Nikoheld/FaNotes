@@ -2993,12 +2993,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun insertSection(y: Double): String {
         val before = session.document
-        val edit = ch.fasrv.fanotes.ink.insertSectionWithPictures(before, y, sectionPictureSpans())
+        val edit = ch.fasrv.fanotes.ink.insertSectionWithPictures(before, y, sectionPictureSpans(), textBoxes = sectionTextBoxSpans(before))
         val next = edit.document
         val notice = ch.fasrv.fanotes.ink.sectionInsertNotice(before, next)
         if (notice == ch.fasrv.fanotes.ink.SECTION_PLACE_DONE) {
             session.updateDocument(next)
             applySectionPictures(edit)
+            applySectionTextBoxes(edit)
             noteChanged()
         }
         placingSection.value = false
@@ -3070,9 +3071,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             onSplitNote -> splitSheets
             else -> emptyList()
         }
-        val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(target.document, id, ch.fasrv.fanotes.desk.sectionPictureSpans(sheets))
+        val boxes = if (onOpenNote) sectionTextBoxSpans(target.document) else emptyList()
+        val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(target.document, id, ch.fasrv.fanotes.desk.sectionPictureSpans(sheets), textBoxes = boxes)
         target.updateDocument(edit.document)
-        if (onOpenNote) applySectionPictures(edit)
+        if (onOpenNote) {
+            applySectionPictures(edit)
+            applySectionTextBoxes(edit)
+        }
         if (onSplitNote) applySplitSectionPictures(edit)
     }
 
@@ -3087,6 +3092,35 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sectionPictureSpans(): List<ch.fasrv.fanotes.ink.SheetPictureSpan> =
         ch.fasrv.fanotes.desk.sectionPictureSpans(placedSheets())
+
+    /**
+     * Text boxes of the open handwriting note as a section edit takes them (top and bottom edge in paper widths). The
+     * height is the box as InkSurfaceView draws it, one line per source line (wrapping is not known here).
+     */
+    private fun sectionTextBoxSpans(document: ch.fasrv.fanotes.ink.InkDocument): List<ch.fasrv.fanotes.ink.SheetTextBoxSpan> {
+        if (open.value?.kind == NoteKind.PDF || noteTextFields.value.isEmpty()) return emptyList()
+        return ch.fasrv.fanotes.desk.sectionTextBoxSpans(noteTextFields.value, document.sourceWidth, document.sourceHeight) { field ->
+            kotlin.math.max(38.0, field.text.ifEmpty { " " }.lines().size * field.fontSize * 1.35 + 12.0)
+        }
+    }
+
+    /**
+     * Stores the places a section edit gave the text boxes: only `y` (and its basis) changes, never the text. A box a
+     * fold holds keeps its last place in the note and is hidden by InkSurfaceView until its section opens again.
+     */
+    private fun applySectionTextBoxes(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
+        val source = open.value ?: return
+        if (source.kind == NoteKind.PDF || edit.textBoxMoves.isEmpty()) return
+        val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(
+            noteTextFields.value,
+            edit.textBoxMoves,
+            edit.document.sourceWidth,
+            edit.document.sourceHeight,
+        )
+        if (moved === noteTextFields.value) return
+        open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, moved))
+        noteTextFields.value = moved
+    }
 
     private fun sliceAspect(slice: BackdropSlice): Double? =
         slice.storedAspect ?: slice.bitmap?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
