@@ -164,10 +164,12 @@ export const diffNoteTextFields = (base, local, now) => {
  * millisecond the box stays. When the window sent the copy it edited from
  * (`ops.bases`) and the disk changed that box too, both edits are kept part by
  * part (combineNoteTextFields): a section move in one window and typing in
- * another both survive, whichever is newer. A delete and a change of only
- * the place (against its base) never bring a box back or keep it: the delete
- * stands, whichever is newer. Ops without a base (older builds, a new box)
- * keep the whole-box rule.
+ * another both survive, whichever is newer. Delete against edit, with the
+ * base the op was made from: a delete removes a box only when the deleting
+ * window had seen its text and style (a move it had not seen does not keep
+ * the box), and typing the deleting window had not seen keeps the box,
+ * whatever the stamps: typed text is never lost to a delete. Ops without a
+ * base (older builds, a new box) keep the time rule.
  *
  * @returns {{ fields: object[], tombstones: object[] }}
  */
@@ -193,7 +195,10 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
     if (!existing && before && sameNoteTextFieldWords(before, raw)) continue
     if (existing && seen(stampOf(existing)) > updatedAt) continue
     const deletedAt = dead.get(raw.id)
-    if (deletedAt !== undefined && updatedAt < seen(deletedAt)) continue
+    // Typed (or restyled) here since this window's base: a window that deleted the box had not seen that, so the
+    // box stays with it, whatever the stamps. Without a base, the time rule.
+    const typedHere = Boolean(before) && !sameNoteTextFieldWords(before, raw)
+    if (deletedAt !== undefined && updatedAt < seen(deletedAt) && !typedHere) continue
     fields.set(raw.id, { ...raw, updatedAt })
     dead.delete(raw.id)
   }
@@ -201,8 +206,13 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
     const deletedAt = seen(gone.deletedAt || now)
     const existing = fields.get(gone.id)
     const before = bases.get(gone.id)
-    // A newer edit on disk keeps the box, unless that edit only moved it (a section edit elsewhere).
-    if (existing && seen(stampOf(existing)) >= deletedAt && !(before && sameNoteTextFieldWords(before, existing))) continue
+    if (existing) {
+      // With the copy this window deleted: the delete goes through only if that copy had the text and style on disk
+      // now (a move it had not seen does not matter); typing it had not seen keeps the box, whatever the stamps.
+      // Without a base (an older build), the newer of the edit and the delete wins.
+      const keep = before ? !sameNoteTextFieldWords(before, existing) : seen(stampOf(existing)) >= deletedAt
+      if (keep) continue
+    }
     fields.delete(gone.id)
     dead.set(gone.id, Math.max(deletedAt, dead.get(gone.id) ?? 0))
   }

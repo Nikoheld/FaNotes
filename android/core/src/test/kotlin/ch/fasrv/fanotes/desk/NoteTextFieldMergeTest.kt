@@ -249,12 +249,27 @@ class NoteTextFieldMergeTest {
             assertTrue(result.fields.isEmpty(), "move at ${stored.updatedAt}, delete at 250")
         }
 
-        // Typing still goes by time against a delete.
-        val lateTyping = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), 300)
-        assertEquals("typed on B", applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), lateTyping, 1000).fields.single().text)
-        val earlyTyping = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), 200)
-        assertTrue(applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), earlyTyping, 1000).fields.isEmpty())
-        assertEquals("typed on B", applyNoteTextFieldOps(listOf(typed.copy(updatedAt = 300)), emptyList(), deleteOps, 1000).fields.single().text, "a delete older than stored typing keeps the box")
+        // Typing the deleting side had not seen keeps the box, whatever the stamps, in both orders.
+        for (at in listOf(300L, 200L)) {
+            val typingOps = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), at)
+            val result = applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), typingOps, 1000)
+            assertEquals("typed on B", result.fields.single().text, "typed at $at arriving after a delete at 250")
+            assertTrue(result.tombstones.isEmpty())
+        }
+        for (stamp in listOf(200L, 300L)) {
+            val result = applyNoteTextFieldOps(listOf(typed.copy(updatedAt = stamp)), emptyList(), deleteOps, 1000)
+            assertEquals("typed on B", result.fields.single().text, "a delete at 250 of the old text after typing at $stamp")
+        }
+        val seenOps = diffNoteTextFields(listOf(typed), emptyList(), 150)
+        assertTrue(applyNoteTextFieldOps(listOf(typed.copy(updatedAt = 200)), emptyList(), seenOps, 1000).fields.isEmpty(), "the typed text was seen: deleted")
+        assertTrue(applyNoteTextFieldOps(listOf(typed.copy(y = 0.9, updatedAt = 400)), emptyList(), seenOps, 1000).fields.isEmpty(), "a later move does not keep it")
+        // An older build without bases keeps the time rule.
+        val tomb = listOf(NoteTextFieldTombstone("tf-1", 250))
+        assertEquals("typed on B", applyNoteTextFieldOps(emptyList(), tomb, NoteTextFieldOps(listOf(typed.copy(updatedAt = 300)), emptyList()), 1000).fields.single().text)
+        assertTrue(applyNoteTextFieldOps(emptyList(), tomb, NoteTextFieldOps(listOf(typed), emptyList()), 1000).fields.isEmpty())
+        assertTrue(applyNoteTextFieldOps(listOf(typed), emptyList(), NoteTextFieldOps(emptyList(), tomb), 1000).fields.isEmpty())
+        // The save path: this device typed while the disk deleted the box.
+        assertEquals("typed on B", noteTextFieldsForSave(listOf(base), listOf(typed), emptyList(), emptyList(), tomb, 1000).fields.single().text)
 
         // The window-side merge, both ways.
         assertTrue(mergeNoteTextFields(listOf(base), listOf(moved), emptyList()).isEmpty(), "moved here, deleted elsewhere")

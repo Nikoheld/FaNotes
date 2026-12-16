@@ -258,7 +258,9 @@ fun diffNoteTextFields(base: List<NoteTextField>, local: List<NoteTextField>, no
 /**
  * Applies one side's changes to the boxes stored on disk. Per box the newer edit wins; a delete and an edit of the
  * same box are compared by time, so typed text is never lost to an older delete and a delete is never undone by an
- * older edit. At the very same millisecond the box stays. When the ops carry the copy a box was edited from
+ * older edit. At the very same millisecond the box stays. With the copy an op was made from, a delete removes a box
+ * only when that copy had its text and style, and typing made since that copy keeps a deleted box, whatever the
+ * stamps: typed text is never lost to a delete. When the ops carry the copy a box was edited from
  * ([NoteTextFieldOps.bases]) and the stored box changed too, both edits are kept part by part
  * ([combineNoteTextFields]).
  */
@@ -289,7 +291,10 @@ fun applyNoteTextFieldOps(
         if (existing == null && before != null && sameNoteTextFieldWords(before, raw)) continue
         if (existing != null && seen(stampOf(existing)) > updatedAt) continue
         val deletedAt = dead[raw.id]
-        if (deletedAt != null && updatedAt < seen(deletedAt)) continue
+        // Typed (or restyled) here since this side's base: whoever deleted the box had not seen that, so the box stays
+        // with it, whatever the stamps. Without a base, the time rule.
+        val typedHere = before != null && !sameNoteTextFieldWords(before, raw)
+        if (deletedAt != null && updatedAt < seen(deletedAt) && !typedHere) continue
         fields[raw.id] = raw.copy(updatedAt = updatedAt)
         dead.remove(raw.id)
     }
@@ -297,8 +302,13 @@ fun applyNoteTextFieldOps(
         val deletedAt = seen(gone.deletedAt.takeIf { it > 0 } ?: now)
         val existing = fields[gone.id]
         val before = bases[gone.id]
-        // A newer edit on disk keeps the box, unless that edit only moved it (a section edit elsewhere).
-        if (existing != null && seen(stampOf(existing)) >= deletedAt && !(before != null && sameNoteTextFieldWords(before, existing))) continue
+        if (existing != null) {
+            // With the copy this side deleted: the delete goes through only if that copy had the text and style stored
+            // now (a move it had not seen does not matter); typing it had not seen keeps the box, whatever the stamps.
+            // Without a base (an older build), the newer of the edit and the delete wins.
+            val keep = if (before != null) !sameNoteTextFieldWords(before, existing) else seen(stampOf(existing)) >= deletedAt
+            if (keep) continue
+        }
         fields.remove(gone.id)
         dead[gone.id] = maxOf(deletedAt, dead[gone.id] ?: 0L)
     }

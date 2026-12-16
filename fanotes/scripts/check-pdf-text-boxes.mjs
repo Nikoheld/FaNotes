@@ -281,9 +281,10 @@ for (const encoding of ['v1', 'v2']) {
     assert.deepEqual(texts(first.live), texts(second.live), `${encoding}: both windows converge (${order})`)
   }
 
-  // Delete vs edit, in both arrival orders; the later action wins either way.
+  // Delete vs edit, in both arrival orders: the deleting window never saw the typing, so the typed text stays
+  // whatever the stamps (never lose typed text). The time rule is left for ops without a base (older builds).
   for (const order of ['delete-first', 'edit-first']) {
-    for (const [editAt, deleteAt, expected] of [[1500, 2000, []], [2500, 2000, ['tf-x=nachher getippt']]]) {
+    for (const [editAt, deleteAt, expected] of [[1500, 2000, ['tf-x=nachher getippt']], [2500, 2000, ['tf-x=nachher getippt']]]) {
       const disk = makeDisk()
       const seed = openWindow(disk)
       seed.add('tf-x', 'Start', 1000)
@@ -322,7 +323,8 @@ for (const encoding of ['v1', 'v2']) {
     assert.equal(disk.tombstones().some((item) => item.id === 'tf-drop'), true, `${encoding}: the delete left a tombstone on disk`)
   }
 
-  // A rejected write (the box was deleted after this edit) does not leave a phantom box behind.
+  // Typing the deleting window never saw keeps the box, even when the delete is stamped later (never lose typed
+  // text); a window that did not type in the box drops it with the delete.
   {
     const disk = makeDisk()
     const seed = openWindow(disk)
@@ -330,12 +332,17 @@ for (const encoding of ['v1', 'v2']) {
     seed.flush(1001)
     const stale = openWindow(disk)
     const other = openWindow(disk)
+    const idle = openWindow(disk)
     other.remove('tf-x')
     other.flush(5000)
+    idle.refresh()
+    assert.deepEqual(idle.live, [], `${encoding}: a window that did not type in the box drops it with the delete`)
     stale.type('tf-x', 'alt getippt', 3000)
     stale.flush(6000)
-    assert.deepEqual(disk.boxes(), [], `${encoding}: the older edit does not resurrect the box`)
-    assert.deepEqual(stale.live, [], `${encoding}: the window drops the rejected box instead of keeping a phantom`)
+    assert.deepEqual(texts(disk.boxes()), ['tf-x=alt getippt'], `${encoding}: the typed text stays although the delete is newer`)
+    assert.deepEqual(texts(stale.live), ['tf-x=alt getippt'], `${encoding}: and the typing window keeps showing it`)
+    other.refresh()
+    assert.deepEqual(texts(other.live), ['tf-x=alt getippt'], `${encoding}: the deleting window gets the box back with the text`)
   }
 
   // An empty box another device placed (Android saves it at once) is not deleted by this window.
