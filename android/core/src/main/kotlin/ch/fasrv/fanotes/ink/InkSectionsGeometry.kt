@@ -148,3 +148,26 @@ fun sectionHitAt(geometry: List<SectionGeometry>, x: Double, y: Double, slopX: D
     for (band in geometry) if (y >= band.header.top) found = band
     return found?.takeIf { y >= it.header.bottom }?.let { SectionHit(it.id, SectionHitPart.BODY) }
 }
+
+/**
+ * The band whose fold arrow is under a touch at ([x], [y]), 0–1 of the sheet. The arrow box is the desktop's;
+ * [slopX] / [slopY] (0–1 of the sheet) grow it to a touch target. Only arrows are tested, so a grown box is not
+ * shadowed by the edge grips beside it; when grown boxes overlap, the arrow nearest the touch wins.
+ */
+fun sectionToggleAt(geometry: List<SectionGeometry>, x: Double, y: Double, slopX: Double = 0.0, slopY: Double = 0.0): String? {
+    if (!x.isFinite() || !y.isFinite()) return null
+    var best: SectionGeometry? = null
+    var bestDistance = Double.POSITIVE_INFINITY
+    for (band in geometry) {
+        val box = band.toggle
+        if (!box.inflate(slopX, slopY).contains(x, y)) continue
+        val dx = x - (box.left + box.right) / 2.0
+        val dy = y - (box.top + box.bottom) / 2.0
+        val distance = dx * dx + dy * dy
+        if (distance < bestDistance) {
+            best = band
+            bestDistance = distance
+        }
+    }
+    return best?.id
+}

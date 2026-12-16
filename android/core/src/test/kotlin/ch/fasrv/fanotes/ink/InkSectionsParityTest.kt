@@ -52,6 +52,8 @@ class InkSectionsParityTest {
             "room" -> growSectionRoomWithPictures(document, op.double("strokeIndex")!!.toInt(), pictures) to null
             "edges" -> setSectionEdges(document, id, op.double("left"), op.double("right")) to null
             "title" -> setSectionTitle(document, id, op.string("value")!!) to null
+            "page" -> pageEdit(growInkPage(document, op.double("width")!!, op.double("height")!!, op.double("padX")!!, op.double("padY")!!)) to null
+            "extend" -> pageEdit(extendPage(document, op.double("width")!!, op.double("height")!!)) to null
             "resizeTo" -> {
                 val target = sectionBodyResizeTarget(document, id, op.double("endY")!!, pictures)
                 val result = target?.let { JsonValue.Obj().put("deltaPx", jsonNumber(it.deltaPx)).put("y", jsonNumber(it.guideY)) }
@@ -70,6 +72,9 @@ class InkSectionsParityTest {
             else -> fail("unknown op $kind")
         }
     }
+
+    /** A page grow moves no picture; the desktop reports none for it either. */
+    private fun pageEdit(document: InkDocument) = SectionPicturesEdit(document, emptyMap(), hiddenSectionPictureIds(document))
 
     private fun near(expected: Double, actual: Double) = abs(expected - actual) <= 1e-9 || (expected.isNaN() && actual.isNaN())
 
@@ -94,7 +99,12 @@ class InkSectionsParityTest {
                 }
                 expected.items.forEachIndexed { index, item -> compare(item, actual.items[index], "$path[$index]", problems) }
             }
-            else -> if (expected?.stringify() != actual?.stringify()) problems += "$path: ${expected?.stringify()} != ${actual?.stringify()}"
+            else -> {
+                // An unfold keeps what no client reads (unknown box fields) on the open section; the desktop drops it.
+                val keptResidue = expected is JsonValue.Null && path.endsWith(".hidden") && actual is JsonValue.Obj &&
+                    actual.fields.keys.all { it.startsWith("future") }
+                if (!keptResidue && expected?.stringify() != actual?.stringify()) problems += "$path: ${expected?.stringify()} != ${actual?.stringify()}"
+            }
         }
     }
 
@@ -145,7 +155,8 @@ class InkSectionsParityTest {
 
     @Test
     fun everyDesktopSectionOperationGivesTheSameResult() {
-        assertTrue(vectors.size >= 30, "fixture has ${vectors.size} cases")
+        assertTrue(vectors.size >= 44, "fixture has ${vectors.size} cases")
+        assertEquals(5, vectors.count { it.obj("op")!!.string("kind") in setOf("page", "extend") })
         val problems = ArrayList<String>()
         for (vector in vectors) {
             val name = vector.string("name")!!
@@ -156,6 +167,7 @@ class InkSectionsParityTest {
             val got = edit.document
             val found = ArrayList<String>()
             if (!near(want.double("height")!!, got.sourceHeight)) found += "height ${want.double("height")} != ${got.sourceHeight}"
+            if (!near(want.double("width")!!, got.sourceWidth)) found += "width ${want.double("width")} != ${got.sourceWidth}"
             compareStrokes(want.array("strokes")!!, JsonValue.Arr(got.strokes.map { it.toJson() }.toMutableList()), "strokes", found)
             val sections = got.extras["sections"] ?: JsonValue.Arr()
             compare(want.array("sections")!!, sections, "sections", found)

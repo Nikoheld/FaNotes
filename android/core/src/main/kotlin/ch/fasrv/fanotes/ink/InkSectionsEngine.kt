@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.ink
 
 import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.deepCopy
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -17,6 +18,9 @@ import kotlin.math.min
  */
 
 private const val PICTURE_MARK = "sheet-picture:"
+
+/** Keys of a usable hidden box: a stored `hidden` with any of them is more than what an expand leaves behind. */
+private val BOX_FIELDS = setOf("widthPx", "heightPx", "strokes", "sections")
 
 /** JavaScript `Math.round`: halves go up. */
 private fun jsRound(value: Double): Double = floor(value + 0.5)
@@ -148,6 +152,7 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
     /** Desktop `sectionsRef`, in its order (sorted by top at the start of every operation). */
     private val sections: MutableList<WSection> = sectionsOf(document).mapTo(ArrayList()) { WSection.of(it) }
     private val addedOpaque = ArrayList<JsonValue>()
+    private val addedRawSections = ArrayList<JsonValue>()
     private var createdId: String? = null
 
     init {
@@ -328,6 +333,22 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
 
     /** Desktop `planCollapse` + `collapseSection` + the page shrink. */
     private fun collapse(section: WSection) {
+        // A stored `hidden` this client could not use stays: what is left of an earlier fold (unknown fields and
+        // picture entries no client reads) goes into the new box; anything holding ink or a box is kept whole as an
+        // opaque entry of the stroke list, like unreadable hidden ink on an expand.
+        val previous = section.rawHidden
+        section.rawHidden = null
+        var keptExtra: JsonValue.Obj? = null
+        var keptPictures: List<JsonValue> = emptyList()
+        val leftOver = previous is JsonValue.Obj && previous.fields.keys.none { it in BOX_FIELDS } &&
+            (previous["pictures"] == null || previous["pictures"] is JsonValue.Arr)
+        if (leftOver) {
+            previous as JsonValue.Obj
+            keptExtra = JsonValue.Obj(LinkedHashMap(previous.fields.filterKeys { it != "pictures" })).takeIf { it.fields.isNotEmpty() }
+            keptPictures = (previous["pictures"] as? JsonValue.Arr)?.items?.toList().orEmpty()
+        } else if (previous != null) {
+            addedOpaque += previous
+        }
         val content = tracked()
         val bodyEnd = collapsibleBodyEnd(content, section)
         val hiddenStrokes = bodyStrokes(content, section)
@@ -354,11 +375,11 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
                 stroke.base.copy(points = stroke.points().map { it.copy(y = (it.y * height - bodyTopPx) / boxHeight) })
             },
             rawStrokes = emptyList(),
-            extra = null,
+            extra = keptExtra,
             sections = parked,
             pictures = null,
             rawSections = emptyList(),
-            rawPictures = emptyList(),
+            rawPictures = keptPictures,
         )
         section.collapsed = true
         // Edges sitting exactly on the body end land exactly on this body top: the expand shifts from that edge.
@@ -375,11 +396,19 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
     /** Desktop `revealSectionPictures` + `growSheetBy` + `expandSection`. */
     private fun expand(section: WSection) {
         val hidden = section.hidden
+        // What no client can put back on the page stays in the file. The box's unknown fields and the picture
+        // entries no client reads stay on the open section as its `hidden` (the desktop reads an open section's
+        // `hidden` as none); a later fold takes them into the new box again.
+        val residual = hidden?.let { box ->
+            val obj = JsonValue.Obj()
+            box.extra?.fields?.forEach { (key, value) -> obj.put(key, value.deepCopy()) }
+            if (box.rawPictures.isNotEmpty()) obj.put("pictures", JsonValue.Arr(box.rawPictures.map { it.deepCopy() }.toMutableList()))
+            obj.takeIf { it.fields.isNotEmpty() }
+        }
         if (hidden != null) {
             val pictures = hidden.pictures
             if (!pictures.isNullOrEmpty()) hidden.strokes.addAll(pictures.map { pictureStandIn(it.id, it.y, it.y) })
             hidden.pictures = null
-            // Picture entries no client can read have nothing to come back to; the desktop drops them here too.
             hidden.rawPictures = emptyList()
         }
         growSheetBy(hidden?.heightPx ?: 0.0)
@@ -387,9 +416,11 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
         section.hidden = null
         // Hidden ink we could not read has no place on the page, but it stays in the file as an opaque stroke.
         section.rawHidden?.let { addedOpaque += it }
-        section.rawHidden = null
+        section.rawHidden = residual
         if (hidden == null) return
         addedOpaque += hidden.rawStrokes
+        // Parked entries that could not be read go back to the section list as they are (kept, not shown).
+        addedRawSections += hidden.rawSections
         shiftFrom(section.bodyTop, hidden.heightPx / height, skipBodyOf = section)
         val bodyTopPx = section.bodyTop * height
         for (stroke in hidden.strokes) {
@@ -404,6 +435,12 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
             child.bodyTop = fromBox(child.bodyTop)
             sections += child
         }
+    }
+
+    /** Takes bands out; a stored `hidden` no client used stays in the file as an opaque stroke entry. */
+    private fun dropSections(ids: Set<String>) {
+        for (section in sections) if (section.id in ids) section.rawHidden?.let { addedOpaque += it }
+        sections.removeAll { it.id in ids }
     }
 
     private fun release(section: WSection): Boolean {
@@ -421,7 +458,7 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
         val drop = HashSet<String>()
         drop += section.id
         sections.filter { it.parentId == section.id }.forEach { drop += it.id }
-        sections.removeAll { it.id in drop }
+        dropSections(drop)
         return true
     }
 
@@ -468,7 +505,7 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
                 grew = true
             }
         }
-        sections.removeAll { it.id in drop }
+        dropSections(drop)
         return true
     }
 
@@ -712,6 +749,7 @@ internal class SectionWork(private val document: InkDocument, pictures: List<She
         val next = withSections(
             document.copy(sourceHeight = height, strokes = kept, opaqueStrokes = opaque),
             sections.map { it.toSection() },
+            addedRawSections,
         )
         val hidden = hiddenSectionPictureIds(next)
         val moves = LinkedHashMap<String, Double>()

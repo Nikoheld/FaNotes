@@ -132,9 +132,12 @@ fun sectionsOf(document: InkDocument): List<InkSection> {
 }
 
 /** Writes [sections] (sorted by top, desktop `serializeSections`) plus every stored entry this client could not use. */
-fun withSections(document: InkDocument, sections: List<InkSection>): InkDocument {
+fun withSections(document: InkDocument, sections: List<InkSection>): InkDocument = withSections(document, sections, emptyList())
+
+/** [withSections] that also keeps [moreUnreadable] (stored entries an edit took out of a folded body) verbatim. */
+internal fun withSections(document: InkDocument, sections: List<InkSection>, moreUnreadable: List<JsonValue>): InkDocument {
     val extras = document.extras.deepCopy() as JsonValue.Obj
-    val unreadable = (document.extras["sections"] as? JsonValue.Arr)?.items?.let { readSectionArray(it).rejected }.orEmpty()
+    val unreadable = ((document.extras["sections"] as? JsonValue.Arr)?.items?.let { readSectionArray(it).rejected }.orEmpty() + moreUnreadable)
         .map { it.deepCopy() }
     if (sections.isEmpty() && unreadable.isEmpty()) extras.fields.remove("sections")
     else extras.put("sections", JsonValue.Arr((sections.sortedBy { it.top }.map { it.toJson() } + unreadable).toMutableList()))
@@ -255,7 +258,7 @@ private fun readHidden(obj: JsonValue.Obj, ownerId: String, allowNested: Boolean
         widthPx = widthPx,
         heightPx = heightPx,
         strokes = parsed.filterNotNull(),
-        rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null }.map { it.deepCopy() },
+        rawStrokes = stored.filterIndexed { index, _ -> parsed[index] == null }.map { it.deepCopy() } + misplaced(obj["strokes"]),
         extra = obj.fields.filterKeys { it !in known }.takeIf { it.isNotEmpty() }
             ?.let { rest -> JsonValue.Obj(LinkedHashMap(rest.mapValues { (_, value) -> value.deepCopy() })) },
         sections = nested?.first.orEmpty().map { entry ->
@@ -263,10 +266,17 @@ private fun readHidden(obj: JsonValue.Obj, ownerId: String, allowNested: Boolean
             entry.section.copy(parentId = ownerId, width = width, left = clampSectionLeft(entry.section.left, width))
         },
         pictures = pictures,
-        rawSections = nested?.second.orEmpty().map { it.deepCopy() },
-        rawPictures = rawPictures,
+        rawSections = nested?.second.orEmpty().map { it.deepCopy() } + (if (allowNested) misplaced(obj["sections"]) else emptyList()),
+        rawPictures = rawPictures + misplaced(obj["pictures"]),
     )
 }
+
+/**
+ * A list field of a hidden box holding something other than a list: no client reads it, but it is kept as one
+ * opaque entry of that list so a later save does not drop it.
+ */
+private fun misplaced(value: JsonValue?): List<JsonValue> =
+    if (value == null || value is JsonValue.Arr || value is JsonValue.Null) emptyList() else listOf(value.deepCopy())
 
 /** Desktop `readHiddenPictures`; entries it would drop are returned second, to be kept verbatim while folded. */
 private fun readHiddenPictures(value: JsonValue?): Pair<List<HiddenSectionPicture>, List<JsonValue>> {

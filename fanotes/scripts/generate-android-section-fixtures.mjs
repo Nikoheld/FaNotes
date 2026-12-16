@@ -19,8 +19,10 @@ const out = resolve(here, '../../android/core/src/test/resources/sections/vector
 
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 let S
+let G
 try {
   S = await server.ssrLoadModule('/src/lib/inkSections.ts')
+  G = await server.ssrLoadModule('/src/lib/inkGrowRemap.ts')
 } finally {
   await server.close()
 }
@@ -355,8 +357,34 @@ class Board {
       case 'room': return this.room(op.strokeIndex)
       case 'edges': return this.edges(op.id, op.left, op.right)
       case 'title': return this.title(op.id, op.value)
+      case 'page':
+      case 'extend': return this.page(op.width, op.height, op.padX ?? 0, op.padY ?? 0)
       default: throw new Error(`unknown op ${op.kind}`)
     }
+  }
+
+  /**
+   * DrawingBoard's page grow (the handler that sets the new source extent) with the painted page the size of the
+   * sheet: every tracked point takes x' = (x * prev + padX) / next (y likewise), a left pad moves folded ink with
+   * the paper, and the band edges take the x remap.
+   */
+  page(width, height, padX, padY) {
+    const remapX = G.keepMarkOnPageAxis(this.width, width, padX)
+    const remapY = G.keepMarkOnPageAxis(this.height, height, padY)
+    const seen = new Set()
+    const visit = (point) => {
+      if (seen.has(point)) return
+      seen.add(point)
+      if (remapX && Number.isFinite(point.x)) point.x = (point.x * remapX.prev + remapX.pad) / remapX.next
+      if (remapY && Number.isFinite(point.y)) point.y = (point.y * remapY.prev + remapY.pad) / remapY.next
+    }
+    this.forEachTrackedStroke((stroke) => stroke.points.forEach(visit))
+    for (const section of this.sections) [section.top, section.bodyTop].forEach(visit)
+    if (padX > 0) S.keepHiddenSectionInkOnPage(this.sections, padX)
+    if (remapX) S.keepSectionEdgesOnPage(this.sections, remapX)
+    this.width = width
+    this.height = height
+    return true
   }
 
   /** The saved shape: strokes as the board keeps them, sections as `serializeSections` writes them. */
@@ -461,6 +489,12 @@ const cases = [
   ['typed title is capped', narrow, { kind: 'title', id: 'c', value: `${'x'.repeat(119)}\u{1F600}tail` }],
   ['unknown fields: a fold elsewhere', unknownFields, { kind: 'toggle', id: 'b' }],
   ['unknown fields: expand with parked fields', unknownFields, { kind: 'toggle', id: 'a' }],
+  // Page grows (Android: growDocument after growPageFromMark, extendPage). The bands keep their paper pixels.
+  ['page: a left pad moves narrowed bands and folded ink with the paper', parentFolded, { kind: 'page', width: 1020, height: parentFolded.height, padX: 120, padY: 0 }],
+  ['page: a top and left pad at once', lastFolded, { kind: 'page', width: 1044, height: lastFolded.height + 288, padX: 144, padY: 288 }],
+  ['page: a wider sheet keeps the band edges on their paper', narrow, { kind: 'page', width: 1500, height: narrow.height, padX: 0, padY: 0 }],
+  ['page: extending right and down keeps every band', parentFolded, { kind: 'extend', width: 1300, height: parentFolded.height + 600 }],
+  ['page: unknown fields survive a left pad', unknownFields, { kind: 'page', width: 1000, height: unknownFields.height, padX: 100, padY: 0 }],
 ]
 
 // The room case needs a stroke near the next header: the fourth stroke (1100–1180 px before the inserts) is moved down.

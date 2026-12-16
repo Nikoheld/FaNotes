@@ -288,7 +288,9 @@ class InkSectionsCorruptInkTest {
         // Body top 0.13 of 1512 = 196.56 px; hidden y 0.25 of 888 px = 222 px below it, on the regrown sheet of 2400 px.
         assertEquals((0.13 * 1512.0 + 0.25 * 888.0) / 900.0, unfolded.moves.getValue("p1"), 1e-9)
         assertTrue(unfolded.hidden.isEmpty())
-        assertTrue(!unfolded.document.extras["sections"]!!.stringify().contains("pictures"))
+        // The readable place is used up; the entry no client reads stays in the file (on the open section).
+        val saved = unfolded.document.extras["sections"]!!.stringify()
+        assertTrue("\"p1\"" !in saved && "\"bad id\"" in saved, saved)
     }
 
     @Test
@@ -467,6 +469,22 @@ class InkSectionsGeometryTest {
         assertEquals(null, sectionGeometry(doc)[1].heightBar)
         assertEquals(SectionHit("b", SectionHitPart.BODY), at(doc, 50.0, 1900.0))
         assertEquals(null, at(doc, 400.0, 100.0))
+    }
+
+    @Test
+    fun aTouchFindsTheFoldArrowInAGrownBoxWithoutTheGripsInTheWay() {
+        val bands = sectionGeometry(document())
+        fun at(xPx: Double, yPx: Double, slopPx: Double = 0.0) = sectionToggleAt(bands, xPx / 900.0, yPx / 2000.0, slopPx / 900.0, slopPx / 2000.0)
+        // The desktop box is 104-134 x 221-251 px.
+        assertEquals("a", at(119.0, 236.0))
+        assertEquals(null, at(95.0, 236.0))
+        // Grown (for example to 48 dp on screen while zoomed out) it reaches over the left grip.
+        assertEquals("a", at(95.0, 236.0, slopPx = 20.0))
+        assertEquals("a", at(119.0, 265.0, slopPx = 20.0))
+        assertEquals(null, at(119.0, 300.0, slopPx = 20.0))
+        // Two grown boxes overlapping: the nearer arrow wins.
+        assertEquals("b", at(119.0, 1000.0, slopPx = 1000.0))
+        assertEquals("a", at(119.0, 300.0, slopPx = 1000.0))
     }
 
     @Test

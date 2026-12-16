@@ -137,9 +137,6 @@ data class PaperCameraSample(
     val pageHeight: Double,
 )
 
-/** Sheet px added around the section fold arrow so a finger or pen tap on it lands (desktop 30 px box). */
-private const val SECTION_TOUCH_SLOP_PX = 9.0
-
 class InkSurfaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -1591,9 +1588,8 @@ class InkSurfaceView @JvmOverloads constructor(
             else -> tool == PointerTool.ERASER || inkTool == InkTool.ERASER
         }
         val (x, y) = screenToNorm(event.getX(index), event.getY(index))
-        // The fold arrow where the desktop draws it (at the band's left edge), grown to a touch target.
-        val sectionHit = ch.fasrv.fanotes.ink.sectionHitAt(current.document, x, y, SECTION_TOUCH_SLOP_PX)
-            ?.takeIf { it.part == ch.fasrv.fanotes.ink.SectionHitPart.TOGGLE }
+        // While a header is being placed the tap places it, even next to an existing fold arrow.
+        val sectionHit = if (placingSection) null else sectionToggleAt(current.document, x, y)
         when {
             inkTool == InkTool.LASER && !eraser -> {
                 lasering = true
@@ -1645,7 +1641,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 }
             }
             sectionHit != null && !eraser -> {
-                onToggleSection(sectionHit.sectionId)
+                onToggleSection(sectionHit)
                 refresh()
                 onPenActive(false)
                 inkPointer = MotionEvent.INVALID_POINTER_ID
@@ -2189,12 +2185,47 @@ class InkSurfaceView @JvmOverloads constructor(
         }
     }
 
+    private var bandsKey: Any? = null
+    private var bandsWidth = 0.0
+    private var bandsHeight = 0.0
+    private var bandsCache: List<ch.fasrv.fanotes.ink.SectionGeometry> = emptyList()
+
+    /**
+     * The band geometry, read again only when the stored sections (a new value on every section edit) or the sheet
+     * size change: drawing and every pen-down ask for it, and a read parses the hidden ink of every folded body.
+     */
+    private fun sectionBands(document: ch.fasrv.fanotes.ink.InkDocument): List<ch.fasrv.fanotes.ink.SectionGeometry> {
+        val key = document.extras["sections"] ?: return emptyList()
+        if (key !== bandsKey || document.sourceWidth != bandsWidth || document.sourceHeight != bandsHeight) {
+            bandsCache = ch.fasrv.fanotes.ink.sectionGeometry(document)
+            bandsKey = key
+            bandsWidth = document.sourceWidth
+            bandsHeight = document.sourceHeight
+        }
+        return bandsCache
+    }
+
+    /**
+     * The fold arrow under a tap. The geometry is the desktop's (sheet px); the tap target is at least
+     * [ch.fasrv.fanotes.desk.TOUCH_TARGET_DP] on screen, so it stays easy to hit when zoomed out.
+     */
+    private fun sectionToggleAt(document: ch.fasrv.fanotes.ink.InkDocument, x: Double, y: Double): String? {
+        val bands = sectionBands(document)
+        if (bands.isEmpty()) return null
+        val perSheetPx = pixelsPerPageUnit().toDouble().coerceAtLeast(1e-6)
+        val targetPx = ch.fasrv.fanotes.desk.TOUCH_TARGET_DP * resources.displayMetrics.density / perSheetPx
+        val slopPx = max(0.0, (targetPx - ch.fasrv.fanotes.ink.SECTION_TOGGLE_PX) / 2.0)
+        val slopX = slopPx / document.sourceWidth.coerceAtLeast(1.0)
+        val slopY = slopPx / document.sourceHeight.coerceAtLeast(1.0)
+        return ch.fasrv.fanotes.ink.sectionToggleAt(bands, x, y, slopX, slopY)
+    }
+
     /**
      * Section bands as the desktop lays them out (`sectionGeometry`): the header between the band's left and right
      * edge, the fold arrow 14 px in from its left edge, the typed title, the body rail and the band edges.
      */
     private fun drawSectionBands(canvas: Canvas, document: ch.fasrv.fanotes.ink.InkDocument, scale: Float) {
-        val bands = ch.fasrv.fanotes.ink.sectionGeometry(document)
+        val bands = sectionBands(document)
         if (bands.isEmpty()) return
         val sheetW = document.sourceWidth * scale
         val sheetH = document.sourceHeight * scale

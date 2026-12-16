@@ -159,4 +159,42 @@ class PdfInkFrameTest {
             assertTrue(abs(a.points[0].x - b.points[0].x) < 1e-12 && abs(a.points[0].y - b.points[0].y) < 1e-12)
         }
     }
+    @Test
+    fun movingOldTabletInkMovesTheBandEdgesWithThePageAndBack() {
+        val pages = listOf(a4, turned, a4)
+        val rendered = pages.map { it.renderedAspect() }
+        val stack = pdfStackHeight(layoutPdfStack(900.0, rendered))
+        val old = legacyTabletPdfInkPages(stack, rendered)
+        // A band on page 1 from 20 % to 70 % of the page width, a full-width band on page 3.
+        val row = (old[0].top + 0.3 * old[0].height) / stack
+        val leftX = (old[0].left + 0.2 * old[0].width) / 900.0
+        val rightX = (old[0].left + 0.7 * old[0].width) / 900.0
+        val lowRow = (old[2].top + 0.5 * old[2].height) / stack
+        val before = withSections(
+            doc(900.0, stack, dot(leftX, row), dot(rightX, row)),
+            listOf(
+                InkSection("a", row, row + 72.0 / stack, left = leftX, width = rightX),
+                InkSection("c", lowRow, lowRow + 72.0 / stack),
+            ),
+        )
+        for (frame in listOf(PdfInkFrame.PAGE, PdfInkFrame.LEGACY)) {
+            val moved = moveLegacyTabletPdfInk(before, pages, frame, "now")
+            assertTrue(moved.sourceWidth != 900.0)
+            val fresh = pdfNoteInkPages(moved, pdfFrameAspects(pages, frame))
+            val band = sectionsOf(moved).first { it.id == "a" }
+            assertEquals(0.2, (band.left * moved.sourceWidth - fresh[0].left) / fresh[0].width, 1e-9)
+            assertEquals(0.7, (band.width * moved.sourceWidth - fresh[0].left) / fresh[0].width, 1e-9)
+            // The ink at the edges moved with them.
+            assertEquals(band.left, moved.strokes[0].points[0].x, 1e-9)
+            assertEquals(band.width, moved.strokes[1].points[0].x, 1e-9)
+            val full = sectionsOf(moved).first { it.id == "c" }
+            assertEquals(0.0, full.left)
+            assertEquals(1.0, full.width)
+            val back = revertLegacyTabletPdfMove(moved, pages)!!
+            val restored = sectionsOf(back).first { it.id == "a" }
+            assertEquals(leftX, restored.left, 1e-9)
+            assertEquals(rightX, restored.width, 1e-9)
+            assertEquals(1.0, sectionsOf(back).first { it.id == "c" }.width)
+        }
+    }
 }

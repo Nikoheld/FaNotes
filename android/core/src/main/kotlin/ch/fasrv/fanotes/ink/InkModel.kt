@@ -642,16 +642,27 @@ fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk 
     if (grown.padX == 0.0 && grown.padY == 0.0 && grown.width == width && grown.height == height) {
         return GrownInk(document, 0.0, 0.0)
     }
+    return GrownInk(growInkPage(document, grown.width, grown.height, grown.padX, grown.padY), grown.padX, grown.padY)
+}
+
+/**
+ * The page grown to [nextWidth] x [nextHeight] sheet px with [padX] / [padY] px of paper put in at the left / top,
+ * as the desktop's page grow does it: ink, section headers and band edges stay on their paper pixel, and the ink
+ * of folded sections moves with a left pad.
+ */
+internal fun growInkPage(document: InkDocument, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double): InkDocument {
+    val width = document.sourceWidth
+    val height = document.sourceHeight
     val remapped = document.copy(
-        sourceWidth = grown.width,
-        sourceHeight = grown.height,
-        originX = document.originX + grown.padX.coerceAtLeast(0.0),
-        originY = document.originY + grown.padY.coerceAtLeast(0.0),
+        sourceWidth = nextWidth,
+        sourceHeight = nextHeight,
+        originX = document.originX + padX.coerceAtLeast(0.0),
+        originY = document.originY + padY.coerceAtLeast(0.0),
         // Every stroke is read through the grow; no point is rewritten (see InkStroke.frames).
-        strokes = reframeAll(document.strokes, FrameOp(width, grown.width, grown.padX, height, grown.height, grown.padY)),
+        strokes = reframeAll(document.strokes, FrameOp(width, nextWidth, padX, height, nextHeight, padY)),
     )
-    val bands = remapSectionBands(remapped, height, grown.height, grown.padY)
-    return GrownInk(remapSectionEdgesX(keepHiddenSectionInkOnPage(bands, grown.padX), width, grown.width, grown.padX), grown.padX, grown.padY)
+    val bands = remapSectionBands(remapped, height, nextHeight, padY)
+    return remapSectionEdgesX(keepHiddenSectionInkOnPage(bands, padX), width, nextWidth, padX)
 }
 
 /** Section headers are y fractions of the sheet: a grow moves them like ink. Every other section field is kept. */
