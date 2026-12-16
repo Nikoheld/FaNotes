@@ -495,6 +495,11 @@ const cases = [
   ['page: a wider sheet keeps the band edges on their paper', narrow, { kind: 'page', width: 1500, height: narrow.height, padX: 0, padY: 0 }],
   ['page: extending right and down keeps every band', parentFolded, { kind: 'extend', width: 1300, height: parentFolded.height + 600 }],
   ['page: unknown fields survive a left pad', unknownFields, { kind: 'page', width: 1000, height: unknownFields.height, padX: 100, padY: 0 }],
+  // Edges exactly at 0 or 1 (the untouched full width) stay on the sheet's edges; a narrowed edge follows the ink and
+  // the 0.28 minimum span is kept after the remap (desktop keepSectionEdgesOnPage).
+  ['page: full-width bands stay on both sheet edges through a left pad', withSub, { kind: 'page', width: 1020, height: withSub.height, padX: 120, padY: 0 }],
+  ['page: a right-only narrowed band keeps its left edge on the sheet edge', build(withSub, [{ kind: 'edges', id: 'a', right: 0.6 }]), { kind: 'page', width: 1300, height: withSub.height, padX: 0, padY: 0 }],
+  ['page: a minimum-span band keeps its left edge and the minimum span', build(withSub, [{ kind: 'edges', id: 'a', left: 0.3, right: 0.58 }]), { kind: 'page', width: 1500, height: withSub.height, padX: 0, padY: 0 }],
 ]
 
 // The room case needs a stroke near the next header: the fourth stroke (1100–1180 px before the inserts) is moved down.

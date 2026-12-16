@@ -396,6 +396,7 @@ import {
   expandSection,
   growBodyRoom,
   keepSectionEdgesOnPage,
+  fitSectionRight,
   applyBodyResize,
   minBodyHeightPx,
   planBodyResize,
@@ -4902,6 +4903,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       point.x *= scaleX
       point.y *= scaleY
     })
+    // Narrowed band edges are x in the same 0–1 space: without this a wider window (or display scale) stretched every
+    // band away from its ink, and the next save kept the stretched edges. Edges at 0 or 1 stay on the sheet's edge.
+    if (scaleX !== 1 && keepSectionEdgesOnPage(sectionsRef.current, { prev: scaleX, next: 1, pad: 0 })) setSections([...sectionsRef.current])
     const scalePose = <T extends DraftingPose>(pose: T | null): T | null => (
       pose ? mapDraftingPoints(pose, (x, y) => ({ x: x * scaleX, y: y * scaleY })) : pose
     )
@@ -4973,12 +4977,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Bands keep their left and right edge on the page; ink parked in a collapsed one is in px of its own box.
     const moveSections = (sections: readonly InkSection<InkStroke>[]) => {
       for (const section of sections) {
-        // A band across the whole sheet stays across it; a narrower one keeps its page edges.
-        if (section.left > 1e-6 || section.left + section.width < 1 - 1e-6) {
-          const left = Math.min(1, Math.max(0, moveX(section.left)))
-          const right = Math.min(1, Math.max(left, moveX(section.left + section.width)))
-          section.left = left
-          section.width = right - left
+        // An edge on the sheet's edge (left 0, right 1) stays there; a narrowed one keeps its page position. `width`
+        // is the band's right edge (not its span): treating it as a span moved the right edge by `left` on every reanchor.
+        if (section.left !== 0 || section.width !== 1) {
+          const fitted = fitSectionRight(
+            section.left === 0 ? 0 : Math.min(1, Math.max(0, moveX(section.left))),
+            section.width === 1 ? 1 : Math.min(1, Math.max(0, moveX(section.width))),
+          )
+          section.left = fitted.left
+          section.width = fitted.width
         }
         const hidden = section.hidden
         if (!hidden) continue
@@ -4991,6 +4998,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     moveSections(sectionsRef.current)
+    if (sectionsRef.current.length) setSections([...sectionsRef.current])
     const movePose = <T extends DraftingPose>(pose: T | null): T | null => {
       if (!pose) return pose
       return mapDraftingPoints(pose, (px, py) => {
