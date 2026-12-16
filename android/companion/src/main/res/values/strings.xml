@@ -2070,4 +2070,35 @@
     <string name="promotion_rule_none">None</string>
     <string name="one_average_setting">Count grades together</string>
     <string name="one_average_body">One average and one subject list across all schools. Promotion stays separate for each school.</string>
+    <!-- Handwriting sections -->
+    <string name="section_collapsed">Collapsed</string>
+    <string name="section_title_hint">Title</string>
+    <string name="section_guide">New section</string>
+    <string name="subsection_guide">New subsection</string>
+    <string name="section_height_guide">New height</string>
+    <string name="section_position_guide">New position</string>
+    <string name="section_place_hint">Tap the sheet where the section should start.</string>
+    <string name="section_place_blocked">There is already a section title here.</string>
+    <string name="section_place_done">Section inserted. Write the title in the header; the arrow folds the content.</string>
+    <string name="section_place_cancelled">Section not inserted.</string>
+    <string name="section_not_available">This section action is not available yet.</string>
+    <string name="section_pictures_loading">The pictures of this note are still loading. Try again in a moment.</string>
+    <string name="section_merge_hint">Tap the sections to merge. The topmost stays and covers the others.</string>
+    <string name="section_insert">Insert section</string>
+    <string name="subsection_insert">Insert subsection</string>
+    <string name="section_merge">Merge sections</string>
+    <string name="section_merge_confirm">Merge (%1$d)</string>
+    <string name="section_edit_title">Edit title</string>
+    <string name="section_insert_sub_here">Insert subsection here</string>
+    <string name="section_collapse">Collapse section</string>
+    <string name="section_expand">Expand section</string>
+    <string name="section_merge_menu">Merge…</string>
+    <string name="section_dissolve">Dissolve section</string>
+    <string name="section_dissolve_hint">The ink stays on the page.</string>
+    <string name="section_title_dialog">Section title</string>
+    <string name="section_menu_label">Section menu</string>
+    <plurals name="section_strokes">
+        <item quantity="one">%d stroke</item>
+        <item quantity="other">%d strokes</item>
+    </plurals>
 </resources>

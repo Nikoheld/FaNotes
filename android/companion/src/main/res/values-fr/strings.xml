@@ -2122,4 +2122,35 @@
     <string name="promotion_rule_none">Aucune</string>
     <string name="one_average_setting">Compter les notes ensemble</string>
     <string name="one_average_body">Une seule moyenne et une seule liste de branches pour toutes les écoles. La promotion reste séparée par école.</string>
+    <!-- Handwriting sections -->
+    <string name="section_collapsed">Replié</string>
+    <string name="section_title_hint">Titre</string>
+    <string name="section_guide">Nouvelle section</string>
+    <string name="subsection_guide">Nouvelle sous-section</string>
+    <string name="section_height_guide">Nouvelle hauteur</string>
+    <string name="section_position_guide">Nouvelle position</string>
+    <string name="section_place_hint">Touchez la feuille là où la section doit commencer.</string>
+    <string name="section_place_blocked">Il y a déjà un titre de section ici.</string>
+    <string name="section_place_done">Section insérée · écrivez le titre dans l’en-tête, la flèche replie le contenu.</string>
+    <string name="section_place_cancelled">Section non insérée.</string>
+    <string name="section_not_available">Cette action sur les sections n’est pas encore disponible.</string>
+    <string name="section_pictures_loading">Les images de cette note sont encore en cours de chargement. Réessayez dans un instant.</string>
+    <string name="section_merge_hint">Touchez les sections à fusionner · la plus haute reste et recouvre les autres.</string>
+    <string name="section_insert">Insérer une section</string>
+    <string name="subsection_insert">Insérer une sous-section</string>
+    <string name="section_merge">Fusionner les sections</string>
+    <string name="section_merge_confirm">Fusionner (%1$d)</string>
+    <string name="section_edit_title">Modifier le titre</string>
+    <string name="section_insert_sub_here">Insérer une sous-section ici</string>
+    <string name="section_collapse">Replier la section</string>
+    <string name="section_expand">Déplier la section</string>
+    <string name="section_merge_menu">Fusionner…</string>
+    <string name="section_dissolve">Dissoudre la section</string>
+    <string name="section_dissolve_hint">L’écriture reste sur la feuille.</string>
+    <string name="section_title_dialog">Titre de la section</string>
+    <string name="section_menu_label">Menu de la section</string>
+    <plurals name="section_strokes">
+        <item quantity="one">%d trait</item>
+        <item quantity="other">%d traits</item>
+    </plurals>
 </resources>

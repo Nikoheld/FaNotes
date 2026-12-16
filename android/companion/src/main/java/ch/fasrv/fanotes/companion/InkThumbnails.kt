@@ -218,6 +218,9 @@ internal fun inkSheetScale(document: InkDocument, widthPx: Int): Float = widthPx
 internal class InkSheetPainter(val document: InkDocument, private val boxes: List<ch.fasrv.fanotes.desk.NoteTextField>) {
     private val grid by lazy { StrokeGrid.build(document.strokes, document.sourceWidth, document.sourceHeight) }
     private val text = TextBoxPainter()
+    /** The handwriting sections of the sheet (bands, titles, collapsed pills); empty on a sheet without any. */
+    private val bands: List<SectionBand> by lazy { sectionBands(document) }
+    private val sectionPainter by lazy { SectionPainter() }
     private class Placed(val field: ch.fasrv.fanotes.desk.NoteTextField, val box: ch.fasrv.fanotes.desk.NoteTextFieldBox, val layout: TextBoxPainter.BoxLayout)
     private val placed: List<Placed> by lazy {
         if (boxes.isEmpty()) emptyList() else {
@@ -243,10 +246,25 @@ internal class InkSheetPainter(val document: InkDocument, private val boxes: Lis
         val left = offsetX - margin; val top = offsetY - margin
         val right = offsetX + width / scale + margin; val bottom = offsetY + height / scale + margin
         val strokes = document.strokes
+        // Section bands lie under the ink; their titles and chevrons over it. No chrome in the read view.
+        if (bands.isNotEmpty()) {
+            canvas.save()
+            canvas.translate(-originX.toFloat(), -originY.toFloat())
+            canvas.scale(scale, scale)
+            sectionPainter.drawReader(canvas, bands, document.sourceWidth, scale, top.toFloat(), bottom.toFloat(), over = false)
+            canvas.restore()
+        }
         if (cull) {
             for (index in grid.query(left, top, right, bottom)) drawInkStroke(canvas, document, strokes[index], scale, scale, offsetY, paint, maxSegments = 0, offsetX = offsetX)
         } else {
             strokes.forEach { stroke -> drawInkStroke(canvas, document, stroke, scale, scale, offsetY, paint, maxSegments = 0, offsetX = offsetX) }
+        }
+        if (bands.isNotEmpty()) {
+            canvas.save()
+            canvas.translate(-originX.toFloat(), -originY.toFloat())
+            canvas.scale(scale, scale)
+            sectionPainter.drawReader(canvas, bands, document.sourceWidth, scale, top.toFloat(), bottom.toFloat(), over = true)
+            canvas.restore()
         }
         if (boxes.isEmpty()) return
         canvas.save()

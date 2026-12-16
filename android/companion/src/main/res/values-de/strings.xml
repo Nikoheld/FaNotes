@@ -2070,4 +2070,35 @@
     <string name="promotion_rule_none">Keine</string>
     <string name="one_average_setting">Noten zusammenzählen</string>
     <string name="one_average_body">Ein Schnitt und eine Fächerliste über alle Schulen. Die Promotion bleibt für jede Schule getrennt.</string>
+    <!-- Handwriting sections -->
+    <string name="section_collapsed">Eingeklappt</string>
+    <string name="section_title_hint">Titel</string>
+    <string name="section_guide">Neuer Abschnitt</string>
+    <string name="subsection_guide">Neuer Unterabschnitt</string>
+    <string name="section_height_guide">Neue Höhe</string>
+    <string name="section_position_guide">Neue Position</string>
+    <string name="section_place_hint">Auf das Blatt tippen, wo der Abschnitt beginnen soll.</string>
+    <string name="section_place_blocked">Hier ist bereits ein Abschnittstitel.</string>
+    <string name="section_place_done">Abschnitt eingefügt · Titel in die Kopfzeile schreiben, Pfeil klappt den Inhalt ein.</string>
+    <string name="section_place_cancelled">Abschnitt nicht eingefügt.</string>
+    <string name="section_not_available">Diese Abschnittsaktion ist noch nicht verfügbar.</string>
+    <string name="section_pictures_loading">Die Bilder dieser Notiz werden noch geladen. Gleich nochmals versuchen.</string>
+    <string name="section_merge_hint">Abschnitte antippen · der oberste bleibt und deckt die anderen ab.</string>
+    <string name="section_insert">Abschnitt einfügen</string>
+    <string name="subsection_insert">Unterabschnitt einfügen</string>
+    <string name="section_merge">Zusammenführen</string>
+    <string name="section_merge_confirm">Zusammenführen (%1$d)</string>
+    <string name="section_edit_title">Titel bearbeiten</string>
+    <string name="section_insert_sub_here">Unterabschnitt hier einfügen</string>
+    <string name="section_collapse">Abschnitt einklappen</string>
+    <string name="section_expand">Abschnitt ausklappen</string>
+    <string name="section_merge_menu">Zusammenführen…</string>
+    <string name="section_dissolve">Abschnitt auflösen</string>
+    <string name="section_dissolve_hint">Die Schrift bleibt auf dem Blatt.</string>
+    <string name="section_title_dialog">Abschnittstitel</string>
+    <string name="section_menu_label">Abschnittsmenü</string>
+    <plurals name="section_strokes">
+        <item quantity="one">%d Strich</item>
+        <item quantity="other">%d Striche</item>
+    </plurals>
 </resources>

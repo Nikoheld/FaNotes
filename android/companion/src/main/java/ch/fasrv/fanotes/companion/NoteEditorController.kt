@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.ink.PdfInkEditSetup
 import ch.fasrv.fanotes.ink.PdfRenderedPage
 import ch.fasrv.fanotes.ink.preparePdfInkEdit
 import ch.fasrv.fanotes.json.jsonNumber
+import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.json.JsonValue
@@ -35,7 +36,7 @@ import kotlinx.coroutines.sync.withLock
 class NoteEditorController(private val graph: CompanionGraph, private val scope: CoroutineScope, val path: String,
     /** Runs before a note is parsed: frees the list caches so the parse has the most heap. */
     private val beforeParse: () -> Unit = {},
-) : TextBoxHost {
+) : TextBoxHost, SectionHost {
     var note by mutableStateOf<OpenNote?>(null); private set
     var markdown by mutableStateOf(""); private set
     /** Counts finished loads: a reload replaces [markdown], so views holding their own copy of the text must resync. */
@@ -84,10 +85,28 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private var recoveryRevision = -1L
     private var recoveryAtMs = 0L
 
+    // Section state is declared before `init`: load() resets it.
+    /** Armed by the toolbar: the next tap on the sheet places a section or a subsection. */
+    var sectionPlacing by mutableStateOf<SectionPlacing?>(null); private set
+    /** Ids picked for a merge; null when not picking. */
+    var sectionMergePicks by mutableStateOf<List<String>?>(null); private set
+    /** The section whose menu is open. */
+    var sectionMenu by mutableStateOf<String?>(null); private set
+    /** The section whose title is being edited. */
+    var sectionTitleEdit by mutableStateOf<String?>(null); private set
+    /** The last thing a section action told the user (also sent to the app's notices). */
+    var sectionNotice by mutableStateOf<String?>(null); private set
+    /** Placed pictures of this handwriting note; a section edit moves them like ink. Valid once [sheetsReady]. */
+    private var sheets: List<ch.fasrv.fanotes.desk.PlacedSheet> = emptyList()
+    private var sheetsReady = false
+    private var sheetsJob: Job? = null
+    private var pictureWrites: Job? = null
+
     init { load() }
     fun load() {
         graph.busy.add(busyOwner, protected)
         loading = true; error = null
+        resetSections()
         scope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
@@ -111,6 +130,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 textFields = boxes!!.fields
                 selectedTextField = null
                 rememberSheet(loaded.document)
+                loadSectionSheets(loaded)
                 protected = protected + ".fanotes/assets/${loaded.inkId}.json"
                 // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.
                 if (loaded.inkPending || loaded.inkTooLarge) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
@@ -138,6 +158,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         document = next
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
         changed()
+        if (drawn && added > 0) growBodyAfterStroke()
     }
 
     private fun rememberSheet(doc: InkDocument) {
@@ -232,6 +253,185 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun deleteTextField(id: String) {
         if (selectedTextField == id) selectedTextField = null
         if (boxes?.delete(id) == true) boxesChanged()
+    }
+
+    // ---- handwriting sections ---------------------------------------------------------------------------------------
+
+    /** Sections exist on a Markdown handwriting sheet only, and only where the note may be written. */
+    override val sectionsEnabled: Boolean get() = !isPdf && !readOnly && session != null && note != null && !loading
+
+    private fun resetSections() {
+        sheetsJob?.cancel()
+        sheets = emptyList(); sheetsReady = false
+        sectionPlacing = null; sectionMergePicks = null; sectionMenu = null; sectionTitleEdit = null
+    }
+
+    private fun sectionSay(text: String) { sectionNotice = text; graph.notices.tryEmit(text) }
+
+    /** Reads the note's placed pictures (worksheet records with a placement) off the main thread. */
+    private fun loadSectionSheets(opened: OpenNote) {
+        if (opened.kind == NoteKind.PDF || opened.worksheets.isEmpty()) { sheets = emptyList(); sheetsReady = true; return }
+        sheetsReady = false
+        sheetsJob = scope.launch {
+            val read = withContext(Dispatchers.IO) {
+                opened.worksheets.mapNotNull { id ->
+                    val record = runCatching { graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { ch.fasrv.fanotes.json.parseJson(it) } as? JsonValue.Obj }.getOrNull() ?: return@mapNotNull null
+                    val placement = ch.fasrv.fanotes.desk.readSheetPlacement(record) ?: return@mapNotNull null
+                    ch.fasrv.fanotes.desk.PlacedSheet(id, placement, ch.fasrv.fanotes.desk.readSheetAspect(record))
+                }
+            }
+            sheets = read.distinctBy { it.id }
+            sheetsReady = true
+        }
+    }
+
+    /** The session an edit may run on, or null (with a notice when the pictures are still loading). */
+    private fun sectionSession(): InkSession? {
+        if (!sectionsEnabled) return null
+        if (!sheetsReady) { sectionSay(t(R.string.section_pictures_loading)); return null }
+        return session
+    }
+
+    /**
+     * Puts a section edit in place. With placed pictures it replaces the page (no undo step: the pictures live in their
+     * own files and an ink undo cannot put them back, as on the desktop); without, it is one undo step. The pictures'
+     * new places are written to their worksheet records.
+     */
+    private fun applySection(ink: InkSession, edit: SectionEdit?, failure: String = t(R.string.section_not_available)): Boolean {
+        if (edit == null) { sectionSay(failure); return false }
+        if (edit.extrasOnly || sheets.isEmpty()) ink.updateDocument(edit.document) else ink.replace(edit.document)
+        val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
+        if (changes.isNotEmpty()) {
+            val aspects = sheets.associate { it.id to it.aspect }
+            sheets = sheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
+            writeSheetPlacements(changes, aspects)
+        }
+        inkChanged(drawn = false)
+        return true
+    }
+
+    /** Same as the app's `writeSheetPlacements`: only the placement, the aspect and `updatedAt` of a record change. */
+    private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
+        val before = pictureWrites
+        val paths = changes.keys.map { ".fanotes/worksheets/$it.json" }
+        protected = protected + paths
+        if (!loading) graph.busy.set(busyOwner, protected)
+        pictureWrites = scope.launch {
+            before?.join()
+            withContext(Dispatchers.IO) {
+                for ((id, next) in changes) {
+                    val path = ".fanotes/worksheets/$id.json"
+                    val root = graph.vault.read(path)?.decodeToString()?.let { runCatching { ch.fasrv.fanotes.json.parseJson(it) }.getOrNull() } as? JsonValue.Obj ?: continue
+                    ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
+                    root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(ch.fasrv.fanotes.famd.isoNow()))
+                    graph.vault.write(path, root.stringify().encodeToByteArray())
+                }
+            }
+            graph.engine.notifyLocalChange()
+        }
+    }
+
+    /** True when the pictures are read and no picture record is being written (tests poll it). */
+    val sectionWorkIdle: Boolean get() = sheetsReady && pictureWrites?.isActive != true
+
+    fun beginSectionPlacing(nested: Boolean) {
+        if (!sectionsEnabled) return
+        sectionMergePicks = null; sectionMenu = null
+        sectionPlacing = if (nested) SectionPlacing.SUB else SectionPlacing.TOP
+        sectionSay(t(R.string.section_place_hint))
+    }
+
+    fun cancelSectionMode() {
+        if (sectionPlacing != null) sectionSay(t(R.string.section_place_cancelled))
+        sectionPlacing = null; sectionMergePicks = null
+    }
+
+    fun beginSectionMerge() {
+        if (!sectionsEnabled) return
+        sectionPlacing = null
+        sectionMergePicks = emptyList()
+        sectionSay(t(R.string.section_merge_hint))
+    }
+
+    fun closeSectionMenu() { sectionMenu = null }
+    fun closeSectionTitle() { sectionTitleEdit = null }
+
+    override fun placeSection(y: Double, nested: Boolean) {
+        sectionPlacing = null
+        val ink = sectionSession() ?: return
+        if (!y.isFinite()) return
+        if (nested) { applySection(ink, SectionOps.insertSubsection(ink.document, y, sheets)); return }
+        if (SectionOps.insertBlocked(ink.document, y)) { sectionSay(t(R.string.section_place_blocked)); return }
+        if (applySection(ink, SectionOps.insert(ink.document, y, sheets))) sectionSay(t(R.string.section_place_done))
+    }
+
+    override fun toggleSection(id: String) {
+        val ink = sectionSession() ?: return
+        applySection(ink, SectionOps.toggle(ink.document, id, sheets))
+    }
+
+    override fun openSectionMenu(id: String) { if (sectionsEnabled) sectionMenu = id }
+
+    override fun editSectionTitle(id: String) { if (sectionsEnabled) sectionTitleEdit = id }
+
+    /** Saves the typed title of [id] (empty clears it). Extras only: no ink and no picture moves. */
+    fun setSectionTitle(id: String, title: String) {
+        sectionTitleEdit = null
+        val ink = sectionSession() ?: return
+        val edit = SectionOps.setTitle(ink.document, id, title) ?: return
+        applySection(ink, edit)
+    }
+
+    override fun toggleMergePick(id: String) {
+        val picks = sectionMergePicks ?: return
+        sectionMergePicks = if (id in picks) picks - id else picks + id
+    }
+
+    /** Merges the picked sections into the topmost one. */
+    fun commitSectionMerge() {
+        val picks = sectionMergePicks ?: return
+        val ink = sectionSession() ?: return
+        if (picks.size < 2) return
+        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets))) sectionMergePicks = null
+    }
+
+    override fun resizeSectionBody(id: String, bodyEndPx: Double) {
+        val ink = sectionSession() ?: return
+        applySection(ink, SectionOps.resizeBody(ink.document, id, bodyEndPx, sheets))
+    }
+
+    override fun setSectionEdges(id: String, left: Double, width: Double) {
+        val ink = sectionSession() ?: return
+        applySection(ink, SectionOps.setEdges(ink.document, id, left, width))
+    }
+
+    override fun dragSection(id: String, yPx: Double) {
+        val ink = sectionSession() ?: return
+        applySection(ink, SectionOps.drag(ink.document, id, yPx, sheets))
+    }
+
+    /** "Abschnitt auflösen": the header goes, the ink stays on the page. */
+    fun removeSection(id: String) {
+        sectionMenu = null
+        val ink = sectionSession() ?: return
+        applySection(ink, SectionOps.remove(ink.document, id, sheets))
+    }
+
+    /** Menu entry "Insert subsection here": arms placing for a subsection. */
+    @Suppress("UNUSED_PARAMETER")
+    fun insertSubsectionIn(id: String) {
+        sectionMenu = null
+        beginSectionPlacing(nested = true)
+    }
+
+    /** A body written past its end grows (desktop planBodyRoom); silent when core has nothing to do. */
+    private fun growBodyAfterStroke() {
+        if (!sectionsEnabled || !sheetsReady) return
+        val ink = session ?: return
+        if (ink.document.extras["sections"] == null) return
+        val stroke = ink.document.strokes.lastOrNull() ?: return
+        val edit = SectionOps.bodyRoom(ink.document, stroke, sheets) ?: return
+        applySection(ink, edit)
     }
     fun undo() { if (session?.undo() == true) inkChanged(drawn = false) }
     fun redo() { if (session?.redo() == true) inkChanged(drawn = false) }

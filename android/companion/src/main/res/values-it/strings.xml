@@ -2122,4 +2122,35 @@
     <string name="promotion_rule_none">Nessuna</string>
     <string name="one_average_setting">Contare le note insieme</string>
     <string name="one_average_body">Una sola media e un solo elenco di materie per tutte le scuole. La promozione resta separata per ogni scuola.</string>
+    <!-- Handwriting sections -->
+    <string name="section_collapsed">Compressa</string>
+    <string name="section_title_hint">Titolo</string>
+    <string name="section_guide">Nuova sezione</string>
+    <string name="subsection_guide">Nuova sottosezione</string>
+    <string name="section_height_guide">Nuova altezza</string>
+    <string name="section_position_guide">Nuova posizione</string>
+    <string name="section_place_hint">Tocca il foglio dove deve iniziare la sezione.</string>
+    <string name="section_place_blocked">Qui c’è già un titolo di sezione.</string>
+    <string name="section_place_done">Sezione inserita · scrivi il titolo nell’intestazione, la freccia comprime il contenuto.</string>
+    <string name="section_place_cancelled">Sezione non inserita.</string>
+    <string name="section_not_available">Questa azione sulle sezioni non è ancora disponibile.</string>
+    <string name="section_pictures_loading">Le immagini di questa nota sono ancora in caricamento. Riprova tra un momento.</string>
+    <string name="section_merge_hint">Tocca le sezioni da unire · quella più in alto resta e copre le altre.</string>
+    <string name="section_insert">Inserisci sezione</string>
+    <string name="subsection_insert">Inserisci sottosezione</string>
+    <string name="section_merge">Unisci sezioni</string>
+    <string name="section_merge_confirm">Unisci (%1$d)</string>
+    <string name="section_edit_title">Modifica titolo</string>
+    <string name="section_insert_sub_here">Inserisci sottosezione qui</string>
+    <string name="section_collapse">Comprimi sezione</string>
+    <string name="section_expand">Espandi sezione</string>
+    <string name="section_merge_menu">Unisci…</string>
+    <string name="section_dissolve">Dissolvi sezione</string>
+    <string name="section_dissolve_hint">La scrittura resta sul foglio.</string>
+    <string name="section_title_dialog">Titolo della sezione</string>
+    <string name="section_menu_label">Menu della sezione</string>
+    <plurals name="section_strokes">
+        <item quantity="one">%d tratto</item>
+        <item quantity="other">%d tratti</item>
+    </plurals>
 </resources>
