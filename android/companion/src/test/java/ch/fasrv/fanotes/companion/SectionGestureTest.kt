@@ -10,6 +10,8 @@ import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.ink.withSections
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -260,5 +262,127 @@ class SectionGestureTest {
         view.sectionPlacing = SectionPlacing.SUB
         tap(view, 100f, 300f)
         view.draw(Canvas(bitmap))
+    }
+
+    private val pen = MotionEvent.TOOL_TYPE_STYLUS
+
+    private fun penTap(view: CompanionInkView) {
+        val script = script()
+        view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, 300f, 600f, pen))
+        view.onTouchEvent(script.one(MotionEvent.ACTION_UP, 300f, 600f, pen))
+        // The palm window after the pen has passed once the next script starts.
+        clock += 10_000
+    }
+
+    @Test
+    fun aPenStrokeBesideTheHeightBarDrawsInkAndATouchOnTheBarDoesNot() {
+        val (view, session, host) = setup()
+        val bar = geometry(view, "a").heightBar!!
+        val d = view.resources.displayMetrics.density
+        // The bar is 48 x 16 dp: 12 dp above its centre is outside it.
+        assertEquals(16f * d, bar.bottom - bar.top, 0.01f)
+        val y = bar.centerY - 12f * d
+        val script = script()
+        view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, bar.centerX, y, pen))
+        for (i in 1..6) view.onTouchEvent(script.one(MotionEvent.ACTION_MOVE, bar.centerX + i * 12f, y + (i % 2) * 3f, pen))
+        view.onTouchEvent(script.one(MotionEvent.ACTION_UP, bar.centerX + 80f, y, pen))
+        assertEquals(1, session.document.strokes.size)
+        assertTrue(host!!.resized.isEmpty())
+    }
+
+    @Test
+    fun aNavigatingFingerQuicklyDraggingTheGripPansInsteadOfDraggingTheSection() {
+        val (view, session, host) = setup()
+        penTap(view)
+        val grip = geometry(view, "b").grip
+        val top = view.pageTop
+        val strokes = session.document.strokes.size
+        drag(view, grip.centerX to grip.centerY, grip.centerX to grip.centerY - 60f)
+        assertTrue(host!!.dragged.isEmpty())
+        assertTrue("the sheet moved: ${view.pageTop} from $top", view.pageTop > top)
+        assertEquals(strokes, session.document.strokes.size)
+    }
+
+    @Test
+    fun aNavigatingFingerHoldingTheGripFirstDragsTheSection() {
+        val (view, _, host) = setup()
+        penTap(view)
+        val grip = geometry(view, "b").grip
+        val script = script()
+        view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, grip.centerX, grip.centerY))
+        script.time += 400
+        for (step in 1..10) view.onTouchEvent(script.one(MotionEvent.ACTION_MOVE, grip.centerX, grip.centerY - step * 10f))
+        view.onTouchEvent(script.one(MotionEvent.ACTION_UP, grip.centerX, grip.centerY - 100f))
+        assertEquals(1, host!!.dragged.size)
+    }
+
+    @Test
+    fun aFingerScrollingWhilePlacingPansAndKeepsPlacingArmedAndATapPlaces() {
+        val (view, _, host) = setup()
+        view.sectionPlacing = SectionPlacing.TOP
+        val top = view.pageTop
+        drag(view, 200f to 500f, 200f to 440f)
+        assertTrue(host!!.placed.isEmpty())
+        assertEquals(SectionPlacing.TOP, view.sectionPlacing)
+        assertTrue(view.pageTop > top)
+        tap(view, 200f, 300f)
+        assertEquals(1, host.placed.size)
+    }
+
+    @Test
+    fun aPenGestureIgnoresAPalmThatLandsBesideIt() {
+        val (view, _, host) = setup()
+        val grip = geometry(view, "b").grip
+        val script = script()
+        fun event(action: Int, ys: FloatArray, xs: FloatArray, tools: IntArray): MotionEvent {
+            val props = Array(xs.size) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = tools[i] } }
+            val coords = Array(xs.size) { i -> MotionEvent.PointerCoords().apply { x = xs[i]; y = ys[i]; pressure = 0.6f; size = 0.1f } }
+            script.time += 8
+            return MotionEvent.obtain(script.time - 100, script.time, action, xs.size, props, coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
+        }
+        view.onTouchEvent(event(MotionEvent.ACTION_DOWN, floatArrayOf(grip.centerY), floatArrayOf(grip.centerX), intArrayOf(pen)))
+        view.onTouchEvent(event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), floatArrayOf(grip.centerY - 20f, 700f), floatArrayOf(grip.centerX, 300f), intArrayOf(pen, MotionEvent.TOOL_TYPE_FINGER)))
+        for (step in 1..6) view.onTouchEvent(event(MotionEvent.ACTION_MOVE, floatArrayOf(grip.centerY - 20f - step * 10f, 700f), floatArrayOf(grip.centerX, 300f), intArrayOf(pen, MotionEvent.TOOL_TYPE_FINGER)))
+        view.onTouchEvent(event(MotionEvent.ACTION_POINTER_UP, floatArrayOf(grip.centerY - 80f, 700f), floatArrayOf(grip.centerX, 300f), intArrayOf(pen, MotionEvent.TOOL_TYPE_FINGER)))
+        assertEquals(1, host!!.dragged.size)
+    }
+
+    @Test
+    fun aDocumentChangedFromAMenuRepaintsTheView() {
+        val (view, session, _) = setup()
+        view.syncFromSession()
+        shadowOf(view).clearWasInvalidated()
+        val doc = session.document
+        session.updateDocument(doc.copy(updatedAt = "2026-12-02T08:00:00.000Z"))
+        view.syncFromSession()
+        assertTrue(shadowOf(view).wasInvalidated())
+    }
+
+    @Test
+    fun aReadOnlyViewWithoutAHostStillShowsTheBands() {
+        val (view, _, _) = setup(host = null, document = SectionFixtures.collapsedWithInk())
+        view.readOnly = true
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        val band = sectionBands(view.session.document).single()
+        val y = ((band.top + band.bodyTop) / 2 * 0.5).toInt()
+        assertTrue(bitmap.getPixel(w / 2, y) != bitmap.getPixel(w / 2, y + 120))
+        // No chrome, no gestures: a tap on the arrow spot calls nothing and changes no section.
+        val arrow = sectionChrome(band, sectionView(view, view.session.document)).arrow
+        tap(view, arrow.centerX, arrow.centerY)
+        assertEquals(1, view.session.document.strokes.size)
+    }
+
+    @Test
+    fun theViewTellsAboutFinishedPenStrokesOnly() {
+        val (view, session, _) = setup(document = SectionFixtures.base())
+        val seen = ArrayList<ch.fasrv.fanotes.ink.InkStroke>()
+        view.onPenStroke = { seen += it }
+        val script = script()
+        view.onTouchEvent(script.one(MotionEvent.ACTION_DOWN, 100f, 300f, pen))
+        for (i in 1..6) view.onTouchEvent(script.one(MotionEvent.ACTION_MOVE, 100f + i * 12f, 300f + (i % 2) * 3f, pen))
+        view.onTouchEvent(script.one(MotionEvent.ACTION_UP, 180f, 300f, pen))
+        assertEquals(1, seen.size)
+        assertTrue(session.document.strokes.last() === seen.single())
     }
 }

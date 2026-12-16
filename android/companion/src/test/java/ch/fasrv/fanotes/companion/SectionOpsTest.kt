@@ -15,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -124,7 +125,10 @@ class SectionOpsTest {
         val aboveBefore = editor.session!!.document.strokes[0].let { it.y(0) * oldHeight }
 
         editor.placeSection(0.3, false)
-        waitFor("picture written") { editor.sectionWorkIdle }
+        val recordFile = File(fixture.vault, ".fanotes/worksheets/pic1.json")
+        // The record is untouched until the ink itself is saved.
+        assertEquals(pictureRecord(1.0), recordFile.readText())
+        assertTrue(runBlocking { editor.save() })
         val doc = editor.session!!.document
         assertEquals(1, sectionsOf(doc).size)
         val belowAfter = doc.strokes[1].y(0) * doc.sourceHeight
@@ -170,6 +174,57 @@ class SectionOpsTest {
         assertTrue(sectionsOf(editor.session!!.document).isEmpty())
         // The stubs say so and leave the page alone.
         editor.placeSection(0.3, true)
+        assertTrue(sectionsOf(editor.session!!.document).isEmpty())
+    }
+
+    @Test
+    fun aSaveConflictLeavesThePictureRecordsAlone() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppLanguage.install(app)
+        val fixture = ReaderFixture(app)
+        val ink = SectionFixtures.base(listOf(SectionFixtures.stroke(0.1), SectionFixtures.stroke(0.7)))
+        fixture.writeInkNote("Clash", "Text\n\n<!-- fanotes-worksheet:pic1 -->\n", ink)
+        fixture.write(".fanotes/worksheets/pic1.json", pictureRecord(1.0))
+        val model = fixture.model()
+        val editor = fixture.open(model, "Clash.md")
+        waitFor("pictures loaded") { editor.sectionWorkIdle }
+        editor.placeSection(0.3, false)
+        // Another device writes the note meanwhile.
+        val store = model.graph.store
+        val theirs = store.readNote("Clash.md")
+        store.save(theirs, theirs.document.copy(strokes = theirs.document.strokes + SectionFixtures.stroke(0.4)), theirs.markdown)
+        assertFalse(runBlocking { editor.save() })
+        assertEquals(pictureRecord(1.0), File(fixture.vault, ".fanotes/worksheets/pic1.json").readText())
+    }
+
+    @Test
+    fun theNotesPictureRecordsAreProtectedFromTheStart() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppLanguage.install(app)
+        val fixture = ReaderFixture(app)
+        fixture.writeInkNote("Guard", "Text\n\n<!-- fanotes-worksheet:pic1 -->\n", SectionFixtures.base(listOf(SectionFixtures.stroke(0.1))))
+        fixture.write(".fanotes/worksheets/pic1.json", pictureRecord(1.0))
+        val model = fixture.model()
+        val editor = fixture.open(model, "Guard.md")
+        waitFor("pictures loaded") { editor.sectionWorkIdle }
+        assertTrue(".fanotes/worksheets/pic1.json" in model.graph.busy)
+    }
+
+    @Test
+    fun anEditThatLeavesThePicturesAloneStaysAnUndoStep() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        AppLanguage.install(app)
+        val fixture = ReaderFixture(app)
+        // The picture sits near the top, the new section goes far below it.
+        fixture.writeInkNote("Undo", "Text\n\n<!-- fanotes-worksheet:pic1 -->\n", SectionFixtures.base(listOf(SectionFixtures.stroke(0.1))))
+        fixture.write(".fanotes/worksheets/pic1.json", pictureRecord(0.1))
+        val model = fixture.model()
+        val editor = fixture.open(model, "Undo.md")
+        waitFor("pictures loaded") { editor.sectionWorkIdle }
+        editor.placeSection(0.9, false)
+        assertEquals(1, sectionsOf(editor.session!!.document).size)
+        assertTrue(editor.canUndo)
+        editor.undo()
         assertTrue(sectionsOf(editor.session!!.document).isEmpty())
     }
 }

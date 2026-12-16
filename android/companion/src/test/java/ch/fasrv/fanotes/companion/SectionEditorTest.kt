@@ -136,7 +136,9 @@ class SectionEditorTest {
         for (i in 0..6) ink.addSample(StrokePoint(0.3 + i * 0.02, 0.485 + i * 0.0015, i * 8.0, 0.5, 0.0, 0.0, "pen"))
         ink.endStroke(StrokeStyle(color = "#202333", baseWidth = 3.0, pressureEnabled = false), isoNow())
         editor.inkChanged()
-        val topAfter = sectionBands(ink.document).first { it.id == "b" }.top
+        // Room is made when the view reports the finished pen stroke.
+        editor.penStrokeDone(ink.document.strokes.last())
+        val topAfter = sectionBands(editor.session!!.document).first { it.id == "b" }.top
         assertTrue("next header moved down: $topBefore -> $topAfter", topAfter > topBefore + 1.0)
         assertEquals(3, ink.document.strokes.size)
         // An undo is not a pen stroke: it grows nothing more.
@@ -225,5 +227,21 @@ class SectionEditorTest {
         assertEquals(4, unfolded.strokes.size)
         val again = SectionOps.toggle(unfolded, "c", emptyList())!!.document
         assertEquals("c", entry(again, "c")!!.string("sectionUnknown"))
+    }
+
+    @Test
+    fun onlyAFinishedPenStrokeMakesRoomNeverAnEraseThatAddsAStroke() {
+        val doc = withSections(SectionFixtures.base(listOf(SectionFixtures.strokeOf(0.2, 3))), listOf(InkSection("a", 0.05, 0.09), InkSection("b", 0.5, 0.54)))
+        val editor = open("Room", doc)
+        val ink = editor.session!!
+        val tops = sectionsOf(ink.document).map { it.top }
+        // A stroke well past the end of body "a" that was not drawn by the pen (what an eraser split looks like).
+        ink.updateDocument(ink.document.copy(strokes = ink.document.strokes + SectionFixtures.strokeOf(0.3, 4)))
+        editor.inkChanged()
+        assertEquals(tops, sectionsOf(editor.session!!.document).map { it.top })
+        // The same stroke finished by the pen asks core for room.
+        val stroke = editor.session!!.document.strokes.last()
+        editor.penStrokeDone(stroke)
+        assertEquals(tops.size, sectionsOf(editor.session!!.document).size)
     }
 }

@@ -363,10 +363,12 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
     // Read here so a change of the placing or merge mode redraws the view.
     val placing = editor.sectionPlacing
     val picks = editor.sectionMergePicks
+    // The document object changes with every edit (a title, a fold, a merge), so the view is told to repaint.
+    val shownDocument = editor.document
     Box(modifier.fillMaxWidth().clipToBounds()) {
         SectionOverlays(editor)
         key(editor.path, session) {
-            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor } },
+            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.onPenStroke = editor::penStrokeDone } },
                 update = { view ->
                     view.applyTools(tools)
                     view.sectionPlacing = placing
@@ -375,7 +377,7 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
                     if (view.zoomResetSeen != editor.zoomResets) { view.zoomResetSeen = editor.zoomResets; view.resetZoom() }
                     view.accentColor = accent
                     view.syncFromSession()
-                    if (fields.isNotEmpty() || selected != null) view.invalidate()
+                    if (fields.isNotEmpty() || selected != null || shownDocument !== view.session.document) view.invalidate()
                 },
                 modifier = Modifier.fillMaxSize().testTag("ink-sheet"))
         }

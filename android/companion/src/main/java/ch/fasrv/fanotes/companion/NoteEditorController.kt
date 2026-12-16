@@ -101,7 +101,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private var sheets: List<ch.fasrv.fanotes.desk.PlacedSheet> = emptyList()
     private var sheetsReady = false
     private var sheetsJob: Job? = null
-    private var pictureWrites: Job? = null
+    /** Picture places moved by section edits, written to their records only after the ink is saved; later moves win. */
+    private val pendingPlacements = LinkedHashMap<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>()
 
     init { load() }
     fun load() {
@@ -133,6 +134,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 rememberSheet(loaded.document)
                 loadSectionSheets(loaded)
                 protected = protected + ".fanotes/assets/${loaded.inkId}.json"
+                // The note's picture records are protected from the start: a section edit may move them at the next save.
+                if (loaded.kind != NoteKind.PDF) protected = protected + loaded.worksheets.map { ".fanotes/worksheets/$it.json" }
                 // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.
                 if (loaded.inkPending || loaded.inkTooLarge) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -159,8 +162,6 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         document = next
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
         changed()
-        // Only a pen stroke grows a body: not an erase, undo or redo (they never add exactly one stroke).
-        if (drawn && added == 1) growBodyAfterStroke()
     }
 
     private fun rememberSheet(doc: InkDocument) {
@@ -265,6 +266,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun resetSections() {
         sheetsJob?.cancel()
         sheets = emptyList(); sheetsReady = false
+        pendingPlacements.clear()
         sectionPlacing = null; sectionMergePicks = null; sectionMenu = null; sectionTitleEdit = null
     }
 
@@ -303,45 +305,38 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (edit == null) { sectionSay(failure); return false }
         // One undo step unless a picture is involved: its place lives in its own file and an ink undo could not put it
         // back (the desktop resets history for those edits too).
-        val pictureFree = sheets.isEmpty() || (edit.moves.isEmpty() && edit.hidden == ch.fasrv.fanotes.ink.hiddenSectionPictureIds(ink.document))
+        val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
+        val pictureFree = sheets.isEmpty() || (changes.isEmpty() && edit.hidden == ch.fasrv.fanotes.ink.hiddenSectionPictureIds(ink.document))
         // An edit of the extras only (title, edges) leaves the very same stroke list in place, so it is no undo step.
         val before = ink.document
         val next = if (edit.moves.isEmpty() && edit.document.sourceHeight == before.sourceHeight && edit.document.sourceWidth == before.sourceWidth &&
             edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = before.strokes) else edit.document
         if (pictureFree) ink.updateDocument(next) else ink.replace(next)
-        val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
         if (changes.isNotEmpty()) {
-            val aspects = sheets.associate { it.id to it.aspect }
+            // The records are written only once the ink is safely saved (see saveLocked); later moves win.
+            for ((id, place) in changes) pendingPlacements[id] = place to sheets.firstOrNull { it.id == id }?.aspect
             sheets = sheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
-            writeSheetPlacements(changes, aspects)
         }
         inkChanged(drawn = false)
         return true
     }
 
-    /** Same as the app's `writeSheetPlacements`: only the placement, the aspect and `updatedAt` of a record change. */
-    private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
-        val before = pictureWrites
-        val paths = changes.keys.map { ".fanotes/worksheets/$it.json" }
-        protected = protected + paths
-        if (!loading) graph.busy.set(busyOwner, protected)
-        pictureWrites = scope.launch {
-            before?.join()
-            withContext(Dispatchers.IO) {
-                for ((id, next) in changes) {
-                    val path = ".fanotes/worksheets/$id.json"
-                    val root = graph.vault.read(path)?.decodeToString()?.let { runCatching { ch.fasrv.fanotes.json.parseJson(it) }.getOrNull() } as? JsonValue.Obj ?: continue
-                    ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
-                    root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(ch.fasrv.fanotes.famd.isoNow()))
-                    graph.vault.write(path, root.stringify().encodeToByteArray())
-                }
-            }
-            graph.engine.notifyLocalChange()
+    /**
+     * Same as the app's `writeSheetPlacements`: only the placement, the aspect and `updatedAt` of a record change.
+     * Runs on IO inside [saveLocked], after the ink was written.
+     */
+    private fun writePendingPlacements(pending: Map<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>) {
+        for ((id, entry) in pending) {
+            val path = ".fanotes/worksheets/$id.json"
+            val root = graph.vault.read(path)?.decodeToString()?.let { runCatching { ch.fasrv.fanotes.json.parseJson(it) }.getOrNull() } as? JsonValue.Obj ?: continue
+            ch.fasrv.fanotes.desk.writeSheetPlacement(root, entry.first, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: entry.second)
+            root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(ch.fasrv.fanotes.famd.isoNow()))
+            graph.vault.write(path, root.stringify().encodeToByteArray())
         }
     }
 
-    /** True when the pictures are read and no picture record is being written (tests poll it). */
-    val sectionWorkIdle: Boolean get() = sheetsReady && pictureWrites?.isActive != true
+    /** True when the pictures are read (tests poll it). */
+    val sectionWorkIdle: Boolean get() = sheetsReady
 
     fun beginSectionPlacing(nested: Boolean) {
         if (!sectionsEnabled) return
@@ -451,12 +446,17 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         beginSectionPlacing(nested = true)
     }
 
-    /** A body written past its end grows (desktop planBodyRoom); silent when core has nothing to do. */
-    private fun growBodyAfterStroke() {
+    /**
+     * A body written past its end grows (desktop planBodyRoom). Called by the ink view only after the pen finished a
+     * stroke: an erase that splits strokes, an undo or a redo never makes room.
+     */
+    fun penStrokeDone(stroke: ch.fasrv.fanotes.ink.InkStroke) {
         if (!sectionsEnabled || !sheetsReady) return
         val ink = session ?: return
         if (ink.document.extras["sections"] == null) return
-        val edit = SectionOps.bodyRoom(ink.document, ink.document.strokes.lastIndex, sheets) ?: return
+        val index = ink.document.strokes.indexOfLast { it === stroke }
+        if (index < 0) return
+        val edit = SectionOps.bodyRoom(ink.document, index, sheets) ?: return
         applySection(ink, edit)
     }
     fun undo() { if (session?.undo() == true) inkChanged(drawn = false) }
@@ -503,9 +503,15 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         saving = true
         try {
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).
+            val places = LinkedHashMap(pendingPlacements)
             val saved = withContext(Dispatchers.IO) {
-                graph.store.save(opened, ink, text, textFieldBase = base, guardDisk = true, payloadPatch = patch).also { graph.engine.notifyLocalChange() }
+                graph.store.save(opened, ink, text, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
+                    // The ink is on disk: now the pictures it moved.
+                    if (places.isNotEmpty()) writePendingPlacements(places)
+                    graph.engine.notifyLocalChange()
+                }
             }
+            for (id in places.keys) if (pendingPlacements[id] === places[id]) pendingPlacements.remove(id)
             note = saved
             if (editor != null) {
                 editor.saved(sentBoxes, saved.payload)
@@ -525,6 +531,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         catch (changed: NoteChangedOnDiskException) {
             // The edit is in the conflict copy; the note shows the version on disk again.
             graph.schulnetzLog.info("notes save conflict id=${shortHash(opened.path)}")
+            // The picture places belong to the edit that went to the conflict copy: the records stay as they are.
+            pendingPlacements.clear()
             graph.engine.notifyLocalChange()
             graph.vaultChanges.tryEmit(Unit)
             graph.notices.tryEmit(t(R.string.note_changed_elsewhere, changed.conflictPath.substringAfterLast('/')))

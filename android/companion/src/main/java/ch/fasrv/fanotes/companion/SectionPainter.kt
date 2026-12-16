@@ -20,8 +20,6 @@ import kotlin.math.min
  */
 class SectionMergeShow(val picks: List<String>, val keeperId: String?, val removeIds: Set<String>)
 
-/** What the editor shows of the current section interaction; the painter only draws it. */
-class SectionChromeState(val merge: SectionMergeShow? = null)
 
 /**
  * Draws handwriting sections (desktop `lw-ink-section*`, DrawingBoard.tsx): header bands, typed titles and the
@@ -37,7 +35,25 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     private val path = Path()
     private val matrix = Matrix()
     private val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var collapsedDash: DashPathEffect? = null
+    private var collapsedDashHair = -1f
+    private var guideDash: DashPathEffect? = null
+    private var guideDashDensity = -1f
     private var shaderAccent = 0
+    // Strings and the pill text are looked up once per language, not once per frame.
+    private val labels = HashMap<Int, String>()
+    private val pills = HashMap<Int, String>()
+    private var labelTag = ""
+    private var labelLocale: java.util.Locale? = null
+
+    private fun checkLanguage() {
+        val tag = AppLanguage.currentTag
+        val locale = java.util.Locale.getDefault()
+        if (tag != labelTag || locale != labelLocale) { labels.clear(); pills.clear(); labelTag = tag; labelLocale = locale }
+    }
+
+    /** The string [id], cached for the current language. */
+    fun label(id: Int): String = labels.getOrPut(id) { t(id) }
     private var shaders: Array<LinearGradient> = emptyArray()
 
     private fun alpha(color: Int, a: Float): Int = (color and 0x00FFFFFF) or ((a.coerceIn(0f, 1f) * 255).toInt() shl 24)
@@ -80,7 +96,8 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
             if (band.collapsed) {
                 dash.strokeWidth = hair * 2f
                 dash.color = alpha(accent, .45f)
-                dash.pathEffect = DashPathEffect(floatArrayOf(hair * 7f, hair * 5f), 0f)
+                if (collapsedDash == null || collapsedDashHair != hair) { collapsedDash = DashPathEffect(floatArrayOf(hair * 7f, hair * 5f), 0f); collapsedDashHair = hair }
+                dash.pathEffect = collapsedDash
                 canvas.drawLine(l, b, r, b, dash)
                 dash.pathEffect = null
             } else {
@@ -141,8 +158,12 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     }
 
     /** The pill text of [band]: "Eingeklappt" and, when ink is folded away, "N Striche". */
-    fun pillLabel(band: SectionBand): String =
-        if (band.hiddenStrokes > 0) t(R.string.section_collapsed) + " · " + tp(R.plurals.section_strokes, band.hiddenStrokes, band.hiddenStrokes) else t(R.string.section_collapsed)
+    fun pillLabel(band: SectionBand): String {
+        checkLanguage()
+        return pills.getOrPut(band.hiddenStrokes) {
+            if (band.hiddenStrokes > 0) t(R.string.section_collapsed) + " · " + tp(R.plurals.section_strokes, band.hiddenStrokes, band.hiddenStrokes) else t(R.string.section_collapsed)
+        }
+    }
 
     private fun pillWidth(label: String, unit: Float): Float {
         text.textSize = 12f * unit
@@ -153,20 +174,21 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
 
     /** Titles of the visible bands in sheet space; [canvas] is scaled by the view's scale. */
     fun drawTitles(canvas: Canvas, geos: List<SectionChrome>, view: SectionView) {
+        checkLanguage()
         for (geo in geos) {
             val box = geo.title ?: continue
             val band = geo.band
             var right = box.right
             if (band.collapsed) right = min(right, box.right - pillWidth(pillLabel(band), view.density) - SectionDp.TITLE_GAP * view.density)
-            val placeholder = t(R.string.section_title_hint)
+            val placeholder = label(R.string.section_title_hint)
             drawTitle(canvas, band, view.sheetX(box.left).toFloat(), view.sheetX(right).toFloat(), placeholder)
         }
     }
 
     /** The chrome of the visible bands in screen space (canvas unscaled). */
-    fun drawChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView, state: SectionChromeState) {
+    fun drawChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView, merge: SectionMergeShow?) {
+        checkLanguage()
         val d = view.density
-        val merge = state.merge
         for (geo in geos) {
             val band = geo.band
             if (band.collapsed) {
@@ -266,7 +288,8 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
     fun drawGuide(canvas: Canvas, y: Float, label: String, viewWidth: Float, d: Float) {
         dash.strokeWidth = 2f * d
         dash.color = accent
-        dash.pathEffect = DashPathEffect(floatArrayOf(8f * d, 5f * d), 0f)
+        if (guideDash == null || guideDashDensity != d) { guideDash = DashPathEffect(floatArrayOf(8f * d, 5f * d), 0f); guideDashDensity = d }
+        dash.pathEffect = guideDash
         canvas.drawLine(0f, y, viewWidth, y, dash)
         dash.pathEffect = null
         text.textSize = 12f * d
@@ -287,6 +310,7 @@ class SectionPainter(var accent: Int = TextBoxPainter.ACCENT) {
      * ink); true draws titles, pill and chevron (over it).
      */
     fun drawReader(canvas: Canvas, bands: List<SectionBand>, sheetWidth: Double, scale: Float, top: Float, bottom: Float, over: Boolean) {
+        checkLanguage()
         if (!over) { drawBands(canvas, bands, sheetWidth, scale, top, bottom); return }
         for (band in bands) {
             if (band.bodyTop < top || band.top > bottom) continue

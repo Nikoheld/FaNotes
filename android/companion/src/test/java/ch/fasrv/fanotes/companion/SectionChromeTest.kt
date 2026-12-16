@@ -66,8 +66,8 @@ class SectionChromeTest {
     fun theHeightBarSitsOnTheBodyEdgeOfAnExpandedBandOnly() {
         val g = geo("a")
         val bar = g.heightBar!!
-        assertEquals(96f * density, bar.width, 0.01f)
-        assertEquals(24f * density, bar.height, 0.01f)
+        assertEquals(48f * density, bar.width, 0.01f)
+        assertEquals(16f * density, bar.height, 0.01f)
         assertEquals(view().screenY(700.0), bar.centerY, 0.01f)
         assertEquals(g.header.centerX, bar.centerX, 0.01f)
         assertEquals(SectionChromeHit.HeightBar("a"), hit(bar))
@@ -103,10 +103,12 @@ class SectionChromeTest {
     @Test
     fun smallHitsArePaddedToFortyDp() {
         val g = geo("a", view(density = 1f))
-        // The grip is 28 dp; 6 dp past its edge (still inside 40 dp) it is still the grip.
-        assertEquals(SectionChromeHit.Grip("a"), hitSection(bands, g.grip.centerX, g.grip.top - 5f, view(density = 1f)))
+        // Taps are padded (the arrow is 32 dp wide, so 40 dp reaches past it) but never out of their header.
+        assertEquals(SectionChromeHit.Arrow("a"), hitSection(bands, g.arrow.right + 3f, g.arrow.centerY, view(density = 1f)))
+        // A drag target (the grip) keeps its visible size: a point just past it is not the grip.
+        assertTrue(hitSection(bands, g.grip.centerX, g.grip.top - 5f, view(density = 1f)) != SectionChromeHit.Grip("a"))
         // The menu likewise.
-        assertEquals(SectionChromeHit.Menu("a"), hitSection(bands, g.menu.centerX, g.menu.bottom + 3f, view(density = 1f)))
+        assertEquals(SectionChromeHit.Menu("a"), hitSection(bands, g.menu.left - 3f, g.menu.centerY, view(density = 1f)))
     }
 
     @Test

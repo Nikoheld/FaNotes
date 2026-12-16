@@ -53,6 +53,9 @@ sealed interface SectionChromeHit {
     data class Title(override val id: String) : SectionChromeHit
 }
 
+/** A finger that only navigates must rest this long on a height bar, grip or width edge before it drags; moving sooner pans. */
+const val SECTION_HOLD_MS = 300L
+
 /** Fixed sizes of the chrome in dp; they do not scale with the zoom. */
 object SectionDp {
     const val ARROW = 32f
@@ -64,8 +67,9 @@ object SectionDp {
     const val PICK = 28f
     const val PICK_FROM_RIGHT = 40f
     const val TITLE_GAP = 8f
-    const val HEIGHT_W = 96f
-    const val HEIGHT_H = 24f
+    /** The height bar's hit box: exactly this, 8 dp above and below the body end, so ink beside it is never taken. */
+    const val HEIGHT_W = 48f
+    const val HEIGHT_H = 16f
     const val HEIGHT_PILL_W = 40f
     const val HEIGHT_PILL_H = 4f
     const val EDGE_HIT = 20f
@@ -116,8 +120,8 @@ fun sectionChrome(band: SectionBand, view: SectionView, mergePicking: Boolean = 
     val heightBar = if (resizable) SectionBox(centre - SectionDp.HEIGHT_W * d / 2f, endY - SectionDp.HEIGHT_H * d / 2f, centre + SectionDp.HEIGHT_W * d / 2f, endY + SectionDp.HEIGHT_H * d / 2f) else null
     // The edge strips sit on the header (as the desktop's handles do), so ink beside a body is never taken by them.
     val half = SectionDp.EDGE_HIT * d / 2f
-    val stripTop = min(top, cy - SectionDp.MIN_HIT * d / 2f)
-    val stripBottom = max(bodyTop, cy + SectionDp.MIN_HIT * d / 2f)
+    val stripTop = min(top, cy - SectionDp.EDGE_PILL_H * d / 2f)
+    val stripBottom = max(bodyTop, cy + SectionDp.EDGE_PILL_H * d / 2f)
     return SectionChrome(band, header, endY, arrow, grip, menu, pick, title, heightBar,
         SectionBox(left - half, stripTop, left + half, stripBottom), SectionBox(right - half, stripTop, right + half, stripBottom))
 }
@@ -139,24 +143,30 @@ fun visibleSectionGeometries(bands: List<SectionBand>, view: SectionView, mergeP
 /**
  * The chrome under a touch at ([x], [y]) view px, or null. Order: pick, arrow, grip, menu, height bar, width edges,
  * title. While [mergePicking] a tap anywhere on a header picks it. While [placing] nothing is hit (the tap places).
- * Small hits are padded to 40 dp; where two pads meet, the earlier kind in the order wins.
+ * Taps are padded to 40 dp (kept inside their header); drags use their visible size. Where boxes meet, the earlier kind wins.
  */
 fun hitSection(bands: List<SectionBand>, x: Float, y: Float, view: SectionView, mergePicking: Boolean = false, placing: Boolean = false): SectionChromeHit? {
     if (placing || bands.isEmpty()) return null
     val geos = visibleSectionGeometries(bands, view, mergePicking)
     val min = SectionDp.MIN_HIT * view.density
-    fun first(box: (SectionChrome) -> SectionBox?, make: (String) -> SectionChromeHit): SectionChromeHit? {
-        for (geo in geos) if (box(geo)?.paddedTo(min)?.contains(x, y) == true) return make(geo.band.id)
+    // Taps (arrow, menu, pick, title) get a 40 dp pad but never reach out of their header; drags (height bar, grip,
+    // width edges) keep their visible size so ink and pans beside them are not taken.
+    fun first(box: (SectionChrome) -> SectionBox?, make: (String) -> SectionChromeHit, padded: Boolean): SectionChromeHit? {
+        for (geo in geos) {
+            val raw = box(geo) ?: continue
+            val hit = if (padded) raw.paddedTo(min).let { it.copy(top = maxOf(it.top, geo.header.top), bottom = minOf(it.bottom, geo.header.bottom)) } else raw
+            if (hit.contains(x, y)) return make(geo.band.id)
+        }
         return null
     }
-    return first({ it.pick }, SectionChromeHit::Pick)
-        ?: first({ it.arrow }, SectionChromeHit::Arrow)
-        ?: first({ it.grip }, SectionChromeHit::Grip)
-        ?: first({ it.menu }, SectionChromeHit::Menu)
-        ?: first({ it.heightBar }, SectionChromeHit::HeightBar)
-        ?: first({ it.leftEdge }, SectionChromeHit::LeftEdge)
-        ?: first({ it.rightEdge }, SectionChromeHit::RightEdge)
-        ?: if (mergePicking) first({ it.header }, SectionChromeHit::Pick) else first({ it.title }, SectionChromeHit::Title)
+    return first({ it.pick }, SectionChromeHit::Pick, true)
+        ?: first({ it.arrow }, SectionChromeHit::Arrow, true)
+        ?: first({ it.grip }, SectionChromeHit::Grip, false)
+        ?: first({ it.menu }, SectionChromeHit::Menu, true)
+        ?: first({ it.heightBar }, SectionChromeHit::HeightBar, false)
+        ?: first({ it.leftEdge }, SectionChromeHit::LeftEdge, false)
+        ?: first({ it.rightEdge }, SectionChromeHit::RightEdge, false)
+        ?: if (mergePicking) first({ it.header }, SectionChromeHit::Pick, false) else first({ it.title }, SectionChromeHit::Title, true)
 }
 
 /** The (left, right) edges after dragging the left edge of [band] to sheet x [sheetX]: the right edge stays; core's clamps. */
