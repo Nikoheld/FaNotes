@@ -6,7 +6,8 @@
 //   This writes a note whose band edges sit exactly on two vertical strokes, opens it in a narrow window, a wide
 //   window with another content width, back in the narrow one and at a 125 % display scale, draws (and saves) in
 //   each, and compares the drawn band edges with the drawn strokes on screen and in the saved file. A second band,
-//   folded on the 900 px sheet, is unfolded on the wide one: its ink must come back on its band edges too.
+//   folded on the 900 px sheet, is unfolded on the wide one: its ink must come back on its band edges too. A second
+//   note's untouched full-width band (edges 0 and 1) must reach both edges of the sheet on every window instead.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -65,7 +66,19 @@ const setConfig = (settings) => {
 
 const shots = process.env.SECTION_SHOTS || profile.temporary
 fs.mkdirSync(shots, { recursive: true })
-const readDisk = () => parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink
+const readDisk = (file = notePath) => parseFamd(fs.readFileSync(file, 'utf8')).payload.ink
+// A second note with an untouched full-width band (edges 0 and 1 are left out of the file): it reaches both sheet
+// edges on every window, while its stroke keeps its pixel.
+const fullPath = path.join(profile.vault, 'Voll.famd')
+fs.writeFileSync(fullPath, serializeFamd('# Voll\n\n', {
+  ...emptyFamdPayload(at),
+  ink: {
+    schemaVersion: 1, title: 'Voll', paperStyle: 'blank', sourceWidth: SHEET_W, sourceHeight: SHEET_H, createdAt: at, updatedAt: at,
+    strokes: [vertical(0.5)],
+    sections: [{ id: 'f1', top: 0.12, bodyTop: 0.17, collapsed: false, title: 'Ganze Breite', hidden: null }],
+  },
+  paperStyle: 'blank',
+}))
 
 /** A band header and the two lines in its body, in CSS px from the sheet's left edge, plus the sheet width. */
 const measure = (page, index = 0) => page.evaluate((index) => {
@@ -119,9 +132,9 @@ const frame = (page) => page.evaluate(() => {
   scroller.scrollTop += h.top - s.top - 40
 })
 
-const openNote = async (page) => {
+const openNote = async (page, name = 'Breite') => {
   await dismissNotices(page)
-  await page.locator('.file-tree__row', { hasText: 'Breite' }).first().click()
+  await page.locator('.file-tree__row', { hasText: name }).first().click()
   await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas') && document.querySelector('.lw-ink-section-header'), null, { timeout: 60_000 })
   await sleep(3000)
   if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
@@ -214,6 +227,26 @@ for (const setup of setups) {
     check(`${setup.name}: the change was saved`, disk.strokes.length >= 3, savedDetail)
     check(`${setup.name}: saved left edge on the saved left line (≤1 sheet px)`, columns.length === 2 && Math.abs(((band?.left ?? 0) - columns[0]) * disk.sourceWidth) <= 1, savedDetail)
     check(`${setup.name}: saved right edge on the saved right line (≤1 sheet px)`, columns.length === 2 && Math.abs(((band?.width ?? 1) - columns[1]) * disk.sourceWidth) <= 1, savedDetail)
+    // The full-width band: on the sheet's edges, saved as full width; its stroke keeps its pixel (450 px).
+    await openNote(page, 'Voll')
+    await frame(page)
+    await sleep(600)
+    const full = await measure(page)
+    const fullDetail = JSON.stringify({ ...full, lines: full?.lines.map((x) => Math.round(x * 10) / 10) })
+    console.log(`  ${setup.name} (full-width band): sheet ${Math.round(full?.sheetW ?? 0)} px, band ${full?.bandLeft.toFixed(1)}–${full?.bandRight.toFixed(1)}, stroke ${full?.lines[0]?.toFixed(1)}`)
+    check(`${setup.name}: the full-width band reaches both sheet edges (≤1 px)`, Boolean(full) && Math.abs(full.bandLeft) <= 1 && Math.abs(full.bandRight - full.sheetW) <= 1, fullDetail)
+    check(`${setup.name}: the stroke under the full-width band keeps its pixel`, Boolean(full) && full.lines.length === 1 && Math.abs(full.lines[0] - 0.5 * SHEET_W) <= 1, fullDetail)
+    await page.screenshot({ path: path.join(shots, `section-width-full-${setup.name}.png`) })
+    const fullBefore = readDisk(fullPath).strokes.length
+    await scribble(page)
+    let fullDisk = null
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      fullDisk = readDisk(fullPath)
+      if (fullDisk.strokes.length > fullBefore) break
+      await sleep(500)
+    }
+    const fullBand = fullDisk.sections.find((section) => section.id === 'f1')
+    check(`${setup.name}: the full-width band is saved as full width`, fullDisk.strokes.length > fullBefore && !fullBand?.left && (fullBand?.width ?? 1) === 1, JSON.stringify({ left: fullBand?.left, width: fullBand?.width, strokes: fullDisk.strokes.length }))
   } catch (error) {
     check(`${setup.name}: flow completed`, false, error instanceof Error ? error.message : String(error))
   } finally {

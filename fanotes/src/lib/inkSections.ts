@@ -599,8 +599,10 @@ export const keepHiddenSectionInkOnPage = <S extends SectionStroke>(sections: re
  * A page grow on the x axis (a left pad, or a different painted width) re-normalises every stroke so the ink
  * stays on its paper pixel: x' = (x * prev + pad) / next. The band edges are fractions of the same sheet, so they
  * take the same map, or the bands slide with the new sheet while the ink and text boxes stay put (the first pen
- * stroke near the left edge moved the section to the left). Bands parked in a collapsed body share the edges.
- * Mutates in place; returns whether anything moved.
+ * stroke near the left edge moved the section to the left). An edge stored exactly at the sheet's edge (left 0,
+ * right 1) is the untouched full width and stays on the sheet's edge, so a full-width band reaches the paper's edge on
+ * every window; only a narrowed edge follows the ink. Bands parked in a collapsed body share the edges.
+ * Mutates in place; returns whether anything moved. Android: `keepSectionEdgesOnPage` (InkSections.kt).
  */
 export const keepSectionEdgesOnPage = <S extends SectionStroke>(
   sections: readonly InkSection<S>[],
@@ -615,7 +617,7 @@ export const keepSectionEdgesOnPage = <S extends SectionStroke>(
       const right = Number.isFinite(section.width) ? section.width : 1
       // A narrow band can end up under the minimum span of a wider sheet: the left edge stays on its ink and the
       // right edge is pushed out to the minimum, which is what a reload of the saved edges would show anyway.
-      const fitted = fitSectionRight(Math.max(0, remap(left)), remap(right))
+      const fitted = fitSectionRight(left === 0 ? 0 : Math.max(0, remap(left)), right === 1 ? 1 : remap(right))
       const nextLeft = fitted.left
       const nextRight = fitted.width
       if (Math.abs(nextLeft - left) > 1e-9 || Math.abs(nextRight - right) > 1e-9) moved = true

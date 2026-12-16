@@ -819,9 +819,26 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.ok(Math.abs(px(sections[0].left) - (0.1 * 900 + 100)) < 1e-6, 'the left edge stays on its paper pixel after a left pad')
   assert.ok(Math.abs(px(sections[0].width) - (0.7 * 900 + 100)) < 1e-6, 'the right edge stays on its paper pixel after a left pad')
   assert.ok(Math.abs(parked.left - sections[0].left) < 1e-9 && Math.abs(parked.width - sections[0].width) < 1e-9, 'a parked band shares the edges')
-  const right = [band(0, 1)]
+  const right = [band(0, 0.8)]
   keepSectionEdgesOnPage(right, { prev: 900, next: 1200, pad: 0 })
-  assert.ok(Math.abs(right[0].width * 1200 - 900) < 1e-6 && right[0].left === 0, 'a right grow keeps the right edge on its paper pixel')
+  assert.ok(Math.abs(right[0].width * 1200 - 720) < 1e-6 && right[0].left === 0, 'a right grow keeps a narrowed right edge on its paper pixel')
+  // Edges stored exactly at 0 or 1 are the untouched full width: they stay on the sheet's edge through a right grow,
+  // a left pad and a rescale, parked bands too; a narrowed edge next to them still follows the ink.
+  const full = [band(0, 1, { widthPx: 900, heightPx: 100, strokes: [], sections: [band(0, 1)] })]
+  assert.equal(keepSectionEdgesOnPage(full, { prev: 900, next: 1200, pad: 0 }), false, 'a full-width band does not move on a right grow')
+  keepSectionEdgesOnPage(full, { prev: 900, next: 1000, pad: 100 })
+  keepSectionEdgesOnPage(full, { prev: 900 / 1153, next: 1, pad: 0 })
+  assert.ok(full[0].left === 0 && full[0].width === 1, 'a full-width band reaches both sheet edges after a pad and a rescale')
+  assert.ok(full[0].hidden.sections[0].left === 0 && full[0].hidden.sections[0].width === 1, 'a parked full-width band too')
+  const leftOnly = [band(0.2, 1)]
+  keepSectionEdgesOnPage(leftOnly, { prev: 900, next: 1000, pad: 100 })
+  assert.ok(Math.abs(leftOnly[0].left * 1000 - 280) < 1e-6 && leftOnly[0].width === 1, 'a narrowed left edge follows the pad, the right edge stays on the sheet edge')
+  const rightOnly = [band(0, 0.7)]
+  keepSectionEdgesOnPage(rightOnly, { prev: 900 / 1153, next: 1, pad: 0 })
+  assert.ok(rightOnly[0].left === 0 && Math.abs(rightOnly[0].width * 1153 - 630) < 1e-6, 'a narrowed right edge follows a rescale, the left edge stays on the sheet edge')
+  const squeezed = [band(0.75, 1)]
+  keepSectionEdgesOnPage(squeezed, { prev: 900, next: 1000, pad: 100 })
+  assert.ok(squeezed[0].width === 1 && Math.abs(squeezed[0].left - 0.72) < 1e-9, 'a left edge pushed past the minimum span stops at it')
   assert.equal(keepSectionEdgesOnPage([band(0, 1)], { prev: 900, next: 900, pad: 0 }), false, 'no grow, nothing moves')
   // A wider window, display scale or app zoom: the board rescales every stroke by 900 / 1153 (scaleNormalizedSpace)
   // and the band edges with it, so the band stays on its ink (it stretched with the window before).
