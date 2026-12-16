@@ -154,6 +154,7 @@
     "check:lasso-paste-drag-electron": "node scripts/check-lasso-paste-drag-electron.mjs",
     "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",
     "check:section-first-stroke-electron": "node scripts/check-section-first-stroke-electron.mjs",
+    "check:section-width-devices-electron": "node scripts/check-section-width-devices-electron.mjs",
     "check:sheet-grow-under-pen-electron": "node scripts/check-sheet-grow-under-pen-electron.mjs",
     "check:section-shrink-drag-electron": "node scripts/check-section-shrink-drag-electron.mjs",
     "check:section-pictures-electron": "node scripts/check-section-pictures-electron.mjs",

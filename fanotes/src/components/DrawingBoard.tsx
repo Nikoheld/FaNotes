@@ -4902,6 +4902,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       point.x *= scaleX
       point.y *= scaleY
     })
+    // The band edges are x in the same 0–1 space: without this a wider window (or display scale) stretched every
+    // band away from its ink, and the next save kept the stretched edges.
+    if (scaleX !== 1 && keepSectionEdgesOnPage(sectionsRef.current, { prev: scaleX, next: 1, pad: 0 })) setSections([...sectionsRef.current])
     const scalePose = <T extends DraftingPose>(pose: T | null): T | null => (
       pose ? mapDraftingPoints(pose, (x, y) => ({ x: x * scaleX, y: y * scaleY })) : pose
     )
@@ -4973,12 +4976,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Bands keep their left and right edge on the page; ink parked in a collapsed one is in px of its own box.
     const moveSections = (sections: readonly InkSection<InkStroke>[]) => {
       for (const section of sections) {
-        // A band across the whole sheet stays across it; a narrower one keeps its page edges.
-        if (section.left > 1e-6 || section.left + section.width < 1 - 1e-6) {
+        // A band across the whole sheet stays across it; a narrower one keeps its page edges. `width` is the
+        // band's right edge (not its span): treating it as a span moved the right edge by `left` on every reanchor.
+        if (section.left > 1e-6 || section.width < 1 - 1e-6) {
           const left = Math.min(1, Math.max(0, moveX(section.left)))
-          const right = Math.min(1, Math.max(left, moveX(section.left + section.width)))
+          section.width = Math.min(1, Math.max(left, moveX(section.width)))
           section.left = left
-          section.width = right - left
         }
         const hidden = section.hidden
         if (!hidden) continue
@@ -4991,6 +4994,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     moveSections(sectionsRef.current)
+    if (sectionsRef.current.length) setSections([...sectionsRef.current])
     const movePose = <T extends DraftingPose>(pose: T | null): T | null => {
       if (!pose) return pose
       return mapDraftingPoints(pose, (px, py) => {

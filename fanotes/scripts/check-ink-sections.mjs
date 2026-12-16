@@ -823,6 +823,11 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   keepSectionEdgesOnPage(right, { prev: 900, next: 1200, pad: 0 })
   assert.ok(Math.abs(right[0].width * 1200 - 900) < 1e-6 && right[0].left === 0, 'a right grow keeps the right edge on its paper pixel')
   assert.equal(keepSectionEdgesOnPage([band(0, 1)], { prev: 900, next: 900, pad: 0 }), false, 'no grow, nothing moves')
+  // A wider window, display scale or app zoom: the board rescales every stroke by 900 / 1153 (scaleNormalizedSpace)
+  // and the band edges with it, so the band stays on its ink (it stretched with the window before).
+  const rescaled = [band(0.2, 0.7)]
+  keepSectionEdgesOnPage(rescaled, { prev: 900 / 1153, next: 1, pad: 0 })
+  assert.ok(Math.abs(rescaled[0].left * 1153 - 180) < 1e-6 && Math.abs(rescaled[0].width * 1153 - 630) < 1e-6, 'a rescale keeps both edges on their paper pixel')
 }
 
 // ── Pictures folded away in a section keep their place in the saved section ──
