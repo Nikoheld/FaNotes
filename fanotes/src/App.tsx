@@ -1945,6 +1945,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setSelectedNoteLinkId(null)
     setBackupMenuOpen(false)
     textFieldSessionRef.current += 1
+    // A remap queued for the last note (or an earlier load of this one) never applies to this load.
+    pendingTextFieldPlacesRef.current = null
     noteTextFieldsRef.current = []
     setNoteTextFields([])
     textFieldDirtyRef.current = false

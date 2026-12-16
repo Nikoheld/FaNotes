@@ -278,16 +278,17 @@ function parseNoteTextFieldOps(value) {
     upserts.push(field)
     if (upserts.length === TEXT_FIELD_LIMIT) break
   }
-  // The copy each changed box was edited from (noteTextFieldMerge.mjs diffNoteTextFields), only for boxes sent here.
+  // The copy each changed or deleted box was edited from (noteTextFieldMerge.mjs diffNoteTextFields), only for boxes sent here.
+  const deletes = parseNoteTextFieldTombstones(Array.isArray(source.deletes) ? source.deletes.slice(0, TEXT_FIELD_LIMIT * 2) : [])
+  const deleted = new Set(deletes.map((entry) => entry.id))
   const bases = []
   const based = new Set()
   for (const entry of Array.isArray(source.bases) ? source.bases.slice(0, TEXT_FIELD_LIMIT * 2) : []) {
     const field = sanitizeNoteTextField(entry)
-    if (!field || !seen.has(field.id) || based.has(field.id)) continue
+    if (!field || !(seen.has(field.id) || deleted.has(field.id)) || based.has(field.id)) continue
     based.add(field.id)
     bases.push(field)
   }
-  const deletes = parseNoteTextFieldTombstones(Array.isArray(source.deletes) ? source.deletes.slice(0, TEXT_FIELD_LIMIT * 2) : [])
   return bases.length ? { upserts, deletes, bases } : { upserts, deletes }
 }
 

@@ -102,13 +102,72 @@ ok('main process: the disk unchanged since the base, the op lands as sent', () =
   assert.deepEqual(fields[0], { ...moved, updatedAt: 300 })
 })
 
+// A delete and a section move of the same box: the delete stands, whichever comes first or is newer. Typing is
+// still compared with the delete by time, as before.
+ok('main process: a move stamped after the delete does not bring the box back', () => {
+  const ops = merge.diffNoteTextFields([base], [{ ...moved, updatedAt: base.updatedAt }], 300)
+  const result = merge.applyNoteTextFieldOps([], [{ id: 'tf-1', deletedAt: 250 }], ops, 1000)
+  assert.deepEqual(result.fields, [])
+  assert.deepEqual(result.tombstones, [{ id: 'tf-1', deletedAt: 250 }], 'the tombstone stays')
+  assert.deepEqual(merge.applyNoteTextFieldOps([], [], ops, 1000).fields, [], 'nor when its tombstone already expired')
+})
+
+ok('main process: a delete after a stored move deletes, even when the move is stamped later', () => {
+  const ops = merge.diffNoteTextFields([base], [], 250)
+  assert.deepEqual(ops.bases.map((item) => item.id), ['tf-1'], 'a delete carries the copy it deleted')
+  for (const stored of [moved, { ...moved, updatedAt: 200 }]) {
+    const result = merge.applyNoteTextFieldOps([stored], [], ops, 1000)
+    assert.deepEqual(result.fields, [], `move at ${stored.updatedAt}, delete at 250`)
+    assert.deepEqual(result.tombstones, [{ id: 'tf-1', deletedAt: 250 }])
+  }
+})
+
+ok('main process: typing and a delete still go by time', () => {
+  const typedOps = merge.diffNoteTextFields([base], [{ ...typed, updatedAt: base.updatedAt }], 300)
+  assert.equal(merge.applyNoteTextFieldOps([], [{ id: 'tf-1', deletedAt: 250 }], typedOps, 1000).fields[0]?.text, 'typed on B', 'typed after the delete: the box and its text come back')
+  const earlyTyping = merge.diffNoteTextFields([base], [{ ...typed, updatedAt: base.updatedAt }], 200)
+  assert.deepEqual(merge.applyNoteTextFieldOps([], [{ id: 'tf-1', deletedAt: 250 }], earlyTyping, 1000).fields, [], 'typed before the delete: it stays deleted')
+  const deleteOps = merge.diffNoteTextFields([base], [], 250)
+  assert.equal(merge.applyNoteTextFieldOps([{ ...typed, updatedAt: 300 }], [], deleteOps, 1000).fields[0]?.text, 'typed on B', 'a delete older than stored typing keeps the box')
+})
+
+ok('window merge: a box deleted on one side and only moved on the other stays deleted, both ways', () => {
+  assert.deepEqual(merge.mergeNoteTextFields([base], [moved], []), [], 'moved here, deleted elsewhere')
+  assert.deepEqual(merge.mergeNoteTextFields([base], [], [moved]), [], 'deleted here, moved elsewhere')
+  assert.equal(merge.mergeNoteTextFields([base], [typed], [])[0]?.text, 'typed on B', 'typed here, deleted elsewhere: the text stays')
+  assert.equal(merge.mergeNoteTextFields([base], [], [typed])[0]?.text, 'typed on B', 'deleted here, typed elsewhere: the text stays')
+})
+
+ok('a stale base: the disk changed twice since; the parts still go to the side that changed them', () => {
+  // Disk: typed by one window, then moved by another. This window moved it from the oldest copy.
+  const disk = box({ text: 'typed on B', y: 0.7, aspect: 1.5, updatedAt: 250 })
+  const ops = merge.diffNoteTextFields([base], [{ ...moved, updatedAt: base.updatedAt }], 300)
+  const [result] = merge.applyNoteTextFieldOps([disk], [], ops, 1000).fields
+  assert.equal(result.text, 'typed on B', 'the text typed elsewhere stays')
+  assert.deepEqual([result.y, result.aspect], [moved.y, moved.aspect], 'both moved it: the newer place')
+  const [older] = merge.applyNoteTextFieldOps([{ ...disk, updatedAt: 400 }], [], ops, 1000).fields
+  assert.deepEqual([older.text, older.y, older.aspect], ['typed on B', 0.7, 1.5], 'the disk move is newer: its place')
+})
+
+ok('a base from another save (not what this box was edited from) never costs text', () => {
+  // The base names the box but holds other text than the disk, as if it came from an older read.
+  const foreign = box({ text: 'a much older text', updatedAt: 50 })
+  const [result] = merge.applyNoteTextFieldOps([typed], [], { upserts: [{ ...moved, text: 'a much older text', updatedAt: 300 }], deletes: [], bases: [foreign] }, 1000).fields
+  assert.equal(result.text, 'typed on B', 'the op did not change the text against its base, so the disk text stays')
+  assert.equal(result.y, moved.y)
+  const stray = merge.applyNoteTextFieldOps([typed], [], { upserts: [], deletes: [], bases: [base] }, 1000)
+  assert.deepEqual(stray.fields, [typed], 'a base without an op changes nothing')
+})
+
 ok('the ops parser keeps bases only for boxes that are sent, sanitised', () => {
   const ops = famd.parseNoteTextFieldOps({
     upserts: [moved],
     deletes: [],
-    bases: [base, { ...base, id: 'tf-other' }, { ...base, x: 'junk' }, { id: 'bad id!' }],
+    bases: [base, { ...base, id: 'tf-other' }, { ...base, x: 'junk' }, { id: 'bad id!' }, { ...base, id: 'tf-gone' }],
   })
   assert.deepEqual(ops.bases.map((item) => item.id), ['tf-1'])
+  const withDelete = famd.parseNoteTextFieldOps({ upserts: [], deletes: [{ id: 'tf-gone', deletedAt: 5 }], bases: [{ ...base, id: 'tf-gone' }, base] })
+  assert.deepEqual(withDelete.bases.map((item) => item.id), ['tf-gone'], 'a deleted box keeps its base too')
   assert.equal('bases' in famd.parseNoteTextFieldOps({ upserts: [moved], deletes: [] }), false, 'no bases: the ops look as before')
 })
 
@@ -166,6 +225,20 @@ for (const encoding of ['v1', 'v2']) {
       for (const win of [folder, typist]) {
         assert.deepEqual(win.live.map((field) => [field.id, field.text, field.y]), stored.map((field) => [field.id, field.text, field.y]), 'both windows show what is stored')
       }
+    })
+  }
+  for (const order of ['delete saved first', 'move saved first']) {
+    ok(`${encoding}: one window folds, the other deletes a box below (${order})`, () => {
+      const disk = makeDisk([base])
+      const folder = openWindow(disk)
+      const deleter = openWindow(disk)
+      folder.live = folder.live.map((field) => ({ ...field, y: 0.6, aspect: 1.6 }))
+      deleter.live = []
+      if (order === 'delete saved first') { deleter.flush(250); folder.flush(300) } else { folder.flush(300); deleter.flush(250) }
+      folder.refresh()
+      deleter.refresh()
+      assert.deepEqual(disk.boxes(), [], 'the box stays deleted on disk')
+      assert.deepEqual([folder.live, deleter.live], [[], []], 'and in both windows')
     })
   }
 }

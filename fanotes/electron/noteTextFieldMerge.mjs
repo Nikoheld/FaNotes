@@ -80,6 +80,12 @@ const NOTE_TEXT_FIELD_PARTS = [
 ]
 
 /**
+ * Same text and style: whatever differs between the two copies (if anything) is only the place. A box changed only
+ * that way (a section edit moved it) never keeps a box alive that the other side deleted.
+ */
+const sameNoteTextFieldWords = (left, right) => NOTE_TEXT_FIELD_PARTS.every((part, index) => index === 0 || part.same(left, right))
+
+/**
  * Three-way merge of one box both sides changed since `base`, part by part (see NOTE_TEXT_FIELD_PARTS). A part only
  * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`). The
  * result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
@@ -124,8 +130,8 @@ export const persistableNoteTextFields = (local, base) => {
  * What this window changed relative to the disk state it last saw (`base`).
  * Only changed boxes are sent: an untouched stale copy must never overwrite
  * an edit another window made in the meantime. `bases` holds the copy each
- * changed box was edited from, so the receiver can tell which parts of it
- * this window changed (a section move changes only the place, not the text).
+ * changed or deleted box was edited from, so the receiver can tell which
+ * parts of it this window changed (a section move changes only the place).
  */
 export const diffNoteTextFields = (base, local, now) => {
   const baseById = byId(base)
@@ -145,6 +151,7 @@ export const diffNoteTextFields = (base, local, now) => {
   for (const before of base ?? []) {
     if (localIds.has(before.id)) continue
     deletes.push({ id: before.id, deletedAt: Math.max(now, stampOf(before) + 1) })
+    bases.push(before)
   }
   return bases.length ? { upserts, deletes, bases } : { upserts, deletes }
 }
@@ -157,8 +164,10 @@ export const diffNoteTextFields = (base, local, now) => {
  * millisecond the box stays. When the window sent the copy it edited from
  * (`ops.bases`) and the disk changed that box too, both edits are kept part by
  * part (combineNoteTextFields): a section move in one window and typing in
- * another both survive, whichever is newer. Ops without a base (older builds,
- * a new box) keep the whole-box rule.
+ * another both survive, whichever is newer. A delete and a change of only
+ * the place (against its base) never bring a box back or keep it: the delete
+ * stands, whichever is newer. Ops without a base (older builds, a new box)
+ * keep the whole-box rule.
  *
  * @returns {{ fields: object[], tombstones: object[] }}
  */
@@ -180,6 +189,8 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
       dead.delete(raw.id)
       continue
     }
+    // Deleted on disk (tombstone, or one that expired) while this window only moved the box: the delete stands.
+    if (!existing && before && sameNoteTextFieldWords(before, raw)) continue
     if (existing && seen(stampOf(existing)) > updatedAt) continue
     const deletedAt = dead.get(raw.id)
     if (deletedAt !== undefined && updatedAt < seen(deletedAt)) continue
@@ -189,7 +200,9 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
   for (const gone of ops?.deletes ?? []) {
     const deletedAt = seen(gone.deletedAt || now)
     const existing = fields.get(gone.id)
-    if (existing && seen(stampOf(existing)) >= deletedAt) continue
+    const before = bases.get(gone.id)
+    // A newer edit on disk keeps the box, unless that edit only moved it (a section edit elsewhere).
+    if (existing && seen(stampOf(existing)) >= deletedAt && !(before && sameNoteTextFieldWords(before, existing))) continue
     fields.delete(gone.id)
     dead.set(gone.id, Math.max(deletedAt, dead.get(gone.id) ?? 0))
   }
@@ -228,7 +241,8 @@ export const mergeNoteTextFields = (base, local, remote) => {
     const before = baseById.get(box.id)
     const stored = remoteById.get(box.id)
     if (!stored) {
-      if (before && sameNoteTextFieldContent(box, before)) continue
+      // Deleted elsewhere: it stays gone unless its text or style was edited here (a move alone does not keep it).
+      if (before && sameNoteTextFieldWords(box, before)) continue
       merged.push(box)
       continue
     }
@@ -237,7 +251,8 @@ export const mergeNoteTextFields = (base, local, remote) => {
   for (const stored of remote) {
     if (seen.has(stored.id)) continue
     const before = baseById.get(stored.id)
-    if (before && sameNoteTextFieldContent(stored, before)) continue
+    // Deleted here: it stays gone unless its text or style was edited elsewhere (a move alone does not keep it).
+    if (before && sameNoteTextFieldWords(stored, before)) continue
     merged.push(stored)
   }
   return merged.slice(0, NOTE_TEXT_FIELD_LIMIT)

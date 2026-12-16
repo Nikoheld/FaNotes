@@ -231,4 +231,53 @@ class NoteTextFieldMergeTest {
         val tie = mergeNoteTextFields(listOf(base), listOf(typed.copy(text = "here")), listOf(typed.copy(text = "there"))).single()
         assertEquals("here", tie.text, "a tie stays local")
     }
+
+    @Test
+    fun aDeleteAndAMoveOfTheSameBoxLeaveItDeletedWhicheverIsNewer() {
+        // Disk: a tombstone at 250; this side only moved the box (stamp 300): it does not come back.
+        val moveOps = diffNoteTextFields(listOf(base), listOf(moved.copy(updatedAt = 100)), 300)
+        val afterTomb = applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), moveOps, 1000)
+        assertTrue(afterTomb.fields.isEmpty(), "a move stamped after the delete does not bring the box back")
+        assertEquals(listOf(NoteTextFieldTombstone("tf-1", 250)), afterTomb.tombstones)
+        assertTrue(applyNoteTextFieldOps(emptyList(), emptyList(), moveOps, 1000).fields.isEmpty(), "nor after its tombstone expired")
+
+        // Disk: the moved box (at 300 or 200); this side deleted it at 250: it goes either way.
+        val deleteOps = diffNoteTextFields(listOf(base), emptyList(), 250)
+        assertEquals(listOf("tf-1"), deleteOps.bases.map { it.id }, "a delete carries the copy it deleted")
+        for (stored in listOf(moved, moved.copy(updatedAt = 200))) {
+            val result = applyNoteTextFieldOps(listOf(stored), emptyList(), deleteOps, 1000)
+            assertTrue(result.fields.isEmpty(), "move at ${stored.updatedAt}, delete at 250")
+        }
+
+        // Typing still goes by time against a delete.
+        val lateTyping = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), 300)
+        assertEquals("typed on B", applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), lateTyping, 1000).fields.single().text)
+        val earlyTyping = diffNoteTextFields(listOf(base), listOf(typed.copy(updatedAt = 100)), 200)
+        assertTrue(applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), earlyTyping, 1000).fields.isEmpty())
+        assertEquals("typed on B", applyNoteTextFieldOps(listOf(typed.copy(updatedAt = 300)), emptyList(), deleteOps, 1000).fields.single().text, "a delete older than stored typing keeps the box")
+
+        // The window-side merge, both ways.
+        assertTrue(mergeNoteTextFields(listOf(base), listOf(moved), emptyList()).isEmpty(), "moved here, deleted elsewhere")
+        assertTrue(mergeNoteTextFields(listOf(base), emptyList(), listOf(moved)).isEmpty(), "deleted here, moved elsewhere")
+        assertEquals("typed on B", mergeNoteTextFields(listOf(base), listOf(typed), emptyList()).single().text)
+        assertEquals("typed on B", mergeNoteTextFields(listOf(base), emptyList(), listOf(typed)).single().text)
+        // The save path over a disk where the box was deleted.
+        assertTrue(noteTextFieldsForSave(listOf(base), listOf(moved), emptyList(), emptyList(), listOf(NoteTextFieldTombstone("tf-1", 250)), 1000).fields.isEmpty())
+    }
+
+    @Test
+    fun aStaleBaseStillKeepsEachPartWithTheSideThatChangedItAndSignedZeroIsNoMove() {
+        val disk = base.copy(text = "typed on B", y = 0.7, aspect = 1.5, updatedAt = 250)
+        val ops = diffNoteTextFields(listOf(base), listOf(moved.copy(updatedAt = 100)), 300)
+        val result = applyNoteTextFieldOps(listOf(disk), emptyList(), ops, 1000).fields.single()
+        assertEquals("typed on B", result.text)
+        assertEquals(listOf(0.6, 1.6), listOf(result.y, result.aspect))
+        val diskNewer = applyNoteTextFieldOps(listOf(disk.copy(updatedAt = 400)), emptyList(), ops, 1000).fields.single()
+        assertEquals(listOf<Any?>("typed on B", 0.7, 1.5), listOf(diskNewer.text, diskNewer.y, diskNewer.aspect))
+
+        // -0.0 and 0.0 are the same place (as on the desktop): a box only typed into keeps its place.
+        val atZero = base.copy(x = 0.0, y = 0.0)
+        val merged = combineNoteTextFields(atZero, atZero.copy(x = -0.0, text = "neu", updatedAt = 200), atZero.copy(y = 0.4, updatedAt = 150))
+        assertEquals(listOf<Any?>("neu", 0.4), listOf(merged.text, merged.y), "a signed zero is no move, so the other side's move stays")
+    }
 }
