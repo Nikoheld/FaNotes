@@ -2959,29 +2959,38 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
             }
             schulnetzLog.info("tam password login finished caller=$caller sent=$sent outcome=${outcome.name.lowercase()}")
+            return SilentAttempt(settleTamPasswordAnswer(outcome, sent, unclear, state, now))
+        }
+
+        /**
+         * The bookkeeping after a saved-password sign-in ended with [outcome] ([sent]: the form went out): a refused
+         * password is deleted and the user asked; a captcha or code after a sent password, or the unclear tries reaching
+         * their limit, stop the tries until the user signs in.
+         */
+        internal fun settleTamPasswordAnswer(outcome: TamPasswordOutcome, sent: Boolean, unclear: Int, state: SilentSignInState = silentState(), now: Long = System.currentTimeMillis()): SilentOutcome {
             return when (outcome) {
                 TamPasswordOutcome.SIGNED_IN -> {
                     runCatching { SchoolCookies.manager(slot).flush() }
                     prefs.edit().putString("tam-signed-in-at", isoNow()).remove(TAM_PASSWORD_UNCLEAR_PREF).apply()
                     signedOut = false
                     saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
-                    SilentAttempt(SilentOutcome.SIGNED_IN)
+                    SilentOutcome.SIGNED_IN
                 }
                 TamPasswordOutcome.REJECTED -> {
                     // A wrong or changed password is never sent again; the next visible sign-in can keep the new one.
                     forgetTamPassword("refused")
                     markLoginRequired()
-                    SilentAttempt(SilentOutcome.FAILED)
+                    SilentOutcome.FAILED
                 }
                 TamPasswordOutcome.INTERACTIVE -> {
                     // After a sent password a captcha or code may mean it was wrong: not sent again until the user signs in.
                     if (sent) prefs.edit().putInt(TAM_PASSWORD_UNCLEAR_PREF, ch.fasrv.fanotes.schulnetz.TAM_PASSWORD_UNCLEAR_MAX).apply()
                     markLoginRequired()
-                    SilentAttempt(SilentOutcome.INTERACTIVE)
+                    SilentOutcome.INTERACTIVE
                 }
                 TamPasswordOutcome.UNSETTLED, TamPasswordOutcome.FAILED -> {
                     if (sent) prefs.edit().putInt(TAM_PASSWORD_UNCLEAR_PREF, unclear + 1).apply()
-                    SilentAttempt(if (outcome == TamPasswordOutcome.UNSETTLED) SilentOutcome.UNSETTLED else SilentOutcome.FAILED)
+                    if (outcome == TamPasswordOutcome.UNSETTLED) SilentOutcome.UNSETTLED else SilentOutcome.FAILED
                 }
             }
         }
@@ -3342,7 +3351,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** After the FaNotes account was deleted on the server, its school data there is gone too: drop the local copy. */
-        fun forgetSchoolOfDeletedAccount() = clearSchoolCache()
+        fun forgetSchoolOfDeletedAccount() {
+            if (tamPasswordSaved()) forgetTamPassword("account-deleted")
+            clearSchoolCache()
+        }
 
         fun schoolDisconnected(): Boolean = prefs.getBoolean("school-disconnected", false)
 

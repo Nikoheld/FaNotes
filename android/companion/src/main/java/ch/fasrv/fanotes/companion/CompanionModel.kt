@@ -1200,8 +1200,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val provider = SchulnetzLoginBridge.provider
         val loginMethod = SchulnetzLoginBridge.loginMethod
         val loginHosts = SchulnetzLoginBridge.loginHosts
-        val credential = SchulnetzLoginBridge.tamCredential
-        SchulnetzLoginBridge.tamCredential = null
+        val credential = SchulnetzLoginBridge.takeTamCredential()
         SchulnetzLoginBridge.loginMethod = ""
         SchulnetzLoginBridge.loginHosts = emptyList()
         SchulnetzLoginBridge.landingHtml = ""
