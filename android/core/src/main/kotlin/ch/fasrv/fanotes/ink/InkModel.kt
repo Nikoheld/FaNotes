@@ -642,17 +642,30 @@ fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk 
     if (grown.padX == 0.0 && grown.padY == 0.0 && grown.width == width && grown.height == height) {
         return GrownInk(document, 0.0, 0.0)
     }
-    val remapped = document.copy(
-        sourceWidth = grown.width,
-        sourceHeight = grown.height,
-        originX = document.originX + grown.padX.coerceAtLeast(0.0),
-        originY = document.originY + grown.padY.coerceAtLeast(0.0),
-        // Every stroke is read through the grow; no point is rewritten (see InkStroke.frames).
-        strokes = reframeAll(document.strokes, FrameOp(width, grown.width, grown.padX, height, grown.height, grown.padY)),
-    )
-    return GrownInk(keepHiddenSectionInkOnPage(remapSectionBands(remapped, height, grown.height, grown.padY), grown.padX), grown.padX, grown.padY)
+    return GrownInk(growInkPage(document, grown.width, grown.height, grown.padX, grown.padY), grown.padX, grown.padY)
 }
 
+/**
+ * The page grown to [nextWidth] x [nextHeight] sheet px with [padX] / [padY] px of paper put in at the left / top,
+ * as the desktop's page grow does it: ink, section headers and band edges stay on their paper pixel, and the ink
+ * of folded sections moves with a left pad.
+ */
+internal fun growInkPage(document: InkDocument, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double): InkDocument {
+    val width = document.sourceWidth
+    val height = document.sourceHeight
+    val remapped = document.copy(
+        sourceWidth = nextWidth,
+        sourceHeight = nextHeight,
+        originX = document.originX + padX.coerceAtLeast(0.0),
+        originY = document.originY + padY.coerceAtLeast(0.0),
+        // Every stroke is read through the grow; no point is rewritten (see InkStroke.frames).
+        strokes = reframeAll(document.strokes, FrameOp(width, nextWidth, padX, height, nextHeight, padY)),
+    )
+    val bands = remapSectionBands(remapped, height, nextHeight, padY)
+    return remapSectionEdgesX(keepHiddenSectionInkOnPage(bands, padX), width, nextWidth, padX)
+}
+
+/** Section headers are y fractions of the sheet: a grow moves them like ink. Every other section field is kept. */
 private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHeight: Double, padY: Double): InkDocument {
     val sections = sectionsOf(document)
     if (sections.isEmpty()) return document
@@ -662,6 +675,13 @@ private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHei
             bodyTop = keepMarkOnPage(section.bodyTop, prevHeight, nextHeight, padY),
         )
     })
+}
+
+/** The band edges are x fractions of the sheet: a left pad or a wider sheet remaps them like ink (desktop `setPageExtent`). */
+private fun remapSectionEdgesX(document: InkDocument, prevWidth: Double, nextWidth: Double, padX: Double): InkDocument {
+    val pad = if (padX.isFinite()) max(0.0, padX) else 0.0
+    if (kotlin.math.abs(nextWidth - prevWidth) < STAY_PUT_PAD_EPSILON && pad == 0.0) return document
+    return keepSectionEdgesOnPage(document, prevWidth, nextWidth, pad)
 }
 
 /**
@@ -682,7 +702,7 @@ fun extendPage(document: InkDocument, targetWidth: Double, targetHeight: Double)
         document.sourceHeight,
         height,
         0.0,
-    )
+    ).let { remapSectionEdgesX(it, document.sourceWidth, width, 0.0) }
 }
 
 /** [strokes] read through one more page grow [op]; shares every point. */

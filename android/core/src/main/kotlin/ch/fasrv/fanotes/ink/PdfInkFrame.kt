@@ -214,7 +214,8 @@ fun moveLegacyTabletPdfInk(document: InkDocument, pages: List<PdfRenderedPage>, 
     }
     val moved = document.copy(sourceWidth = width, sourceHeight = height, strokes = strokes)
     val sections = sectionsOf(document).mapIndexed { index, section ->
-        section.copy(top = sheet(sectionSpots[index].first).second, bodyTop = sheet(sectionSpots[index].second).second)
+        movedBandEdges(section) { x -> bandX(x, section.top, oldWidth, oldHeight, old.take(count), width, target) }
+            .copy(top = sheet(sectionSpots[index].first).second, bodyTop = sheet(sectionSpots[index].second).second)
     }
     val withBands = if (sections.isEmpty()) moved else withSections(moved, sections)
     val extras = withBands.extras.deepCopy() as JsonValue.Obj
@@ -228,6 +229,36 @@ fun moveLegacyTabletPdfInk(document: InkDocument, pages: List<PdfRenderedPage>, 
         "at" to jsonString(now),
     ))
     return withBands.copy(extras = extras)
+}
+
+/**
+ * Where an x across the page at a header row lands on the other sheet: the same fraction of that page's width.
+ * Taken without the page's turn (a band runs across the sheet, not along the turned page), so the move and its
+ * revert map an edge back to where it was.
+ */
+private fun bandX(x: Double, y: Double, fromWidth: Double, fromHeight: Double, from: List<PdfInkPage>, toWidth: Double, to: List<PdfInkPage>): Double {
+    if (from.isEmpty() || to.isEmpty()) return x
+    val flat = List(from.size) { 0 }
+    val spot = sheetToPageSpot(x * fromWidth, y * fromHeight, from, flat, toFrame = false)
+    return pageSpotToSheet(spot, to, flat).first / toWidth
+}
+
+/**
+ * The band edges are x fractions of the sheet: when the sheet changes width they follow the paper like ink at the
+ * header's row ([map] takes an old x to the new one). An edge on the sheet's own edge stays there (a full-width band
+ * stays full width). Parked bands share the edges.
+ */
+private fun movedBandEdges(section: InkSection, map: (Double) -> Double): InkSection {
+    val right = clampSectionWidth(section.width)
+    val left = clampSectionLeft(section.left, right)
+    val nextLeft = if (left <= 0.0) 0.0 else map(left).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: left
+    val nextRight = if (right >= 1.0) 1.0 else map(right).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: right
+    val hidden = section.hidden
+    return section.copy(
+        left = nextLeft,
+        width = nextRight,
+        hidden = hidden?.copy(sections = hidden.sections.map { it.copy(left = nextLeft, width = nextRight) }),
+    )
 }
 
 /** Undoes [moveLegacyTabletPdfInk] on a note that still has the sheet it got then; null when it carries no record. */
@@ -250,7 +281,10 @@ fun revertLegacyTabletPdfMove(document: InkDocument, pages: List<PdfRenderedPage
     val strokes = document.strokes.map { stroke ->
         stroke.copy(points = stroke.points.map { point -> back(point.x, point.y).let { (x, y) -> point.copy(x = x, y = y) } })
     }
-    val sections = sectionsOf(document).map { it.copy(top = back(0.5, it.top).second, bodyTop = back(0.5, it.bodyTop).second) }
+    val sections = sectionsOf(document).map { section ->
+        movedBandEdges(section) { x -> bandX(x, section.top, document.sourceWidth, document.sourceHeight, current, oldWidth, old) }
+            .copy(top = back(0.5, section.top).second, bodyTop = back(0.5, section.bodyTop).second)
+    }
     val restored = document.copy(sourceWidth = oldWidth, sourceHeight = oldHeight, strokes = strokes)
     val withBands = if (sections.isEmpty()) restored else withSections(restored, sections)
     val extras = withBands.extras.deepCopy() as JsonValue.Obj

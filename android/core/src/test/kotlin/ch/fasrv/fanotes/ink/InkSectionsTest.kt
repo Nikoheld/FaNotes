@@ -103,7 +103,10 @@ class InkSectionsInsertGeometryTest {
         assertEquals(0.7 * first.sourceHeight, sections[1].top * newH, 1e-6)
         // A header below the tap moves down by exactly the grow.
         val third = insertSection(second, 0.1)
-        val growth = third.sourceHeight - second.sourceHeight
+        // Everything below moves by the planned grow (header plus the room that keeps the new body 144 px); the
+        // page itself grows by that amount rounded to whole px, as on the desktop.
+        val growth = SECTION_HEADER_PX + maxOf(0.0, SECTION_MIN_BODY_PX - (sections[0].top - 0.1) * second.sourceHeight)
+        assertEquals(Math.round(second.sourceHeight + growth).toDouble(), third.sourceHeight, 1e-9)
         val after = sectionsOf(third)
         assertEquals(sections[0].top * second.sourceHeight + growth, after[1].top * third.sourceHeight, 1e-6)
         assertEquals(sections[1].top * second.sourceHeight + growth, after[2].top * third.sourceHeight, 1e-6)
@@ -233,10 +236,9 @@ class InkSectionsCorruptInkTest {
         assertEquals(setOf("p1"), folded.hidden)
         assertTrue("p1" !in folded.moves)
         assertEquals(setOf("p1"), hiddenSectionPictureIds(folded.document))
-        val places = sectionsOf(folded.document).first { it.id == "a" }.hidden!!.extra!!.array("pictures")!!.items
-        val place = places.single() as ch.fasrv.fanotes.json.JsonValue.Obj
-        assertEquals("p1", place.string("id"))
-        assertEquals((600.0 - 312.0) / 888.0, place.double("y")!!, 1e-9)
+        val place = sectionsOf(folded.document).first { it.id == "a" }.hidden!!.pictures.single()
+        assertEquals("p1", place.id)
+        assertEquals((600.0 - 312.0) / 888.0, place.y, 1e-9)
         assertTrue(folded.document.strokes.none { it.color.startsWith("sheet-picture") })
         assertEquals(0, folded.document.strokes.size)
         assertTrue(folded.document.extras["sections"]!!.stringify().contains("\"pictures\""))
@@ -286,7 +288,9 @@ class InkSectionsCorruptInkTest {
         // Body top 0.13 of 1512 = 196.56 px; hidden y 0.25 of 888 px = 222 px below it, on the regrown sheet of 2400 px.
         assertEquals((0.13 * 1512.0 + 0.25 * 888.0) / 900.0, unfolded.moves.getValue("p1"), 1e-9)
         assertTrue(unfolded.hidden.isEmpty())
-        assertTrue(!unfolded.document.extras["sections"]!!.stringify().contains("pictures"))
+        // The readable place is used up; the entry no client reads stays in the file (on the open section).
+        val saved = unfolded.document.extras["sections"]!!.stringify()
+        assertTrue("\"p1\"" !in saved && "\"bad id\"" in saved, saved)
     }
 
     @Test
@@ -310,5 +314,201 @@ class InkSectionsCorruptInkTest {
         assertEquals(plain.sourceHeight, edit.document.sourceHeight, 1e-9)
         assertEquals(plain.strokes.size, edit.document.strokes.size)
         assertTrue(edit.moves.isEmpty() && edit.hidden.isEmpty())
+    }
+}
+
+/** Desktop section fields (title, edges, subsections, fields from newer clients) survive every Android save path. */
+class InkSectionsDesktopFieldsTest {
+    private val desktopSections = """[""" +
+        """{"id":"a","top":0.1,"bodyTop":0.13,"collapsed":false,"left":0.1,"width":0.8,"title":"Kapitel 1","hidden":null,"futureField":{"kept":[1,"x"]}},""" +
+        """{"id":"a1","top":0.2,"bodyTop":0.22,"collapsed":false,"parentId":"a","left":0.1,"width":0.8,"title":"Teil","hidden":null,"futureSub":true},""" +
+        """{"id":"b","top":0.5,"bodyTop":0.53,"collapsed":true,"left":0.1,"width":0.8,"title":"Zu","hidden":{"widthPx":900,"heightPx":300,"strokes":[],""" +
+        """"sections":[{"id":"b1","top":0.2,"bodyTop":0.3,"collapsed":false,"parentId":"b","left":0.1,"width":0.8,"title":"Geparkt","hidden":null,"futureParked":1}],""" +
+        """"pictures":[{"id":"w1","y":0.5}],"futureBox":"box"}}""" +
+        """]"""
+
+    private fun document(): InkDocument {
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 2000.0)
+        val extras = base.extras.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj
+        extras.put("sections", ch.fasrv.fanotes.json.parseJson(desktopSections))
+        return base.copy(extras = extras)
+    }
+
+    /** Every field of every stored section (parked ones too) except the edges a page change remaps. */
+    private fun fieldsOf(document: InkDocument, skip: Set<String> = setOf("top", "bodyTop")): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        fun walk(value: ch.fasrv.fanotes.json.JsonValue?) {
+            val items = (value as? ch.fasrv.fanotes.json.JsonValue.Arr)?.items ?: return
+            for (item in items) {
+                val obj = item as ch.fasrv.fanotes.json.JsonValue.Obj
+                val id = obj.string("id")!!
+                for ((key, field) in obj.fields) {
+                    if (key in skip) continue
+                    if (key == "hidden" && field is ch.fasrv.fanotes.json.JsonValue.Obj) {
+                        for ((boxKey, boxField) in field.fields) if (boxKey != "sections") out["$id.hidden.$boxKey"] = boxField.stringify()
+                        walk(field["sections"])
+                    } else {
+                        out["$id.$key"] = field.stringify()
+                    }
+                }
+            }
+        }
+        walk(document.extras["sections"])
+        return out
+    }
+
+    /** The whole note written and read back, as a save and the next open do. */
+    private fun saved(document: InkDocument): InkDocument =
+        parseInkDocument(parseJson(document.toJson().stringify()) as ch.fasrv.fanotes.json.JsonValue.Obj, "Seite", "dots", "2026-01-01T00:00:00.000Z")
+
+    private fun parseJson(text: String) = ch.fasrv.fanotes.json.parseJson(text)
+
+    @Test
+    fun aSheetGrowOnAndroidKeepsTitlesEdgesSubsectionsAndUnknownFields() {
+        val before = document()
+        val grown = growDocument(before, 450.0, before.sourceHeight - 10.0)
+        assertTrue(grown.document.sourceHeight > before.sourceHeight)
+        val after = saved(grown.document)
+        assertEquals(fieldsOf(before), fieldsOf(after))
+        val sections = sectionsOf(after)
+        assertEquals(listOf("a", "a1", "b"), sections.map { it.id })
+        assertEquals("a", sections[1].parentId)
+        assertEquals("Kapitel 1", sections[0].title)
+        assertEquals(0.1, sections[0].left, 1e-12)
+        assertEquals(0.8, sections[0].width, 1e-12)
+        assertEquals("b", sections[2].hidden!!.sections.single().parentId)
+        assertEquals(0.1 * before.sourceHeight, sections[0].top * after.sourceHeight, 1e-6)
+    }
+
+    @Test
+    fun aLeftPadMovesTheBandEdgesWithThePaper() {
+        val before = document()
+        val grown = growDocument(before, 5.0, 1000.0)
+        assertTrue(grown.padX > 0.0)
+        val width = grown.document.sourceWidth
+        val section = sectionsOf(grown.document).first()
+        assertEquals((0.1 * 900.0 + grown.padX) / width, section.left, 1e-12)
+        assertEquals((0.8 * 900.0 + grown.padX) / width, section.width, 1e-12)
+        // Parked bands share the edges.
+        assertEquals(section.left, sectionsOf(grown.document)[2].hidden!!.sections.single().left, 1e-12)
+        val keep = fieldsOf(before, setOf("top", "bodyTop", "left", "width")).filterKeys { !it.startsWith("b.hidden.") }
+        assertEquals(keep, fieldsOf(saved(grown.document), setOf("top", "bodyTop", "left", "width")).filterKeys { !it.startsWith("b.hidden.") })
+    }
+
+    @Test
+    fun otherSavePathsKeepEveryField() {
+        val before = document()
+        val expected = fieldsOf(before)
+        // A plain re-save, a right/bottom extend, an edit of another band, and the hidden-ink pad.
+        assertEquals(expected, fieldsOf(saved(withSections(before, sectionsOf(before)))))
+        assertEquals(expected, fieldsOf(saved(extendPage(before, 900.0, 2600.0))))
+        val inserted = insertSectionWithPictures(before, 0.9, emptyList(), "c")
+        assertEquals(expected, fieldsOf(saved(inserted.document)).filterKeys { !it.startsWith("c.") })
+        val retitled = setSectionTitle(before, "a1", "Neu").document
+        assertEquals(expected + ("a1.title" to "\"Neu\""), fieldsOf(saved(retitled)))
+        val padded = keepHiddenSectionInkOnPage(before, 120.0)
+        assertEquals(expected - "b.hidden.widthPx", fieldsOf(saved(padded)) - "b.hidden.widthPx")
+        // Folding the open band keeps its own fields; unfolding the folded one brings its parked band back intact.
+        val folded = toggleSection(before, "a")
+        assertEquals("{\"kept\":[1,\"x\"]}", fieldsOf(saved(folded))["a.futureField"])
+        val unfolded = saved(toggleSection(before, "b"))
+        assertEquals("1", fieldsOf(unfolded)["b1.futureParked"])
+        assertEquals("\"Geparkt\"", fieldsOf(unfolded)["b1.title"])
+        assertEquals("b", sectionsOf(unfolded).first { it.id == "b1" }.parentId)
+    }
+
+    @Test
+    fun aStoredSubsectionWithoutItsSectionStaysInTheFile() {
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z")
+        val extras = base.extras.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj
+        extras.put("sections", parseJson("""[{"id":"o","top":0.2,"bodyTop":0.25,"collapsed":false,"parentId":"gone","hidden":null}]"""))
+        val document = base.copy(extras = extras)
+        assertTrue(sectionsOf(document).isEmpty())
+        val next = insertSection(document, 0.6)
+        val text = next.extras["sections"]!!.stringify()
+        assertTrue("\"parentId\":\"gone\"" in text, text)
+        assertEquals(1, sectionsOf(next).size)
+    }
+}
+
+class InkSectionsGeometryTest {
+    // Sheet 900 x 2000 px; section "a" header 200-272 px, band from 90 to 720 px; "b" header at 1000 px.
+    private fun document(): InkDocument {
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 2000.0)
+        val title = InkStroke(listOf(StrokePoint(0.5, 230.0 / 2000.0, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.6, 300.0 / 2000.0, 0.0, 0.5, 0.0, 0.0, "pen")), 3.0, false, "#202333")
+        val body = InkStroke(listOf(StrokePoint(0.5, 400.0 / 2000.0, 0.0, 0.5, 0.0, 0.0, "pen")), 3.0, false, "#202333")
+        return withSections(
+            base.copy(strokes = listOf(title, body)),
+            listOf(
+                InkSection("a", 0.1, 0.136, left = 0.1, width = 0.8),
+                InkSection("b", 0.5, 0.536, left = 0.1, width = 0.8),
+            ),
+        )
+    }
+
+    private fun at(document: InkDocument, xPx: Double, yPx: Double, slop: Double = 0.0) = sectionHitAt(document, xPx / 900.0, yPx / 2000.0, slop)
+
+    @Test
+    fun controlsSitWhereTheDesktopDrawsThem() {
+        val doc = document()
+        // Fold arrow: 30 px box 14 px in from the band's left edge (90 px), centred in the header (236 px).
+        assertEquals(SectionHit("a", SectionHitPart.TOGGLE), at(doc, 90.0 + 14.0 + 15.0, 236.0))
+        assertEquals(SectionHit("a", SectionHitPart.MOVE), at(doc, 90.0 + 48.0 + 11.0, 236.0))
+        assertEquals(SectionHit("a", SectionHitPart.REMOVE), at(doc, 720.0 - 14.0 - 11.0, 236.0))
+        assertEquals(SectionHit("a", SectionHitPart.TITLE), at(doc, 400.0, 236.0))
+        assertEquals(SectionHit("a", SectionHitPart.HEADER), at(doc, 400.0, 203.0))
+        // Width grips reach 6 px outside the band and 8 px into it.
+        assertEquals(SectionHit("a", SectionHitPart.LEFT_EDGE), at(doc, 85.0, 210.0))
+        assertEquals(SectionHit("a", SectionHitPart.RIGHT_EDGE), at(doc, 725.0, 210.0))
+        assertEquals(null, at(doc, 728.0, 210.0))
+        // Height bar: 96 x 16 centred on the band, bottom on b's header top (1000 px).
+        assertEquals(SectionHit("a", SectionHitPart.HEIGHT_BAR), at(doc, 405.0, 990.0))
+        assertEquals(SectionHit("a", SectionHitPart.BODY), at(doc, 405.0, 980.0))
+        assertEquals(SectionHit("a", SectionHitPart.HEIGHT_BAR), at(doc, 405.0, 980.0, slop = 8.0))
+        // The last band has no bar; the body reaches the page end. Above the first header there is nothing.
+        assertEquals(null, sectionGeometry(doc)[1].heightBar)
+        assertEquals(SectionHit("b", SectionHitPart.BODY), at(doc, 50.0, 1900.0))
+        assertEquals(null, at(doc, 400.0, 100.0))
+    }
+
+    @Test
+    fun aTouchFindsTheFoldArrowInAGrownBoxWithoutTheGripsInTheWay() {
+        val bands = sectionGeometry(document())
+        fun at(xPx: Double, yPx: Double, slopPx: Double = 0.0) = sectionToggleAt(bands, xPx / 900.0, yPx / 2000.0, slopPx / 900.0, slopPx / 2000.0)
+        // The desktop box is 104-134 x 221-251 px.
+        assertEquals("a", at(119.0, 236.0))
+        assertEquals(null, at(95.0, 236.0))
+        // Grown (for example to 48 dp on screen while zoomed out) it reaches over the left grip.
+        assertEquals("a", at(95.0, 236.0, slopPx = 20.0))
+        assertEquals("a", at(119.0, 265.0, slopPx = 20.0))
+        assertEquals(null, at(119.0, 300.0, slopPx = 20.0))
+        // Two grown boxes overlapping: the nearer arrow wins.
+        assertEquals("b", at(119.0, 1000.0, slopPx = 1000.0))
+        assertEquals("a", at(119.0, 300.0, slopPx = 1000.0))
+    }
+
+    @Test
+    fun handwritingInTheHeaderIsTheTitle() {
+        val doc = document()
+        // The first stroke starts in a's header (230 px) and reaches into the body: it still counts, by its top.
+        assertEquals(listOf(0), sectionHeaderStrokeIndexes(doc, "a"))
+        assertTrue(sectionHasHandwrittenTitle(doc, "a"))
+        assertTrue(!sectionHasHandwrittenTitle(doc, "b"))
+        val infos = sectionInfos(doc)
+        assertEquals(listOf(true, false), infos.map { it.headerHasInk })
+        assertEquals(0.8, infos[0].right, 1e-12)
+        assertEquals(0, infos[0].hiddenStrokeCount)
+        val folded = toggleSection(doc, "a")
+        assertEquals(1, sectionInfos(folded).first { it.id == "a" }.hiddenStrokeCount)
+    }
+
+    @Test
+    fun subsectionsAreNotHeadingSlots() {
+        val doc = insertSubsection(document(), 600.0 / 2000.0)
+        val sub = sectionsOf(doc).single { it.parentId == "a" }
+        assertEquals(-1, topLevelSectionIndex(doc, sub.id))
+        assertEquals(1, topLevelSectionIndex(doc, "b"))
+        assertEquals(SUBSECTION_HEADER_PX, (sub.bodyTop - sub.top) * doc.sourceHeight, 1e-6)
+        assertEquals(0.1, sub.left, 1e-12)
     }
 }

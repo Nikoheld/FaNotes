@@ -1826,7 +1826,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun foldsForSections(markdown: String, document: ch.fasrv.fanotes.ink.InkDocument): Set<Int> {
-        val sorted = ch.fasrv.fanotes.ink.sectionsOf(document).sortedBy { it.top }
+        // Only a section folds a heading; a subsection is no markdown heading (desktop `topLevelSectionIndex`).
+        val sorted = ch.fasrv.fanotes.ink.topLevelSections(document)
         return sorted.mapIndexedNotNull { index, section ->
             if (!section.collapsed) null else ch.fasrv.fanotes.desk.headingLineForSection(markdown, index)
         }.toSet()
@@ -3005,7 +3006,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleInkSection(id: String) {
-        val index = ch.fasrv.fanotes.ink.sectionsOf(session.document).sortedBy { it.top }.indexOfFirst { it.id == id }
+        val index = ch.fasrv.fanotes.ink.topLevelSectionIndex(session.document, id)
         toggleSectionOf(session, id)
         val collapsed = ch.fasrv.fanotes.ink.sectionsOf(session.document).find { it.id == id }?.collapsed == true
         val line = if (index >= 0) ch.fasrv.fanotes.desk.headingLineForSection(markdown.value, index) else null
@@ -3050,7 +3051,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         foldedHeadings.value = foldedHeadings.value - line
         val index = ch.fasrv.fanotes.desk.sectionIndexForHeading(markdown.value, line)
         if (index < 0) return
-        val section = ch.fasrv.fanotes.ink.sectionsOf(session.document).sortedBy { it.top }.getOrNull(index) ?: return
+        val section = ch.fasrv.fanotes.ink.topLevelSections(session.document).getOrNull(index) ?: return
         if (!section.collapsed) return
         toggleSectionOf(session, section.id)
         noteChanged()
@@ -6064,8 +6065,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleSplitSection(id: String) {
-        val sorted = ch.fasrv.fanotes.ink.sectionsOf(splitSession.document).sortedBy { it.top }
-        val index = sorted.indexOfFirst { it.id == id }
+        val index = ch.fasrv.fanotes.ink.topLevelSectionIndex(splitSession.document, id)
         toggleSectionOf(splitSession, id)
         val collapsed = ch.fasrv.fanotes.ink.sectionsOf(splitSession.document).find { it.id == id }?.collapsed == true
         val line = if (index >= 0) ch.fasrv.fanotes.desk.headingLineForSection(splitMarkdown.value, index) else null
@@ -6101,7 +6101,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncHeadingSection(target: ch.fasrv.fanotes.ink.InkSession, markdown: String, line: Int, collapse: Boolean) {
         val index = ch.fasrv.fanotes.desk.sectionIndexForHeading(markdown, line)
         if (index < 0) return
-        val section = ch.fasrv.fanotes.ink.sectionsOf(target.document).sortedBy { it.top }.getOrNull(index) ?: return
+        val section = ch.fasrv.fanotes.ink.topLevelSections(target.document).getOrNull(index) ?: return
         if (section.collapsed == collapse) return
         toggleSectionOf(target, section.id)
     }
