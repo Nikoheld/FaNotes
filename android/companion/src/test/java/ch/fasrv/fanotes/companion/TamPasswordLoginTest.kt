@@ -48,8 +48,26 @@ class TamPasswordLoginTest {
         assertFalse(tamCaptureAccepted("https://intranet.tam.ch/tbz", "demo.student", ""))
     }
 
+    @Test fun onlyTheMainFrameOfTheTamOriginMayHandOverAPassword() {
+        val page = "https://intranet.tam.ch/tbz"
+        assertTrue(tamCaptureAccepted(page, "demo.student", "secret", mainFrame = true, origin = TAM_ORIGIN))
+        assertFalse("a frame inside the page", tamCaptureAccepted(page, "demo.student", "secret", mainFrame = false, origin = TAM_ORIGIN))
+        assertFalse("another origin", tamCaptureAccepted(page, "demo.student", "secret", mainFrame = true, origin = "https://widgets.example.ch"))
+        assertFalse(tamCaptureAccepted(page, "demo.student", "secret", mainFrame = true, origin = null))
+    }
+
+    @Test fun aCaptureMessageIsReadStrictly() {
+        assertEquals("demo.student" to "se\"cret", tamCaptureMessage("{\"u\":\"demo.student\",\"p\":\"se\\\"cret\"}"))
+        assertEquals(null, tamCaptureMessage(null))
+        assertEquals(null, tamCaptureMessage(""))
+        assertEquals(null, tamCaptureMessage("not json"))
+        assertEquals(null, tamCaptureMessage("{\"u\":\"demo\"}"))
+        assertEquals(null, tamCaptureMessage("{\"u\":1,\"p\":\"x\"}"))
+        assertEquals(null, tamCaptureMessage("{\"u\":\"a\",\"p\":\"" + "x".repeat(9_000) + "\"}"))
+    }
+
     @Test fun theCaptureScriptOnlyReadsThePasswordForm() {
-        assertTrue(TAM_CAPTURE_JS.contains("window.$TAM_CAPTURE_BRIDGE.offer("))
+        assertTrue(TAM_CAPTURE_JS.contains("window.$TAM_CAPTURE_BRIDGE.postMessage(JSON.stringify("))
         assertTrue(TAM_CAPTURE_JS.contains("input[name=\"loginpassword\"]"))
         // It never sends, fetches or changes anything itself.
         for (word in listOf("fetch(", "XMLHttpRequest", ".value =", "location.href =", "localStorage")) assertFalse(word, TAM_CAPTURE_JS.contains(word))

@@ -45,6 +45,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.schulnetz.*
@@ -137,6 +138,8 @@ class SchulnetzLoginActivity : ComponentActivity() {
         enableEdgeToEdge()
         base = intent.getStringExtra(EXTRA_BASE).orEmpty()
         val schoolHost = intent.getStringExtra(EXTRA_HOST).orEmpty()
+        // A password an earlier sign-in handed over and nobody took is dropped now.
+        SchulnetzLoginBridge.takeTamCredential()
         if (base.isBlank() || schoolHost.isBlank()) { finish(); return }
         host = hostOverride?.invoke(this) ?: GraphLoginHost((application as CompanionApplication).graph)
         viewOnly = intent.getBooleanExtra(EXTRA_VIEW, false)
@@ -236,8 +239,17 @@ class SchulnetzLoginActivity : ComponentActivity() {
         prepareWebView(web, slot)
         applyMode(web)
         web.webViewClient = LoginClient()
-        // TAM only: the password form hands what the user typed to Kanti+, which asks before keeping it.
-        if (tam && !viewOnly) web.addJavascriptInterface(TamCapture(), TAM_CAPTURE_BRIDGE)
+        // TAM only: the password form hands what the user typed to Kanti+, which asks before keeping it. The listener
+        // exists only in frames of https://intranet.tam.ch, and only the main frame's messages count.
+        if (tam && !viewOnly && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(web, TAM_CAPTURE_BRIDGE, setOf(TAM_ORIGIN)) { view, message, origin, mainFrame, _ ->
+                    if (view !== webView || isDestroyed || signedIn) return@addWebMessageListener
+                    val typed = tamCaptureMessage(message.data) ?: return@addWebMessageListener
+                    if (tamCaptureAccepted(view.url, typed.first, typed.second, mainFrame, origin.toString().trimEnd('/'))) typedCredential = typed
+                }
+            }.onFailure { host.log("login password capture unavailable error=${it.javaClass.simpleName}") }
+        }
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 // Errors only, without the page's text: shape, source host and path, line.
@@ -504,23 +516,10 @@ class SchulnetzLoginActivity : ComponentActivity() {
         val typed = typedCredential
         typedCredential = null
         // Without "save" the password itself stays here; only the choice goes on.
-        if (typed != null) SchulnetzLoginBridge.tamCredential = TamCredential(typed.first, if (save) typed.second else "", save)
+        if (typed != null) SchulnetzLoginBridge.handOver(TamCredential(typed.first, if (save) typed.second else "", save))
         host.log("login password choice save=$save")
         setResult(RESULT_OK)
         finish()
-    }
-
-    /** Receives the TAM password form's values from [TAM_CAPTURE_JS]; any other page or value is ignored. */
-    private inner class TamCapture {
-        @android.webkit.JavascriptInterface
-        fun offer(user: String?, password: String?) {
-            val u = user.orEmpty()
-            val p = password.orEmpty()
-            handler.post {
-                if (isDestroyed || signedIn) return@post
-                if (tamCaptureAccepted(webView?.url, u, p)) typedCredential = u to p
-            }
-        }
     }
 
     internal fun retry() {
@@ -693,7 +692,24 @@ object SchulnetzLoginBridge {
     /** TAM only: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
     var loginMethod = ""; var loginHosts: List<String> = emptyList()
     /** TAM only: the password the user typed into the school's form, and whether to keep it. Taken once. */
-    @Volatile var tamCredential: TamCredential? = null
+    @Volatile private var tamCredential: TamCredential? = null
+    private val clearer = Handler(Looper.getMainLooper())
+
+    /** Hands [credential] to the app; it is dropped after [TAM_CREDENTIAL_KEEP_MS] if nobody takes it. */
+    fun handOver(credential: TamCredential) {
+        tamCredential = credential
+        clearer.removeCallbacksAndMessages(null)
+        clearer.postDelayed({ if (tamCredential === credential) tamCredential = null }, TAM_CREDENTIAL_KEEP_MS)
+    }
+
+    /** Takes the handed-over credential (once). */
+    fun takeTamCredential(): TamCredential? {
+        val taken = tamCredential
+        tamCredential = null
+        return taken
+    }
+
+    const val TAM_CREDENTIAL_KEEP_MS = 60_000L
 }
 internal fun prepareWebView(web: WebView, slot: String = ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT) {
     val cookies = SchoolCookies.manager(slot)
