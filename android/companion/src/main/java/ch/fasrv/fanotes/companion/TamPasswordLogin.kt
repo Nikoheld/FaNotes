@@ -61,7 +61,11 @@ internal fun tamPasswordSubmitScript(nonce: String, slug: String, user: String, 
 /** Attribute the submit script puts on the login page it sends (see [SchulnetzBrowser.submitTamPassword]). */
 internal const val TAM_SUBMITTED_MARK = "data-kanti-sent"
 
-/** Name of the sign-in page's bridge that receives what the user typed into the TAM password form. */
+/**
+ * Name of the sign-in page's message listener that receives what the user typed into the TAM password form. It is
+ * registered with WebViewCompat.addWebMessageListener for the origin https://intranet.tam.ch only, so a frame of any
+ * other origin never sees it, and the app takes messages of the main frame only.
+ */
 internal const val TAM_CAPTURE_BRIDGE = "KantiPlusTamLogin"
 
 /**
@@ -77,7 +81,7 @@ internal const val TAM_CAPTURE_JS = """
       if (!form || !form.querySelector || !window.$TAM_CAPTURE_BRIDGE) return;
       var u = form.querySelector('input[name="loginuser"]'), p = form.querySelector('input[name="loginpassword"]');
       if (!u || !p || String(p.type).toLowerCase() !== 'password' || String(u.type).toLowerCase() === 'hidden') return;
-      if (u.value && p.value) window.$TAM_CAPTURE_BRIDGE.offer(String(u.value), String(p.value));
+      if (u.value && p.value) window.$TAM_CAPTURE_BRIDGE.postMessage(JSON.stringify({u: String(u.value), p: String(p.value)}));
     } catch (e) {}
   }
   document.addEventListener('submit', function(e){ grab(e.target); }, true);
@@ -90,11 +94,24 @@ internal const val TAM_CAPTURE_JS = """
 })()
 """
 
+/** The TAM sign-in page's origin, the only one the capture listener is offered to. */
+internal const val TAM_ORIGIN = "https://$TAM_HOST"
+
+/** The user name and password of one capture message `{"u":…,"p":…}`, or null for anything else. */
+internal fun tamCaptureMessage(data: String?): Pair<String, String>? {
+    if (data.isNullOrEmpty() || data.length > 8_192) return null
+    val obj = runCatching { ch.fasrv.fanotes.json.parseJson(data) }.getOrNull() as? ch.fasrv.fanotes.json.JsonValue.Obj ?: return null
+    val user = (obj.fields["u"] as? ch.fasrv.fanotes.json.JsonValue.Str)?.value ?: return null
+    val password = (obj.fields["p"] as? ch.fasrv.fanotes.json.JsonValue.Str)?.value ?: return null
+    return user to password
+}
+
 /**
  * Whether the sign-in page may hand over a typed password: only while the page itself is on https [TAM_HOST] and
  * the values are usable.
  */
-internal fun tamCaptureAccepted(pageUrl: String?, user: String, password: String): Boolean {
+internal fun tamCaptureAccepted(pageUrl: String?, user: String, password: String, mainFrame: Boolean = true, origin: String? = TAM_ORIGIN): Boolean {
+    if (!mainFrame || !origin.equals(TAM_ORIGIN, ignoreCase = true)) return false
     val uri = runCatching { java.net.URI(pageUrl.orEmpty()) }.getOrNull() ?: return false
     return uri.scheme.equals("https", ignoreCase = true) && uri.host.equals(TAM_HOST, ignoreCase = true) && tamCredentialUsable(user, password)
 }
