@@ -104,6 +104,12 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** Picture places moved by section edits, written to their records only after the ink is saved; later moves win. */
     private val pendingPlacements = LinkedHashMap<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>()
 
+    /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
+    private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+    /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
+    private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
+
+    // Every field load() touches must be declared above this line: the load may run before the constructor ends.
     init { load() }
     fun load() {
         graph.busy.add(busyOwner, protected)
@@ -506,8 +512,6 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         inkChanged(drawn = false)
     }
 
-    /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
-    private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
 
     private fun boxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
         val key = session?.let { "$path#${it.generation}#$loadGeneration" }
@@ -543,7 +547,6 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         spanCache = Triple(fields, document.sourceWidth, document.sourceHeight) to spans
         return spans
     }
-    private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
     /** Every sheet box's place now, in paper widths of [document]: kept as it is when the sheet changes size. */
     private fun pinnedBoxPlaces(fields: List<NoteTextField>, document: InkDocument): Map<String, Double> {

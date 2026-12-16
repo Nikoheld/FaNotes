@@ -56,7 +56,7 @@ class UiRegressionGuardTest : UiPerfBase() {
         // PROBE-BEGIN
         // The model warms its agenda cache in the background; on a JIT-cold JVM that can take seconds, and the first taps
         // would then (legitimately, as at a real app start) build on main. Make sure the cache holds the warmed days first.
-        val zone = java.time.ZoneId.systemDefault()
+        val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
         model.cachedAgenda((0L..14L).map { env.today.plusDays(it) }, zone)
         model.cachedAgenda(schoolWeek(env.today, true), zone)
         model.cachedAgenda(schoolWeek(env.workDay, true), zone)
