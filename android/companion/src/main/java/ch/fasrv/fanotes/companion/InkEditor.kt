@@ -45,6 +45,38 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         set(value) { textBoxes.host = value }
     /** Colour of the open text box's outline and grip. */
     var accentColor = TextBoxPainter.ACCENT
+        set(value) { field = value; sectionPainter.accent = value }
+    /** The editor's side of the section chrome; null (a PDF page, a read-only note) means no section UI at all. */
+    var sectionHost: SectionHost? = null
+        set(value) { if (field !== value) { field = value; sectionGesture = null; invalidate() } }
+    /** Armed by the toolbar: the next tap on the sheet places a section (or subsection). */
+    var sectionPlacing: SectionPlacing? = null
+        set(value) { if (field != value) { field = value; sectionGesture = null; lastPlaceY = -1f; invalidate() } }
+    /** Picking sections to merge; [sectionPicks] are the ones chosen so far. */
+    var sectionMergePicking = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var sectionPicks: List<String> = emptyList()
+        set(value) { if (field != value) { field = value; invalidate() } }
+    private val sectionPainter = SectionPainter()
+    private var sectionGesture: SectionGesture? = null
+    /** A finger that began on section chrome or a placing tap and then moved: it pans the sheet until it lifts. */
+    private var sectionPan = false
+    /** Called right after the pen finished a stroke (not for an erase or a cancel), with that stroke. */
+    var onPenStroke: ((InkStroke) -> Unit)? = null
+    private var syncedDocument: InkDocument? = null
+    // The geometry of the visible bands, recomputed only when one of these changes.
+    private var geoBands: List<SectionBand>? = null
+    private var geoZoom = 0f
+    private var geoX = 0f
+    private var geoY = 0f
+    private var geoW = 0
+    private var geoH = 0
+    private var geoMerge = false
+    private var geoView: SectionView? = null
+    private var geoList: List<SectionChrome> = emptyList()
+    private var lastPlaceY = -1f
+    private var bandsFor: InkDocument? = null
+    private var bandsCache: List<SectionBand> = emptyList()
     internal val textBoxes = TextBoxOverlay { t(R.string.text_box_placeholder) }.also { it.density = context.resources.displayMetrics.density }
     private var clip: PdfPageStrokeClip? = null
     /** A pen gesture that started beside every page draws nothing. */
@@ -55,6 +87,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private var textGesture: TextGesture? = null
     private var pendingFocus: FloatArray? = null
     private var camera = InkCamera()
+    /** The sheet y (px) at the top of the view; tests read it to see whether a touch panned. */
+    internal val pageTop: Float get() = camera.pageY
     /** The camera shown (tests). */
     internal val shownCamera: InkCamera get() = camera
     private val fingers = LinkedHashMap<Int, Pair<Float, Float>>()
@@ -115,7 +149,10 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
 
     fun syncFromSession() {
         if (drawing || erasing) return
-        if (session.document.strokes !== tiles.strokes) invalidate()
+        val doc = session.document
+        // Another document object (a title, edges or a fold from a menu) repaints even when the strokes are the same.
+        if (doc !== syncedDocument) { syncedDocument = doc; invalidate() }
+        else if (doc.strokes !== tiles.strokes) invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -134,6 +171,12 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (!navigating && !pinching && scroller.isFinished) snapToPixels(scale)
         val sheetRight = camera.pageX + w / scale.coerceAtLeast(1e-6f)
         val sheetBottom = camera.pageY + h / scale.coerceAtLeast(1e-6f)
+        val sectionsOn = sectionsActive()
+        // A sheet with sections that is not edited here (read only, a preview) still shows them, like the reader does.
+        val staticSections = !sectionsOn && backdrop == null && doc.extras["sections"] != null
+        val bands = if (sectionsOn) shownBands() else if (staticSections) bands() else emptyList()
+        val sectionView = if (sectionsOn) geometryFor(bands, scale) else null
+        val geos = if (sectionsOn) geoList else emptyList()
         canvas.save()
         canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
         canvas.scale(scale, scale)
@@ -144,6 +187,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             canvas.drawRect(camera.pageX, camera.pageY, sheetRight, sheetBottom, paperPaint)
             drawRuling(canvas, doc, scale)
         }
+        // Section bands lie under the ink.
+        if (sectionsOn || staticSections) sectionPainter.drawBands(canvas, bands, doc.sourceWidth, scale, camera.pageY, sheetBottom, if (sectionsOn) mergeShow() else null)
         canvas.restore()
         // The strokes and the page size always come from the same document, so a grow mid-stroke never misplaces ink.
         tiles.setContent(doc.strokes, doc.sourceWidth, doc.sourceHeight, doc.originX, doc.originY, session.lastDelta)
@@ -151,7 +196,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         val pending = tiles.pendingStrokes
         val showLive = drawing && !erasing && (clip == null || pieceOpen)
         val boxes = textHost?.textFields?.isNotEmpty() == true
-        if (pending.isEmpty() && !showLive && !boxes) return
+        if (pending.isEmpty() && !showLive && !boxes && !sectionsOn && !staticSections) return
         canvas.save()
         canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
         canvas.scale(scale, scale)
@@ -163,7 +208,254 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         }
         // Text boxes lie over the ink, as on the desktop.
         if (boxes) textBoxes.draw(canvas, scale, camera.pageX, camera.pageY, sheetRight, sheetBottom, accentColor)
+        if (sectionView != null) sectionPainter.drawTitles(canvas, geos, sectionView)
+        else if (staticSections) sectionPainter.drawReader(canvas, bands, doc.sourceWidth, scale, camera.pageY, sheetBottom, over = true)
         canvas.restore()
+        if (sectionView != null) drawSectionChrome(canvas, geos, sectionView)
+    }
+
+    // ---- sections ----------------------------------------------------------------------------------------------------
+
+    private fun sectionsActive(): Boolean {
+        val host = sectionHost ?: return false
+        return !readOnly && host.sectionsEnabled
+    }
+
+    private fun sectionViewOrNull(scale: Float): SectionView? {
+        if (!sectionsActive()) return null
+        val doc = session.document
+        return SectionView(scale, camera.pageX, camera.pageY, resources.displayMetrics.density, doc.sourceWidth, doc.sourceHeight, width.toFloat().coerceAtLeast(1f), height.toFloat().coerceAtLeast(1f))
+    }
+
+    /** The view and the chrome of the visible [bands]: kept while the bands, camera, size and merge mode are the same. */
+    private fun geometryFor(bands: List<SectionBand>, scale: Float): SectionView? {
+        val cached = geoView
+        if (cached != null && geoBands === bands && geoZoom == camera.zoom && geoX == camera.pageX && geoY == camera.pageY &&
+            geoW == width && geoH == height && geoMerge == sectionMergePicking) return cached
+        val view = sectionViewOrNull(scale) ?: return null
+        geoView = view; geoBands = bands; geoZoom = camera.zoom; geoX = camera.pageX; geoY = camera.pageY; geoW = width; geoH = height; geoMerge = sectionMergePicking
+        geoList = visibleSectionGeometries(bands, view, sectionMergePicking)
+        return view
+    }
+
+    /** The bands of the shown document, read again only when the document is another object. */
+    private fun bands(): List<SectionBand> {
+        val doc = session.document
+        if (bandsFor !== doc) { bandsCache = sectionBands(doc); bandsFor = doc }
+        return bandsCache
+    }
+
+    private var mergeFor: InkDocument? = null
+    private var mergePicksFor: List<String> = emptyList()
+    private var mergeCache: SectionMergeShow? = null
+
+    /** The merge being picked, as core would do it now: the band that stays and the ones that go. Null when not picking. */
+    private fun mergeShow(): SectionMergeShow? {
+        if (!sectionMergePicking) return null
+        val doc = session.document
+        if (mergeFor !== doc || mergePicksFor != sectionPicks) {
+            val plan = if (sectionPicks.size >= 2) planSectionMerge(doc, sectionPicks) else null
+            mergeCache = SectionMergeShow(sectionPicks, plan?.keeperId, plan?.removeIds?.toSet().orEmpty())
+            mergeFor = doc; mergePicksFor = sectionPicks
+        }
+        return mergeCache
+    }
+
+    /** The bands as drawn: the one whose edge is being dragged shows its new width. */
+    private fun shownBands(): List<SectionBand> {
+        val all = bands()
+        val gesture = sectionGesture ?: return all
+        val id = gesture.hit?.id ?: return all
+        if (!gesture.moved || (gesture.hit !is SectionChromeHit.LeftEdge && gesture.hit !is SectionChromeHit.RightEdge)) return all
+        return all.map { if (it.id == id) it.copy(left = gesture.left, right = gesture.right) else it }
+    }
+
+    private fun drawSectionChrome(canvas: Canvas, geos: List<SectionChrome>, view: SectionView) {
+        sectionPainter.drawChrome(canvas, geos, view, mergeShow())
+        val d = view.density
+        val gesture = sectionGesture
+        if (sectionPlacing != null) {
+            // Only the pen shows the guide: a finger taps (or pans), it does not aim.
+            val y = if (gesture != null && !gesture.finger) gesture.y else lastPlaceY
+            if (y >= 0f) sectionPainter.drawGuide(canvas, y, sectionPainter.label(if (sectionPlacing == SectionPlacing.SUB) R.string.subsection_guide else R.string.section_guide), view.viewWidth, d)
+        } else if (gesture != null && gesture.moved) {
+            val guide = gesture.guideY ?: return
+            when (gesture.hit) {
+                is SectionChromeHit.HeightBar -> sectionPainter.drawGuide(canvas, view.screenY(guide * view.sheetHeight), sectionPainter.label(R.string.section_height_guide), view.viewWidth, d)
+                is SectionChromeHit.Grip -> sectionPainter.drawGuide(canvas, view.screenY(guide * view.sheetHeight), sectionPainter.label(R.string.section_position_guide), view.viewWidth, d)
+                else -> Unit
+            }
+        }
+    }
+
+    /** One touch that began on section chrome (or a placing tap): it owns its pointer until it ends. */
+    private class SectionGesture(val hit: SectionChromeHit?, val nested: Boolean, val downX: Float, val downY: Float, val finger: Boolean, val navFinger: Boolean, val pointerId: Int, val downTime: Long) {
+        var moved = false
+        var x = downX
+        var y = downY
+        var left = 0.0
+        var right = 1.0
+        /** Where a height or reorder drop would land, 0-1 of the sheet height (from the host); null: no guide. */
+        var guideY: Double? = null
+    }
+
+    private fun cancelSection() {
+        if (sectionGesture == null) return
+        sectionGesture = null
+        invalidate()
+    }
+
+    /** The drags that move something: a finger that only navigates must hold on them before it drags. */
+    private fun isDragHit(hit: SectionChromeHit?) =
+        hit is SectionChromeHit.HeightBar || hit is SectionChromeHit.Grip || hit is SectionChromeHit.LeftEdge || hit is SectionChromeHit.RightEdge
+
+    /** The gesture turns into a pan from where it began, and the sheet follows the finger until it lifts. */
+    private fun startSectionPan(gesture: SectionGesture, event: MotionEvent) {
+        sectionGesture = null
+        lastPlaceY = -1f
+        sectionPan = true
+        val down = MotionEvent.obtain(gesture.downTime, gesture.downTime, MotionEvent.ACTION_DOWN, gesture.downX, gesture.downY, 0)
+        try { handleNav(down) } finally { down.recycle() }
+        handleNav(event)
+        invalidate()
+    }
+
+    /** True when the event belongs to a section gesture (placing tap or chrome); the caller then returns. */
+    private fun handleSection(event: MotionEvent, stylus: Boolean): Boolean {
+        val host = sectionHost
+        if (host == null || readOnly || !host.sectionsEnabled) { sectionGesture = null; return false }
+        val gesture = sectionGesture
+        // A finger's gesture ends when a second pointer lands; a pen's goes on (a resting palm is not a second hand).
+        if (gesture != null && gesture.finger && event.pointerCount >= 2) { cancelSection(); return false }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                sectionGesture = null
+                if (event.pointerCount != 1) return false
+                val buttons = event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY)
+                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER || (stylus && buttons != 0)) return false
+                val finger = !stylus && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
+                val navFinger = finger && (sawStylus || panning)
+                val scale = displayedScale(width.toFloat(), session.document.sourceWidth, camera.zoom)
+                val placing = sectionPlacing
+                if (placing != null) {
+                    sectionGesture = SectionGesture(null, placing == SectionPlacing.SUB, event.x, event.y, finger, navFinger, event.getPointerId(0), event.eventTime)
+                    if (!finger) lastPlaceY = event.y
+                } else {
+                    val view = sectionViewOrNull(scale) ?: return false
+                    val hit = hitSection(bands(), event.x, event.y, view, sectionMergePicking) ?: return false
+                    // The pen writes a title; a finger edits it only when it does not draw itself.
+                    if (hit is SectionChromeHit.Title && !(finger && (sawStylus || panning || textMode))) return false
+                    val band = bands().firstOrNull { it.id == hit.id }
+                    sectionGesture = SectionGesture(hit, false, event.x, event.y, finger, navFinger, event.getPointerId(0), event.eventTime).also {
+                        it.left = band?.left ?: 0.0
+                        it.right = band?.right ?: 1.0
+                    }
+                }
+                abortFling()
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                gesture ?: return false
+                val index = event.findPointerIndex(gesture.pointerId)
+                if (index < 0) return true
+                gesture.x = event.getX(index)
+                gesture.y = event.getY(index)
+                if (!gesture.moved && hypot(gesture.x - gesture.downX, gesture.y - gesture.downY) > ViewConfiguration.get(context).scaledTouchSlop) {
+                    // A finger scrolls while placing; one that only navigates scrolls from chrome unless it held first.
+                    val held = event.eventTime - gesture.downTime >= SECTION_HOLD_MS
+                    if (gesture.finger && (gesture.hit == null || (gesture.navFinger && !(isDragHit(gesture.hit) && held)))) {
+                        startSectionPan(gesture, event)
+                        return true
+                    }
+                    gesture.moved = true
+                }
+                if (gesture.moved) updateSectionDrag(gesture)
+                if (gesture.hit == null && !gesture.finger) lastPlaceY = gesture.y
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                gesture ?: return false
+                // Another pointer lifting (a palm beside the pen) does not end the gesture.
+                if (event.getPointerId(event.actionIndex) != gesture.pointerId) return true
+                sectionGesture = null
+                gesture.x = event.getX(event.actionIndex)
+                gesture.y = event.getY(event.actionIndex)
+                if (gesture.hit != null && !gesture.moved && hypot(gesture.x - gesture.downX, gesture.y - gesture.downY) > ViewConfiguration.get(context).scaledTouchSlop) gesture.moved = true
+                finishSectionGesture(host, gesture)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                gesture ?: return false
+                sectionGesture = null
+                invalidate()
+                return true
+            }
+            else -> return gesture != null
+        }
+    }
+
+    /** The sheet y change of a drag in sheet px, and the view that maps it. */
+    private fun sectionDragView(): SectionView {
+        val doc = session.document
+        val scale = displayedScale(width.toFloat(), doc.sourceWidth, camera.zoom)
+        return SectionView(scale, camera.pageX, camera.pageY, resources.displayMetrics.density, doc.sourceWidth, doc.sourceHeight, width.toFloat(), height.toFloat())
+    }
+
+    private fun updateSectionDrag(gesture: SectionGesture) {
+        val hit = gesture.hit ?: return
+        val host = sectionHost ?: return
+        val band = bands().firstOrNull { it.id == hit.id } ?: return
+        val doc = session.document
+        val view = sectionDragView()
+        val dy = view.sheetY(gesture.y) - view.sheetY(gesture.downY)
+        when (hit) {
+            is SectionChromeHit.LeftEdge, is SectionChromeHit.RightEdge -> {
+                val edgeX = (if (hit is SectionChromeHit.LeftEdge) band.left else band.right) * doc.sourceWidth
+                val x = edgeX + (view.sheetX(gesture.x) - view.sheetX(gesture.downX))
+                val edges = if (hit is SectionChromeHit.LeftEdge) draggedLeftEdge(band, x, doc.sourceWidth) else draggedRightEdge(band, x, doc.sourceWidth)
+                gesture.left = edges.first
+                gesture.right = edges.second
+            }
+            is SectionChromeHit.HeightBar -> gesture.guideY = host.sectionResizeGuide(hit.id, (band.bodyEnd + dy) / doc.sourceHeight)
+            is SectionChromeHit.Grip -> gesture.guideY = host.sectionDragGuide(hit.id, view.sheetY(gesture.y) / doc.sourceHeight, (band.top + dy) / doc.sourceHeight)
+            else -> Unit
+        }
+    }
+
+    private fun finishSectionGesture(host: SectionHost, gesture: SectionGesture) {
+        val doc = session.document
+        val scale = displayedScale(width.toFloat(), doc.sourceWidth, camera.zoom)
+        val view = SectionView(scale, camera.pageX, camera.pageY, resources.displayMetrics.density, doc.sourceWidth, doc.sourceHeight, width.toFloat(), height.toFloat())
+        val hit = gesture.hit
+        if (hit == null) {
+            // Placing: the tap's place on the sheet, as 0-1 of its height.
+            lastPlaceY = -1f
+            val y = (view.sheetY(gesture.y) / doc.sourceHeight.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+            sectionPlacing = null
+            host.placeSection(y, gesture.nested)
+            return
+        }
+        when (hit) {
+            is SectionChromeHit.Arrow -> if (!gesture.moved) host.toggleSection(hit.id)
+            is SectionChromeHit.Menu -> if (!gesture.moved) host.openSectionMenu(hit.id)
+            is SectionChromeHit.Pick -> if (!gesture.moved) host.toggleMergePick(hit.id)
+            is SectionChromeHit.Title -> if (!gesture.moved) host.editSectionTitle(hit.id)
+            is SectionChromeHit.HeightBar -> if (gesture.moved) {
+                val band = bands().firstOrNull { it.id == hit.id } ?: return
+                host.resizeSectionBody(hit.id, (band.bodyEnd + (view.sheetY(gesture.y) - view.sheetY(gesture.downY))) / doc.sourceHeight)
+            }
+            is SectionChromeHit.LeftEdge, is SectionChromeHit.RightEdge -> if (gesture.moved) {
+                val band = bands().firstOrNull { it.id == hit.id } ?: return
+                if (gesture.left != band.left || gesture.right != band.right) host.setSectionEdges(hit.id, gesture.left, gesture.right)
+            }
+            is SectionChromeHit.Grip -> if (gesture.moved) {
+                val band = bands().firstOrNull { it.id == hit.id } ?: return
+                host.dragSection(hit.id, view.sheetY(gesture.y) / doc.sourceHeight, (band.top + (view.sheetY(gesture.y) - view.sheetY(gesture.downY))) / doc.sourceHeight)
+            }
+        }
     }
 
     /**
@@ -233,13 +525,22 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (stylus && event.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event)
         if (!stylus && !allowNav) {
             cancelInk()
+            cancelSection()
             return true
         }
         if (twoFingers) {
             cancelInk()
             cancelText()
+            cancelSection()
             return handleNav(event)
         }
+        // A finger that left section chrome to scroll keeps scrolling until it lifts.
+        if (sectionPan) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) sectionPan = false
+            return handleNav(event)
+        }
+        // Section chrome (and a placing tap) take the whole pointer sequence before the text tool and the pen see it.
+        if (handleSection(event, stylus)) return true
         if (!readOnly && textMode && textHost != null) return handleText(event, allowNav || stylus)
         if (!readOnly) {
             val stylusDraw = stylusIndex != null
@@ -353,11 +654,12 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (drawing && (penPointer < 0 || event.getPointerId(event.actionIndex) == penPointer || event.actionIndex == index)) {
                 sample(event, index)
+                var finished: InkStroke? = null
                 when {
                     erasing -> session.endErase()
                     clipBlocked -> session.cancelStroke()
-                    clip != null -> if (pieceOpen) session.endStroke(strokeStyle(stylus), isoNow()) else session.cancelStroke()
-                    else -> session.endStroke(strokeStyle(stylus), isoNow())
+                    clip != null -> if (pieceOpen) finished = session.endStroke(strokeStyle(stylus), isoNow()) else session.cancelStroke()
+                    else -> finished = session.endStroke(strokeStyle(stylus), isoNow())
                 }
                 drawing = false
                 erasing = false
@@ -366,6 +668,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 pieceOpen = false
                 live.clear()
                 onChange()
+                // Only a finished pen stroke can make room in a section body (an erase may split strokes too).
+                finished?.let { onPenStroke?.invoke(it) }
                 performClick()
             }
             MotionEvent.ACTION_CANCEL -> cancelInk()
@@ -394,10 +698,11 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         val edge = step.edge?.let { (ex, ey) -> point.copy(x = ex / doc.sourceWidth, y = ey / doc.sourceHeight) }
         if (step.end) {
             if (edge != null) session.addSample(edge)
-            session.endStroke(strokeStyle(penPointer >= 0), isoNow())
+            val finished = session.endStroke(strokeStyle(penPointer >= 0), isoNow())
             pieceOpen = false
             live.clear()
             onChange()
+            finished?.let { onPenStroke?.invoke(it) }
         }
         if (step.start) {
             session.beginStroke()

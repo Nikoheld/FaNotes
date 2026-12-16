@@ -127,6 +127,7 @@ fun InkToolbar(editor: NoteEditorController, tools: InkTools, onTools: (InkTools
     }
     // Two floating pills over the page background: tools | undo/redo, then colours, size and the "..." menu.
     Column(Modifier.fillMaxWidth().background(scheme.background).padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!pdf) SectionModeBar(editor)
         ToolbarPill {
             ToolbarButton(lucide("pen-line"), t(R.string.pen), tools.tool == "pen") { onTools(tools.copy(tool = "pen")) }
             ToolbarButton(lucide("highlighter"), t(R.string.highlighter), tools.tool == "highlighter") { onTools(tools.copy(tool = "highlighter")) }
@@ -166,7 +167,7 @@ fun InkToolbar(editor: NoteEditorController, tools: InkTools, onTools: (InkTools
             ToolbarButton(lucide("ellipsis"), t(R.string.more_options)) { moreMenu = true }
         }
     }
-    if (moreMenu) InkMoreSheet(editor, tools, onTools, hint) { moreMenu = false }
+    if (moreMenu) InkMoreSheet(editor, tools, onTools, hint, pdf) { moreMenu = false }
 }
 
 val INK_MORE_PEN_COLORS = INK_PEN_COLORS + listOf("#6b4fc4", "#d6406e", "#d9791c", "#8a5a2b", "#7a7a7a", "#e0b400")
@@ -175,7 +176,7 @@ val INK_MORE_MARK_COLORS = INK_MARK_COLORS + listOf("#ffa94d", "#d0bfff", "#ced4
 /** The "..." sheet of the ink toolbar: 48 dp rows, 40 dp swatches with an accent ring on the chosen one. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InkMoreSheet(editor: NoteEditorController, tools: InkTools, onTools: (InkTools) -> Unit, hint: String, onDismiss: () -> Unit) {
+private fun InkMoreSheet(editor: NoteEditorController, tools: InkTools, onTools: (InkTools) -> Unit, hint: String, pdf: Boolean, onDismiss: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val drawing = tools.tool == "pen" || tools.tool == "highlighter"
     KantiSheet(onDismiss) {
@@ -200,6 +201,8 @@ private fun InkMoreSheet(editor: NoteEditorController, tools: InkTools, onTools:
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = LocalCompanionSemantics.current.hairline)
         }
         SheetRow(lucide("rotate-ccw"), t(R.string.reset_zoom)) { editor.resetInkZoom(); onDismiss() }
+        // Sections live on the Markdown sheet only, never on PDF pages.
+        if (!pdf && editor.sectionsEnabled) SectionMoreRows(editor, onDismiss)
         SheetRow(lucide("hand"), hint, onClick = null)
     }
 }
@@ -357,15 +360,24 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
     // Read here so a change of the boxes redraws the view.
     val fields = editor.textFields
     val selected = editor.selectedTextField
+    // Read here so a change of the placing or merge mode redraws the view.
+    val placing = editor.sectionPlacing
+    val picks = editor.sectionMergePicks
+    // The document object changes with every edit (a title, a fold, a merge), so the view is told to repaint.
+    val shownDocument = editor.document
     Box(modifier.fillMaxWidth().clipToBounds()) {
+        SectionOverlays(editor)
         key(editor.path, session) {
-            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor } },
+            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.onPenStroke = editor::penStrokeDone } },
                 update = { view ->
                     view.applyTools(tools)
+                    view.sectionPlacing = placing
+                    view.sectionMergePicking = picks != null
+                    view.sectionPicks = picks.orEmpty()
                     if (view.zoomResetSeen != editor.zoomResets) { view.zoomResetSeen = editor.zoomResets; view.resetZoom() }
                     view.accentColor = accent
                     view.syncFromSession()
-                    if (fields.isNotEmpty() || selected != null) view.invalidate()
+                    if (fields.isNotEmpty() || selected != null || shownDocument !== view.session.document) view.invalidate()
                 },
                 modifier = Modifier.fillMaxSize().testTag("ink-sheet"))
         }
