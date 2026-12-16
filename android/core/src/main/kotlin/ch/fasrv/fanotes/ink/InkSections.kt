@@ -156,6 +156,19 @@ fun clampSectionLeft(value: Double, right: Double): Double {
     return minOf(maxLeft, maxOf(0.0, value))
 }
 
+/**
+ * Keeps a band at least the minimum span wide by moving its right edge out (the left edge stays on its ink); when
+ * that would pass the sheet's right edge the band is the last minimum span of the sheet. Returns (left, right).
+ * Desktop `fitSectionRight`.
+ */
+fun fitSectionEdges(left: Double, right: Double): Pair<Double, Double> {
+    val minRight = left + SUBSECTION_WIDTH_MIN
+    if (minRight >= SUBSECTION_WIDTH_MAX) return (SUBSECTION_WIDTH_MAX - SUBSECTION_WIDTH_MIN) to SUBSECTION_WIDTH_MAX
+    val width = maxOf(clampSectionWidth(right), minRight)
+    // `width - MIN` is how a reload clamps the left edge: taking it here keeps a save, load and save bit-identical.
+    return minOf(left, width - SUBSECTION_WIDTH_MIN) to width
+}
+
 private val TITLE_CONTROL = Regex("[\\u0000-\\u001f\\u007f]")
 
 /** Cuts to [SECTION_TITLE_MAX] UTF-16 units without leaving half a surrogate pair at the cut. */
@@ -584,8 +597,10 @@ fun keepHiddenSectionInkOnPage(document: InkDocument, padX: Double): InkDocument
 }
 
 /**
- * The page's x axis was remapped (x' = (x * prev + pad) / next, a left pad or a wider sheet): the band edges are x
- * fractions of the same sheet and take the same map, parked bands too. Desktop `keepSectionEdgesOnPage`.
+ * The page's x axis was remapped (x' = (x * prev + pad) / next, a left pad or a wider sheet): a narrowed band edge is
+ * an x fraction of the same sheet and takes the same map. An edge stored exactly at 0 or 1 is the untouched full width
+ * and stays on the sheet's edge. The minimum span is then kept ([fitSectionEdges]); parked bands too. Desktop
+ * `keepSectionEdgesOnPage`.
  */
 fun keepSectionEdgesOnPage(document: InkDocument, prev: Double, next: Double, pad: Double): InkDocument {
     if (!(prev > 0.0) || !(next > 0.0) || !pad.isFinite()) return document
@@ -596,8 +611,10 @@ fun keepSectionEdgesOnPage(document: InkDocument, prev: Double, next: Double, pa
     fun visit(list: List<InkSection>): List<InkSection> = list.map { section ->
         val left = if (section.left.isFinite()) section.left else 0.0
         val right = if (section.width.isFinite()) section.width else 1.0
-        val nextLeft = remap(left)
-        val nextRight = remap(right)
+        val (nextLeft, nextRight) = fitSectionEdges(
+            if (left == 0.0) 0.0 else maxOf(0.0, remap(left)),
+            if (right == 1.0) 1.0 else remap(right),
+        )
         if (kotlin.math.abs(nextLeft - left) > 1e-9 || kotlin.math.abs(nextRight - right) > 1e-9) moved = true
         val hidden = section.hidden
         section.copy(left = nextLeft, width = nextRight, hidden = hidden?.copy(sections = visit(hidden.sections)))

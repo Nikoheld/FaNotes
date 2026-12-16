@@ -14754,6 +14754,978 @@
      "p1"
     ]
    }
+  },
+  {
+   "name": "page: full-width bands stay on both sheet edges through a left pad",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "page",
+    "width": 1020,
+    "height": 2664,
+    "padX": 120,
+    "padY": 0
+   },
+   "result": null,
+   "output": {
+    "width": 1020,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.29411764705882354,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.29411764705882354,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.38235294117647056,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.38235294117647056,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5588235294117647,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5588235294117647,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.47058823529411764,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.47058823529411764,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6470588235294118,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6470588235294118,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.38235294117647056,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.38235294117647056,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": []
+   }
+  },
+  {
+   "name": "page: a right-only narrowed band keeps its left edge on the sheet edge",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "width": 0.6,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "width": 0.6,
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "width": 0.6,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "width": 0.6,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "page",
+    "width": 1300,
+    "height": 2664,
+    "padX": 0,
+    "padY": 0
+   },
+   "result": null,
+   "output": {
+    "width": 1300,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.13846153846153847,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.13846153846153847,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2076923076923077,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2076923076923077,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.34615384615384615,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.34615384615384615,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.27692307692307694,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.27692307692307694,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4153846153846154,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4153846153846154,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2076923076923077,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2076923076923077,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "width": 0.4153846153846154,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "width": 0.4153846153846154,
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "width": 0.4153846153846154,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "width": 0.4153846153846154,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": []
+   }
+  },
+  {
+   "name": "page: a minimum-span band keeps its left edge and the minimum span",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.29999999999999993,
+      "width": 0.58,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.29999999999999993,
+      "width": 0.58,
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.29999999999999993,
+      "width": 0.58,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.29999999999999993,
+      "width": 0.58,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "page",
+    "width": 1500,
+    "height": 2664,
+    "padX": 0,
+    "padY": 0
+   },
+   "result": null,
+   "output": {
+    "width": 1500,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.12,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.12,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.18,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.18,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.24,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.24,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.36,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.36,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.18,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.18,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.17999999999999994,
+      "width": 0.45999999999999996,
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.17999999999999994,
+      "width": 0.45999999999999996,
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.17999999999999994,
+      "width": 0.45999999999999996,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.17999999999999994,
+      "width": 0.45999999999999996,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": []
+   }
   }
  ]
 }

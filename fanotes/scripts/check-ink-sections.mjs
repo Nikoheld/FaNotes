@@ -852,7 +852,7 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.ok(Math.abs(narrow[0].left * 1153 - 270) < 1e-6, 'a narrow band keeps its left edge on its paper pixel')
   assert.ok(Math.abs(narrow[0].width - narrow[0].left - 0.28) < 1e-9, 'and the minimum span of the sheet')
   const reread = deserializeSections(serializeSections(narrow), () => [])[0]
-  assert.ok(Math.abs(reread.left - narrow[0].left) < 1e-9 && Math.abs(reread.width - narrow[0].width) < 1e-9, 'a reload reads the same edges back')
+  assert.ok(reread.left === narrow[0].left && reread.width === narrow[0].width, 'a reload reads the same edges back, bit for bit')
 }
 
 // ── Pictures folded away in a section keep their place in the saved section ──

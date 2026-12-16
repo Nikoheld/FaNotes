@@ -429,6 +429,44 @@ class InkSectionsDesktopFieldsTest {
         assertTrue("\"parentId\":\"gone\"" in text, text)
         assertEquals(1, sectionsOf(next).size)
     }
+
+    @Test
+    fun bandEdgesAtTheSheetEdgeStickAndNarrowedEdgesFollowTheInk() {
+        val base = newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = 900.0, sourceHeight = 2000.0)
+        fun doc(vararg bands: InkSection) = withSections(base, bands.toList())
+        fun band(id: String, left: Double, right: Double, parked: List<InkSection> = emptyList()) = InkSection(
+            id, 0.1, 0.136, collapsed = parked.isNotEmpty(), left = left, width = right,
+            hidden = if (parked.isEmpty()) null else HiddenSectionInk(900.0, 100.0, emptyList(), sections = parked),
+        )
+        // Untouched full width: a right grow, a left pad and a rescale (prev = 900 / 1153, next = 1) leave it on both edges.
+        val full = doc(band("f", 0.0, 1.0, parked = listOf(InkSection("p", 0.2, 0.3, parentId = "f"))))
+        assertTrue(keepSectionEdgesOnPage(full, 900.0, 1200.0, 0.0) === full, "a full-width band does not move")
+        val padded = keepSectionEdgesOnPage(keepSectionEdgesOnPage(full, 900.0, 1000.0, 100.0), 900.0 / 1153.0, 1.0, 0.0)
+        val f = sectionsOf(padded).single()
+        assertEquals(0.0 to 1.0, f.left to f.width)
+        assertEquals(0.0 to 1.0, f.hidden!!.sections.single().let { it.left to it.width }, "a parked band too")
+        // One narrowed edge follows the ink; the other stays on the sheet edge.
+        val leftOnly = sectionsOf(keepSectionEdgesOnPage(doc(band("l", 0.2, 1.0)), 900.0, 1000.0, 100.0)).single()
+        assertEquals(280.0, leftOnly.left * 1000.0, 1e-9)
+        assertEquals(1.0, leftOnly.width)
+        val rightOnly = sectionsOf(keepSectionEdgesOnPage(doc(band("r", 0.0, 0.7)), 900.0 / 1153.0, 1.0, 0.0)).single()
+        assertEquals(0.0, rightOnly.left)
+        assertEquals(630.0, rightOnly.width * 1153.0, 1e-9)
+        // The 0.28 minimum span is kept after the remap: the left edge stays on its ink, the right edge moves out,
+        // and a reload reads the same edges back.
+        val narrow = keepSectionEdgesOnPage(doc(band("n", 0.3, 0.58)), 900.0 / 1153.0, 1.0, 0.0)
+        val n = sectionsOf(narrow).single()
+        assertEquals(270.0, n.left * 1153.0, 1e-9)
+        assertEquals(SUBSECTION_WIDTH_MIN, n.width - n.left, 1e-9)
+        val reread = sectionsOf(withSections(narrow, sectionsOf(narrow))).single()
+        assertEquals(n.left, reread.left)
+        assertEquals(n.width, reread.width)
+        // A left edge pushed past the minimum span stops at the last minimum span of the sheet.
+        val squeezed = sectionsOf(keepSectionEdgesOnPage(doc(band("s", 0.75, 1.0)), 900.0, 1000.0, 100.0)).single()
+        assertEquals(1.0 - SUBSECTION_WIDTH_MIN, squeezed.left, 1e-12)
+        assertEquals(1.0, squeezed.width)
+        assertEquals(0.72 to 1.0, fitSectionEdges(0.9, 0.95).let { (l, r) -> (Math.round(l * 100) / 100.0) to r })
+    }
 }
 
 class InkSectionsGeometryTest {

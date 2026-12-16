@@ -396,6 +396,7 @@ import {
   expandSection,
   growBodyRoom,
   keepSectionEdgesOnPage,
+  fitSectionRight,
   applyBodyResize,
   minBodyHeightPx,
   planBodyResize,
@@ -4979,9 +4980,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // An edge on the sheet's edge (left 0, right 1) stays there; a narrowed one keeps its page position. `width`
         // is the band's right edge (not its span): treating it as a span moved the right edge by `left` on every reanchor.
         if (section.left !== 0 || section.width !== 1) {
-          const left = section.left === 0 ? 0 : Math.min(1, Math.max(0, moveX(section.left)))
-          section.width = section.width === 1 ? 1 : Math.min(1, Math.max(left, moveX(section.width)))
-          section.left = left
+          const fitted = fitSectionRight(
+            section.left === 0 ? 0 : Math.min(1, Math.max(0, moveX(section.left))),
+            section.width === 1 ? 1 : Math.min(1, Math.max(0, moveX(section.width))),
+          )
+          section.left = fitted.left
+          section.width = fitted.width
         }
         const hidden = section.hidden
         if (!hidden) continue

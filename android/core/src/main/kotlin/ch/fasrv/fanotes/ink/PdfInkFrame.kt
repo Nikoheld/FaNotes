@@ -246,13 +246,16 @@ private fun bandX(x: Double, y: Double, fromWidth: Double, fromHeight: Double, f
 /**
  * The band edges are x fractions of the sheet: when the sheet changes width they follow the paper like ink at the
  * header's row ([map] takes an old x to the new one). An edge on the sheet's own edge stays there (a full-width band
- * stays full width). Parked bands share the edges.
+ * stays full width), and the minimum span is kept ([fitSectionEdges]) like desktop `keepSectionEdgesOnPage`. Parked
+ * bands share the edges.
  */
 private fun movedBandEdges(section: InkSection, map: (Double) -> Double): InkSection {
     val right = clampSectionWidth(section.width)
     val left = clampSectionLeft(section.left, right)
-    val nextLeft = if (left <= 0.0) 0.0 else map(left).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: left
-    val nextRight = if (right >= 1.0) 1.0 else map(right).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: right
+    val (nextLeft, nextRight) = fitSectionEdges(
+        if (left <= 0.0) 0.0 else map(left).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: left,
+        if (right >= 1.0) 1.0 else map(right).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: right,
+    )
     val hidden = section.hidden
     return section.copy(
         left = nextLeft,

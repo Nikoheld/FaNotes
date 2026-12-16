@@ -156,7 +156,7 @@ class InkSectionsParityTest {
     @Test
     fun everyDesktopSectionOperationGivesTheSameResult() {
         assertTrue(vectors.size >= 44, "fixture has ${vectors.size} cases")
-        assertEquals(5, vectors.count { it.obj("op")!!.string("kind") in setOf("page", "extend") })
+        assertEquals(8, vectors.count { it.obj("op")!!.string("kind") in setOf("page", "extend") })
         val problems = ArrayList<String>()
         for (vector in vectors) {
             val name = vector.string("name")!!

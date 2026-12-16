@@ -223,10 +223,16 @@ export const clampSectionLeft = (value: unknown, right: number) => {
   return Math.min(maxLeft, Math.max(0, parsed))
 }
 
-const fitSectionRight = (left: number, requested: number) => {
+/**
+ * Keeps a band at least the minimum span wide by moving its right edge out (the left edge stays on its ink); when
+ * that would pass the sheet's right edge the band is the last minimum span of the sheet. Android: `fitSectionEdges`.
+ */
+export const fitSectionRight = (left: number, requested: number) => {
   const minRight = left + SUBSECTION_WIDTH_MIN
   if (minRight >= SUBSECTION_WIDTH_MAX) return { left: SUBSECTION_WIDTH_MAX - SUBSECTION_WIDTH_MIN, width: SUBSECTION_WIDTH_MAX }
-  return { left, width: Math.max(clampSectionWidth(requested), minRight) }
+  const width = Math.max(clampSectionWidth(requested), minRight)
+  // `width - MIN` is how a reload clamps the left edge: taking it here keeps a save → load → save bit-identical.
+  return { left: Math.min(left, width - SUBSECTION_WIDTH_MIN), width }
 }
 
 const fitSectionLeft = (requested: number, width: number) => {
