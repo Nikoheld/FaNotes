@@ -223,7 +223,8 @@ abstract class UiPerfBase {
     protected fun launchApp() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         AppLanguage.install(app)
-        val today = LocalDate.now()
+        // The school's date, as Heute and the agenda warm-up use it (a CI machine on UTC is a day behind from 23:00 to 24:00).
+        val today = LocalDate.now(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE)
         val snapshot = PerfFixture.buildSnapshot(today)
         slotFile(app, ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT, "schulnetz-snapshot.json").writeText(snapshot.toNormalizedJson())
         app.getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE).edit().putBoolean("school-linked", true).commit()
