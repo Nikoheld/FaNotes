@@ -2102,4 +2102,14 @@
         <item quantity="one">%d Strich</item>
         <item quantity="other">%d Striche</item>
     </plurals>
+    <string name="tam_password_save_title">Bei TAM angemeldet bleiben?</string>
+    <string name="tam_password_save_body">TAM beendet deine Sitzung nach einer Weile. Kanti+ kann dein Passwort verschlüsselt auf diesem Handy speichern und nur dafür nutzen, dich selbst wieder bei TAM anzumelden. Es wird nirgendwohin sonst gesendet. Du kannst es jederzeit in den Einstellungen entfernen.</string>
+    <string name="tam_password_save">Passwort speichern</string>
+    <string name="tam_password_not_now">Nicht jetzt</string>
+    <string name="tam_connected_password_saved">TAM-Intranet verbunden. Kanti+ meldet dich selbst wieder an.</string>
+    <string name="tam_password_removed">Passwort von diesem Handy entfernt.</string>
+    <string name="tam_password_saved_body">Dein TAM-Passwort ist verschlüsselt auf diesem Handy gespeichert. Kanti+ nutzt es nur, um dich wieder anzumelden, wenn TAM deine Sitzung beendet.</string>
+    <string name="tam_password_none_body">Kein Passwort gespeichert. Wenn du dich mit Benutzername und Passwort anmeldest, fragt Kanti+, ob es das Passwort behalten darf, um dich selbst wieder anzumelden.</string>
+    <string name="tam_password_remove">Gespeichertes Passwort entfernen</string>
+    <string name="tam_password_remove_failed">Das Passwort konnte gerade nicht entfernt werden. Bitte versuche es nochmals.</string>
 </resources>

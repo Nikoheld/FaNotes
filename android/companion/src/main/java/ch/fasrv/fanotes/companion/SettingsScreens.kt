@@ -254,6 +254,13 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             Text(t(R.string.tam_calendar_link_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
                             OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text(t(R.string.tam_calendar_link)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                             SecondaryButton(t(R.string.save), { model.saveTamCalendarLink(link) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !model.busy)
+                            // The password the user chose to keep for signing in again by itself.
+                            LaunchedEffect(model.connections.active?.id) { model.refreshTamPasswordState() }
+                            Text(
+                                t(if (model.tamPasswordSaved) R.string.tam_password_saved_body else R.string.tam_password_none_body),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp),
+                            )
+                            if (model.tamPasswordSaved) SecondaryButton(t(R.string.tam_password_remove), { model.forgetTamPassword() }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !model.busy)
                         }
                         Text(t(R.string.school_data_updated, updatedLabel(if (model.showsAll) model.graph.current().snapshot.value.fetchedAt else model.snapshot.fetchedAt)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
                     }

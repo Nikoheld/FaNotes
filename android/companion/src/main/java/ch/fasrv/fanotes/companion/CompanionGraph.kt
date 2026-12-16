@@ -8,6 +8,12 @@ import ch.fasrv.fanotes.schulnetz.tamReadLight
 import ch.fasrv.fanotes.schulnetz.tamSilentLoginLink
 import ch.fasrv.fanotes.schulnetz.tamSilentOutcome
 import ch.fasrv.fanotes.schulnetz.tamSilentPossible
+import ch.fasrv.fanotes.schulnetz.TAM_METHOD_FORM
+import ch.fasrv.fanotes.schulnetz.TamPasswordOutcome
+import ch.fasrv.fanotes.schulnetz.tamPasswordAttemptAllowed
+import ch.fasrv.fanotes.schulnetz.tamPasswordForm
+import ch.fasrv.fanotes.schulnetz.tamPasswordOutcome
+import ch.fasrv.fanotes.schulnetz.tamCredentialUsable
 import ch.fasrv.fanotes.schulnetz.toJson
 import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.unloadedPage
@@ -903,7 +909,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     val viewingSession: Boolean get() = loginSession?.viewingSession == true
     fun consumeOauthPermit(): Boolean = loginSession?.consumeOauthPermit() == true
     fun finishVisibleLogin(session: WebSession?) { (loginSession ?: current()).finishVisibleLogin(session) }
-    fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList()) { (loginSession ?: current()).finishTamLogin(signedIn, html, method, hosts) }
+    fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList(), credential: TamCredential? = null) { (loginSession ?: current()).finishTamLogin(signedIn, html, method, hosts, credential) }
+    /** The user name of the password the connection signing in to TAM keeps (the same user's new password replaces it without asking). */
+    fun tamSavedUserForLogin(): String? = (loginSession ?: current()).tamSavedUser()
     /** The slot whose WebView profile the open sign-in page must use. */
     fun loginSlot(): String = (loginSession ?: current()).slot
     fun loginBaseUrl(): String = (loginSession ?: current()).baseUrl()
@@ -1563,6 +1571,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** How the visible sign-in went: "azure", "oidc" or "form", and the hosts an "oidc" sign-in passed. */
         const val TAM_LOGIN_METHOD_PREF = "tam-login-method"
         const val TAM_LOGIN_HOSTS_PREF = "tam-login-hosts"
+        /** Saved-password sign-ins in a row that got no clear answer (see TAM_PASSWORD_UNCLEAR_MAX). */
+        const val TAM_PASSWORD_UNCLEAR_PREF = "tam-password-unclear"
         /** The silent sign-in history (see SilentSignIn.kt): failures, answered failures, first answered failure, prompts in a row. */
         const val SILENT_FAILURES = "schulnetz-silent-failures"
         const val SILENT_ANSWERED = "schulnetz-silent-answered"
@@ -1614,7 +1624,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val SLOT_KEYS = listOf(
             "web-session", "schulnetz-base", "school-linked", "school-disconnected", "push-topic", "push-server",
             "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SERVER_NEEDS_REAUTH_PREF, SERVER_LAST_ERROR_PREF, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
-            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LAST_FULL_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF,
+            "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LAST_FULL_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF, TAM_PASSWORD_UNCLEAR_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
         )
         /** Set after the first hidden-grade sync with the server. */
@@ -2641,9 +2651,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** The TAM sign-in page reported a signed-in state (or the user closed it). [method] and [hosts]: how it went (TamLoginTracker). */
-        fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList()) {
-            schulnetzLog.info("visible login finished caller=activity provider=tam result=${if (signedIn) "signed-in" else "cancelled"} method=${method.ifBlank { "-" }} hosts=${hosts.size}")
+        fun finishTamLogin(signedIn: Boolean, html: String = "", method: String = "", hosts: List<String> = emptyList(), credential: TamCredential? = null) {
+            schulnetzLog.info("visible login finished caller=activity provider=tam result=${if (signedIn) "signed-in" else "cancelled"} method=${method.ifBlank { "-" }} hosts=${hosts.size} password=${when { credential == null -> "-"; credential.save -> "save"; else -> "not-saved" }}")
             if (signedIn) {
+                keepTamPassword(method, credential)
                 signedOut = false
                 val editor = prefs.edit().putString("tam-signed-in-at", isoNow())
                 // The signed-in page can already name the student; otherwise the first read finds it.
@@ -2798,8 +2809,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             var read = readTamOnce(previous, light)
             if (read.problem == TamProblem.SIGNED_OUT) {
                 logTamSessionEnd()
-                if (tamSilentPossible(prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty())) {
-                    val attempt = silentTamLogin(caller)
+                val method = prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty()
+                val byPassword = method == TAM_METHOD_FORM && tamPasswordSaved()
+                if (tamSilentPossible(method) || byPassword) {
+                    val attempt = if (byPassword) passwordTamLogin(caller) else silentTamLogin(caller)
                     if (attempt.outcome == SilentOutcome.SIGNED_IN) {
                         read = readTamOnce(previous, light)
                         if (read.problem == TamProblem.SIGNED_OUT) noteSilentFailure(SilentOutcome.FAILED, caller)
@@ -2807,7 +2820,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         noteSilentFailure(attempt.outcome, caller)
                     }
                 } else {
-                    // A password-form account cannot sign in without the user.
+                    // A password-form account without a saved password cannot sign in without the user.
                     markLoginRequired()
                 }
             }
@@ -2857,6 +2870,120 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val lastOk = prefs.getLong(TAM_LAST_OK_PREF, 0L)
             fun minutes(at: Long) = if (at > 0L && now >= at) ((now - at) / 60_000L).toString() else "-"
             schulnetzLog.info("tam session ended sinceSignInMin=${minutes(signedIn)} sinceLastOkMin=${minutes(lastOk)} method=${prefs.getString(TAM_LOGIN_METHOD_PREF, "").orEmpty().ifBlank { "-" }}")
+        }
+
+        /** True when this TAM connection keeps a saved password on the phone. */
+        fun tamPasswordSaved(): Boolean = connection.provider == SchoolProvider.TAM &&
+            !secrets.get(TAM_SECRET_USER).isNullOrEmpty() && !secrets.get(TAM_SECRET_PASSWORD).isNullOrEmpty()
+
+        /** The user name of the saved TAM password, or null (the sign-in page compares it with the one typed). */
+        fun tamSavedUser(): String? = if (tamPasswordSaved()) secrets.get(TAM_SECRET_USER) else null
+
+        /**
+         * Deletes the saved TAM password of this connection (the user, a refused password, another sign-in way).
+         * False when the sealed file could not be changed now: the password is then never used until the next
+         * visible sign-in, so a refused one is not sent again.
+         */
+        fun forgetTamPassword(reason: String): Boolean {
+            val deleted = secrets.put(TAM_SECRET_PASSWORD, null) && secrets.put(TAM_SECRET_USER, null)
+            if (deleted) prefs.edit().remove(TAM_PASSWORD_UNCLEAR_PREF).apply()
+            else prefs.edit().putInt(TAM_PASSWORD_UNCLEAR_PREF, ch.fasrv.fanotes.schulnetz.TAM_PASSWORD_UNCLEAR_MAX).apply()
+            schulnetzLog.info("tam password forgotten reason=$reason deleted=$deleted")
+            return deleted
+        }
+
+        /**
+         * After a visible sign-in: a password-form sign-in the user said to keep (or that updates a kept one) is
+         * sealed in this connection's secrets; a Microsoft or central sign-in needs no password, so a kept one goes.
+         */
+        private fun keepTamPassword(method: String, credential: TamCredential?) {
+            if (connection.provider != SchoolProvider.TAM) return
+            // The user just signed in: a kept password may be tried again.
+            prefs.edit().remove(TAM_PASSWORD_UNCLEAR_PREF).apply()
+            if (method.isNotBlank() && method != TAM_METHOD_FORM) { if (tamPasswordSaved()) forgetTamPassword("method-$method"); return }
+            if (credential == null) return
+            // "Not now": no password is kept, and none of an earlier sign-in either (it may be another account).
+            if (!credential.save) { if (tamPasswordSaved()) forgetTamPassword("not-kept"); return }
+            if (!tamCredentialUsable(credential.user, credential.password)) return
+            val stored = secrets.put(TAM_SECRET_USER, credential.user) && secrets.put(TAM_SECRET_PASSWORD, credential.password)
+            if (!stored) forgetTamPassword("storage-failed")
+            schulnetzLog.info("tam password kept stored=$stored")
+        }
+
+        /**
+         * A password-form account with a saved password: the hidden browser opens the school page and, on the login
+         * form, types the saved user name and password and sends it, like the user's own tap on "Login". A refused
+         * password is deleted at once and the user is asked; after [ch.fasrv.fanotes.schulnetz.TAM_PASSWORD_UNCLEAR_MAX]
+         * tries in a row without a clear answer the user is asked too, so TAM never sees the same wrong password often.
+         */
+        private suspend fun passwordTamLogin(caller: String): SilentAttempt {
+            val now = System.currentTimeMillis()
+            val state = silentState()
+            val unclear = prefs.getInt(TAM_PASSWORD_UNCLEAR_PREF, 0)
+            if (!tamPasswordAttemptAllowed(tamPasswordSaved(), unclear)) {
+                schulnetzLog.info("tam password login suppressed caller=$caller reason=unclear unclear=$unclear")
+                markLoginRequired()
+                return SilentAttempt(SilentOutcome.FAILED)
+            }
+            if (!silentAttemptAllowed(state, now)) {
+                schulnetzLog.info("tam password login suppressed caller=$caller reason=backoff failures=${state.failures}")
+                return SilentAttempt(SilentOutcome.BACKOFF)
+            }
+            val user = secrets.get(TAM_SECRET_USER).orEmpty()
+            val password = secrets.get(TAM_SECRET_PASSWORD).orEmpty()
+            if (!tamCredentialUsable(user, password)) {
+                forgetTamPassword("unreadable")
+                markLoginRequired()
+                return SilentAttempt(SilentOutcome.FAILED)
+            }
+            val root = baseUrl()
+            prefs.edit().putLong(SILENT_AT, now).apply()
+            schulnetzLog.info("tam password login attempt caller=$caller failures=${state.failures} unclear=$unclear")
+            browser.configureTam(true, emptySet())
+            val landed = withContext(Dispatchers.IO) { runCatching { browser.load(root) }.onFailure { schulnetzLog.error(it) }.getOrNull() }
+            var outcome = when {
+                landed == null -> TamPasswordOutcome.UNSETTLED
+                tamSilentOutcome(landed.finalUrl, landed.body, root, landed.error) == SilentOutcome.SIGNED_IN -> TamPasswordOutcome.SIGNED_IN
+                tamPasswordForm(landed.body, root) -> null
+                else -> tamPasswordOutcome(landed.finalUrl, landed.body, root, landed.error).let { if (it == TamPasswordOutcome.REJECTED) TamPasswordOutcome.FAILED else it }
+            }
+            var sent = false
+            if (outcome == null) {
+                sent = true
+                val answered = withContext(Dispatchers.IO) { runCatching { browser.submitTamPassword(root, user, password) }.onFailure { schulnetzLog.error(it) }.getOrNull() }
+                outcome = when {
+                    answered == null -> TamPasswordOutcome.UNSETTLED
+                    // The script found no form to fill: nothing was sent.
+                    answered.error?.startsWith("tam-password-") == true -> { sent = false; TamPasswordOutcome.FAILED }
+                    else -> tamPasswordOutcome(answered.finalUrl, answered.body, root, answered.error)
+                }
+            }
+            schulnetzLog.info("tam password login finished caller=$caller sent=$sent outcome=${outcome.name.lowercase()}")
+            return when (outcome) {
+                TamPasswordOutcome.SIGNED_IN -> {
+                    runCatching { SchoolCookies.manager(slot).flush() }
+                    prefs.edit().putString("tam-signed-in-at", isoNow()).remove(TAM_PASSWORD_UNCLEAR_PREF).apply()
+                    signedOut = false
+                    saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
+                    SilentAttempt(SilentOutcome.SIGNED_IN)
+                }
+                TamPasswordOutcome.REJECTED -> {
+                    // A wrong or changed password is never sent again; the next visible sign-in can keep the new one.
+                    forgetTamPassword("refused")
+                    markLoginRequired()
+                    SilentAttempt(SilentOutcome.FAILED)
+                }
+                TamPasswordOutcome.INTERACTIVE -> {
+                    // After a sent password a captcha or code may mean it was wrong: not sent again until the user signs in.
+                    if (sent) prefs.edit().putInt(TAM_PASSWORD_UNCLEAR_PREF, ch.fasrv.fanotes.schulnetz.TAM_PASSWORD_UNCLEAR_MAX).apply()
+                    markLoginRequired()
+                    SilentAttempt(SilentOutcome.INTERACTIVE)
+                }
+                TamPasswordOutcome.UNSETTLED, TamPasswordOutcome.FAILED -> {
+                    if (sent) prefs.edit().putInt(TAM_PASSWORD_UNCLEAR_PREF, unclear + 1).apply()
+                    SilentAttempt(if (outcome == TamPasswordOutcome.UNSETTLED) SilentOutcome.UNSETTLED else SilentOutcome.FAILED)
+                }
+            }
         }
 
         /**
@@ -3220,6 +3347,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         fun schoolDisconnected(): Boolean = prefs.getBoolean("school-disconnected", false)
 
         fun disconnectSchool() {
+            if (tamPasswordSaved()) forgetTamPassword("disconnect")
             prefs.edit().putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
             signedOut = true
             clearLocalLink()

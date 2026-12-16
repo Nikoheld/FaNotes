@@ -2102,4 +2102,14 @@
         <item quantity="one">%d stroke</item>
         <item quantity="other">%d strokes</item>
     </plurals>
+    <string name="tam_password_save_title">Stay signed in to TAM?</string>
+    <string name="tam_password_save_body">TAM ends your session after a while. Kanti+ can keep your password encrypted on this phone and use it only to sign you in to TAM again by itself. It is never sent anywhere else. You can remove it in Settings at any time.</string>
+    <string name="tam_password_save">Save password</string>
+    <string name="tam_password_not_now">Not now</string>
+    <string name="tam_connected_password_saved">TAM intranet connected. Kanti+ signs you in again by itself.</string>
+    <string name="tam_password_removed">Password removed from this phone.</string>
+    <string name="tam_password_saved_body">Your TAM password is saved encrypted on this phone. Kanti+ uses it only to sign you in again when TAM ends your session.</string>
+    <string name="tam_password_none_body">No password saved. If you sign in with user name and password, Kanti+ asks whether to keep it so it can sign you in again by itself.</string>
+    <string name="tam_password_remove">Remove saved password</string>
+    <string name="tam_password_remove_failed">Could not remove the password right now. Please try again.</string>
 </resources>

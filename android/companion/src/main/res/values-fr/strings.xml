@@ -2155,4 +2155,14 @@
         <item quantity="many">%d traits</item>
         <item quantity="other">%d traits</item>
     </plurals>
+    <string name="tam_password_save_title">Rester connecté à TAM ?</string>
+    <string name="tam_password_save_body">TAM met fin à ta session au bout d\'un moment. Kanti+ peut garder ton mot de passe chiffré sur ce téléphone et l\'utiliser uniquement pour te reconnecter à TAM tout seul. Il n\'est jamais envoyé ailleurs. Tu peux le supprimer à tout moment dans les réglages.</string>
+    <string name="tam_password_save">Enregistrer le mot de passe</string>
+    <string name="tam_password_not_now">Pas maintenant</string>
+    <string name="tam_connected_password_saved">Intranet TAM connecté. Kanti+ te reconnecte tout seul.</string>
+    <string name="tam_password_removed">Mot de passe supprimé de ce téléphone.</string>
+    <string name="tam_password_saved_body">Ton mot de passe TAM est enregistré chiffré sur ce téléphone. Kanti+ l\'utilise uniquement pour te reconnecter quand TAM met fin à ta session.</string>
+    <string name="tam_password_none_body">Aucun mot de passe enregistré. Si tu te connectes avec nom d\'utilisateur et mot de passe, Kanti+ te demande s\'il peut le garder pour te reconnecter tout seul.</string>
+    <string name="tam_password_remove">Supprimer le mot de passe enregistré</string>
+    <string name="tam_password_remove_failed">Impossible de supprimer le mot de passe pour le moment. Réessaie.</string>
 </resources>
