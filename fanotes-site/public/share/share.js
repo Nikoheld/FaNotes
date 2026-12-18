@@ -99,24 +99,15 @@
     }
   }
 
-  // The saved note ends with a fanotes-famd companion. That JSON is not part of
-  // the document, and rendering it makes a huge block under the last paragraph.
+  // The saved note ends with a fanotes-famd companion. That JSON is not part of the document, and
+  // rendering it makes a huge block under the last paragraph. share-famd.js holds the cut rules shared
+  // with the apps: only a real payload header cuts, and prose that names the token stays text.
   function visibleShareText(source) {
-    var text = String(source || '').replace(/\r\n/g, '\n')
-    var v1 = text.lastIndexOf('fanotes-famd:v1')
-    var v2 = text.lastIndexOf('fanotes-famd:v2')
-    var tokenAt = v1 > v2 ? v1 : v2
-    if (tokenAt >= 0) {
-      var start = text.lastIndexOf('<!--', tokenAt)
-      if (start < 0) start = tokenAt
-      var cut = start > 0 && text.charAt(start - 1) === '\n' ? start - 1 : start
-      return text.slice(0, cut).replace(/\s+$/g, '')
-    }
-    var tail = /\n(\{[\s\S]*\})\s*$/u.exec(text)
-    if (tail && /"schema"\s*:\s*"fanotes-famd-v[12]"/u.test(tail[1])) {
-      return text.slice(0, tail.index).replace(/\s+$/g, '')
-    }
-    return text
+    return window.FANOTES_SHARE_FAMD.readFamd(String(source || '').replace(/\r\n/g, '\n')).markdown
+  }
+
+  function famdDamaged(source) {
+    return window.FANOTES_SHARE_FAMD.readFamd(String(source || '').replace(/\r\n/g, '\n')).damaged
   }
 
   function renderMarkdown(parent, source) {
@@ -741,7 +732,7 @@
       fallback.textContent = note.title || ''
       proseHost.appendChild(fallback)
     }
-    if (!drew && INK_COMMENT.test(String(note.content || ''))) {
+    if (!drew && (INK_COMMENT.test(String(note.content || '')) || famdDamaged(note.content))) {
       article.appendChild(paragraph('share-ink-missing', 'Die Handschrift fehlt in dieser Freigabe.'))
     }
     root.appendChild(article)
