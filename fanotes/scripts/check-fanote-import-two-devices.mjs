@@ -76,20 +76,23 @@ const notes = (root) => walk(root).filter((file) => !file.split('/').some((part)
 const bytesOf = (root) => Object.fromEntries(notes(root).map((file) => [file, sha(fs.readFileSync(path.join(root, file)))]))
 const openArchive = (root, file) => core.openFanote(fs.readFileSync(path.join(root, file)))
 
-const createDevice = (name, { sharedRoots = async () => [], flag = true } = {}) => {
+const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSync = true } = {}) => {
+  /** The vault main has open; `openVault` changes it as the app does. */
+  let open = null
   const root = path.join(temporary, `vault-${name}`)
   const userData = path.join(temporary, `userdata-${name}`)
+  open = root
   fs.mkdirSync(root, { recursive: true })
   fs.mkdirSync(userData, { recursive: true })
-  const host = createSyncHost({ vaultRoot: async () => root, userDataDirectory: userData, safeStorage: { isEncryptionAvailable: () => false }, trashItem: async (target) => { fs.rmSync(target, { recursive: true, force: true }) } })
+  const host = createSyncHost({ vaultRoot: async () => open, userDataDirectory: userData, safeStorage: { isEncryptionAvailable: () => false }, trashItem: async (target) => { fs.rmSync(target, { recursive: true, force: true }) } })
   const engine = new SyncEngine(new SyncApi(ORIGIN))
-  const settings = { vaultSync: true }
+  const settings = { vaultSync }
   engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, vaultSync: () => settings.vaultSync, setVaultSync: (value) => { settings.vaultSync = value }, mergeBases: true, appVersion: () => '2026.12.1' })
   const handlers = new Map()
   const handle = (channel, handler) => handlers.set(channel, handler)
   const call = (channel, ...args) => handlers.get(channel)(null, ...args)
   const converter = convert.registerFanoteConversionIpc({ handle, host: {
-    vaultRoot: async () => root, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
+    vaultRoot: async () => open, isCurrentVault: (vault) => vault === open, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
     // As in main.cjs: what the sync's own state on disk says, whatever the renderer believes.
     knownSyncPaths: (vault) => knownSyncPaths(userData, vault),
   } })
@@ -104,14 +107,14 @@ const createDevice = (name, { sharedRoots = async () => [], flag = true } = {}) 
   const ipc = {
     pending: (options) => call(IMPORT_CHANNELS.pending, options),
     run: async (options) => { const answer = await call(IMPORT_CHANNELS.run, options); runs.push(answer); return answer },
-    removed: (paths) => call(IMPORT_CHANNELS.removed, paths),
+    removed: (paths, vault) => call(IMPORT_CHANNELS.removed, paths, vault),
   }
   const notices = []
   const importer = new OldNotesImporter()
   importer.attach(ipc, engine, { sharedRoots, onImported: (result) => notices.push(result), busyAgainMs: 60_000 })
   const controller = new FanoteMigrationController()
   controller.attach(convertIpc, engine, flag, { sharedRoots, importer, busyWaitMs: 10, recheckMs: 60_000, stragglerDelayMs: 20 })
-  return { name, root, engine, settings, ipc, importer, controller, notices, runs }
+  return { name, root, openVault: (vault) => { open = vault }, engine, settings, ipc, importer, controller, notices, runs }
 }
 const syncOk = async (device, label) => {
   await device.engine.syncNow('manual')
@@ -189,7 +192,7 @@ await test('A imports and syncs first, then B (its loose copies are old copies o
   assert.equal(A.notices.length, 1, 'one notice on A')
   assert.equal(A.notices[0].imported, 6)
   assert.match(A.notices[0].backup, /^\.fanotes\/legacy-backup\//u)
-  assert.equal(B.notices.length, 0, 'B had nothing new to say')
+  assert.deepEqual(B.notices.map(({ imported, duplicates }) => [imported, duplicates]), [[0, 6]], 'B says once that it removed its old copies')
 })
 
 await test('B imports and syncs first, then A', async () => {
@@ -204,7 +207,7 @@ await test('B imports and syncs first, then A', async () => {
 
 /** The importer brings the sync up to date first. These two leave that out: both imported before either heard of it. */
 const importUnsynced = async (device) => {
-  const answer = await device.ipc.run({ exclude: [], synced: true })
+  const answer = await device.ipc.run({ exclude: [], synced: true, vault: device.engine.getState().vaultId })
   assert.deepEqual(answer.left, [])
   for (const file of answer.removedPaths) device.engine.markDeleted(file)
   return answer
@@ -306,7 +309,7 @@ await test('a synced account that is not ready stays untouched, byte for byte, a
   assert.equal((await A.importer.run()).waiting, 'not-allowed')
   untouched('signed out')
   // Main looks for itself: a caller that takes the vault for one without sync is refused.
-  assert.equal((await A.ipc.run({ exclude: [], synced: false })).error.code, 'sync-history')
+  assert.equal((await A.ipc.run({ exclude: [], synced: false, vault: A.engine.getState().vaultId })).error.code, 'sync-history')
   assert.deepEqual(bytesOf(A.root), before)
 })
 
@@ -325,7 +328,7 @@ await test('a vault without an account: imported by the app start through the co
   const A = createDevice('alone')
   await A.engine.start()
   loose(A)
-  assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: true, synced: false })
+  assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: true, synced: false, target: { vault: A.engine.getState().vaultId, account: null } })
   await A.controller.start()
   assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
   assert.deepEqual(notes(A.root), ARCHIVES)
@@ -360,6 +363,117 @@ await test('shares stay old-format files; when the list of shares is not known, 
   assert.deepEqual(notes(A.root).filter((file) => file.endsWith('.fanote')), ARCHIVES)
 })
 
+await test('signed in with the sync off, in a vault that never synced: a shared note stays, and an unknown list stops everything', async () => {
+  let roots = ['X.md']
+  const A = createDevice('sync-off', { vaultSync: false, sharedRoots: async () => { if (roots instanceof Error) throw roots; return roots } })
+  await A.engine.start()
+  await A.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  put(A.root, 'X.md', 'geteilt\n')
+  put(A.root, 'X.pdf', PDF)
+  put(A.root, 'Y.md', 'meins\n')
+  const before = bytesOf(A.root)
+  const permission = await oldNotesMayBeImported(A.engine)
+  assert.deepEqual([permission.allowed, permission.synced, Boolean(A.engine.getSession())], [true, false, true], 'the case of the report')
+  for (const unknown of [null, new Error('offline')]) {
+    const known = roots
+    roots = unknown
+    assert.equal((await A.importer.run()).waiting, 'shares', String(unknown))
+    assert.deepEqual(bytesOf(A.root), before, String(unknown))
+    roots = known
+  }
+  assert.equal((await A.importer.run()).imported, 1)
+  assert.deepEqual(notes(A.root), ['X.md', 'X.pdf', 'Y.fanote'])
+  assert.equal(fs.readFileSync(path.join(A.root, 'X.md'), 'utf8'), 'geteilt\n')
+})
+
+await test('the share list counts only when the server answered for the account that is signed in now', async () => {
+  const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
+  const ask = (own, current, refresh) => {
+    const manager = Object.assign(Object.create(UserShareManager.prototype), { session: own, identity: {}, listings: 0, snapshot: { error: null, shares: [{ role: 'owner', sourcePath: 'X.md' }] }, engine: { getSession: () => current } })
+    manager.refresh = async () => { if (refresh) manager.listings += 1 }
+    return manager.sharedRoots()
+  }
+  const one = { accountId: 'eins' }
+  assert.deepEqual(await ask(one, one, true), ['X.md'])
+  assert.equal(await ask(one, one, false), null, 'no answer: signed out by the server, or another account meanwhile')
+  assert.equal(await ask(one, { accountId: 'zwei' }, true), null, 'the list of another account')
+  assert.deepEqual(await ask(null, null, true), [])
+  assert.equal(await ask(null, one, true), null)
+})
+
+const meanwhile = (device, change) => {
+  const quiet = device.engine.whileQuiet.bind(device.engine)
+  device.engine.whileQuiet = async (operation) => { device.engine.whileQuiet = quiet; await change(); return quiet(operation) }
+}
+const twoNotes = { 'Mathe.md': LOOSE['Mathe.md'], 'Bio.md': 'bio\n' }
+
+await test('another vault is opened while the import waits for the sync: neither vault is touched', async () => {
+  const files = twoNotes
+  for (const told of [true, false]) {
+    const { A, B } = await pair(`vault-switch-${told ? 'told' : 'untold'}`)
+    loose(A, files)
+    const second = path.join(temporary, `vault-zweiter-${told}`)
+    for (const [file, content] of Object.entries(files)) put(second, file, content)
+    // The app opens the second vault. `untold`: main has, the sync engine does not know yet.
+    meanwhile(A, async () => { A.openVault(second); if (told) await A.engine.switchVault() })
+    const outcome = await A.importer.run()
+    assert.deepEqual([outcome.waiting, outcome.imported], [told ? 'not-allowed' : 'other-vault', 0])
+    for (const root of [A.root, second]) assert.deepEqual(notes(root), Object.keys(files).sort(), 'neither vault is touched')
+    A.openVault(A.root)
+    await A.engine.switchVault()
+    await settle(A, B, 'back in the first vault')
+    assert.deepEqual(notes(B.root), Object.keys(files).sort(), 'and nothing was deleted elsewhere')
+  }
+})
+
+await test('another vault is opened during a batch: nothing is marked deleted in its sync', async () => {
+  const files = twoNotes
+  // What main removed is not marked in the sync of the vault that is open now.
+  const { A } = await pair('vault-switch-late')
+  loose(A, files)
+  const second = path.join(temporary, 'vault-zweiter-spaet')
+  for (const [file, content] of Object.entries(files)) put(second, file, content)
+  const marked = []
+  const mark = A.engine.markDeleted.bind(A.engine)
+  A.engine.markDeleted = (file) => { marked.push(file); mark(file) }
+  const run = A.ipc.run
+  A.ipc.run = async (options) => { const answer = await run(options); A.openVault(second); await A.engine.switchVault(); return answer }
+  await A.importer.run()
+  assert.deepEqual(marked, [])
+  assert.deepEqual(notes(second), Object.keys(files).sort())
+})
+
+await test('another account is signed in while the import waits for the sync: nothing is imported', async () => {
+  const files = twoNotes
+  const { A } = await pair('account-switch')
+  loose(A, files)
+  meanwhile(A, async () => {
+    await A.engine.logout()
+    await A.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  })
+  assert.equal((await A.importer.run()).waiting, 'not-allowed')
+  assert.deepEqual(notes(A.root), Object.keys(files).sort())
+})
+
+await test('a note is shared while the import waits for the sync: it stays, the others are imported', async () => {
+  const files = twoNotes
+  let roots = []
+  const { A } = await pair('share-meanwhile', { options: { sharedRoots: async () => roots } })
+  loose(A, files)
+  meanwhile(A, async () => { roots = ['Mathe.md'] })
+  assert.equal((await A.importer.run()).imported, 1)
+  assert.deepEqual(notes(A.root), ['Bio.fanote', 'Mathe.md'])
+})
+
+await test('the notice: what was imported, conflict versions and removed copies, without the hidden folder', async () => {
+  const { importNotice } = await vite.ssrLoadModule('/src/lib/fanote/importNotice.ts')
+  const say = (values) => importNotice({ imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], backup: '.fanotes/legacy-backup/0123456789abcdef0123456789abcdef', ...values })
+  assert.match(say({ duplicates: 2 }), /^2 old copies .+ removed\. The originals are kept in a backup\.$/u)
+  assert.match(say({ imported: 3, conflicts: 1 }), /^3 older notes .+“Konflikt” in its name/u)
+  assert.doesNotMatch(say({ left: [{ path: 'A.pdf', reason: 'damaged' }] }), /backup/u, 'nothing was backed up')
+  for (const values of [{ imported: 1 }, { imported: 2, conflicts: 2, duplicates: 1 }]) assert.doesNotMatch(say(values), /\.fanotes|[0-9a-f]{32}/u)
+})
+
 await test('killed after the removal, before the sync was told: the old files do not come back', async () => {
   const { A, B } = await pair('killed')
   loose(A)
@@ -377,8 +491,8 @@ await test('a note that stays locked is tried a few times, not for ever; one the
   for (const [reason, passes] of [['locked', 6], ['converted-back', 1]]) {
     let runs = 0
     const importer = new OldNotesImporter()
-    const engine = { getState: () => ({ status: 'disabled', account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
-    const host = { pending: async () => ({ notes: 1, stamp: 'same', unfinished: false }), removed: async () => ({ paths: [] }), run: async () => { runs += 1; return { imported: 0, duplicates: 0, left: [{ path: 'A.md', reason }], more: false, removedPaths: [], backup: null } } }
+    const engine = { getState: () => ({ status: 'disabled', vaultId: 'v', account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
+    const host = { pending: async () => ({ notes: 1, stamp: 'same', unfinished: false }), removed: async () => ({ paths: [] }), run: async () => { runs += 1; return { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [{ path: 'A.md', reason }], more: false, removedPaths: [], backup: null } } }
     const notices = []
     importer.attach(host, engine, { onImported: (result) => notices.push(result), busyAgainMs: 1 })
     await importer.run()

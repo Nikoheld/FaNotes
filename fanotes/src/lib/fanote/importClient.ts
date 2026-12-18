@@ -8,7 +8,19 @@ import type { SyncEngine } from '../sync/engine'
 
 export type OldNotesEngine = Pick<SyncEngine, 'getState' | 'getSession' | 'syncNow' | 'markDeleted' | 'fanoteFormatState' | 'vaultHasSyncHistory' | 'whileQuiet' | 'heldLegacyPaths' | 'uploadLimitBytes'>
 
-export type OldNotesPermission = { allowed: true; synced: boolean } | { allowed: false; reason: 'starting' | 'signed-out' | 'account-not-ready' | 'unknown' }
+/** What a permission was given for: this vault (the id the sync and main know it by) with this account (null: none). */
+export type OldNotesTarget = { vault: string; account: string | null }
+export type OldNotesPermission = { allowed: true; synced: boolean; target: OldNotesTarget } | { allowed: false; reason: 'starting' | 'signed-out' | 'account-not-ready' | 'unknown' }
+
+const targetOf = (engine: OldNotesEngine): OldNotesTarget | null => {
+  const { vaultId } = engine.getState()
+  return vaultId ? { vault: vaultId, account: engine.getSession()?.accountId ?? null } : null
+}
+/** Still the same vault and account as when `target` was looked at. No waiting: true right now. */
+const isTarget = (engine: OldNotesEngine, target: OldNotesTarget) => {
+  const now = targetOf(engine)
+  return now !== null && now.vault === target.vault && now.account === target.account
+}
 
 /** Every device of the account can read `.fanote`: its conversion finished, and the server refuses older apps. */
 const accountTakesArchives = (view: FanoteFormatView) => view.state === 'converted'
@@ -18,21 +30,34 @@ const accountTakesArchives = (view: FanoteFormatView) => view.state === 'convert
  * one whose account is ready for archives. Never in an account that still has an old device: it could not read the
  * archives and would lose sight of its notes. Not knowing (offline, signed out, sync off) counts as no.
  * Once the server requires `fanote2` from every device, `accountTakesArchives` asks for that instead.
+ * The answer holds for the vault and the account in `target` only, and only for the moment: it is asked again right
+ * before each batch, while no sync runs, and main refuses a batch for a vault that is no longer open.
  */
 export const oldNotesMayBeImported = async (engine: OldNotesEngine): Promise<OldNotesPermission> => {
   const snapshot = engine.getState()
-  if (snapshot.status === 'unavailable') return { allowed: false, reason: 'starting' }
+  const target = targetOf(engine)
+  if (snapshot.status === 'unavailable' || !target) return { allowed: false, reason: 'starting' }
   if (snapshot.account && snapshot.vaultSync && engine.getSession()) {
     try {
-      return accountTakesArchives(await engine.fanoteFormatState()) ? { allowed: true, synced: true } : { allowed: false, reason: 'account-not-ready' }
+      const ready = accountTakesArchives(await engine.fanoteFormatState())
+      if (!isTarget(engine, target)) return { allowed: false, reason: 'unknown' }
+      return ready ? { allowed: true, synced: true, target } : { allowed: false, reason: 'account-not-ready' }
     } catch { return { allowed: false, reason: 'unknown' } }
   }
   // Signed out or sync switched off: the vault may still belong to an account with old devices.
-  return await engine.vaultHasSyncHistory() ? { allowed: false, reason: 'signed-out' } : { allowed: true, synced: false }
+  const history = await engine.vaultHasSyncHistory()
+  if (!isTarget(engine, target)) return { allowed: false, reason: 'unknown' }
+  return history ? { allowed: false, reason: 'signed-out' } : { allowed: true, synced: false, target }
 }
 
 export type OldNotesImport = {
   imported: number
+  /** Of `imported`, old versions that now stand beside their note with "Konflikt" in the name. */
+  conflicts: number
+  /** Old copies of notes that were archives already: only removed. */
+  duplicates: number
+  /** Notes whose name changed (`X.pdf` beside `X.md` is now `X (PDF).pdf`): tabs, pins and the like follow. */
+  renamed: Array<{ from: string; to: string }>
   /** Notes that stay in the old format until something about them changes. */
   left: FanoteImportLeft[]
   /** Vault path of the folder with the originals. */
@@ -40,7 +65,7 @@ export type OldNotesImport = {
 }
 export type OldNotesOutcome = OldNotesImport & {
   /** 'conversion-open': an unfinished conversion or undo of the old kind has to finish first. */
-  waiting: 'conversion-open' | 'not-allowed' | 'sync' | 'shares' | 'disabled' | null
+  waiting: 'conversion-open' | 'other-vault' | 'not-allowed' | 'sync' | 'shares' | 'disabled' | null
 }
 
 /** Reasons that pass by themselves: tried again soon, each time after twice the wait, then left to the next trigger. */
@@ -74,6 +99,8 @@ export class OldNotesImporter {
   private incomplete = new Map<string, number>()
   private readonly announced = new Set<string>()
   private left: FanoteImportLeft[] = []
+  /** The vault `left` and `settled` are about. */
+  private vault: string | null = null
   private readonly listeners = new Set<() => void>()
 
   attach(host: FanoteImportHostApi | undefined, engine: OldNotesEngine | null, options: OldNotesImporterOptions = {}) {
@@ -108,19 +135,26 @@ export class OldNotesImporter {
   }
 
   private async pass(explicit: boolean): Promise<OldNotesOutcome> {
-    const outcome: OldNotesOutcome = { imported: 0, left: [], backup: null, waiting: null }
+    const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], backup: null, waiting: null }
     const host = this.host
     const engine = this.engine
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
     this.clearTimer()
     this.tries = this.retrying ? this.tries + 1 : 0
     this.retrying = false
-    let permission = await oldNotesMayBeImported(engine)
+    const { vaultId } = engine.getState()
+    if (vaultId !== this.vault) {
+      this.vault = vaultId
+      this.settled = null
+      this.setLeft([])
+    }
+    const permission = await oldNotesMayBeImported(engine)
     if (!permission.allowed) return { ...outcome, waiting: 'not-allowed' }
-    await this.markKilledRun(host, engine)
-    const shared = permission.synced ? await this.options.sharedRoots?.() ?? null : []
+    const { target } = permission
+    await this.markKilledRun(host, engine, target)
+    const shared = await this.sharedRoots(target)
     if (!shared) return { ...outcome, waiting: 'shares' }
-    const found = await host.pending({ exclude: shared })
+    const found = await host.pending({ exclude: shared, vault: target.vault })
     if ('waiting' in found) return { ...outcome, waiting: found.waiting }
     if ('error' in found) throw failure(found.error)
     if (!found.unfinished && (!found.notes || (!explicit && found.stamp === this.settled))) {
@@ -132,43 +166,50 @@ export class OldNotesImporter {
       await engine.syncNow('manual')
       if (!isCaughtUp(engine)) return { ...outcome, waiting: 'sync' }
     }
-    // A file the sync could not transfer (listed there with its reason): the note it belongs to or is shown in waits.
-    const exclude = [...shared, ...(permission.synced ? engine.getState().failed.map(({ path }) => path.replace(/(\.story)\/.*$/iu, '$1')) : [])]
     const maxArchiveBytes = permission.synced ? await engine.uploadLimitBytes() : 0
     for (;;) {
-      // Asked again for every batch: an account can be signed in, or converted back, while a big vault is imported.
-      const now = await oldNotesMayBeImported(engine)
-      if (!now.allowed || now.synced !== permission.synced) { outcome.waiting = 'not-allowed'; break }
-      permission = now
       let result: FanoteImportResult | null = null
       let problem: Error | null = null
       await engine.whileQuiet(async () => {
-        const answer = await host.run({ exclude, synced: now.synced, maxArchiveBytes, explicit, limit: BATCH })
+        // Asked here and not before: waiting for the sync can take long, and meanwhile the user can open another vault,
+        // sign in to another account, convert this one back or share a note.
+        const now = await oldNotesMayBeImported(engine)
+        const roots = now.allowed ? await this.sharedRoots(target) : null
+        if (!now.allowed || now.synced !== permission.synced || !isTarget(engine, target)) { outcome.waiting = 'not-allowed'; return }
+        if (!roots) { outcome.waiting = 'shares'; return }
+        // A file the sync could not transfer (listed there with its reason): the note it belongs to or is shown in waits.
+        const exclude = [...roots, ...(now.synced ? engine.getState().failed.map(({ path }) => path.replace(/(\.story)\/.*$/iu, '$1')) : [])]
+        const answer = await host.run({ exclude, vault: target.vault, synced: now.synced, maxArchiveBytes, explicit, limit: BATCH })
         if ('waiting' in answer) { outcome.waiting = answer.waiting; return }
         result = 'error' in answer ? answer.partial ?? null : answer
         if ('error' in answer) problem = failure(answer.error)
         // Before the next cycle, or the sync takes them for vanished and downloads them again.
+        // Not when another vault was opened meanwhile: its files can have the same names. Main's import log keeps them.
+        if (!isTarget(engine, target)) return
         for (const path of result?.removedPaths ?? []) engine.markDeleted(path)
+        outcome.renamed.push(...result?.renamed ?? [])
       })
       const done = result as FanoteImportResult | null
       if (done) {
         outcome.imported += done.imported
+        outcome.conflicts += done.conflicts
+        outcome.duplicates += done.duplicates
         outcome.backup = done.backup ?? outcome.backup
         outcome.left = done.left
       }
       if (problem) {
-        this.announce(outcome)
+        this.announce(outcome, isTarget(engine, target))
         throw problem
       }
       if (!done?.more) break
     }
-    if (!outcome.waiting) {
+    if (!outcome.waiting && isTarget(engine, target)) {
       this.incomplete = new Map(outcome.left.filter((note) => note.reason === 'incomplete').map((note) => [note.path, (this.incomplete.get(note.path) ?? 0) + 1]))
       const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (note.reason === 'incomplete' && this.incomplete.get(note.path)! < INCOMPLETE_TRIES)
       const passing = outcome.left.some(passes)
       outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
-      const after = await host.pending({ exclude: shared })
+      const after = await host.pending({ exclude: shared, vault: target.vault })
       this.settled = !passing && 'stamp' in after ? after.stamp : null
       if (passing && this.tries < TRIES) {
         this.timer = setTimeout(() => {
@@ -179,7 +220,7 @@ export class OldNotesImporter {
       }
       ;(this.timer as { unref?: () => void } | null)?.unref?.()
     }
-    this.announce(outcome)
+    this.announce(outcome, isTarget(engine, target))
     return outcome
   }
 
@@ -188,18 +229,29 @@ export class OldNotesImporter {
     for (const listener of [...this.listeners]) listener()
   }
 
-  private announce({ imported, left, backup }: OldNotesOutcome) {
+  /** Asked whenever somebody is signed in, also with the sync off: a note can be shared without it. Null: not known. */
+  private async sharedRoots(target: OldNotesTarget): Promise<string[] | null> {
+    if (target.account === null) return []
+    try { return await this.options.sharedRoots?.() ?? null } catch { return null }
+  }
+
+  private announce({ left, ...done }: OldNotesOutcome, sameVault: boolean) {
+    // Paths of a vault that was closed meanwhile would be looked up in the one that is open now: only the counts remain.
+    if (!sameVault) {
+      if (done.imported || done.duplicates) this.options.onImported?.({ ...done, renamed: [], left: [], backup: null })
+      return
+    }
     const fresh = left.filter((note) => !SILENT.has(note.reason) && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
-    if (imported || fresh.length) this.options.onImported?.({ imported, left: fresh, backup })
+    if (done.imported || done.duplicates || fresh.length) this.options.onImported?.({ ...done, left: fresh })
   }
 
   /** Files a killed run removed before it could mark them: the sync holds them back, main's import log knows them. */
-  private async markKilledRun(host: FanoteImportHostApi, engine: OldNotesEngine) {
+  private async markKilledRun(host: FanoteImportHostApi, engine: OldNotesEngine, target: OldNotesTarget) {
     const held = engine.heldLegacyPaths()
     if (!held.length) return
-    const answer = await host.removed(held)
-    if ('paths' in answer) for (const path of answer.paths) engine.markDeleted(path)
+    const answer = await host.removed(held, target.vault)
+    if ('paths' in answer && isTarget(engine, target)) for (const path of answer.paths) engine.markDeleted(path)
   }
 }
 

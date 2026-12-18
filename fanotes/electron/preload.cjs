@@ -543,7 +543,7 @@ const api = Object.freeze({
   fanoteImport: {
     pending: (options) => invoke(CHANNELS.fanoteImportPending, options),
     run: (options) => invoke(CHANNELS.fanoteImportRun, options),
-    removed: (paths) => invoke(CHANNELS.fanoteImportRemoved, paths),
+    removed: (paths, vault) => invoke(CHANNELS.fanoteImportRemoved, paths, vault),
   },
   sync: {
     vaultId: () => invoke(CHANNELS.syncVaultId),

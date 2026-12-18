@@ -66,7 +66,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
             {state.phase === 'converting' && 'Notizen werden umgewandelt'}
             {state.phase === 'reverting' && 'Umwandlung wird rückgängig gemacht'}
             {state.phase === 'waiting-devices' && 'Die Umwandlung wartet auf andere Geräte.'}
-            {state.phase === 'finished' && 'Alle Notizen sind im neuen Format.'}
+            {state.phase === 'finished' && (left.length ? 'Die übrigen Notizen sind im neuen Format.' : 'Alle Notizen sind im neuen Format.')}
             {state.phase === 'error' && (state.message || 'Die Umwandlung ist fehlgeschlagen.')}
             {(state.phase === 'idle' || state.phase === 'off') && (state.message || (converted ? 'Die Notizen sind im neuen Format.' : 'Bereit. Die Umwandlung startet automatisch.'))}
           </span>

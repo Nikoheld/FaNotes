@@ -1016,7 +1016,10 @@ local conversion and the straggler passes of 11.3; the leader's conversion of a 
 **When.** `oldNotesMayBeImported` (`src/lib/fanote/importClient.ts`) is the one condition, asked before every batch: a
 vault that never synced, or an account in the state `converted`. Any other account, and one whose state is unknown, is
 left untouched: an old device could not read the archives. Main refuses a vault with sync history that is claimed to
-have none. With sync, a cycle runs right before, and none during a batch.
+have none. With sync, a cycle runs right before, and none during a batch. The permission is for one vault and one
+account: it is asked again, with the list of shares, once the sync is quiet and right before each batch. The batch names
+its vault, and main refuses it when another one is open. The shares are asked for whenever somebody is signed in, also
+with the sync off; an unknown list stops the import.
 
 **One note.** Read whole, twice looked at (same size and time) → backup → archive written under a new name → read back,
 every entry against the hash of its original → log line → originals removed, all or none: hashed in place, renamed into
@@ -1032,18 +1035,24 @@ run finishes what was cut short.
   then `X (PDF 2).fanote`. `X.famd` belongs to the Markdown it mirrors, else to the PDF, else to the Markdown.
 - Old files whose content an archive of this note holds already (also with other line endings, or a `.famd` that
   differs only in `updatedAt`/`pageStats`): no new archive, they are only removed.
+- A note with a labelled name has a new path (`X.pdf` is now `X (PDF).pdf`): open tabs, history, pins and tags follow as
+  with a rename. Links in other notes do not, also as with a rename.
 - Other content beside an archive of the same kind: `X (Konflikt alte Datei <hash> <YYYY-MM-DD HH-MM>).fanote`. The hash
   is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
 
 **Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
 changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next
 trigger); notes in an unreachable linked folder; notes the user converted back (until asked); and,
-named once and listed in Settings: damaged or empty files, incomplete PDFs (no end mark), unreadable files, projects with
+named once and listed in Settings: damaged or empty files (an empty `.md` counts
+unless its `.famd` has no text either), incomplete PDFs (no end mark), unreadable files, projects with
 links or unreadable folders, read-only folders, notes above the size limit, file names an archive cannot hold.
+
+**Pictures** (`.fanotes/worksheets/`) go at the end of a run when no loose note shows them any more. A note in the trash of the system
+is not seen: restored from there, its pictures are missing beside it, but they are in the backup.
 
 **Files.** Backups are `.fanotes/legacy-backup/<id>/` with `.backup-info.json` (`kind: "import"`) and
 `.import-log.jsonl`, one line per note. Until the undo of 11.5 goes, a finished import is also a run in its journal, so
-"convert back" covers it. Pictures in `.fanotes/worksheets/` go at the end of a run when no loose note shows them.
+"convert back" covers it.
 
 **Without the app.** The module needs only Node and no file watching, and works on a network share (no hard links:
 copies compared by hash; coarse times; names that ignore case). Everything else comes in as a parameter, described at

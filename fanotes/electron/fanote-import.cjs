@@ -496,6 +496,10 @@ const famdProblem = (bytes) => {
   } catch { return 'damaged' }
 }
 
+const famdBodyIsEmpty = (bytes) => {
+  try { return !String(require('./famd.cjs').parseFamd(decode(bytes)).markdown || '').trim() } catch { return false }
+}
+
 /** A whole PDF ends with its end mark. A copy under way has no end yet, or zeros where a copier reserved the space. */
 const pdfProblem = (bytes) => {
   if (!bytes.length) return 'damaged'
@@ -561,6 +565,8 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *                                 nothing is read or written. A caller without it answers with `synced` (see `run`)
  *   isBusy(path)                  -> boolean: the note is open or being saved
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
+ *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
+ *   onRenamed(root, from, to)     a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path follows
  *   beforeRun(root)               first step of a run that may work on this vault, with the vault held
  *   onImported(root, result)      after a run that imported something or left something
  *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
@@ -589,6 +595,8 @@ const createImporter = (config = {}) => {
     folderLocations: config.folderLocations || (() => ({})),
     knownSyncPaths: config.knownSyncPaths || null,
     accountReady: config.accountReady || null,
+    isCurrentVault: config.isCurrentVault || (() => true),
+    onRenamed: config.onRenamed || (async () => {}),
     beforeRun: config.beforeRun || (async () => {}),
     onImported: config.onImported || (() => {}),
     backupFolder: config.backupFolder || ((root) => abs(root, BACKUP_ROOT)),
@@ -719,6 +727,8 @@ const createImporter = (config = {}) => {
       text += `\n${body}`
       if (file.entry !== layout.ENTRY.noteMd) payloadWorksheets.push(...worksheetsOfFamd(body))
     }
+    // An empty .md says nothing by itself, or lost its text. Beside handwriting whose own text is empty too, it is right.
+    if (kind === 'markdown' && !files[0].bytes.length && !(files[1] && famdBodyIsEmpty(files[1].bytes))) return { problem: 'damaged' }
     const ids = markerIds(text, payloadWorksheets)
     // A part of this note is excluded by itself (the sync could not bring it yet): the note waits for it.
     const parts = new Set([...ids.worksheets, ...ids.ink])
@@ -938,6 +948,8 @@ const createImporter = (config = {}) => {
       if (hash !== 'gone' && hash !== entry.file.sha) return undo('changed')
     }
     const gone = []
+    // A linked folder on another drive: no rename into the backup folder, so a save in the microseconds between the
+    // hash and the unlink goes unseen. The version before it is in the backup.
     for (const entry of inPlace) {
       const same = await hashFileStreaming(entry.source).catch(() => null) === entry.file.sha
       const removed = same && await fsp.unlink(entry.source).then(() => true, () => false)
@@ -966,7 +978,7 @@ const createImporter = (config = {}) => {
         if (entry.isDirectory()) { await walk(file, `${relative}/`); continue }
         const known = backups.get(relative)
         const sha = await hashFileStreaming(file)
-        if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file)
+        if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
         else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
       }
     }
@@ -1111,7 +1123,10 @@ const createImporter = (config = {}) => {
       if (outcome !== 'removed') return { outcome: 'left', reason: outcome }
       removed = true
       if (family.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(family.main.path))
-      return { outcome: target.covered ? 'duplicate' : 'imported', target: item.target }
+      const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
+      const renamed = target.covered || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
+      if (renamed) await Promise.resolve(cfg.onRenamed(ctx.root, renamed.from, renamed.to)).catch(() => {})
+      return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed }
     } catch (error) {
       // Another writer took the name between the look and the write.
       if (error?.code === 'EEXIST' || error?.code === 'changed') return { outcome: 'left', reason: 'changed' }
@@ -1220,7 +1235,11 @@ const createImporter = (config = {}) => {
     const loc = await locatorOf(root)
     const families = (await familiesOf(await scanVault(root, loc), loc)).filter((family) => !isExcluded(family, prefixes) && (family.kind !== 'story' || family.main.files.length > 0))
     const stamp = families.flatMap((family) => (family.kind === 'story' ? family.main.files : [family.main, ...(family.famd ? [family.famd] : [])]).map((file) => `${file.path}\0${file.size}\0${file.mtimeMs}`))
-    return { notes: families.length, stamp: sha256(stamp.join('\n')), unfinished: (await importFolders(root)).some(({ info }) => !info.finishedAt && !belongsToOther(info)) }
+    return { notes: families.length, stamp: sha256(stamp.join('\n')), unfinished: await hasUnfinished(root) }
+  }
+  const hasUnfinished = async (root) => {
+    for (const { id, info } of await importFolders(root)) if (info.finishedAt ? await exists(leavingDir(root, id)) : !belongsToOther(info)) return true
+    return false
   }
 
   /**
@@ -1231,7 +1250,7 @@ const createImporter = (config = {}) => {
    *                     here is refused ('sync-history'), whatever the caller believes
    *   maxArchiveBytes   the sync server's limit for one file
    *   explicit          the user asked: also notes that were converted back
-   * Returns `{ imported, duplicates, left: [{ path, reason }], more, removedPaths, backup }`, or `{ waiting }` when the
+   * Returns `{ imported, conflicts, duplicates, renamed: [{ from, to }], left: [{ path, reason }], more, removedPaths, backup }`, or `{ waiting }` when the
    * account is not ready or a conversion or an undo has to finish first. `removedPaths` has to be marked deleted for
    * the sync before its next cycle, also the ones in `error.partial` when it throws. No sync cycle may run meanwhile.
    */
@@ -1241,7 +1260,7 @@ const createImporter = (config = {}) => {
     if (!options.synced && !cfg.accountReady && cfg.knownSyncPaths && await cfg.knownSyncPaths(root) !== null) throw errorOf('sync-history', 'This vault has synced with an account.')
     if (vaultsInUse.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     vaultsInUse.add(root)
-    const result = { imported: 0, duplicates: 0, left: [], more: false, removedPaths: [], backup: null }
+    const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], more: false, removedPaths: [], backup: null }
     try {
       const journal = await loadOldJournal(root)
       if (oldRunOpen(journal)) return { waiting: 'conversion-open' }
@@ -1252,7 +1271,10 @@ const createImporter = (config = {}) => {
         id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true,
         missing: prefixes.filter((value) => value.startsWith(`${INTERNAL}/`)),
       }
-      const unfinished = (await importFolders(root)).filter(({ info }) => !info.finishedAt && !belongsToOther(info))
+      const folders = await importFolders(root)
+      // An original whose last delete failed (locked) is still set aside in a finished folder.
+      for (const { id, info } of folders) if (info.finishedAt && await exists(leavingDir(root, id))) await settleLeaving(ctx, id)
+      const unfinished = folders.filter(({ info }) => !info.finishedAt && !belongsToOther(info))
       for (const { id } of unfinished) {
         await settleLeaving(ctx, id)
         await finishRemovals(ctx, id, prefixes)
@@ -1279,7 +1301,7 @@ const createImporter = (config = {}) => {
       const leave = (family, reason) => { if (reason !== 'nothing') result.left.push({ path: family.main.path, reason }) }
       let handled = 0
       for (const family of families) {
-        if (handled >= limit) { result.more = true; break }
+        if (handled >= limit || !await cfg.isCurrentVault(root)) { result.more = true; break }
         if (ctx.loc.offlineUnder(family.main.path)) { leave(family, 'offline'); continue }
         if (!await canWrite(family)) { leave(family, 'read-only'); continue }
         const size = sizeOf(family)
@@ -1298,6 +1320,8 @@ const createImporter = (config = {}) => {
           handled += 1
           if (outcome.outcome === 'imported') result.imported += 1
           else result.duplicates += 1
+          if (outcome.conflict) result.conflicts += 1
+          if (outcome.renamed) result.renamed.push(outcome.renamed)
         }
         await sleepTick()
       }
@@ -1318,7 +1342,7 @@ const createImporter = (config = {}) => {
         }
         if (await exists(backupDir(root, ctx.id))) result.backup = ownBackups(root) ? `${BACKUP_ROOT}/${ctx.id}` : backupDir(root, ctx.id)
       }
-      if (result.imported || result.left.length) await Promise.resolve(cfg.onImported(root, result)).catch(() => {})
+      if (result.imported || result.duplicates || result.left.length) await Promise.resolve(cfg.onImported(root, result)).catch(() => {})
       return result
     } catch (error) {
       // What went before the failure counts: its removed files still have to be marked deleted for the sync.
@@ -1355,13 +1379,19 @@ const IMPORT_CHANNELS = Object.freeze({
   removed: 'fanotes:fanote-import-removed',
 })
 
+/** The id the sync knows a vault by (sync.cjs). */
+const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+
 /** `host`: the one of `registerFanoteConversionIpc` (vaultRoot(), isEnabled() and the createImporter() options). */
 function registerFanoteImportIpc({ handle, host }) {
   const importer = host.importer || createImporter(host)
-  const answer = (operation) => async (_event, argument) => {
+  /** Every call names the vault it was decided for; the paths in it mean something else in another one. */
+  const answer = (operation, vaultOf = (argument) => argument?.vault) => async (_event, ...values) => {
     try {
       if (!host.isEnabled()) return { waiting: 'disabled' }
-      return await operation(await host.vaultRoot(), argument)
+      const root = await host.vaultRoot()
+      if (vaultOf(...values) !== vaultIdOf(root)) return { waiting: 'other-vault' }
+      return await operation(root, values[0])
     } catch (error) {
       return { error: { code: error?.code || 'failed', message: String(error?.message || error), needed: error?.needed, free: error?.free }, ...(error?.partial ? { partial: error.partial } : {}) }
     }
@@ -1375,7 +1405,7 @@ function registerFanoteImportIpc({ handle, host }) {
   })
   handle(IMPORT_CHANNELS.pending, answer((root, options) => importer.pending(root, optionsOf(options))))
   handle(IMPORT_CHANNELS.run, answer((root, options) => importer.run(root, optionsOf(options))))
-  handle(IMPORT_CHANNELS.removed, answer(async (root, paths) => ({ paths: await importer.removedByImport(root, paths) })))
+  handle(IMPORT_CHANNELS.removed, answer(async (root, paths) => ({ paths: await importer.removedByImport(root, paths) }), (_paths, vault) => vault))
   return importer
 }
 

@@ -337,7 +337,8 @@ export class FanoteMigrationController {
   }
 
   private async runOptions(synced: boolean): Promise<FanoteRunOptions> {
-    const exclude = synced && this.options.sharedRoots ? await this.options.sharedRoots() : []
+    // Signed in with the sync off, notes of this vault can be shared all the same.
+    const exclude = this.options.sharedRoots && (synced || this.engine?.getSession()) ? await this.options.sharedRoots() : []
     if (exclude === null) throw new StopSilently('idle', SHARES_UNKNOWN_MESSAGE)
     return {
       exclude,

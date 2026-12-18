@@ -1398,20 +1398,24 @@ export type FanoteConvertHostApi = {
 export type FanoteImportLeft = { path: string; reason: 'damaged' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' }
 export type FanoteImportResult = {
   imported: number
+  /** Of `imported`, those that stand beside their note as a "Konflikt" archive. */
+  conflicts: number
   /** Old files an archive held already: only removed, nothing new. */
   duplicates: number
+  /** Notes that got another name, by the path the app knows them by. */
+  renamed: Array<{ from: string; to: string }>
   left: FanoteImportLeft[]
   more: boolean
   /** Vault paths this call removed: marked deleted for the sync before its next cycle. */
   removedPaths: string[]
   backup: string | null
 }
-type FanoteImportRefusal = { waiting: 'conversion-open' | 'disabled' } | { error: FanoteConvertError['error']; partial?: FanoteImportResult }
+type FanoteImportRefusal = { waiting: 'conversion-open' | 'other-vault' | 'disabled' } | { error: FanoteConvertError['error']; partial?: FanoteImportResult }
 export type FanoteImportHostApi = {
-  /** `exclude`: the vault paths in a share. Required: without it nothing is imported. */
-  pending: (options: { exclude: string[] }) => Promise<{ notes: number; stamp: string; unfinished: boolean } | FanoteImportRefusal>
-  run: (options: { exclude: string[]; synced: boolean; maxArchiveBytes?: number; explicit?: boolean; limit?: number }) => Promise<FanoteImportResult | FanoteImportRefusal>
-  removed: (paths: string[]) => Promise<{ paths: string[] } | FanoteImportRefusal>
+  /** `exclude`: the vault paths in a share. `vault`: the id the answer is for. Required: without them nothing is imported. */
+  pending: (options: { exclude: string[]; vault: string }) => Promise<{ notes: number; stamp: string; unfinished: boolean } | FanoteImportRefusal>
+  run: (options: { exclude: string[]; vault: string; synced: boolean; maxArchiveBytes?: number; explicit?: boolean; limit?: number }) => Promise<FanoteImportResult | FanoteImportRefusal>
+  removed: (paths: string[], vault: string) => Promise<{ paths: string[] } | FanoteImportRefusal>
 }
 
 export type AddonsHostApi = {

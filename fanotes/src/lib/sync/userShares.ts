@@ -511,6 +511,9 @@ export class UserShareManager {
     }
   }
 
+  /** Counts the listings the server answered and this account took over. */
+  private listings = 0
+
   private async doRefresh() {
     const session = this.session
     if (!session || !this.identity) return
@@ -534,6 +537,7 @@ export class UserShareManager {
       this.opened = next
       const views = [...next.values()].map((entry) => entry.view)
       this.set({ shares: views, blocked: listing.blocked.map((entry) => entry.username), error: null })
+      this.listings += 1
 
       // Shares that disappeared or ended: drop the local copy now.
       const removedFiles: string[] = []
@@ -1178,8 +1182,12 @@ export class UserShareManager {
    */
   async sharedRoots(): Promise<string[] | null> {
     if (!this.session) return this.engine.getSession() ? null : []
+    const sameAccount = () => Boolean(this.session) && this.session?.accountId === this.engine.getSession()?.accountId
+    if (!sameAccount()) return null
+    const before = this.listings
     await this.refresh()
-    if (this.snapshot.error) return null
+    // No answer (offline, signed out meanwhile, another account): the old list says nothing about now.
+    if (this.snapshot.error || !sameAccount() || (this.identity && this.listings === before)) return null
     const roots: string[] = []
     for (const share of this.snapshot.shares) {
       if (share.role === 'owner') {

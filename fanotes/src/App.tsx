@@ -1172,13 +1172,20 @@ export default function App({ startupBootstrap }: AppProps) {
   const fanoteFormatOn = settings.experimentalFanoteFormat === true || window.fanotes?.fanoteFormatForced === true
   // The saved settings are in once the bootstrap arrived; before, `settings` are the defaults (review 2, H3).
   const settingsLoaded = bootstrap !== null
+  const followRenamedPathRef = useRef<((from: string, to: string) => Promise<void>) | null>(null)
   useEffect(() => {
     if (!settingsLoaded) return
     // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
     oldNotesImporter.attach(window.fanotes?.fanoteImport, syncEngine, {
       sharedRoots: () => userShares.sharedRoots(),
-      onImported: (result) => syncDepsRef.current.toast(importNotice(result), 'info', result.imported && result.backup
-        ? { label: 'Ordner öffnen', run: () => { void window.fanotes.revealInFolder(result.backup!).catch(() => undefined) } } : undefined),
+      onImported: (result) => {
+        for (const { from, to } of result.renamed) {
+          accountStatsRef.current?.move(from, to)
+          void followRenamedPathRef.current?.(from, to)
+        }
+        syncDepsRef.current.toast(importNotice(result), 'info', (result.imported || result.duplicates) && result.backup
+          ? { label: 'Ordner öffnen', run: () => { void window.fanotes.revealInFolder(result.backup!).catch(() => undefined) } } : undefined)
+      },
     })
     fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
       importer: oldNotesImporter,
@@ -5851,27 +5858,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
-  const renameEntry = useCallback(async (path: string, nextName: string) => {
-    if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
-    const session = vaultSessionGenerationRef.current
-    const active = activePathRef.current
-    const split = splitPathRef.current
-    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
-    if (active && (active === path || active.startsWith(`${path}/`))) {
-      editorRef.current?.flushChanges()
-      if (!await flushDocumentLayers()) {
-        toast('Umbenennen abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
-        return
-      }
-    }
-    vaultStructureRevisionRef.current += 1
-    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
-    const syncPath = syncPathOfEntry(treeRef.current, path)
-    const nextPath = await window.fanotes.renameEntry(path, nextName)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
-    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
-    if (session !== vaultSessionGenerationRef.current) return
+  /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
+  const followRenamedPath = useCallback(async (path: string, nextPath: string) => {
     remapNotePaperPaths(path, nextPath)
     remapWorkspacePaths(path, nextPath)
     remapPageStats(path, nextPath)
@@ -5901,6 +5889,30 @@ export default function App({ startupBootstrap }: AppProps) {
       : current)
     await refreshTree()
     await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
+  }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+
+  const renameEntry = useCallback(async (path: string, nextName: string) => {
+    if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
+    const session = vaultSessionGenerationRef.current
+    const active = activePathRef.current
+    const split = splitPathRef.current
+    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
+    if (active && (active === path || active.startsWith(`${path}/`))) {
+      editorRef.current?.flushChanges()
+      if (!await flushDocumentLayers()) {
+        toast('Umbenennen abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
+        return
+      }
+    }
+    vaultStructureRevisionRef.current += 1
+    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
+    const syncPath = syncPathOfEntry(treeRef.current, path)
+    const nextPath = await window.fanotes.renameEntry(path, nextName)
+    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
+    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+    if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
+    if (session !== vaultSessionGenerationRef.current) return
+    await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
     if (/\.(?:md|markdown)$/iu.test(nextPath) && nextPath !== path) {
       const oldStem = stripExtension(fileName(path))
@@ -5920,7 +5932,8 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     return nextPath
-  }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast, updateContentFor])
+  }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+  followRenamedPathRef.current = followRenamedPath
 
   /**
    * An open note whose file was renamed or moved outside FaNotes: the tab, the

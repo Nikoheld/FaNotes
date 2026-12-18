@@ -463,21 +463,74 @@ await test('never beside the conversion: one run per vault, an unfinished conver
   assert.deepEqual(await snapshot(half, () => false), state)
 })
 
+await test('an empty .md stays and is listed; with handwriting that has no text either it is a whole note', async () => {
+  const root = await empty({ 'Leer.md': '', 'Nur Tinte.md': '', 'Nur Tinte.famd': famdFor('', { ink: ink(3) }), 'Text weg.md': '', 'Text weg.famd': famdFor('hier stand etwas\n', { ink: ink(4) }) })
+  const result = await importAll(root)
+  assert.deepEqual(leftOf(result), { 'Leer.md': 'damaged', 'Text weg.md': 'damaged' })
+  assert.deepEqual(await visible(root), ['Leer.md', 'Nur Tinte.fanote', 'Text weg.famd', 'Text weg.md'])
+})
+
+await test('the result names conflict versions, removed copies and notes that got another name', async () => {
+  const moved = []
+  const root = await empty({ 'X.md': 'x\n', 'X.pdf': fakePdf(300, 1), 'A.md': 'eins\n' })
+  const first = await importAll(root, { onRenamed: async (_root, from, to) => moved.push([from, to]) })
+  assert.deepEqual([first.imported, first.conflicts, first.duplicates, first.renamed], [3, 0, 0, [{ from: 'X.pdf', to: 'X (PDF).pdf' }]])
+  assert.deepEqual(moved, [['X.pdf', 'X (PDF).pdf']])
+  await write(root, 'A.md', utf8('zwei\n'), 2)
+  await write(root, 'X.md', utf8('x\n'), 2)
+  const second = await importAll(root)
+  assert.deepEqual([second.imported, second.conflicts, second.duplicates, second.renamed], [1, 1, 1, []])
+})
+
+await test('an original whose last delete failed is settled by the next run, also when nothing else is to do', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'A.famd': famdFor('a\n', { ink: ink(1) }) })
+  const unlink = fsp.unlink
+  fsp.unlink = async (file) => { if (String(file).includes('.leaving')) throw Object.assign(new Error('locked'), { code: 'EBUSY' }); return unlink(file) }
+  const set = async () => (await walkFiles(root)).filter((file) => file.includes('.leaving'))
+  let result
+  try {
+    result = await importAll(root)
+    assert.deepEqual([result.imported, (await set()).length], [1, 2])
+    assert.equal((await importerFor().pending(root, { exclude: [] })).unfinished, true, 'the app learns that a run is needed')
+    await importAll(root)
+    assert.equal((await set()).length, 2, 'still locked: no error, no loss')
+  } finally { fsp.unlink = unlink }
+  const again = await importAll(root)
+  assert.deepEqual([again.imported, again.duplicates, again.left, await set()], [0, 0, [], []])
+  assert.equal((await importerFor().pending(root, { exclude: [] })).unfinished, false)
+  assert.deepEqual(await visible(root), ['A.fanote'])
+  assert.equal(await fsp.readFile(at(root, `${result.backup}/A.md`), 'utf8'), 'a\n')
+})
+
+await test('another vault is opened during a run: it stops before the next note', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'B.md': 'b\n' })
+  let looks = 0
+  const result = await importAll(root, { isCurrentVault: () => { looks += 1; return looks === 1 } })
+  assert.deepEqual([result.imported, result.more], [1, true])
+  assert.deepEqual(await visible(root), ['A.fanote', 'B.md'])
+})
+
 await test('the IPC: the flag off refuses, errors carry what was done, options are checked', async () => {
   const root = await empty({ 'A.md': 'a\n', 'B.md': 'b\n' })
   const handlers = new Map()
   let enabled = false
   let free = 1e12
   registerFanoteImportIpc({ handle: (channel, handler) => handlers.set(channel, handler), host: { vaultRoot: async () => root, isEnabled: () => enabled, appVersion: 'test', now: () => NOW, settleMs: 0, freeBytes: async () => { const value = free; free = 10; return value } } })
-  const call = (channel, argument) => handlers.get(channel)(null, argument)
-  assert.deepEqual(await call(IMPORT_CHANNELS.run, { exclude: [] }), { waiting: 'disabled' })
+  const vault = sha(utf8(path.resolve(root))).slice(0, 32)
+  const call = (channel, argument, last) => handlers.get(channel)(null, argument, last)
+  assert.deepEqual(await call(IMPORT_CHANNELS.run, { exclude: [], vault }), { waiting: 'disabled' })
   enabled = true
-  assert.equal((await call(IMPORT_CHANNELS.pending, { exclude: [] })).notes, 2)
-  assert.equal((await call(IMPORT_CHANNELS.run, {})).error.code, 'shares-unknown')
-  const answer = await call(IMPORT_CHANNELS.run, { exclude: [] })
+  for (const other of [undefined, '0'.repeat(32)]) {
+    assert.deepEqual(await call(IMPORT_CHANNELS.run, { exclude: [], vault: other }), { waiting: 'other-vault' })
+    assert.deepEqual(await call(IMPORT_CHANNELS.pending, { exclude: [], vault: other }), { waiting: 'other-vault' })
+    assert.deepEqual(await call(IMPORT_CHANNELS.removed, ['A.md'], other), { waiting: 'other-vault' })
+  }
+  assert.equal((await call(IMPORT_CHANNELS.pending, { exclude: [], vault })).notes, 2)
+  assert.equal((await call(IMPORT_CHANNELS.run, { vault })).error.code, 'shares-unknown')
+  const answer = await call(IMPORT_CHANNELS.run, { exclude: [], vault })
   assert.equal(answer.error.code, 'no-space')
   assert.deepEqual([answer.partial.imported, answer.partial.removedPaths], [1, ['A.md']])
-  assert.deepEqual(await call(IMPORT_CHANNELS.removed, ['A.md', 'B.md', 'Nie.md']), { paths: ['A.md'] })
+  assert.deepEqual(await call(IMPORT_CHANNELS.removed, ['A.md', 'B.md', 'Nie.md'], vault), { paths: ['A.md'] })
 })
 
 // A headless service on a network share (no Electron, no hard links, no watcher) ----------------------------------------

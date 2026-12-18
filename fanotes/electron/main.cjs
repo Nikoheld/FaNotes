@@ -8755,6 +8755,8 @@ function registerIpcHandlers() {
       },
       log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
+      isCurrentVault: (root) => root === currentVaultPath,
+      onRenamed: (root, from, to) => relocateHistoryFor(root, from, to, false),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),
