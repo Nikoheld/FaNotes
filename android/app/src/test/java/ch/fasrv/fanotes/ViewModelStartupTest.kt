@@ -562,6 +562,87 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun typingWhileTheBackdropOfANewNoteLoadsIsSaved() {
+        // An edit made while a worksheet backdrop loaded was marked saved when the load ended, and never written.
+        write("A.md", "# A\n")
+        write("W.md", ch.fasrv.fanotes.famd.attachWorksheet("# W\n", "sheet1"))
+        write(".fanotes/worksheets/sheet1.json", """{"sourceRelativePath":"missing.png","title":"Sheet"}""")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        val gated = gate()
+        gated.holdRead = ".fanotes/worksheets/sheet1.json"
+        model.openPath("W.md")
+        awaitHeld(gated)
+        settle("W shown") { model.open.value?.path == "W.md" }
+        model.updateMarkdown("# W\n\ntyped during the backdrop\n")
+        gated.holdRead = null
+        gated.release.countDown()
+        awaitReleased(gated)
+        settle("open finished") { model.openJob?.isCompleted != false }
+        assertTrue(model.unsaved.value)
+        model.saveInBackground()
+        settle("saved") { file("W.md").readText().contains("typed during the backdrop") }
+        assertTrue(model.awaitDiskWrites(2_000))
+    }
+
+    @Test
+    fun swappingWithAnUnchangedSplitDoesNotWriteItOverANewerFile() {
+        // The swap wrote the split's stale copy over the file another app or sync had changed since.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split") { model.splitMarkdown.value.startsWith("# B") }
+        write("B.md", "# B\n\nsynced\n")
+        model.swapSplit()
+        settle("swapped") { model.open.value?.path == "B.md" }
+        assertTrue(model.awaitDiskWrites(2_000))
+        assertEquals("# B\n\nsynced\n", file("B.md").readText())
+        assertEquals(emptyList<String>(), graph.defaultRoot.listFiles().orEmpty().map { it.name }.filter { it.contains("Konflikt") })
+    }
+
+    @Test
+    fun swappingWithAnEditedSplitOverANewerFileKeepsBothVersions() {
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split") { model.splitMarkdown.value.startsWith("# B") }
+        model.updateSplitMarkdown("# B\n\nmine\n")
+        write("B.md", "# B\n\nsynced\n")
+        model.swapSplit()
+        settle("conflict copy") { graph.defaultRoot.listFiles().orEmpty().any { it.name.contains("Konflikt") } }
+        assertEquals("# B\n\nsynced\n", file("B.md").readText())
+        val copy = graph.defaultRoot.listFiles().orEmpty().first { it.name.contains("Konflikt") }
+        assertTrue(copy.readText().contains("mine"))
+    }
+
+    @Test
+    fun typingIntoTheOldSplitWhileTheNextSplitNoteLoadsIsSaved() {
+        // The new split note replaced the old one and its pending save, so the text typed meanwhile was never written.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        write("C.md", "# C\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split B") { model.splitMarkdown.value.startsWith("# B") }
+        val gated = gate()
+        gated.holdRead = "C.md"
+        model.loadSplit("C.md")
+        awaitHeld(gated)
+        model.updateSplitMarkdown("# B\n\ntyped while C loads\n")
+        gated.holdRead = null
+        gated.release.countDown()
+        awaitReleased(gated)
+        settle("split C") { model.splitMarkdown.value.startsWith("# C") }
+        settle("B saved") { file("B.md").readText().contains("typed while C loads") }
+        assertEquals("# C\n", file("C.md").readText())
+    }
+
+    @Test
     fun aRestoredSplitLoadsItsNote() {
         // A-14: the restored split named its note before reading it, and the read was then skipped.
         write("A.md", "# A\n")

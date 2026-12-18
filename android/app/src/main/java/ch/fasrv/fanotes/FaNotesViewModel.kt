@@ -756,15 +756,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 refreshOverlays()
                 style.value = style.value.copy()
                 showList.value = false
+                // The note is on screen and editable while its backdrop loads: an edit made meanwhile stays unsaved.
+                val shownRevision = editRevision
                 loadBackdrop(note)
                 refreshBook(note)
                 if (fromHistory == null) noteTrail.value = visitNote(noteTrail.value, path)
                 rememberLastOpen(path)
                 revealFolders(path)
                 noteTextFieldFocus.value = null
-                dirty = false
-                unsaved.value = false
-                savePhase.value = "saved"
+                if (generation == openGeneration && editRevision == shownRevision) {
+                    dirty = false
+                    unsaved.value = false
+                    savePhase.value = "saved"
+                }
                 persistWorkspace()
                 recordBug("note", path)
                 if (generation == openGeneration && open.value?.path == path) resumeStudyTimer(path)
@@ -6042,9 +6046,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val main = open.value ?: return
         if (swappedSplit(main.path, split.path) == null) return
         saveNow()
-        val splitBase = splitTextFieldBase?.takeIf { it.first == split.path }?.second
-        val savedSplit = withContext(Dispatchers.IO) {
-            graph.store.save(split, splitSession.document, split.markdown, textFieldBase = splitBase)
+        // Only an edited split is written, and never over a newer file (A-13): a clean one is shown as it was read.
+        var savedSplit = split.copy(document = splitSession.document)
+        if (splitUnsaved.value) {
+            splitSaveJob?.cancel()
+            splitSaveGeneration += 1
+            val text = splitMarkdown.value
+            val loads = splitGeneration
+            try {
+                writeSplit(split, text, splitSession.document)
+            } catch (error: Exception) {
+                scheduleSplitSave()
+                throw error
+            }
+            // A conflict reloads the split from disk, and typing during the write is not in the file yet: swap later.
+            if (loads != splitGeneration || splitMarkdown.value != text) {
+                if (splitMarkdown.value != text) scheduleSplitSave()
+                return
+            }
+            splitUnsaved.value = false
+            savedSplit = splitNote?.takeIf { it.path == split.path } ?: savedSplit
         }
         // The main pane may have switched notes during the two saves; then there is nothing left to swap.
         if (open.value?.path != main.path) return
@@ -6191,6 +6212,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (generation != splitGeneration) return@launch
             // An edit typed while a reload read the file stays (its save goes to a conflict copy).
             if (reload && splitUnsaved.value) return@launch
+            // Text typed into the old split note while this one was read is written to its note first, not replaced.
+            val leaving = splitNote
+            if (splitUnsaved.value && leaving != null) {
+                splitSaveJob?.cancel()
+                splitSaveGeneration += 1
+                val text = splitMarkdown.value
+                try {
+                    writeSplit(leaving, text, splitSession.document)
+                } catch (error: Exception) {
+                    message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
+                    withContext(Dispatchers.IO) { runCatching { graph.noteRecovery.write(leaving.path, text, splitSession.document, isoNow()) } }
+                }
+                if (generation != splitGeneration) return@launch
+            }
             splitSession.replace(note.document)
             splitNote = note
             splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
