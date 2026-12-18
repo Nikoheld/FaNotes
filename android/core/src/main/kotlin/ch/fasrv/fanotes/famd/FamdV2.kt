@@ -214,34 +214,52 @@ internal class HeaderHit(val at: Int, strengthOf: () -> Int) {
 /** [a] is a header that checks out and [b] a weaker one: both exist, and only then is the strength worked out. */
 private fun outranks(a: HeaderHit, b: HeaderHit) = a.at >= 0 && b.at >= 0 && a.strength > b.strength
 
+private const val MANGLED_LEAD_MAX = 8
+private val MANGLED_HEADER = arrayOf(
+    Regex("""^fanotes-famd:v1[ \t]+chars=([0-9]+)([ \t]+crc=[0-9a-fA-F]{8})?[ \t]*(-->)?[ \t\r]*$"""),
+    Regex("""^fanotes-famd:v2[ \t]+chars=([0-9]+)([ \t]+crc=[0-9a-fA-F]{8})?[ \t]*(-->)?[ \t\r]*$"""),
+)
+
+private fun isAsciiAlnum(c: Char) = c in '0'..'9' || c in 'A'..'Z' || c in 'a'..'z'
+
 /**
- * A damaged header line still has a header sign: `chars=`, or a closing `-->` at its end (trailing ASCII whitespace and
- * a byte order mark ignored, the same set as the desktop `blankFrom`). Prose naming the token has neither.
+ * The `chars=` of a mangled header line, or -1 when the line is not one. After up to [MANGLED_LEAD_MAX] leading
+ * characters that are not ASCII letters or digits (`!--`, `<!-`, a BOM, NBSP, ...) the line must be exactly
+ * `fanotes-famd:vN chars=<digits>[ crc=<8 hex>][ -->]`: prose that merely names the token, or quotes a header in
+ * inline code, does not match. Explicit ASCII sets, the same as the desktop.
  */
-private fun carriesHeaderSign(line: CharSequence): Boolean {
-    if (line.contains("chars=")) return true
-    var end = line.length
-    while (end > 0 && (line[end - 1] == ' ' || line[end - 1] in '\t'..'\r' || line[end - 1] == '\uFEFF')) end--
-    return end >= 3 && line[end - 3] == '-' && line[end - 2] == '-' && line[end - 1] == '>'
+private fun mangledHeaderChars(line: String, version: Int): Long {
+    var lead = 0
+    while (lead < line.length && !isAsciiAlnum(line[lead])) lead++
+    if (lead > MANGLED_LEAD_MAX) return -1
+    val match = MANGLED_HEADER[version - 1].matchEntire(line.substring(lead)) ?: return -1
+    val length = match.groupValues[1].toLongOrNull() ?: return -1
+    return if (length >= 2) length else -1
 }
 
 /**
- * A line that names the token, directly followed by the payload's JSON line: `<!- fanotes-famd:v2 chars=5 crc=...`
- * or `!-- fanotes-famd:v2 ...` (the `<` lost). The payload is there and its header is damaged, however the opener
- * got mangled, so no leading character of the line is tested (the same rule as the desktop), but it must carry a
- * header sign (`chars=` or a closing `-->`). Returns the start of that line, or -1. Prose that names the token, with
- * or without a JSON line below it, is text.
+ * A mangled header line (`<!- fanotes-famd:v2 chars=5 crc=...`, or `!-- ...` with the `<` lost) directly followed by
+ * the payload's JSON line. The payload is there and its header is damaged, however the opener got mangled, so no
+ * particular opener is required. But the line must be a header ([mangledHeaderChars]) AND the next line must be the
+ * payload it announces: exactly `chars=` characters long, or the file ends before that many are there (truncation).
+ * Anything else, prose that names the token above a JSON line included, is text. Returns the start of the line, or -1.
+ * Same rule as the desktop.
  */
-private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int): Int {
-    val token = "fanotes-famd:v$version"
+private fun mangledOpenerStart(source: CharSequence, version: Int, probe: HeaderProbe): Int {
     val marker = "\n$SCHEMA_LINE"
     var at = source.lastIndexOf(marker)
     while (at >= 0) {
         var lineStart = at
         while (lineStart > 0 && source[lineStart - 1] != '\n') lineStart--
         if (at - lineStart <= HEADER_LINE_MAX) {
-            val line = source.subSequence(lineStart, at)
-            if (line.contains(token) && carriesHeaderSign(line)) return lineStart
+            val length = mangledHeaderChars(source.subSequence(lineStart, at).toString(), version)
+            if (length in 2..Int.MAX_VALUE) {
+                val jsonStart = at + 1
+                var lineEnd = jsonStart
+                while (lineEnd < source.length && source[lineEnd] != '\n') lineEnd++
+                val jsonEnd = probe.unitsEnd(jsonStart, length.toInt())
+                if (jsonEnd == null || jsonEnd == lineEnd || (jsonEnd == lineEnd - 1 && source[jsonEnd] == '\r')) return lineStart
+            }
         }
         if (at == 0) break
         at = source.lastIndexOf(marker, at - 1)
@@ -303,7 +321,7 @@ internal fun lastHeader(source: CharSequence, version: Int, probe: HeaderProbe):
         val midLine = midLineV2Start(source, probe)
         if (midLine >= 0) return HeaderHit(midLine, 2)
     }
-    return HeaderHit(if (damaged >= 0) damaged else mangledOpenerStart(source, version, probe.bomUnits), 0)
+    return HeaderHit(if (damaged >= 0) damaged else mangledOpenerStart(source, version, probe), 0)
 }
 
 internal fun lastRealHeader(source: CharSequence, version: Int, probe: HeaderProbe): Int = lastHeader(source, version, probe).at

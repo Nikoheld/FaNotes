@@ -150,6 +150,33 @@
     "text-v2-see.famd": {
       "outcome": "text",
       "markdown": "See fanotes-famd:v2\n{\"schema\":\"fanotes-famd-v2\"}"
+    },
+    "text-v1-chars-field.famd": {
+      "outcome": "text",
+      "markdown": "The chars= field of fanotes-famd:v1"
+    },
+    "text-v1-header-in-inline-code.famd": {
+      "outcome": "text",
+      "markdown": "Header: `<!-- fanotes-famd:v1 chars=N -->`",
+      "integrity": "midline-opener"
+    },
+    "text-v1-inline-code-digits-wrong-length.famd": {
+      "outcome": "text",
+      "markdown": "`<!-- fanotes-famd:v1 chars=7 -->`",
+      "integrity": "midline-opener"
+    },
+    "text-v1-lost-lt-wrong-length.famd": {
+      "outcome": "text",
+      "markdown": "Notiz\n\n!-- fanotes-famd:v1 chars=7 -->"
+    },
+    "text-v1-marker-in-prose.famd": {
+      "outcome": "text",
+      "markdown": "Use the marker <!-- fanotes-famd:v1 -->",
+      "integrity": "midline-opener"
+    },
+    "text-v2-chars-field.famd": {
+      "outcome": "text",
+      "markdown": "The chars= field of fanotes-famd:v2\n{\"schema\":\"fanotes-famd-v2\",\"updatedAt\":\"2026-11-17T08:30:00.000Z\",\"ink\":null,\"worksheets\":[]}"
     }
   }
 }
