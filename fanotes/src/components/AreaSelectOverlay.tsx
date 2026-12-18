@@ -23,9 +23,12 @@ export const visiblePanes = (): Pane[] => [...document.querySelectorAll<HTMLElem
   const inner = { left: bounds.left + element.clientLeft, top: bounds.top + element.clientTop, width: element.clientWidth, height: element.clientHeight }
   const box = intersect(inner, { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight })
   if (!box || box.width < 40 || box.height < 40) return []
-  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-  // Covered by a dialog or another view.
-  if (hit && !element.contains(hit) && hit.closest('[role="dialog"], .modal-backdrop')) return []
+  // Left out only when it is covered everywhere (a dialog); a small notice over a part of it does not count.
+  const covered = [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]].every(([x, y]) => {
+    const hit = document.elementFromPoint(box.left + box.width * x, box.top + box.height * y)
+    return hit !== null && !element.contains(hit) && hit.closest('[role="dialog"], .modal-backdrop') !== null
+  })
+  if (covered) return []
   return [{ element, box }]
 })
 

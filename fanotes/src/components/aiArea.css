@@ -32,6 +32,7 @@
 .ai-turns { display: flex; flex-direction: column; gap: 8px; }
 .ai-question { align-self: flex-end; max-width: 92%; margin: 0 0 6px; padding: 5px 10px; border-radius: 10px 10px 3px 10px; color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); font-size: 13px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-question-row { display: flex; flex-direction: column; }
+.ai-actions-card .ai-picture { margin-bottom: 10px; }
 .ai-no-picture { display: flex; flex-direction: column; gap: 8px; }
 .ai-no-picture p { margin: 0; color: var(--text); }
 .ai-no-picture blockquote { max-height: 120px; margin: 0; padding: 6px 10px; overflow-y: auto; border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); color: var(--text-soft, var(--text)); font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }

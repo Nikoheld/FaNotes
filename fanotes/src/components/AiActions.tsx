@@ -903,6 +903,14 @@ function ActionMenu({ menu, defs, customIds, editing, connected, providerLabel, 
   const shown = needle ? available.filter((def) => `${def.title[0]} ${def.title[1]} ${def.hint[0]} ${def.hint[1]}`.toLowerCase().includes(needle)) : available
   useEffect(() => { setActive(0) }, [needle])
   useLayoutEffect(() => { const next = ref.current?.offsetHeight; if (next && Math.abs(next - height) > 2) setHeight(next) })
+  // The preview picture gets its size only when it is loaded: the panel moves up then instead of reaching out of the window.
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const observer = new ResizeObserver(() => setHeight((current) => (Math.abs(element.offsetHeight - current) > 2 ? element.offsetHeight : current)))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [menu.mode, Boolean(editing)]) // eslint-disable-line react-hooks/exhaustive-deps
   const width = Math.min(320, window.innerWidth - 20)
   const position = placeClear(menu.anchor, width, height) ?? place(menu.anchor, width, height)
   const floating = useFloatingWindow(ref, position)

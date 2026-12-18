@@ -122,8 +122,12 @@ const connectedShot = async (browser, name) => {
 
 // ---- the gesture and the comparison -----------------------------------------
 const PREVIEW = '.ai-actions-menu .ai-picture-frame img'
+/** Escape with nothing open resets zoom and rotation of the sheet, so it is pressed only when a panel is open. */
+const closePanel = async (page) => {
+  for (let tries = 0; tries < 3 && await page.locator('.ai-actions-card, .ai-actions-menu').count(); tries += 1) { await page.keyboard.press('Escape'); await sleep(120) }
+}
 const openOverlay = async (page) => {
-  await page.keyboard.press('Escape')
+  await closePanel(page)
   await page.evaluate(() => { document.activeElement?.blur?.() })
   await page.keyboard.press('Control+Shift+A')
   const button = page.locator('[data-ai-front="area"]')
@@ -161,13 +165,15 @@ const compare = (page, picture, screen) => page.evaluate(async ([sent, shown]) =
     for (const key of Object.keys(found)) found[key] = found[key] / (data.length / 4)
     return found
   }
-  return { width: a.width, height: a.height, difference: mean(small.data, screenData.data), detail: mean(full.data, blurred.data), sent: colours(full.data), shown: colours(screenData.data), paper: [...full.data.slice(0, 3)], screenPaper: [...screenData.data.slice(0, 3)] }
+  let clear = 0
+  for (let i = 3; i < full.data.length; i += 4) if (full.data[i] < 255) clear += 1
+  return { width: a.width, height: a.height, clear, difference: mean(small.data, screenData.data), detail: mean(full.data, blurred.data), sent: colours(full.data), shown: colours(screenData.data), paper: [...full.data.slice(0, 3)], screenPaper: [...screenData.data.slice(0, 3)] }
 }, [picture, screen])
 
 /** Drags the rectangle, presses an action and checks the picture the server got against the window. */
 const sendArea = async (page, label, box, { action = 'explain', tolerance = 9, shot = null, ends = true } = {}) => {
   const rounded = { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }
-  await page.keyboard.press('Escape')
+  await closePanel(page)
   await page.mouse.move(2, 2)
   await sleep(350)
   const screen = `data:image/png;base64,${(await page.screenshot({ clip: rounded })).toString('base64')}`
@@ -191,7 +197,8 @@ const sendArea = async (page, label, box, { action = 'explain', tolerance = 9, s
   fs.writeFileSync(path.join(shots, `sent-${label.replace(/\W+/gu, '-')}.png`), Buffer.from(got.images[0].split(',')[1], 'base64'))
   const result = await compare(page, got.images[0], screen)
   ok(`${label}: the picture shows the rectangle as the window does`, result.difference < tolerance && Math.abs(result.width / result.height - rounded.width / rounded.height) < 0.03, `difference ${result.difference.toFixed(2)}, ${result.width}x${result.height} for ${rounded.width}x${rounded.height}`)
-  if (ends) { await page.waitForSelector('.ai-actions-answer', { timeout: 15_000 }); await page.keyboard.press('Escape') }
+  ok(`${label}: the paper fills the picture to its edges`, result.clear === 0, `${result.clear} transparent pixels`)
+  if (ends) { await page.waitForSelector('.ai-actions-answer', { timeout: 15_000 }); await closePanel(page) }
   return { ...result, request: got, box: rounded }
 }
 
@@ -219,7 +226,10 @@ const inkBox = async (page, colours, pad = 14) => {
     return box
   }, [url, colours])
   if (found[2] < 0) throw new Error(`no ${colours} ink on screen`)
-  return { x: clip.x + found[0] - pad, y: clip.y + found[1] - pad, width: found[2] - found[0] + pad * 2, height: found[3] - found[1] + pad * 2 }
+  // Kept on the visible sheet: zoomed ink reaches under the sidebar, and a drag cannot start there.
+  const left = Math.max(clip.x + 2, clip.x + found[0] - pad); const top = Math.max(clip.y + 2, clip.y + found[1] - pad)
+  const right = Math.min(clip.x + clip.width, clip.x + found[2] + pad); const bottom = Math.min(clip.y + clip.height, clip.y + found[3] + pad)
+  return { x: left, y: top, width: right - left, height: bottom - top }
 }
 const boxAround = async (page, selector, pad = 8) => { const box = await page.locator(selector).first().boundingBox(); return { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 } }
 const zoomIn = async (page) => { await page.locator('button[aria-label="Hineinzoomen"]').first().dispatchEvent('click'); await sleep(900) }
@@ -295,8 +305,9 @@ await run('light', {}, async (page, { profile, note }) => {
   await zoomIn(page); await zoomIn(page); await zoomIn(page)
   const zoom = Number(await page.locator('.paper-view').first().getAttribute('data-paper-zoom'))
   await scrollTo(page, SHEET, 0.53); await sleep(1500)
-  const zoomed = await sendArea(page, 'ink zoomed', await inkBox(page, ['red', 'blue']))
-  ok('zoomed: the sheet really was zoomed and the strokes are there', zoom > 1.05 && zoomed.sent.red > 0.002 && zoomed.sent.magenta === 0, `zoom ${zoom} ${JSON.stringify(zoomed.sent)}`)
+  const zoomed = await sendArea(page, 'ink zoomed', await inkBox(page, ['red', 'blue']), { shot: 'light-zoomed' })
+  ok('zoomed: the sheet really was zoomed and the strokes are there', zoom > 1.05 && zoomed.box.width > drawn.box.width * 1.05 && zoomed.sent.red > 0.002 && zoomed.sent.magenta === 0, `zoom ${zoom} ${JSON.stringify(zoomed.sent)}`)
+  ok('closing the panel with Escape keeps the zoom', Number(await page.locator('.paper-view').first().getAttribute('data-paper-zoom')) === zoom)
   await page.locator('.paper-view-hud-reset').first().dispatchEvent('click'); await sleep(900)
   await page.locator('button[aria-label="Blatt im Uhrzeigersinn drehen"]').first().dispatchEvent('click'); await sleep(900)
   const middle = await page.evaluate(() => { const pane = document.querySelector('.paper-view').getBoundingClientRect(); return { x: pane.left + pane.width / 2, y: pane.top + pane.height / 2 } })
@@ -404,6 +415,7 @@ fake.vision = true
 await run('dark', { theme: 'dark', uiLanguage: 'fr' }, async (page) => {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 940, height: 640, deviceScaleFactor: 1, mobile: false })
+  await page.locator('button', { hasText: 'Désactiver' }).first().click({ timeout: 5000 }).catch(() => {})
   await openNote(page)
   const fits = (selector) => page.locator(selector).first().evaluate((element) => {
     const rect = element.getBoundingClientRect()
@@ -411,7 +423,9 @@ await run('dark', { theme: 'dark', uiLanguage: 'fr' }, async (page) => {
     return { ok: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && !cut.length, cut, rect: [rect.left, rect.top, rect.right, rect.bottom].map(Math.round) }
   })
   await scrollTo(page, LINE, 0.5); await sleep(900)
-  const dark = await sendArea(page, 'dark mode', await boxAround(page, '.cm-line:has-text("Löse die")', 4), { shot: 'dark-text', ends: false })
+  // The line is as wide as the sheet, which is wider than this window: only its visible part can be selected.
+  const line = await boxAround(page, '.cm-line:has-text("Löse die")', 4)
+  const dark = await sendArea(page, 'dark mode', { ...line, width: Math.min(line.width, 930 - line.x) }, { shot: 'dark-text', ends: false })
   ok('dark: the picture has the paper colour of the window', dark.paper.every((value, index) => Math.abs(value - dark.screenPaper[index]) < 12), `${dark.paper} vs ${dark.screenPaper}`)
   await page.waitForSelector('.ai-actions-answer', { timeout: 15_000 })
   await page.screenshot({ path: path.join(shots, 'dark-answer.png') })

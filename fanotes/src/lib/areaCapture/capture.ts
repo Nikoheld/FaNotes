@@ -99,7 +99,8 @@ export const captureArea = async (pane: HTMLElement, rect: Box): Promise<AreaPic
   const move = `translate(${map.centre.x - rect.left}px,${map.centre.y - rect.top}px) rotate(${map.rotation}deg) translate(${-map.width / 2}px,${-map.height / 2}px)`
   // Chromium lays text out in device px: the copy gets the same density, so every line breaks where it does on screen.
   const markup = new XMLSerializer().serializeToString(copy.node)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${rect.width} ${rect.height}"><foreignObject x="0" y="0" width="${rect.width}" height="${rect.height}">`
+  // The size in whole pixels has a slightly different shape than the rectangle: fill it, or an edge stays transparent.
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${rect.width} ${rect.height}" preserveAspectRatio="none"><foreignObject x="0" y="0" width="${rect.width}" height="${rect.height}">`
     + `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${rect.width}px;height:${rect.height}px;overflow:hidden;background:${backdrop}"><style>${await fonts}</style>`
     + `<div style="transform-origin:0 0;transform:scale(${1 / density})"><div style="zoom:${density};position:relative;width:${rect.width}px;height:${rect.height}px;overflow:hidden">`
     + `<div style="position:absolute;left:0;top:0;transform-origin:0 0;transform:${move}">${markup}</div></div></div></div></foreignObject></svg>`
@@ -110,6 +111,8 @@ export const captureArea = async (pane: HTMLElement, rect: Box): Promise<AreaPic
   canvas.height = height
   const context = canvas.getContext('2d')
   if (!context) throw new AreaCaptureError('failed')
+  context.fillStyle = backdrop
+  context.fillRect(0, 0, width, height)
   context.drawImage(image, 0, 0, width, height)
   const encoded = encodePicture(canvas)
   canvas.width = 0
