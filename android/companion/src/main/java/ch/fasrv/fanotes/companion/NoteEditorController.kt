@@ -152,7 +152,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 graph.busy.clear(busyOwner)
                 error = t(R.string.too_large_for_memory)
             }
-            catch (failure: Exception) { error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_open_note) }
+            catch (failure: Exception) {
+                // Nothing was opened, so nothing is edited: sync may bring the note (back) meanwhile, so Retry can open it.
+                graph.busy.clear(busyOwner)
+                error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_open_note)
+            }
             finally { loading = false }
         }
     }
