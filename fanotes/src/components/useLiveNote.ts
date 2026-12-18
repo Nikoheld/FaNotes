@@ -22,7 +22,7 @@ const RETRY_OFFLINE_MS = 30_000
  * Joins the open note for live co-editing when it belongs to an accepted share or an editable link
  * share. Everything else (Yjs, the editor binding) is loaded on demand, so unshared notes pay nothing.
  */
-export function useLiveNote(path: string | null, content: string, onDiverged?: (copyPath: string) => void, options: { text?: boolean } = {}): LiveNoteState {
+export function useLiveNote(path: string | null, content: string, onDiverged?: (copyPath: string) => void, options: { text?: boolean; /** The note's text right now, with everything typed (the editor flushed). Read late, when the join needs it. */ read?: () => string } = {}): LiveNoteState {
   // A view without a text editor (a PDF note): a link share then only binds the ink, the file stays in sync by itself.
   const textEditor = options.text !== false
   const sharesState = useSyncExternalStore(userShares.subscribe, userShares.getState)
@@ -35,6 +35,8 @@ export function useLiveNote(path: string | null, content: string, onDiverged?: (
   const key = path && info ? `${path}\n${info.shareId}\n${info.canWrite ? 'w' : 'r'}\n${link ? 'link' : 'user'}\n${textEditor ? 't' : 'v'}` : ''
   const contentRef = useRef(content)
   contentRef.current = content
+  const readRef = useRef(options.read)
+  readRef.current = options.read
   const divergedRef = useRef(onDiverged)
   divergedRef.current = onDiverged
   const [note, setNote] = useState<LiveNote | null>(null)
@@ -51,8 +53,10 @@ export function useLiveNote(path: string | null, content: string, onDiverged?: (
       unwait?.()
       unwait = null
       let outcome: Awaited<ReturnType<typeof userShares.openLive>>
+      // A getter, not a snapshot: the join waits for the file to be saved and packed, and typing goes on meanwhile.
+      const latest = () => readRef.current?.() ?? contentRef.current
       try {
-        outcome = link ? await publicShareLive.openLive(path, contentRef.current, { text: textEditor }) : await userShares.openLive(path, contentRef.current)
+        outcome = link ? await publicShareLive.openLive(path, latest, { text: textEditor }) : await userShares.openLive(path, latest)
       } catch (error) {
         console.warn('[live] could not join the note', error)
         outcome = { note: null, reason: 'offline' }

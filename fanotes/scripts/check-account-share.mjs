@@ -74,9 +74,12 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
   const files = new Map()
   let clock = 1_700_000_000_000
   const store = { state: new Map(), secrets: new Map() }
-  return {
+  const self = {
     files,
     store,
+    /** Folders that are linked but not reachable right now (an unplugged drive). */
+    offlineFolders: [],
+    async unavailable() { return [...self.offlineFolders] },
     put(path, content) {
       clock += 1000
       files.set(path, { bytes: typeof content === 'string' ? encoder.encode(content) : content, mtimeMs: clock })
@@ -96,9 +99,11 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
     async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
     async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
   }
+  return self
 }
 
 const devices = []
+const annaNotes = []
 const createDevice = (name, hostOptions) => {
   const host = createFakeHost(name, hostOptions)
   const settings = { vaultSync: true }
@@ -418,6 +423,147 @@ try {
     await anna.shares.remove(pdfId)
   }
 
+  // ── Opening a shared note live: what is typed while it is joined is never lost ──
+  // The editor hands the join a getter (read after the file is saved and packed), and when it takes the shared text over
+  // it merges what was typed since (an editable retry, the join itself) into the shared text, or keeps it as a copy.
+  {
+    anna.host.put('Live/Satz.md', 'Erste Zeile\nZweite Zeile\nDritte Zeile')
+    const liveIds = []
+    liveIds.push(await anna.shares.share({ path: 'Live/Satz.md', kind: 'note', username: 'ben.k', permission: 'edit' }))
+    const bpath = 'Mit mir geteilt/Anna_F/Satz/Satz.md'
+    await until(() => ben.host.text(bpath) === 'Erste Zeile\nZweite Zeile\nDritte Zeile', 'the live-open note arrives')
+    const annaOpen = await anna.shares.openLive('Live/Satz.md', () => anna.host.text('Live/Satz.md'))
+    assert.ok(annaOpen.note, 'the owner joins the note')
+    const start = 'Erste Zeile\nZweite Zeile\nDritte Zeile'
+
+    // Typing during the save/pack that the join waits for: the getter sees it (a snapshot taken before did not).
+    let typed = start
+    ben.app.prepare = async () => { typed = `${start}\nGetippt beim Packen`; ben.host.put(bpath, typed) }
+    const packing = await ben.shares.openLive(bpath, () => typed)
+    ben.app.prepare = async () => undefined
+    assert.ok(packing.note)
+    assert.equal(packing.note.diverged, typed, 'text typed while the file was packed is kept (as a copy), not replaced by the shared text')
+    await packing.note.close()
+    ben.host.put(bpath, start)
+
+    // Typing after the text was read (during the join, or an editable retry): the editor's takeover merges it in.
+    const joined = (await ben.shares.openLive(bpath, () => start)).note
+    assert.ok(joined)
+    assert.equal(joined.openedWith, start)
+    annaOpen.note.ytext.insert(0, 'Anna: ')
+    await until(() => joined.ytext.toString().startsWith('Anna: '), 'the owner edit reaches the recipient live')
+    const late = joined.mergeLateTyping(`${start}\nNoch getippt`)
+    assert.ok(late && 'merged' in late, 'late typing is merged')
+    assert.ok(late.merged.startsWith('Anna: ') && late.merged.includes('Noch getippt'), 'both the owner edit and the late typing are in the shared text')
+    await until(() => annaOpen.note.ytext.toString().includes('Noch getippt'), 'the late typing reaches the owner')
+    assert.equal(joined.mergeLateTyping(`${start}\nNoch getippt`), null, 'the takeover happens once')
+    await joined.close()
+
+    // A reader cannot add to the shared text: what was typed is handed back to be kept as a copy.
+    anna.host.put('Live/Nur.md', 'Nur lesen')
+    liveIds.push(await anna.shares.share({ path: 'Live/Nur.md', kind: 'note', username: 'ben.k', permission: 'read' }))
+    await until(() => ben.host.text('Mit mir geteilt/Anna_F/Nur/Nur.md') === 'Nur lesen', 'the read-only note arrives')
+    await anna.shares.openLive('Live/Nur.md', () => 'Nur lesen').then((open) => open.note?.close())
+    const reader = (await ben.shares.openLive('Mit mir geteilt/Anna_F/Nur/Nur.md', () => 'Nur lesen')).note
+    if (reader) {
+      assert.deepEqual(reader.mergeLateTyping('Nur lesen, aber getippt'), { aside: 'Nur lesen, aber getippt' })
+      await reader.close()
+    }
+
+    // An open that fails (offline, nothing cached) and is retried: typing during the retry's join is merged, not replaced.
+    anna.host.put('Live/Neu.md', 'Neu eins\nNeu zwei')
+    liveIds.push(await anna.shares.share({ path: 'Live/Neu.md', kind: 'note', username: 'ben.k', permission: 'edit' }))
+    const npath = 'Mit mir geteilt/Anna_F/Neu/Neu.md'
+    await until(() => ben.host.text(npath) === 'Neu eins\nNeu zwei', 'the retry note arrives')
+    await anna.shares.openLive('Live/Neu.md', () => anna.host.text('Live/Neu.md')).then((open) => annaNotes.push(open.note))
+    const realFetch = ben.shares.api.liveFetch.bind(ben.shares.api)
+    ben.shares.api.liveFetch = async () => { throw new SyncApiError(0, 'Zeitüberschreitung') }
+    const offline = await ben.shares.openLive(npath, () => 'Neu eins\nNeu zwei')
+    assert.equal(offline.note, null)
+    assert.equal(offline.reason, 'offline')
+    // Retry: the editor is editable meanwhile, the text read for the join is older than what is typed during it.
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    ben.shares.api.liveFetch = async (...args) => { await gate; return realFetch(...args) }
+    const retry = ben.shares.openLive(npath, () => 'Neu eins\nNeu zwei')
+    await sleep(100)
+    release()
+    const retried = (await retry).note
+    assert.ok(retried, 'the retry joins')
+    ben.shares.api.liveFetch = realFetch
+    const typedAfter = 'Neu eins\nNeu zwei\nWährend des Beitritts'
+    const merged = retried.mergeLateTyping(typedAfter)
+    assert.ok(merged && 'merged' in merged && merged.merged.includes('Während des Beitritts'), 'typing during the join of a retry joins the shared text')
+    await retried.close()
+    for (const note of annaNotes) await note?.close()
+    await annaOpen.note.close()
+    for (const id of liveIds) await anna.shares.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the live-open shares are removed')
+  }
+
+  // ── A share made by an older version also carried X.pdf next to X.md (another note). The friend's copy of it must
+  // never overwrite the owner's own X.pdf, and the owner deleting or renaming X.pdf must not remove the friend's copy. ──
+  {
+    anna.host.put('Alt/Heft.md', 'Heft Text')
+    anna.host.put('Alt/Heft.pdf', 'MEIN EIGENES PDF')
+    const oldId = await anna.shares.share({ path: 'Alt/Heft.md', kind: 'note', username: 'ben.k', permission: 'edit' })
+    const friendDir = 'Mit mir geteilt/Anna_F/Heft'
+    await until(() => ben.host.text(`${friendDir}/Heft.md`) === 'Heft Text', 'the old-share note arrives')
+    // The friend's side still holds the wider set from the old version: X.pdf is uploaded from there.
+    ben.host.put(`${friendDir}/Heft.pdf`, 'ALTES PDF DES FREUNDES')
+    ben.engine.notifyLocalChange()
+    const friendLocal = () => ben.shares.persisted.shares[oldId].files
+    await until(() => Object.values(friendLocal()).some((file) => file.rel === 'Heft.pdf' && file.own), 'the friend uploaded the leftover PDF')
+    await sleep(800)
+    await anna.shares.syncShare?.(oldId)
+    await sleep(800)
+    assert.equal(anna.host.text('Alt/Heft.pdf'), 'MEIN EIGENES PDF', 'the friend\'s old copy never overwrites the owner\'s other note')
+    assert.deepEqual([...anna.host.files.keys()].filter((path) => path.startsWith('Alt/')).sort(), ['Alt/Heft.md', 'Alt/Heft.pdf'], 'no conflict copy of the owner\'s PDF')
+    // The owner's state as the old version left it: it had uploaded Heft.pdf itself.
+    const [pdfId, pdfFile] = Object.entries(friendLocal()).find(([, file]) => file.rel === 'Heft.pdf')
+    anna.shares.persisted.shares[oldId].files[pdfId] = { ...pdfFile }
+    // The owner deletes (or renames) her own PDF: the share refresh must not turn that into a delete of the friend's copy.
+    anna.host.files.delete('Alt/Heft.pdf')
+    anna.host.put('Alt/Heft.md', 'Heft Text, neu')
+    anna.engine.notifyLocalChange()
+    await until(() => ben.host.text(`${friendDir}/Heft.md`) === 'Heft Text, neu', 'the owner refresh arrives')
+    await sleep(800)
+    assert.equal(ben.host.text(`${friendDir}/Heft.pdf`), 'ALTES PDF DES FREUNDES', 'the friend keeps the leftover PDF when the owner deletes hers')
+    await anna.shares.remove(oldId)
+    await until(() => ben.shares.getState().shares.length === 0, 'the old-share test share is removed')
+  }
+
+  // ── A linked folder (a drive, a NAS) that is not reachable has no files in the scan: that is not a delete. ──
+  {
+    anna.host.put('Mappe/a.md', 'Immer da')
+    anna.host.put('Mappe/Laufwerk/x.md', 'Auf dem Laufwerk')
+    anna.host.put('Mappe/Laufwerk/y.md', 'Noch eine Datei')
+    const folderId = await anna.shares.share({ path: 'Mappe', kind: 'folder', username: 'ben.k', permission: 'read' })
+    const there = (name) => ben.host.text(`Mit mir geteilt/Anna_F/Mappe/${name}`)
+    await until(() => there('Laufwerk/x.md') === 'Auf dem Laufwerk' && there('Laufwerk/y.md') && there('a.md'), 'the folder arrives')
+    await sleep(1500)
+    // The drive is unplugged: its files are gone from the scan. The share changes elsewhere meanwhile.
+    const x = anna.host.files.get('Mappe/Laufwerk/x.md')
+    const y = anna.host.files.get('Mappe/Laufwerk/y.md')
+    anna.host.files.delete('Mappe/Laufwerk/x.md')
+    anna.host.files.delete('Mappe/Laufwerk/y.md')
+    anna.host.offlineFolders = ['Mappe/Laufwerk']
+    anna.host.put('Mappe/a.md', 'Immer da, neu')
+    anna.engine.notifyLocalChange()
+    await until(() => there('a.md') === 'Immer da, neu', 'the refresh with the drive unplugged arrives')
+    await sleep(800)
+    assert.equal(there('Laufwerk/x.md'), 'Auf dem Laufwerk', 'the friend keeps the notes of an unplugged drive')
+    assert.equal(there('Laufwerk/y.md'), 'Noch eine Datei')
+    // Control: the same loss without the drive being reported unreachable is a delete (the owner removed the files).
+    anna.host.offlineFolders = []
+    anna.host.put('Mappe/a.md', 'Immer da, nochmal')
+    anna.engine.notifyLocalChange()
+    await until(() => there('Laufwerk/x.md') === null && there('Laufwerk/y.md') === null, 'without the unavailable report the delete arrives')
+    assert.ok(x && y)
+    await anna.shares.remove(folderId)
+    await until(() => ben.shares.getState().shares.length === 0, 'the folder test share is removed')
+  }
+
   // ── A create that timed out after the server made the account: the retry starts with cloud sync off, like a new account ──
   {
     const dora = createDevice('dora-laptop')
@@ -434,6 +580,15 @@ try {
     await dora.engine.createAccount({ username: 'Dora_T' })
     assert.equal(dora.engine.getState().account?.username, 'Dora_T', 'the retry signs in with the stored device key')
     assert.equal(dora.settings.vaultSync, false, 'cloud sync is off until the user turns it on')
+    // An account with a username that has not published its sharing key yet: the lookup says so, so the app can tell what to do.
+    const { readFileSync: readText, writeFileSync: writeText } = await import('node:fs')
+    for (const accountId of (await import('node:fs')).readdirSync(join(dataDirectory, 'accounts'))) {
+      const file = join(dataDirectory, 'accounts', accountId, 'account.json')
+      const account = JSON.parse(readText(file, 'utf8'))
+      if (account.username === 'Dora_T') { delete account.userKey; writeText(file, JSON.stringify(account)) }
+    }
+    await assert.rejects(() => ben.shares.lookup('@dora_t'), (error) => error instanceof SyncApiError && error.status === 404 && error.body?.code === 'no-sharing-key')
+    await assert.rejects(() => ben.shares.lookup('nobody_at_all'), (error) => error instanceof SyncApiError && error.status === 404 && error.body?.code === undefined)
   }
 
   // ── Spam control: first-time senders need approval; decline plus block ──

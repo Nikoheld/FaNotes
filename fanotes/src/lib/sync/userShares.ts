@@ -645,6 +645,18 @@ export class UserShareManager {
     return { dir: dirname(source), family: noteFamily(source) }
   }
 
+  /**
+   * False for a file of the share that is not part of what the owner shares now: a share made by an older version also
+   * carried the other notes with the same name (`X.pdf` next to `X.md`). Those stay on the friend's side as they are;
+   * here they are never written over, deleted or removed from the share, so the owner's own `X.pdf` is untouched.
+   */
+  private inScope(entry: Opened, rel: string) {
+    const root = this.rootFor(entry)
+    if (!root?.family) return true
+    const path = this.pathFor(root.dir, rel)
+    return root.family.has(path) || Boolean(root.logical?.has(path))
+  }
+
   private listLocal(entry: Opened, scan: SyncScanEntry[], maxBytes: number, oversized: string[]): Map<string, SyncScanEntry> {
     const root = this.rootFor(entry)
     const found = new Map<string, SyncScanEntry>()
@@ -719,6 +731,7 @@ export class UserShareManager {
       const base = local.files[remote.id]
       if (base && base.revision >= remote.revision) continue
       if (remote.deleted) {
+        if (base && !this.inScope(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
           const current = byPath.get(path)
@@ -742,6 +755,8 @@ export class UserShareManager {
       if ('deleted' in download) continue
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
       if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
+      // The owner's other notes with the same name are not this share's: a friend's old copy never overwrites them.
+      if (!this.inScope(entry, meta.path)) continue
       const plain = await decryptBytes(entry.keys, remote.id, download.blob)
       if (await sha256Hex(plain) !== meta.sha256) throw new Error('Eine geteilte Datei ist beschädigt angekommen.')
       const path = this.pathFor(dir, meta.path)
@@ -849,7 +864,7 @@ export class UserShareManager {
     // A linked folder or drive that is not reachable right now has no files in the scan: that is not a delete.
     const offline = await (this.host!.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
     const unreachable = (path: string) => offline.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`))
-    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && !unreachable(this.pathFor(dir, base.rel)))
+    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && this.inScope(entry, base.rel) && !unreachable(this.pathFor(dir, base.rel)))
     // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
     // last file was deleted and when the note or folder was renamed, moved or its drive unmounted. A rename is not
     // told apart here, so the recipients keep their copy instead of losing it (nothing is lost; a deleted last
@@ -918,6 +933,12 @@ export class UserShareManager {
     return null
   }
 
+  /** The archive's path inside the share: the note's folder in the share plus the archive's own name. */
+  private archiveRel(archive: string, info: LiveNoteInfo) {
+    const cut = info.rel.lastIndexOf('/')
+    return `${cut >= 0 ? info.rel.slice(0, cut + 1) : ''}${basename(archive)}`
+  }
+
   /**
    * True when the note changed on this device since it was last synced with the share. A note stored as an archive
    * (the tree names it `X.md`, the share holds `X.fanote`) is judged by its archive, but only once what is typed or
@@ -931,7 +952,7 @@ export class UserShareManager {
     const archive = this.hooks.archiveOf?.(path) ?? null
     if (archive && !/\.fanote$/iu.test(archive)) return true
     if (archive) {
-      const base = local.files[await fileIdFor(entry.keys, basename(archive))]
+      const base = local.files[await fileIdFor(entry.keys, this.archiveRel(archive, info))]
       if (!base) return true
       try {
         if (this.hooks.prepareFiles) await this.hooks.prepareFiles([archive])
@@ -945,6 +966,8 @@ export class UserShareManager {
     const base = local.files[await fileIdFor(entry.keys, info.rel)]
     if (!base) return true
     try {
+      // Typed text that is not saved yet is an edit too: the file is brought up to date before it is compared.
+      if (this.hooks.prepareFiles) await this.hooks.prepareFiles([path])
       return base.own === true || await this.hashOf(path) !== base.sha256
     } catch {
       return true
@@ -963,7 +986,8 @@ export class UserShareManager {
    * Joins a shared note for live editing. `localText` is the note's text as the editor has it. Resolves with the live
    * note (text, ink, presence) or the reason it is not available, in which case the note stays a plain synced file.
    */
-  async openLive(path: string, localText: string): Promise<LiveOpenOutcome> {
+  /** `localText` is read as late as possible (after the archive is packed): text typed until then is part of it. */
+  async openLive(path: string, localText: string | (() => string)): Promise<LiveOpenOutcome> {
     const info = this.liveInfoFor(path)
     const session = this.session
     const entry = info ? this.opened.get(info.shareId) : null
@@ -995,8 +1019,13 @@ export class UserShareManager {
       fetch: (since) => this.api.liveFetch(this.requireSession(), info.shareId, channelId, since),
     }
     const { openLiveNote } = await import('../collab/liveNotes')
-    const modified = await this.isLocallyModified(path, info)
-    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, localText, modified)
+    const read = typeof localText === 'function' ? localText : () => localText
+    const before = read()
+    const wasModified = await this.isLocallyModified(path, info)
+    // Read after the file was saved and packed: what was typed meanwhile is part of the text and counts as an edit made here.
+    const text = read()
+    const modified = wasModified || text !== before
+    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, text, modified)
     if (!outcome.note) return outcome
     const { note } = outcome
     const channels = this.liveChannels.get(info.shareId) ?? new Set<LiveChannel>()

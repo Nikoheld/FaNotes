@@ -3,7 +3,8 @@
 // y-codemirror.next stay out of the main bundle until a shared note is opened).
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import type { SyncKeys } from '../sync/crypto'
-import { LiveChannel, type LivePort, type LiveStatus, type LiveStore } from './liveChannel'
+import { mergeShareText, textEdits } from '../sync/shareMerge.mjs'
+import { LiveChannel, LOCAL_ORIGIN, type LivePort, type LiveStatus, type LiveStore } from './liveChannel'
 import { liveUserFor, type LivePen } from './liveAwareness'
 import { LiveInk, type InkLike, type InkRemoteChange } from './liveInk'
 
@@ -19,6 +20,8 @@ export class LiveNote {
   inkLive = false
   /** The local text could not be taken over by the live state (it was kept as a copy by the caller). */
   diverged: string | null = null
+  /** The local text this note was opened with (read as late as possible); typing after it is merged in when the editor takes over. */
+  openedWith: string | null = null
   text = ''
   private readonly peopleListeners = new Set<() => void>()
   private readonly closedListeners = new Set<() => void>()
@@ -34,6 +37,32 @@ export class LiveNote {
     channel.awareness.on('change', this.watch)
     // The channel also closes without the note's own close(): a rotated room key, a removed share, withdrawn access.
     channel.onClosed(() => { void this.close() })
+  }
+
+  /**
+   * The editor is about to take over the shared text. Whatever was typed since `openedWith` was read must not be
+   * lost: it is merged into the shared text (three-way, line based: nothing is dropped), or, when this person cannot
+   * write, handed back to be kept as a copy. Returns null when nothing was typed since.
+   */
+  mergeLateTyping(current: string): { merged: string } | { aside: string } | null {
+    const base = this.openedWith
+    this.openedWith = null
+    const shared = this.ytext.toString()
+    if (base === null || current === base || current === shared) return null
+    if (!this.canWrite) return { aside: current }
+    const merged = mergeShareText(base, shared, current)
+    if (merged !== shared) {
+      const edits = textEdits(shared, merged)
+      this.channel.doc.transact(() => {
+        for (let index = edits.length - 1; index >= 0; index -= 1) {
+          const edit = edits[index]
+          if (edit.to > edit.from) this.ytext.delete(edit.from, edit.to - edit.from)
+          if (edit.insert) this.ytext.insert(edit.from, edit.insert)
+        }
+      }, LOCAL_ORIGIN)
+    }
+    // The editor adopts this text next; what it typed is in it now.
+    return { merged: this.ytext.toString() }
   }
 
   get status(): LiveStatus { return this.channel.status }
@@ -124,5 +153,6 @@ export const openLiveNote = async (deps: OpenLiveNoteDeps, localText: string, lo
   const note = new LiveNote(deps.info, channel)
   note.text = result.text
   note.diverged = result.diverged
+  note.openedWith = localText
   return { note }
 }

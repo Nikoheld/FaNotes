@@ -826,7 +826,7 @@ export class PublicShareLive {
   }
 
   /** The live note for the editor. `localText` is the editor's text: what it has beyond the basis is merged in. */
-  async openLive(path: string, localText: string, options: { text?: boolean } = {}): Promise<LiveOpenOutcome> {
+  async openLive(path: string, localTextOrReader: string | (() => string), options: { text?: boolean } = {}): Promise<LiveOpenOutcome> {
     await this.loaded
     const binding = this.bindingFor(path)
     if (!binding) return { note: null, reason: 'unavailable' }
@@ -836,7 +836,10 @@ export class PublicShareLive {
     // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays
     // this module's, saves arrive through noteSaved, and the board binds the ink.
     if (options.text === false) return { note: session.note }
+    // Read after everything that waited above: text typed until now is part of it.
+    const localText = typeof localTextOrReader === 'function' ? localTextOrReader() : localTextOrReader
     this.mergeLocal(session, visibleText(localText))
+    session.note.openedWith = localText
     // Attachments of a note that closed meanwhile were never released (release() matches the current note).
     if (session.attachedNote !== session.note) {
       session.attached = 0

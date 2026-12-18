@@ -1,9 +1,7 @@
-// Typed text must survive a live join: a note edited offline and closed before its archive is packed, in the real desktop app (Electron under Xvfb, two temp
-// profiles, synthetic vaults) against fanotes-site run locally with temp data.
-//   owner: a converted .fanote note (and a PDF note, a handwriting page) is shared with a username; the other side
-//   accepts, edits, the owner sees it; declining/removing works. Also the link-share route for the same notes.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-user-share-e2e.mjs
-// FANOTES_USERSHARE_SHOTS=<dir> writes screenshots. FANOTES_USERSHARE_FLAG=0 keeps the owner's notes legacy.
+// Typed text must survive a live join in the real desktop app (Electron under Xvfb, two temp profiles, synthetic vaults, fanotes-site run locally):
+// a converted note is edited offline on the friend's side and closed before its archive is packed; the owner changes it meanwhile;
+// the friend opens it again online. The typed text must end up in the note or in a "(Konflikt …)" copy, never vanish.
+// Run: npx vite build && node scripts/check-user-share-unsaved-e2e.mjs (needs Xvfb)
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
