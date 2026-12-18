@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
 import { selectionIsMarkedIn, type PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
 import { pageSelections } from '../lib/pdfSelectionMarks'
-import { PDF_MARK_COLORS, PDF_MARK_DEFAULT_COLOR, effectiveMarkColor, type PdfTextMark } from '../lib/pdfTextMarks'
+import { PDF_MARK_COLORS, PDF_MARK_DEFAULT_COLOR, effectiveMarkColor, pdfMarksHaveRoom, type PdfTextMark } from '../lib/pdfTextMarks'
 
 const COLOR_NAMES: Record<string, string> = {
   '#facc15': 'Gelb', '#f97316': 'Orange', '#22c55e': 'Hellgrün', '#38bdf8': 'Hellblau', '#e879f9': 'Pink',
@@ -37,6 +37,12 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
 }) {
   const [color, setColor] = useState(readColor)
   const [palette, setPalette] = useState<PaletteState | null>(null)
+  const [notice, setNotice] = useState(false)
+  useEffect(() => {
+    if (!notice) return undefined
+    const timer = window.setTimeout(() => setNotice(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
   const quotesRef = useRef(quotes)
   quotesRef.current = quotes
   const editRef = useRef(onEditMarks)
@@ -59,7 +65,16 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
     if (!pages.length) return
     if (value) rememberColor(value)
     if (selectionIsMarkedIn(quotesRef.current, pages, picked)) edit({ kind: 'unmark', pages })
-    else edit({ kind: 'mark', inputs: pages.flatMap((entry) => entry.marks), color: picked })
+    else {
+      const inputs = pages.flatMap((entry) => entry.marks)
+      if (!pdfMarksHaveRoom(quotesRef.current, inputs)) {
+        // A full note refuses the new mark; no mark is ever deleted to make room.
+        setNotice(true)
+        setPalette(null)
+        return
+      }
+      edit({ kind: 'mark', inputs, color: picked })
+    }
     // The blue selection would cover the new highlight.
     window.getSelection()?.removeAllRanges()
     setPalette(null)
@@ -194,5 +209,8 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
       document.body,
     )
   }
-  return { color, markSelection, palette: element }
+  const message = notice && typeof document !== 'undefined'
+    ? createPortal(<div className="pdf-mark-notice" role="status">In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige.</div>, document.body)
+    : null
+  return { color, markSelection, palette: <>{element}{message}</> }
 }

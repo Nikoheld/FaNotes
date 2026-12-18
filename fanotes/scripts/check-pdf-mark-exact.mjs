@@ -172,6 +172,25 @@ try {
   assert.deepEqual(after.map((mark) => mark.nth), [2, 7, undefined])
   assert.ok(after.every((mark) => mark.color === undefined), 'older apps drop the colour and anchor, never the mark')
 
+  // 10. The limit: a full note refuses the new mark and never deletes an existing one.
+  {
+    const full = Array.from({ length: m.PDF_MARKS_ADD_MAX }, (_, i) => ({ id: `f${i}`, page: 1, quote: `Wort${i}`, kind: 'highlight', nth: 0 }))
+    const refused = m.addPdfMark(full, { page: 1, quote: 'neu', nth: 0 })
+    assert.deepEqual(refused.map((mark) => mark.id), full.map((mark) => mark.id), 'the oldest mark is still there')
+    assert.equal(m.addPdfMark(full.slice(1), { page: 1, quote: 'neu', nth: 0 }).length, full.length, 'room for one more below the limit')
+    assert.equal(m.pdfMarksHaveRoom(full, [{ page: 1, quote: 'Wort3', nth: 0 }]), true, 'a passage that is marked already takes no room')
+    assert.equal(m.pdfMarksHaveRoom(full, [{ page: 1, quote: 'neu', nth: 0 }]), false)
+    assert.equal(edit.markPdfNote(m.writePdfMarks('x\n', full), [{ page: 1, quote: 'neu', nth: 0 }], '#22c55e'), null, 'nothing is written when the note is full')
+    // A file with more marks than anyone can add (older apps, other devices, erased pieces) keeps all of them when saved.
+    const many = Array.from({ length: 1500 }, (_, i) => ({ id: `g${i}`, page: 1 + (i % 7), quote: `Zitat ${i}`, kind: 'highlight' }))
+    const text = m.writePdfMarks('x\n', many)
+    assert.equal(m.readPdfMarks(text).length, 1500)
+    assert.equal(m.readPdfMarks(m.writePdfMarks(text, m.readPdfMarks(text))).length, 1500, 'read, save, read: none lost')
+    assert.equal(edit.changePdfNoteMark(text, 'g1499', { color: '#22c55e' }) !== null && m.readPdfMarks(edit.changePdfNoteMark(text, 'g1499', { color: '#22c55e' })).length, 1500)
+    const pieces = m.unmarkPdfSpans([{ id: 'u', page: 1, quote: 'Energie bleibt erhalten.', kind: 'highlight' }], 1, spans, [0])
+    assert.ok(pieces.length <= 1)
+  }
+
   console.log('pdf-mark-exact: ok')
 } finally {
   rmSync(scratch, { recursive: true, force: true })
