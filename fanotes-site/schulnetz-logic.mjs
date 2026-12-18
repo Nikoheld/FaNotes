@@ -2370,6 +2370,7 @@ export const readGradesPage = (html) => {
   const expected = tables.flatMap((table) => table.rows).filter((row) => {
     const values = row.cells.map((cell) => withoutStar(clean(cell.text)))
     if (values[0] === '') values.shift()
+    // A blank Thema does not make a row a non-grade: a dated row with a mark is read with title ''.
     return /^\d{2}\.\d{2}\.\d{4}$/u.test(values[0] || '') && !isSummaryGradeTitle(values[1] || '') && parseMark(values[2] || '') != null
   }).length
   for (const table of tables) {
@@ -2401,8 +2402,8 @@ export const readGradesPage = (html) => {
           const undated = values.length === 4 && values[0] === '' && Boolean(values[1]) && !/\d{2}\.\d{2}\.\d{4}/u.test(values[1]) &&
             !isSummaryGradeTitle(values[1]) && (parseMark(values[2]) != null || /\d/u.test(values[3] || ''))
           if (values[0] === '' && !undated) values.shift()
-          const [date, topic, markText, weight] = values
-          if ((!undated && !/^\d{2}\.\d{2}\.\d{4}$/u.test(date || '')) || !topic || isSummaryGradeTitle(topic)) {
+          const [date, topic = '', markText, weight] = values
+          if ((!undated && !/^\d{2}\.\d{2}\.\d{4}$/u.test(date || '')) || (!topic && parseMark(markText || '') == null) || isSummaryGradeTitle(topic)) {
             if (starred) courseStar = true
             continue
           }

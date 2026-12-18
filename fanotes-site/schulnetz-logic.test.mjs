@@ -202,6 +202,22 @@ test('course average rows are not grades and drop silently', () => {
   assert.deepEqual(parseGradesHtml(html).map((grade) => grade.title), ['1. Prüfung'])
 })
 
+test('a marked row with a blank Thema is a grade with title "" and does not discard the page', () => {
+  const html = '<table><tr><td><b>CHE-K26A-1</b></td><td>5.0</td></tr><tr><td colspan="2"><table>' +
+    '<tr><td>03.03.2026</td><td>Labor</td><td>5.5</td><td>1</td></tr>' +
+    '<tr><td>04.03.2026</td><td></td><td>4.5</td><td>2</td></tr>' +
+    '<tr><td>05.03.2026</td><td></td><td></td><td>1</td></tr>' +
+    '<tr><td>06.03.2026</td><td>Test</td><td>4</td><td>1</td></tr>' +
+    '</table></td></tr></table>'
+  const grades = parseGradesHtml(html)
+  assert.deepEqual(grades.map((grade) => [grade.id, grade.title, grade.mark]), [
+    ['web:CHE-K26A-1:03.03.2026:Labor:5.5', 'Labor', 5.5],
+    ['web:CHE-K26A-1:04.03.2026::4.5', '', 4.5],
+    ['web:CHE-K26A-1:06.03.2026:Test:4', 'Test', 4],
+  ])
+  assert.equal(grades[1].weight, 2)
+})
+
 test('a point count beside the mark does not hide the mark', () => {
   assert.equal(parseMark('4.25'), 4.25)
   assert.equal(parseMark('5,5'), 5.5)

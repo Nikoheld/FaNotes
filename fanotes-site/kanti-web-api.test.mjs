@@ -442,6 +442,39 @@ test('hidden grades: a new mark never reaches the browser until it is revealed',
   }
 })
 
+test('a delayed phone upload older than the stored grade read changes nothing; a newer one is taken', async () => {
+  const env = await start({ clock: () => new Date('2026-11-10T12:00:00.000Z') })
+  try {
+    const app = await appIdentity(env.base)
+    await linkSchulnetz(app)
+    const algebra = grade('g1', 'Algebra', 5)
+    const geometry = grade('g2', 'Geometrie', 4, '2026-11-02')
+    const stamped = (grades, at) => snapshotWith(grades, { gradesFetchedAt: at })
+    const read = async () => (await app.call('GET', '/snapshot', undefined, { 'X-Kanti-Grades': 'history' })).body
+    await app.call('PUT', '/snapshot', stamped([algebra, geometry], '2026-11-10T10:00:00.000Z'))
+    // The phone read before that and arrives late with fewer grades.
+    assert.equal((await app.call('PUT', '/snapshot', stamped([algebra], '2026-11-10T09:00:00.000Z'))).status, 200)
+    let body = await read()
+    assert.deepEqual(body.grades.map((item) => item.id), ['g1', 'g2'])
+    assert.equal(body.gradesFetchedAt, '2026-11-10T10:00:00.000Z')
+    assert.equal(body.gradeHistory.some((track) => track.removedAt), false)
+    // The app itself sends only fetchedAt, the time of its read: an older one is just as stale.
+    const { gradesFetchedAt: _unused, ...appStyle } = snapshotWith([algebra], { fetchedAt: '2026-11-10T09:30:00.000Z' })
+    assert.equal((await app.call('PUT', '/snapshot', appStyle)).status, 200)
+    body = await read()
+    assert.deepEqual(body.grades.map((item) => item.id), ['g1', 'g2'])
+    assert.equal(body.gradeHistory.some((track) => track.removedAt), false)
+    // A newer upload is taken as before.
+    await app.call('PUT', '/snapshot', stamped([algebra], '2026-11-10T11:00:00.000Z'))
+    body = await read()
+    assert.deepEqual(body.grades.map((item) => item.id), ['g1'])
+    assert.equal(body.gradesFetchedAt, '2026-11-10T11:00:00.000Z')
+    assert.equal(body.gradeHistory.filter((track) => track.removedAt).length, 1)
+  } finally {
+    await env.close()
+  }
+})
+
 test('grade history: versions and removals are stored, served to the app on request and withheld for hidden grades', async () => {
   const env = await start({ clock: () => new Date('2026-11-10T12:00:00.000Z') })
   try {
