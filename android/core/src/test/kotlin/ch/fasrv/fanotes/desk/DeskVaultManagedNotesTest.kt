@@ -34,6 +34,8 @@ class DeskVaultManagedNotesTest {
         val ready = assertNotNull(loadCalendarMarkdown(text) as? NoteMarkdownLoad.Ready)
         assertEquals("H2 --> H2O", ready.document.events.single().title)
         assertEquals("Raum\t3", ready.document.events.single().location)
+        // The desktop and plain comment scanners stop at the first "-->": the only one must be the block's end.
+        assertEquals(1, Regex("-->").findAll(text).count())
     }
 
     @Test
@@ -95,6 +97,8 @@ class DeskVaultManagedNotesTest {
         val reviewedAgain = applyReview(reviewed, card.id, "good", "2026-10-14")
         assertEquals(1, Regex("fanotes-cards-v1").findAll(reviewedAgain).count())
         assertEquals("A --> B?", cardsFromMarkdown(reviewedAgain, "2026-10-14").single().front)
+        val block = reviewedAgain.substring(reviewedAgain.indexOf("fanotes-cards-v1"))
+        assertEquals(1, Regex("-->").findAll(block).count())
         assertTrue(!reviewedAgain.contains("\"cards\": [\n{\"id\":\"") || reviewedAgain.trimEnd().endsWith("-->"))
     }
 
