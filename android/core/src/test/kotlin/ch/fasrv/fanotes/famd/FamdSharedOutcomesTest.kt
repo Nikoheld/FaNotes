@@ -37,6 +37,10 @@ class FamdSharedOutcomesTest {
                 assertNotEquals(NoteSyncKind.UNREADABLE, noteSyncKind("n.famd", bytes), name)
                 assertNotNull(identitySyncBytes("n.famd", bytes), name)
                 assertNotNull(readFamdPayloadWithoutInk(bytes), name)
+                // A save writes one payload and keeps the text: nothing is duplicated into the body.
+                val saved = serializeFamd(markdown + "\nmore", parsed.payload!!, famdEncodingForSave(text))
+                assertEquals(markdown + "\nmore", stripFamdPayload(saved), name)
+                assertEquals(1, Regex("""<!--\s*fanotes-famd:""").findAll(saved).count(), name)
                 continue
             }
             if (name.contains("-v2-")) {

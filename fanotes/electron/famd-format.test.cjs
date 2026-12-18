@@ -145,6 +145,11 @@ for (const [name, expected] of Object.entries(OUTCOMES)) {
       assert.equal(error, null)
       assert.ok(payload, 'the payload reads')
       if (expected.worksheets) assert.deepEqual(payload.worksheets, expected.worksheets)
+      // A save writes one payload and keeps the text: nothing is duplicated into the body.
+      const saved = famd.rewriteFamdText(source, `${expected.markdown}\nmore`, STAMP)
+      assert.equal(famd.stripFamdPayload(saved), `${expected.markdown}\nmore`)
+      assert.equal((saved.match(/<!--\s*fanotes-famd:/gu) || []).length, 1)
+      assert.ok(famd.parseFamd(saved).payload)
       return
     }
     // damaged: the old v2 reader threw, the v1 reader gave no payload; neither returns the payload as text.

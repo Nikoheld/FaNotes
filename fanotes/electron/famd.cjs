@@ -340,7 +340,7 @@ function parsePageStats(value) {
 function stripFamdPayload(source) {
   if (typeof source !== 'string' || !source) return ''
   let text = source
-  const cut = Math.max(v2codec.payloadCutIndex(text, 'v1'), v2codec.payloadCutIndex(text, 'v2'))
+  const cut = v2codec.payloadCutIndexAny(text)
   if (cut >= 0) text = text.slice(0, cut)
   text = text.replace(/\s+$/u, '')
   if (isFamdSidecarJson(text)) return ''

@@ -126,7 +126,7 @@ fun attachNoteInk(content: String, id: String): String {
 fun stripFamdPayload(source: String): String {
     if (source.isEmpty()) return ""
     var text = source
-    val cut = if (text.contains("fanotes-famd:")) maxOf(payloadCutIndex(text, 1), payloadCutIndex(text, 2)) else -1
+    val cut = if (text.contains("fanotes-famd:")) payloadCutIndexAny(text) else -1
     if (cut >= 0) text = text.substring(0, cut)
     return finishFamdStrip(text)
 }

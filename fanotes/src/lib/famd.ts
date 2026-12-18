@@ -18,7 +18,7 @@ import {
   isActiveV2,
   readV2Payload,
   lastHeaderStart,
-  payloadCutIndex,
+  payloadCutIndexAny,
 } from '../../electron/famdV2.mjs'
 
 export { famdEncodingForSave, FamdTooLargeError }
@@ -92,7 +92,7 @@ export const stripFamdPayload = (source: string) => {
   if (typeof source !== 'string' || !source) return ''
   let text = source
   // A plain note (the usual case) has neither marker. Only a real trailing payload cuts; user text never does.
-  const cut = text.includes('fanotes-famd:') ? Math.max(payloadCutIndex(text, 'v1'), payloadCutIndex(text, 'v2')) : -1
+  const cut = text.includes('fanotes-famd:') ? payloadCutIndexAny(text) : -1
   if (cut >= 0) text = text.slice(0, cut)
   text = text.trimEnd()
   if (isFamdSidecarJson(text)) return ''

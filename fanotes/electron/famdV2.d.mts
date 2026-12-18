@@ -20,6 +20,7 @@ export function isActiveV2(source: string): boolean
 
 export function v2CutIndex(source: string): number
 export function payloadCutIndex(source: string, version: 'v1' | 'v2'): number
+export function payloadCutIndexAny(source: string): number
 export function lastHeaderStart(source: string, version: 'v1' | 'v2'): number
 
 export function readV2Payload(source: string): Record<string, unknown>

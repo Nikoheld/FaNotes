@@ -82,6 +82,30 @@
     "bom-trailing-v1.famd": {
       "outcome": "payload",
       "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v1.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v2-after-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "midline-header-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
     }
   }
 }

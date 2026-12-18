@@ -59,6 +59,8 @@ fun famdIntegrity(bytes: ByteArray): FamdIntegrity {
 
 private fun checkV2(bytes: ByteArray, start: Int): FamdIntegrity {
     // `<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n`, read from [start].
+    // A mangled opener (`<!- fanotes-famd:v2 ...`) is a damaged header, not a shorter comment start.
+    if (!matchesAt(bytes, start, COMMENT_OPEN)) return FamdIntegrity.CORRUPT
     var index = start + COMMENT_OPEN.size
     index = skipSpace(bytes, index)
     if (!matchesAt(bytes, index, V2_TOKEN)) return FamdIntegrity.CORRUPT

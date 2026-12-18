@@ -65,6 +65,19 @@ fun v2CutIndex(source: String): Int {
     return payloadCutIndex(source, 2)
 }
 
+/** [payloadCutIndex] for both versions: a header whose payload checks out wins over a damaged-looking line of the other. */
+internal fun payloadCutIndexAny(source: String): Int {
+    val probe = stringProbe(source)
+    val h1 = lastHeader(source, 1, probe)
+    val h2 = lastHeader(source, 2, probe)
+    val at = when {
+        outranks(h1, h2) -> h1.at
+        outranks(h2, h1) -> h2.at
+        else -> maxOf(h1.at, h2.at)
+    }
+    return if (at > 0 && source[at - 1] == '\n') at - 1 else at
+}
+
 /** Where the trailing payload of [version] (1 or 2) starts (the newline before its header, if any), or -1. */
 internal fun payloadCutIndex(source: String, version: Int): Int {
     val at = lastRealHeader(source, version, stringProbe(source))
@@ -144,14 +157,23 @@ private fun oneLineFrom(source: CharSequence, from: Int, bomUnits: Int): Boolean
 private fun startsLine(source: CharSequence, at: Int, bomUnits: Int): Boolean =
     at == 0 || source[at - 1] == '\n' || (at == bomUnits && bomLength(source, 0, bomUnits) == bomUnits)
 
+/** What [classifyOpener] found: [kind] is [KIND_PAYLOAD], [KIND_DAMAGED] or 0 (text); [verify] tells whether it is a complete payload that checks out (only called when that decides between two headers). */
+private class OpenerKind(val kind: Int, val verify: () -> Boolean = { false })
+
+private const val KIND_PAYLOAD = 2
+private const val KIND_DAMAGED = 1
+private val TEXT = OpenerKind(0)
+private val DAMAGED = OpenerKind(KIND_DAMAGED)
+
 /**
- * Whether the line-start opener at [at] (already known to be `<!-- fanotes-famd:vN`) belongs to a payload: a complete
- * one, one cut short, or a DAMAGED header. A damaged header is not text: reading it must fail (or hide it) so a save
- * never writes the payload into the note body. A header that is not valid is still damaged when the next line starts
+ * How the line-start opener at [at] (already known to be `<!-- fanotes-famd:vN`) relates to a payload: [KIND_PAYLOAD]
+ * for a complete one, one cut short, or one with damage in the payload itself, [KIND_DAMAGED] for a header that is not
+ * valid but carries a sign of damage, 0 for text. A damaged header is not text: reading it must fail (or hide it) so a
+ * save never writes the payload into the note body. A header that is not valid is damaged when the next line starts
  * the payload JSON, when a v2 line names `crc=`/`chars=` (only a writer or its damage does), or when nothing but
- * whitespace follows it. Anything else is text the user typed. Same rule as the desktop `openerBelongsToPayload`.
+ * whitespace follows it. Anything else is text the user typed. Same rule as the desktop `classifyOpener`.
  */
-private fun openerBelongsToPayload(source: CharSequence, at: Int, version: Int, probe: HeaderProbe): Boolean {
+private fun classifyOpener(source: CharSequence, at: Int, version: Int, probe: HeaderProbe): OpenerKind {
     val limit = minOf(source.length, at + HEADER_LINE_MAX)
     val matcher = HEADER_LINES[version - 1].matcher(source).region(at, limit)
     if (matcher.lookingAt()) {
@@ -159,11 +181,14 @@ private fun openerBelongsToPayload(source: CharSequence, at: Int, version: Int, 
         val jsonStart = matcher.end()
         if (length != null && length >= 2 && length <= Int.MAX_VALUE && jsonStart < source.length && source[jsonStart] == '{') {
             val end = probe.unitsEnd(jsonStart, length.toInt())
-            if (end == null || blankFrom(source, end, probe.bomUnits)) return true
+            val crc = if (version == 2) matcher.group(2) else null
+            if (end == null) return OpenerKind(KIND_PAYLOAD)
+            val vouches = { source[end - 1] == '}' && probe.vouches(version, jsonStart, end, crc) }
+            if (blankFrom(source, end, probe.bomUnits)) return OpenerKind(KIND_PAYLOAD, vouches)
             // Text after the payload: appended by an outside tool (the payload still checks out), or the payload is
             // damaged. The payload is one line, so a header followed by one line is damage, not prose.
-            if (oneLineFrom(source, jsonStart, probe.bomUnits)) return true
-            if (probe.vouches(version, jsonStart, end, if (version == 2) matcher.group(2) else null)) return true
+            if (oneLineFrom(source, jsonStart, probe.bomUnits)) return OpenerKind(KIND_PAYLOAD, vouches)
+            if (probe.vouches(version, jsonStart, end, crc)) return OpenerKind(KIND_PAYLOAD) { true }
         }
     }
     var lineEnd = at
@@ -172,31 +197,104 @@ private fun openerBelongsToPayload(source: CharSequence, at: Int, version: Int, 
     val named = version == 2 && (line.contains("crc=") || line.contains("chars="))
     if (lineEnd == limit) {
         // No line end within the window: the file ends inside the header line, or the line is not one.
-        return limit == source.length || named
+        return if (limit == source.length || named) DAMAGED else TEXT
     }
-    if (named) return true
+    if (named) return DAMAGED
     val next = lineEnd + 1
-    return source.regionMatches(next, SCHEMA_LINE, 0, SCHEMA_LINE.length) || blankFrom(source, next, probe.bomUnits)
+    return if (source.regionMatches(next, SCHEMA_LINE, 0, SCHEMA_LINE.length) || blankFrom(source, next, probe.bomUnits)) DAMAGED else TEXT
+}
+
+/** Where a header was found and how sure: 2 its payload checks out, 1 payload-shaped, 0 damage signs only. */
+internal class HeaderHit(val at: Int, strengthOf: () -> Int) {
+    constructor(at: Int, strength: Int) : this(at, { strength })
+
+    val strength: Int by lazy(strengthOf)
+}
+
+/** [a] is a header that checks out and [b] a weaker one: both exist, and only then is the strength worked out. */
+private fun outranks(a: HeaderHit, b: HeaderHit) = a.at >= 0 && b.at >= 0 && a.strength > b.strength
+
+/**
+ * A line that names the token and starts like a (mangled) comment opener, followed by the payload's JSON line:
+ * `<!- fanotes-famd:v2 chars=5 crc=...`. The payload is there and its header is damaged. Returns the start of that
+ * line, or -1. Plain prose that names the token does not start with `<`.
+ */
+private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int): Int {
+    val token = "fanotes-famd:v$version"
+    val marker = "\n$SCHEMA_LINE"
+    var at = source.lastIndexOf(marker)
+    while (at >= 0) {
+        var lineStart = at
+        while (lineStart > 0 && source[lineStart - 1] != '\n') lineStart--
+        if (at - lineStart <= HEADER_LINE_MAX) {
+            var first = lineStart + bomLength(source, lineStart, bomUnits)
+            while (first < at && source[first].let { it == ' ' || it in '\t'..'\r' }) first++
+            if (first < at && source[first] == '<' && source.subSequence(lineStart, at).contains(token)) return lineStart
+        }
+        if (at == 0) break
+        at = source.lastIndexOf(marker, at - 1)
+    }
+    return -1
 }
 
 /**
- * Index of the `<!--` that opens the trailing header of [version] (1 or 2), or -1: the last line-start opener that
- * belongs to a payload (see [openerBelongsToPayload]). Prose that names the token, or a header line typed into the
- * note, is user text. The payload JSON never holds a raw newline, so a header inside a text box is not one either.
+ * Start of a `<!-- fanotes-famd:v2` header that lost the newline before it ("Text.<!-- ... -->") and whose payload
+ * checks out (length and CRC), or -1. Only a verified one is a real header: prose can name an opener mid-line.
  */
-internal fun lastRealHeader(source: CharSequence, version: Int, probe: HeaderProbe): Int {
+private fun midLineV2Start(source: CharSequence, probe: HeaderProbe): Int {
+    var at = source.lastIndexOf(FAMD_V2_TOKEN)
+    while (at >= 0) {
+        var open = at
+        while (open > 0 && source[open - 1].let { it == ' ' || it in '\t'..'\r' }) open--
+        open -= 4
+        if (open > 0 && source.regionMatches(open, "<!--", 0, 4) && !startsLine(source, open, probe.bomUnits)) {
+            val matcher = HEADER_LINES[1].matcher(source).region(open, minOf(source.length, open + HEADER_LINE_MAX))
+            if (matcher.lookingAt()) {
+                val length = matcher.group(1).toLongOrNull()
+                val jsonStart = matcher.end()
+                if (length != null && length >= 2 && length <= Int.MAX_VALUE && jsonStart < source.length && source[jsonStart] == '{') {
+                    val end = probe.unitsEnd(jsonStart, length.toInt())
+                    if (end != null && probe.vouches(2, jsonStart, end, matcher.group(2))) return open
+                }
+            }
+        }
+        if (at == 0) break
+        at = source.lastIndexOf(FAMD_V2_TOKEN, at - 1)
+    }
+    return -1
+}
+
+/**
+ * The trailing header of [version] (1 or 2): the last line-start opener that belongs to a payload (see
+ * [classifyOpener]), or -1. Prose that names the token, or a header line typed into the note, is user text. The
+ * payload JSON never holds a raw newline, so a header inside a text box is not one either. A header that is only
+ * damaged gives way to an earlier one whose payload fully verifies: text appended after a real payload is not the
+ * payload.
+ */
+internal fun lastHeader(source: CharSequence, version: Int, probe: HeaderProbe): HeaderHit {
     val opener = HEADER_OPENERS[version - 1]
+    var damaged = -1
     var at = source.lastIndexOf("<!--")
     while (at >= 0) {
         if (startsLine(source, at, probe.bomUnits)) {
             val limit = minOf(source.length, at + HEADER_LINE_MAX)
-            if (opener.matcher(source).region(at, limit).lookingAt() && openerBelongsToPayload(source, at, version, probe)) return at
+            if (opener.matcher(source).region(at, limit).lookingAt()) {
+                val found = classifyOpener(source, at, version, probe)
+                if (found.kind == KIND_PAYLOAD && (damaged < 0 || found.verify())) return HeaderHit(at) { if (found.verify()) 2 else 1 }
+                if (found.kind == KIND_DAMAGED && damaged < 0) damaged = at
+            }
         }
         if (at == 0) break
         at = source.lastIndexOf("<!--", at - 1)
     }
-    return -1
+    if (version == 2) {
+        val midLine = midLineV2Start(source, probe)
+        if (midLine >= 0) return HeaderHit(midLine, 2)
+    }
+    return HeaderHit(if (damaged >= 0) damaged else mangledOpenerStart(source, version, probe.bomUnits), 0)
 }
+
+internal fun lastRealHeader(source: CharSequence, version: Int, probe: HeaderProbe): Int = lastHeader(source, version, probe).at
 
 /** The last `<!-- fanotes-famd:vN` opener that does not start its line (a damaged header), as the token index. */
 internal fun lastOpenerToken(source: CharSequence, token: String): Int {
@@ -214,8 +312,11 @@ internal fun lastOpenerToken(source: CharSequence, token: String): Int {
 
 /** (v1, v2) marker positions: a real header wins; a damaged mid-line opener counts only when no header exists. */
 internal fun markerRank(source: CharSequence, probe: HeaderProbe): Pair<Int, Int> {
-    val v1 = lastRealHeader(source, 1, probe)
-    val v2 = lastRealHeader(source, 2, probe)
+    val h1 = lastHeader(source, 1, probe)
+    val h2 = lastHeader(source, 2, probe)
+    // A header whose payload checks out is not shadowed by a damaged-looking line of the other version.
+    val v1 = if (outranks(h2, h1)) -1 else h1.at
+    val v2 = if (outranks(h1, h2)) -1 else h2.at
     if (v1 >= 0 || v2 >= 0) return v1 to v2
     return lastOpenerToken(source, "fanotes-famd:v1") to lastOpenerToken(source, FAMD_V2_TOKEN)
 }

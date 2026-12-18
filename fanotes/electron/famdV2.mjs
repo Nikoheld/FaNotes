@@ -368,14 +368,20 @@ const blankFrom = (source, from) => {
 /** A header starts a line; a byte order mark in front of the file does not hide the first line. */
 const startsLine = (source, at) => at === 0 || source[at - 1] === '\n' || (at === 1 && source.charCodeAt(0) === BOM)
 
+const HEADER_PAYLOAD = 2
+const HEADER_DAMAGED = 1
+
 /**
- * Whether the line-start opener at `at` (already known to be `<!-- fanotes-famd:vN`) belongs to a payload: a
- * complete one, one cut short, or a DAMAGED header. A damaged header is not text: reading it must fail (or hide it)
- * so an autosave never writes the payload into the note body. A header that is not valid is still damaged when
- * the next line starts the payload JSON, when a v2 line names `crc=`/`chars=` (only a writer or its damage does), or
- * when nothing but whitespace follows it. Anything else is text the user typed.
+ * How the line-start opener at `at` (already known to be `<!-- fanotes-famd:vN`) relates to a payload:
+ * `HEADER_PAYLOAD` for a complete one, one cut short, or one with damage in the payload itself (a header followed by
+ * its `{...}` line), `HEADER_DAMAGED` for a header that is not valid but still carries a sign of damage, 0 for text.
+ * A damaged header is not text: reading it must fail (or hide it) so an autosave never writes the payload into the
+ * note body. A header that is not valid is damaged when the next line starts the payload JSON, when a v2 line names
+ * `crc=`/`chars=` (only a writer or its damage does), or when nothing but whitespace follows it. Anything else is
+ * text the user typed. `verify()` tells whether the payload is complete and checks out (v2: length and CRC; v1:
+ * length and schema); it is only called when that decides between two headers, so a plain strip parses nothing.
  */
-const openerBelongsToPayload = (source, at, version) => {
+const classifyOpener = (source, at, version) => {
   const head = source.slice(at, at + HEADER_LINE_MAX)
   const match = HEADER_LINES[version].exec(head)
   if (match) {
@@ -383,42 +389,112 @@ const openerBelongsToPayload = (source, at, version) => {
     const jsonStart = at + match[0].length
     if (Number.isSafeInteger(length) && length >= 2 && source[jsonStart] === '{') {
       const jsonEnd = jsonStart + length
-      if (jsonEnd > source.length || blankFrom(source, jsonEnd)) return true
+      const vouches = () => jsonEnd <= source.length && source[jsonEnd - 1] === '}' && payloadVouches(version, source.slice(jsonStart, jsonEnd), match[2])
+      if (jsonEnd > source.length || blankFrom(source, jsonEnd)) return { kind: HEADER_PAYLOAD, verify: vouches }
       // Text after the payload: an outside tool appended it (the payload still checks out), or the payload is
       // damaged. The payload is one line, so a header followed by one line is a damaged payload, not prose.
       const newline = source.indexOf('\n', jsonStart)
-      if (newline < 0 || blankFrom(source, newline)) return true
-      if (payloadVouches(version, source.slice(jsonStart, jsonEnd), match[2])) return true
+      if (newline < 0 || blankFrom(source, newline)) return { kind: HEADER_PAYLOAD, verify: vouches }
+      if (vouches()) return { kind: HEADER_PAYLOAD, verify: () => true }
     }
   }
   const lineEnd = head.indexOf('\n')
   if (lineEnd < 0) {
-    if (at + head.length === source.length) return true // the file ends inside the header line
-    return version === 'v2' && (head.includes('crc=') || head.includes('chars='))
+    if (at + head.length === source.length) return { kind: HEADER_DAMAGED } // the file ends inside the header line
+    return version === 'v2' && (head.includes('crc=') || head.includes('chars=')) ? { kind: HEADER_DAMAGED } : { kind: 0 }
   }
   const line = head.slice(0, lineEnd)
-  if (version === 'v2' && (line.includes('crc=') || line.includes('chars='))) return true
-  return source.startsWith(SCHEMA_LINE, at + lineEnd + 1) || blankFrom(source, at + lineEnd + 1)
+  if (version === 'v2' && (line.includes('crc=') || line.includes('chars='))) return { kind: HEADER_DAMAGED }
+  return source.startsWith(SCHEMA_LINE, at + lineEnd + 1) || blankFrom(source, at + lineEnd + 1) ? { kind: HEADER_DAMAGED } : { kind: 0 }
+}
+
+/**
+ * A line that names the token and starts like a (mangled) comment opener, followed by the payload's JSON line:
+ * `<!- fanotes-famd:v2 chars=5 crc=...`. The payload is there and its header is damaged. Returns the start of that
+ * line, or -1. Plain prose that names the token does not start with `<`.
+ */
+const mangledOpenerStart = (source, version) => {
+  const token = `fanotes-famd:${version}`
+  let at = source.lastIndexOf(`\n${SCHEMA_LINE}`)
+  while (at >= 0) {
+    const lineStart = source.lastIndexOf('\n', at - 1) + 1
+    const line = source.slice(lineStart, at)
+    const first = line.charCodeAt(0) === BOM ? line.slice(1) : line
+    if (line.length <= HEADER_LINE_MAX && first.trimStart().startsWith('<') && line.includes(token)) return lineStart
+    if (at === 0) break
+    at = source.lastIndexOf(`\n${SCHEMA_LINE}`, at - 1)
+  }
+  return -1
 }
 
 /**
  * Index of the `<!--` that opens the trailing header of this version, or -1: the last line-start opener that
- * belongs to a payload (see `openerBelongsToPayload`). Prose naming the token, or a header-looking line typed into
- * the note, is user text and never cuts it.
+ * belongs to a payload (see `classifyOpener`). Prose naming the token, or a header-looking line typed into the
+ * note, is user text and never cuts it. A header that is only damaged (no payload shape) gives way to an earlier
+ * header whose payload fully verifies: text an outside tool appended after a real payload is not the payload.
  */
-const lastHeaderStart = (source, version) => {
-  if (typeof source !== 'string') return -1
+const lastHeader = (source, version) => {
+  if (typeof source !== 'string') return { at: -1, strength: -1 }
   const opener = HEADER_OPENERS[version]
+  let damaged = -1
   let at = source.lastIndexOf('<!--')
   while (at >= 0) {
     if (startsLine(source, at)) {
       opener.lastIndex = at
-      if (opener.test(source) && openerBelongsToPayload(source, at, version)) return at
+      if (opener.test(source)) {
+        const found = classifyOpener(source, at, version)
+        if (found.kind === HEADER_PAYLOAD && (damaged < 0 || found.verify())) return { at, get strength() { return found.verify() ? 2 : 1 } }
+        if (found.kind === HEADER_DAMAGED && damaged < 0) damaged = at
+      }
     }
     if (at === 0) break
     at = source.lastIndexOf('<!--', at - 1)
   }
+  if (version === 'v2') {
+    const midLine = midLineV2Start(source)
+    if (midLine >= 0) return { at: midLine, strength: 2 }
+  }
+  return { at: damaged >= 0 ? damaged : mangledOpenerStart(source, version), strength: 0 }
+}
+
+const lastHeaderStart = (source, version) => lastHeader(source, version).at
+
+/**
+ * Start of a `<!-- fanotes-famd:v2` header that lost the newline before it ("Text.<!-- ... -->") and whose payload
+ * checks out (length and CRC), or -1. Only a verified one is a real header: prose can name an opener mid-line.
+ */
+const midLineV2Start = (source) => {
+  let at = source.lastIndexOf(FAMD_V2_TOKEN)
+  while (at >= 0) {
+    const opener = /<!--\s*$/u.exec(source.slice(Math.max(0, at - 64), at))
+    const openAt = opener ? at - opener[0].length : -1
+    if (openAt > 0 && source[openAt - 1] !== '\n') {
+      const match = HEADER_LINES.v2.exec(source.slice(openAt, openAt + HEADER_LINE_MAX))
+      const length = match ? Number(match[1]) : 0
+      const jsonStart = match ? openAt + match[0].length : 0
+      if (match && Number.isSafeInteger(length) && length >= 2 && jsonStart + length <= source.length && source[jsonStart] === '{' && payloadVouches('v2', source.slice(jsonStart, jsonStart + length), match[2])) return openAt
+    }
+    if (at === 0) break
+    at = source.lastIndexOf(FAMD_V2_TOKEN, at - 1)
+  }
   return -1
+}
+
+/** `a` is a header that checks out and `b` a weaker one: both exist, and only then is the strength worked out. */
+const outranks = (a, b) => a.at >= 0 && b.at >= 0 && a.strength > b.strength
+
+const cutBefore = (source, at) => (at > 0 && source[at - 1] === '\n' ? at - 1 : at)
+
+/**
+ * Cut index for both versions: a header whose payload checks out wins over a damaged-looking line of the other
+ * version (appended text); otherwise the later one cuts, as each version alone would.
+ */
+const payloadCutIndexAny = (source) => {
+  if (typeof source !== 'string') return -1
+  const v1 = lastHeader(source, 'v1')
+  const v2 = lastHeader(source, 'v2')
+  const winner = outranks(v1, v2) ? v1 : outranks(v2, v1) ? v2 : { at: Math.max(v1.at, v2.at) }
+  return winner.at < 0 ? -1 : cutBefore(source, winner.at)
 }
 
 const payloadCutIndex = (source, version) => {
@@ -446,8 +522,11 @@ const lastOpenerToken = (source, token) => {
 
 /** Marker positions: a line-start header wins; a mid-line opener counts only when the file has no header at all. */
 const markerRank = (source) => {
-  const v1 = lastHeaderStart(source, 'v1')
-  const v2 = lastHeaderStart(source, 'v2')
+  const h1 = lastHeader(source, 'v1')
+  const h2 = lastHeader(source, 'v2')
+  // A header whose payload checks out is not shadowed by a damaged-looking line of the other version.
+  const v1 = outranks(h2, h1) ? -1 : h1.at
+  const v2 = outranks(h1, h2) ? -1 : h2.at
   if (v1 >= 0 || v2 >= 0) return { v1, v2, headers: true }
   return { v1: lastOpenerToken(source, 'fanotes-famd:v1'), v2: lastOpenerToken(source, FAMD_V2_TOKEN), headers: false }
 }
@@ -558,5 +637,6 @@ export {
   readV2Payload,
   v2CutIndex,
   payloadCutIndex,
+  payloadCutIndexAny,
   lastHeaderStart,
 }
