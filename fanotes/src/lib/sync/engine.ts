@@ -45,6 +45,8 @@ const fanoteFacts = (path: string, bytes: Uint8Array): { pdf?: true; previewCrc?
   const crc = fanotePreviewCrc(bytes)
   return { ...(fanoteHoldsPdf(bytes) ? { pdf: true as const } : {}), ...(crc !== null ? { previewCrc: crc } : {}) }
 }
+const SERVER_FULL_MESSAGE = 'Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.'
+
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
 const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.formatRejected || error.status === 429 || error.status >= 500))
 
@@ -3781,6 +3783,12 @@ export class SyncEngine {
             const reason = this.noteTooLarge(blob.byteLength, error)
             this.log('error', `„${entry.path}“ wurde nicht hochgeladen: ${reason}`)
             this.failures.set(entry.path, reason)
+            return 'skipped'
+          }
+          if (error instanceof SyncApiError && error.serverFull) {
+            // The server's disk is short, not the account: the note is safe here and goes up in a later cycle.
+            this.log('warn', `„${entry.path}“ wurde nicht hochgeladen, der Server ist voll: ${error.message}`)
+            this.failures.set(entry.path, SERVER_FULL_MESSAGE)
             return 'skipped'
           }
           if (error instanceof SyncApiError && error.status === 507) {

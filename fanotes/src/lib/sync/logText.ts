@@ -51,6 +51,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ konnte nicht auf dem Server gelöscht werden: {c1}', '“{p1}” could not be deleted on the server: {c1}'],
   ['„{p1}“ konnte nicht gelesen werden und wird nicht hochgeladen.', '“{p1}” could not be read and is not uploaded.'],
   ['„{p1}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.', '“{p1}” is empty and is not uploaded over the existing version.'],
+  ['„{p1}“ wurde nicht hochgeladen, der Server ist voll: {c1}', '“{p1}” was not uploaded, the server is full: {c1}'],
   ['„{p1}“ passt nicht mehr in den Speicher des Kontos: {c1}', '“{p1}” no longer fits in the account storage: {c1}'],
   ['„{p1}“ war im Sync gelöscht, liegt hier aber noch vor – die lokale Fassung wird wieder hochgeladen.', '“{p1}” was deleted in sync but is still here – the local version is uploaded again.'],
   ['„{p1}“ konnte nicht abgeglichen werden und wird später erneut versucht ({c1}).', '“{p1}” could not be reconciled and will be retried later ({c1}).'],
