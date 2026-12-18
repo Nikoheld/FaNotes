@@ -494,6 +494,10 @@ export type NoteTab = {
   savedContent: string
   kind?: NoteKind
   pinned?: boolean
+  /** Id of the note's own window, while it has one (lib/notePopout.ts). */
+  popout?: string
+  /** Open only in that window: not in the tab bar. */
+  hidden?: boolean
 }
 
 export type CreateResult = {
@@ -1254,7 +1258,9 @@ export type FaNotesApi = {
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
   /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */
-  onNoteLayerSaved?: (callback: () => void) => () => void
+  onNoteLayerSaved?: (callback: (path?: string) => void) => () => void
+  /** Desktop: notes and PDFs in windows of their own. */
+  notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>

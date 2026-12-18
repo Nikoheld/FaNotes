@@ -15,6 +15,8 @@ on:
       - 'fanotes/scripts/check-held-note-typing-electron.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-quit-save-failed.mjs'
+      - 'fanotes/scripts/check-note-popout-electron.mjs'
+      - 'fanotes/scripts/lib/x-mouse.py'
       - 'fanotes/scripts/check-switch-sections-electron.mjs'
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
