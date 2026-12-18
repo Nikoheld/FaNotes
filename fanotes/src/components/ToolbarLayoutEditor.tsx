@@ -7,9 +7,15 @@ import { moveLayoutItem, nudgeLayoutItem, stateOf, type LayoutState, type Resolv
 import { toolbarItemIcon } from './toolbarItemIcons'
 
 type Zone = ToolbarPlace | 'palette'
-type Hit = { kind: 'drop'; zone: ToolbarPlace; before: string | null } | { kind: 'hide' } | { kind: 'denied'; zone: ToolbarPlace }
+type Hit = { kind: 'drop'; zone: ToolbarPlace; before: string | null } | { kind: 'hide' } | { kind: 'denied'; zone: ToolbarPlace } | { kind: 'cancel' }
 type Indicator = { zone: ToolbarPlace; left: number; top: number; width: number; height: number } | null
+/** `x`/`y` are where the drag began (the ghost's first position); the ghost itself follows the pointer without a render. */
 type Drag = { id: string; from: Zone; x: number; y: number; hit: Hit; indicator: Indicator }
+const sameHit = (a: Hit, b: Hit) => a.kind === b.kind && (a.kind === 'drop' ? b.kind === 'drop' && a.zone === b.zone && a.before === b.before : a.kind === 'denied' ? b.kind === 'denied' && a.zone === b.zone : true)
+const sameIndicator = (a: Indicator, b: Indicator) => a === b || Boolean(a && b && a.zone === b.zone && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height)
+const motionOff = () => (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) || document.documentElement.classList.contains('motion-off')
+const EDGE_PX = 36
+const EDGE_SPEED = 16
 
 const SECTION_LABEL: Record<string, string> = { text: 'Text', block: 'Block einfügen', formula: 'Formel', tools: 'Werkzeuge', view: 'Ansicht', write: 'Schreiben', file: 'Datei' }
 const HOLD_MS = 260
@@ -35,6 +41,8 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
   const [announce, setAnnounce] = useState('')
   const pendingFocus = useRef<string | null>(null)
   const justDragged = useRef(false)
+  const ghostRef = useRef<HTMLDivElement>(null)
+  const cancelDragRef = useRef<(() => void) | null>(null)
   const rects = useRef(new Map<string, DOMRect>())
   const resolvedRef = useRef(resolved)
   resolvedRef.current = resolved
@@ -45,26 +53,47 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
   const idsOf = (zone: Zone) => (zone === 'bar' ? resolved.bar : zone === 'more' ? resolved.more : resolved.hidden)
   const zoneTitle = (zone: Zone) => (zone === 'bar' ? 'In der Leiste' : zone === 'more' ? 'Im Menü „Mehr“' : 'Ausgeblendet')
 
-  // Fly items to their new place: the previous rectangle of every chip is kept and animated from.
+  // Fly items to their new place: the previous rectangle of every chip (relative to the editor, so scrolling the dialog
+  // is no movement) is kept and animated from. Only a changed layout animates; a hover, a drag or a scroll never does.
+  const layoutKey = `${resolved.bar.join(',')}|${resolved.more.join(',')}|${resolved.hidden.join(',')}`
+  const measure = () => {
+    const root = rootRef.current
+    const next = new Map<string, DOMRect>()
+    if (!root) return next
+    const origin = root.getBoundingClientRect()
+    root.querySelectorAll<HTMLElement>('[data-chip]').forEach((element) => {
+      const rect = element.getBoundingClientRect()
+      next.set(element.dataset.item!, new DOMRect(rect.left - origin.left, rect.top - origin.top, rect.width, rect.height))
+    })
+    return next
+  }
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
-    const next = new Map<string, DOMRect>()
-    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const next = measure()
+    const before = rects.current
+    rects.current = next
+    if (motionOff()) return
     root.querySelectorAll<HTMLElement>('[data-chip]').forEach((element) => {
       const id = element.dataset.item!
-      const rect = element.getBoundingClientRect()
-      next.set(id, rect)
-      const before = rects.current.get(id)
-      if (!before || reduce || typeof element.animate !== 'function') return
-      const dx = before.left - rect.left
-      const dy = before.top - rect.top
+      const from = before.get(id)
+      const to = next.get(id)
+      if (!from || !to || typeof element.animate !== 'function') return
+      const dx = from.left - to.left
+      const dy = from.top - to.top
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return
       if (Math.abs(dx) > 700 || Math.abs(dy) > 700) return
       element.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.2,.8,.2,1)' })
     })
-    rects.current = next
-  })
+  }, [layoutKey])
+  // A resize reflows the chips without changing the layout: the remembered places follow.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(() => { rects.current = measure() })
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const target = pendingFocus.current
@@ -79,6 +108,9 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
     }
     root.querySelector<HTMLElement>(`[data-chip][data-item="${id}"]`)?.focus()
   })
+
+  // The dialog closes (or the layout is replaced) during a drag: nothing of the drag may stay.
+  useEffect(() => () => { cancelDragRef.current?.() }, [])
 
   const describe = (id: string, state: LayoutState) => {
     const item = items.get(id)
@@ -142,6 +174,9 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
       }
       return { hit: { kind: 'drop', zone, before }, indicator }
     }
+    // Released over the dialog's own surface (title, text, palette): hide. Outside the dialog: the drag is cancelled.
+    const frame = rootRef.current?.closest('.dialog-frame')?.getBoundingClientRect()
+    if (frame && (x < frame.left || x > frame.right || y < frame.top || y > frame.bottom)) return { hit: { kind: 'cancel' }, indicator: null }
     return { hit: { kind: 'hide' }, indicator: null }
   }
 
@@ -154,11 +189,37 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
     const useHold = touchLike && from === 'palette'
     let active = false
     let timer = 0
+    let raf = 0
+    let last = { x: startX, y: startY }
+    const scroller = rootRef.current?.closest<HTMLElement>('.dialog-frame__body') ?? null
+    const moveGhost = (x: number, y: number) => {
+      const ghost = ghostRef.current
+      if (ghost) { ghost.style.left = `${x}px`; ghost.style.top = `${y}px` }
+    }
+    // Only a changed target renders: the pointer itself moves the ghost directly.
+    const refresh = () => {
+      const { hit, indicator } = hitTest(id, last.x, last.y)
+      setDrag((current) => (current && sameHit(current.hit, hit) && sameIndicator(current.indicator, indicator) ? current : current ? { ...current, hit, indicator } : current))
+    }
     const begin = (x: number, y: number) => {
       active = true
+      last = { x, y }
       const { hit, indicator } = hitTest(id, x, y)
       setDrag({ id, from, x, y, hit, indicator })
       setSelected(id)
+      // The dialog scrolls under a pointer at its top or bottom edge, so a far target can be reached.
+      const tick = () => {
+        if (!active) return
+        if (scroller) {
+          const area = scroller.getBoundingClientRect()
+          const delta = last.y > area.bottom - EDGE_PX ? Math.ceil(((last.y - (area.bottom - EDGE_PX)) / EDGE_PX) * EDGE_SPEED) : last.y < area.top + EDGE_PX ? -Math.ceil((((area.top + EDGE_PX) - last.y) / EDGE_PX) * EDGE_SPEED) : 0
+          const before = scroller.scrollTop
+          if (delta) scroller.scrollTop = before + Math.max(-EDGE_SPEED, Math.min(EDGE_SPEED, delta))
+        }
+        raf = window.requestAnimationFrame(tick)
+      }
+      raf = window.requestAnimationFrame(tick)
+      scroller?.addEventListener('scroll', refresh, { passive: true })
     }
     const onMove = (move: PointerEvent) => {
       if (move.pointerId !== pointerId) return
@@ -170,22 +231,30 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
         return
       }
       move.preventDefault()
-      const { hit, indicator } = hitTest(id, move.clientX, move.clientY)
-      setDrag({ id, from, x: move.clientX, y: move.clientY, hit, indicator })
+      last = { x: move.clientX, y: move.clientY }
+      moveGhost(move.clientX, move.clientY)
+      refresh()
     }
     const onTouchMove = (touch: TouchEvent) => { if (active && touch.cancelable) touch.preventDefault() }
     const onKey = (key: globalThis.KeyboardEvent) => { if (key.key === 'Escape' && active) { key.stopPropagation(); key.preventDefault(); finish(null) } }
+    const onBlur = () => finish(null)
     const cleanup = () => {
       window.clearTimeout(timer)
+      window.cancelAnimationFrame(raf)
+      scroller?.removeEventListener('scroll', refresh)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp, true)
       window.removeEventListener('pointercancel', onCancel, true)
       window.removeEventListener('touchmove', onTouchMove)
       window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onBlur)
+      if (cancelDragRef.current === cancelThis) cancelDragRef.current = null
     }
     const finish = (point: { x: number; y: number } | null) => {
+      const wasActive = active
+      active = false
       cleanup()
-      if (!active) return
+      if (!wasActive) return
       justDragged.current = true
       window.setTimeout(() => { justDragged.current = false }, 60)
       setDrag(null)
@@ -194,6 +263,8 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
       if (hit.kind === 'drop') place(id, hit.zone, hit.before)
       else if (hit.kind === 'hide') place(id, 'hidden', null)
     }
+    const cancelThis = () => finish(null)
+    cancelDragRef.current = cancelThis
     const onUp = (up: PointerEvent) => { if (up.pointerId === pointerId) finish({ x: up.clientX, y: up.clientY }) }
     const onCancel = (cancel: PointerEvent) => { if (cancel.pointerId === pointerId) finish(null) }
     window.addEventListener('pointermove', onMove, { passive: false })
@@ -201,6 +272,7 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
     window.addEventListener('pointercancel', onCancel, true)
     window.addEventListener('touchmove', onTouchMove, { passive: false })
     window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onBlur)
     if (useHold) timer = window.setTimeout(() => begin(startX, startY), HOLD_MS)
   }
 
@@ -359,7 +431,7 @@ export function ToolbarLayoutEditor({ surfaceId, resolved, onState }: EditorProp
       </div>
       <div className="sr-only" role="status" aria-live="polite">{announce}</div>
       {drag && ghostItem && GhostIcon ? createPortal(
-        <div className={`tbd-ghost${drag.hit.kind === 'hide' ? ' is-hide' : drag.hit.kind === 'denied' ? ' is-denied' : ''}`} aria-hidden="true" style={{ left: drag.x, top: drag.y }}>
+        <div ref={ghostRef} className={`tbd-ghost${drag.hit.kind === 'hide' ? ' is-hide' : drag.hit.kind === 'denied' ? ' is-denied' : drag.hit.kind === 'cancel' ? ' is-cancel' : ''}`} aria-hidden="true" style={{ left: drag.x, top: drag.y }}>
           <GhostIcon size={16} strokeWidth={2} />
           <span>{itemLabel(ghostItem)}</span>
           {drag.hit.kind === 'hide' ? <EyeOff size={13} /> : null}
