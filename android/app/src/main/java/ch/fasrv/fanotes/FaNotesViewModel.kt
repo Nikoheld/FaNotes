@@ -5142,6 +5142,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         aiOpen.value = true
     }
 
+    /** The palette's "select an area": the frame on the open page. Without a page or a provider the AI screen opens instead. */
+    private fun startAiArea() {
+        val select = selectAiArea
+        if (select == null || !aiActions.hasProvider || open.value == null) return openAi()
+        destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
+        paletteOpen.value = false
+        aiActions.close()
+        select()
+    }
+
     /** Provider, key and model of the AI, whatever is open. */
     fun openAiSettings() {
         destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
@@ -7412,6 +7422,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             "subject-book" -> if (bookOpen.value != after.bookOpen) toggleBookView()
             "onenote-import" -> if (extras.onenoteBytes == null) requestOneNoteImport() else writeImportedNotes(before, after)
             "ai-assistant" -> openAi()
+            "ai-select-area" -> startAiArea()
             "glyphenwerk" -> {
                 glyphenWerkOpen.value = true
                 val bytes = extras.glyphBytes
