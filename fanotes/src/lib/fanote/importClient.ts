@@ -153,7 +153,11 @@ export class OldNotesImporter {
     const { target } = permission
     await this.markKilledRun(host, engine, target)
     const shared = await this.sharedRoots(target)
-    if (!shared) return { ...outcome, waiting: 'shares' }
+    if (!shared) {
+      // At the start of the app the list is often not there yet, and with the sync off nothing else would ask again soon.
+      this.runAgain()
+      return { ...outcome, waiting: 'shares' }
+    }
     const found = await host.pending({ exclude: shared, vault: target.vault })
     if ('waiting' in found) return { ...outcome, waiting: found.waiting }
     if ('error' in found) throw failure(found.error)
@@ -211,17 +215,22 @@ export class OldNotesImporter {
       this.setLeft(outcome.left)
       const after = await host.pending({ exclude: shared, vault: target.vault })
       this.settled = !passing && 'stamp' in after ? after.stamp : null
-      if (passing && this.tries < TRIES) {
-        this.timer = setTimeout(() => {
-          this.timer = null
-          this.retrying = this.running === null
-          void this.run().catch(() => undefined)
-        }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
-      }
-      ;(this.timer as { unref?: () => void } | null)?.unref?.()
-    }
+      if (passing) this.runAgain()
+    } else if (outcome.waiting === 'shares') this.runAgain()
     this.announce(outcome, isTarget(engine, target))
     return outcome
+  }
+
+  /** Another pass after 16 s, 32 s, ..., a few times in a row. */
+  private runAgain() {
+    this.clearTimer()
+    if (this.tries >= TRIES) return
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.retrying = this.running === null
+      void this.run().catch(() => undefined)
+    }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
+    ;(this.timer as { unref?: () => void }).unref?.()
   }
 
   private setLeft(left: FanoteImportLeft[]) {

@@ -386,10 +386,23 @@ await test('signed in with the sync off, in a vault that never synced: a shared 
   assert.equal(fs.readFileSync(path.join(A.root, 'X.md'), 'utf8'), 'geteilt\n')
 })
 
-await test('the share list counts only when the server answered for the account that is signed in now', async () => {
+await test('a share list that is not loaded yet at the start: the import tries again by itself', async () => {
+  let asked = 0
+  const A = createDevice('late-list', { vaultSync: false, sharedRoots: async () => { asked += 1; return asked === 1 ? null : ['X.md'] } })
+  A.importer.options.busyAgainMs = 30
+  await A.engine.start()
+  await A.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  put(A.root, 'X.md', 'geteilt\n')
+  put(A.root, 'Y.md', 'meins\n')
+  assert.equal((await A.importer.run()).waiting, 'shares')
+  for (let waited = 0; waited < 10_000 && !notes(A.root).includes('Y.fanote'); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(notes(A.root), ['X.md', 'Y.fanote'])
+})
+
+await test('the share list counts only when the server answered for the account and the vault that are open now', async () => {
   const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
-  const ask = (own, current, refresh) => {
-    const manager = Object.assign(Object.create(UserShareManager.prototype), { session: own, identity: {}, listings: 0, snapshot: { error: null, shares: [{ role: 'owner', sourcePath: 'X.md' }] }, engine: { getSession: () => current } })
+  const ask = (own, current, refresh, vault = 'v') => {
+    const manager = Object.assign(Object.create(UserShareManager.prototype), { session: own, identity: {}, vaultId: 'v', listings: 0, snapshot: { error: null, shares: [{ role: 'owner', sourcePath: 'X.md' }] }, engine: { getSession: () => current, getState: () => ({ vaultId: vault }) } })
     manager.refresh = async () => { if (refresh) manager.listings += 1 }
     return manager.sharedRoots()
   }
@@ -397,6 +410,7 @@ await test('the share list counts only when the server answered for the account 
   assert.deepEqual(await ask(one, one, true), ['X.md'])
   assert.equal(await ask(one, one, false), null, 'no answer: signed out by the server, or another account meanwhile')
   assert.equal(await ask(one, { accountId: 'zwei' }, true), null, 'the list of another account')
+  assert.equal(await ask(one, one, true, 'w'), null, 'the list of the vault that was open before: received shares have another place there')
   assert.deepEqual(await ask(null, null, true), [])
   assert.equal(await ask(null, one, true), null)
 })

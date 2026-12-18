@@ -1182,12 +1182,14 @@ export class UserShareManager {
    */
   async sharedRoots(): Promise<string[] | null> {
     if (!this.session) return this.engine.getSession() ? null : []
-    const sameAccount = () => Boolean(this.session) && this.session?.accountId === this.engine.getSession()?.accountId
-    if (!sameAccount()) return null
+    // This account and this vault: both change here and in the engine one after the other. Without a username there are no shares.
+    const current = () => Boolean(this.session) && this.session?.accountId === this.engine.getSession()?.accountId
+      && (!this.identity || this.vaultId === this.engine.getState().vaultId)
+    if (!current()) return null
     const before = this.listings
     await this.refresh()
-    // No answer (offline, signed out meanwhile, another account): the old list says nothing about now.
-    if (this.snapshot.error || !sameAccount() || (this.identity && this.listings === before)) return null
+    // No answer (offline, signed out meanwhile, another account or vault): the old list says nothing about now.
+    if (this.snapshot.error || !current() || (this.identity && this.listings === before)) return null
     const roots: string[] = []
     for (const share of this.snapshot.shares) {
       if (share.role === 'owner') {
