@@ -78,7 +78,7 @@ jobs:
   desktop:
     name: desktop (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -202,7 +202,10 @@ jobs:
       # in use), then the same idle/use/heap checks on the archive vault (release review: a 33 s stall).
       - name: No stalls while the vault converts to .fanote, none afterwards
         if: matrix.part == 'convert'
-        timeout-minutes: 24
+        timeout-minutes: 40
         env:
           FANOTES_STALLS_FANOTE: '1'
+          # A slow runner needed 354 s of the default 360 s and another one more. A conversion that stops making
+          # progress still fails after 30 s, and the limits for stalls are unchanged.
+          FANOTES_STALLS_CONVERT_MAX_S: '900'
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
