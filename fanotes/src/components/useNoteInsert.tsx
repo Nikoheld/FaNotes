@@ -190,13 +190,14 @@ export function useNoteInsert(app: NoteInsertApp): {
     return true
   }, [change, depths])
 
-  // Ctrl+Z with the focus on neither the text nor the open pen layer (a PDF note that is being read).
+  // Ctrl+Z with the focus on neither the text nor the pen layer (both answer first): a PDF note that is being read, the
+  // toolbar right after the pen was picked.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || isModalOpen() || isTextEntryTarget(event.target)) return
       const key = event.key.toLowerCase()
       const direction = key === 'y' || (key === 'z' && event.shiftKey) ? 'redo' : key === 'z' ? 'undo' : null
-      if (direction && !appRef.current.inkOpen && historyStep(direction)) event.preventDefault()
+      if (direction && historyStep(direction)) event.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
