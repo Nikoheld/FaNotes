@@ -248,22 +248,34 @@ private fun StringBuilder.appendJson(value: JsonValue) {
     }
 }
 
-/** Escape the way `JSON.stringify` does, including U+2028 and U+2029. */
+/**
+ * Escape the way `JSON.stringify` does, including U+2028 and U+2029: an unpaired surrogate becomes a lower-case
+ * `\uXXXX` escape (a plain char would be written as `?` by the UTF-8 encoder), a valid pair stays as it is.
+ */
 fun escapeJson(value: String): String = buildString(value.length + 2) {
     append('"')
-    for (char in value) {
-        when (char) {
-            '"' -> append("\\\"")
-            '\\' -> append("\\\\")
-            '\b' -> append("\\b")
-            '\u000C' -> append("\\f")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            '\u2028' -> append("\\u2028")
-            '\u2029' -> append("\\u2029")
-            else -> if (char.code < 0x20) append("\\u%04x".format(char.code)) else append(char)
+    var index = 0
+    while (index < value.length) {
+        val char = value[index]
+        when {
+            char == '"' -> append("\\\"")
+            char == '\\' -> append("\\\\")
+            char == '\b' -> append("\\b")
+            char == '\u000C' -> append("\\f")
+            char == '\n' -> append("\\n")
+            char == '\r' -> append("\\r")
+            char == '\t' -> append("\\t")
+            char == '\u2028' -> append("\\u2028")
+            char == '\u2029' -> append("\\u2029")
+            char.code < 0x20 -> append("\\u%04x".format(char.code))
+            char.isHighSurrogate() && index + 1 < value.length && value[index + 1].isLowSurrogate() -> {
+                append(char).append(value[index + 1])
+                index += 1
+            }
+            char.isSurrogate() -> append("\\u%04x".format(char.code))
+            else -> append(char)
         }
+        index += 1
     }
     append('"')
 }

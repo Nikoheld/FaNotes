@@ -123,6 +123,26 @@ add('boxes/duplicate id on one side', tf([box('a', 'A')]), tf([box('a', 'x', 5),
 add('boxes/tombstones unite', tf([box('a', 'A')], { textFieldTombstones: [{ id: 'z', deletedAt: 5 }] }), tf([box('a', 'A')], { textFieldTombstones: [{ id: 'z', deletedAt: 5 }, { id: 'y', deletedAt: 7 }] }), tf([box('a', 'A')], { textFieldTombstones: [{ id: 'z', deletedAt: 9 }, { id: 'x', deletedAt: 1 }] }))
 add('boxes/malformed tombstone on one side', tf([box('a', 'A')], { textFieldTombstones: [] }), tf([box('a', 'A')], { textFieldTombstones: [{ id: 'z', deletedAt: 'late' }] }), tf([box('a', 'A')], { textFieldTombstones: [{ id: 'q', deletedAt: 2 }] }))
 
+// One box both devices changed (part by part, as the editor merges it): a move here, typing there.
+const pbox = (id, text, at, extra = {}) => ({ id, page: 1, x: 0.1, y: 0.2, width: 0.32, fontSize: 16, text, updatedAt: at, ...extra })
+const base1 = tf([pbox('a', 'hello', 100)])
+add('boxes/part: move vs type', base1, tf([pbox('a', 'hello', 200, { x: 0.4, y: 0.5 })]), tf([pbox('a', 'hello world', 300)]))
+add('boxes/part: type vs move', base1, tf([pbox('a', 'hello world', 300)]), tf([pbox('a', 'hello', 200, { x: 0.4, y: 0.5 })]))
+add('boxes/part: move newer than type', base1, tf([pbox('a', 'hello', 400, { x: 0.4, y: 0.5 })]), tf([pbox('a', 'hello world', 300)]))
+add('boxes/part: restyle vs type', base1, tf([pbox('a', 'hello', 200, { color: '#c62f4a', bold: true, fontSize: 24 })]), tf([pbox('a', 'hello world', 300)]))
+add('boxes/part: same part changed differently refuses', base1, tf([pbox('a', 'hello', 200, { x: 0.4 })]), tf([pbox('a', 'hello', 300, { x: 0.6 })]))
+add('boxes/part: same text typed on both plus a move on one side', base1, tf([pbox('a', 'hello!', 200, { x: 0.4, y: 0.5 })]), tf([pbox('a', 'hello!', 300)]))
+add('boxes/part: same move on both, typing on one', base1, tf([pbox('a', 'hello', 200, { x: 0.4 })]), tf([pbox('a', 'hello there', 300, { x: 0.4 })]))
+add('boxes/part: size changed on one, text on the other, other box untouched', tf([pbox('a', 'hello', 100), pbox('b', 'B', 100)]), tf([pbox('a', 'hello', 200, { fontSize: 32 }), pbox('b', 'B', 100)]), tf([pbox('a', 'hi', 300), pbox('b', 'B', 100)]))
+add('boxes/part: form fit moved vs typed', tf([pbox('a', 'hello', 100, { form: { kind: 'line', x: 0.1, y: 0.2, w: 0.3, h: 0.05, size: 12, baseline: 0.8 } })]), tf([pbox('a', 'hello', 200, { form: { kind: 'line', x: 0.1, y: 0.6, w: 0.3, h: 0.05, size: 12, baseline: 0.8 } })]), tf([pbox('a', 'hello world', 300, { form: { kind: 'line', x: 0.1, y: 0.2, w: 0.3, h: 0.05, size: 12, baseline: 0.8 } })]))
+add('boxes/part: delete vs move refuses', base1, tf([]), tf([pbox('a', 'hello', 300, { x: 0.4 })]))
+add('boxes/part: delete vs type refuses', base1, tf([]), tf([pbox('a', 'hello world', 300)]))
+add('boxes/part: move vs delete refuses', base1, tf([pbox('a', 'hello', 300, { x: 0.4 })]), tf([]))
+add('boxes/part: add vs add of one id refuses', tf([]), tf([pbox('a', 'mine', 200)]), tf([pbox('a', 'theirs', 300)]))
+add('boxes/part: add vs add of the same box', tf([]), tf([pbox('a', 'same', 200)]), tf([pbox('a', 'same', 300)]))
+add('boxes/part: no base for the box refuses', tf([pbox('z', 'Z', 1)]), tf([pbox('z', 'Z', 1), pbox('a', 'mine', 200, { x: 0.3 })]), tf([pbox('z', 'Z', 1), pbox('a', 'mine', 300)]))
+add('boxes/part: fractional numbers keep their form', tf([pbox('a', 'hello', 100, { x: 0.1, y: 0.30000000000000004 })]), tf([pbox('a', 'hello', 200, { x: 0.25, y: 0.30000000000000004 })]), tf([pbox('a', 'hello world', 1700000000123, { x: 0.1, y: 0.30000000000000004 })]))
+
 // Annotations
 const an = (items) => doc('n\n', { annotations: items })
 add('annotations/each adds', an([callout('a', 1, 0, 0.1, 0.1)]), an([callout('a', 1, 0, 0.1, 0.1), callout('b', 2, 0, 0.5, 0.1)]), an([callout('a', 1, 0, 0.1, 0.1), callout('c', 2, 0, 0.3, 0.1)]))
