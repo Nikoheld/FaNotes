@@ -71,7 +71,6 @@ class CalendarBooksTest {
         assertEquals("09:00–10:00", agendaWhenLabel(CalendarEvent("e", "personal", "Stunde", "2026-10-14T09:00", "2026-10-14T10:00", allDay = false)))
         assertEquals(30, CAL_TOOL_DP)
         assertEquals("Termine suchen", CAL_SEARCH)
-        assertEquals("Tagesnotiz", CAL_DAILY)
         assertEquals("Do", calendarWeekdayShort(thursday))
         assertEquals("Mo", calendarWeekdayShort(LocalDate.parse("2026-10-12")))
         assertEquals(0f, calendarNowOffsetDp(0, 0))

@@ -1125,7 +1125,6 @@ fun FaNotesScreen(
                 onFocus = { model.updateDesk("focus", "on") },
                 onSave = { model.saveFromShortcut() },
                 onDestination = { tabsOpen = false; model.showDestination(it) },
-                onDaily = { model.openDaily() },
                 onPalette = { model.showPalette(notes = false) },
                 onPen = { model.togglePen(); model.showDestination("notes") },
                 onBack = { model.navigateHistory(-1) },
@@ -1535,7 +1534,6 @@ fun FaNotesScreen(
                 splitOpen = split != null,
                 splitRows = model.effectiveSplitRows(),
                 focus = desk["focus"] == "on",
-                dailyFolder = desk["daily-folder"].orEmpty(),
                 penOpen = !showText,
                 bookOpen = model.bookOpen.collectAsStateWithLifecycle().value,
                 workRequests = model.workRequestsAllowed.collectAsStateWithLifecycle().value,
@@ -3941,7 +3939,10 @@ private fun PageSurface(
             val pdfPath = path?.takeIf { model.open.value?.kind == NoteKind.PDF && model.open.value?.path == it }
             page.ink.pdfText.setDocument(pdfPath, model.pdfTextPassword()) { pdfPath?.let(model::pdfBytesForText) }
             page.ink.pdfText.marks = if (pdfPath != null) pdfMarks else emptyList()
-            page.ink.pdfText.onMark = { pageNumber, quote, kind, nth -> model.markPdfText(pageNumber, quote, kind, nth) }
+            val markPrefs = page.context.getSharedPreferences("pdf-marks", android.content.Context.MODE_PRIVATE)
+            page.ink.pdfText.markColor = ch.fasrv.fanotes.desk.cleanMarkColor(markPrefs.getString("color", null)) ?: ch.fasrv.fanotes.desk.PDF_MARK_COLORS[0]
+            page.ink.pdfText.onColorChosen = { markPrefs.edit().putString("color", it).apply() }
+            page.ink.pdfText.onMark = { pageNumber, anchor, kind, color -> model.markPdfText(pageNumber, anchor, kind, color) }
             page.ink.pdfText.onUnmark = { pageNumber, pageText, ranges -> model.unmarkPdfText(pageNumber, pageText, ranges) }
             page.ink.pdfText.onNotice = { inkNotice = ch.fasrv.fanotes.ink.InkNotice("info", it) }
             page.ink.pdfText.onCopy = { copied ->

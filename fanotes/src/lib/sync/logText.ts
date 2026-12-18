@@ -28,6 +28,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['{n1} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.', '{n1} changes in the new note format are waiting until the account is converted.'],
   ['„{p1}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.', '“{p1}” is deleted only once the converted note is on the server.'],
   ['{n1} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.', '{n1} old notes are deleted only once the converted notes are on the server.'],
+  ['1 Bild oder Zusatzseite wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.', '1 picture or side page is deleted only once the converted note is on the server.'],
+  ['{n1} Bilder und Zusatzseiten werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.', '{n1} pictures and side pages are deleted only once the converted notes are on the server.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Synchronisierung angehalten.', 'Sync stopped.'],
   ['Sync fehlgeschlagen.', 'Sync failed.'],

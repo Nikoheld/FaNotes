@@ -175,7 +175,6 @@ fun paletteCommands(
     splitOpen: Boolean = false,
     splitRows: Boolean = false,
     focus: Boolean = false,
-    dailyFolder: String = "",
     workRequests: Boolean = true,
 ): List<PaletteCommand> {
     val commands = listOf(
@@ -185,9 +184,6 @@ fun paletteCommands(
         PaletteCommand("subfolder", "Unterordner anlegen", "Dateien", "Im Ordner der offenen Notiz", keywords = "unterordner ordner verschachteln fach"),
         PaletteCommand("note-here", "Notiz in diesem Ordner", "Dateien", "Neue Notiz neben der offenen Datei"),
         PaletteCommand("save", "Aktuelle Notiz speichern", "Dateien", "Text, Handschrift und Arbeitsblätter sichern", "Ctrl S"),
-        PaletteCommand("daily", "Heutige Tagesnotiz", "Dateien", dailyFolder.ifBlank { "Tagesnotizen" }, keywords = "tagesnotiz daily"),
-        PaletteCommand("daily-previous", "Vorherige Tagesnotiz", "Dateien", dailyFolder.ifBlank { "Tagesnotizen" }, keywords = "gestern tagesnotiz daily previous"),
-        PaletteCommand("daily-next", "Nächste Tagesnotiz", "Dateien", dailyFolder.ifBlank { "Tagesnotizen" }, keywords = "morgen tagesnotiz daily next"),
         PaletteCommand("export-pdf", "Notiz als PDF exportieren", "Dateien", "Text, Handschrift und Arbeitsblatt drucken oder speichern", keywords = "pdf export drucken print"),
         PaletteCommand("download-note", "Notiz herunterladen", "Dateien", "Aktuelle Notiz exportieren", keywords = "download export"),
         PaletteCommand("reveal", "Im Dateimanager zeigen", "Dateien", "Speicherort der geöffneten Notiz öffnen", keywords = "ordner explorer finder dateimanager"),

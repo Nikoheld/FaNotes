@@ -53,7 +53,6 @@ data class DeskWork(
     val settingsSection: String? = null,
     val paletteMode: String = "commands",
     val pinned: Set<String> = emptySet(),
-    val dailyFolder: String = "Tagesnotizen",
     val platform: String? = null,
 )
 
@@ -157,9 +156,6 @@ private fun dispatch(work: DeskWork, id: String, extras: CommandExtras): DeskWor
         ch.fasrv.fanotes.study.starterBlockJson(ch.fasrv.fanotes.study.StudyKind.CRYPTO, ch.fasrv.fanotes.study.crypto.CRYPTO_COMMANDS[id]),
     )
     "calendar" -> work.copy(destination = "calendar", message = null)
-    "daily" -> openDaily(work, extras.today, extras)
-    "daily-previous" -> openAdjacentDaily(work, extras, -1)
-    "daily-next" -> openAdjacentDaily(work, extras, 1)
     "duplicate-note" -> duplicate(work)
     "copy-wiki-link" -> copyWiki(work)
     "insert-date" -> insertStamp(work, extras.stampDate)
@@ -390,24 +386,6 @@ private fun openGlyphenWerk(work: DeskWork, extras: CommandExtras): DeskWork {
         glyphLabels = work.glyphLabels + imported.samples.map { it.label },
         message = null,
     )
-}
-
-private fun openDaily(work: DeskWork, day: LocalDate, extras: CommandExtras): DeskWork {
-    val path = dailyNotePath(work.dailyFolder, day)
-    val existing = work.notes.firstOrNull { it.path == path }
-    if (existing != null) {
-        return work.copy(openPath = path, markdown = existing.markdown, destination = "notes", trail = visitNote(work.trail, path), message = null)
-    }
-    val title = path.substringAfterLast('/').removeSuffix(".md")
-    return addNote(work, work.dailyFolder, title, "# $title\n")
-}
-
-private fun openAdjacentDaily(work: DeskWork, extras: CommandExtras, direction: Int): DeskWork {
-    val open = work.openPath
-    val folder = work.dailyFolder.trim().trim('/')
-    val inDaily = open != null && open.substringBeforeLast('/') == folder
-    if (!inDaily) return work.copy(message = NOT_A_DAILY_NOTE)
-    return openDaily(work, extras.today.plusDays(direction.toLong()), extras)
 }
 
 private fun duplicate(work: DeskWork): DeskWork {
