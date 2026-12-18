@@ -1,8 +1,7 @@
 // Exact PDF text marks: one letter, a part of a word, the chosen occurrence of a repeated word, a colour, overlaps,
 // a reader that splits the page text differently, and what older apps do with the stored marks.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -158,11 +157,9 @@ try {
     assert.ok(cut === 1 && lineQuad.x1 - lineQuad.x0 > 100)
   }
 
-  // 9. Older apps: load the previous reader and writer from origin/main and run the new block through them.
-  const oldSource = execFileSync('git', ['show', 'origin/main:fanotes/src/lib/pdfTextMarks.ts'], { cwd: root, encoding: 'utf8' })
-  const oldFile = join(scratch, 'oldPdfTextMarks.ts')
-  writeFileSync(oldFile, oldSource.replace("from './embeddedJsonComment'", `from '${join(root, 'src/lib/embeddedJsonComment.ts')}'`))
-  const old = await server.ssrLoadModule(`/@fs${oldFile}`)
+  // 9. Older apps: run the new block through the previous reader and writer.
+  // The reader/writer older apps run: a frozen copy of the file as it was before this change.
+  const old = await server.ssrLoadModule(`/@fs${join(root, 'scripts/fixtures/pdf-marks/oldPdfTextMarks.ts')}`)
   const withLetter = edit.markPdfNote(edit.markPdfNote(note, [{ page: 1, quote: 'ner', nth: 2, pre: 'DieE', post: 'gie' }], '#f97316'), [{ page: 1, quote: 'e', nth: 7, pre: 'Die', post: 'nergie' }], '#22c55e')
   const seen = old.readPdfMarks(withLetter)
   assert.equal(seen.length, 2, 'an older app reads both marks, the one letter too')

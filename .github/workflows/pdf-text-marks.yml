@@ -19,6 +19,7 @@ on:
       - 'fanotes/scripts/check-pdf-mark-exact.mjs'
       - 'fanotes/scripts/check-pdf-mark-exact-electron.mjs'
       - 'fanotes/scripts/lib/pdf-mark-*.mjs'
+      - 'fanotes/scripts/fixtures/pdf-marks/**'
       - '.github/workflows/pdf-text-marks.yml'
   workflow_dispatch:
 
