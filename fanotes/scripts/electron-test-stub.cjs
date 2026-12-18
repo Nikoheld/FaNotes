@@ -52,12 +52,13 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     'session-end': () => { mainWindow()?.emit('query-session-end', { preventDefault() {} }); mainWindow()?.emit('session-end', {}) },
   }
   // `windows <n>` writes what every window is (place, title, on top) to `<FANOTES_TEST_DIALOGS>.windows-<n>`, `bounds <title>
-  // <x> <y> <width> <height>` places the window with that title, and `cursor <x> <y>` is where the pointer is said to be.
+  // <x> <y> <width> <height>` places the window with that title, `display` writes the X display of the app, and `cursor <x> <y>` is where the pointer is said to be.
   const withWords = {
     windows: ([number]) => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.windows-${number}`, JSON.stringify(BrowserWindow.getAllWindows().map((win) => ({
       url: win.webContents.getURL(), title: win.getTitle(), bounds: win.getBounds(), minimum: win.getMinimumSize(), onTop: win.isAlwaysOnTop(), visible: win.isVisible(), focused: win.isFocused(), pid: win.webContents.getOSProcessId(),
     })))),
     bounds: ([title, x, y, width, height]) => BrowserWindow.getAllWindows().find((win) => win.getTitle() === title)?.setBounds({ x: Number(x), y: Number(y), width: Number(width), height: Number(height) }),
+    display: () => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.display`, JSON.stringify({ DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' })),
     cursor: ([x, y]) => { require('electron').screen.getCursorScreenPoint = () => ({ x: Number(x), y: Number(y) }) },
   }
   let done = 0

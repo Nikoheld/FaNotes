@@ -11,7 +11,12 @@ html[data-window="note-popout"] body { min-width: 0; min-height: 0; }
 .note-popout-title svg { flex: none; }
 .note-popout-tools { flex: none; display: flex; align-items: center; gap: 2px; }
 .note-popout-title + .note-popout-tools { margin-left: auto; }
-.note-popout-pdf { flex: 1 1 0; }
+.note-popout-pdf { flex: 1 0 auto; }
+/* Each group keeps its width; the title gives way first. */
+.note-popout-pdf .pdf-note-toolbar { gap: 6px; overflow: hidden; }
+.note-popout-pdf .pdf-note-toolbar > * { flex: none; gap: 2px; }
+/* A reader has no writing position to point out. */
+.note-popout .markdown-editor :is(.cm-activeLine, .cm-activeLineGutter) { background: transparent; }
 /* The title is in this row already. */
 .note-popout-pdf .pdf-note-identity { display: none; }
 .note-popout-tools button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
@@ -32,11 +37,15 @@ html[data-window="note-popout"] body { min-width: 0; min-height: 0; }
 .note-popout .note-text-field-move,
 .note-popout .note-text-field-resize,
 html[data-window="note-popout"] .note-text-field-toolbar { display: none; }
-@container (max-width: 520px) {
+@container (max-width: 560px) {
   .note-popout-title strong { max-width: 120px; }
-  .note-popout-tools .note-popout-step { display: none; }
+  .note-popout-tools .note-popout-step,
+  .note-popout-pdf .pdf-note-zoom button:not(.pdf-zoom-button) { display: none; }
 }
-@container (max-width: 420px) {
+/* Scrolling and the page number stay for the pages, the window's own title for the name. */
+@container (max-width: 430px) {
   .note-popout-pdf ~ .note-popout-tools { gap: 0; }
-  .note-popout-title:has(+ .note-popout-pdf) { display: none; }
+  .note-popout-title:has(+ .note-popout-pdf),
+  .note-popout-pdf .pdf-note-pager > button { display: none; }
+  .note-popout-pdf .pdf-note-pager input { width: 34px; }
 }

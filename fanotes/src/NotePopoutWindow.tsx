@@ -22,6 +22,7 @@ import { activateNoteLink, type NoteLinkRecord } from './lib/noteLink'
 import type { NotePopoutApi, NotePopoutRequest, NotePopoutState } from './lib/notePopout'
 import { parseNoteTextFields, type NoteTextField } from './lib/noteTextField'
 import { normalizePaperStyle } from './lib/paperStyles'
+import { announcePaperCameraMoved, loadPaperViewMemory, paperViewMemoryKey, recallPaperView } from './lib/paperViewMemory'
 import { clampViewZoom, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, zoomStepFromSpeed } from './lib/paperView'
 import { readPdfMarks } from './lib/pdfTextMarks'
 import { splitFitZoom } from './lib/workspaceNav'
@@ -36,6 +37,8 @@ const PDF_SLOT_ID = 'fanotes-popout-pdf-toolbar-slot'
 const INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 const NOTICE_MS = 5000
+/** Paper above the first line when a note opens here for the first time, in screen px. */
+const FIRST_LINE_GAP = 28
 
 type Layers = {
   ink: DrawingLibraryDocument | null
@@ -219,6 +222,32 @@ export default function NotePopoutWindow() {
   }, [ask, markText, pdf])
 
   const layers = useNoteLayers(state)
+  // The place in the note is kept per note; a rename while it is open must not lose it.
+  const viewKeyRef = useRef('')
+  if (!viewKeyRef.current && state) viewKeyRef.current = `window:${state.path}`
+  // The paper has room to write above the text. A reader starts at the first line, unless something stands up there.
+  const placedRef = useRef(false)
+  useEffect(() => {
+    if (placedRef.current || !state || pdf || !layers) return
+    placedRef.current = true
+    if (layers.ink || layers.fields.length || layers.links.length || layers.worksheets.length) return
+    if (recallPaperView(loadPaperViewMemory(), paperViewMemoryKey(viewKeyRef.current))) return
+    const until = performance.now() + 3000
+    const place = () => {
+      const scroller = document.querySelector('.note-popout-view')
+      const first = scroller?.querySelector('.cm-line')
+      if (!scroller || !first) {
+        if (performance.now() < until) window.requestAnimationFrame(place)
+        return
+      }
+      const gap = first.getBoundingClientRect().top - scroller.getBoundingClientRect().top - FIRST_LINE_GAP
+      if (gap <= 1) return
+      scroller.scrollTop += gap
+      announcePaperCameraMoved(scroller)
+    }
+    // After the sheet has placed itself in its first frames. Not cancelled by the next state: this runs once.
+    window.requestAnimationFrame(() => window.requestAnimationFrame(place))
+  }, [layers, pdf, state])
   const inkId = layers?.ink?.id
   const loadInk = useCallback(async () => layers?.ink ?? null, [layers])
   const sheets = useMemo(() => (layers?.worksheets ?? []).filter((sheet) => !pdf || sheet.kind === 'image'), [layers, pdf])
@@ -268,7 +297,7 @@ export default function NotePopoutWindow() {
       )}
       <PaperView
         className={`unified-note-view note-popout-view is-main-pane paper-${pdf ? 'blank' : paper} ${pdf ? 'is-pdf-note' : ''}`}
-        viewKey={`window:${path}`}
+        viewKey={viewKeyRef.current}
         showHud={false}
         openZoom={pdf ? undefined : splitFitZoom}
       >

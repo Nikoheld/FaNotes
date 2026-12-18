@@ -41,11 +41,6 @@ const start = async () => {
   const connected = await connect(app)
   browser = connected.browser
   page = connected.page
-  // A pop-out that came back may be the first page with the app in it.
-  if (page.url().includes('#note-popout=')) {
-    page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => /index\.html$/u.test(candidate.url()))
-    await page.waitForFunction(() => document.querySelector('.file-tree__row'), null, { timeout: 60_000 })
-  }
   for (const context of browser.contexts()) {
     const watch = (candidate) => candidate.on('pageerror', (error) => errors.push(`${candidate.url().slice(-60)}: ${error}`))
     context.pages().forEach(watch)
@@ -86,6 +81,19 @@ const openTab = async (name) => {
   await openFile(page, name)
   await until(async () => (await tabs()).includes(name), `the tab ${name}`)
 }
+/** An entry of the sidebar's context menu. A note that is just opening scrolls to its place, which closes the menu. */
+const fromSidebar = async (name, entry) => {
+  for (let attempt = 1; ; attempt += 1) {
+    await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
+    try { await page.locator('.file-tree__context-menu button', { hasText: entry }).first().click({ timeout: 4000 }); return } catch (error) { if (attempt === 3) throw error }
+  }
+}
+/** The top of the note, on screen to stay: the main window opens a long note at the end of its text. */
+const toTop = (where, text) => until(async () => {
+  await where.evaluate(() => document.querySelector('.unified-note-view').scrollTo(0, 0))
+  await sleep(250)
+  return where.evaluate((wanted) => document.querySelector('.unified-note-view').scrollTop === 0 && [...document.querySelectorAll('.cm-line')].some((line) => line.textContent.includes(wanted)), text)
+}, `"${text}" at the top`)
 /** Every window of its own closed, whatever a check left open. */
 const closeAll = async () => {
   for (const win of (await popouts()).values()) await win.evaluate(() => window.close()).catch(() => undefined)
@@ -154,8 +162,7 @@ try {
   await check('the same note twice: its window comes to the front, no second one', async () => {
     const win = await popout('Lesen.md')
     await win.waitForSelector('.cm-line')
-    await page.locator('.file-tree__row', { hasText: 'Lesen' }).first().click({ button: 'right' })
-    await page.locator('.file-tree__context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
+    await fromSidebar('Lesen', 'In eigenem Fenster öffnen')
     await until(async () => (await windowOf('Lesen'))?.focused, 'the window is in front')
     assert.equal((await windows()).filter((entry) => entry.url.includes('#note-popout=')).length, 1)
   })
@@ -163,6 +170,7 @@ try {
   await check('opened in the main window too: typing shows in the other window, and nothing is lost', async () => {
     const win = await popout('Lesen.md')
     await openTab('Lesen')
+    await toTop(page, 'Ein erster Absatz')
     await page.locator('.cm-line', { hasText: 'Ein erster Absatz' }).click()
     await keys(page, 'End')
     await page.keyboard.type(' Getippt im Hauptfenster.')
@@ -173,6 +181,7 @@ try {
 
   await check('a word marked in the window is marked in the main window and in the file', async () => {
     const win = await popout('Lesen.md')
+    await toTop(win, 'Ein erster Absatz')
     await selectWord(win, 'Energie')
     await clickTool(win, 'Auswahl markieren')
     await until(() => /==Energie==/u.test(read('Lesen.md')) || /<mark[^>]*>Energie<\/mark>/u.test(read('Lesen.md')), 'the mark is saved')
@@ -198,7 +207,10 @@ try {
     }
     await typing
     await until(() => /Und noch viel mehr Text, der gleichzeitig entsteht\./u.test(read('Lesen.md')), 'every typed word is saved')
-    await until(async () => (await editorText(win)) === (await editorText(page)), 'both windows show the same text')
+    // Each window draws only the lines it shows: the edited line is compared.
+    const edited = async (where) => (await editorText(where)).split('\n').find((line) => line.includes('Ein erster Absatz'))
+    const onDisk = () => read('Lesen.md').split('\n').find((line) => line.includes('Ein erster Absatz')).replace(/==|<\/?mark[^>]*>/gu, '')
+    await until(async () => { const line = (await edited(win))?.replace(/==/gu, ''); return line && line === (await edited(page))?.replace(/==/gu, '') && line === onDisk() }, 'both windows and the file have the same line')
     noConflictCopies()
   })
 
@@ -226,7 +238,7 @@ try {
     await until(async () => (await zoom()) !== before, 'the zoom changes')
     await win.locator('.note-popout-zoom').click()
     await until(async () => (await zoom()) === '100 %', 'back to 100 %')
-    await win.evaluate(() => document.querySelector('.note-popout-view').scrollTo(0, 0))
+    await toTop(win, 'Ein erster Absatz')
     await win.locator('.cm-content a, .cm-content [class*="link"]', { hasText: 'der Seite' }).first().click({ modifiers: ['Control'] })
     await until(() => fs.existsSync(profile.external) && /example\.org/u.test(fs.readFileSync(profile.external, 'utf8')), 'the web address opens outside')
     await win.locator('.cm-content a, .cm-content [class*="link"]', { hasText: 'Zweite' }).first().click({ modifiers: ['Control'] })
@@ -265,7 +277,11 @@ try {
     command('bounds', (await windows()).find((win) => !win.url.includes('#')).title, 0, 0, 900, 900)
     await sleep(700)
     const box = await page.locator('.note-tab', { hasText: 'Dritte' }).boundingBox()
-    const env = Object.fromEntries(fs.readFileSync(`/proc/${(await windows())[0].pid}/environ`, 'utf8').split('\0').filter((line) => /^(DISPLAY|XAUTHORITY)=/u.test(line)).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))
+    // The app's X display: xvfb-run picks a free one.
+    command('display')
+    const displayFile = `${profile.dialogs}.display`
+    await until(() => fs.existsSync(displayFile) && fs.statSync(displayFile).size > 0, 'the X display')
+    const env = JSON.parse(fs.readFileSync(displayFile, 'utf8'))
     const drag = (to) => {
       const [x, y] = [Math.round(box.x + 40), Math.round(box.y + box.height / 2)]
       const steps = Array.from({ length: 12 }, (_, index) => `move ${Math.round(x + (to[0] - x) * (index + 1) / 12)} ${Math.round(y + (to[1] - y) * (index + 1) / 12)}\nsleep 40`)
@@ -330,6 +346,12 @@ try {
       assert.ok(box && box.x >= 0 && box.x + box.width <= 360, label)
     }
     assert.equal(await win.evaluate(() => document.documentElement.scrollWidth), 360)
+    // Nothing in the row covers something else or is cut off.
+    const row = await win.evaluate(() => {
+      const all = [...document.querySelectorAll('.note-popout-bar :is(button, input, .pdf-note-pager > span)')].map((node) => [node.getAttribute('aria-label') ?? node.textContent, node.getBoundingClientRect()]).filter(([, box]) => box.width > 0)
+      return all.map(([name, box]) => ({ name, left: Math.round(box.left), right: Math.round(box.right) })).sort((a, b) => a.left - b.left)
+    })
+    for (const [index, item] of row.entries()) assert.ok(item.left >= (row[index - 1]?.right ?? 0) - 1 && item.right <= 360, `${item.name} has its own place: ${JSON.stringify(row)}`)
     await shot(win, 'pdf-narrow')
   })
 
@@ -340,8 +362,7 @@ try {
     command('bounds', 'Skript', 500, 120, 480, 600)
     await sleep(900)
     await closeAll()
-    await page.locator('.file-tree__row', { hasText: 'Skript' }).first().click({ button: 'right' })
-    await page.locator('.file-tree__context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
+    await fromSidebar('Skript', 'In eigenem Fenster öffnen')
     await popout('Skript.pdf')
     const again = await windowOf('Skript')
     assert.deepEqual(again.bounds, { x: 500, y: 120, width: 480, height: 600 })
@@ -357,24 +378,29 @@ try {
     await keys(page, 'Control+Shift+O')
     const win = await popout('Lesen.md')
     await win.waitForSelector('.cm-line')
-    const rename = async (from, act) => { await page.evaluate(act, from) }
-    await page.locator('.file-tree__row', { hasText: 'Lesen' }).first().click({ button: 'right' })
-    await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).click()
+    await fromSidebar('Lesen', 'Umbenennen')
     await page.keyboard.press('Control+A')
     await page.keyboard.type('Gelesen')
     await page.keyboard.press('Enter')
     await popout('Gelesen.md')
     assert.equal((await windowOf('Gelesen'))?.title, 'Gelesen')
     assert.ok(!fs.existsSync(inVault('Lesen.md')))
-    // Another program moves it.
-    await rename('Gelesen.md', (from) => window.fanotes.moveEntry(from, 'Ordner'))
+    await fromSidebar('Gelesen', 'Verschieben nach')
+    await page.locator('.move-to-dialog__list [role="option"]', { hasText: 'Ordner' }).first().click()
     await popout('Ordner/Gelesen.md')
-    await win.evaluate(() => document.querySelector('.note-popout-view').scrollTo(0, 0))
-    await sleep(400)
+    await toTop(win, 'Ein erster Absatz')
     await selectWord(win, 'Energie')
     await keys(win, 'Control+Shift+H')
     await until(() => /==Energie==|<mark/u.test(read('Ordner/Gelesen.md')), 'the mark is in the moved file')
     assert.ok(!fs.existsSync(inVault('Lesen.md')) && !fs.existsSync(inVault('Gelesen.md')))
+    noConflictCopies()
+    // Another program renames it: the window follows, as the tab does.
+    await sleep(1500)
+    fs.renameSync(inVault('Ordner/Gelesen.md'), inVault('Ordner/Anders.md'))
+    await popout('Ordner/Anders.md')
+    await sleep(1500)
+    fs.renameSync(inVault('Ordner/Anders.md'), inVault('Ordner/Gelesen.md'))
+    await popout('Ordner/Gelesen.md')
     noConflictCopies()
   })
 
@@ -389,8 +415,7 @@ try {
 
   await check('in the trash: its window closes, and undo brings the note back', async () => {
     await openFile(page, 'Gelesen', 'Ordner').catch(() => undefined)
-    await page.locator('.file-tree__row', { hasText: 'Gelesen' }).first().click({ button: 'right' })
-    await page.locator('.file-tree__context-menu button', { hasText: /Papierkorb|Löschen/u }).first().click()
+    await fromSidebar('Gelesen', /Papierkorb|Löschen/u)
     await page.locator('.confirm-dialog button.danger-button, [role="alertdialog"] button, [role="dialog"] button', { hasText: /Papierkorb|Löschen|Verschieben/u }).first().click({ timeout: 2000 }).catch(() => undefined)
     await gone('Ordner/Gelesen.md')
     assert.ok(!fs.existsSync(inVault('Ordner/Gelesen.md')))
@@ -481,8 +506,7 @@ try {
     const openAll = async () => {
       for (let number = 1; number <= 20; number += 1) {
         const name = `Viele ${String(number).padStart(2, '0')}`
-        await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
-        await page.locator('.file-tree__context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
+        await fromSidebar(name, 'In eigenem Fenster öffnen')
         await (await popout(`${name}.md`)).waitForSelector('.cm-line')
       }
     }
