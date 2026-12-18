@@ -11,6 +11,7 @@ export { createSafeStorage } from '../../folder-sync/src/secrets.mjs'
 export { createTrash, TRASH_PATH } from '../../folder-sync/src/trash.mjs'
 export { createIgnore } from '../../folder-sync/src/scan.mjs'
 export { bundledImporter } from '../../folder-sync/src/converter.mjs'
+export { writeFanote } from '../../src/lib/fanote/index.ts'
 export { retryAfterMs } from '../../folder-sync/src/api.mjs'
 import host from '../../electron/sync.cjs'
 export const { createSyncHost } = host

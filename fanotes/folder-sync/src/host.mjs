@@ -90,6 +90,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
     } catch (error) {
       if (error instanceof FolderTrouble || String(error?.message).startsWith('SYNC_STALE')) throw error
       if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+      await guard.check()
       refused += 1
       if (refused >= MAX_REFUSED_WRITES) throw new FolderTrouble('not-writable', error.code ?? '')
       // Open in another program: the version from the other device waits, as for an open note in the app.

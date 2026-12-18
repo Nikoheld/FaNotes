@@ -11,7 +11,8 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.dirname(here)
 const version = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8')).version
 
-export const bundle = async ({ entry, outfile, banner = '', plugins = [] }) => {
+/** `importer`: another copy of the importer, for the checks. */
+export const bundle = async ({ entry, outfile, banner = '', importer = path.join(appRoot, 'electron', 'fanote-import.cjs') }) => {
   await build({
     entryPoints: [entry],
     outfile,
@@ -27,11 +28,10 @@ export const bundle = async ({ entry, outfile, banner = '', plugins = [] }) => {
     plugins: [{
       name: 'importer',
       setup(setup) {
-        const file = path.join(appRoot, 'electron', 'fanote-import.cjs')
-        setup.onResolve({ filter: /^fanotes-importer$/ }, () => (fs.existsSync(file) ? { path: file } : { path: 'none', namespace: 'no-importer' }))
+        setup.onResolve({ filter: /^fanotes-importer$/ }, () => (fs.existsSync(importer) ? { path: importer } : { path: 'none', namespace: 'no-importer' }))
         setup.onLoad({ filter: /.*/, namespace: 'no-importer' }, () => ({ contents: 'module.exports = null', loader: 'js' }))
       },
-    }, ...plugins],
+    }],
   })
 }
 

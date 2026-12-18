@@ -22,7 +22,7 @@ export const retryAfterMs = (value, now = Date.now()) => {
  */
 export const createFolderApi = ({ server, guard, assertGone, pathOf, onDeleted, counters, fetchImpl = (...args) => globalThis.fetch(...args), now = () => Date.now() }) => {
   const pause = { until: 0, status: 0 }
-  const full = { until: 0, inRow: 0 }
+  const full = { until: 0, inRow: 0, reason: null }
   let lastRetryAfter = null
 
   const api = new SyncApi(server, async (...args) => {
@@ -35,7 +35,10 @@ export const createFolderApi = ({ server, guard, assertGone, pathOf, onDeleted, 
     if (!(error instanceof SyncApiError) || !(error.status in DEFAULT_PAUSE_MS) || error.local) return
     const wait = Math.min(MAX_PAUSE_MS, lastRetryAfter ?? error.retryAfterMs ?? DEFAULT_PAUSE_MS[error.status])
     lastRetryAfter = null
+    // The engine makes the same pause.
+    error.retryAfterMs ??= wait
     if (error.status === 507) {
+      full.reason = error.serverFull ? 'server-full' : 'no-room-in-account'
       full.inRow += 1
       if (full.inRow >= FULL_AFTER) full.until = now() + Math.max(wait, 60_000)
     } else Object.assign(pause, { until: now() + wait, status: error.status })
@@ -86,6 +89,7 @@ export const createFolderApi = ({ server, guard, assertGone, pathOf, onDeleted, 
     api: proxy,
     pause: () => (pause.until > now() ? { status: pause.status, until: pause.until } : null),
     fullUntil: () => (full.until > now() ? full.until : 0),
+    fullReason: () => full.reason,
     /** The user asks: the uploads are tried again at once. A pause the server asked for stays. */
     retryUploads() { full.until = 0; full.inRow = 0 },
   }

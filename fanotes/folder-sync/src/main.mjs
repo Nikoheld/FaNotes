@@ -143,7 +143,7 @@ const EXPLAIN = {
   'not-writable': 'the folder cannot be written', 'too-many-files': 'more than 100000 files', 'too-deep': 'folders nested too deeply',
   'session-ended': 'the sign-in expired or was ended on another device: run "login"', 'not-signed-in': 'run "login"', 'folder-of-another-account': 'the folder was synced with another account',
   'update-required': 'the server asks for a newer version of this service', 'server-busy': 'the server asked for a pause', offline: 'the server cannot be reached',
-  'deletions-need-confirmation': 'many files are missing: run "confirm-deletions"', 'no-room-in-account': 'the account or the server has no room for more uploads', 'sync-failed': 'the last round failed and is repeated',
+  'deletions-need-confirmation': 'many files are missing: run "confirm-deletions"', 'no-room-in-account': 'the account is full', 'server-full': 'the server has no room at the moment; uploads are tried again', 'sync-failed': 'the last round failed and is repeated',
 }
 
 const status = async (config, flags) => {
@@ -169,7 +169,7 @@ const status = async (config, flags) => {
     const { uploads, uploadedBytes, downloads, downloadedBytes, deletes, converted } = value.sinceStart
     print(`Since start:   ${uploads} uploads (${size(uploadedBytes)}), ${downloads} downloads (${size(downloadedBytes)}), ${deletes} deletes sent, ${converted} notes converted`)
   }
-  return !running ? 3 : value?.state === 'ok' || value?.state === 'starting' ? 0 : 1
+  return !running ? 3 : ['ok', 'starting', 'syncing'].includes(value?.state) ? 0 : 1
 }
 
 /** Asks the running service, or does it here while none runs. */

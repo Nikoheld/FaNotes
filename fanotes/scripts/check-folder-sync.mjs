@@ -1,19 +1,39 @@
 // The headless folder sync (folder-sync/): the real service, engine and host against the real sync server module, with
 // a desktop as the second device. Synthetic data in temp folders only.
-// Run: node scripts/check-folder-sync.mjs [--only <text>] [--unprotected guard|limit] [--large]
+// Run: node scripts/check-folder-sync.mjs [--only <text>] [--unprotected guard|limit|all] [--large]
 //   --unprotected   takes one protection out, to show that the checks for it fail without it
-//   --large         adds the big folder: 20000 files, memory and the cost of a look (not in CI)
+//   --large         only the big folder: 20100 files, 1 GB, memory and the cost of a look (takes minutes, not in CI)
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { makeAccount, makeDesktop, makeFolder, ORIGIN, PASSWORD, real, requests, scratch, sleep, sync } from './lib/folder-sync-harness.mjs'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
+const PARTS = 4
+const HERE = fileURLToPath(import.meta.url)
 const argument = (name) => { const at = process.argv.indexOf(name); return at < 0 ? null : process.argv[at + 1] }
-const only = argument('--only')
 const unprotected = argument('--unprotected')
-const results = { passed: 0, failed: [] }
+const large = process.argv.includes('--large')
+const only = large ? '20000 files' : argument('--only')
+const part = argument('--part')
 const started = Date.now()
+if (!only && !part && !large) {
+  // Every check has its own account and folder, so they run in a few processes side by side.
+  const codes = await Promise.all(Array.from({ length: PARTS }, (_, index) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [HERE, ...process.argv.slice(2), '--part', String(index)], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let text = ''
+    child.stdout.on('data', (chunk) => { text += chunk })
+    child.on('close', (code) => { process.stdout.write(text); resolve(code) })
+  })))
+  console.log(`folder sync: ${codes.every((code) => code === 0) ? 'all checks passed' : 'FAILED'} (${Math.round((Date.now() - started) / 1000)} s)`)
+  process.exit(codes.every((code) => code === 0) ? 0 : 1)
+}
+const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, ORIGIN, PASSWORD, requests, scratch, signIn, sleep, sync } = await import('./lib/folder-sync-harness.mjs')
+
+const results = { passed: 0, failed: [] }
+let position = 0
 const check = async (name, body) => {
+  if (part && (position += 1) % PARTS !== Number(part)) return
   if (only && !name.includes(only)) return
   const at = Date.now()
   try {
@@ -77,6 +97,7 @@ const nextAccount = async () => { shared = await makeAccount(); sharedSince = re
 const fresh = async (options) => {
   if (!shared || requests.length - sharedSince > 400) await nextAccount()
   // The shared account is emptied, so each check starts with a small one.
+  await shared.desktop.sync()
   for (const name of shared.desktop.list()) await shared.desktop.removeNote(name)
   await shared.desktop.sync()
   return folderOf(shared, options)
@@ -466,15 +487,15 @@ await check('edits on both sides, and a delete against an edit', async () => {
 
 // ── Crashes and stops ─────────────────────────────────────────────────────────────────────────────────────────────
 
-await check('a crash at every write step', async () => {
+for (let first = 1; first <= PARTS; first += 1) await check(`a crash at every write step (${first} of ${PARTS})`, async () => {
   let nas = null
   let steps = 0
   let finished = false
-  for (let kill = 1; !finished; kill += 1) {
+  for (let kill = first; !finished; kill += PARTS) {
     assert.ok(kill < 200, 'the run ends')
     if (!nas || requests.length - sharedSince > 700) {
       await nextAccount()
-      nas = await folderOf(shared, { config: { maxDeletePercent: 100 } })
+      nas = await folderOf(shared, { config: { maxDeletePercent: 100, maxDeletes: 100_000 } })
       nas.write('edit-here.md', '# start\n')
       nas.write('edit-there.md', '# start\n')
       await nas.turns()
@@ -483,7 +504,7 @@ await check('a crash at every write step', async () => {
     nas.write(`gone-there-${kill}.md`, `# gone there ${kill}\n`)
     nas.write(`moved-${kill}.md`, `# moved ${kill}\n`)
     await nas.restart()
-    assert.equal(await nas.turns(), 'ok')
+    assert.equal(await nas.turns(), 'ok', `before step ${kill}: ${JSON.stringify([requests.length - sharedSince, ...requests.filter(({ status }) => status >= 420).slice(-2)])}`)
     await shared.desktop.sync()
     // Six changes at once, three on each side.
     shared.desktop.write(`new-there-${kill}.md`, `# new there ${kill}\n`)
@@ -514,7 +535,7 @@ await check('a crash at every write step', async () => {
     finished = !context.dead
     steps = kill
     await nas.restart()
-    assert.equal(await nas.turns(3), 'ok', `step ${kill}`)
+    assert.equal(await nas.turns(3), 'ok', `step ${kill} ${JSON.stringify(requests.filter(({ status }) => status >= 420).slice(-2))}`)
     await shared.desktop.sync()
     await nas.turns(1)
     for (const place of [nas, shared.desktop]) {
@@ -533,7 +554,6 @@ await check('a crash at every write step', async () => {
     await shared.desktop.sync()
   }
   assert.ok(steps > 30, `${steps} steps`)
-  console.log(`       ${steps - 1} steps`)
 })
 
 await check('a stop in the middle of a large transfer', async () => {
@@ -566,7 +586,7 @@ await check('a stop in the middle of a large transfer', async () => {
   await nas.restart()
   assert.equal(await nas.turns(2), 'ok')
   await shared.desktop.sync()
-  assert.ok(real.readFile && fs.readFileSync(shared.desktop.at('big.bin')).equals(big))
+  assert.ok(fs.readFileSync(shared.desktop.at('big.bin')).equals(big))
   // And while it arrives.
   const other = await folderOf(shared)
   await other.restart({ fetchImpl: slow })
@@ -617,9 +637,9 @@ await check('507, 429 and 426 with Retry-After', async () => {
   await shared.desktop.sync()
   await nas.turns(1)
   // No room: a few uploads are tried, then none; downloads and deletes go on.
-  answer = (method) => (method === 'PUT' ? json(507, { error: 'voll' }, { 'Retry-After': '300' }) : null)
+  answer = (method) => (method === 'PUT' ? json(507, { error: 'voll', reason: 'server-full' }, { 'Retry-After': '300' }) : null)
   sent = []
-  assert.equal(await nas.turns(2), 'attention:no-room-in-account')
+  assert.equal(await nas.turns(2), 'attention:server-full')
   assert.ok(sent.filter((method) => method === 'PUT').length <= 10, `${sent.filter((method) => method === 'PUT').length} uploads`)
   assert.equal(nas.read('from-laptop.md'), '# laptop\n')
   sent = []
@@ -663,7 +683,9 @@ const stubImporter = (calls) => ({
         if (!/\.(?:md|pdf)$/u.test(name)) continue
         if (name.startsWith('damaged')) { result.left.push({ path: name, reason: 'damaged' }); continue }
         if (await options.isBusy(name)) { result.left.push({ path: name, reason: 'busy' }); continue }
-        fs.writeFileSync(path.join(root, name.replace(/\.\w+$/u, '.fanote')), `archive of ${fs.readFileSync(path.join(root, name), 'utf8')}`)
+        const created = '2026-12-01T08:00:00.000Z'
+        const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: name, created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': fs.readFileSync(path.join(root, name)) } })
+        fs.writeFileSync(path.join(root, name.replace(/\.\w+$/u, '.fanote')), archive)
         fs.rmSync(path.join(root, name))
         result.imported += 1
         result.removedPaths.push(name)
@@ -683,9 +705,8 @@ await check('old notes are converted when the account allows it', async () => {
   assert.equal(calls.length, 0, 'the account still has the old format')
   assert.deepEqual(await inAccount(converted), ['before.md'])
   // This service is no obstacle for the conversion, and it never takes part in it.
-  const { engine } = converted.desktop
-  for (const step of [['request'], ['claim'], ['progress', { done: 0, total: 1 }], ['done']]) await engine.fanoteFormatStep(...step)
-  assert.equal((await engine.fanoteFormatState()).state, 'converted')
+  await convertAccount(converted)
+  assert.equal((await converted.desktop.engine.fanoteFormatState()).state, 'converted')
   assert.ok(!requests.some(({ url, client }) => /formats\/fanote\/\w+/u.test(url) && client?.includes('Network')))
   await nas.restart()
   nas.write('copied.md', '# copied\n')
@@ -697,16 +718,17 @@ await check('old notes are converted when the account allows it', async () => {
   assert.ok(calls.length >= 1)
   assert.deepEqual(calls[0].exclude, [])
   assert.ok(calls[0].maxArchiveBytes > 0)
-  assert.equal(nas.read('copied.fanote'), 'archive of # copied\n');console.log(nas.logs, nas.current.engine.getState().failed, nas.list(), calls, nas.state())
+  assert.ok(nas.has('copied.fanote') && !nas.has('copied.md'))
   const names = await inAccount(converted)
-  // The damaged one syncs as it is (listed as a problem, if the sync refuses it); Office files are never touched.
-  assert.ok(names.includes('table.xlsx') && !names.includes('copied.md') && !names.includes('before.md'), names.join(', '))
+  // The damaged one syncs as it is; Office files are never touched; the old file that had synced is deleted.
+  assert.deepEqual(names, ['before.fanote', 'copied.fanote', 'damaged.pdf', 'table.xlsx'])
   assert.equal(nas.current.counters.converted, 2)
 })
 
 await check('with the real importer', async () => {
   if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
-  const nas = await folderOf(converted, { importer: undefined })
+  await convertAccount(converted)
+  const nas = await folderOf(converted, { importer: sync.bundledImporter })
   nas.write('Fach/real.md', '# real\n\ntext\n')
   nas.write('Fach/scan.pdf', Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(5000, 'x'), Buffer.from('\n%%EOF\n')]))
   for (const name of ['Fach/real.md', 'Fach/scan.pdf']) fs.utimesSync(nas.at(name), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
@@ -783,29 +805,193 @@ await check('setup, private files, one process', async () => {
   assert.throws(() => sync.createSafeStorage(sealed, {}), /systemd/u)
 })
 
-if (process.argv.includes('--large')) {
-  await check('20000 files: memory and the cost of a look', async () => {
-    const account = await makeAccount()
-    const nas = await folderOf(account, { config: { maxDeletes: 100_000, maxDeletePercent: 100 } })
-    for (let index = 0; index < 20_000; index += 1) nas.write(`d${index % 200}/f${index}.bin`, `file ${index}`)
-    const at = Date.now()
-    await nas.turns(2)
-    while (nas.state() !== 'ok') { console.log(`       ${nas.state()} ${nas.statusFile().syncedFiles}`); await sleep(1000); await nas.turns(1) }
-    console.log(`       first sync: ${Date.now() - at} ms`)
-    const heap = () => { globalThis.gc?.(); return Math.round(process.memoryUsage().heapUsed / 1024 / 1024) }
-    const opens = { count: 0 }
-    nas.context.fault = ({ op, target }) => { if ((op === 'open' || op === 'readFile') && target.endsWith('.bin')) opens.count += 1 }
-    await nas.turns(3)
-    const start = heap()
-    let slowest = 0
-    for (let round = 0; round < 60; round += 1) { const t = performance.now(); await nas.turn(); slowest = Math.max(slowest, performance.now() - t) }
-    const end = heap()
-    console.log(`       look ${nas.current.counters.lookMs} ms, slowest turn ${Math.round(slowest)} ms, heap ${start} -> ${end} MB after 60 turns, ${opens.count} files opened`)
-    assert.equal(opens.count, 0)
-    assert.ok(end - start < 20, 'no growth')
+// ── The hooks in the engine and the host ──────────────────────────────────────────────────────────────────────────
+
+await check('the hooks are off in the apps', async () => {
+  // Without `reviewMissing` a file that only vanished is put back, as ever; and no limit of names applies on Linux.
+  const { desktop } = await makeAccount()
+  desktop.write('a.md', '# a\n')
+  desktop.write('A.md', '# other a\n')
+  desktop.write('b:c.md', '# colon\n')
+  await desktop.sync()
+  desktop.remove('a.md')
+  await desktop.sync()
+  assert.equal(desktop.read('a.md'), '# a\n')
+  const second = await makeDesktop('Second')
+  await second.engine.login(desktop.engine.getState().account.username, PASSWORD)
+  second.allow()
+  await second.sync()
+  assert.deepEqual(second.list(), ['A.md', 'a.md', 'b:c.md'])
+  // The host's `beforeRename`: a refusal leaves the old file and no temporary one.
+  const vault = path.join(scratch, 'hook', 'vault')
+  fs.mkdirSync(vault, { recursive: true })
+  let refuse = false
+  const host = sync.createSyncHost({ vaultRoot: async () => vault, userDataDirectory: path.join(scratch, 'hook', 'data'), safeStorage: { isEncryptionAvailable: () => false }, beforeRename: async (root, relative) => {
+    assert.deepEqual([root, relative], [vault, 'note.md'])
+    if (refuse) throw new Error('not now')
+  } })
+  await host.write('note.md', Buffer.from('one'), 0)
+  refuse = true
+  await assert.rejects(host.write('note.md', Buffer.from('two'), 0), /not now/u)
+  assert.deepEqual(fs.readdirSync(vault), ['note.md'])
+  assert.equal(fs.readFileSync(path.join(vault, 'note.md'), 'utf8'), 'one')
+})
+
+// ── The command, as it is installed ───────────────────────────────────────────────────────────────────────────────
+
+await check('the installed command, from setup to logout', async () => {
+  const { username, desktop } = await makeAccount()
+  const command = await buildCommand()
+  assert.deepEqual(fs.readdirSync(path.dirname(command)).sort(), ['README.md', 'config.example.json', 'fanotes-folder-sync.mjs', 'fanotes-folder-sync.service'])
+  const root = path.join(scratch, 'installed')
+  const folder = path.join(root, 'notes')
+  fs.mkdirSync(folder, { recursive: true })
+  const file = path.join(root, 'config.json')
+  sync.checkConfig(JSON.parse(fs.readFileSync(path.join(path.dirname(command), 'config.example.json'), 'utf8')))
+  fs.writeFileSync(file, JSON.stringify({ folder, stateDir: path.join(root, 'state'), server: ORIGIN, mount: { required: false }, pollSeconds: 1, settleSeconds: 1, remoteSeconds: 1, maxDeletes: 1 }))
+  const env = { PATH: process.env.PATH, FANOTES_PASSWORD: 'never read' }
+  /** Runs the command; `answers` are typed on a real terminal, each after its question was shown. */
+  const call = (args, answers = null) => new Promise((resolve) => {
+    const words = [process.execPath, command, ...args, '--config', file]
+    const child = answers
+      ? spawn('script', ['-qec', words.map((word) => `'${word}'`).join(' '), '/dev/null'], { env: { ...env, TERM: 'dumb', SHELL: '/bin/sh' } })
+      : spawn(words[0], words.slice(1), { env })
+    let text = ''
+    const left = [...(answers ?? [])]
+    const onText = (chunk) => {
+      text += chunk
+      if (left.length && text.includes(left[0][0])) child.stdin.write(`${left.shift()[1]}\r`)
+    }
+    child.stdout.on('data', onText)
+    child.stderr.on('data', onText)
+    child.on('close', (code) => resolve({ code, text }))
+  })
+  const expect = async (args, code, pattern, answers) => {
+    const result = await call(args, answers)
+    assert.equal(result.code, code, `${args[0]}: ${result.text}`)
+    assert.match(result.text, pattern)
+    return result.text
+  }
+  await expect(['run'], 2, /Run the "setup" command first/u)
+  await expect(['setup'], 0, /set up/u)
+  await expect(['login'], 2, /only works in a terminal/u)
+  const refused = await expect(['login', 'secret-argument'], 2, /as an argument/u)
+  assert.ok(!refused.includes('secret-argument'))
+  const wrong = await expect(['login'], 2, /name or the password is wrong/u, [['e-mail: ', username], ['shown): ', 'falsches passwort 123']])
+  assert.ok(!wrong.includes('falsches'))
+  const said = await expect(['login'], 0, /Signed in/u, [['e-mail: ', username], ['shown): ', PASSWORD]])
+  assert.ok(said.includes(username) && !said.includes(PASSWORD), 'the password is not shown')
+  // Nothing in the state directory is open to others, and the password is nowhere.
+  const walk = (directory) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? [path.join(directory, entry.name), ...walk(path.join(directory, entry.name))] : [path.join(directory, entry.name)]))
+  for (const target of walk(path.join(root, 'state'))) {
+    const info = fs.statSync(target)
+    assert.equal(info.mode & 0o777, info.isDirectory() ? 0o700 : 0o600, target)
+    if (info.isFile()) assert.ok(!fs.readFileSync(target, 'latin1').includes(PASSWORD))
+  }
+  const service = spawn(process.execPath, [command, 'run', '--config', file], { env })
+  let log = ''
+  service.stdout.on('data', (chunk) => { log += chunk })
+  service.stderr.on('data', (chunk) => { log += chunk })
+  const ended = new Promise((resolve) => { service.on('close', resolve) })
+  const until = async (test, what) => { for (let wait = 0; wait < 200; wait += 1) { if (await test()) return; await sleep(100) } assert.fail(`${what}\n${log}`) }
+  for (const name of ['one', 'two', 'three', 'four']) fs.writeFileSync(path.join(folder, `${name}.md`), `# ${name}\n`)
+  await until(async () => (await desktop.sync(), desktop.list().length === 4), 'the notes arrive')
+  await expect(['run'], 2, /Another folder sync is running/u)
+  await expect(['login'], 2, /running and signed in/u, [])
+  await expect(['sync-now'], 0, /^ok; 4 files/u)
+  const shown = await expect(['status'], 0, /State: +ok/u)
+  assert.ok(!/one|two|three|four/u.test(shown.replace(/^.*:/gmu, '')))
+  assert.equal(JSON.parse((await call(['status', '--json'])).text).syncedFiles, 4)
+  for (const name of ['one', 'two', 'three']) fs.rmSync(path.join(folder, `${name}.md`))
+  await until(async () => (await call(['status', '--json'])).text.includes('deletions-need-confirmation'), 'the deletes are held')
+  await expect(['confirm-deletions'], 2, /only works in a terminal/u)
+  await expect(['confirm-deletions'], 1, /Nothing was changed/u, [['Type yes: ', 'no']])
+  assert.equal((await desktop.sync(), desktop.list().length), 4)
+  await until(async () => /Confirmed for 3 files/u.test((await call(['confirm-deletions'], [['Type yes: ', 'yes']])).text), 'confirmed')
+  await until(async () => (await desktop.sync(), desktop.list().length === 1), 'the deletes arrive')
+  service.kill('SIGTERM')
+  const at = Date.now()
+  assert.equal(await ended, 0)
+  assert.ok(Date.now() - at < 5000)
+  for (const line of log.trim().split('\n')) assert.ok(JSON.parse(line).event, line)
+  assert.ok(!/one\.md|two|three|four/u.test(log))
+  await expect(['status'], 3, /not running/u)
+  fs.chmodSync(path.join(root, 'state'), 0o750)
+  await expect(['run'], 2, /open to other users/u)
+  fs.chmodSync(path.join(root, 'state'), 0o700)
+  await expect(['logout'], 0, /All files stay/u)
+  await expect(['sync-now'], 1, /signed-out/u)
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['.fanotes', 'four.md'])
+})
+
+if (large) {
+  await check('20000 files in the installed command', async () => {
+    const { username } = await makeAccount()
+    const command = await buildCommand()
+    const start = async (name, fill) => {
+      const root = path.join(scratch, name)
+      const folder = path.join(root, 'notes')
+      fs.mkdirSync(folder, { recursive: true })
+      fill(folder)
+      const stateDir = path.join(root, 'state')
+      const file = path.join(root, 'config.json')
+      const settings = { folder, stateDir, server: ORIGIN, mount: { required: false }, pollSeconds: 2, settleSeconds: 1, remoteSeconds: 10 }
+      fs.writeFileSync(file, JSON.stringify(settings))
+      const config = sync.checkConfig(settings)
+      sync.makeStateDir(stateDir)
+      await sync.setUpFolder({ config, writeState: (key, value) => sync.writeJson(stateDir, key, value) })
+      await signIn(folder, stateDir, username)
+      // On SIGUSR2 the process collects its garbage and writes down what is left: only that shows a leak.
+      const heapFile = path.join(root, 'heap')
+      const probe = `import fs from 'node:fs'; process.on('SIGUSR2', () => { gc(); gc(); fs.writeFileSync(${JSON.stringify(heapFile)}, String(process.memoryUsage().heapUsed)) })`
+      const child = spawn(process.execPath, ['--expose-gc', '--import', `data:text/javascript,${encodeURIComponent(probe)}`, command, 'run', '--config', file], { stdio: 'ignore' })
+      const heap = async () => {
+        fs.rmSync(heapFile, { force: true })
+        child.kill('SIGUSR2')
+        while (!fs.existsSync(heapFile) || !fs.statSync(heapFile).size) await sleep(50)
+        return Number(fs.readFileSync(heapFile, 'utf8')) / 1024 / 1024
+      }
+      const proc = (what) => fs.readFileSync(`/proc/${child.pid}/${what}`, 'utf8')
+      const rss = () => Math.round(Number(/VmRSS:\s+(\d+)/u.exec(proc('status'))[1]) / 1024)
+      const status = () => { try { return JSON.parse(fs.readFileSync(path.join(stateDir, 'status.json'), 'utf8')) } catch { return {} } }
+      const begun = Date.now()
+      for (let wait = 0; !(status().state === 'ok' && status().syncedFiles >= 20_100); wait += 1) {
+        assert.equal(child.exitCode, null)
+        if (wait % 30 === 29) console.log(`       ${name}: ${status().state}, ${status().syncedFiles} files, ${rss()} MB`)
+        await sleep(1000)
+      }
+      const peak = () => Math.round(Number(/VmHWM:\s+(\d+)/u.exec(proc('status'))[1]) / 1024)
+      console.log(`       ${name}: first sync ${Math.round((Date.now() - begun) / 1000)} s, peak ${peak()} MB`)
+      await sleep(5000)
+      const ticks = () => { const fields = proc('stat').split(') ')[1].split(' '); return Number(fields[11]) + Number(fields[12]) }
+      const read = () => Number(/rchar: (\d+)/u.exec(proc('io'))[1])
+      const heapBefore = await heap()
+      const from = { ticks: ticks(), read: read(), rss: rss() }
+      const samples = []
+      for (let sample = 0; sample < 6; sample += 1) { await sleep(10_000); samples.push(rss()) }
+      console.log(`       ${name}: 60 s at rest, a look every 2 s: ${((ticks() - from.ticks) / 60).toFixed(1)} % of a core, ${Math.round((read() - from.read) / 1024)} KB read, a look takes ${status().sinceStart.lookMs} ms, ${from.rss} MB then ${samples.join(', ')} MB`)
+      const heapAfter = await heap()
+      console.log(`       ${name}: heap in use ${heapBefore.toFixed(1)} MB, after the 60 s ${heapAfter.toFixed(1)} MB`)
+      assert.ok(heapAfter - heapBefore < 5, 'no growth at rest')
+      assert.ok(read() - from.read < 100 * 1024 * 1024, 'contents are not read again')
+      const at = Date.now()
+      const closed = new Promise((resolve) => { child.on('close', resolve) })
+      child.kill('SIGTERM')
+      assert.equal(await closed, 0)
+      assert.ok(Date.now() - at < 5000)
+      return folder
+    }
+    const first = await start('upload', (folder) => {
+      for (let index = 0; index < 20_000; index += 1) {
+        if (index < 200) fs.mkdirSync(path.join(folder, `d${index}`))
+        fs.writeFileSync(path.join(folder, `d${index % 200}`, `f${index}.bin`), `file ${index} `.repeat(200))
+      }
+      for (let index = 0; index < 100; index += 1) fs.writeFileSync(path.join(folder, `d${index}`, 'big.bin'), Buffer.alloc(10 * 1024 * 1024, `big ${index} `))
+    })
+    const second = await start('download', () => undefined)
+    for (const name of ['d7/f7.bin', 'd199/f19999.bin', 'd42/big.bin']) assert.ok(fs.readFileSync(path.join(first, name)).equals(fs.readFileSync(path.join(second, name))), name)
   })
 }
 
-void makeDesktop
 console.log(`folder sync${unprotected ? ` WITHOUT ${unprotected}` : ''}: ${results.passed} passed, ${results.failed.length} failed (${Math.round((Date.now() - started) / 1000)} s)`)
 process.exit(results.failed.length ? 1 : 0)

@@ -3,12 +3,12 @@
 // crash), a server that refuses. Synthetic data only.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { bundle } from '../../folder-sync/build.mjs'
+import { buildFolderSync, bundle } from '../../folder-sync/build.mjs'
 
 const fsp = createRequire(import.meta.url)('node:fs/promises')
 export const real = { ...fsp }
@@ -56,7 +56,11 @@ for (const level of ['log', 'warn', 'info', 'error']) console[level] = quiet(con
 let handleSyncRequest
 export const requests = []
 const httpServer = createServer(async (request, response) => {
-  requests.push({ method: request.method, url: request.url, client: request.headers['x-fanotes-client'] ?? null })
+  const entry = { method: request.method, url: request.url, client: request.headers['x-fanotes-client'] ?? null, status: 0 }
+  requests.push(entry)
+  // Some limits count per client address, and here hundreds of devices share one.
+  request.headers['x-real-ip'] = `10.0.${requests.length >> 8 & 255}.${requests.length & 255}`
+  response.on('finish', () => { entry.status = response.statusCode })
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
@@ -65,11 +69,23 @@ await new Promise((resolve) => { httpServer.listen(0, '127.0.0.1', resolve) })
 httpServer.unref()
 export const ORIGIN = `http://127.0.0.1:${httpServer.address().port}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+if (process.argv.includes('--large')) {
+  // A new account has 1 GiB.
+  process.env.FANOTES_SYNC_NEW_ACCOUNT_DAYS = '0'
+  // 20000 uploads would wait a quarter of an hour for the limit of 1200 requests in a minute.
+  registerHooks({ load: (url, context, next) => {
+    const result = next(url, context)
+    return url.endsWith('/fanotes-site/sync-api.mjs') ? { ...result, source: String(result.source).replace(', 1200, 60 * 1000)', ', 1e9, 60 * 1000)') } : result
+  } })
+}
 ;({ handleSyncRequest } = await import('../../../fanotes-site/sync-api.mjs'))
 
 const bundled = path.join(scratch, 'folder-sync-test.mjs')
-await bundle({ entry: fileURLToPath(new URL('./folder-sync-entry.mjs', import.meta.url)), outfile: bundled })
+await bundle({ entry: fileURLToPath(new URL('./folder-sync-entry.mjs', import.meta.url)), outfile: bundled, ...(process.env.FOLDER_SYNC_IMPORTER ? { importer: process.env.FOLDER_SYNC_IMPORTER } : {}) })
 export const sync = await import(pathToFileURL(bundled).href)
+
+/** The real build, as it is installed. */
+export const buildCommand = async () => path.join(await buildFolderSync(path.join(scratch, 'build')), 'fanotes-folder-sync.mjs')
 
 let counter = 0
 const files = (root) => ({
@@ -122,6 +138,12 @@ export const makeDesktop = async (name = 'Laptop') => {
   }
 }
 
+/** Moves the account to the .fanote format, as the desktop does after it converted its notes. */
+export const convertAccount = async ({ desktop: { engine } }) => {
+  if ((await engine.fanoteFormatState()).state === 'converted') return
+  for (const step of [['request'], ['claim'], ['progress', { done: 0, total: 1 }], ['done']]) await engine.fanoteFormatStep(...step)
+}
+
 /** A new account with one desktop on it. The keys are derived once per account, so most checks share one. */
 export const makeAccount = async () => {
   const username = `person${counter += 1}x${Date.now().toString(36)}`
@@ -132,11 +154,21 @@ export const makeAccount = async () => {
   return { username, desktop }
 }
 
+/** What the `login` command does, without the terminal. */
+export const signIn = async (folder, stateDir, username) => {
+  const host = sync.createSyncHost({ vaultRoot: async () => folder, userDataDirectory: stateDir, safeStorage: { isEncryptionAvailable: () => false } })
+  const engine = new sync.SyncEngine(new sync.SyncApi(ORIGIN))
+  engine.attach(host, { platform: 'linux', deviceName: () => 'Network folder', automatic: () => false, vaultSync: () => false, appVersion: () => '2026.12.1' })
+  await engine.login(username, PASSWORD)
+  await engine.kdfUpgradeSettled()
+  engine.dispose()
+}
+
 /**
  * The service on a folder of its own. `mounted` plays the mount table. `restart()` is a new process on the same folder
  * and state. Its `turns(n)` are looks far enough apart for a file to count as settled.
  */
-export const makeFolder = async (account, { config: extra = {}, importer = null, signIn = true, unprotected = null } = {}) => {
+export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null } = {}) => {
   const root = path.join(scratch, `nas-${counter += 1}`)
   const folder = path.join(root, 'notes')
   fs.mkdirSync(folder, { recursive: true })
@@ -145,18 +177,11 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
   const config = {
     ...sync.checkConfig({ folder, stateDir: path.join(root, 'state'), deviceName: 'Network folder', server: ORIGIN, mount: { required: true, types: ['cifs'] }, ...extra }),
     settleSeconds: 0.03, pollSeconds: 0.05, remoteSeconds: 0.001,
-    ...(unprotected === 'limit' ? { maxDeletes: Infinity, maxDeletePercent: Infinity } : {}),
+    ...(['limit', 'all'].includes(unprotected) ? { maxDeletes: Infinity, maxDeletePercent: Infinity } : {}),
   }
   sync.makeStateDir(config.stateDir)
   await sync.setUpFolder({ config, readMounts, writeState: (name, value) => sync.writeJson(config.stateDir, name, value) })
-  if (signIn) {
-    const host = sync.createSyncHost({ vaultRoot: async () => folder, userDataDirectory: config.stateDir, safeStorage: { isEncryptionAvailable: () => false } })
-    const engine = new sync.SyncEngine(new sync.SyncApi(ORIGIN))
-    engine.attach(host, { platform: 'linux', deviceName: () => config.deviceName, automatic: () => false, vaultSync: () => false, appVersion: () => '2026.12.1' })
-    await engine.login(account.username, PASSWORD)
-    await engine.kdfUpgradeSettled()
-    engine.dispose()
-  }
+  if (withSignIn) await signIn(folder, config.stateDir, account.username)
   const logs = []
   const bench = {
     ...files(folder), root, folder, config, mounts, logs,
@@ -169,7 +194,7 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
         config, anchor: sync.readAnchor(config.stateDir), appVersion: '2026.12.1', safeStorage: { isEncryptionAvailable: () => false },
         importer, readMounts, folderIo,
         log: (level, event, details) => logs.push(JSON.stringify({ level, event, ...details })),
-        ...(unprotected === 'guard' ? { guard: { check: async () => undefined } } : {}),
+        ...(['guard', 'all'].includes(unprotected) ? { guard: { check: async () => undefined } } : {}),
         fetchImpl: async (...args) => {
           if (context.dead) return never
           if (context.fetch) return context.fetch(...args)

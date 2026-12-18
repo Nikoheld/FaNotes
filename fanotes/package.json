@@ -526,6 +526,8 @@
     "check:bughunt-4": "node scripts/check-bughunt-4.mjs",
     "check:import-subject-book": "node scripts/check-import-subject-book.mjs",
     "check:sync": "node scripts/check-sync.mjs",
+    "check:folder-sync": "node scripts/check-folder-sync.mjs",
+    "build:folder-sync": "node folder-sync/build.mjs",
     "check:sync-chunked": "node scripts/check-sync-chunked.mjs",
     "check:sync-arrival": "node scripts/check-sync-arrival.mjs",
     "check:sync-arrival-desktop": "node scripts/check-sync-arrival-desktop.mjs",

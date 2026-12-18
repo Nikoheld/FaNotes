@@ -1,0 +1,51 @@
+# Example unit. Replace /mnt/notes (and mnt-notes, see systemd-escape --path) with the folder of the config file, and
+# the user with one of your own. See README.md.
+[Unit]
+Description=FaNotes folder sync
+Wants=network-online.target mnt-notes.mount
+After=network-online.target mnt-notes.mount
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=fanotes-sync
+Group=fanotes-sync
+ExecStart=/usr/bin/node /opt/fanotes-folder-sync/fanotes-folder-sync.mjs run
+Restart=always
+RestartSec=30
+# Wrong settings, wrong rights or a missing setup do not get better by trying again.
+RestartPreventExitStatus=2
+TimeoutStopSec=20
+StateDirectory=fanotes-folder-sync
+StateDirectoryMode=0700
+UMask=0077
+# Optional: the key that seals the sign-in ("secretKeyCredential": "sign-in-key").
+#LoadCredentialEncrypted=sign-in-key:/etc/fanotes-folder-sync/sign-in-key.cred
+
+# Only the state directory and the synced folder can be written.
+ProtectSystem=strict
+ReadWritePaths=/mnt/notes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# No MemoryDenyWriteExecute: the JavaScript engine compiles at run time.
+
+[Install]
+WantedBy=multi-user.target

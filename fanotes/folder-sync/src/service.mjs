@@ -17,11 +17,11 @@ import { createTrash, emptyKept } from './trash.mjs'
 const CONVERT_WAIT_MS = 10 * 60_000
 const STOP_MS = 6_000
 const DAY_MS = 24 * 60 * 60_000
-const FULL = /^Der Speicher des Kontos ist voll/u
+const FULL = /^Der Speicher des Kontos ist voll|^Der Server ist vorübergehend voll/u
 
 /** The engine's reasons name files; the status only says what kind of problem it is. */
 const failureKind = (reason) => {
-  if (FULL.test(reason)) return 'no-room-in-account'
+  if (FULL.test(reason)) return 'no-room'
   if (/limit|zu groß|größer als/iu.test(reason)) return 'too-large'
   if (/beschädigt|unvollständig/iu.test(reason)) return 'damaged'
   if (/gelesen/iu.test(reason)) return 'unreadable'
@@ -101,7 +101,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     const held = deletions.summary()
     const { progress } = snapshot
     const value = {
-      state: status.state,
+      // A first sync can take hours; `ok` is only said when a round is through.
+      state: cycle && progress && ['ok', 'starting'].includes(status.state) ? 'syncing' : status.state,
       reason: status.reason,
       since: status.since,
       pid: process.pid,
@@ -183,7 +184,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     if (snapshot.status === 'error') { setState('error', 'sync-failed'); return false }
     status.lastSyncAt = snapshot.lastSyncAt
     if (deletions.summary().held) setState('attention', 'deletions-need-confirmation')
-    else if (server.fullUntil()) setState('attention', 'no-room-in-account')
+    else if (server.fullUntil()) setState('attention', server.fullReason())
     else setState('ok')
     return true
   }
