@@ -332,18 +332,59 @@ const HEADER_OPENERS = {
   v2: /<!--\s*fanotes-famd:v2\b/uy,
 }
 
+const HEADER_LINES = {
+  v1: /^<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u,
+  v2: /^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n/u,
+}
+const HEADER_LINE_MAX = 1024
+
+/** Text follows the payload (an outside tool appended to it): only a payload that checks out still counts as one. */
+const payloadVouches = (version, json, crc) => {
+  if (version === 'v2') return crcHex(json) === String(crc).toLowerCase()
+  try {
+    const parsed = JSON.parse(json)
+    return Boolean(parsed) && parsed.schema === 'fanotes-famd-v1'
+  } catch {
+    return false
+  }
+}
+
 /**
- * Index of the `<!--` that opens the last header of this version, or -1. A real header starts a line, and the
- * payload JSON never holds a raw newline, so a header written inside a text box or a backup (which JSON escapes) is
- * not one. Searching for the bare token found those and made such a note unreadable.
+ * Index of the `<!--` that opens the real trailing header of this version, or -1.
+ * Only the exact shape the writers emit counts: a header at a line start, then `chars` characters of a JSON object,
+ * then nothing but whitespace. A payload that is cut short still counts, so a damaged note is not shown as text.
+ * Prose naming the token, or a typed header line inside the note, is user text and never cuts it.
  */
 const lastHeaderStart = (source, version) => {
+  if (typeof source !== 'string') return -1
   const opener = HEADER_OPENERS[version]
   let at = source.lastIndexOf('<!--')
   while (at >= 0) {
     if (at === 0 || source[at - 1] === '\n') {
       opener.lastIndex = at
-      if (opener.test(source)) return at
+      if (opener.test(source)) {
+        const head = source.slice(at, at + HEADER_LINE_MAX)
+        const match = HEADER_LINES[version].exec(head)
+        let real = false
+        if (match) {
+          const length = Number(match[1])
+          const jsonStart = at + match[0].length
+          const jsonEnd = jsonStart + length
+          if (Number.isSafeInteger(length) && length >= 2 && source[jsonStart] === '{') {
+            if (jsonEnd > source.length) real = true
+            else if (/^\s*$/u.test(source.slice(jsonEnd))) real = source[jsonEnd - 1] === '}'
+            else {
+              // Text after the payload: an outside tool appended it (the payload still checks out), or the payload
+              // is damaged. The payload is one line, so a header followed by one line is a damaged payload, not prose.
+              const newline = source.indexOf('\n', jsonStart)
+              real = (newline < 0 || /^\s*$/u.test(source.slice(newline))) || payloadVouches(version, source.slice(jsonStart, jsonEnd), match[2])
+            }
+          }
+        } else if (at + head.length === source.length && !head.includes('\n')) {
+          real = true // the file ends inside the header line
+        }
+        if (real) return at
+      }
     }
     if (at === 0) break
     at = source.lastIndexOf('<!--', at - 1)
@@ -351,12 +392,35 @@ const lastHeaderStart = (source, version) => {
   return -1
 }
 
-/** Marker positions: a line-start header wins; a bare token counts only when the file has no header at all. */
+const payloadCutIndex = (source, version) => {
+  if (typeof source !== 'string') return -1
+  const at = lastHeaderStart(source, version)
+  return at > 0 ? at - 1 : at
+}
+
+/**
+ * Last `<!-- fanotes-famd:vN` opener anywhere (a damaged header that does not start its line), as the index of the
+ * token. Prose that only names the token is not an opener, so a plain note that mentions it stays a plain note.
+ */
+const lastOpenerToken = (source, token) => {
+  let at = source.lastIndexOf(token)
+  while (at >= 0) {
+    const opener = /<!--\s*$/u.exec(source.slice(Math.max(0, at - 64), at))
+    // A `<!--` that starts its line is a header line, real or typed; only a damaged header mid-line lands here.
+    const openAt = opener ? at - opener[0].length : -1
+    if (openAt > 0 && source[openAt - 1] !== '\n') return at
+    if (at === 0) break
+    at = source.lastIndexOf(token, at - 1)
+  }
+  return -1
+}
+
+/** Marker positions: a line-start header wins; a mid-line opener counts only when the file has no header at all. */
 const markerRank = (source) => {
   const v1 = lastHeaderStart(source, 'v1')
   const v2 = lastHeaderStart(source, 'v2')
   if (v1 >= 0 || v2 >= 0) return { v1, v2, headers: true }
-  return { v1: source.lastIndexOf('fanotes-famd:v1'), v2: source.lastIndexOf(FAMD_V2_TOKEN), headers: false }
+  return { v1: lastOpenerToken(source, 'fanotes-famd:v1'), v2: lastOpenerToken(source, FAMD_V2_TOKEN), headers: false }
 }
 
 const isActiveV2 = (source) => {
@@ -377,7 +441,7 @@ const locateV2 = (source) => {
   if (start < 0) {
     // A v1 header means a v1 note; the token elsewhere is plain text.
     if (lastHeaderStart(source, 'v1') >= 0) return null
-    const tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
+    const tokenAt = lastOpenerToken(source, FAMD_V2_TOKEN)
     if (tokenAt < 0) return null
     start = source.lastIndexOf('<!--', tokenAt)
     if (start < 0) throw new FamdCorruptError('truncated famd v2 header')
@@ -400,15 +464,7 @@ const locateV2 = (source) => {
 
 const v2CutIndex = (source) => {
   if (typeof source !== 'string' || !source.includes(FAMD_V2_TOKEN)) return -1
-  try {
-    const located = locateV2(source)
-    return located ? located.cut : -1
-  } catch {
-    const tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
-    const start = lastHeaderStart(source, 'v2') >= 0 ? lastHeaderStart(source, 'v2') : source.lastIndexOf('<!--', tokenAt)
-    if (start < 0) return tokenAt
-    return start > 0 && source[start - 1] === '\n' ? start - 1 : start
-  }
+  return payloadCutIndex(source, 'v2')
 }
 
 const readV2Payload = (source, options = {}) => {
@@ -472,4 +528,5 @@ export {
   packInk as packV2Ink,
   readV2Payload,
   v2CutIndex,
+  payloadCutIndex,
 }

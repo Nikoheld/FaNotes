@@ -1,0 +1,8 @@
+# Format
+
+The file starts with fanotes-famd:v2 in prose.
+<!-- fanotes-famd:v1 chars=5 -->
+Tail after the typed line.
+
+<!-- fanotes-famd:v2 chars=208 crc=6681713a -->
+{"schema":"fanotes-famd-v2","updatedAt":"2026-01-01T00:00:00.000Z","ink":null,"worksheets":[],"textFields":[{"id":"tf-a","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"box says fanotes-famd:v1"}]}

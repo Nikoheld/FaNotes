@@ -72,3 +72,55 @@ test('note link paths cannot start with a slash hidden behind whitespace', () =>
   assert.equal(link.sourcePath, 'etc/x.md')
   assert.equal(link.targetPath, 'a/b.md')
 })
+
+// Shared with the Android suite (FamdMarkerInTextTest reads the same files): user text that names the marker or
+// types a header-looking line is never cut, and a real trailing payload still is.
+const SHARED = path.join(__dirname, '..', '..', 'android', 'core', 'src', 'test', 'resources', 'famd', 'shared')
+const SHARED_BODY = '# Format\n\nThe file starts with fanotes-famd:v2 in prose.\n<!-- fanotes-famd:v1 chars=5 -->\nTail after the typed line.'
+
+for (const name of ['plain', 'v1', 'v2']) {
+  test(`shared fixture marker-in-text-${name}: nothing typed is lost`, () => {
+    const source = fs.readFileSync(path.join(SHARED, `marker-in-text-${name}.famd`), 'utf8')
+    assert.equal(famd.stripFamdPayload(source), SHARED_BODY)
+    const parsed = famd.parseFamd(source)
+    assert.equal(parsed.markdown, SHARED_BODY)
+    if (name === 'plain') {
+      assert.equal(parsed.payload, null)
+    } else {
+      assert.equal(parsed.payload.textFields[0].text, 'box says fanotes-famd:v1')
+      const saved = famd.rewriteFamdText(source, `${SHARED_BODY}\nmore`, STAMP)
+      assert.equal(famd.stripFamdPayload(saved), `${SHARED_BODY}\nmore`)
+      assert.equal(famd.parseFamd(saved).payload.textFields[0].text, 'box says fanotes-famd:v1')
+    }
+  })
+}
+
+test('typed marker text in a plain note survives every shape of the marker', () => {
+  for (const text of [
+    'a\nuses fanotes-famd:v2 as marker.\nTail',
+    'a\n<!-- see fanotes-famd:v2 -->\nTail',
+    'a\n<!-- fanotes-famd:v2 chars=5 crc=00000000 -->\nTail',
+    'a\n<!-- fanotes-famd:v1 chars=5 -->\nTail',
+    'a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\nTail',
+  ]) {
+    assert.equal(famd.stripFamdPayload(text), text, text)
+    assert.equal(famd.parseFamd(text).markdown, text, text)
+  }
+})
+
+test('a payload cut short is still removed from the note text', () => {
+  const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: [] }, 'v1')
+  assert.equal(famd.stripFamdPayload(good.slice(0, good.length - 20)), 'hello')
+  const v2 = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: [] }, 'v2')
+  assert.equal(famd.stripFamdPayload(v2.slice(0, v2.length - 20)), 'hello')
+  assert.equal(famd.stripFamdPayload(v2.slice(0, v2.indexOf('crc='))), 'hello')
+})
+
+test('a real payload with text appended by an outside tool still reads and strips', () => {
+  for (const encoding of ['v1', 'v2']) {
+    const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: ['w1'] }, encoding)
+    const appended = `${good}\nappended by a tool\n`
+    assert.equal(famd.stripFamdPayload(appended), 'hello')
+    assert.deepEqual(famd.parseFamd(appended).payload.worksheets, ['w1'])
+  }
+})

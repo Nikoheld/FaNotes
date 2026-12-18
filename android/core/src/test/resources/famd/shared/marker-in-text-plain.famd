@@ -1,0 +1,5 @@
+# Format
+
+The file starts with fanotes-famd:v2 in prose.
+<!-- fanotes-famd:v1 chars=5 -->
+Tail after the typed line.

@@ -38,7 +38,7 @@ internal val FAMD85_INDEX = IntArray(128) { -1 }.also { table ->
 }
 
 private val V2_HEADER_PATTERN =
-    Regex("""^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n""").toPattern()
+    Regex("""^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n""").toPattern()
 private const val V2_HEADER_MAX_CHARS = 1024
 
 fun crcHex(text: String): String {
@@ -56,20 +56,129 @@ fun famdEncodingForSave(existing: String?): String {
 
 fun isActiveV2(source: String): Boolean {
     if (source.isEmpty()) return false
-    val v2 = source.lastIndexOf(FAMD_V2_TOKEN)
-    val v1 = source.lastIndexOf("fanotes-famd:v1")
+    val (v1, v2) = markerRank(source, stringProbe(source))
     return v2 >= 0 && v2 > v1
 }
 
 fun v2CutIndex(source: String): Int {
     if (!source.contains(FAMD_V2_TOKEN)) return -1
-    return try {
-        locateV2(source)?.cut ?: -1
-    } catch (_: FamdCorruptException) {
-        val tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
-        val start = source.lastIndexOf("<!--", tokenAt)
-        if (start < 0) tokenAt else if (start > 0 && source[start - 1] == '\n') start - 1 else start
+    return payloadCutIndex(source, 2)
+}
+
+/** Where the trailing payload of [version] (1 or 2) starts (the newline before its header, if any), or -1. */
+internal fun payloadCutIndex(source: String, version: Int): Int {
+    val at = lastRealHeader(source, version, stringProbe(source))
+    return if (at > 0) at - 1 else at
+}
+
+private val HEADER_OPENERS = arrayOf(
+    Regex("""<!--\s*fanotes-famd:v1\b""").toPattern(),
+    Regex("""<!--\s*fanotes-famd:v2\b""").toPattern(),
+)
+private val HEADER_LINES = arrayOf(
+    Regex("""<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n""").toPattern(),
+    V2_HEADER_PATTERN,
+)
+private const val HEADER_LINE_MAX = 1024
+
+/**
+ * How [lastRealHeader] reads a file: [unitsEnd] is where `length` UTF-16 units of payload starting at `start` end, or
+ * null when the file ends first; [vouches] decides, for a payload that has text after it, whether it still is one.
+ */
+internal class HeaderProbe(
+    val unitsEnd: (start: Int, length: Int) -> Int?,
+    val vouches: (version: Int, start: Int, end: Int, crc: String?) -> Boolean,
+)
+
+internal fun stringProbe(source: String) = HeaderProbe(
+    unitsEnd = { start, length -> if (start.toLong() + length <= source.length) start + length else null },
+    vouches = { version, start, end, crc ->
+        val json = source.substring(start, end)
+        if (version == 2) crcHex(json).equals(crc, ignoreCase = true) else jsonHasSchema(json, FAMD_SCHEMA)
+    },
+)
+
+internal fun jsonHasSchema(json: String, schema: String): Boolean = try {
+    (parseJson(json) as? JsonValue.Obj)?.string("schema") == schema
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * Index of the `<!--` that opens the last real header of [version] (1 or 2), or -1. Real means the shape the writers
+ * emit: a header at a line start, then `chars` units of a JSON object, then only whitespace. A payload cut short
+ * still counts, so a damaged note is not shown as text. Prose that names the token, or a header line typed into the
+ * note, is user text. The payload JSON never holds a raw newline, so a header inside a text box is not one either.
+ */
+internal fun lastRealHeader(source: CharSequence, version: Int, probe: HeaderProbe): Int {
+    val opener = HEADER_OPENERS[version - 1]
+    val line = HEADER_LINES[version - 1]
+    var at = source.lastIndexOf("<!--")
+    while (at >= 0) {
+        if (at == 0 || source[at - 1] == '\n') {
+            val limit = minOf(source.length, at + HEADER_LINE_MAX)
+            if (opener.matcher(source).region(at, limit).lookingAt()) {
+                val matcher = line.matcher(source).region(at, limit)
+                val real = if (matcher.lookingAt()) {
+                    val length = matcher.group(1).toLongOrNull()
+                    val jsonStart = matcher.end()
+                    if (length == null || length < 2 || length > Int.MAX_VALUE || jsonStart >= source.length || source[jsonStart] != '{') {
+                        false
+                    } else {
+                        val end = probe.unitsEnd(jsonStart, length.toInt())
+                        when {
+                            end == null -> true
+                            blankFrom(source, end) -> source[end - 1] == '}'
+                            // Text after the payload: appended by an outside tool (the payload still checks out), or the
+                            // payload is damaged. The payload is one line, so a header followed by one line is damage.
+                            oneLineFrom(source, jsonStart) -> true
+                            else -> probe.vouches(version, jsonStart, end, if (version == 2) matcher.group(2) else null)
+                        }
+                    }
+                } else {
+                    // The file ends inside the header line.
+                    limit == source.length && (at until limit).none { source[it] == '\n' }
+                }
+                if (real) return at
+            }
+        }
+        if (at == 0) break
+        at = source.lastIndexOf("<!--", at - 1)
     }
+    return -1
+}
+
+private fun oneLineFrom(source: CharSequence, from: Int): Boolean {
+    var index = from
+    while (index < source.length && source[index] != '\n') index++
+    return blankFrom(source, index)
+}
+
+private fun blankFrom(source: CharSequence, from: Int): Boolean {
+    for (index in from until source.length) if (!source[index].isWhitespace()) return false
+    return true
+}
+
+/** The last `<!-- fanotes-famd:vN` opener that does not start its line (a damaged header), as the token index. */
+internal fun lastOpenerToken(source: CharSequence, token: String): Int {
+    var at = source.lastIndexOf(token)
+    while (at >= 0) {
+        var open = at
+        while (open > 0 && source[open - 1].isWhitespace()) open--
+        open -= 4
+        if (open > 0 && source.regionMatches(open, "<!--", 0, 4) && source[open - 1] != '\n') return at
+        if (at == 0) break
+        at = source.lastIndexOf(token, at - 1)
+    }
+    return -1
+}
+
+/** (v1, v2) marker positions: a real header wins; a damaged mid-line opener counts only when no header exists. */
+internal fun markerRank(source: CharSequence, probe: HeaderProbe): Pair<Int, Int> {
+    val v1 = lastRealHeader(source, 1, probe)
+    val v2 = lastRealHeader(source, 2, probe)
+    if (v1 >= 0 || v2 >= 0) return v1 to v2
+    return lastOpenerToken(source, "fanotes-famd:v1") to lastOpenerToken(source, FAMD_V2_TOKEN)
 }
 
 fun readV2Payload(
@@ -133,10 +242,16 @@ internal fun v2StoredPayload(payload: JsonValue.Obj): JsonValue.Obj {
 private data class LocatedV2(val cut: Int, val jsonStart: Int, val length: Int, val crc: String)
 
 private fun locateV2(source: String): LocatedV2? {
-    val tokenAt = source.lastIndexOf(FAMD_V2_TOKEN)
-    if (tokenAt < 0) return null
-    val start = source.lastIndexOf("<!--", tokenAt)
-    if (start < 0) throw FamdCorruptException("truncated famd v2 header")
+    val probe = stringProbe(source)
+    var start = lastRealHeader(source, 2, probe)
+    if (start < 0) {
+        // A real v1 header means a v1 note; a token elsewhere is plain text.
+        if (lastRealHeader(source, 1, probe) >= 0) return null
+        val tokenAt = lastOpenerToken(source, FAMD_V2_TOKEN)
+        if (tokenAt < 0) return null
+        start = source.lastIndexOf("<!--", tokenAt)
+        if (start < 0) throw FamdCorruptException("truncated famd v2 header")
+    }
     // Only the header line is matched. Copying the rest of the file (up to 32 Mi chars of payload) for it cost a
     // second copy of the whole note on every parse.
     val matcher = V2_HEADER_PATTERN.matcher(source)

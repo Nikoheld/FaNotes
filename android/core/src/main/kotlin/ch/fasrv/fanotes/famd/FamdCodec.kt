@@ -20,7 +20,7 @@ import ch.fasrv.fanotes.json.stringify
 const val FAMD_SCHEMA = "fanotes-famd-v1"
 const val FAMD_EXTENSION = ".famd"
 private val PAPER_STYLES = setOf("blank", "dots", "squares", "grid", "lines", "millimeter")
-private val HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n""")
+private val HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n""")
 private val WORKSHEET_MARKER = Regex("""<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private val INK_MARKER = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private const val MAX_JSON_CHARS = MAX_FAMD_PAYLOAD_CHARS
@@ -71,10 +71,9 @@ fun safeWorksheetSource(id: String, relative: String?): String? {
 /** Removes one worksheet marker and collapses the blank lines it left behind. */
 fun detachWorksheet(content: String, id: String): String {
     if (!WORKSHEET_ID.matches(id)) return content
+    // Only the marker goes: blank lines elsewhere stay as written (the desktop `detachWorksheet` does the same).
     return Regex("""(?:\r?\n)*<!--\s*fanotes-worksheet:$id\s*-->\s*""")
-        .replace(content, "\n")
-        .replace(Regex("""\n{3,}"""), "\n\n")
-        .replace(Regex("""^\n+"""), "")
+        .replace(content) { if (it.range.first == 0) "" else "\n" }
 }
 
 /**
@@ -127,10 +126,7 @@ fun attachNoteInk(content: String, id: String): String {
 fun stripFamdPayload(source: String): String {
     if (source.isEmpty()) return ""
     var text = source
-    val match = HEADER.findAll(text).lastOrNull()
-    var cut = match?.range?.first ?: -1
-    val v2Cut = v2CutIndex(text)
-    if (v2Cut >= 0 && v2Cut > cut) cut = v2Cut
+    val cut = if (text.contains("fanotes-famd:")) maxOf(payloadCutIndex(text, 1), payloadCutIndex(text, 2)) else -1
     if (cut >= 0) text = text.substring(0, cut)
     return finishFamdStrip(text)
 }

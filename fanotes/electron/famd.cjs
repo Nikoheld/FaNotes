@@ -340,10 +340,7 @@ function parsePageStats(value) {
 function stripFamdPayload(source) {
   if (typeof source !== 'string' || !source) return ''
   let text = source
-  const match = [...text.matchAll(new RegExp(FAMD_HEADER.source, 'gu'))].at(-1)
-  const v2Cut = v2codec.v2CutIndex(text)
-  let cut = match && match.index !== undefined ? match.index : -1
-  if (v2Cut >= 0 && v2Cut > cut) cut = v2Cut
+  const cut = Math.max(v2codec.payloadCutIndex(text, 'v1'), v2codec.payloadCutIndex(text, 'v2'))
   if (cut >= 0) text = text.slice(0, cut)
   text = text.replace(/\s+$/u, '')
   if (isFamdSidecarJson(text)) return ''

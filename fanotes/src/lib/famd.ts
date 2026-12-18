@@ -17,7 +17,7 @@ import {
   famdEncodingForSave,
   isActiveV2,
   readV2Payload,
-  v2CutIndex,
+  payloadCutIndex,
 } from '../../electron/famdV2.mjs'
 
 export { famdEncodingForSave, FamdTooLargeError }
@@ -90,11 +90,8 @@ const isFamdSidecarJson = (value: string) => {
 export const stripFamdPayload = (source: string) => {
   if (typeof source !== 'string' || !source) return ''
   let text = source
-  // A plain note (the usual case, and a 5 MB one costs ~10 ms per regex pass) has neither marker.
-  const match = text.includes(V1_MARKER_TEXT) ? [...text.matchAll(new RegExp(FAMD_HEADER.source, 'gu'))].at(-1) : undefined
-  const v2Cut = v2CutIndex(text)
-  let cut = match && match.index !== undefined ? match.index : -1
-  if (v2Cut >= 0 && v2Cut > cut) cut = v2Cut
+  // A plain note (the usual case) has neither marker. Only a real trailing payload cuts; user text never does.
+  const cut = text.includes('fanotes-famd:') ? Math.max(payloadCutIndex(text, 'v1'), payloadCutIndex(text, 'v2')) : -1
   if (cut >= 0) text = text.slice(0, cut)
   text = text.trimEnd()
   if (isFamdSidecarJson(text)) return ''
