@@ -102,6 +102,22 @@ await check('items: the same box edited differently, or deleted here and edited 
   const note = make({ annotations: [callout('an-a', 1)] })
   assert.equal(mergeNote(note, make({ annotations: [{ ...callout('an-a', 1), text: 'x' }] }), make({ annotations: [{ ...callout('an-a', 1), text: 'y' }] })), null)
 })
+await check('items: the same box changed in different parts on both sides merges part by part (no copy)', () => {
+  const make = (extra) => famd('# Heft\n', [stroke('s1')], extra)
+  const base = make({ textFields: [tf('tf-aaaaaa', 'a')] })
+  const moved = make({ textFields: [tf('tf-aaaaaa', 'a', { y: 0.8, updatedAt: 1_700_000_000_100 })] })
+  const typed = make({ textFields: [tf('tf-aaaaaa', 'a, getippt', { updatedAt: 1_700_000_000_300 })] })
+  for (const [local, remote] of [[moved, typed], [typed, moved]]) {
+    const payload = payloadOf(mergeNote(base, local, remote))
+    assert.deepEqual(payload.textFields.map((box) => [box.text, box.y]), [['a, getippt', 0.8]], 'the move and the typing both survive')
+  }
+  const styled = make({ textFields: [tf('tf-aaaaaa', 'a', { bold: true, color: '#ff0000', updatedAt: 1_700_000_000_200 })] })
+  const merged = payloadOf(mergeNote(base, styled, typed)).textFields[0]
+  assert.deepEqual([merged.text, merged.bold, merged.color], ['a, getippt', true, '#ff0000'])
+  // The same part changed differently on both sides stays a conflict.
+  const movedElsewhere = make({ textFields: [tf('tf-aaaaaa', 'a', { y: 0.3, updatedAt: 1_700_000_000_400 })] })
+  assert.equal(mergeNote(base, moved, movedElsewhere), null)
+})
 await check('items: only the edit time differs on both sides: the later stamp is kept, no refusal', () => {
   const make = (extra) => famd('# Heft\n', [stroke('s1')], extra)
   const base = make({ textFields: [tf('tf-aaaaaa', 'a')] })
@@ -206,6 +222,19 @@ await check('engine: the same box edited on two devices still keeps both notes',
   await b.sync()
   await a.sync()
   assert.equal(b.copies().length, 1, 'a real clash of one box is kept as a copy')
+})
+await check('engine: a move on one device and typing on the other in the same box merge without a copy', async () => {
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  a.put('Heft.famd', famd('# Heft\n', [stroke('s1')], { textFields: [tf('tf-aaaaaa', 'a')] }))
+  await a.sync()
+  await b.sync()
+  a.put('Heft.famd', famd('# Heft\n', [stroke('s1')], { textFields: [tf('tf-aaaaaa', 'a', { y: 0.8, updatedAt: 1_700_000_000_500 })] }))
+  b.put('Heft.famd', famd('# Heft\n', [stroke('s1')], { textFields: [tf('tf-aaaaaa', 'a, getippt', { updatedAt: 1_700_000_000_600 })] }))
+  await a.sync()
+  await b.sync()
+  await a.sync()
+  assert.equal(a.copies().length + b.copies().length, 0, 'no conflict copy')
+  for (const device of [a, b]) assert.deepEqual(payloadOf(device.text('Heft.famd')).textFields.map((box) => [box.text, box.y]), [['a, getippt', 0.8]], device.name)
 })
 
 console.log(`check-sync-item-merge: ok (${passed} checks)`)

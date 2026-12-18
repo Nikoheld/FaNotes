@@ -107,6 +107,18 @@ export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
   return out
 }
 
+/**
+ * The sync AutoMerge of one box both devices changed since `base`: like combineNoteTextFields, but only when no part
+ * was changed on both sides to different values (a move here and typing there both survive). A real same-part
+ * conflict returns null, so the caller keeps both versions (the conflict copy). Nothing is guessed.
+ */
+export const mergeNoteTextFieldParts = (base, local, remote) => {
+  for (const part of NOTE_TEXT_FIELD_PARTS) {
+    if (!part.same(local, base) && !part.same(remote, base) && !part.same(local, remote)) return null
+  }
+  return combineNoteTextFields(base, local, remote)
+}
+
 export const noteTextFieldsEqual = (left, right) => (
   left.length === right.length
   && left.every((box, index) => (
