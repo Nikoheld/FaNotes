@@ -186,7 +186,8 @@ const layerUses = app.match(/<SnowLayer\b/g) ?? []
 const guarded = app.match(/snowLayerActive\(theme\) \? <SnowLayer\b/g) ?? []
 assert.ok(layerUses.length >= 1)
 assert.equal(layerUses.length, guarded.length)
-assert.equal(app.includes("snow: ['#eef5fc', '#dfecf8', '#e1edf8', '#fafdff']"), true)
+// The per-theme window colours live in appTheme.ts (they moved out of App.tsx).
+assert.equal(read('src/lib/appTheme.ts').includes("snow: ['#eef5fc', '#dfecf8', '#e1edf8', '#fafdff']"), true)
 
 console.log(`appearance page has ${appearanceRows} setting rows`)
 console.log('snow-theme ok')

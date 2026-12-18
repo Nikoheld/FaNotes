@@ -86,7 +86,7 @@ try {
   const app = read('src/App.tsx')
   const browser = read('src/lib/aiProviderBrowser.ts')
   const studio = read('src/lib/lmStudioBrowser.ts')
-  const main = read('electron/main.cjs')
+  const lmStudio = read('electron/lm-studio.cjs')
   const view = read('src/components/PdfNoteView.tsx')
   // The highlighter now lives in the AI actions ("important"); the PDF flow still sends the PDF page prompt and reads verbatim quotes.
   assert.match(read('src/lib/aiActions/actions.ts'), /id: 'important'[\s\S]*?sources: \['note', 'pdf'\]/)
@@ -100,10 +100,10 @@ try {
   assert.match(browser, /marking \? PDF_IMPORTANT_SYSTEM/)
   assert.match(studio, /marking \? request\.markdown : promptFor\(request\)/)
   assert.match(studio, /marking \? PDF_IMPORTANT_SYSTEM/)
-  assert.match(read('electron/ai-provider.cjs'), /const prompt = marking \? request\.markdown : buildPrompt\(request\)/)
+  assert.match(read('electron/ai-provider.cjs'), /(?:const|let) prompt = marking \? request\.markdown : buildPrompt\(request\)/)
   assert.match(read('electron/ai-provider.cjs'), /const systemPrompt = marking \? PDF_IMPORTANT_SYSTEM : SYSTEM_PROMPT/)
-  assert.match(main, /const prompt = marking \? request\.markdown : lmStudioPrompt\(request\)/)
-  assert.match(main, /marking \? aiProviderModule\.PDF_IMPORTANT_SYSTEM/)
+  assert.match(lmStudio, /const prompt = marking \? request\.markdown : lmStudioPrompt\(request\)/)
+  assert.match(lmStudio, /marking \? aiProviderModule\.PDF_IMPORTANT_SYSTEM/)
   assert.match(view, /spanRangesForQuotes/)
   // A mark inside one long run covers only the selected words of that run.
   assert.deepEqual([...painted.spanRangesForQuotes(['The quick brown fox'], ['quick brown'])], [[0, { from: 4, to: 15 }]])
