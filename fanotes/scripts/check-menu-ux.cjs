@@ -52,7 +52,7 @@ const preservedSettings = [
   'Stiftfarbe', 'Stiftbreite', 'Druckempfindlichkeit', 'Strichglättung',
   'Durchkritzel-Empfindlichkeit', 'Erkennungsmodus', 'Textsprache',
   'Lokales Kontextlernen', 'Unsichtbarer Suchindex', 'Zeichnung nach Einfügen behalten',
-  'Automatisch speichern', 'Standardordner', 'Tagesnotizen', 'Datumsformat',
+  'Automatisch speichern', 'Standardordner', 'Datumsformat',
   'Automatisch nach Updates suchen', 'Updates automatisch herunterladen',
   'Automatisch installieren', 'Bewegung reduzieren', 'Seitenleiste',
   'Informationsleiste',

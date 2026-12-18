@@ -75,8 +75,6 @@ private val CHROME_PATTERNS: List<ChromePattern> = listOf(
     p("{n} von {m} ausgewählt", "{n} of {m} selected"),
     p("{n} Notizen aktualisiert, {m} schon aktuell, {k} übersprungen.", "{n} notes updated, {m} already up to date, {k} skipped."),
     p("{t} · Notiz", "{t} · Note"),
-    p("Tagesnotiz {t} ist bereit.", "Daily note {t} is ready."),
-    p("Tagesnotiz {t} geöffnet.", "Daily note {t} opened."),
     p("PDF „{t}“ ist jetzt eine Notiz.", "PDF “{t}” is now a note."),
     p("Fällig heute um {t}", "Due today at {t}"),
     p("Beginnt um {t}", "Starts at {t}"),

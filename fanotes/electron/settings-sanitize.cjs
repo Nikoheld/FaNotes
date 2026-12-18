@@ -70,7 +70,6 @@ const SETTINGS_SCHEMA = Object.freeze({
   toolbarPosition: { type: 'enum', values: ['top', 'side'] },
   showOutline: { type: 'boolean' },
   defaultFolder: { type: 'relative', max: 480 },
-  dailyNotesFolder: { type: 'relative', max: 480 },
   dateFormat: { type: 'string', max: 80 },
   paperStyle: { type: 'enum', values: ['blank', 'dots', 'squares', 'grid', 'lines', 'millimeter'] },
   paperSquareMm: { type: 'number', min: 0, max: 20 },
