@@ -643,6 +643,52 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun switchingTheSplitNoteGoesOnAfterTheOldOnesSaveMadeAConflictCopy() {
+        // The old split's save hit a newer file on disk; the reload that followed cancelled the switch to the new note.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        write("C.md", "# C\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split B") { model.splitMarkdown.value.startsWith("# B") }
+        val gated = gate()
+        gated.holdRead = "C.md"
+        model.loadSplit("C.md")
+        awaitHeld(gated)
+        // Typed into B while C is read; B changed on disk meanwhile.
+        model.updateSplitMarkdown("# B\n\nmine\n")
+        write("B.md", "# B\n\nsynced\n")
+        gated.holdRead = null
+        gated.release.countDown()
+        awaitReleased(gated)
+        settle("conflict copy") { graph.defaultRoot.listFiles().orEmpty().any { it.name.contains("Konflikt") } }
+        settle("split C") { model.splitPath.value == "C.md" && model.splitMarkdown.value.startsWith("# C") }
+        assertEquals("# B\n\nsynced\n", file("B.md").readText())
+        assertTrue(graph.defaultRoot.listFiles().orEmpty().first { it.name.contains("Konflikt") }.readText().contains("mine"))
+    }
+
+    @Test
+    fun undoingASectionEditPutsTheMovedPictureBackAndRedoMovesItAgain() {
+        // The ink step of the section edit was undone, but the picture it had pushed down stayed where the edit put it.
+        write("A.md", ch.fasrv.fanotes.famd.attachWorksheet("# A\n", "sheet1"))
+        write(".fanotes/worksheets/sheet1.json", """{"kind":"image","sourceRelativePath":"missing.png","title":"Sheet","aspect":0.5,"placement":{"x":0.1,"y":0.5,"width":0.4}}""")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        fun stored(): Double = (ch.fasrv.fanotes.json.parseJson(file(".fanotes/worksheets/sheet1.json").readText()) as ch.fasrv.fanotes.json.JsonValue.Obj).obj("placement")!!.double("y")!!
+        // The sheet's image file is not decoded under this test's graphics: the slice the backdrop would hold is set directly.
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.1, 0.5, 0.4), storedAspect = 0.5))
+        assertEquals(0.5, stored(), 1e-9)
+        model.insertSection(0.2)
+        settle("picture pushed down") { stored() > 0.5 + 1e-6 }
+        val moved = stored()
+        model.undo()
+        settle("picture back") { kotlin.math.abs(stored() - 0.5) < 1e-9 }
+        model.redo()
+        settle("picture pushed again") { kotlin.math.abs(stored() - moved) < 1e-9 }
+    }
+
+    @Test
     fun aRestoredSplitLoadsItsNote() {
         // A-14: the restored split named its note before reading it, and the read was then skipped.
         write("A.md", "# A\n")
