@@ -1,0 +1,395 @@
+// The importer for old-format notes with sync (docs/FANOTE_FORMAT.md 11.6): real vaults on disk (electron/sync.cjs), the
+// real sync server module (temp data, 127.0.0.1), the importer's IPC and its renderer side (src/lib/fanote/importClient.ts),
+// and the conversion controller that calls it. Two devices with the same loose notes, in every order of import and
+// sync, end with one archive per note and no conflict copy when nobody edited anything; an edit made offline survives;
+// an account that is not ready, or whose state is unknown, is left untouched; shares stay; a killed run is finished.
+// Synthetic data only. Run: node scripts/check-fanote-import-two-devices.mjs
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+
+const require = createRequire(import.meta.url)
+const appRoot = fileURLToPath(new URL('..', import.meta.url))
+const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
+const convert = require('../electron/fanote-convert.cjs')
+const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
+
+globalThis.window = Object.assign(Object.create(null), {
+  setTimeout: (...args) => setTimeout(...args),
+  clearTimeout: (...args) => clearTimeout(...args),
+  addEventListener: () => undefined,
+  removeEventListener: () => undefined,
+  fanotes: { platform: 'test' },
+  location: { origin: 'http://127.0.0.1' },
+})
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanotes-import-two-'))
+process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
+process.env.FANOTES_FANOTE_MIGRATION = '1'
+const originalLog = console.log
+console.log = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"time"')) return; originalLog(...args) }
+let handleSyncRequest = null
+const httpServer = createHttpServer(async (request, response) => {
+  if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
+  response.writeHead(404)
+  response.end()
+})
+await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
+const ORIGIN = `http://127.0.0.1:${httpServer.address().port}`
+process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+;({ handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs'))
+const nodeFetch = globalThis.fetch
+globalThis.fetch = (input, init = {}) => {
+  const headers = new Headers(init.headers)
+  if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
+  return nodeFetch(input, { ...init, headers })
+}
+const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
+const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { FanoteMigrationController } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
+const { OldNotesImporter, oldNotesMayBeImported } = await vite.ssrLoadModule('/src/lib/fanote/importClient.ts')
+const { parseConflictCopyPath } = await vite.ssrLoadModule('/src/lib/sync/conflicts.ts')
+const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
+
+const PASSWORD = 'korrektes pferd batterie'
+const T0 = Date.parse('2026-03-01T10:00:00.000Z')
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const put = (root, relative, content, ageDays = 3) => {
+  const target = path.join(root, ...relative.split('/'))
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, content)
+  const when = new Date(T0 - ageDays * 86_400_000)
+  fs.utimesSync(target, when, when)
+}
+const has = (root, relative) => fs.existsSync(path.join(root, ...relative.split('/')))
+const walk = (root, dir = '') => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+  const relative = dir ? `${dir}/${entry.name}` : entry.name
+  return entry.isDirectory() ? walk(root, relative) : [relative]
+})
+const notes = (root) => walk(root).filter((file) => !file.split('/').some((part) => part.startsWith('.'))).sort()
+const bytesOf = (root) => Object.fromEntries(notes(root).map((file) => [file, sha(fs.readFileSync(path.join(root, file)))]))
+const openArchive = (root, file) => core.openFanote(fs.readFileSync(path.join(root, file)))
+
+const createDevice = (name, { sharedRoots = async () => [], flag = true } = {}) => {
+  const root = path.join(temporary, `vault-${name}`)
+  const userData = path.join(temporary, `userdata-${name}`)
+  fs.mkdirSync(root, { recursive: true })
+  fs.mkdirSync(userData, { recursive: true })
+  const host = createSyncHost({ vaultRoot: async () => root, userDataDirectory: userData, safeStorage: { isEncryptionAvailable: () => false }, trashItem: async (target) => { fs.rmSync(target, { recursive: true, force: true }) } })
+  const engine = new SyncEngine(new SyncApi(ORIGIN))
+  const settings = { vaultSync: true }
+  engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, vaultSync: () => settings.vaultSync, setVaultSync: (value) => { settings.vaultSync = value }, mergeBases: true, appVersion: () => '2026.12.1' })
+  const handlers = new Map()
+  const handle = (channel, handler) => handlers.set(channel, handler)
+  const call = (channel, ...args) => handlers.get(channel)(null, ...args)
+  const converter = convert.registerFanoteConversionIpc({ handle, host: {
+    vaultRoot: async () => root, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
+    // As in main.cjs: what the sync's own state on disk says, whatever the renderer believes.
+    knownSyncPaths: (vault) => knownSyncPaths(userData, vault),
+  } })
+  registerFanoteImportIpc({ handle, host: converter.host })
+  const C = convert.CONVERT_CHANNELS
+  const convertIpc = {
+    status: () => call(C.status), batch: (options) => call(C.batch, options), stragglers: (options) => call(C.stragglers, options), preflight: (options) => call(C.preflight, options),
+    removed: (paths) => call(C.removed, paths), revert: (id, options) => call(C.revert, id, options), archives: () => call(C.archives), setNewNotePolicy: (policy) => call(C.policy, policy),
+    backups: () => call(C.backups), deleteBackup: (id) => call(C.deleteBackup, id), exportLegacy: async () => ({ canceled: true }),
+  }
+  const runs = []
+  const ipc = {
+    pending: (options) => call(IMPORT_CHANNELS.pending, options),
+    run: async (options) => { const answer = await call(IMPORT_CHANNELS.run, options); runs.push(answer); return answer },
+    removed: (paths) => call(IMPORT_CHANNELS.removed, paths),
+  }
+  const notices = []
+  const importer = new OldNotesImporter()
+  importer.attach(ipc, engine, { sharedRoots, onImported: (result) => notices.push(result), busyAgainMs: 60_000 })
+  const controller = new FanoteMigrationController()
+  controller.attach(convertIpc, engine, flag, { sharedRoots, importer, busyWaitMs: 10, recheckMs: 60_000, stragglerDelayMs: 20 })
+  return { name, root, engine, settings, ipc, importer, controller, notices, runs }
+}
+const syncOk = async (device, label) => {
+  await device.engine.syncNow('manual')
+  const state = device.engine.getState()
+  assert.equal(state.status, 'idle', `${label}: ${state.error}`)
+  assert.deepEqual(state.failed, [], `${label}: nothing failed`)
+}
+let accounts = 0
+/** Two signed-in devices of one account; `converted`: its conversion (of an empty vault) finished, nothing is gated. */
+const pair = async (label, { converted = true, options = {} } = {}) => {
+  const A = createDevice(`${label}-Laptop`, options)
+  const B = createDevice(`${label}-Tablet`, options)
+  const email = `import-${accounts += 1}@example.com`
+  await A.engine.start()
+  await A.engine.register(email, PASSWORD)
+  A.engine.vaultSyncChanged()
+  await B.engine.start()
+  await B.engine.login(email, PASSWORD)
+  B.engine.vaultSyncChanged()
+  await syncOk(A, `${label}: A starts`)
+  await syncOk(B, `${label}: B starts`)
+  if (converted) {
+    await A.controller.start()
+    assert.equal((await B.engine.fanoteFormatState()).state, 'converted', A.controller.getState().message)
+    await syncOk(B, `${label}: B sees it`)
+  }
+  return { A, B }
+}
+const PDF = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(4000, 3), Buffer.from('\n%%EOF\n')])
+const LOOSE = {
+  'Bio/Zelle.md': '# Zelle\n\nMembran und Kern.\n', 'Bio/Zelle.famd': '---\nfanotes: 1\n---\n# Zelle\n\nMembran und Kern.\n',
+  'Mathe.md': '# Mathe\n\nPythagoras\n', 'Mathe.pdf': PDF, 'Fach/Skript.pdf': PDF, 'Roman.story/story.json': '{"title":"Roman"}', 'Roman.story/scenes/1.md': 'Es war einmal\n', 'Hausaufgaben.md': '- [ ] Blatt 3\n',
+}
+const ARCHIVES = ['Bio/Zelle.fanote', 'Fach/Skript.fanote', 'Hausaufgaben.fanote', 'Mathe (PDF).fanote', 'Mathe.fanote', 'Roman.fanote']
+const loose = (device, files = LOOSE) => { for (const [file, content] of Object.entries(files)) put(device.root, file, content) }
+const settle = async (A, B, label) => { for (let round = 0; round < 3; round += 1) { await syncOk(A, `${label}: A ${round}`); await syncOk(B, `${label}: B ${round}`) } }
+const runImport = async (device, label) => { const outcome = await device.importer.run(); assert.equal(outcome.waiting, null, label); assert.deepEqual(outcome.left, [], label); return outcome }
+/** Every byte of the old files is in an archive or a backup of one of the devices. */
+const assertAllKept = async (devices, contents, label) => {
+  const held = new Set()
+  for (const { root } of devices) for (const file of walk(root)) {
+    held.add(sha(fs.readFileSync(path.join(root, file))))
+    if (file.endsWith('.fanote')) for (const bytes of (await (await openArchive(root, file)).readAll()).values()) held.add(sha(bytes))
+  }
+  for (const content of contents) assert.ok(held.has(sha(content)), `${label}: a version is lost: ${String(content).slice(0, 40)}`)
+}
+const assertSame = async (A, B, names, label) => {
+  assert.deepEqual(notes(A.root), names, `${label}: one archive per note on A`)
+  assert.deepEqual(bytesOf(B.root), bytesOf(A.root), `${label}: the same on B`)
+  await assertAllKept([A, B], Object.values(LOOSE), label)
+  // Nothing left to do or to say on either device, and nothing new comes of asking.
+  for (const device of [A, B]) {
+    const notices = device.notices.length
+    assert.equal((await device.importer.run()).imported, 0, label)
+    assert.equal(device.notices.length, notices, label)
+  }
+  await settle(A, B, label)
+  assert.deepEqual([notes(A.root), notes(B.root)], [names, names], `${label}: it stays so`)
+}
+
+const results = []
+const test = async (name, body) => {
+  const started = Date.now()
+  try { await body(); results.push(['PASS', `${name} (${Date.now() - started} ms)`]) } catch (error) { results.push(['FAIL', name, error]) }
+}
+
+await test('A imports and syncs first, then B (its loose copies are old copies of archived notes)', async () => {
+  const { A, B } = await pair('a-first')
+  loose(A); loose(B)
+  assert.equal((await runImport(A, 'A')).imported, 6)
+  await syncOk(A, 'A uploads')
+  await runImport(B, 'B')
+  await settle(A, B, 'a-first')
+  await assertSame(A, B, ARCHIVES, 'a-first')
+  assert.equal(A.notices.length, 1, 'one notice on A')
+  assert.equal(A.notices[0].imported, 6)
+  assert.match(A.notices[0].backup, /^\.fanotes\/legacy-backup\//u)
+  assert.equal(B.notices.length, 0, 'B had nothing new to say')
+})
+
+await test('B imports and syncs first, then A', async () => {
+  const { A, B } = await pair('b-first')
+  loose(A); loose(B)
+  await runImport(B, 'B')
+  await syncOk(B, 'B uploads')
+  await runImport(A, 'A')
+  await settle(A, B, 'b-first')
+  await assertSame(A, B, ARCHIVES, 'b-first')
+})
+
+/** The importer brings the sync up to date first. These two leave that out: both imported before either heard of it. */
+const importUnsynced = async (device) => {
+  const answer = await device.ipc.run({ exclude: [], synced: true })
+  assert.deepEqual(answer.left, [])
+  for (const file of answer.removedPaths) device.engine.markDeleted(file)
+  return answer
+}
+for (const uploaded of [false, true]) {
+  await test(`both import before any sync (${uploaded ? 'the loose notes were on the server' : 'nothing was uploaded yet'}), then sync in either order`, async () => {
+    for (const order of ['AB', 'BA']) {
+      const label = `both-${uploaded ? 'up' : 'new'}-${order}`
+      const { A, B } = await pair(label)
+      loose(A)
+      if (uploaded) { await syncOk(A, 'A uploads the loose notes'); await syncOk(B, 'B pulls them'); for (const file of Object.keys(LOOSE)) assert.ok(has(B.root, file)) } else loose(B)
+      await importUnsynced(A)
+      await importUnsynced(B)
+      assert.deepEqual(notes(A.root), ARCHIVES)
+      assert.deepEqual(notes(B.root), ARCHIVES)
+      const [first, second] = order === 'AB' ? [A, B] : [B, A]
+      await settle(first, second, label)
+      await assertSame(A, B, ARCHIVES, label)
+    }
+  })
+}
+
+await test('both at the same moment, with their syncs', async () => {
+  const { A, B } = await pair('same-moment')
+  loose(A)
+  await syncOk(A, 'A uploads'); await syncOk(B, 'B pulls')
+  await Promise.all([A.importer.run(), B.importer.run()])
+  await settle(A, B, 'same-moment')
+  await runImport(A, 'A again'); await runImport(B, 'B again')
+  await settle(A, B, 'same-moment')
+  await assertSame(A, B, ARCHIVES, 'same-moment')
+})
+
+await test('B was offline and edited an old file: A\'s archive stays, the edit is an archive of its own on both, named alike', async () => {
+  for (const first of ['import', 'sync']) {
+    const { A, B } = await pair(`offline-${first}`)
+    loose(A)
+    await syncOk(A, 'A uploads'); await syncOk(B, 'B pulls')
+    await runImport(A, 'A'); await syncOk(A, 'A uploads the archives')
+    const edited = '# Mathe\n\nPythagoras und Thales\n'
+    put(B.root, 'Mathe.md', edited, 1)
+    if (first === 'import') await importUnsynced(B)
+    else await syncOk(B, 'B comes back')
+    await settle(A, B, `offline-${first}`)
+    for (const device of [A, B]) await device.importer.run()
+    await settle(A, B, `offline-${first}`)
+    assert.deepEqual(bytesOf(B.root), bytesOf(A.root), `offline-${first}: the same on both`)
+    const names = notes(A.root)
+    const extra = names.filter((file) => !ARCHIVES.includes(file))
+    assert.equal(names.length, ARCHIVES.length + 1, names.join(', '))
+    assert.match(extra[0], first === 'sync' ? /^Mathe \(Konflikt alte Datei [0-9a-f]{8} \d{4}-\d{2}-\d{2} \d{2}-\d{2}\)\.fanote$/u : /^Mathe \(Konflikt .+\)\.fanote$/u)
+    assert.equal(parseConflictCopyPath(extra[0])?.originalPath, 'Mathe.fanote', 'the conflicts page knows the name')
+    const texts = await Promise.all(['Mathe.fanote', extra[0]].map(async (file) => (await openArchive(A.root, file)).readText('note.md')))
+    assert.deepEqual(texts.sort(), [LOOSE['Mathe.md'], edited].sort())
+    await assertAllKept([A, B], [...Object.values(LOOSE), edited], `offline-${first}`)
+  }
+})
+
+await test('B has edits that were never uploaded and an archive of the same note arrives: nothing is overwritten', async () => {
+  const { A, B } = await pair('both-edit')
+  loose(A, { 'Mathe.md': LOOSE['Mathe.md'] }); loose(B, { 'Mathe.md': 'auf B ganz anders\n' })
+  await runImport(A, 'A'); await syncOk(A, 'A uploads')
+  await runImport(B, 'B')
+  await settle(A, B, 'both-edit')
+  assert.equal(notes(A.root).length, 2)
+  assert.deepEqual(bytesOf(B.root), bytesOf(A.root))
+  await assertAllKept([A, B], [LOOSE['Mathe.md'], 'auf B ganz anders\n'], 'both-edit')
+})
+
+await test('a synced account that is not ready stays untouched, byte for byte, also signed out or with sync off', async () => {
+  const { A, B } = await pair('unready', { converted: false })
+  loose(A)
+  await syncOk(A, 'A uploads'); await syncOk(B, 'B pulls')
+  const before = bytesOf(A.root)
+  const untouched = (label) => {
+    assert.deepEqual(bytesOf(A.root), before, label)
+    assert.ok(!has(A.root, '.fanotes/legacy-backup') && !has(A.root, '.fanotes/fanote-migration.json'), label)
+    assert.deepEqual([A.runs, A.notices], [[], []], label)
+  }
+  for (const state of ['none', 'pending', 'claimed', 'reverting']) {
+    const ask = A.engine.fanoteFormatState
+    A.engine.fanoteFormatState = async () => ({ ...(await ask.call(A.engine)), state })
+    assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: false, reason: 'account-not-ready' })
+    assert.equal((await A.importer.run()).waiting, 'not-allowed')
+    assert.equal((await A.importer.run(true)).waiting, 'not-allowed', 'also when the user asks')
+    untouched(state)
+    A.engine.fanoteFormatState = async () => { throw new Error('offline') }
+    assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: false, reason: 'unknown' })
+    assert.equal((await A.importer.run()).waiting, 'not-allowed')
+    A.engine.fanoteFormatState = ask
+  }
+  A.settings.vaultSync = false
+  A.engine.vaultSyncChanged()
+  assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: false, reason: 'signed-out' })
+  assert.equal((await A.importer.run()).waiting, 'not-allowed')
+  untouched('sync off')
+  await A.engine.logout()
+  assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: false, reason: 'signed-out' })
+  assert.equal((await A.importer.run()).waiting, 'not-allowed')
+  untouched('signed out')
+  // Main looks for itself: a caller that takes the vault for one without sync is refused.
+  assert.equal((await A.ipc.run({ exclude: [], synced: false })).error.code, 'sync-history')
+  assert.deepEqual(bytesOf(A.root), before)
+})
+
+await test('the account changes back while a vault is imported: the next batch does not run', async () => {
+  const { A } = await pair('turns')
+  loose(A)
+  const ask = A.engine.fanoteFormatState
+  let calls = 0
+  A.engine.fanoteFormatState = async () => { calls += 1; const view = await ask.call(A.engine); return calls === 1 ? view : { ...view, state: 'reverting' } }
+  assert.equal((await A.importer.run()).waiting, 'not-allowed')
+  assert.deepEqual(A.runs, [])
+  for (const file of Object.keys(LOOSE)) assert.ok(has(A.root, file))
+})
+
+await test('a vault without an account: imported by the app start through the conversion controller, shown as finished', async () => {
+  const A = createDevice('alone')
+  await A.engine.start()
+  loose(A)
+  assert.deepEqual(await oldNotesMayBeImported(A.engine), { allowed: true, synced: false })
+  await A.controller.start()
+  assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
+  assert.deepEqual(notes(A.root), ARCHIVES)
+  assert.equal(A.notices.length, 1)
+  // A file dropped into the vault.
+  put(A.root, 'Neu.pdf', PDF)
+  A.controller.noteApplied({ written: ['Neu.pdf'] })
+  for (let i = 0; i < 400 && has(A.root, 'Neu.pdf'); i += 1) await new Promise((resolve) => { setTimeout(resolve, 25) })
+  assert.ok(has(A.root, 'Neu.fanote') && !has(A.root, 'Neu.pdf'))
+  const off = createDevice('flag-off', { flag: false })
+  await off.engine.start()
+  loose(off)
+  assert.equal((await off.importer.run()).waiting, 'disabled')
+  assert.deepEqual(notes(off.root), Object.keys(LOOSE).sort())
+})
+
+await test('shares stay old-format files; when the list of shares is not known, nothing is imported', async () => {
+  let roots = []
+  const { A, B } = await pair('shares', { options: { sharedRoots: async () => roots } })
+  roots = null
+  loose(A)
+  put(A.root, 'Gruppe/Projekt.md', 'mit Ben\n')
+  put(A.root, 'Mit mir geteilt/Ben/Notiz.md', 'von Ben\n')
+  const before = bytesOf(A.root)
+  assert.equal((await A.importer.run()).waiting, 'shares')
+  assert.deepEqual(bytesOf(A.root), before)
+  roots = ['Gruppe']
+  await runImport(A, 'A')
+  await settle(A, B, 'shares')
+  assert.equal(fs.readFileSync(path.join(A.root, 'Gruppe/Projekt.md'), 'utf8'), 'mit Ben\n')
+  assert.ok(has(A.root, 'Mit mir geteilt/Ben/Notiz.md') && !has(A.root, 'Gruppe/Projekt.fanote'))
+  assert.deepEqual(notes(A.root).filter((file) => file.endsWith('.fanote')), ARCHIVES)
+})
+
+await test('killed after the removal, before the sync was told: the old files do not come back', async () => {
+  const { A, B } = await pair('killed')
+  loose(A)
+  await syncOk(A, 'A uploads'); await syncOk(B, 'B pulls')
+  await createImporter({ settleMs: 0 }).run(A.root, { exclude: [], synced: true }) // nobody marks what it removed
+  await syncOk(A, 'A after the kill')
+  assert.ok(!notes(A.root).some((file) => file in LOOSE), 'not downloaded again')
+  await A.importer.run()
+  await settle(A, B, 'killed')
+  await assertSame(A, B, ARCHIVES, 'killed')
+})
+
+await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
+  const { A, B } = await pair('damaged')
+  loose(A)
+  put(A.root, 'Kaputt.famd', Buffer.alloc(300))
+  const outcome = await A.importer.run()
+  assert.deepEqual([outcome.imported, outcome.left], [6, [{ path: 'Kaputt.famd', reason: 'damaged' }]])
+  assert.deepEqual(A.importer.getLeft(), outcome.left)
+  await A.importer.run(); await A.importer.run(true)
+  assert.equal(A.notices.length, 1)
+  await settle(A, B, 'damaged')
+  for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), Buffer.alloc(300))
+})
+
+await vite.close()
+httpServer.close()
+httpServer.closeAllConnections?.()
+fs.rmSync(temporary, { recursive: true, force: true })
+for (const [status, name, error] of results) console.log(`${status} ${name}${error ? `\n    ${String(error.stack || error).split('\n').slice(0, 24).join('\n    ')}` : ''}`)
+const failed = results.filter(([status]) => status === 'FAIL').length
+console.log(`\n${results.length - failed}/${results.length} passed`)
+process.exit(failed ? 1 : 0)

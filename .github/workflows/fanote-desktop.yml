@@ -20,6 +20,8 @@ on:
       - 'fanotes/electron/preload.cjs'
       - 'fanotes/electron/local-mcp-*.cjs'
       - 'fanotes/scripts/check-fanote-*.mjs'
+      - 'fanotes/scripts/lib/old-format-vault.mjs'
+      - 'fanotes/electron/exclusive-publish.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/packaging/**'
@@ -58,6 +60,10 @@ jobs:
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
+      - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
+        run: node scripts/check-fanote-import.mjs
+      - name: Importer with sync (two devices in every order, an account that is not ready stays untouched)
+        run: node scripts/check-fanote-import-two-devices.mjs
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
         run: node scripts/check-fanote-sync.mjs
       - name: Sync pulls an archive after the working copies were packed

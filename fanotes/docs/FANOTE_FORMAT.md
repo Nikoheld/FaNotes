@@ -1006,6 +1006,58 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      the flag on in Settings (the click, a user event) or "Erneut prüfen" does. Loading the settings at a start is
      not turning it on, whatever the default: the app attaches the conversion only once the saved settings are in.
 
+### 11.6 Importer for old-format notes
+
+`electron/fanote-import.cjs` turns loose notes (`.md`, `.markdown`, `.famd`, `.pdf` with or without `.famd`, `.story`
+folders) into archives whenever they turn up: at vault open, after a sync that brought some, and for files copied into
+the vault. No question; one notice with the count and the backup folder. Behind the flag of section 15. It takes over the
+local conversion and the straggler passes of 11.3; the leader's conversion of a synced vault and the undo stay there.
+
+**When.** `oldNotesMayBeImported` (`src/lib/fanote/importClient.ts`) is the one condition, asked before every batch: a
+vault that never synced, or an account in the state `converted`. Any other account, and one whose state is unknown, is
+left untouched: an old device could not read the archives. Main refuses a vault with sync history that is claimed to
+have none. With sync, a cycle runs right before, and none during a batch.
+
+**One note.** Read whole, twice looked at (same size and time) → backup → archive written under a new name → read back,
+every entry against the hash of its original → log line → originals removed, all or none: hashed in place, renamed into
+`<backup>/.leaving/`, hashed again, deleted. A file that changed or is locked puts everything back, and the new archive
+goes to `<backup>/superseded/`. So a kill, a full disk or a lock leaves the originals or a verified archive, and the next
+run finishes what was cut short.
+
+**Names** depend only on the files, never on the device (every client's importer must use the same):
+
+- `X.fanote` goes to `X.md`, else `.markdown`, else a lone `.famd`, else the PDF, else the project. Stems that differ
+  only in case or Unicode form count as one.
+- Every other note of the stem, and a note beside an `X.fanote` of another kind: `X (Markdown|Handschrift|PDF|Schreibprojekt).fanote`,
+  then `X (PDF 2).fanote`. `X.famd` belongs to the Markdown it mirrors, else to the PDF, else to the Markdown.
+- Old files whose content an archive of this note holds already (also with other line endings, or a `.famd` that
+  differs only in `updatedAt`/`pageStats`): no new archive, they are only removed.
+- Other content beside an archive of the same kind: `X (Konflikt alte Datei <hash> <YYYY-MM-DD HH-MM>).fanote`. The hash
+  is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
+
+**Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
+changing, locked or in an unreachable linked folder (tried again); notes the user converted back (until asked); and,
+named once and listed in Settings: damaged or empty files, incomplete PDFs (no end mark), unreadable files, projects with
+links or unreadable folders, read-only folders, notes above the size limit, file names an archive cannot hold.
+
+**Files.** Backups are `.fanotes/legacy-backup/<id>/` with `.backup-info.json` (`kind: "import"`) and
+`.import-log.jsonl`, one line per note. Until the undo of 11.5 goes, a finished import is also a run in its journal, so
+"convert back" covers it. Pictures in `.fanotes/worksheets/` go at the end of a run when no loose note shows them.
+
+**Without the app.** The module needs only Node and no file watching, and works on a network share (no hard links:
+copies compared by hash; coarse times; names that ignore case). Everything else comes in as a parameter, described at
+`createImporter`:
+
+```js
+const importer = createImporter({ accountReady, isBusy, withNoteLock, onImported, settleMs: 10_000 })
+const result = await importer.run(vaultRoot, { exclude: sharedRoots, maxArchiveBytes, limit: 50 }) // again while result.more
+```
+
+The caller marks `result.removedPaths` (or `error.partial.removedPaths`) deleted before its next sync cycle and runs no
+cycle meanwhile; after a kill, `removedByImport(root, paths)` says which missing files the importer took.
+
+Checks: `check-fanote-import.mjs`, `check-fanote-import-two-devices.mjs`.
+
 ---
 
 ## 12. File association and opening

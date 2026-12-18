@@ -185,6 +185,7 @@ const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
+const { registerFanoteImportIpc } = require('./fanote-import.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -8765,6 +8766,7 @@ function registerIpcHandlers() {
       },
     },
   })
+  registerFanoteImportIpc({ handle, host: fanoteConverter.host })
   handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
   // Settings > Anzeigesystem: X11 or native Wayland (electron/display-mode.cjs). The choice applies at the next start.
   const displayModeSnapshot = () => {

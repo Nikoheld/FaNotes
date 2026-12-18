@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { FileArchive, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import { getUiDateLocale } from '../i18n'
+import { oldNotesImporter } from '../lib/fanote/importClient'
+import { leftReason } from '../lib/fanote/importNotice'
 import { fanoteMigration } from '../lib/fanote/migrationClient'
 import type { AppSettings } from '../types'
 
@@ -15,6 +17,7 @@ type Props = {
 /** Settings → Experimentell: the .fanote format switch with conversion status, undo and the legacy backups. */
 export function FanoteFormatSettings({ settings, onToggle }: Props) {
   const state = useSyncExternalStore(fanoteMigration.subscribe, fanoteMigration.getState, fanoteMigration.getState)
+  const left = useSyncExternalStore(oldNotesImporter.subscribe, oldNotesImporter.getLeft, oldNotesImporter.getLeft)
   const [armed, setArmed] = useState<string | null>(null)
   useEffect(() => { void fanoteMigration.refresh() }, [])
   useEffect(() => {
@@ -82,6 +85,15 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
             ))}
           </ul>
           <button type="button" className="settings-inline-button" onClick={() => void fanoteMigration.retry()}>Erneut prüfen</button>
+        </div>
+      )}
+      {left.length > 0 && (
+        <div className="fanote-format-devices">
+          <span>Diese Notizen bleiben im alten Format:</span>
+          <ul>
+            {left.slice(0, 50).map((note) => <li key={note.path}><b translate="no">{note.path}</b><small>{leftReason(note.reason)}</small></li>)}
+            {left.length > 50 && <li key="more">… (+{left.length - 50})</li>}
+          </ul>
         </div>
       )}
       {state.phase === 'error' && settings.experimentalFanoteFormat && (

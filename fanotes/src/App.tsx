@@ -135,6 +135,8 @@ import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine, type ConflictBusyReason } from './lib/sync/engine'
 import type { ConflictKeep } from './lib/sync/conflicts'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
+import { oldNotesImporter } from './lib/fanote/importClient'
+import { importNotice } from './lib/fanote/importNotice'
 import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
@@ -1173,7 +1175,13 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     if (!settingsLoaded) return
     // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
+    oldNotesImporter.attach(window.fanotes?.fanoteImport, syncEngine, {
+      sharedRoots: () => userShares.sharedRoots(),
+      onImported: (result) => syncDepsRef.current.toast(importNotice(result), 'info', result.imported && result.backup
+        ? { label: 'Ordner öffnen', run: () => { void window.fanotes.revealInFolder(result.backup!).catch(() => undefined) } } : undefined),
+    })
     fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
+      importer: oldNotesImporter,
       sharedRoots: () => userShares.sharedRoots(),
       // Only when a pass really converted something new, and naming the device the old-format files came from.
       onStragglers: ({ converted, from }) => {
@@ -2388,6 +2396,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
+      // Old-format files copied into the vault by hand are imported like those a sync brings.
+      fanoteMigration.noteApplied({ written: change.added })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
