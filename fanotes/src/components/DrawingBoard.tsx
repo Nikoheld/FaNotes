@@ -10958,7 +10958,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return registerAreaSource(canvas, {
       frame: () => canvas.closest('.unified-paper') ?? surfaceRef.current,
       paint: (window, width, height) => {
-        if (!inkReadyRef.current && !strokesRef.current.length) return Promise.resolve(null)
+        // Nothing to paint yet because the ink is still loading: the caller says so instead of sending a page without it.
+        const stillLoading = !inkReadyRef.current && strokesRef.current.length === 0
+        if (stillLoading) return Promise.resolve(null)
         return Promise.resolve(paintInkArea({
           strokes: strokesRef.current.map((stroke) => ({ ...stroke, symbolPaths: placedSymbolPaths(stroke) })),
           smoothing: settings.smoothing,
