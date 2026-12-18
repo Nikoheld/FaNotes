@@ -1000,6 +1000,22 @@ class NotePageView(context: Context) : FrameLayout(context) {
     fun editorState(): Triple<String, Int, Int> = Triple(editor.text?.toString().orEmpty(), editor.selectionStart.coerceAtLeast(0), editor.selectionEnd.coerceAtLeast(0))
     fun applyAiText(next: String, cursor: Int): Boolean = editor.applyAiText(next, cursor)
     fun undoEditor(): Boolean = editor.undoTyping()
+    /** The picture of an area the user framed for the AI; null when none could be made. */
+    var onAreaPicture: (AreaPicture?) -> Unit = {}
+    /** Reads handwriting for a model that takes no pictures. */
+    var readInk: suspend (List<ch.fasrv.fanotes.ink.InkStroke>) -> String = { "" }
+    private val areaSelection by lazy {
+        AreaSelection(this, ink, editor, { android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.windowChrome(themeId, systemDark).window) }, { readInk(it) }, { onAreaPicture(it) })
+    }
+    /** Lets the user drag a frame over the page. An open text box is stored and drawn as part of the page first. */
+    fun selectArea(onActive: (Boolean) -> Unit) {
+        dismissNoteTextField()
+        dismissWorksheetField()
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        areaSelection.onChange = onActive
+        areaSelection.start(dark, ink.accentColor)
+    }
+    fun cancelArea() = areaSelection.cancel()
     var onClear: () -> Unit = {}
     var onFinger: (Boolean) -> Unit = {}
     var onMath: () -> Unit = {}
@@ -3874,6 +3890,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     override fun onDetachedFromWindow() {
         removeCallbacks(timerTick)
+        if (areaSelection.active) areaSelection.cancel()
         compareDecoderPool?.shutdownNow()
         compareDecoderPool = null
         tags?.hide()

@@ -48,6 +48,7 @@ import ch.fasrv.fanotes.desk.AiActInput
 import ch.fasrv.fanotes.desk.AiActKind
 import ch.fasrv.fanotes.desk.AiActPrepared
 import ch.fasrv.fanotes.desk.AiActResult
+import ch.fasrv.fanotes.desk.AiActTurn
 import ch.fasrv.fanotes.desk.AiJob
 import ch.fasrv.fanotes.desk.DiffSegment
 import kotlinx.coroutines.CoroutineScope
@@ -65,13 +66,18 @@ class AiEditorBridge(
 )
 
 sealed class AiActPhase {
+    /** Ask, Explain and Give solution. */
     data object Menu : AiActPhase()
+    /** Every other action. */
+    data object More : AiActPhase()
     class Running(val def: AiActDef) : AiActPhase()
     class Edit(val def: AiActDef, val text: String, val segments: List<DiffSegment>, val warnings: List<String>, val accepted: Set<Int>) : AiActPhase()
     class Answer(val def: AiActDef, val markdown: String, val insertable: Boolean) : AiActPhase()
+    /** The model reads no pictures. Nothing of the area was sent; [text] is what can be read in it (null: still reading). */
+    class NoPictures(val def: AiActDef, val text: String?) : AiActPhase()
     class Insert(val def: AiActDef, val markdown: String) : AiActPhase()
     class Cards(val cards: List<AiActCard>, val picked: Set<Int>) : AiActPhase()
-    class Failed(val message: String) : AiActPhase()
+    class Failed(val message: String, val stopped: Boolean = false) : AiActPhase()
     class Done(val message: String) : AiActPhase()
 }
 
@@ -82,6 +88,17 @@ data class AiActUi(
     val phase: AiActPhase = AiActPhase.Menu,
     val option: Map<String, String> = emptyMap(),
     val customs: List<AiActCustom> = emptyList(),
+    /** A selected area instead of text: only its picture and the question are sent. */
+    val area: AreaPicture? = null,
+    /** The text of the area is sent instead of its picture; the user chose that. */
+    val areaText: String? = null,
+    /** What is typed in the question field; it stays when an answer fails or is cancelled. */
+    val question: String = "",
+    /** Finished exchanges before the answer on screen, and the question that led to it. */
+    val thread: List<AiActTurn> = emptyList(),
+    val asked: String = "",
+    /** Why the answer on screen could not be inserted; the answer stays. */
+    val notice: String = "",
 )
 
 /** Runs AI actions on the selection or the whole note and applies reviewed results through the editor bridge. */
@@ -94,10 +111,18 @@ class AiActionsController(
     private val saveCustoms: (String) -> Unit,
     private val loadCustoms: () -> String?,
     private val bridge: () -> AiEditorBridge?,
+    /** Whether the model of a job reads pictures; null when its provider does not say. */
+    private val readsPictures: (AiJob, String, String) -> Boolean?,
+    /** Ends the request that is running. */
+    private val stop: () -> Unit,
+    private val placeBox: (ch.fasrv.fanotes.desk.NoteTextField) -> Boolean,
+    private val removeBox: (String) -> Unit,
 ) {
     val ui = MutableStateFlow<AiActUi?>(null)
     private var job: Job? = null
     private var last: Triple<AiActDef, String, String?>? = null // def, instruction, previous raw
+    private var lastFollowUp = ""
+    private var placedBox: String? = null
 
     val hasProvider: Boolean
         get() {
@@ -110,6 +135,16 @@ class AiActionsController(
         ui.value = AiActUi(doc, start, end, customs = ch.fasrv.fanotes.desk.parseAiActCustom(loadCustoms()))
     }
 
+    fun openArea(area: AreaPicture) {
+        placedBox = null
+        ui.value = AiActUi("", 0, 0, area = area, customs = ch.fasrv.fanotes.desk.parseAiActCustom(loadCustoms()))
+    }
+
+    /** No picture could be made: one plain sentence, nothing was sent. */
+    fun openAreaError() {
+        ui.value = AiActUi("", 0, 0, phase = AiActPhase.Failed("Aus diesem Bereich liess sich kein Bild machen. Es wurde nichts gesendet."))
+    }
+
     fun openWhole() {
         val state = bridge()?.state?.invoke()
         if (state == null) return
@@ -117,8 +152,46 @@ class AiActionsController(
     }
 
     fun close() {
-        job?.cancel()
+        cancelRun()
         ui.value = null
+    }
+
+    private fun cancelRun() {
+        job?.cancel()
+        job = null
+        stop()
+    }
+
+    fun setQuestion(text: String) {
+        ui.value = ui.value?.copy(question = text.take(4000))
+    }
+
+    fun showMore() {
+        ui.value = ui.value?.copy(phase = AiActPhase.More)
+    }
+
+    /** Ask with the question in the field. */
+    fun ask() {
+        val current = ui.value ?: return
+        if (current.question.isNotBlank()) run(ch.fasrv.fanotes.desk.aiActById("ask")!!, current.question.trim())
+    }
+
+    /** A question about the answer on screen; the conversation goes along. */
+    fun followUp(question: String) {
+        val current = ui.value ?: return
+        val phase = current.phase as? AiActPhase.Answer ?: return
+        val (def, instruction, _) = last ?: return
+        if (question.isBlank()) return
+        ui.value = current.copy(thread = current.thread + AiActTurn(current.asked, phase.markdown), asked = question.trim())
+        run(def, instruction, followUp = question.trim())
+    }
+
+    /** Sends the text of the area instead of its picture, after the user chose it. */
+    fun sendAreaText(text: String) {
+        val current = ui.value ?: return
+        val phase = current.phase as? AiActPhase.NoPictures ?: return
+        ui.value = current.copy(areaText = text)
+        run(phase.def, last?.second.orEmpty(), followUp = lastFollowUp)
     }
 
     fun setOption(id: String, value: String) {
@@ -142,19 +215,24 @@ class AiActionsController(
     }
 
     private fun source(current: AiActUi): Triple<String, Int, Boolean> =
-        if (current.end > current.start) Triple(current.doc.substring(current.start, current.end), current.start, true)
+        if (current.areaText != null) Triple(current.areaText, 0, true)
+        else if (current.end > current.start) Triple(current.doc.substring(current.start, current.end), current.start, true)
         else Triple(current.doc, 0, false)
 
-    fun run(def: AiActDef, instruction: String = "", previous: String? = null) {
+    fun run(def: AiActDef, instruction: String = "", previous: String? = null, followUp: String = "") {
+        if (followUp.isEmpty()) ui.value = ui.value?.copy(thread = emptyList(), asked = if (def.needsInput) instruction else "")
         val current = ui.value ?: return
-        val editable = bridge() != null
+        val area = current.area
+        val editable = bridge() != null && area == null
+        val picture = area?.picture?.takeIf { current.areaText == null }
         val (text, _, selection) = source(current)
         val input = AiActInput(
             def = def, editable = editable, selection = selection, text = text,
-            before = if (selection) current.doc.substring(maxOf(0, current.start - 600), current.start) else "",
-            after = if (selection) current.doc.substring(current.end, minOf(current.doc.length, current.end + 600)) else "",
-            title = title(), option = def.option?.let { current.option[def.id] }, instruction = instruction, previous = previous,
-            notes = notes().map { it.first },
+            before = if (selection && area == null) current.doc.substring(maxOf(0, current.start - 600), current.start) else "",
+            after = if (selection && area == null) current.doc.substring(current.end, minOf(current.doc.length, current.end + 600)) else "",
+            title = if (area == null) title() else "", option = def.option?.let { current.option[def.id] }, instruction = instruction, previous = previous,
+            notes = if (area == null) notes().map { it.first } else emptyList(),
+            picture = picture != null, thread = current.thread, followUp = followUp,
         )
         val prepared = ch.fasrv.fanotes.desk.aiActPrepare(input)
         if (prepared.error != null) {
@@ -162,23 +240,31 @@ class AiActionsController(
             return
         }
         last = Triple(def, instruction, null)
-        ui.value = current.copy(phase = AiActPhase.Running(def))
-        job?.cancel()
+        lastFollowUp = followUp
+        cancelRun()
+        ui.value = current.copy(phase = AiActPhase.Running(def), notice = "")
         job = scope.launch {
-            val outcome = withContext(Dispatchers.IO) { runCatching { request(prepared) } }
+            val outcome = withContext(Dispatchers.IO) { runCatching { request(prepared, picture) } }
             val now = ui.value ?: return@launch
             outcome.onSuccess { raw ->
                 last = Triple(def, instruction, raw)
                 ui.value = now.copy(phase = when (val result = ch.fasrv.fanotes.desk.aiActInterpret(input, prepared, raw)) {
                     is AiActResult.Edit -> if (result.text == text) AiActPhase.Failed("Das Modell hat nichts geändert.")
                     else AiActPhase.Edit(def, result.text, result.segments, result.warnings, ch.fasrv.fanotes.desk.aiActHunks(result.segments).map { it.id }.toSet())
-                    is AiActResult.Answer -> AiActPhase.Answer(def, result.markdown, editable)
+                    is AiActResult.Answer -> AiActPhase.Answer(def, result.markdown, editable || area != null)
                     is AiActResult.Insert -> AiActPhase.Insert(def, result.markdown)
                     is AiActResult.Cards -> AiActPhase.Cards(result.cards, result.cards.indices.toSet())
                     is AiActResult.Error -> AiActPhase.Failed(errorText(result.reason))
                 })
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) return@onFailure
+                if (area != null && (error as? ch.fasrv.fanotes.desk.AiProviderException)?.failure == ch.fasrv.fanotes.desk.AiFailure.NotVision) {
+                    ui.value = now.copy(phase = AiActPhase.NoPictures(def, null))
+                    val text = runCatching { area.readText() }.getOrDefault("")
+                    val shown = ui.value?.takeIf { it.area === area && it.phase is AiActPhase.NoPictures } ?: return@onFailure
+                    ui.value = shown.copy(phase = AiActPhase.NoPictures(def, text))
+                    return@onFailure
+                }
                 ui.value = now.copy(phase = AiActPhase.Failed(ch.fasrv.fanotes.desk.aiErrorText(error, "Die Anfrage ist fehlgeschlagen.")))
             }
         }
@@ -192,19 +278,29 @@ class AiActionsController(
         else -> "Das Modell hat keine brauchbare Antwort geliefert."
     }
 
-    private fun request(prepared: AiActPrepared): String {
+    private fun request(prepared: AiActPrepared, picture: ch.fasrv.fanotes.desk.AiPicture?): String {
         val s = settings()
         val provider = s["ai-provider"].orEmpty().ifBlank { "lmstudio" }
         fun field(name: String) = s["ai-$provider-$name"].orEmpty()
         val local = ch.fasrv.fanotes.desk.AI_PROVIDERS.firstOrNull { it.id == provider }?.local == true
         val origin = if (local) ch.fasrv.fanotes.desk.localAiOrigin(field("url").ifBlank { ch.fasrv.fanotes.desk.defaultAiBaseUrl(provider) }, provider) else ""
-        val job = AiJob(provider, field("model").trim(), prepared.prompt, prepared.temperature, prepared.maxTokens, origin, prepared.system)
+        val job = AiJob(provider, field("model").trim(), prepared.prompt, prepared.temperature, prepared.maxTokens, origin, prepared.system, picture)
+        // Asked first: some servers ignore a picture their model cannot read, and the model would answer about nothing.
+        if (picture != null && readsPictures(job, field("key"), field("user")) == false) {
+            throw ch.fasrv.fanotes.desk.AiProviderException(ch.fasrv.fanotes.desk.AiFailure.NotVision, provider)
+        }
         return runJob(job, field("key"), field("user"))
     }
 
     fun rerun(instruction: String) {
         val (def, _, previous) = last ?: return
         run(def, instruction, previous)
+    }
+
+    /** The same request again, with its question. */
+    fun retry() {
+        val (def, instruction, _) = last ?: return back()
+        run(def, instruction, followUp = lastFollowUp)
     }
 
     fun toggleHunk(id: Int) {
@@ -222,6 +318,7 @@ class AiActionsController(
     /** Applies the reviewed result in one editor step. The note must still be what the model saw. */
     fun accept() {
         val current = ui.value ?: return
+        if (current.area != null) return acceptBox(current, current.area)
         val editor = bridge()
         if (editor == null || editor.state().first != current.doc) {
             ui.value = current.copy(phase = AiActPhase.Failed("Die Notiz hat sich geändert. Starte die Aktion erneut."))
@@ -238,7 +335,7 @@ class AiActionsController(
             is AiActPhase.Insert, is AiActPhase.Answer -> {
                 val markdown = (phase as? AiActPhase.Insert)?.markdown ?: (phase as AiActPhase.Answer).markdown
                 val def = (phase as? AiActPhase.Insert)?.def ?: (phase as AiActPhase.Answer).def
-                val at = if (selection) current.end else ch.fasrv.fanotes.desk.aiActEndInsertionPoint(current.doc)
+                val at = if (selection) ch.fasrv.fanotes.desk.aiActAnswerInsertionPoint(current.doc, current.end) else ch.fasrv.fanotes.desk.aiActEndInsertionPoint(current.doc)
                 val block = ch.fasrv.fanotes.desk.aiActInsertionBlock(def, markdown, "Zusammenfassung")
                 next = current.doc.substring(0, at) + ch.fasrv.fanotes.desk.aiActSpacedInsertion(current.doc, at, block) + current.doc.substring(at)
                 cursor = at
@@ -257,21 +354,41 @@ class AiActionsController(
         ui.value = current.copy(phase = AiActPhase.Done("Übernommen. Rückgängig macht alles in einem Schritt rückgängig."))
     }
 
+    /** An answer about an area becomes a text box below it: text cannot be put between handwriting or on a PDF page. */
+    private fun acceptBox(current: AiActUi, area: AreaPicture) {
+        val answer = (current.phase as? AiActPhase.Answer)?.markdown?.trim() ?: return
+        val field = if (answer.length > ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS) null else area.box(answer)
+        if (field == null || !placeBox(field)) {
+            ui.value = current.copy(notice = "Die Antwort passt nicht in ein Textfeld auf dieser Seite. Kopiere sie stattdessen.")
+            return
+        }
+        placedBox = field.id
+        ui.value = current.copy(phase = AiActPhase.Done("Als Textfeld eingefügt."))
+    }
+
     fun undo() {
-        bridge()?.undo?.invoke()
+        val box = placedBox
+        if (box != null) removeBox(box) else bridge()?.undo?.invoke()
+        placedBox = null
         close()
     }
 
+    /** Stops a running request. The question stays, so it can be tried again. */
+    fun cancelRequest() {
+        cancelRun()
+        ui.value = ui.value?.copy(phase = AiActPhase.Failed("Abgebrochen. Du kannst es noch einmal versuchen.", stopped = true))
+    }
+
     fun back() {
-        job?.cancel()
-        ui.value = ui.value?.copy(phase = AiActPhase.Menu)
+        cancelRun()
+        ui.value = ui.value?.copy(phase = AiActPhase.Menu, areaText = null, thread = emptyList(), asked = "")
     }
 }
 
 private val GROUP_ORDER = listOf(AiActGroup.REWRITE, AiActGroup.UNDERSTAND, AiActGroup.STUDY, AiActGroup.ORGANISE, AiActGroup.CUSTOM)
 
 @Composable
-private fun AiChip(label: String, selected: Boolean = false, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun AiChip(label: String, selected: Boolean = false, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     val fill = when { primary -> scheme.primary; selected -> scheme.primary.copy(alpha = 0.16f); else -> scheme.surface }
@@ -283,6 +400,7 @@ private fun AiChip(label: String, selected: Boolean = false, primary: Boolean = 
     ) { Text(ui(label), fontSize = 14.sp, color = if (enabled) ink else ink.copy(alpha = 0.4f), fontWeight = if (primary || selected) FontWeight.SemiBold else FontWeight.Normal) }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AiActionsSheet(model: FaNotesViewModel) {
     val controller = model.aiActions
@@ -291,20 +409,28 @@ fun AiActionsSheet(model: FaNotesViewModel) {
     val scheme = MaterialTheme.colorScheme
     val selection = current.end > current.start
     var instruction by remember(current.phase::class) { mutableStateOf("") }
+    val settings by model.deskSettings.collectAsState()
+    val provider = aiProviderName(settings)
+    val context = androidx.compose.ui.platform.LocalContext.current
     Dialog(onDismissRequest = { controller.close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(16.dp), shape = RoundedCornerShape(16.dp), color = scheme.surface, border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.3f))) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(ui(if (selection) "AI auf Auswahl" else "AI auf ganze Notiz"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(ui(if (current.area != null) "AI auf Bereich" else if (selection) "AI auf Auswahl" else "AI auf ganze Notiz"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     AiChip("Schließen") { controller.close() }
                 }
                 when (val phase = current.phase) {
-                    AiActPhase.Menu -> MenuBody(model, current, controller)
+                    AiActPhase.Menu -> if (controller.hasProvider) AiFrontBody(model, current, provider) else ProviderMissing(model)
+                    AiActPhase.More -> {
+                        MenuBody(model, current, controller)
+                        AiChip("Zurück") { controller.back() }
+                    }
+                    is AiActPhase.NoPictures -> AiNoPicturesBody(model, phase, provider)
                     is AiActPhase.Running -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(Modifier.padding(4.dp), strokeWidth = 2.dp)
                         Text(ui(phase.def.title) + " …", fontSize = 14.sp)
                         Spacer(Modifier.weight(1f))
-                        AiChip("Abbrechen") { controller.back() }
+                        AiChip("Abbrechen") { controller.cancelRequest() }
                     }
                     is AiActPhase.Edit -> {
                         val hunks = ch.fasrv.fanotes.desk.aiActHunks(phase.segments)
@@ -319,12 +445,23 @@ fun AiActionsSheet(model: FaNotesViewModel) {
                         }
                     }
                     is AiActPhase.Answer -> {
-                        Text(phase.markdown, fontSize = 15.sp, lineHeight = 22.sp)
-                        Refine(instruction, { instruction = it }) { controller.rerun(instruction) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        current.thread.forEach { turn ->
+                            if (turn.question.isNotEmpty()) Text(turn.question, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            AiAnswerBody(turn.answer)
+                        }
+                        if (current.asked.isNotEmpty()) Text(current.asked, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        AiAnswerBody(phase.markdown)
+                        if (current.notice.isNotEmpty()) Text(ui(current.notice), fontSize = 13.sp, color = scheme.error)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (phase.insertable) AiChip("In Notiz einfügen", primary = true) { controller.accept() }
-                            AiChip("Nochmal") { controller.rerun("") }
+                            AiChip("Kopieren") { copyAnswer(context, phase.markdown) }
+                            AiChip("Nochmal") { controller.retry() }
                             AiChip("Zurück") { controller.back() }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val send = { if (instruction.isNotBlank()) { controller.followUp(instruction); instruction = "" } }
+                            Box(Modifier.weight(1f)) { AiQuestionField(instruction, "Nachfragen …", { instruction = it.take(4000) }, send) }
+                            AiChip("Senden", enabled = instruction.isNotBlank(), onClick = send)
                         }
                     }
                     is AiActPhase.Insert -> {
@@ -352,9 +489,10 @@ fun AiActionsSheet(model: FaNotesViewModel) {
                         }
                     }
                     is AiActPhase.Failed -> {
-                        Text(ui(phase.message), fontSize = 14.sp, color = scheme.error)
+                        if (current.asked.isNotEmpty()) Text(current.asked, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(ui(phase.message), fontSize = 14.sp, color = if (phase.stopped) scheme.onSurface else scheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AiChip("Nochmal") { controller.rerun("") }
+                            AiChip("Nochmal versuchen", primary = true) { controller.retry() }
                             AiChip("Zurück") { controller.back() }
                         }
                     }
@@ -415,29 +553,35 @@ private fun DiffBody(phase: AiActPhase.Edit, controller: AiActionsController) {
     }
 }
 
+private fun copyAnswer(context: android.content.Context, text: String) {
+    context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("AI", text))
+    // Android 13 and later show their own "copied" note.
+    if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, ui("Kopiert"), android.widget.Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun ProviderMissing(model: FaNotesViewModel) {
+    Text(ui("Wähle zuerst Anbieter und Modell."), fontSize = 14.sp)
+    AiChip("Anbieter einrichten", primary = true) { model.aiActions.close(); model.openAiSettings() }
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun MenuBody(model: FaNotesViewModel, current: AiActUi, controller: AiActionsController) {
     val scheme = MaterialTheme.colorScheme
     val editable = model.aiEditor != null
-    var instruction by remember { mutableStateOf("") }
     var addingCustom by remember { mutableStateOf(false) }
     var customTitle by remember { mutableStateOf("") }
     var customPrompt by remember { mutableStateOf("") }
     val customDefs = current.customs.map { it.toDef() }
-    if (!model.aiActions.hasProvider) {
-        Text(ui("Wähle zuerst Anbieter und Modell."), fontSize = 14.sp)
-        AiChip("Anbieter einrichten", primary = true) { controller.close(); model.openAi() }
-        return
-    }
+    if (!model.aiActions.hasProvider) return ProviderMissing(model)
     GROUP_ORDER.forEach { group ->
-        val defs = (ch.fasrv.fanotes.desk.AI_ACT_ACTIONS + customDefs).filter { it.group == group && ch.fasrv.fanotes.desk.aiActAvailable(it, editable) }
+        val defs = (ch.fasrv.fanotes.desk.AI_ACT_ACTIONS + customDefs).filter { it.group == group && ch.fasrv.fanotes.desk.aiActAvailable(it, editable) && it.id !in ch.fasrv.fanotes.desk.AI_ACT_FRONT }
         if (defs.isEmpty() && group != AiActGroup.CUSTOM) return@forEach
         Text(ui(group.title), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurface.copy(alpha = 0.65f))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             defs.forEach { def ->
-                // The question action is driven by the text field below.
-                if (!def.needsInput) AiChip(ui(def.title)) { controller.run(def) }
+                AiChip(ui(def.title)) { controller.run(def) }
             }
             if (group == AiActGroup.CUSTOM) AiChip("Eigene Aktion …") { addingCustom = !addingCustom }
         }
@@ -449,8 +593,6 @@ private fun MenuBody(model: FaNotesViewModel, current: AiActUi, controller: AiAc
             }
         }
     }
-    Refine(instruction, { instruction = it }) { controller.run(ch.fasrv.fanotes.desk.aiActById("ask")!!, instruction) }
-    Text(ui("Frage zur Auswahl oder Notiz stellen und senden."), fontSize = 12.sp, color = scheme.onSurface.copy(alpha = 0.55f))
     if (addingCustom) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Refine(customTitle, { customTitle = it }) {}

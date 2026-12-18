@@ -211,6 +211,25 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         }
     }
 
+    /** The printed words of [page] whose middle lies in an area of the sheet (page units), in reading order. */
+    fun wordsWhere(page: Int, inside: (Double, Double) -> Boolean, done: (String) -> Unit) {
+        val frame = frame(page)
+        val requestedFor = documentKey
+        if (frame == null || requestedFor == null || !available) return done("")
+        pages.boxes(page, rangesFor = { text -> ch.fasrv.fanotes.desk.pdfWordRanges(text, 0, text.length).take(AREA_WORD_LIMIT) }, failed = { done("") }) { text, width, height, boxes ->
+            if (!ch.fasrv.fanotes.desk.stillCurrent(requestedFor, documentKey)) return@boxes done("")
+            val words = boxes.filter { box ->
+                box.rects.any { inside(frame.left + it.centerX() / width.coerceAtLeast(1f) * frame.width, frame.top + it.centerY() / height.coerceAtLeast(1f) * frame.height) }
+            }
+            done(buildString {
+                words.forEachIndexed { index, word ->
+                    if (index > 0) append(if (text.substring(words[index - 1].end.coerceAtMost(word.start), word.start).contains('\n')) "\n" else " ")
+                    append(text, word.start, word.end)
+                }
+            })
+        }
+    }
+
     /** Text size of a page known so far, asked for once so a later pointer can be placed. */
     private fun ensureSize(page: Int) {
         if (pageSizes.containsKey(page) || page in pending) return
@@ -548,6 +567,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val WORD_BOX_LIMIT = 600
+        private const val AREA_WORD_LIMIT = 2000
         const val ARMED_NOTICE = "Mit dem Stift über den PDF-Text ziehen. Mit dem Finger: lange auf den Text drücken."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }

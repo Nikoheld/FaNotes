@@ -1165,6 +1165,7 @@ fun FaNotesScreen(
         androidx.activity.compose.BackHandler(enabled = drawerShown || panels.inspectorOverlay) {
             if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
         }
+        androidx.activity.compose.BackHandler(enabled = model.aiAreaSelecting.collectAsStateWithLifecycle().value) { model.cancelAiArea() }
         val treeSortMode = ch.fasrv.fanotes.vault.treeSortMode(desk["tree-sort"])
         val sidebarPane: @Composable (Modifier) -> Unit = { paneModifier ->
                 CompositionLocalProvider(LocalNewPaths provides ch.fasrv.fanotes.vault.withParentFolders(newPaths)) {
@@ -3782,6 +3783,10 @@ private fun PageSurface(
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
             model.attachedPage = page
+            page.readInk = model.recognition::readArea
+            page.onAreaPicture = { if (it != null) model.aiActions.openArea(it) else model.aiActions.openAreaError() }
+            model.selectAiArea = { page.selectArea { model.aiAreaSelecting.value = it } }
+            model.cancelAiArea = page::cancelArea
             page.onEditorFold = { command, offset -> model.foldEditorCommand(command, offset) }
             page.onSearchCommand = { command, selected, offset ->
                 when (command) {

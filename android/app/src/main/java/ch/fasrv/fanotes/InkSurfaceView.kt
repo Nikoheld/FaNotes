@@ -2324,11 +2324,11 @@ class InkSurfaceView @JvmOverloads constructor(
         val worksheets = backdrop.any { it.worksheetId.isNotEmpty() }
         if (backdrop.isEmpty() || worksheets) drawRuling(canvas, current.document.paperStyle, (current.document.sourceWidth * scale).toFloat(), (current.document.sourceHeight * scale).toFloat(), scale)
         drawBackdrop(canvas, scale, placements)
-        drawSheetSelection(canvas, scale, placements)
+        if (!sheetOnly) drawSheetSelection(canvas, scale, placements)
         if (pageFrames.isNotEmpty()) pdfText.drawMarks(canvas, -height.toFloat(), 2f * height)
         if (showMarkdown && markdown.isNotBlank()) drawMarkdown(canvas, scale)
-        drawTiles(canvas, current, scale)
-        val live = current.livePoints
+        if (sheetOnly) drawFreshStrokes(canvas, current, scale) else drawTiles(canvas, current, scale)
+        val live = if (sheetOnly) emptyList() else current.livePoints
         if (live.isNotEmpty()) {
             val liveStroke = InkStroke(ch.fasrv.fanotes.ink.joinedPoints(live, predicted), style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
             if (liveLayers.supports(canvas, liveStroke, rotation)) {
@@ -2345,14 +2345,18 @@ class InkSurfaceView @JvmOverloads constructor(
         }
         hoverPaint.color = accentColor
         selectPaint.color = accentColor
-        current.selection.forEach { index -> current.document.strokes.getOrNull(index)?.let { drawSelection(canvas, it, scale) } }
-        drawRotateHandle(canvas)
-        selectRect?.let { rect ->
+        if (!sheetOnly) {
+            current.selection.forEach { index -> current.document.strokes.getOrNull(index)?.let { drawSelection(canvas, it, scale) } }
+            drawRotateHandle(canvas)
+        }
+        selectRect?.takeIf { !sheetOnly }?.let { rect ->
             val (x1, y1) = normToScreen(rect[0].toDouble(), rect[1].toDouble())
             val (x2, y2) = normToScreen(rect[2].toDouble(), rect[3].toDouble())
             canvas.drawRect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2), selectPaint)
         }
-        if (erasing && !nibX.isNaN()) {
+        if (sheetOnly) {
+            // Neither eraser nor pen ring: they are tools, not the page.
+        } else if (erasing && !nibX.isNaN()) {
             hoverPaint.style = Paint.Style.STROKE
             hoverPaint.strokeWidth = 1.5f * resources.displayMetrics.density
             canvas.drawCircle(nibX, nibY, eraserRadius().toFloat() * scale, hoverPaint)
@@ -2363,9 +2367,9 @@ class InkSurfaceView @JvmOverloads constructor(
                 canvas.drawCircle(ring.x, ring.y, 8f * resources.displayMetrics.density, hoverPaint)
             }
         }
-        if (midpointMode) drawMidpointOverlay(canvas, scale)
+        if (midpointMode && !sheetOnly) drawMidpointOverlay(canvas, scale)
         drawSectionBands(canvas, current.document, scale)
-        if (placingSection && !sectionGuideY.isNaN()) {
+        if (placingSection && !sheetOnly && !sectionGuideY.isNaN()) {
             val guide = pageTop + (sectionGuideY * current.document.sourceHeight * scale).toFloat()
             ruling.color = accentColor
             ruling.alpha = 180
@@ -2394,7 +2398,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 textPaint.color = Color.parseColor("#252630")
             }
         }
-        drawHighlights(canvas)
+        if (!sheetOnly) drawHighlights(canvas)
         worksheetBoxes.forEach { anchored ->
             if (anchored.box.id == activeWorksheetBoxId) return@forEach
             val place = worksheetPlacements.firstOrNull { it.id == anchored.worksheetId && it.page == anchored.box.page.coerceAtLeast(1) } ?: return@forEach
@@ -2422,8 +2426,8 @@ class InkSurfaceView @JvmOverloads constructor(
             textPaint.color = Color.parseColor("#252630")
         }
         study.draw(canvas)
-        pdfText.drawSelection(canvas)
-        if (lassoPoints.size > 1) {
+        if (!sheetOnly) pdfText.drawSelection(canvas)
+        if (lassoPoints.size > 1 && !sheetOnly) {
             val path = Path()
             val first = lassoPoints.first()
             val (sx, sy) = normToScreen(first.x, first.y)
@@ -2434,10 +2438,129 @@ class InkSurfaceView @JvmOverloads constructor(
             }
             canvas.drawPath(path, selectPaint)
         }
-        drawGuides(canvas)
-        drawWorksheetBoxChrome(canvas)
+        if (!sheetOnly) {
+            drawGuides(canvas)
+            drawWorksheetBoxChrome(canvas)
+        }
         canvas.restore()
         canvas.restore()
+    }
+
+    /** True while [paintSheet] runs: the page as it is, without selection, handles, guides and tools. */
+    private var sheetOnly = false
+    private var sheetPdfPages: Map<Int, Bitmap> = emptyMap()
+
+    /** A PDF page (1-based) on the sheet and its width in view px. */
+    class ShownPdfPage(val store: PdfPageStore, val page: Int, val widthPx: Float)
+
+    /** The PDF pages that lie in a rectangle of this view; they are rendered again for a sharp picture. */
+    fun pdfPagesAt(area: RectF): List<ShownPdfPage> {
+        val store = backdrop.firstOrNull()?.pdf ?: return emptyList()
+        val scale = pixelsPerPageUnit()
+        val corners = listOf(unrotate(area.left, area.top), unrotate(area.right, area.top), unrotate(area.left, area.bottom), unrotate(area.right, area.bottom))
+        val box = RectF(corners.minOf { it.first }, corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second })
+        return backdrop.filter { slice ->
+            val left = pageLeft + slice.leftPagePx * scale
+            val top = pageTop + slice.topPagePx * scale
+            RectF.intersects(box, RectF(left, top, left + slice.widthPagePx * scale, top + slice.heightPagePx * scale))
+        }.map { ShownPdfPage(store, it.page, it.widthPagePx * scale) }
+    }
+
+    /**
+     * Paints the page into [canvas] the way this view shows it, for a picture of a selected area: strokes are drawn from
+     * their points instead of the screen tiles and PDF pages from [pdfPages], so a canvas scaled up stays sharp.
+     */
+    fun paintSheet(canvas: Canvas, pdfPages: Map<Int, Bitmap>) {
+        sheetOnly = true
+        sheetPdfPages = pdfPages
+        try {
+            onDraw(canvas)
+        } finally {
+            sheetOnly = false
+            sheetPdfPages = emptyMap()
+        }
+    }
+
+    /** All strokes in one layer of their own, like the tiles: a highlighter covers the paper the same way. */
+    private fun drawFreshStrokes(canvas: Canvas, current: InkSession, scale: Float) {
+        canvas.saveLayer(null, null)
+        canvas.translate(pageLeft, pageTop)
+        current.document.strokes.forEach { drawStroke(canvas, it, scale) }
+        canvas.restore()
+    }
+
+    /** Whether a point of the sheet (page units) lies in [area] of this view, with the sheet as it lies now. */
+    fun areaTest(area: RectF): (Double, Double) -> Boolean {
+        val box = RectF(area)
+        val scale = pixelsPerPageUnit().toDouble()
+        val left = pageLeft.toDouble(); val top = pageTop.toDouble()
+        val cx = width / 2.0; val cy = height / 2.0
+        val radians = Math.toRadians(rotation.toDouble())
+        val cosine = kotlin.math.cos(radians); val sine = kotlin.math.sin(radians)
+        return { x, y ->
+            val dx = left + x * scale - cx
+            val dy = top + y * scale - cy
+            box.contains((cx + dx * cosine - dy * sine).toFloat(), (cy + dx * sine + dy * cosine).toFloat())
+        }
+    }
+
+    /** Strokes that lie in an area with at least half of their points. */
+    fun strokesWhere(inside: (Double, Double) -> Boolean): List<InkStroke> {
+        val sheetWidth = sessionWidth(); val sheetHeight = sessionHeight()
+        return session?.document?.strokes.orEmpty().filter { stroke ->
+            stroke.points.isNotEmpty() && stroke.points.count { inside(it.x * sheetWidth, it.y * sheetHeight) } * 2 >= stroke.points.size
+        }
+    }
+
+    /** Typed lines drawn on the sheet and text boxes that lie in an area, from top to bottom. */
+    fun typedTextWhere(inside: (Double, Double) -> Boolean): String {
+        val scale = pixelsPerPageUnit()
+        if (scale <= 0f) return ""
+        val found = ArrayList<String>()
+        if (showMarkdown && markdown.isNotBlank()) {
+            val originX = TEXT_PAD_X + (session?.document?.originX ?: 0.0)
+            val originY = TEXT_PAD_Y + (session?.document?.originY ?: 0.0)
+            var top = 0f
+            for (block in paperBlocks(scale)) when (block) {
+                is PaperBlock.Text -> {
+                    val layout = block.layout
+                    for (line in 0 until layout.lineCount) {
+                        val middle = originY + (top + (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f) / scale
+                        val from = layout.getLineLeft(line); val to = layout.getLineRight(line)
+                        // A line counts when any part of it lies in the area: its ends and points in between are tried.
+                        if ((0..12).any { inside(originX + (from + (to - from) * it / 12f) / scale, middle) }) {
+                            layout.text.subSequence(layout.getLineStart(line), layout.getLineEnd(line)).toString().trim().let { if (it.isNotEmpty()) found.add(it) }
+                        }
+                    }
+                    top += layout.height
+                }
+                is PaperBlock.Table -> {
+                    var rowTop = top
+                    block.rows.forEachIndexed { index, cells ->
+                        val height = block.rowHeights.getOrElse(index) { 0f }
+                        if ((0..12).any { inside(originX + contentWidthPx / scale * it / 12.0, originY + (rowTop + height / 2f) / scale) }) found.add(cells.joinToString(" | "))
+                        rowTop += height
+                    }
+                    top += 10f * scale + block.rowHeights.sum()
+                }
+                is PaperBlock.Image -> top += block.frameHeight + 24f * scale
+                is PaperBlock.Study -> top += block.height
+            }
+        }
+        for (field in shownNoteTextFields) {
+            val (origin, layout) = noteTextBox(field, scale) ?: continue
+            val x = (origin.x - pageLeft) / scale; val y = (origin.y - pageTop) / scale
+            val centre = inside((x + layout.width / scale / 2f).toDouble(), (y + layout.height / scale / 2f).toDouble())
+            if (centre && field.text.isNotBlank()) found.add(field.text.trim())
+        }
+        return found.joinToString("\n")
+    }
+
+    /** A new text box with [text] at a point of this view (below the place an answer is about); null without a sheet or past the limit. */
+    fun textFieldAt(x: Float, y: Float, text: String): ch.fasrv.fanotes.desk.NoteTextField? {
+        if (session == null || width <= 0) return null
+        val (nx, ny) = pageNorm(x, y)
+        return ch.fasrv.fanotes.desk.commitArmedTextFieldTap(true, nx, ny, pageFrames, sessionWidth(), sessionHeight(), noteTextFields).placed?.copy(text = text)
     }
 
     /**
@@ -3069,7 +3192,7 @@ class InkSurfaceView @JvmOverloads constructor(
             val top = pageTop + slice.topPagePx * scale
             val left = pageLeft + slice.leftPagePx * scale
             backdropDest.set(left, top, left + slice.widthPagePx * scale, top + slice.heightPagePx * scale)
-            val bitmap = store.bitmap(slice.page - 1)
+            val bitmap = if (sheetOnly) sheetPdfPages[slice.page] else store.bitmap(slice.page - 1)
             if (bitmap == null) canvas.drawRect(backdropDest, cardFill)
             else {
                 // Marks "first PDF page on screen" for the open time in scripts/pdf-perf (an atrace slice; free when
@@ -3082,6 +3205,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 canvas.drawBitmap(bitmap, null, backdropDest, tilePaint)
             }
         }
+        if (sheetOnly) return
         val pinching = fingers.size >= 2
         val shownWidth = (visible.maxOfOrNull { backdrop[it].widthPagePx } ?: backdrop.firstOrNull()?.widthPagePx ?: 0f) * scale
         if (!pinching || pdfWantWidth == 0) pdfWantWidth = ch.fasrv.fanotes.desk.pdfRenderWidth(shownWidth)
