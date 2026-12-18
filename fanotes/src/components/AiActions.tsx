@@ -1,23 +1,27 @@
 import {
   BookOpenCheck, Check, CircleAlert, CircleHelp, Copy, Expand, Highlighter, Languages, Layers, Link2, ListChecks, ListTree, LoaderCircle,
-  MoreHorizontal, Pencil, Plus, RefreshCw, ScanText, Send, Settings2, Shrink, Smile, Sparkles, SpellCheck2, Trash2, WandSparkles, X, Lightbulb, Baby, TextQuote, DraftingCompass,
+  MoreHorizontal, Pencil, Plus, RefreshCw, ScanText, Send, Settings2, Shrink, Smile, Sparkles, SpellCheck2, Trash2, WandSparkles, X, Lightbulb, Baby, TextQuote, DraftingCompass, ListOrdered, ChevronLeft, FileText, Square, TextCursorInput,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSettings } from '../types'
 import { uiText, getUiLanguage, uiFormat } from '../i18n'
 import { AVOIDED_TOOLBARS, closeFloatingMenus, exclusiveMenuOpen, registerAiMenuOpener, visibleRects } from '../lib/aiMenuBridge'
-import { AI_ACTIONS, GROUP_ORDER, GROUP_TITLES, effectiveKind, isAvailable, optionLabel, type AiActionDef, type AiActionIcon, type AiSource } from '../lib/aiActions/actions'
+import { AI_ACTIONS, FRONT_ACTIONS, GROUP_ORDER, GROUP_TITLES, actionById, effectiveKind, isAvailable, isFrontAction, optionLabel, type AiActionDef, type AiActionIcon, type AiSource } from '../lib/aiActions/actions'
 import { customToDef, loadCustomActions, removeCustomAction, saveCustomActions, upsertCustomAction, type CustomAiAction } from '../lib/aiActions/custom'
 import { applyHunks, changesFor, diffText, hunksOf, type DiffSegment, type TextChange } from '../lib/aiActions/diff'
-import { endInsertionPoint, insertionBlock, interpretResult, prepareRun, spacedInsertion, type Interpreted, type PreparedRun, type RunInput } from '../lib/aiActions/flow'
+import { answerInsertionPoint, endInsertionPoint, insertionBlock, interpretResult, prepareRun, spacedInsertion, type AnswerTurn, type Interpreted, type PreparedRun, type RunInput } from '../lib/aiActions/flow'
 import { extractResult } from '../lib/aiActions/parse'
-import { AI_PROVIDER_LABELS, fallbackAiConnections } from '../lib/aiProviderConnection'
+import { areaErrorText, isNoPictureError } from '../lib/aiActions/pictures'
+import type { Box } from '../lib/areaCapture/geometry'
+import { activeAiConnection, AI_PROVIDER_LABELS, fallbackAiConnections } from '../lib/aiProviderConnection'
 import { useFloatingWindow } from '../lib/floatingWindow'
 import { readableError, resolveConnection, startAiRun, type AiRunHandle, type AiRunStatus } from '../lib/aiActions/run'
 import { AI_ASK_INK_EVENT, type AiAskInkDetail } from '../lib/aiAskInk'
 import { buildPdfImportantPrompt, parsePdfImportantMarks, PDF_IMPORTANT_SYSTEM, type PdfImportantMark, type PdfPageText } from '../lib/pdfImportantMarks'
 import { readPdfPageTexts } from '../lib/pdfPageText'
 import { appendQuestionCard } from '../lib/flashcards'
+import { AiFrontMenu, AiPicturePreview } from './AiFrontMenu'
+import { AreaSelectOverlay, visiblePanes } from './AreaSelectOverlay'
 import type { MarkdownEditorHandle } from './MarkdownEditor'
 import { MarkdownPreview } from './MarkdownPreview'
 import { keyOf } from '../lib/shortcutGuards'
@@ -39,6 +43,20 @@ type Target = {
   imageDataUrl?: string
   editable: boolean
   anchor: Anchor
+  /** A selected area of the page: only its picture and the question are sent. */
+  area?: {
+    box: Box
+    /** The area lies in the second pane of a split view; answers about it can only be copied. */
+    split: boolean
+    /** Text that could be read in the area without a picture. */
+    text: string
+    /** Position in the note text the area ends at, when it touches typed text. */
+    noteOffset: number | null
+    busy?: boolean
+    error?: string
+  }
+  /** The recognised text of an area was sent instead of its picture, because the user chose so. */
+  textOnly?: boolean
 }
 
 type Session = {
@@ -47,7 +65,8 @@ type Session = {
   target: Target
   option?: string
   instruction: string
-  status: 'input' | 'running' | 'done' | 'error'
+  /** `stopped`: the user cancelled; `no-picture`: the model cannot read pictures, the card offers what does work. */
+  status: 'input' | 'running' | 'done' | 'error' | 'stopped' | 'no-picture'
   phase?: AiRunStatus
   raw: string
   prepared?: PreparedRun
@@ -58,8 +77,16 @@ type Session = {
   picked: Set<number>
   error?: string
   truncated?: boolean
+  /** Answers: the finished exchanges before this one, and the follow-up question asked now. */
+  thread?: AnswerTurn[]
+  followUp?: string
+  /** A provider chosen for this picture, and those that turned out not to read pictures. */
+  via?: string
+  noPicture?: string[]
   /** Set when a fallback provider answered (the provider shown quietly in the card). */
   answeredBy?: { provider: string; fallbackFrom: string }
+  /** Number of the answer that was already inserted. */
+  inserted?: number
   /** Construct: the change asked for after a result; the model's second try at an invalid plan; the ghost is on the page. */
   refine?: string
   fixing?: boolean
@@ -68,19 +95,23 @@ type Session = {
   scale?: number
 }
 
-type Menu = { anchor: Anchor; target: Target; mode: 'pill' | 'list' }
+/** `front`: Ask, Explain, Give solution. `list`: every other action ("More"). */
+type Menu = { anchor: Anchor; target: Target; mode: 'front' | 'list' }
+
+/** `request.actionId` that starts the area selection instead of an action. */
+export const SELECT_AREA_ACTION = 'select-area'
 
 export type AiActionsRequest = { token: number; actionId?: string } | null
 
 const ICONS: Record<AiActionIcon, ReactNode> = {
   spell: <SpellCheck2 size={15} />, sparkles: <WandSparkles size={15} />, shorter: <Shrink size={15} />, longer: <Expand size={15} />, tone: <Smile size={15} />,
-  simple: <Baby size={15} />, translate: <Languages size={15} />, explain: <Lightbulb size={15} />, summary: <TextQuote size={15} />, question: <CircleHelp size={15} />,
+  simple: <Baby size={15} />, translate: <Languages size={15} />, explain: <Lightbulb size={15} />, solution: <ListOrdered size={15} />, summary: <TextQuote size={15} />, question: <CircleHelp size={15} />,
   cards: <Layers size={15} />, quiz: <ListChecks size={15} />, structure: <ListTree size={15} />, links: <Link2 size={15} />, highlight: <Highlighter size={15} />,
   transcribe: <ScanText size={15} />, construct: <DraftingCompass size={15} />, custom: <Sparkles size={15} />,
 }
 
-const PILL_NOTE = ['fix', 'clarity', 'shorter', 'explain', 'ask']
-const PILL_READ = ['explain', 'summarize', 'ask', 'translate']
+/** Width of the selection pill: the mark, three actions and "More". */
+const PILL_WIDTH = 154
 const IGNORE = '.ai-actions-card, .ai-actions-pill, .ai-actions-menu, input, textarea, select, [contenteditable="true"]:not(.cm-content), .modal-backdrop, [role="dialog"]'
 const AUTO_INSERT_KEY = 'fanotes.ai.autoInsert.v1'
 const MIN_TEXT = 2
@@ -158,7 +189,7 @@ const errorText = (reason: string): string => ({
 }[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
 
 export function AiActions({
-  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getDocumentContext, getVaultNotes, transformNote, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
+  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
 }: {
   settings: AppSettings
   connected: boolean
@@ -174,6 +205,8 @@ export function AiActions({
   getDocumentContext?: (source: 'pdf' | 'note' | 'ink') => Promise<string>
   /** Changes the open note without the editor (handwriting selections). Returns an undo function, or null when it could not. */
   transformNote: (change: (doc: string) => string) => (() => void) | null
+  /** Puts a text box with an answer below a place of the open page. Returns an undo function, or null when it could not. */
+  insertTextBox: (text: string, below: Box) => (() => void) | null
   onSettingsChange: (changes: Partial<AppSettings>) => void
   onOpenProvider: () => void
   onApplyPdfMarks: (marks: PdfImportantMark[]) => void
@@ -191,11 +224,16 @@ export function AiActions({
   const handleRef = useRef<AiRunHandle | null>(null)
   const cardRef = useRef<HTMLElement>(null)
   const frameRef = useRef(0)
+  /** The sheets an area can be drawn on while the selection layer is open, and the number of the picture being made. */
+  const [panes, setPanes] = useState<ReturnType<typeof visiblePanes> | null>(null)
+  const captureRef = useRef(0)
+  /** The provider of the request on its way. */
+  const providerRef = useRef('')
   const rawRef = useRef('')
   sessionRef.current = session
   const settingsRef = useRef(settings); settingsRef.current = settings
-  const propsRef = useRef({ getEditor, getDocumentContext, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
-  propsRef.current = { getEditor, getDocumentContext, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
+  const propsRef = useRef({ getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
+  propsRef.current = { getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
 
   const customDefs = useMemo(() => customActions.map(customToDef), [customActions])
   const allDefs = useMemo(() => [...AI_ACTIONS, ...customDefs], [customDefs])
@@ -281,14 +319,14 @@ export function AiActions({
   const pillAnchor = pill?.anchor ?? null
   useEffect(() => {
     if (!pillAnchor) return undefined
-    let last = JSON.stringify(placeClear(pillAnchor, 250, 34))
+    let last = JSON.stringify(placeClear(pillAnchor, PILL_WIDTH, 34))
     let frame = 0
     const observer = new MutationObserver(() => {
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
         if (exclusiveMenuOpen()) { setPill(null); return }
-        const next = JSON.stringify(placeClear(pillAnchor, 250, 34))
+        const next = JSON.stringify(placeClear(pillAnchor, PILL_WIDTH, 34))
         if (next !== last) { last = next; setLayoutTick((value) => value + 1) }
       })
     })
@@ -309,7 +347,7 @@ export function AiActions({
       if (!target) return
       event.preventDefault()
       setPill(null)
-      setMenu({ anchor, target, mode: 'list' })
+      setMenu({ anchor, target, mode: 'front' })
     }
     document.addEventListener('contextmenu', onContextMenu)
     return () => document.removeEventListener('contextmenu', onContextMenu)
@@ -322,7 +360,7 @@ export function AiActions({
       const target = captureTarget(anchor, domSource)
       if (!target) return false
       setPill(null)
-      setMenu({ anchor, target, mode: 'list' })
+      setMenu({ anchor, target, mode: 'front' })
       return true
     })
   }, [connected, captureTarget])
@@ -336,7 +374,7 @@ export function AiActions({
     handleRef.current = null
   }, [])
 
-  const closeAll = useCallback(() => { cancelRun(); setSession(null); setMenu(null); setPill(null) }, [cancelRun])
+  const closeAll = useCallback(() => { cancelRun(); captureRef.current += 1; setSession(null); setMenu(null); setPill(null); setPanes(null) }, [cancelRun])
   useEffect(() => cancelRun, [cancelRun])
   // A different note: nothing from the old one may be applied to it.
   useEffect(() => { closeAll() }, [notePath, closeAll])
@@ -366,10 +404,11 @@ export function AiActions({
       const input: RunInput = {
         def, source: target.source, editable: target.editable, scope: target.scope, text, title: props.title,
         option: base.option, instruction: base.instruction.trim() || undefined, previous: extra.previous, refine: base.refine,
-        hasImage: Boolean(target.imageDataUrl),
+        hasImage: Boolean(target.imageDataUrl), area: Boolean(target.area && target.imageDataUrl),
+        thread: base.thread, followUp: base.followUp,
         labels: { answer: uiText('Antwort', 'Answer'), quiz: uiText('Quiz', 'Quiz') },
         ...(target.scope === 'selection' && doc ? { before: doc.slice(Math.max(0, target.from - 500), target.from), after: doc.slice(target.to, target.to + 500) } : {}),
-        ...(target.scope === 'selection' && props.getDocumentContext ? { context: await props.getDocumentContext(target.source) } : {}),
+        ...(target.scope === 'selection' && !target.area && props.getDocumentContext ? { context: await props.getDocumentContext(target.source) } : {}),
         ...(def.id === 'links' ? { vaultNotes: props.getVaultNotes() } : {}),
       }
       const prepared: PreparedRun = pdfMarking && pdfPages
@@ -378,9 +417,14 @@ export function AiActions({
       if (prepared.error) throw new Error(errorText(prepared.error === 'empty' ? 'empty-input' : prepared.error))
       patch(id, { status: 'running', raw: '', phase: undefined, prepared, input, result: undefined, error: undefined })
       rawRef.current = ''
-      const connection = await resolveConnection(settingsRef.current, props.onSettingsChange)
+      const main = await resolveConnection(settingsRef.current, props.onSettingsChange)
       if (id !== idRef.current) return
-      const handle = startAiRun({ connection, fallbacks: fallbackAiConnections(settingsRef.current, connection), system: prepared.system, prompt: prepared.prompt, imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
+      // A provider picked for this picture gets it alone; otherwise the usual order applies.
+      const chosen = base.via ? fallbackAiConnections(settingsRef.current, main).find((entry) => entry.provider === base.via) : undefined
+      const connection = chosen ?? main
+      const fallbacks = chosen ? [] : fallbackAiConnections(settingsRef.current, connection)
+      providerRef.current = connection.provider
+      const handle = startAiRun({ connection, fallbacks, system: prepared.system, prompt: prepared.prompt, imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
         rawRef.current = streamed
         if (!frameRef.current) frameRef.current = window.setTimeout(() => { frameRef.current = 0; if (id === idRef.current) patch(id, { raw: rawRef.current, phase: 'generating' }) }, 90)
       }, (phase) => { if (id === idRef.current) patch(id, { phase }) })
@@ -400,7 +444,7 @@ export function AiActions({
         // One more try: the model sees its plan and what was wrong with it.
         patch(id, { fixing: true, raw: '', phase: undefined })
         rawRef.current = ''
-        const again = startAiRun({ connection, fallbacks: fallbackAiConnections(settingsRef.current, connection), system: prepared.system, prompt: constructRetryPrompt(prepared.prompt, result.text, interpreted.detail ?? ''), imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
+        const again = startAiRun({ connection, fallbacks, system: prepared.system, prompt: constructRetryPrompt(prepared.prompt, result.text, interpreted.detail ?? ''), imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
           rawRef.current = streamed
           if (!frameRef.current) frameRef.current = window.setTimeout(() => { frameRef.current = 0; if (id === idRef.current) patch(id, { raw: rawRef.current, phase: 'generating' }) }, 90)
         }, (phase) => { if (id === idRef.current) patch(id, { phase }) })
@@ -429,7 +473,13 @@ export function AiActions({
       if (interpreted.kind === 'insert' && readAutoInsert() && target.editable) window.setTimeout(() => applyRef.current?.(id), 0)
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return
-      if (id === idRef.current) fail(readableError(error))
+      if (id !== idRef.current) return
+      const message = readableError(error)
+      if (target.imageDataUrl && isNoPictureError(message)) {
+        patch(id, (current) => ({ status: 'no-picture', via: undefined, noPicture: [...new Set([...(current.noPicture ?? []), providerRef.current])] }))
+        return
+      }
+      fail(message)
     }
   }, [patch])
 
@@ -447,8 +497,33 @@ export function AiActions({
     void execute(id, base)
   }, [cancelRun, execute])
 
+  /** Runs the same request again; `changes` may pick another provider, or the text of the area instead of its picture. */
+  const rerun = (changes: Partial<Session> = {}) => {
+    if (!session) return
+    cancelRun()
+    const id = ++idRef.current
+    const base: Session = { ...session, ...changes, id, status: 'running', raw: '', error: undefined, result: undefined, placing: false }
+    setSession(base)
+    void execute(id, base)
+  }
+
+  /** Stops a running request. The card stays with the question, so it can be tried again. */
+  const stop = useCallback(() => {
+    const current = sessionRef.current
+    if (!current || current.status !== 'running') return
+    cancelRun()
+    const id = ++idRef.current
+    setSession({ ...current, id, status: 'stopped', raw: '', phase: undefined, fixing: false })
+  }, [cancelRun])
+
   const retry = (refine = '') => {
     if (!session) return
+    if (session.def.kind === 'answer') {
+      // A follow-up continues the conversation; the first question and every answer stay.
+      const answer = session.result?.kind === 'answer' ? session.result.markdown : ''
+      rerun(refine && answer ? { thread: [...(session.thread ?? []), { question: session.followUp ?? session.instruction, answer }], followUp: refine } : {})
+      return
+    }
     cancelRun()
     const id = ++idRef.current
     const construct = session.def.kind === 'construct'
@@ -487,6 +562,30 @@ export function AiActions({
     if (!current || current.id !== id || current.status !== 'done' || !current.result) return
     const { result, target, def, picked } = current
     let ok = false
+    /** A text box below the place the answer is about, for pages without a line of text to go below. */
+    const insertBox = (text: string) => {
+      const box = target.area?.box ?? { left: target.anchor.left, top: target.anchor.top, width: 1, height: Math.max(1, target.anchor.bottom - target.anchor.top) }
+      const undo = propsRef.current.insertTextBox(text, box)
+      if (!undo) {
+        propsRef.current.toast(uiText('Die Antwort passt nicht in ein Textfeld auf dieser Seite. Kopiere sie stattdessen.', 'The answer does not fit into a text box on this page. Copy it instead.'), 'error')
+        return false
+      }
+      propsRef.current.toast(uiText('Als Textfeld eingefügt.', 'Inserted as a text box.'), 'success', { label: uiText('Rückgängig', 'Undo'), run: undo })
+      return true
+    }
+    if (result.kind === 'answer') {
+      const doc = target.doc
+      const at = target.area ? target.area.noteOffset : target.source === 'note' ? target.to : null
+      if (doc !== null && at !== null) {
+        ok = applyDocTransform((live) => {
+          const point = target.scope === 'selection' && live === doc ? answerInsertionPoint(live, at) : endInsertionPoint(live)
+          return `${live.slice(0, point)}${spacedInsertion(live, point, result.markdown)}${live.slice(point)}`
+        }, doc, uiText('Eingefügt.', 'Inserted.'))
+      } else ok = insertBox(result.markdown)
+      // The card stays: the user may still want to ask a follow-up.
+      if (ok) setSession((live) => live && live.id === id ? { ...live, inserted: (live.thread?.length ?? 0) + 1 } : live)
+      return
+    }
     if (result.kind === 'construct') {
       const board = constructionBoard()
       if (!board) { propsRef.current.toast(uiText('Öffne eine Seite mit Stiftebene, um die Konstruktion einzufügen.', 'Open a page with an ink layer to insert the construction.'), 'error'); return }
@@ -509,8 +608,9 @@ export function AiActions({
         (picked.size === 1 ? uiText('1 Änderung übernommen.', '1 change applied.') : uiFormat('{p1} Änderungen übernommen.', '{p1} changes applied.', { p1: picked.size })), changes)
     } else if (result.kind === 'insert') {
       const block = insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })
-      const doc = target.doc
-      ok = applyDocTransform((live) => {
+      const doc = target.source === 'ink' ? null : target.doc
+      if (propsRef.current.isPdf && target.source === 'ink') ok = insertBox(result.markdown)
+      else ok = applyDocTransform((live) => {
         const at = target.scope === 'selection' && doc !== null && live === doc ? target.to : endInsertionPoint(live)
         return `${live.slice(0, at)}${spacedInsertion(live, at, block)}${live.slice(at)}`
       }, doc, uiText('Eingefügt.', 'Inserted.'))
@@ -536,6 +636,39 @@ export function AiActions({
   }, [cancelRun])
   applyRef.current = apply
 
+  // ---- select an area --------------------------------------------------------
+
+  const selectArea = useCallback(() => {
+    closeAll()
+    const found = visiblePanes()
+    if (!found.length) { propsRef.current.toast(uiText('Öffne zuerst eine Notiz.', 'Open a note first.'), 'info'); return }
+    setPanes(found)
+  }, [closeAll])
+
+  /** The rectangle is drawn: its picture is made on this device and shown. Nothing is sent before an action is pressed. */
+  const areaSelected = useCallback((pane: HTMLElement, box: Box) => {
+    setPanes(null)
+    const props = propsRef.current
+    const split = pane.closest('.is-split-pane') !== null
+    const anchor: Anchor = { left: box.left, top: box.top, bottom: box.top + box.height }
+    const editor = split || props.isPdf ? null : props.getEditor()
+    editor?.flushChanges()
+    const doc = editor?.getText() ?? null
+    const target: Target = {
+      source: 'ink', scope: 'selection', text: '', from: 0, to: 0, doc, editable: !props.readOnly && !split, anchor,
+      area: { box, split, text: '', noteOffset: doc === null || !editor ? null : typedOffsetIn(pane, box, editor), busy: true },
+    }
+    setMenu({ anchor, target, mode: 'front' })
+    const token = ++captureRef.current
+    const finish = (change: Partial<Target>, area: Partial<NonNullable<Target['area']>>) => {
+      if (token !== captureRef.current) return
+      setMenu((current) => current?.target.area?.box === box ? { ...current, target: { ...current.target, ...change, area: { ...current.target.area!, busy: false, ...area } } } : current)
+    }
+    void import('../lib/areaCapture/capture')
+      .then(({ captureArea }) => captureArea(pane, box))
+      .then((picture) => finish({ imageDataUrl: picture.dataUrl }, { text: picture.text }), (error: unknown) => finish({}, { error: areaErrorText(error) }))
+  }, [])
+
   // ---- opening from the palette / shortcut ---------------------------------
 
   const lastRequest = useRef(0)
@@ -543,6 +676,7 @@ export function AiActions({
     if (!request || request.token === lastRequest.current) return
     lastRequest.current = request.token
     if (!propsRef.current.connected) { onOpenProvider(); return }
+    if (request.actionId === SELECT_AREA_ACTION) { selectArea(); return }
     const target = captureTarget()
     if (!target) { propsRef.current.toast(errorText('empty-input'), 'info'); return }
     const def = request.actionId ? allDefs.find((entry) => entry.id === request.actionId) : undefined
@@ -550,8 +684,8 @@ export function AiActions({
     if (def) {
       if (!isAvailable(def, context)) { propsRef.current.toast(uiText('Diese Aktion passt nicht zu dieser Auswahl.', 'This action does not fit this selection.'), 'info'); return }
       begin(def, target)
-    } else { setPill(null); setMenu({ anchor: target.anchor, target, mode: 'list' }) }
-  }, [request, captureTarget, begin, allDefs, onOpenProvider])
+    } else { setPill(null); setMenu({ anchor: target.anchor, target, mode: 'front' }) }
+  }, [request, captureTarget, begin, allDefs, onOpenProvider, selectArea])
 
   // ---- handwriting selection ------------------------------------------------
 
@@ -562,7 +696,7 @@ export function AiActions({
       const anchor = { left: detail.rect.left, top: detail.rect.top, bottom: detail.rect.bottom }
       const target: Target = { source: 'ink', scope: 'selection', text: '', from: 0, to: 0, doc: null, imageDataUrl: detail.imageDataUrl, editable: !propsRef.current.readOnly, anchor }
       setPill(null)
-      setMenu({ anchor, target, mode: 'list' })
+      setMenu({ anchor, target, mode: 'front' })
     }
     window.addEventListener(AI_ASK_INK_EVENT, onInk)
     return () => window.removeEventListener(AI_ASK_INK_EVENT, onInk)
@@ -575,12 +709,24 @@ export function AiActions({
   useEffect(() => { if (menu) closeFloatingMenus() }, [menu])
   useEffect(() => {
     if (!open) return undefined
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !sessionRef.current?.placing) { event.stopPropagation(); closeAll() } }
-    const onPointerDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-card, .ai-actions-menu, .ai-actions-pill'))) { if (session?.status === 'running' || session?.status === 'done') return; closeAll() } }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || sessionRef.current?.placing) return
+      event.stopPropagation()
+      // The first Escape stops a running request and keeps the question; the next one closes the card.
+      if (sessionRef.current?.status === 'running') stop()
+      else closeAll()
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.ai-actions-card, .ai-actions-menu, .ai-actions-pill')) return
+      if (session && session.status !== 'input') return
+      // A question that is being typed is not thrown away by a click beside the panel.
+      if ([...document.querySelectorAll<HTMLInputElement>('.ai-front-ask input, .ai-actions-input input')].some((input) => input.value.trim())) return
+      closeAll()
+    }
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointerDown, true) }
-  }, [open, closeAll, session?.status])
+  }, [open, closeAll, stop, session, session?.status])
 
   useLayoutEffect(() => {
     const height = cardRef.current?.offsetHeight
@@ -601,10 +747,9 @@ export function AiActions({
 
   // ---- render --------------------------------------------------------------
 
-  if (!connected && !menu && !session) return null
+  if (!connected && !menu && !session && !panes) return null
 
-  const pillPosition = pill && !menu && !session ? placeClear(pill.anchor, 250, 34) : null
-  const pillIds = pill?.source === 'pdf' ? PILL_READ : PILL_NOTE
+  const pillPosition = pill && !menu && !session ? placeClear(pill.anchor, PILL_WIDTH, 34) : null
   const openPill = () => {
     if (!pill) return
     const target = captureTarget(pill.anchor, pill.source)
@@ -624,19 +769,22 @@ export function AiActions({
       <div className="ai-actions-pill" role="toolbar" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ left: pillPosition.left, top: pillPosition.top }}
         onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>
         <span className="ai-actions-pill-mark" aria-hidden="true"><Sparkles size={13} /></span>
-        {pillIds.map((id) => {
+        {FRONT_ACTIONS.map((id) => {
           const def = AI_ACTIONS.find((entry) => entry.id === id)
           if (!def) return null
           return <button type="button" key={id} title={label(def.title)} aria-label={label(def.title)} onClick={() => runFromPill(id)}>{ICONS[def.icon]}</button>
         })}
-        <button type="button" title={uiText('Alle AI-Aktionen', 'All AI actions')} aria-label={uiText('Alle AI-Aktionen', 'All AI actions')} onClick={openPill}><MoreHorizontal size={15} /></button>
+        <button type="button" title={uiText('Mehr Aktionen', 'More actions')} aria-label={uiText('Mehr Aktionen', 'More actions')} onClick={openPill}><MoreHorizontal size={15} /></button>
       </div>
     )}
 
     {menu && (
       <ActionMenu
         menu={menu} defs={allDefs} customIds={new Set(customDefs.map((def) => def.id))} editing={editing} connected={connected}
-        onPick={(def) => begin(def, menu.target)}
+        onPick={(def, question) => begin(def, menu.target, question ? { instruction: question } : {})}
+        onMode={(mode) => setMenu({ ...menu, mode })}
+        onArea={selectArea}
+        providerLabel={providerName(settings)}
         onEditCustom={(id) => { const action = customActions.find((entry) => entry.id === id); if (action) setEditing({ id: action.id, title: action.title, prompt: action.prompt, kind: action.kind }) }}
         onNewCustom={() => setEditing({ title: '', prompt: '', kind: 'edit' })}
         onChangeEditing={setEditing} onSaveEditing={saveEditing} onCancelEditing={() => setEditing(null)}
@@ -645,12 +793,22 @@ export function AiActions({
       />
     )}
 
+    {panes && <AreaSelectOverlay panes={panes} onSelect={areaSelected} onCancel={() => setPanes(null)} />}
+
     {session && cardPosition && !session.placing && (
       <ResultCard
         key={session.def.id}
         session={session} position={cardPosition} width={cardWidth} cardRef={cardRef} autoInsert={autoInsert}
         onAutoInsert={(value) => { setAutoInsert(value); try { localStorage.setItem(AUTO_INSERT_KEY, value ? '1' : '0') } catch { /* not persisted */ } }}
         onClose={closeAll}
+        onStop={stop}
+        canInsert={!readOnly && !session.target.area?.split && (session.target.source !== 'note' || session.target.editable)}
+        onResend={(question) => rerun(session.followUp !== undefined ? { followUp: question } : { instruction: question })}
+        choices={session.status === 'no-picture' ? fallbackAiConnections(settings, activeAiConnection(settings) ?? { provider: settings.aiProvider, baseUrl: '', model: '', apiKey: '' })
+          .map((entry) => entry.provider).filter((provider) => !session.noPicture?.includes(provider)) : []}
+        onSendText={() => rerun({ target: { ...session.target, text: session.target.area?.text ?? '', imageDataUrl: undefined, textOnly: true } })}
+        onVia={(provider) => rerun({ via: provider })}
+        onProvider={onOpenProvider}
         onStart={(changes) => {
           const next = { ...session, ...changes }
           setSession(next)
@@ -680,6 +838,29 @@ export function AiActions({
   </>
 }
 
+/** The provider that gets the request first, by name. */
+const providerName = (settings: AppSettings) => {
+  const connection = activeAiConnection(settings)
+  return connection ? AI_PROVIDER_LABELS[connection.provider] : 'AI'
+}
+
+/**
+ * Where in the note text an area ends, when it shows typed text. An area with only handwriting or pictures has no such
+ * place, even though the (empty) lines of the note lie under it.
+ */
+const typedOffsetIn = (pane: HTMLElement, box: Box, editor: MarkdownEditorHandle): number | null => {
+  let offset: number | null = null
+  for (const line of pane.querySelectorAll<HTMLElement>('.cm-content > .cm-line')) {
+    if (!line.textContent?.trim()) continue
+    const rect = line.getBoundingClientRect()
+    const x = Math.max(rect.left + 2, box.left)
+    const y = Math.min(rect.bottom - 2, box.top + box.height - 1)
+    if (x > Math.min(rect.right, box.left + box.width) || y < Math.max(rect.top, box.top)) continue
+    offset = editor.offsetAtPoint(x, y) ?? offset
+  }
+  return offset
+}
+
 /** Applies editor-style changes to a string. */
 const applyChangesToDoc = (text: string, changes: readonly TextChange[]): string => {
   let result = ''
@@ -693,13 +874,16 @@ const applyChangesToDoc = (text: string, changes: readonly TextChange[]): string
 
 // ---------------------------------------------------------------------------
 
-function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditCustom, onNewCustom, onChangeEditing, onSaveEditing, onCancelEditing, onDeleteCustom, onProvider }: {
+function ActionMenu({ menu, defs, customIds, editing, connected, providerLabel, onPick, onMode, onArea, onEditCustom, onNewCustom, onChangeEditing, onSaveEditing, onCancelEditing, onDeleteCustom, onProvider }: {
   menu: Menu
   defs: readonly AiActionDef[]
   customIds: ReadonlySet<string>
   editing: { id?: string; title: string; prompt: string; kind: CustomAiAction['kind'] } | null
   connected: boolean
-  onPick: (def: AiActionDef) => void
+  providerLabel: string
+  onPick: (def: AiActionDef, question?: string) => void
+  onMode: (mode: Menu['mode']) => void
+  onArea: () => void
   onEditCustom: (id: string) => void
   onNewCustom: () => void
   onChangeEditing: (value: { id?: string; title: string; prompt: string; kind: CustomAiAction['kind'] }) => void
@@ -714,7 +898,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   const [height, setHeight] = useState(360)
   const { target } = menu
   const context = { source: target.source, editable: target.editable, hasText: true, drawing: hasDrawingBoard() }
-  const available = useMemo(() => defs.filter((def) => isAvailable(def, context)), [defs, target.source, target.editable]) // eslint-disable-line react-hooks/exhaustive-deps
+  const available = useMemo(() => defs.filter((def) => !isFrontAction(def.id) && isAvailable(def, context)), [defs, target.source, target.editable]) // eslint-disable-line react-hooks/exhaustive-deps
   const needle = query.trim().toLowerCase()
   const shown = needle ? available.filter((def) => `${def.title[0]} ${def.title[1]} ${def.hint[0]} ${def.hint[1]}`.toLowerCase().includes(needle)) : available
   useEffect(() => { setActive(0) }, [needle])
@@ -724,12 +908,12 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   const floating = useFloatingWindow(ref, position)
   const grouped = GROUP_ORDER.map((group) => ({ group, items: shown.filter((def) => def.group === group) })).filter((entry) => entry.items.length)
   const flat = grouped.flatMap((entry) => entry.items)
-  const scopeText = target.source === 'ink' ? uiText('Handschrift-Auswahl', 'Handwriting selection') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
+  const scopeText = target.area ? uiText('Ausgewählter Bereich', 'Selected area') : target.source === 'ink' ? uiText('Handschrift-Auswahl', 'Handwriting selection') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'ArrowDown') { event.preventDefault(); setActive((value) => Math.min(flat.length - 1, value + 1)) }
     else if (event.key === 'ArrowUp') { event.preventDefault(); setActive((value) => Math.max(0, value - 1)) }
-    else if (event.key === 'Enter' && flat[active]) { event.preventDefault(); onPick(flat[active]) }
+    else if (event.key === 'Enter' && flat[active] && !noPictureYet) { event.preventDefault(); onPick(flat[active]) }
   }
   useEffect(() => { ref.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' }) }, [active])
 
@@ -755,11 +939,35 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
     )
   }
 
+  const picture = target.area || target.imageDataUrl ? (
+    <AiPicturePreview src={target.imageDataUrl} busy={target.area?.busy} error={target.area?.error}>
+      {target.area
+        ? uiFormat('Nur dieses Bild und deine Frage gehen an {p1}, sobald du eine Aktion wählst.', 'Only this picture and your question go to {p1}, once you choose an action.', { p1: providerLabel })
+        : uiFormat('Dieses Bild, deine Frage und der Text der Notiz gehen an {p1}, sobald du eine Aktion wählst.', 'This picture, your question and the text of the note go to {p1}, once you choose an action.', { p1: providerLabel })}
+    </AiPicturePreview>
+  ) : undefined
+  const noPictureYet = Boolean(target.area && !target.imageDataUrl)
+
+  if (connected && menu.mode === 'front') {
+    return (
+      <div ref={ref} className="ai-actions-menu is-front" role="dialog" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ ...floating.style, width }}>
+        <AiFrontMenu
+          scope={scopeText} picture={picture} disabled={noPictureYet} dragHandlers={floating.dragHandlers}
+          onAsk={(question) => onPick(actionById('ask')!, question)}
+          onAction={(id) => onPick(actionById(id)!)}
+          onArea={document.querySelector('.paper-view .paper-sheet-plane') ? onArea : undefined}
+          onMore={() => onMode('list')} onProvider={onProvider}
+        />
+      </div>
+    )
+  }
+
   return (
     <div ref={ref} className="ai-actions-menu" role="menu" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ ...floating.style, width }} onKeyDown={onKeyDown}>
       <div className="ai-actions-menu-head" {...floating.dragHandlers}>
         <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={connected ? uiText('Aktion suchen …', 'Search actions …') : uiText('AI nicht verbunden', 'AI not connected')} aria-label={uiText('Aktion suchen', 'Search actions')} disabled={!connected} />
         <small>{scopeText}</small>
+        {picture}
       </div>
       <div className="ai-actions-menu-list">
         {!connected && <button type="button" className="ai-actions-connect" onClick={onProvider}><Settings2 size={15} /><span><strong>{uiText('AI-Anbieter verbinden', 'Connect an AI provider')}</strong><small>{uiText('Lokal oder in der Cloud', 'Local or in the cloud')}</small></span></button>}
@@ -770,7 +978,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
               const index = flat.indexOf(def)
               return (
                 <div className="ai-actions-row" key={def.id}>
-                  <button type="button" role="menuitem" data-active={index === active} className={index === active ? 'is-active' : ''} onMouseEnter={() => setActive(index)} onClick={() => onPick(def)}>
+                  <button type="button" role="menuitem" data-ai-action={def.id} data-active={index === active} disabled={noPictureYet} className={index === active ? 'is-active' : ''} onMouseEnter={() => setActive(index)} onClick={() => onPick(def)}>
                     <span className="ai-actions-icon">{ICONS[def.icon]}</span>
                     <span><strong>{label(def.title)}</strong><small>{label(def.hint)}</small></span>
                   </button>
@@ -783,6 +991,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
         {connected && !grouped.length && <p className="ai-actions-empty">{uiText('Keine passende Aktion.', 'No matching action.')}</p>}
       </div>
       {connected && <div className="ai-actions-menu-foot">
+        <button type="button" onClick={() => onMode('front')} title={uiText('Zurück zu Fragen, Erklären und Lösung', 'Back to Ask, Explain and Give solution')} aria-label={uiText('Zurück zu Fragen, Erklären und Lösung', 'Back to Ask, Explain and Give solution')}><ChevronLeft size={14} /></button>
         <button type="button" onClick={onNewCustom}><Plus size={14} />{uiText('Eigene Aktion', 'New custom action')}</button>
         <button type="button" onClick={onProvider} title={uiText('Anbieter und Modell', 'Provider and model')} aria-label={uiText('Anbieter und Modell', 'Provider and model')}><Settings2 size={14} /></button>
       </div>}
@@ -792,14 +1001,24 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
 
 // ---------------------------------------------------------------------------
 
-function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInsert, onClose, onStart, onTogglePick, onPickAll, onApply, onRetry, onScale }: {
+function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, choices, onAutoInsert, onClose, onStop, onResend, onSendText, onVia, onProvider, onStart, onTogglePick, onPickAll, onApply, onRetry, onScale }: {
   session: Session
   position: { left: number; top: number }
   width: number
   cardRef: React.RefObject<HTMLElement | null>
   autoInsert: boolean
+  /** The answer can go into the open note: below the text, or as a text box on a PDF page or handwriting. */
+  canInsert: boolean
+  /** Other connected providers that may read the picture. */
+  choices: readonly string[]
   onAutoInsert: (value: boolean) => void
   onClose: () => void
+  onStop: () => void
+  /** Sends the same request again with this (possibly changed) question. */
+  onResend: (question: string) => void
+  onSendText: () => void
+  onVia: (provider: string) => void
+  onProvider: () => void
   onStart: (changes: Partial<Session>) => void
   onTogglePick: (index: number) => void
   onPickAll: (all: boolean) => void
@@ -813,18 +1032,33 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
   const [copied, setCopied] = useState(false)
   const kind = effectiveKind(def, { source: target.source, editable: target.editable, hasText: true })
   const streamed = extractResult(session.raw, false).text
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const questionRef = useRef<HTMLDivElement>(null)
+  const resendRef = useRef<HTMLInputElement>(null)
+  /** The card shows questions and answers as one conversation (Ask, Explain, Give solution and own "answer only" actions). */
+  const conversation = def.kind === 'answer'
+  const question = (session.followUp ?? session.instruction).trim()
+  const canEditQuestion = conversation && Boolean(question) && (status === 'error' || status === 'stopped')
+  const sendableText = !def.needsImage && target.area?.text ? target.area.text : ''
+  // A new question scrolls to the top of the card, so its answer is read from the start.
+  useEffect(() => {
+    setCopied(false)
+    const body = bodyRef.current
+    const asked = questionRef.current
+    if (body && asked && session.thread?.length) body.scrollTop += asked.getBoundingClientRect().top - body.getBoundingClientRect().top - 8
+  }, [session.followUp, session.thread?.length])
   const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => { if (status === 'input') inputRef.current?.focus() }, [status])
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (status !== 'done' || !result) return
+    if (status !== 'done' || !result || result.kind === 'answer') return
     const inInput = event.target instanceof HTMLInputElement
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || !inInput) && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); onApply() }
   }
 
   const refine = (event: React.FormEvent) => { event.preventDefault(); const text = draft.trim(); if (text) { setDraft(''); onRetry(text) } }
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setCopied(true) } catch { setCopied(false) } }
-  const where = def.kind === 'construct' && session.instruction.trim() ? session.instruction.trim() : target.source === 'ink' ? uiText('Handschrift', 'Handwriting') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
+  const where = def.kind === 'construct' && session.instruction.trim() ? session.instruction.trim() : target.textOnly ? uiText('Text des Bereichs', 'Text of the area') : target.area ? uiText('Ausgewählter Bereich', 'Selected area') : target.source === 'ink' ? uiText('Handschrift', 'Handwriting') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
   const optionText = def.option ? optionLabel(def, session.option, english()) : ''
 
   const hunks = result?.kind === 'edit' ? hunksOf(result.segments) : []
@@ -840,7 +1074,15 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
         <button type="button" className="ai-actions-x" onClick={onClose} aria-label={uiText('Schließen', 'Close')} title={uiText('Schließen (Esc)', 'Close (Esc)')}><X size={15} /></button>
       </header>
 
-      <div className="ai-actions-body" aria-live="polite">
+      <div className="ai-actions-body" ref={bodyRef} aria-live="polite">
+        {(status === 'input' || status === 'no-picture') && target.imageDataUrl && <AiPicturePreview src={target.imageDataUrl} />}
+        {conversation && (session.thread ?? []).map((turn, index) => (
+          <div className="ai-question-row" key={index}>
+            {turn.question && <p className="ai-question">{turn.question}</p>}
+            <MarkdownPreview content={turn.answer} className="ai-actions-answer" />
+          </div>
+        ))}
+        {conversation && question && status !== 'input' && !canEditQuestion && <div className="ai-question-row" ref={questionRef}><p className="ai-question">{question}</p></div>}
         {status === 'input' && (
           <div className="ai-actions-input">
             {def.option && (
@@ -877,6 +1119,26 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
         )}
 
         {status === 'error' && <p className="ai-actions-error" role="alert"><CircleAlert size={15} />{session.error}</p>}
+        {status === 'stopped' && <p className="ai-actions-note" role="status">{uiText('Abgebrochen. Du kannst es noch einmal versuchen.', 'Cancelled. You can try again.')}</p>}
+        {canEditQuestion && (
+          <form className="ai-actions-input" onSubmit={(event) => { event.preventDefault(); const text = (resendRef.current?.value ?? '').trim(); if (text) onResend(text) }}>
+            <input key={session.id} ref={resendRef} defaultValue={question} maxLength={4000} aria-label={uiText('Frage', 'Question')} />
+          </form>
+        )}
+        {status === 'no-picture' && (
+          <div className="ai-no-picture" role="alert">
+            <p>{uiFormat('{p1} kann mit dem gewählten Modell keine Bilder lesen.', '{p1} cannot read pictures with the selected model.', { p1: AI_PROVIDER_LABELS[(session.noPicture?.at(-1) ?? '') as keyof typeof AI_PROVIDER_LABELS] ?? 'AI' })}</p>
+            {sendableText && <>
+              <p>{uiText('Dieser Text wurde im Bereich erkannt:', 'This text was recognised in the area:')}</p>
+              <blockquote>{target.area?.text}</blockquote>
+            </>}
+            <div className="ai-no-picture-choices">
+              {sendableText && <button type="button" onClick={onSendText}><FileText size={14} />{uiText('Nur diesen Text senden', 'Send only this text')}</button>}
+              {choices.map((provider) => <button type="button" key={provider} onClick={() => onVia(provider)}><Send size={13} />{uiFormat('Bild an {p1} senden', 'Send the picture to {p1}', { p1: AI_PROVIDER_LABELS[provider as keyof typeof AI_PROVIDER_LABELS] ?? provider })}</button>)}
+              <button type="button" onClick={onProvider}><Settings2 size={14} />{uiText('Anbieter und Modell', 'Provider and model')}</button>
+            </div>
+          </div>
+        )}
 
         {status === 'done' && result?.kind === 'edit' && (
           noChange ? <p className="ai-actions-note">{uiText('Hier gibt es nichts zu ändern.', 'There is nothing to change here.')}</p> : <>
@@ -892,7 +1154,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
 
         {status === 'done' && result?.kind === 'insert' && <>
           <MarkdownPreview content={insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })} className="ai-actions-answer ai-actions-insertion" />
-          <p className="ai-actions-note">{target.source === 'ink' ? uiText('Wird am Ende der Notiz eingefügt.', 'Will be inserted at the end of the note.') : target.scope === 'selection' ? uiText('Wird unter der Auswahl eingefügt.', 'Will be inserted below the selection.') : uiText('Wird am Ende der Notiz eingefügt.', 'Will be inserted at the end of the note.')}</p>
+          <p className="ai-actions-note">{target.source === 'ink' ? uiText('Wird in die Notiz eingefügt.', 'Will be inserted into the note.') : target.scope === 'selection' ? uiText('Wird unter der Auswahl eingefügt.', 'Will be inserted below the selection.') : uiText('Wird am Ende der Notiz eingefügt.', 'Will be inserted at the end of the note.')}</p>
         </>}
 
         {status === 'done' && result?.kind === 'cards' && (
@@ -920,6 +1182,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
           {result.kind === 'construct' && <button type="button" className="ai-actions-primary" onClick={onApply} title={uiText('Die Konstruktion folgt dem Zeiger; ein Klick setzt sie, Esc bricht ab', 'The construction follows the pointer; a click places it, Esc cancels')}><DraftingCompass size={14} />{uiText('Platzieren', 'Place')}</button>}
           {result.kind === 'cards' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><BookOpenCheck size={14} />{uiFormat('{p1} Karten anlegen', 'Add {p1} cards', { p1: pickedCount })}</button>}
           {result.kind === 'marks' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Highlighter size={14} />{uiFormat('{p1} markieren', 'Highlight {p1}', { p1: pickedCount })}</button>}
+          {result.kind === 'answer' && canInsert && <button type="button" disabled={session.inserted === (session.thread?.length ?? 0) + 1} onClick={onApply} title={uiText('Unter der Auswahl in die Notiz einfügen', 'Insert into the note below the selection')}><TextCursorInput size={14} />{session.inserted === (session.thread?.length ?? 0) + 1 ? uiText('Eingefügt', 'Inserted') : uiText('In Notiz einfügen', 'Insert into note')}</button>}
           {result.kind === 'answer' && <button type="button" onClick={() => void copy(result.markdown)}><Copy size={14} />{copied ? uiText('Kopiert', 'Copied') : uiText('Kopieren', 'Copy')}</button>}
           {(result.kind === 'edit' && hunks.length > 1) && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
           {(result.kind === 'cards' || result.kind === 'marks') && total > 1 && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
@@ -935,8 +1198,8 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
           <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Senden', 'Send')}><Send size={14} /></button>
         </form>
       )}
-      {(status === 'error') && <footer><button type="button" className="ai-actions-primary" onClick={() => onRetry()}><RefreshCw size={14} />{uiText('Nochmal', 'Try again')}</button><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Schließen', 'Close')}</button></footer>}
-      {status === 'running' && <footer><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Abbrechen', 'Cancel')}</button></footer>}
+      {(status === 'error' || status === 'stopped') && <footer><button type="button" className="ai-actions-primary" onClick={() => { const text = resendRef.current?.value.trim(); if (canEditQuestion && text) onResend(text); else onRetry() }}><RefreshCw size={14} />{uiText('Nochmal', 'Try again')}</button><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Schließen', 'Close')}</button></footer>}
+      {status === 'running' && <footer><span className="ai-actions-spacer" /><button type="button" onClick={onStop}><Square size={12} />{uiText('Abbrechen', 'Cancel')}</button></footer>}
     </section>
   )
 }

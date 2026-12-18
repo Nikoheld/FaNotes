@@ -44,7 +44,7 @@ const opencodeAuth = (connection) => (connection.apiKey ? { Authorization: `Basi
 
 export function parseImage(dataUrl) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/u.exec(typeof dataUrl === 'string' ? dataUrl : '')
-  if (!match) throw new AiError('badResponse', '', 0, 'image')
+  if (!match) throw new AiError('badImage')
   return { mediaType: match[1], data: match[2], dataUrl }
 }
 
@@ -85,8 +85,32 @@ export function knownModel(connection) {
 }
 export const clearModelCache = () => modelCache.clear()
 
+/**
+ * Whether the chosen model reads pictures: true, false, or undefined when the provider does not say.
+ * Asks for the model list when it is not known yet, because some servers (Ollama) drop a picture without an error and
+ * the model would then answer about something it never saw. Only the list is requested, nothing of the note is sent.
+ */
+export async function modelReadsImages(connection, options = {}) {
+  if (connection.provider === 'openai') return openAiVision(connection.model)
+  let known = knownModel(connection)
+  if (!known && !(connection.provider === 'grok' && connection.grokUsage === 'build')) {
+    try { await listModels(connection, options) } catch { return undefined }
+    known = knownModel(connection)
+  }
+  return known?.vision
+}
+
+/**
+ * OpenAI's model list does not say what a model reads, so this follows the "Input modalities" line of each model page
+ * (developers.openai.com/api/docs/models/<id>, read 2026-12-18). Text only: gpt-3.5-turbo, gpt-4 and its dated versions,
+ * gpt-4-turbo-preview, gpt-oss, o1-mini, o1-preview and o3-mini. Text and image: gpt-4-turbo, gpt-4o, gpt-4.1, o1, o1-pro
+ * and later. A name this list does not know stays undefined: the picture is sent and OpenAI answers for it.
+ */
+const OPENAI_TEXT_ONLY = /^(?:gpt-3|gpt-4(?:$|-\d{4}|-32k|-turbo-preview)|gpt-oss|o1-mini|o1-preview|o3-mini)/u
+const OPENAI_READS_IMAGES = /^(?:gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4\.5|gpt-5|gpt-6|o1|o3|o4|chatgpt-4o)/u
+export const openAiVision = (id) => (OPENAI_TEXT_ONLY.test(id) ? false : OPENAI_READS_IMAGES.test(id) ? true : undefined)
+
 const VISION_PATTERNS = {
-  openai: /^(?:gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4\.5|gpt-5|o1(?!-mini|-preview)|o3|o4|chatgpt-4o|omni)/u,
   anthropic: /^claude-(?:3|[a-z]+-[3-9]|opus|sonnet|haiku)/u,
 }
 
@@ -105,7 +129,7 @@ async function listOpenAi(connection, options) {
     .flatMap((entry) => isObject(entry) && typeof entry.id === 'string' && OPENAI_CHAT.test(entry.id) && !OPENAI_SKIP.test(entry.id) ? [{ id: entry.id, created: Number(entry.created) || 0 }] : [])
     // Newest generation first; within one, the larger model name first (so "gpt-5" before "gpt-5-mini").
     .sort((a, b) => versionScore(b.id) - versionScore(a.id) || b.created - a.created || a.id.length - b.id.length)
-    .map((entry) => aiModel('openai', entry.id, entry.id, { publisher: 'OpenAI', vision: VISION_PATTERNS.openai.test(entry.id) }))
+    .map((entry) => aiModel('openai', entry.id, entry.id, { publisher: 'OpenAI', vision: openAiVision(entry.id) }))
 }
 
 async function listGemini(connection, options) {
@@ -116,7 +140,7 @@ async function listGemini(connection, options) {
     .map((entry) => ({ entry, id: entry.name.replace(/^models\//u, '') }))
     // Stable ids ("gemini-2.5-flash") before dated previews, newest version first, flash before pro (cheaper default).
     .sort((a, b) => Number(/preview|exp|\d{2}-\d{2}/u.test(a.id)) - Number(/preview|exp|\d{2}-\d{2}/u.test(b.id)) || versionScore(b.id) - versionScore(a.id) || Number(/flash/u.test(b.id)) - Number(/flash/u.test(a.id)) || a.id.localeCompare(b.id))
-    .map(({ entry, id }) => aiModel('gemini', id, entry.displayName || id, { publisher: 'Google', maxContextLength: entry.inputTokenLimit, description: entry.description, vision: /gemini/u.test(id) }))
+    .map(({ entry, id }) => aiModel('gemini', id, entry.displayName || id, { publisher: 'Google', maxContextLength: entry.inputTokenLimit, description: entry.description, vision: /gemini/u.test(id) ? true : undefined }))
 }
 
 async function listAnthropic(connection, options) {
@@ -493,8 +517,9 @@ export async function chat(connection, request, hooks = {}, options = {}) {
   if (!Array.isArray(request.messages) || !request.messages.length) throw new AiError('badResponse', provider)
   const hadImage = request.messages.some((message) => Array.isArray(message.images) && message.images.length > 0)
   if (hadImage) {
-    const known = knownModel(connection)
-    if (known?.vision === false) throw new AiError('notVision', provider)
+    const readsImages = await modelReadsImages(connection, { signal, fetchImpl })
+    if (signal?.aborted) throw new AiError('cancelled', provider)
+    if (readsImages === false) throw new AiError('notVision', provider)
   }
   const state = { raw: '', reasoning: '', finish: '', usage: {} }
   let lastVisible = ''

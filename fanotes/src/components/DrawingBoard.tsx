@@ -106,6 +106,8 @@ import {
   type ConstructionLayer,
 } from '../lib/constructionLayers'
 import { registerConstructionCommands } from '../lib/constructionCommands'
+import { inkAreaText, paintInkArea } from '../lib/areaCapture/inkArea'
+import { registerAreaSource } from '../lib/areaCapture/sources'
 import { activateConstructionBoard, placementBlock, registerConstructionBoard, type ConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
 import type { ConstructionDrawing } from '../lib/aiConstruct/drawing'
 import { AI_CONSTRUCTION_LAYER_NAME, constructionInk, drawingExtent } from '../lib/aiConstruct/ink'
@@ -10949,6 +10951,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       unregister()
     }
   }, [readDraftingDisplay])
+  // "Select an area" for the AI: the ink of the area is painted again from the strokes, sharp at any zoom.
+  useEffect(() => {
+    const canvas = committedCanvasRef.current
+    if (!canvas) return undefined
+    return registerAreaSource(canvas, {
+      frame: () => canvas.closest('.unified-paper') ?? surfaceRef.current,
+      paint: (window, width, height) => {
+        if (!inkReadyRef.current && !strokesRef.current.length) return Promise.resolve(null)
+        return Promise.resolve(paintInkArea({
+          strokes: strokesRef.current.map((stroke) => ({ ...stroke, symbolPaths: placedSymbolPaths(stroke) })),
+          smoothing: settings.smoothing,
+          sourceWidth: sourceWidthRef.current,
+          layoutWidth: canvasPixelSizeRef.current.layoutWidth,
+        }, window, width, height))
+      },
+      text: (window) => inkAreaText(searchTranscriptRef.current, strokesRef.current, window, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)),
+    })
+  }, [settings.smoothing])
+
   // A board that goes away (another note) ends an open placement.
   useEffect(() => () => aiPlacementRef.current?.finish({ placed: false }), [])
 

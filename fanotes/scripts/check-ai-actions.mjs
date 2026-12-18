@@ -8,6 +8,8 @@ try {
   const diff = await server.ssrLoadModule('/src/lib/aiActions/diff.ts')
   const flow = await server.ssrLoadModule('/src/lib/aiActions/flow.ts')
   const actions = await server.ssrLoadModule('/src/lib/aiActions/actions.ts')
+  const pictures = await server.ssrLoadModule('/src/lib/aiActions/pictures.ts')
+  const geometry = await server.ssrLoadModule('/src/lib/areaCapture/geometry.ts')
   const custom = await server.ssrLoadModule('/src/lib/aiActions/custom.ts')
   const def = (id) => actions.actionById(id)
 
@@ -113,6 +115,37 @@ try {
   assert.equal(flow.prepareRun({ ...base, def: def('ask'), instruction: 'Warum?' }).prompt.includes('QUESTION: Warum?'), true)
   assert.ok(flow.prepareRun({ ...base, def: def('links'), scope: 'note', vaultNotes: [{ title: 'Photosynthese', relativePath: 'Bio/Photosynthese.md' }] }).prompt.includes('- Photosynthese'))
 
+  const idsFor = (c) => actions.AI_ACTIONS.filter((action) => actions.isAvailable(action, c)).map((action) => action.id)
+
+  // ---- the three main actions, pictures of an area, conversations ------------
+  assert.deepEqual([...actions.FRONT_ACTIONS], ['ask', 'explain', 'solve'])
+  for (const source of ['note', 'pdf', 'ink']) for (const id of actions.FRONT_ACTIONS) assert.ok(idsFor({ source, editable: source !== 'pdf', hasText: true }).includes(id), `${id} for ${source}`)
+  const area = flow.prepareRun({ ...base, def: def('ask'), source: 'ink', title: 'GEHEIMER TITEL', text: '', hasImage: true, area: true, instruction: 'Was ist x?' })
+  assert.ok(area.prompt.includes('an area of a page the user selected') && area.prompt.includes('QUESTION: Was ist x?'))
+  assert.ok(!area.prompt.includes('GEHEIMER TITEL') && !area.prompt.includes('NOTE TITLE'), 'a selected area goes without the title of the note')
+  assert.equal(flow.prepareRun({ ...base, def: def('solve') }).maxTokens, 4000, 'a solution with every step has room')
+  const turns = [{ question: 'Was ist x?', answer: 'x = 2' }, { question: 'Warum?', answer: 'Weil 2x = 4.' }]
+  const follow = flow.prepareRun({ ...base, def: def('ask'), instruction: 'Was ist x?', thread: turns, followUp: 'Und y?' })
+  assert.ok(follow.prompt.includes('QUESTION: Was ist x?') && follow.prompt.includes('YOU: x = 2') && follow.prompt.includes('USER: Warum?') && follow.prompt.includes('THE USER NOW ASKS: Und y?'), 'a follow-up carries the whole conversation')
+  const long = flow.prepareRun({ ...base, def: def('ask'), instruction: 'A', thread: [{ question: 'alt', answer: 'o'.repeat(15_000) }, { question: 'neu', answer: 'n'.repeat(9_000) }], followUp: 'B' })
+  assert.ok(!long.prompt.includes('ooo') && long.prompt.includes('n'.repeat(9_000)), 'a long conversation loses its oldest turn, never the latest answer')
+  const where = (text, needle) => { const at = flow.answerInsertionPoint(text, text.indexOf(needle) + needle.length); return text.slice(0, at) }
+  assert.equal(where('Eins\nzwei\n\nDrei\n', 'Eins'), 'Eins\nzwei', 'an answer goes below the paragraph, not into it')
+  assert.equal(where('```\na\n\nb\n```\n\nText', 'a'), '```\na\n\nb\n```', 'never into a code block')
+  assert.ok(flow.answerInsertionPoint('Text\n<!-- fanotes-famd:v1 {"a":1} -->', 4) <= 4, 'before the hidden famd block')
+  const { AI_ERROR_TEXTS } = await import('../electron/aiErrors.mjs')
+  assert.ok(pictures.isNoPictureError(AI_ERROR_TEXTS.notVision.default.de), 'the renderer knows the sentence for a model without pictures')
+  assert.ok(!pictures.isNoPictureError(AI_ERROR_TEXTS.unreachable.default.de))
+
+  // ---- dragging an area -----------------------------------------------------
+  const bounds = { left: 100, top: 50, width: 400, height: 300 }
+  assert.deepEqual(geometry.dragBox({ x: 300, y: 200 }, { x: 20, y: 900 }, bounds), { left: 100, top: 200, width: 200, height: 150 }, 'a drag in any direction, kept inside the sheet')
+  assert.equal(geometry.pictureScale(400, 100), 4)
+  assert.ok(geometry.pictureScale(3000, 500) * 3000 <= 2200 && geometry.pictureScale(1000, 500) * 1000 === 1600, 'the size of the picture is limited')
+  const map = geometry.planeMap({ left: 0, top: 0, width: 300, height: 200 }, { width: 200, height: 300 }, 90)
+  const back = map.boxToPlane({ left: 280, top: 0, width: 20, height: 10 })
+  assert.ok(Math.abs(back.left) < 1e-6 && Math.abs(back.top) < 1e-6 && Math.abs(back.width - 10) < 1e-6 && Math.abs(back.height - 20) < 1e-6, `the top right corner of a sheet turned by 90 degrees is its top left corner: ${JSON.stringify(back)}`)
+
   // ---- interpreting results ------------------------------------------------
   const run = (id, input, raw) => { const full = { ...base, def: def(id), ...input }; return flow.interpretResult(full, flow.prepareRun(full), raw) }
   const fixed = run('fix', { text: 'Die Zele hat Kern.' }, '<result>Die Zelle hat Kern.</result>')
@@ -136,10 +169,9 @@ try {
 
   // ---- availability --------------------------------------------------------
   const ctx = (source, editable) => ({ source, editable, hasText: true })
-  const idsFor = (c) => actions.AI_ACTIONS.filter((action) => actions.isAvailable(action, c)).map((action) => action.id)
   assert.ok(idsFor(ctx('note', true)).includes('fix') && !idsFor(ctx('note', true)).includes('transcribe'))
   assert.ok(!idsFor(ctx('note', false)).includes('flashcards') && idsFor(ctx('note', false)).includes('explain'))
-  assert.deepEqual(idsFor(ctx('ink', true)).sort(), ['ask', 'explain', 'flashcards', 'summarize', 'transcribe'].sort())
+  assert.deepEqual(idsFor(ctx('ink', true)).sort(), ['ask', 'explain', 'flashcards', 'solve', 'summarize', 'transcribe'].sort())
   assert.ok(idsFor(ctx('pdf', false)).includes('important'))
   assert.equal(actions.effectiveKind(def('summarize'), ctx('pdf', false)), 'answer')
   assert.equal(new Set(actions.AI_ACTIONS.map((action) => action.id)).size, actions.AI_ACTIONS.length, 'action ids are unique')
