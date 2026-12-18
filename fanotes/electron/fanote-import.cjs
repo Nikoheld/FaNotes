@@ -718,6 +718,9 @@ const createImporter = (config = {}) => {
       if (file.entry !== layout.ENTRY.noteMd) payloadWorksheets.push(...worksheetsOfFamd(body))
     }
     const ids = markerIds(text, payloadWorksheets)
+    // A part of this note is excluded by itself (the sync could not bring it yet): the note waits for it.
+    const parts = new Set([...ids.worksheets, ...ids.ink])
+    if (ctx.missing.some((file) => parts.has(idOfFile(path.posix.basename(file))) || (kind === 'pdf' && fold(file) === fold(`${layout.PDF_SIDE_PREFIX}${main.path}.famd`)))) return { problem: 'busy' }
     for (const id of ids.worksheets) for (const file of ctx.worksheets.get(id) ?? []) {
       const problem = await add(file.path, `${layout.ENTRY.pictures}${file.name}`, 'worksheet')
       if (problem) return { problem }
@@ -785,6 +788,12 @@ const createImporter = (config = {}) => {
       const base = fold(name.slice(0, -layout.FANOTE_EXTENSION.length))
       return [...archives.values()].filter((other) => fold(other).startsWith(`${base} (konflikt `) && !other.slice(name.length - layout.FANOTE_EXTENSION.length).includes('/'))
     }
+    /** Written a moment ago by another program: it may hold this very note, so the search starts again with it. */
+    const appeared = (name) => {
+      archives.set(fold(name), name)
+      ctx.names.add(name)
+      return targetFor(ctx, family, files)
+    }
     const seen = new Map()
     const open = async (name) => {
       if (!seen.has(name)) seen.set(name, await openArchive(await physical(name)))
@@ -811,6 +820,7 @@ const createImporter = (config = {}) => {
         // An empty file a killed writer reserved on a drive without hard links: it holds nothing, the name is free.
         if (info.isFile() && info.size === 0 && Math.abs(cfg.now() - info.mtimeMs) >= cfg.quietMs) { await fsp.unlink(file); return { name } }
         if (info.isFile() && info.size === 0) return { problem: 'busy' }
+        if (info.isFile()) return appeared(name)
         continue
       }
       const opened = await open(taken)
@@ -830,7 +840,8 @@ const createImporter = (config = {}) => {
       const base = taken.slice(dir.length, -layout.FANOTE_EXTENSION.length)
       for (let copy = 1; copy < 1000; copy += 1) {
         const conflict = archiveName(dir, base, ` (Konflikt alte Datei ${digest} ${date}${copy === 1 ? '' : ` ${copy}`})`)
-        if (!listed(conflict) && !await exists(await physical(conflict))) return { name: conflict, conflict: true }
+        if (listed(conflict)) continue
+        return await exists(await physical(conflict)) ? appeared(conflict) : { name: conflict, conflict: true }
       }
     }
     return { problem: 'no-name' }
@@ -1212,7 +1223,8 @@ const createImporter = (config = {}) => {
 
   /**
    * Imports up to `limit` notes; call it again while `more` is true. `options`:
-   *   exclude           vault paths in a share (required, [] when there are none); `Mit mir geteilt` always
+   *   exclude           vault paths in a share (required, [] when there are none); `Mit mir geteilt` always. Also files the
+   *                     sync could not bring yet: the note waits, also for a picture or side page of it
    *   synced            the vault belongs to an account that may hold archives; without it, a vault that ever synced
    *                     here is refused ('sync-history'), whatever the caller believes
    *   maxArchiveBytes   the sync server's limit for one file
@@ -1235,6 +1247,7 @@ const createImporter = (config = {}) => {
       const ctx = {
         root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
         id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true,
+        missing: prefixes.filter((value) => value.startsWith(`${INTERNAL}/`)),
       }
       const unfinished = (await importFolders(root)).filter(({ info }) => !info.finishedAt && !belongsToOther(info))
       for (const { id } of unfinished) {

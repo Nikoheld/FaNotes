@@ -3,7 +3,7 @@
 // uninterrupted run; names depend only on the files; notes that change, are locked, damaged, too large or in a
 // read-only folder stay exactly as they are; a full disk; a second run changes nothing; never beside the conversion.
 // Synthetic data in temp directories only. The two-device and account rules are in check-fanote-import-two-devices.mjs.
-// Run: node scripts/check-fanote-import.mjs [--every-kill-point]
+// Run: node scripts/check-fanote-import.mjs [--every-kill-point] (all of them, and 300 rounds of two programs at once)
 // Child mode (internal): node scripts/check-fanote-import.mjs --child <vault> <faultJson>
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -391,6 +391,15 @@ await test('shares and received notes are never imported; without knowing the sh
   assert.deepEqual(await snapshot(root, () => false), before)
 })
 
+await test('a note whose picture or side pages the sync could not bring yet waits', async () => {
+  const id = 'dddddddd-4444-4444-8444-dddddddddddd'
+  const root = await empty({ 'A.md': `<!-- fanotes-worksheet:${id} -->\n`, 'B.pdf': fakePdf(300, 1), 'C.md': 'c\n' })
+  const result = await importAll(root, {}, { exclude: [`.fanotes/worksheets/${id}.png`, '.fanotes/pdf-side/B.pdf.famd'] })
+  assert.deepEqual(leftOf(result), { 'A.md': 'busy', 'B.pdf': 'busy' })
+  assert.deepEqual(await visible(root), ['A.md', 'B.pdf', 'C.fanote'])
+  assert.equal((await importAll(root)).imported, 2)
+})
+
 await test('a vault with sync history is refused unless the caller says its account is ready', async () => {
   const root = await empty({ 'A.md': 'a\n' })
   for (const known of [new Set(), new Set(['A.md'])]) await assert.rejects(importAll(root, { knownSyncPaths: async () => known }), (error) => error.code === 'sync-history')
@@ -524,7 +533,8 @@ await test('a network share: everything is imported with copies, an archive that
 await test('two programs on one share at the same time: one archive per note, nothing lost, no conflict copy', async () => {
   const other = spawn(process.execPath, [CHILD_FILE, '--other'], { stdio: ['pipe', 'pipe', 'inherit'] })
   await new Promise((resolve) => { other.stdout.once('data', resolve) })
-  for (let round = 0; round < 12; round += 1) {
+  const rounds = process.argv.includes('--every-kill-point') ? 300 : 20
+  for (let round = 0; round < rounds; round += 1) {
     const root = await empty({ 'A.md': 'a\n', 'A.famd': famdFor('a\n', { ink: ink(1) }), 'B.pdf': fakePdf(400, 1), 'C.md': 'c\n', 'D.story/story.json': '{}', 'D.story/s/1.md': 'x\n' })
     const before = await snapshot(root)
     const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })

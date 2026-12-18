@@ -43,8 +43,11 @@ export type OldNotesOutcome = OldNotesImport & {
   waiting: 'conversion-open' | 'not-allowed' | 'sync' | 'shares' | 'disabled' | null
 }
 
-/** Reasons that pass by themselves: tried again soon, and never shown. */
-const PASSING = new Set(['busy', 'changed', 'locked', 'offline', 'converted-back'])
+/** Reasons that pass by themselves: tried again soon, each time after twice the wait, then left to the next trigger. */
+const PASSING = new Set(['busy', 'changed', 'locked'])
+const TRIES = 5
+/** Never shown either: the drive is away, or the user wants it so. Trying again changes nothing. */
+const SILENT = new Set([...PASSING, 'offline', 'converted-back'])
 /** A PDF without its end may still be copied: looked at this many times before it is shown as a note that stays. */
 const INCOMPLETE_TRIES = 4
 const BATCH = 50
@@ -65,6 +68,7 @@ export class OldNotesImporter {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** The loose notes as the last pass left them, when nothing but a change to them can make a difference. */
   private settled: string | null = null
+  private tries = 0
   private incomplete = new Map<string, number>()
   private readonly announced = new Set<string>()
   private left: FanoteImportLeft[] = []
@@ -124,7 +128,7 @@ export class OldNotesImporter {
       await engine.syncNow('manual')
       if (!isCaughtUp(engine)) return { ...outcome, waiting: 'sync' }
     }
-    // A note the sync could not transfer (listed there with its reason) may miss a part here: its whole family waits.
+    // A file the sync could not transfer (listed there with its reason): the note it belongs to or is shown in waits.
     const exclude = [...shared, ...(permission.synced ? engine.getState().failed.map(({ path }) => path.replace(/(\.story)\/.*$/iu, '$1')) : [])]
     const maxArchiveBytes = permission.synced ? await engine.uploadLimitBytes() : 0
     for (;;) {
@@ -158,11 +162,12 @@ export class OldNotesImporter {
       this.incomplete = new Map(outcome.left.filter((note) => note.reason === 'incomplete').map((note) => [note.path, (this.incomplete.get(note.path) ?? 0) + 1]))
       const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (note.reason === 'incomplete' && this.incomplete.get(note.path)! < INCOMPLETE_TRIES)
       const passing = outcome.left.some(passes)
-      outcome.left = outcome.left.filter((note) => !passes(note))
+      outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
       const after = await host.pending({ exclude: shared })
       this.settled = !passing && 'stamp' in after ? after.stamp : null
-      if (passing) this.timer = setTimeout(() => { this.timer = null; void this.run().catch(() => undefined) }, this.options.busyAgainMs ?? BUSY_AGAIN_MS)
+      this.tries = passing && !outcome.imported ? this.tries + 1 : 0
+      if (passing && this.tries <= TRIES) this.timer = setTimeout(() => { this.timer = null; void this.run().catch(() => undefined) }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
       ;(this.timer as { unref?: () => void } | null)?.unref?.()
     }
     this.announce(outcome)
@@ -175,7 +180,7 @@ export class OldNotesImporter {
   }
 
   private announce({ imported, left, backup }: OldNotesOutcome) {
-    const fresh = left.filter((note) => !PASSING.has(note.reason) && !this.announced.has(`${note.path}\0${note.reason}`))
+    const fresh = left.filter((note) => !SILENT.has(note.reason) && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
     if (imported || fresh.length) this.options.onImported?.({ imported, left: fresh, backup })
   }

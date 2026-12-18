@@ -1036,7 +1036,8 @@ run finishes what was cut short.
   is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
 
 **Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
-changing, locked or in an unreachable linked folder (tried again); notes the user converted back (until asked); and,
+changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next
+trigger); notes in an unreachable linked folder; notes the user converted back (until asked); and,
 named once and listed in Settings: damaged or empty files, incomplete PDFs (no end mark), unreadable files, projects with
 links or unreadable folders, read-only folders, notes above the size limit, file names an archive cannot hold.
 

@@ -372,6 +372,22 @@ await test('killed after the removal, before the sync was told: the old files do
   await assertSame(A, B, ARCHIVES, 'killed')
 })
 
+await test('a note that stays locked is tried a few times, not for ever; one the user converted back is not tried again', async () => {
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+  for (const [reason, passes] of [['locked', 6], ['converted-back', 1]]) {
+    let runs = 0
+    const importer = new OldNotesImporter()
+    const engine = { getState: () => ({ status: 'disabled', account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
+    const host = { pending: async () => ({ notes: 1, stamp: 'same', unfinished: false }), removed: async () => ({ paths: [] }), run: async () => { runs += 1; return { imported: 0, duplicates: 0, left: [{ path: 'A.md', reason }], more: false, removedPaths: [], backup: null } } }
+    const notices = []
+    importer.attach(host, engine, { onImported: (result) => notices.push(result), busyAgainMs: 1 })
+    await importer.run()
+    for (let quiet = 0, last = runs; quiet < 5; quiet = runs === last ? quiet + 1 : 0, last = runs) await pause(40)
+    assert.equal(runs, passes, reason)
+    assert.deepEqual([notices, importer.getLeft()], [[], []], reason)
+  }
+})
+
 await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
   const { A, B } = await pair('damaged')
   loose(A)
