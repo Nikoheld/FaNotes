@@ -1,0 +1,215 @@
+package ch.fasrv.fanotes.desk
+
+import ch.fasrv.fanotes.ink.InkDocument
+import ch.fasrv.fanotes.ink.InkSection
+import ch.fasrv.fanotes.ink.InkSession
+import ch.fasrv.fanotes.ink.InkStroke
+import ch.fasrv.fanotes.ink.StrokePoint
+import ch.fasrv.fanotes.ink.newInkDocument
+import ch.fasrv.fanotes.ink.sectionsOf
+import ch.fasrv.fanotes.ink.withSections
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.vault.DirectoryVault
+import ch.fasrv.fanotes.vault.FanoteTestVault
+import ch.fasrv.fanotes.vault.NoteStore
+import ch.fasrv.fanotes.vault.deleteInserted
+import ch.fasrv.fanotes.vault.insertWorksheetsOf
+import ch.fasrv.fanotes.vault.newMarkdownFanote
+import ch.fasrv.fanotes.vault.readInsertArchive
+import ch.fasrv.fanotes.vault.readInsertSource
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class NoteInsertTest {
+    private val now = "2026-12-01T10:00:00.000Z"
+    private val lineHeight = 27.5
+
+    /** A layout of equal lines; a blank text takes no room (InkSurfaceView `markdownBottomPagePx`). */
+    private fun height(text: String): Double {
+        val shown = text.replace(Regex("<!--.*?-->"), "")
+        return if (shown.isBlank()) 0.0 else shown.split('\n').size * lineHeight
+    }
+
+    private fun stroke(yPx: Double, sheetHeight: Double, width: Double = 900.0, xPx: Double = 100.0, extras: String = "{}") = InkStroke(
+        points = listOf(StrokePoint(xPx / width, yPx / sheetHeight, 1.0, 0.5, 0.0, 0.0, "pen"), StrokePoint((xPx + 50) / width, (yPx + 4) / sheetHeight, 2.0, 0.6, 0.0, 0.0, "pen")),
+        baseWidth = 4.0, pressureEnabled = true, color = "#112233", extras = parseJson(extras) as JsonValue.Obj,
+    )
+
+    private fun page(vararg strokes: InkStroke, height: Double = 1273.0) = newInkDocument("T", "ruled", now).copy(sourceHeight = height, strokes = strokes.toList())
+    private fun payload(json: String = "{}") = parseJson(json) as JsonValue.Obj
+    private fun note(text: String, document: InkDocument = page(), payload: String = "{}", sheets: List<InsertWorksheet> = emptyList()) = InsertNote(text, document, payload(payload), sheets)
+    private fun box(id: String, y: Double, text: String = "Feld") = """{"id":"$id","page":1,"x":0.2,"y":$y,"width":0.3,"fontSize":16,"text":"$text","aspect":${1273.0 / 900.0},"neu":7}"""
+    private fun picture(id: String, y: Double) = InsertWorksheet(id, payload("""{"id":"$id","kind":"image","sourceRelativePath":".fanotes/worksheets/$id.png","placement":{"x":0.1,"y":$y,"width":0.3},"aspect":0.5}"""))
+    private fun yOf(document: InkDocument, index: Int) = document.strokes[index].y(0) * document.sourceHeight
+    private fun boxes(payload: JsonValue.Obj) = payload.array("textFields")!!.items.map { it as JsonValue.Obj }
+    private fun boxTop(box: JsonValue.Obj, document: InkDocument) = box.double("y")!! * box.double("aspect")!! * document.sourceWidth
+    private fun problem(block: () -> Unit) = assertFailsWith<NoteInsertProblem> { block() }.code
+
+    @Test
+    fun theInsertedPartKeepsItsLayoutBelowEverythingThatIsThere() {
+        val target = note("# Ziel\n\nText\n\n<!-- fanotes-ink:ziel -->\n", page(stroke(900.0, 1273.0)), """{"textFields":[${box("a", 0.5)}]}""")
+        val source = note("# Quelle\n\nZeile\n<!-- fanotes-ink:quelle -->", page(stroke(140.0, 1273.0)), """{"textFields":[${box("a", 0.25)}]}""", listOf())
+        val result = insertNote(target, source, ::height)
+        val dy = yOf(result.document, 1) - 140.0
+        assertEquals(900.0, yOf(result.document, 0), 1e-6)
+        assertTrue(INSERT_TEXT_TOP + dy > 906.0, "starts below the ink of the note")
+        // The text moved by the same distance as the ink.
+        val at = result.markdown.indexOf("# Quelle")
+        assertEquals(dy, height(result.markdown.substring(0, at) + "x") - lineHeight, 1e-6)
+        assertEquals(0.25 * 1273.0 + dy, boxTop(boxes(result.payload)[1], result.document), 0.01)
+        assertEquals(0.5 * 1273.0, boxTop(boxes(result.payload)[0], result.document), 0.01)
+        assertEquals(7.0, boxes(result.payload)[1].double("neu"), "a field this app does not know stays")
+        assertNotEquals("a", boxes(result.payload)[1].string("id"))
+        assertTrue(result.markdown.startsWith("# Ziel\n\nText\n"))
+        assertTrue(result.markdown.trimEnd().endsWith("<!-- fanotes-ink:ziel -->"))
+        assertEquals(1, Regex("fanotes-ink").findAll(result.markdown).count())
+    }
+
+    @Test
+    fun anEmptyNoteTakesThePartAtItsOwnPlace() {
+        val result = insertNote(note("\n"), note("Zeile", page(stroke(300.0, 1273.0))), ::height)
+        assertEquals(300.0, yOf(result.document, 0), 1e-6)
+        assertTrue(result.markdown.startsWith("Zeile"))
+    }
+
+    @Test
+    fun sheetsOfDifferentOriginKeepTheirInkAndBoxesOnTheSamePaper() {
+        val wide = page(stroke(500.0, 1273.0, width = 1200.0, xPx = 350.0)).copy(sourceWidth = 1200.0, originX = 300.0)
+        val result = insertNote(note("A", page(stroke(200.0, 1273.0)), """{"textFields":[${box("b", 0.1)}]}"""), note("B", wide), ::height)
+        assertEquals(300.0, result.document.originX)
+        assertEquals(1200.0, result.document.sourceWidth)
+        assertEquals(400.0, result.document.strokes[0].x(0) * 1200.0, 1e-6)
+        assertEquals(350.0, result.document.strokes[1].x(0) * 1200.0, 1e-6)
+        assertEquals(0.2 * 900.0 + 300.0, boxes(result.payload)[0].double("x")!! * 1200.0, 1e-6)
+    }
+
+    @Test
+    fun layersSectionsAndPicturesGetNewIdsThatStillBelongTogether() {
+        val hidden = """{"id":"s1","top":0.1,"bodyTop":0.15,"collapsed":true,"hidden":{"widthPx":900,"heightPx":400,"strokes":[],"pictures":[{"id":"bild","y":0.2}],"textFields":[{"id":"a","y":0.3}]}}"""
+        val section = sectionsOf(page().copy(extras = payload("""{"sections":[$hidden]}""")))
+        val drawn = withSections(page(stroke(600.0, 1273.0, extras = """{"construction":true,"layerId":"l1"}""")).copy(extras = payload("""{"constructionLayers":[{"id":"l1","name":"Kreis","visible":true,"locked":false,"order":0}]}""")), section)
+        val source = note("Text\n<!-- fanotes-worksheet:bild -->", drawn, """{"textFields":[${box("a", 0.4)}]}""", listOf(picture("bild", 0.5)))
+        val once = insertNote(note("Ziel"), source, ::height)
+        val twice = insertNote(InsertNote(once.markdown, once.document, once.payload, once.worksheets.map { InsertWorksheet(it.id, it.record) }), source, ::height)
+        val sections = sectionsOf(twice.document)
+        assertEquals(2, sections.map(InkSection::id).toSet().size)
+        for ((index, entry) in sections.withIndex()) {
+            assertEquals(boxes(twice.payload)[index].string("id"), entry.hidden!!.textBoxes.single().id)
+            assertTrue("fanotes-worksheet:${entry.hidden!!.pictures.single().id} " in twice.markdown)
+        }
+        val layers = twice.document.extras.array("constructionLayers")!!.items.map { it as JsonValue.Obj }
+        assertEquals(listOf("", "Kreis", "Kreis (2)"), layers.map { it.string("name") })
+        assertEquals(layers.drop(1).map { it.string("id") }, twice.document.strokes.map { it.extras.string("layerId") })
+        val record = twice.worksheets.single().record
+        assertEquals(".fanotes/worksheets/${twice.worksheets.single().id}.png", record.string("sourceRelativePath"))
+        // The picture moved as far as the ink.
+        assertEquals(yOf(twice.document, 1) - 600.0, (readSheetPlacement(record)!!.y - 0.5) * 900.0, 0.01)
+    }
+
+    @Test
+    fun undoAndRedoGiveBackExactlyWhatWasThere() {
+        val target = note("Ziel\n\n<!-- fanotes-ink:z -->\n", page(stroke(900.0, 1273.0)), """{"textFields":[${box("a", 0.5)}],"annotations":[{"kind":"stamp","id":"m","page":1,"x":0.5,"y":0.5,"stamp":"star","size":24}]}""")
+        val result = insertNote(target, note("Quelle", page(stroke(100.0, 1273.0)), """{"textFields":[${box("a", 0.2)}]}"""), ::height)
+        val session = InkSession(target.document)
+        val history = NoteInsertHistory()
+        session.updateDocument(result.document)
+        history.record(session.undoStamp, result.placed)
+        assertEquals(result.placed, history.undoable(session.undoStamp))
+        val (text, payload) = withoutInsertedNote(result.markdown, result.payload, result.placed)
+        assertTrue(session.undo())
+        history.undone()
+        assertEquals(target.markdown, text)
+        assertEquals(1, boxes(payload).size)
+        assertEquals(0.5, boxes(payload)[0].double("y")!!, 1e-9)
+        assertEquals(target.document.strokes, session.document.strokes)
+        assertEquals(1273.0, session.document.sourceHeight)
+        assertTrue(session.redo())
+        assertEquals(result.placed, history.redoable(session.undoStamp))
+        val (again, second) = withInsertedNoteAgain(text, payload, result.placed)
+        assertEquals(result.markdown, again)
+        assertEquals(result.payload.array("textFields")!!.stringify(), second.array("textFields")!!.stringify())
+        assertEquals(result.document.strokes, session.document.strokes)
+    }
+
+    @Test
+    fun aNoteWithTextOnlyIsOneUndoStepToo() {
+        val target = note("Ziel")
+        val session = InkSession(target.document)
+        session.updateDocument(insertNote(target, note("Quelle"), ::height).document)
+        assertTrue(session.canUndo)
+    }
+
+    @Test
+    fun undoKeepsWhatWasTypedElsewhereAndRefusesWhenThePartWasEdited() {
+        val result = insertNote(note("Ziel\n"), note("Quelle mit Text"), ::height)
+        assertEquals("Neu\nZiel\n", withoutInsertedNote("Neu\n" + result.markdown, result.payload, result.placed).first)
+        assertEquals("undo-changed", problem { withoutInsertedNote(result.markdown.replace("mit", "ohne"), result.payload, result.placed) })
+        assertEquals("redo-changed", problem { withInsertedNoteAgain("Anders", result.payload, result.placed) })
+    }
+
+    @Test
+    fun whatDoesNotFitIsRefusedBeforeAnythingChanges() {
+        val many = (1..120).joinToString(",") { box("f$it", 0.1) }
+        assertEquals("too-many-boxes", problem { insertNote(note("A", payload = """{"textFields":[$many]}"""), note("B", payload = """{"textFields":[$many]}"""), ::height) })
+        assertEquals("empty", problem { insertNote(note("A"), note(" \n<!-- fanotes-ink:x -->"), ::height) })
+        assertEquals("missing-picture", problem { insertNote(note("A"), note("<!-- fanotes-worksheet:weg -->"), ::height) })
+        val flow = InsertWorksheet("pdf", payload("""{"id":"pdf","kind":"pdf"}"""))
+        assertEquals("blocks", problem { insertNote(note("A\n<!-- fanotes-worksheet:pdf -->", sheets = listOf(flow)), note("B"), ::height) })
+        assertEquals("sheet-too-long", problem { insertNote(note("A", page(stroke(50_800.0, 50_900.0), height = 50_900.0)), note("B", page(stroke(900.0, 1273.0))), ::height) })
+    }
+
+    // ---- files ------------------------------------------------------------------------------------------------------
+
+    private fun files(root: Path) = FanoteTestVault.snapshot(root).mapValues { it.value.toList() }
+
+    @Test
+    fun aVaultNoteIsReadWithItsPicturesAndLeftAlone() {
+        val root = FanoteTestVault.build()
+        val io = DirectoryVault(root)
+        val store = NoteStore(io)
+        Files.writeString(root.resolve("Bio/Blatt.md"), "# Blatt [Z](Zelle.md) `[Z](Zelle.md)`\n\n<!-- fanotes-worksheet:${FanoteTestVault.WORKSHEET_ID} -->\n")
+        Files.writeString(root.resolve(".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.json"), """{"schemaVersion":1,"kind":"image","id":"${FanoteTestVault.WORKSHEET_ID}","sourceRelativePath":".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.png"}""")
+        val before = files(root)
+        readInsertSource(store, io, "Bio/Blatt.md", "Chemie/Säuren.md", io.walkFiles().map { it.path }).use { source ->
+            assertTrue("[Z](/Bio/Zelle.md) `[Z](Zelle.md)`" in source.note.markdown, source.note.markdown)
+            val open = store.readNote("Chemie/Säuren.md")
+            val result = insertNote(InsertNote(open.markdown, open.document, open.payload, insertWorksheetsOf(io, open.markdown)), source.note, ::height)
+            assertEquals(before, files(root), "reading and planning write nothing")
+            val written = source.writeFiles(io, result.worksheets)
+            assertEquals(2, written.size)
+            assertContentEquals(io.read(".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.png"), io.read(".fanotes/worksheets/${result.worksheets.single().id}.png"))
+            store.save(open, result.document, result.markdown)
+            assertTrue(store.readNote("Chemie/Säuren.md").worksheets.contains(result.worksheets.single().id))
+            assertEquals(before.filterKeys { it.startsWith("Bio/") }, files(root).filterKeys { it.startsWith("Bio/") })
+            deleteInserted(io, written)
+            assertTrue(written.none(io::exists))
+        }
+    }
+
+    @Test
+    fun archivesFromOutsideAreCheckedAndNeverUnpackedIntoTheVault() {
+        val bytes = newMarkdownFanote("Fremd", "# Fremd\n\nHallo\n".toByteArray(), FanoteTestVault.generator, now)
+        readInsertArchive(bytes, null, "Ziel.md", emptyList()).use { assertEquals("# Fremd\n\nHallo", it.note.markdown.trim()) }
+        assertEquals("damaged", problem { readInsertArchive(bytes.copyOf(bytes.size / 2), null, "Ziel.md", emptyList()) })
+        assertEquals("damaged", problem { readInsertArchive("kein Archiv".toByteArray(), null, "Ziel.md", emptyList()) })
+        val flipped = bytes.copyOf().also { data -> String(data, Charsets.ISO_8859_1).indexOf("note.md").let { data[it + 12] = (data[it + 12].toInt() xor 0x55).toByte() } }
+        assertEquals("damaged", problem { readInsertArchive(flipped, null, "Ziel.md", emptyList()) })
+    }
+
+    @Test
+    fun pdfNotesAndMissingNotesSaySo() {
+        val root = FanoteTestVault.build()
+        val io = DirectoryVault(root)
+        assertEquals("pdf", problem { readInsertSource(NoteStore(io), io, "Skript.pdf", "Alt.md", emptyList()) })
+        assertEquals("source-gone", problem { readInsertSource(NoteStore(io), io, "Weg.md", "Alt.md", emptyList()) })
+        assertEquals("story", problem { readInsertSource(NoteStore(io), io, "Roman.story", "Alt.md", emptyList()) })
+    }
+}

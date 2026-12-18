@@ -1386,6 +1386,11 @@ class NoteStore(
         return found.toList()
     }
 
+    /** Brings the archive at [path] up to date with its working copy, for a reader of the file itself. */
+    internal fun packForReading(path: String) {
+        fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }
+    }
+
     /** A `.fanote` is one file: its working copy is packed first, then the archive is copied under a free name. */
     private fun duplicateFanote(path: String): String {
         fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }

@@ -3499,6 +3499,15 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun paperBlocks(scale: Float): List<PaperBlock> {
         if (scale <= 0f || markdown.isBlank()) return emptyList()
         if (paperBlocks.isNotEmpty() && markdown == cachedMarkdown && imageEpoch == cachedImageEpoch && kotlin.math.abs(scale - textStamp) < scale * 0.03f) return paperBlocks
+        val built = blocksOf(markdown, scale)
+        paperBlocks = built
+        cachedMarkdown = markdown
+        cachedImageEpoch = imageEpoch
+        textStamp = scale
+        return built
+    }
+
+    private fun blocksOf(markdown: String, scale: Float): List<PaperBlock> {
         val built = ArrayList<PaperBlock>()
         val textLines = ArrayList<PaperLine>()
         fun flush() {
@@ -3525,10 +3534,6 @@ class InkSurfaceView @JvmOverloads constructor(
             }
         }
         flush()
-        paperBlocks = built
-        cachedMarkdown = markdown
-        cachedImageEpoch = imageEpoch
-        textStamp = scale
         return built
     }
 
@@ -4518,8 +4523,13 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun markdownBottomPagePx(scale: Float): Double {
         if (!showMarkdown || markdown.isBlank() || scale <= 0f) return 0.0
+        val originY = session?.document?.originY ?: 0.0
+        return TEXT_PAD_Y.toDouble() + originY + (heightOf(paperBlocks(scale), scale) / scale).toDouble()
+    }
+
+    private fun heightOf(blocks: List<PaperBlock>, scale: Float): Float {
         var height = 0f
-        for (block in paperBlocks(scale)) {
+        for (block in blocks) {
             height += when (block) {
                 is PaperBlock.Text -> block.layout.height.toFloat()
                 is PaperBlock.Table -> block.rowHeights.sum() + 10f * scale
@@ -4527,8 +4537,14 @@ class InkSurfaceView @JvmOverloads constructor(
                 is PaperBlock.Study -> block.height
             }
         }
-        val originY = session?.document?.originY ?: 0.0
-        return TEXT_PAD_Y.toDouble() + originY + (height / scale).toDouble()
+        return height
+    }
+
+    /** Page px the paper gives [text] with the current font and column; null before the view has a size. */
+    fun textHeightPx(text: String): Double? {
+        val scale = pixelsPerPageUnit()
+        if (width <= 0 || scale <= 0f) return null
+        return if (text.isBlank()) 0.0 else (heightOf(blocksOf(text, scale), scale) / scale).toDouble()
     }
 
     private fun currentPlacements(scale: Float): List<ch.fasrv.fanotes.desk.WorksheetPlacement> {

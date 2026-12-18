@@ -1543,6 +1543,7 @@ fun FaNotesScreen(
     AiActionsSheet(model)
     if (settingsOpen) SettingsScreen(model, { requestSync() }, onOpenVault, { model.usePrivateVault() })
     if (bugReportOpen) BugReportDialog(model)
+    NoteInsertDialog(model)
     ShareDialogHost(model)
     if (workRequestsOpen) WorkRequestsDialog(model)
     if (historyOpen) HistoryDialog(
@@ -3540,6 +3541,10 @@ private fun EditorMoreMenu(
     MoreGroup("In die Notiz") {
         MoreAction("Textfeld einfügen") { model.performDesktopCommand("text-field") }
         MoreAction("Blatt", onImportSheet)
+        MoreAction("Notiz einfügen") {
+            model.openEditorMenu(null)
+            model.noteInsert.open()
+        }
         // A handwriting section (desktop "Abschnitt"): the next tap on the sheet places its header.
         if (noteKind != NoteKind.PDF) MoreAction("Abschnitt") {
             model.openEditorMenu(null)
@@ -3764,6 +3769,7 @@ private fun PageSurface(
         update = { page ->
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
+            model.noteInsert.textHeight = page.ink::textHeightPx
             page.ink.onEdited = { model.inkEdited() }
             page.ink.onStroke = { model.recordFinishedStroke(it) }
             page.ink.onErased = { model.recordErasedStrokes(it) }

@@ -1,0 +1,118 @@
+package ch.fasrv.fanotes
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.vault.newMarkdownFanote
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** "Notiz einfügen" in the real view model: the note on the screen and on the disk, undo, redo, refusals. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = TestFaNotesApplication::class)
+class NoteInsertTabletTest {
+    private val graph get() = ApplicationProvider.getApplicationContext<FaNotesApplication>().graph
+
+    private fun settle(what: String, until: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < end) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (runCatching(until).getOrDefault(false)) return
+            Thread.sleep(10)
+        }
+        assertTrue("timed out waiting for $what", until())
+    }
+
+    private fun file(path: String) = java.io.File(graph.defaultRoot, path)
+    private fun put(path: String, text: String) { file(path).parentFile?.mkdirs(); file(path).writeText(text) }
+    private fun famd(id: String, y: Double, box: String) = """<!-- fanotes-famd:v1 -->
+{"schema":"fanotes-famd-v1","updatedAt":"2026-12-01T10:00:00.000Z","ink":{"schemaVersion":1,"title":"$id","paperStyle":"ruled","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","strokes":[{"baseWidth":4,"color":"#112233","pressureEnabled":true,"points":[{"x":0.2,"y":$y,"t":1,"pressure":0.5},{"x":0.3,"y":$y,"t":2,"pressure":0.5}]}]},"worksheets":[],"textFields":[{"id":"feld","page":1,"x":0.2,"y":$y,"width":0.3,"fontSize":16,"text":"$box"}]}
+"""
+
+    private fun opened(path: String): FaNotesViewModel {
+        val model = FaNotesViewModel(ApplicationProvider.getApplicationContext())
+        // Equal lines stand in for the paper's layout.
+        model.noteInsert.textHeight = { text -> text.replace(Regex("<!--.*?-->"), "").let { if (it.isBlank()) 0.0 else it.split('\n').size * 27.5 } }
+        shadowOf(Looper.getMainLooper()).idle()
+        model.openPath(path)
+        settle("$path open") { model.open.value?.path == path }
+        return model
+    }
+
+    private fun insert(model: FaNotesViewModel, path: String) {
+        model.noteInsert.open()
+        model.noteInsert.insertVaultNote(path)
+        settle("insertion") { model.noteInsert.state.value != NoteInsertFlow.State.Working }
+    }
+
+    @Test
+    fun aNoteGoesInAndOneUndoTakesItBack() {
+        put("Ziel.md", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n"); put("Ziel.famd", famd("ziel-ink", 0.5, "Eigenes Feld"))
+        put("Fach/Quelle.md", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n"); put("Fach/Quelle.famd", famd("quelle-ink", 0.1, "Fremdes Feld"))
+        val source = file("Fach/Quelle.md").readBytes() to file("Fach/Quelle.famd").readBytes()
+        val model = opened("Ziel.md")
+        val before = model.markdown.value
+        insert(model, "Fach/Quelle.md")
+        assertEquals(NoteInsertFlow.State.Closed, model.noteInsert.state.value)
+        assertEquals(2, model.session.document.strokes.size)
+        assertEquals(listOf("Eigenes Feld", "Fremdes Feld"), model.noteTextFields.value.map { it.text })
+        assertEquals(2, model.noteTextFields.value.map { it.id }.toSet().size)
+        settle("saved") { !model.unsaved.value }
+        val stored = graph.store.readNote("Ziel.md")
+        assertEquals(2, stored.document.strokes.size)
+        assertTrue("# Quelle" in stored.markdown)
+        assertEquals(2, parseNoteTextFields(stored.payload.array("textFields")).size)
+        assertArrayEquals(source.first, file("Fach/Quelle.md").readBytes())
+        assertArrayEquals(source.second, file("Fach/Quelle.famd").readBytes())
+
+        model.undo()
+        assertEquals(before, model.markdown.value)
+        assertEquals(1, model.session.document.strokes.size)
+        assertEquals(listOf("Eigenes Feld"), model.noteTextFields.value.map { it.text })
+        model.redo()
+        assertTrue("# Quelle" in model.markdown.value)
+        assertEquals(2, model.session.document.strokes.size)
+        assertEquals(2, model.noteTextFields.value.size)
+        model.undo()
+        settle("undo saved") { !model.unsaved.value }
+        assertEquals(1, graph.store.readNote("Ziel.md").document.strokes.size)
+        assertEquals(1, parseNoteTextFields(graph.store.readNote("Ziel.md").payload.array("textFields")).size)
+    }
+
+    @Test
+    fun aNoteIntoItselfAndAnEditedPartThatStays() {
+        put("Selbst.md", "Zeile\n")
+        val model = opened("Selbst.md")
+        insert(model, "Selbst.md")
+        assertEquals(2, Regex("Zeile").findAll(model.markdown.value).count())
+        model.updateMarkdown(model.markdown.value.trimEnd().dropLast(1) + "!\n")
+        val edited = model.markdown.value
+        model.undo()
+        assertEquals("the edited part stays", edited, model.markdown.value)
+        assertTrue(model.message.value.orEmpty().startsWith("Der eingefügte Teil wurde seither verändert."))
+    }
+
+    @Test
+    fun archivesAreReadAndDamagedOnesChangeNothing() {
+        val bytes = newMarkdownFanote("Fremd", "# Fremd\n".toByteArray(), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-01T10:00:00.000Z")
+        put("Offen.md", "Offen\n")
+        file("Fremd.fanote").writeBytes(bytes)
+        file("Kaputt.fanote").writeBytes(bytes.copyOf(bytes.size / 2))
+        val model = opened("Offen.md")
+        insert(model, "Kaputt.fanote")
+        assertTrue(model.noteInsert.state.value is NoteInsertFlow.State.Failed)
+        assertEquals("Offen\n", model.markdown.value)
+        assertTrue(!model.canUndo)
+        model.noteInsert.close()
+        insert(model, "Fremd.fanote")
+        assertTrue("# Fremd" in model.markdown.value)
+        assertArrayEquals(bytes, file("Fremd.fanote").readBytes())
+    }
+}
