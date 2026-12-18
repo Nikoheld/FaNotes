@@ -1,5 +1,41 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.4
+
+- test: stop the tablet's 60 s timer polluting the phone's download count (#2086)
+- Fit the Mehr popover and the folder context menu (#2085)
+- CI checks: condition-based waits in touch/sync-refusals/export flow, stale checks updated, two cheap checks wired in (#2084)
+- famd: any line naming the token above the payload is damaged; Android v1 page past the cap saves as v2 (#2079)
+- Viewer text boxes follow folded sections, web add-on ink append, health version from GitHub (#2077)
+- Desktop: list Tab renumbering and fences, escaped managed comments, MCP nth-weekday reader (#2081)
+- Check: line-grouping timing takes the best of three on a page that fits the strokes (#2083)
+- sync: AutoMerge keeps both edits of one text box changed in different parts (#2080)
+- Android: pictures follow section-edit undo, wrapped text-box height, split switch survives a conflict copy (#2082)
+- Kanti+ text files: a closed file is always handed back to sync (#2078)
+- Kanti+ server: keep blank-Thema grades; ignore grade uploads older than the server's read (#2076)
+- famd: only a real payload header cuts a note (desktop + Android parity) (#2070)
+- Android: forward HTML tag inserts, guard live pen strokes from sync reload, settle write journal before first read (#2075)
+- Fix OCR after thread-setting change; add-on panel submit sends latest values (#2073)
+- Kanti+ sign-in: an app hand-off cannot carry URI permission grants (#2074)
+- Fix stuck conversion of vanished notes, edited legacy file removal, external path refresh, remote fetch guard (#2065)
+- Kanti+: fix two grade-list crashes and a blurry PDF page (#2072)
+- Kanti+: a second school's grade pushes use its own grade ledger (#2071)
+- Kanti+: never write Schulnetz session ids to the log (#2068)
+- Android: keep edits made while a note opens, and never overwrite a newer split file on swap (#2069)
+- Keep stored exams after a failed read and after a second 401 (#2067)
+- Make shared-file PUT and DELETE crash-consistent, and serve downloads under the share lock (#2066)
+- French and Italian translation fixes (Mistral review, verified) (#2064)
+- Kanti+ onboarding: choose the school (AKSA, BMZ, TBZ or other) (#2063)
+- Kanti+ editor: a note that fails to open does not block its sync (#2062)
+- Commute detail: live delay at the first and last stop too (#2061)
+- Kanti+: a note could fail to open after #2058; UI guard test dates (#2060)
+- Kanti+: text boxes move and fold with their section (#2058)
+- Text boxes on a handwriting sheet move and fold with their section (#2055)
+- Kanti+: section controls shrink with a short header instead of piling up (#2057)
+- Kanti+: the secrets test key works in debug builds only (#2056)
+- Kanti+: harden the saved TAM password (origin-bound capture, deletion tests) (#2054)
+- Kanti+: keep the TAM password on the phone and sign in again by itself (#2053)
+
 ## 2026.12.2-beta.3
 
 - Sections keep the same width on every window, display scale and zoom (#2050)
