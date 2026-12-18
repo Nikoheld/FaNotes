@@ -57,6 +57,8 @@ jobs:
         run: npm run check:ink-line-repair
       - name: Recognition quality (CER, WER, search, segmentation)
         run: FANOTES_INK_EVAL_OUT="$RUNNER_TEMP/ink-eval.json" npm run eval:ink-recognition
+      - name: Whole pages, also the ones nothing is tuned on
+        run: npm run bench:recognition -- --check
       - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
       - uses: actions/upload-artifact@v4
         if: always()

@@ -27,6 +27,7 @@ import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
 import { crossedOutStrokes, figureStrokes, repairInkLines, typicalLineHeight, wholeFigures, type InkBox } from './inkLineRepair'
+import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
@@ -44,6 +45,7 @@ import {
   NARROW_STRETCH,
   NARROW_STRETCH_MARGIN,
   NARROW_WORD_MARGIN,
+  SHEAR_LINE_MARGIN,
   SHEAR_SCORE_MARGIN,
   SPLICE_SCORE_MARGIN,
   WIDTH_RETRY_MARGIN,
@@ -331,6 +333,14 @@ const MAX_LM_BYTES = 24 * 1024 * 1024
 /** Per page. A page is read in bands (see recognitionBands), so these only bound memory, not the length of one task. */
 const MAX_STROKES = 24_000
 const MAX_POINTS = 2_000_000
+/** A long unknown word is drawn at other widths only where one of its letters is less certain than this. */
+const UNSURE_LONG_WORD = 0.5
+/** A line is read again only where a letter is less certain than this. */
+const UNSURE_LINE = 0.3
+/** The larger size and a single word on its own rarely read better: only where a letter is nearly a guess. */
+const UNSURE_WORD = 0.1
+/** The first letter is checked at another size only when its capital has at least this confidence. */
+const MAYBE_CAPITAL = 0.2
 /** Words folded and handed to the decoder between two turns of the event loop (a few milliseconds). */
 const WORD_SLICE = 8_000
 /** Strokes grouped in one call of the grouping code (about 90 ms). Its text-size estimate is per call, so a page that fits is grouped exactly as before. */
@@ -1026,7 +1036,8 @@ export async function recognizeInk(
     if (
       defaultPen
       && exactWords[lineLanguage].size > 0
-      && hasLongUnknownWord(baseText, (word) => wordIsKnown(lineLanguage, word))
+      // German joins words freely: a long word the list does not know is fine when every letter is clear (`Zeilenabstand`).
+      && wordsWithConfidence(decoded.characters).some(({ word, lowest }) => lowest < UNSURE_LONG_WORD && hasLongUnknownWord(word, (part) => wordIsKnown(lineLanguage, part)))
     ) {
       let bestScore = baseScore
       const known = (word: string) => wordIsKnown(lineLanguage, word)
@@ -1088,6 +1099,7 @@ export async function recognizeInk(
         }
       }
     }
+    const lowest = lowestConfidence(baseDecoded.characters)
     let stitched: { boxes: Float64Array } | null = null
     if (decoded.text === baseText && spliceBest?.edits) {
       const edited = charactersWithWordEdits(baseDecoded.characters, spliceBest.decoded.characters, spliceBest.edits)
@@ -1115,6 +1127,7 @@ export async function recognizeInk(
     }
     if (
       defaultPen
+      && lowest < UNSURE_LINE
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
@@ -1123,9 +1136,10 @@ export async function recognizeInk(
         const shearImage = shearRead.image
         const shearDecoded = shearRead.decoded
         const shearScore = shearDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        const unknown = (text: string) => inkWords(text).filter((word) => !wordIsKnown(lineLanguage, word)).length
         if (
-          shearScore >= baseScore + SHEAR_SCORE_MARGIN
-          && shearReadingRewritesTwoWords(baseText, shearDecoded.text)
+          (shearScore >= baseScore + SHEAR_SCORE_MARGIN && shearReadingRewritesTwoWords(baseText, shearDecoded.text))
+          || (shearScore >= baseScore + SHEAR_LINE_MARGIN && unknown(shearDecoded.text) <= unknown(baseText))
         ) {
           decoded = shearDecoded
           activeImage = shearImage
@@ -1136,6 +1150,7 @@ export async function recognizeInk(
     }
     if (
       defaultPen
+      && lowest < UNSURE_WORD
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
@@ -1177,6 +1192,7 @@ export async function recognizeInk(
       defaultPen
       && firstLetter
       && firstLetter !== firstLetter.toUpperCase()
+      && decoded.characters[0].alternatives.some((letter) => letter.char === firstLetter.toUpperCase() && letter.confidence >= MAYBE_CAPITAL)
     ) {
       const capitalRead = await readVariant(packed, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: NARROW_SCALE })
       if (capitalRead) {
@@ -1293,6 +1309,8 @@ export async function recognizeInk(
     )
     applyWordEdit(letterEdit, rewriteSameLengthWord)
     for (const index of aToAeIndexes(decoded.characters)) {
+      const { before, after } = wordWith(decoded.characters, index, 'ä')
+      if (wordIsKnown(lineLanguage, before) && !wordIsKnown(lineLanguage, after)) continue
       const characters = decoded.characters.map((character, characterIndex) => characterIndex === index ? { ...character, char: 'ä' } : character)
       decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
       stitched = null
@@ -1314,6 +1332,7 @@ export async function recognizeInk(
       stitched = null
     }
     for (const index of rToNIndexes(decoded.characters)) {
+      if (wordIsKnown(lineLanguage, wordWith(decoded.characters, index, 'n').before)) continue
       const characters = decoded.characters.map((character, characterIndex) => characterIndex === index ? { ...character, char: 'n' } : character)
       decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
       stitched = null
@@ -1350,6 +1369,7 @@ export async function recognizeInk(
         const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
         const wordBoxes = inkSpanBoxes(packed, reference, DEFAULT_INK_STYLE.penWidth, 0, 1, spans)
         for (const run of runs) {
+          if ((wordsWithConfidence(decoded.characters)[run.index]?.lowest ?? 0) >= UNSURE_WORD) continue
           const range = wordSpan(decoded.characters, run.index, wordBoxes)
           if (!range) continue
           const cropped = cropPacked(packed, range.minX, range.maxX)
@@ -1413,7 +1433,7 @@ export async function recognizeInk(
     applyWordEdit(tracedTail, rewriteWord)
     const article = accusativeDer(decoded.text)
     applyWordEdit(article, rewriteSameLengthWord)
-    const shortCase = lowercaseShortBeamWord(decoded.text, decoded.readings)
+    const shortCase = lineLanguage === 'en' ? lowercaseShortBeamWord(decoded.text, decoded.readings) : null
     applyWordEdit(shortCase, rewriteSameLengthWord)
     const initialCase = lowercaseInitialFromBeam(
       decoded.text,
