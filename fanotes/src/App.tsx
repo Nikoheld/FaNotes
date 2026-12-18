@@ -2132,11 +2132,10 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
   const liveEnabled = window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview'
-  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, activeTab?.content ?? '', (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive, read: () => {
-    // The editor's coalescer is flushed first: the text read is what is typed at this moment.
-    editorRef.current?.flushChanges()
-    const path = activeTab?.path
-    return (path ? latestNoteContent(path) : null) ?? activeTab?.content ?? ''
+  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive, read: (joinPath) => {
+    // The text of exactly the note being joined. The editor is flushed only while it shows that note; an unknown text is null, never ''.
+    if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
+    return latestNoteContent(joinPath)
   } })
   // Text boxes of a note shared live through a link share whose server keeps them in the live document.
   useLiveTextFields(
@@ -10404,7 +10403,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={(text) => { const asidePath = activeTab.path; void userShares.keepDivergedCopy(asidePath, text).then((copy) => { if (copy) toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info') }).catch(() => toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')) }} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={(text, asidePath) => { void userShares.keepDivergedCopy(asidePath, text).then((copy) => { if (copy) toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info') }).catch(() => toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')) }} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} />
                     </SafeBoundary>
                   </div>
                   )}

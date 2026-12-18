@@ -125,7 +125,7 @@ const noteFamily = (notePath: string) => {
 
 /** What the editor needs to know to join a shared note live. */
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
-export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' }
+export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' | 'aborted' }
 
 type Opened = { view: UserShareView; keys: SyncKeys; title: ShareTitle | null; raw: UserShareIncoming | UserShareOutgoing }
 
@@ -986,16 +986,31 @@ export class UserShareManager {
    * Joins a shared note for live editing. `localText` is the note's text as the editor has it. Resolves with the live
    * note (text, ink, presence) or the reason it is not available, in which case the note stays a plain synced file.
    */
-  /** `localText` is read as late as possible (after the archive is packed): text typed until then is part of it. */
-  async openLive(path: string, localText: string | (() => string)): Promise<LiveOpenOutcome> {
+  /**
+   * `read(path)` returns the text of exactly that note, or null when it is not known (the note is not open any more, it was
+   * renamed). It is read as late as possible, after the file is saved and packed. `signal` says the join was given up.
+   * A join that is given up (aborted, the note renamed or converted meanwhile, its text unknown) writes nothing to the room,
+   * the outbox, the cache or the file, and ends with reason 'aborted': the caller joins again.
+   */
+  async openLive(path: string, read: (path: string) => string | null, signal?: AbortSignal): Promise<LiveOpenOutcome> {
     const info = this.liveInfoFor(path)
     const session = this.session
     const entry = info ? this.opened.get(info.shareId) : null
     if (!info || !session || !entry || !this.host) return { note: null, reason: 'unavailable' }
     const host = this.host
+    const archiveAtStart = this.hooks.archiveOf?.(path) ?? null
+    // The join is no longer wanted: asked after every wait and before anything is written.
+    const gaveUp = () => {
+      if (signal?.aborted) return true
+      const now = this.liveInfoFor(path)
+      if (!now || now.shareId !== info.shareId || now.rel !== info.rel) return true
+      return (this.hooks.archiveOf?.(path) ?? null) !== archiveAtStart
+    }
+    const aborted: LiveOpenOutcome = { note: null, reason: 'aborted' }
     const perShare = (await fileIdFor(entry.keys, `live:${info.rel}`)).slice(0, 32)
     const room = await this.ensureRoom(session, entry, info, perShare, path)
     if (!room) return { note: null, reason: 'idle' }
+    if (gaveUp()) return aborted
     const channelId = room.room
     const vaultId = await host.vaultId()
     const storeId = await sha256Hex(new TextEncoder().encode(`live:${vaultId}:${info.shareId}:${channelId}`))
@@ -1019,15 +1034,19 @@ export class UserShareManager {
       fetch: (since) => this.api.liveFetch(this.requireSession(), info.shareId, channelId, since),
     }
     const { openLiveNote } = await import('../collab/liveNotes')
-    const read = typeof localText === 'function' ? localText : () => localText
-    const before = read()
+    const before = read(path)
+    if (before === null || gaveUp()) return aborted
     const wasModified = await this.isLocallyModified(path, info)
+    if (gaveUp()) return aborted
     // Read after the file was saved and packed: what was typed meanwhile is part of the text and counts as an edit made here.
-    const text = read()
+    const text = read(path)
+    if (text === null) return aborted
     const modified = wasModified || text !== before
-    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, text, modified)
+    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, text, modified, () => gaveUp() || read(path) === null)
     if (!outcome.note) return outcome
     const { note } = outcome
+    note.path = path
+    if (gaveUp()) { await note.close(); return aborted }
     const channels = this.liveChannels.get(info.shareId) ?? new Set<LiveChannel>()
     channels.add(note.channel)
     this.liveChannels.set(info.shareId, channels)

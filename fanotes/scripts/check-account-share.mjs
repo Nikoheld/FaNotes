@@ -501,6 +501,96 @@ try {
     await until(() => ben.shares.getState().shares.length === 0, 'the live-open shares are removed')
   }
 
+  // ── A join that is given up (a switch to another note, the last tab closed, the note converted) writes nothing ──
+  // The app's getter gives the text of exactly the note being joined (null when it is not open). The join is aborted by the
+  // hook's cleanup. Nothing of the other note, and no empty text, reaches the room, the outbox or the cached state.
+  {
+    const SECRET = 'GEHEIMER TEXT DER ANDEREN NOTIZ'
+    const liveIds = []
+    const tabs = new Map()
+    let active = null
+    // What App passes: the text of this path only, null when no tab holds it. (The old getter read the active tab, whichever it was.)
+    const read = (path) => (tabs.has(path) ? tabs.get(path) : null)
+    const storeSnapshot = () => JSON.stringify([...ben.host.store.state.entries()].filter(([key]) => key !== 'sync'))
+    const serverText = async (note) => { await sleep(700); return note.ytext.toString() }
+    // One folder share holds all the notes (the sender's hourly share limit is small); every note has its own room.
+    for (const name of ['Wechsel1', 'Wechsel2', 'Wechsel3', 'Wechsel4', 'Zu1', 'Zu2', 'Wandel1']) anna.host.put(`GabeA/${name}.md`, `${name} eins\n${name} zwei`)
+    liveIds.push(await anna.shares.share({ path: 'GabeA', kind: 'folder', username: 'ben.k', permission: 'edit' }))
+    const made = async (name, text, { annaJoins }) => {
+      const bpath = `Mit mir geteilt/Anna_F/GabeA/${name}.md`
+      await until(() => ben.host.text(bpath) === text, `${name} arrives`)
+      const annaNote = annaJoins ? (await anna.shares.openLive(`GabeA/${name}.md`, () => text)).note : null
+      tabs.clear()
+      tabs.set(bpath, text)
+      tabs.set('Privat/B.md', SECRET)
+      active = bpath
+      return { bpath, annaNote, text, name }
+    }
+    const joinAfterwards = async (setup) => {
+      // The note is joined correctly afterwards: its own text, the other note's text nowhere.
+      active = setup.bpath
+      tabs.set(setup.bpath, setup.text)
+      tabs.set('Privat/B.md', SECRET)
+      const again = await ben.shares.openLive(setup.bpath, read, new AbortController().signal)
+      assert.ok(again.note, `${setup.name}: joins again`)
+      const finalText = again.note.ytext.toString()
+      assert.ok(finalText.includes(setup.text.split('\n')[0]), `${setup.name}: its own text is in the room`)
+      assert.ok(!finalText.includes(SECRET), `${setup.name}: nothing of the other note`)
+      assert.notEqual(finalText, '', `${setup.name}: not empty`)
+      await again.note.close()
+    }
+    const realFetch = ben.shares.api.liveFetch.bind(ben.shares.api)
+    const cases = [
+      { name: 'Wechsel1', history: true, when: 'pack', change: () => { active = 'Privat/B.md' } },
+      { name: 'Wechsel2', history: false, when: 'pack', change: () => { active = 'Privat/B.md' } },
+      { name: 'Wechsel3', history: true, when: 'join', change: () => { active = 'Privat/B.md' } },
+      { name: 'Wechsel4', history: false, when: 'join', change: () => { active = 'Privat/B.md' } },
+      { name: 'Zu1', history: true, when: 'pack', change: () => { active = null; tabs.clear() } },
+      { name: 'Zu2', history: false, when: 'join', change: () => { active = null; tabs.clear() } },
+      { name: 'Wandel1', history: true, when: 'pack', change: (setup) => { ben.app.archives.set(setup.bpath, `${setup.bpath.replace(/\.md$/u, '')}.fanote`) } },
+    ]
+    for (const spec of cases) {
+      const text = `${spec.name} eins\n${spec.name} zwei`
+      const setup = await made(spec.name, text, { annaJoins: spec.history })
+      const before = storeSnapshot()
+      const controller = new AbortController()
+      let gate
+      if (spec.when === 'pack') {
+        ben.app.prepare = async () => { spec.change(setup); controller.abort() }
+      } else {
+        const wait = new Promise((resolve) => { gate = resolve })
+        ben.shares.api.liveFetch = async (...args) => { await wait; return realFetch(...args) }
+      }
+      const joining = ben.shares.openLive(setup.bpath, read, controller.signal)
+      if (spec.when === 'join') {
+        await sleep(150)
+        spec.change(setup)
+        controller.abort()
+        gate()
+      }
+      const outcome = await joining
+      ben.app.prepare = async () => undefined
+      ben.shares.api.liveFetch = realFetch
+      ben.app.archives.delete(setup.bpath)
+      assert.equal(outcome.note, null, `${spec.name}: the join is given up`)
+      assert.equal(outcome.reason, 'aborted', `${spec.name}: and says so`)
+      assert.equal(storeSnapshot(), before, `${spec.name}: the cached state is untouched`)
+      if (setup.annaNote) {
+        const shared = await serverText(setup.annaNote)
+        assert.equal(shared, text, `${spec.name}: the room still holds the note's own text`)
+      }
+      await joinAfterwards(setup)
+      if (setup.annaNote) {
+        const shared = await serverText(setup.annaNote)
+        assert.ok(!shared.includes(SECRET) && shared.startsWith(spec.name), `${spec.name}: nothing of the other note reached the owner`)
+        await setup.annaNote.close()
+      }
+    }
+    for (const id of liveIds) await anna.shares.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the given-up-join shares are removed')
+    ben.app.archives.clear()
+  }
+
   // ── A share made by an older version also carried X.pdf next to X.md (another note). The friend's copy of it must
   // never overwrite the owner's own X.pdf, and the owner deleting or renaming X.pdf must not remove the friend's copy. ──
   {

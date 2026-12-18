@@ -225,7 +225,7 @@ try {
 
   // ── Joining: the first device starts the session, the second joins it ───
   const open = async (device, path) => {
-    const outcome = await device.shares.openLive(path, device.host.text(path))
+    const outcome = await device.shares.openLive(path, () => device.host.text(path))
     assert.ok(outcome.note, `live note opens on ${device.name}: ${outcome.reason}`)
     return outcome.note
   }
@@ -235,7 +235,7 @@ try {
   assert.equal(benNote.ytext.toString(), 'Titel\n\nErster Absatz.\n', 'the second device joins the same history, no duplicated text')
   assert.equal(annaNote.status, 'live')
   // A reader joins a session somebody else started; a reader cannot start one.
-  const idle = await cleo.shares.openLive(CLEO_NOTE, cleo.host.text(CLEO_NOTE))
+  const idle = await cleo.shares.openLive(CLEO_NOTE, () => cleo.host.text(CLEO_NOTE))
   assert.deepEqual([idle.note, idle.reason], [null, 'idle'], 'a note nobody edits live stays a plain file for a reader')
   const annaRead = await open(anna, NOTE2)
   const outsiderRead = await open(cleo, CLEO_NOTE)

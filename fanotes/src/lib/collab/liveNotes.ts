@@ -20,6 +20,8 @@ export class LiveNote {
   inkLive = false
   /** The local text could not be taken over by the live state (it was kept as a copy by the caller). */
   diverged: string | null = null
+  /** The vault path of the note this live note belongs to (set by whoever joined it): an editor binds only its own note. */
+  path: string | null = null
   /** The local text this note was opened with (read as late as possible); typing after it is merged in when the editor takes over. */
   openedWith: string | null = null
   text = ''
@@ -142,10 +144,10 @@ export class LiveNote {
 
 export type OpenLiveNoteDeps = { info: LiveNoteInfo; port: LivePort; keys: SyncKeys; channelId: string; store: LiveStore }
 
-export const openLiveNote = async (deps: OpenLiveNoteDeps, localText: string, localModified: boolean): Promise<LiveOpenOutcome> => {
+export const openLiveNote = async (deps: OpenLiveNoteDeps, localText: string, localModified: boolean, giveUp?: () => boolean): Promise<LiveOpenOutcome> => {
   const channel = new LiveChannel({ port: deps.port, keys: deps.keys, channel: deps.channelId, deviceId: deps.info.deviceId, canWrite: deps.info.canWrite, store: deps.store })
   channel.awareness.setLocalState({ user: liveUserFor(deps.info.username), cursor: null, pen: null })
-  const result = await channel.open(localText, localModified)
+  const result = await channel.open(localText, localModified, giveUp)
   if (!result.ok) {
     await channel.close()
     return { note: null, reason: result.reason }
