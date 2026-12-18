@@ -674,6 +674,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      local archive replaced goes out only once every archive of that stem is tracked with the bytes on disk (it was
      uploaded and not refused). An archive refused by a proxy `413`, a `507` or any failure keeps the legacy files on
      the other devices; the deletes follow in the cycle in which the archive arrives. They count in `formatHeld`.
+     The same goes for the parts of the note in `.fanotes/`: the other devices still show it from its old files. Side
+     pages (`pdf-side/`) wait with their PDF. A picture (`worksheets/<id>.*`) waits for every archive that is not
+     confirmed and holds a `pictures/<id>.*`. When no such archive holds it, nothing owns it and it is deleted. An
+     unconfirmed archive that does not open may hold any picture: pictures wait for it until the file is a day old.
    - The sync status shows `formatHeld` ("N Notizen im neuen Format warten"), and Settings explains why.
 
 ---
