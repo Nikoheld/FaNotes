@@ -71,7 +71,7 @@ export const flattenNoteTree = (entries: VaultEntry[]): AddonNoteSummary[] => {
 const SAFE_SETTING_KEYS = [
   'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize',
   'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect', 'vimMode', 'autosaveDelay',
-  'compactMode', 'glassEffects', 'reduceMotion', 'showWordCount', 'toolbarPosition', 'showOutline', 'defaultFolder', 'dailyNotesFolder', 'paperStyle',
+  'compactMode', 'glassEffects', 'reduceMotion', 'showWordCount', 'toolbarPosition', 'showOutline', 'defaultFolder', 'paperStyle',
   'viewZoomMax', 'viewZoomSpeed', 'penOnly', 'inkSmoothing',
 ] as const
 
@@ -110,6 +110,9 @@ export const ADDON_ALLOWED_APP_COMMANDS = new Set([
   'shortcuts',
   'toggle-theme',
 ])
+
+/** Commands that existed once and are gone: an add-on that still asks for one gets a clear answer instead of a crash. */
+export const ADDON_REMOVED_APP_COMMANDS = new Set(['daily', 'daily-previous', 'daily-next'])
 
 export const addonMayRunAppCommand = (id: string) => (
   typeof id === 'string' && id.length > 0 && id.length <= 80 && !id.startsWith('addon:') && ADDON_ALLOWED_APP_COMMANDS.has(id)
@@ -198,6 +201,7 @@ export const createAppAddonBridge = (deps: AppAddonDeps): AddonHostBridge => ({
   },
   commands: {
     execute: async (id, _args) => {
+      if (ADDON_REMOVED_APP_COMMANDS.has(id)) throw new AddonApiError('E_NO_COMMAND', `Der Befehl "${id}" ist nicht mehr verfügbar: Die Tagesnotiz wurde aus FaNotes entfernt.`)
       if (!addonMayRunAppCommand(id)) throw new AddonApiError('E_PERMISSION', `Der Befehl "${id}" darf von Add-ons nicht ausgeführt werden.`)
       const action = deps.paletteActions().find((candidate) => candidate.id === id)
       if (!action) throw new AddonApiError('E_NO_COMMAND', `Unbekannter FaNotes-Befehl "${id}".`)
