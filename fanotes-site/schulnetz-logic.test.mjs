@@ -3061,7 +3061,7 @@ test('hidden notices of website-scraped grades keep one id each and show nothing
 
 const restFixture = async (tokenResponse) => {
   const root = await mkdtemp(join(tmpdir(), 'schulnetz-rest-'))
-  const state = { token: tokenResponse, failing: new Set(), pushes: [], tokenCalls: 0 }
+  const state = { token: tokenResponse, failing: new Set(), unauthorized: new Set(), pushes: [], tokenCalls: 0 }
   const json = (value, status = 200) => ({ status, text: async () => JSON.stringify(value) })
   const fetch = async (url) => {
     const target = String(url)
@@ -3070,6 +3070,8 @@ const restFixture = async (tokenResponse) => {
       return state.token()
     }
     for (const path of state.failing) if (target.includes(path)) return { status: 500, text: async () => '' }
+    for (const path of state.unauthorized) if (target.includes(path)) return { status: 401, text: async () => '' }
+    if (target.includes('/me/exams')) return json([{ id: 'x1', startDate: '2026-11-10T08:00:00', endDate: '2026-11-10T08:45:00', text: 'Probe' }])
     if (target.includes('/me/absences')) return json([{ id: 'a1', date: '2026-11-03', reason: 'krank', status: 'open' }])
     if (target.includes('/notes/homework')) return json([{ id: 'h1', title: 'Aufgabe', date: '2026-11-04' }])
     if (target.includes('/me/vacations')) return json([{ id: 'v1', title: 'Herbstferien', startDate: '2026-10-05', endDate: '2026-10-16' }])
@@ -3127,6 +3129,41 @@ test('a failed REST list read keeps the stored absences, homework, messages and 
     assert.deepEqual(after.absences, before.absences)
     assert.deepEqual(after.vacations, before.vacations)
     assert.deepEqual(after.messages, before.messages)
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a failed REST exams read keeps the stored exams', async () => {
+  const ok = { status: 200, text: async () => JSON.stringify({ access_token: 'access-token-value', refresh_token: 'rotated-refresh-token-value-123456', expires_in: 3600 }) }
+  const fixture = await restFixture(() => ok)
+  try {
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const before = await fixture.read('snapshot.json')
+    assert.equal(before.exams.length, 1)
+    fixture.state.failing = new Set(['/me/exams'])
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const after = await fixture.read('snapshot.json')
+    assert.deepEqual(after.exams, before.exams)
+    assert.deepEqual(after.examWeekFetched, before.examWeekFetched)
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a second 401 after a token refresh keeps the stored lists instead of storing them empty', async () => {
+  const ok = { status: 200, text: async () => JSON.stringify({ access_token: 'access-token-value', refresh_token: 'rotated-refresh-token-value-123456', expires_in: 3600 }) }
+  const fixture = await restFixture(() => ok)
+  try {
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const before = await fixture.read('snapshot.json')
+    assert.equal(before.homework.length, 1)
+    fixture.state.unauthorized = new Set(['/notes/homework', '/me/exams'])
+    await fixture.runtime.pollAccount(fixture.accountId)
+    const after = await fixture.read('snapshot.json')
+    assert.deepEqual(after.homework, before.homework)
+    assert.deepEqual(after.exams, before.exams)
+    assert.notEqual((await fixture.read('link.json')).needsReauth, true)
   } finally {
     await rm(fixture.root, { recursive: true, force: true })
   }

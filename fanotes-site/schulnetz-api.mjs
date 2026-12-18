@@ -1563,7 +1563,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         await storeRefresh(tokens)
         const retry = await readCollection(baseUrl, access, path)
         raw[name] = retry.body
-        if (retry.failed) failedReads.add(name)
+        // A second 401 after a fresh token is a failed read too, not an empty list.
+        if (retry.failed || retry.unauthorized) failedReads.add(name)
       } else {
         raw[name] = response.body
         if (response.failed) failedReads.add(name)
@@ -1578,7 +1579,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     let snapshot
     try { snapshot = parseRawSnapshot(raw, now().toISOString()) } catch (error) { throw tagErrorStage('parse-rest', error) }
-    for (const [read, key] of [['absences', 'absences'], ['lateness', 'absences'], ['homework', 'homework'], ['messages', 'messages'], ['vacations', 'vacations']]) {
+    for (const [read, key] of [['absences', 'absences'], ['lateness', 'absences'], ['homework', 'homework'], ['messages', 'messages'], ['vacations', 'vacations'], ['exams', 'exams']]) {
       if (failedReads.has(read)) snapshot[key] = previous?.[key] || []
     }
     const readGrades = snapshot.grades
@@ -1607,7 +1608,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     snapshot.examWeekFetched = previous?.examWeekFetched || {}
     // The REST read does not open 22202: what a web read knew about hidden Agenda types stays.
     snapshot.hiddenTypes = cleanHiddenTypes(previous)
-    if (typeof raw.exams === 'string' && (snapshot.exams.length || raw.exams.trim() === '[]')) {
+    if (!failedReads.has('exams') && typeof raw.exams === 'string' && (snapshot.exams.length || raw.exams.trim() === '[]')) {
       const keys = new Set([...Object.keys(snapshot.weekFetched || {}), ...(previous?.exams || []).concat(snapshot.exams).map((event) => weekMondayKey(event.start)).filter(Boolean)])
       snapshot.examWeekFetched = { ...snapshot.examWeekFetched }
       for (const week of keys) if (snapshot.exams.some((event) => weekMondayKey(event.start) === week) ||
