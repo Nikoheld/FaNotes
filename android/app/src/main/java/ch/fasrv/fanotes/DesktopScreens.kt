@@ -2538,7 +2538,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 } else if (view == "agenda") {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         calendarHeader()
-                        AgendaList(anchor, shown, { event, date -> editor = draftFor(event, date) }) { model.openDaily(it) }
+                        AgendaList(anchor, shown) { event, date -> editor = draftFor(event, date) }
                         CalendarRangeEmpty(view, anchor, shown)
                         calendarTail()
                     }
@@ -2556,7 +2556,6 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                                 { key, start -> model.moveCalendarOccurrence(key, start) },
                                 { key, end -> model.resizeCalendarOccurrence(key, end) },
                                 { date, start, end, allDay -> editor = draftForCreate(document, date, start, end, allDay) },
-                                { model.openDaily(it) },
                             )
                         },
                         tail = {
@@ -2850,7 +2849,6 @@ private fun DayColumns(
     onMove: (String, LocalDateTime) -> Unit,
     onResize: (String, LocalDateTime) -> Unit,
     onCreate: (LocalDate, LocalDateTime, LocalDateTime, Boolean) -> Unit,
-    onDaily: (LocalDate) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -2876,10 +2874,7 @@ private fun DayColumns(
                         Column(
                             Modifier
                                 .width(column)
-                                .clickable {
-                                    onPick(date)
-                                    onDaily(date)
-                                }
+                                .clickable { onPick(date) }
                                 .padding(bottom = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -3135,19 +3130,12 @@ private fun AgendaList(
     anchor: LocalDate,
     document: ch.fasrv.fanotes.desk.CalendarDocument,
     onEdit: (CalendarEvent, LocalDate) -> Unit,
-    onDaily: (LocalDate) -> Unit,
 ) {
     ch.fasrv.fanotes.desk.calendarRange("agenda", anchor).forEach { date ->
         val events = document.events.filter { ch.fasrv.fanotes.desk.occurrencesOn(it, date) }
         if (events.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(ch.fasrv.fanotes.desk.calendarHeading("day", date), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(
-                    ui(ch.fasrv.fanotes.desk.CAL_DAILY),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.clickable { onDaily(date) },
-                )
             }
             events.forEach { event ->
                 val color = calendarSwatch(document.calendars.find { it.id == event.calendarId }?.color ?: "#2a6f97")
@@ -8369,16 +8357,7 @@ private fun SettingsPage(
                                 singleLine = true,
                             )
                         }
-                        SettingRow("Tagesnotizen", modifier = Modifier.settingsAnchor("files", "settings-daily", anchorY)) {
-                            OutlinedTextField(
-                                settings["daily-folder"].orEmpty(),
-                                { model.updateDesk("daily-folder", it) },
-                                modifier = Modifier.widthIn(min = 170.dp),
-                                placeholder = { Text(ui("Tagesnotizen")) },
-                                singleLine = true,
-                            )
-                        }
-                        SettingRow("Datumsformat", divider = false) {
+                        SettingRow("Datumsformat", modifier = Modifier.settingsAnchor("files", "settings-date", anchorY), divider = false) {
                             OutlinedTextField(
                                 settings["date-format"].orEmpty().ifBlank { "YYYY-MM-DD" },
                                 { model.updateDesk("date-format", it) },
@@ -9473,7 +9452,6 @@ fun CommandPalette(
     splitOpen: Boolean = false,
     splitRows: Boolean = false,
     focus: Boolean = false,
-    dailyFolder: String = "",
     notesOnly: Boolean = false,
     activePath: String? = null,
     reduceMotion: Boolean = false,
@@ -9490,7 +9468,7 @@ fun CommandPalette(
     val keyboardHints = hasHardwareKeyboard()
     val notes = if (notesOnly) rankNotes(query, 40) else if (query.isBlank()) emptyList() else rankNotes(query, 6)
     val actions = ch.fasrv.fanotes.desk.withoutUnavailableCommands(
-        ch.fasrv.fanotes.desk.paletteCommands(penOpen, bookOpen, splitOpen, splitRows, focus, dailyFolder, workRequests),
+        ch.fasrv.fanotes.desk.paletteCommands(penOpen, bookOpen, splitOpen, splitRows, focus, workRequests),
         DESKTOP_ONLY_TOOLS,
     )
     val commands = if (notesOnly) emptyList() else actions.filter { ch.fasrv.fanotes.desk.paletteCommandMatches(it, query) }

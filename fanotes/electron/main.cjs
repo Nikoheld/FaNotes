@@ -710,7 +710,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',
-  dailyNotesFolder: 'Tagesnotizen',
   dateFormat: 'YYYY-MM-DD',
   paperStyle: 'dots',
   paperSquareMm: 0,
@@ -5573,7 +5572,6 @@ function registerIpcHandlers() {
         currentSettings = {
           ...currentSettings,
           defaultFolder: currentSettings.defaultFolder === 'Eingang' ? 'Inbox' : currentSettings.defaultFolder,
-          dailyNotesFolder: currentSettings.dailyNotesFolder === 'Tagesnotizen' ? 'Daily Notes' : currentSettings.dailyNotesFolder,
           recognitionLanguage: currentSettings.recognitionLanguage === 'de' ? 'en' : currentSettings.recognitionLanguage,
         }
       }

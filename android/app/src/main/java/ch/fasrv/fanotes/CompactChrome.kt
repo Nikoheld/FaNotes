@@ -104,7 +104,6 @@ fun CompactTopBar(
     onFocus: () -> Unit,
     onSave: () -> Unit,
     onDestination: (String) -> Unit,
-    onDaily: () -> Unit,
     onPalette: () -> Unit,
     onPen: () -> Unit,
     onBack: () -> Unit,
@@ -226,7 +225,6 @@ fun CompactTopBar(
                     val active = ch.fasrv.fanotes.desk.ribbonItemActive(entry.id, destination, penOpen, aiOpen)
                     item(entry.label, active) {
                         when (entry.id) {
-                            "daily" -> onDaily()
                             "commands" -> onPalette()
                             "focus" -> onFocus()
                             else -> onDestination(entry.id)

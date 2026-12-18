@@ -171,6 +171,8 @@ import {
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import type { InkRecognitionResult } from '../lib/inkRecognition'
+import { ConversionTokenStrip } from './ConversionTokenStrip'
+import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
 import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
 
 /** Recognition test mode: set `localStorage.fanotesInkDebug = '1'` to log per-line diagnostics. */
@@ -2328,6 +2330,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [isDirty, setIsDirty] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isRecognizing, setIsRecognizing] = useState(false)
+  const [recognitionProgress, setRecognitionProgress] = useState<{ done: number; total: number } | null>(null)
+  const recognitionProgressAtRef = useRef(0)
   const [isImporting, setIsImporting] = useState(false)
   const [isResettingTraining, setIsResettingTraining] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -10086,61 +10090,72 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!engineStrokes.length) return
     const runId = ++recognitionRunRef.current
     setIsRecognizing(true)
+    setRecognitionProgress(null)
     setNotice(null)
     setWholeFormulaResult(false)
     try {
-      const [loaded, recognitionEngine] = await Promise.all([
-        loadRecognitionResources(),
-        loadRecognitionModule(),
-      ])
-      if (runId !== recognitionRunRef.current) return
-      if (!loaded.model.length) {
-        setConversionOpen(true)
-        setNotice({ kind: 'error', text: 'Das lokale Standardmodell konnte nicht geladen werden.' })
-        return
+      // The glyph recognizer and its model load on first need only: a text conversion that the line model reads never
+      // pays for them (parsing that module is a long task of its own).
+      let loaded: Awaited<ReturnType<typeof loadRecognitionResources>> | null = null
+      let recognitionEngine: RecognitionModule | null = null
+      const ensureClassic = async () => {
+        if (loaded && recognitionEngine) return true
+        const [nextLoaded, nextEngine] = await Promise.all([
+          loadRecognitionResources(),
+          loadRecognitionModule(),
+        ])
+        if (runId !== recognitionRunRef.current) throw new RecognitionCancelled()
+        if (!nextLoaded.model.length) {
+          setConversionOpen(true)
+          setNotice({ kind: 'error', text: 'Das lokale Standardmodell konnte nicht geladen werden.' })
+          return false
+        }
+        loaded = nextLoaded
+        recognitionEngine = nextEngine
+        resourcesRef.current = nextLoaded
+        setResources(nextLoaded)
+        return true
       }
-      resourcesRef.current = loaded
-      setResources(loaded)
-      let resolvedMode: RecognitionMode
-      let recognized: RecognitionToken[]
-      let value: string
-      let automaticDetection: AutomaticRecognitionResult | null = null
       let enhancedMathUsed = false
-      if (requestedMode === 'auto') {
-        const detected = recognitionEngine.recognizeAutomaticExpression(
+      // A conversion works in slices: pen input, scrolling and typing get the event loop between them, and Cancel (or leaving
+      // the note) stops it at the next gate.
+      const runCancelled = () => runId !== recognitionRunRef.current || !mountedRef.current
+      const gate = createRecognitionGate({ isCancelled: runCancelled })
+      const reportProgress = (done: number, total: number) => {
+        const now = performance.now()
+        if (done < total && now - recognitionProgressAtRef.current < 200) return
+        recognitionProgressAtRef.current = now
+        setRecognitionProgress({ done, total })
+      }
+      const qwenVisionPlanned = Boolean(settings.qwenVisionRecognition && settings.qwenVisionLicenseAccepted && window.fanotes.recognizeQwenVision)
+      // In text mode the line model's reading wins whenever it has text, so the glyph recognizer (the part whose cost grows
+      // faster than the page) only runs when the line model is missing or reads nothing.
+      const inkFirst = requestedMode === 'text' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
+      let resolvedMode: RecognitionMode = requestedMode === 'math' ? 'math' : 'text'
+      let recognized: RecognitionToken[] = []
+      let value = ''
+      let automaticDetection = null as AutomaticRecognitionResult | null
+      const runClassic = async () => {
+        if (!await ensureClassic()) return false
+        const { recognizeClassicPage } = await import('../lib/pageRecognition')
+        const classic = await recognizeClassicPage(
+          recognitionEngine!,
+          loaded!,
           engineStrokes,
-          loaded.model,
-          loaded.labels,
-          loaded.layoutExamples,
+          sourceHeight,
+          requestedMode,
           recognitionLanguage,
           settings.lastRecognitionMode,
+          gate,
+          reportProgress,
         )
-        resolvedMode = detected.mode
-        recognized = detected.tokens
-        value = detected.value
-        automaticDetection = detected
-      } else {
-        resolvedMode = requestedMode
-        recognized = requestedMode === 'math'
-          ? recognitionEngine.recognizeMathDocument(
-              engineStrokes,
-              loaded.model,
-              loaded.labels,
-              loaded.layoutExamples,
-              recognitionLanguage,
-            )
-          : recognitionEngine.recognizeExpression(
-              engineStrokes,
-              loaded.model,
-              loaded.labels,
-              requestedMode,
-              loaded.layoutExamples,
-              recognitionLanguage,
-            )
-        value = requestedMode === 'math'
-          ? recognitionEngine.recognizedLatex(recognized, loaded.layoutExamples)
-          : recognitionEngine.recognizedSentence(recognized)
+        resolvedMode = classic.mode
+        recognized = classic.tokens
+        value = classic.value
+        automaticDetection = classic.automatic
+        return true
       }
+      if (!inkFirst && !await runClassic()) return
 
       // Optional Qwen3-VL (Intel NPU): recommended text engine. Run it before
       // the slower neural line model so the conversion uses the VLM first.
@@ -10169,7 +10184,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           if (visionImage) {
             const visionPage = await applyGlyphenWerkLegend(
               visionImage,
-              (resourcesRef.current ?? loaded).samples,
+              (resourcesRef.current ?? loaded!).samples,
             )
             const vision = await recognizeQwenVision!({
               pixels: visionPage.pixels,
@@ -10221,7 +10236,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             recognitionLanguage,
             sourceWidth,
             sourceHeight,
-            { debug: inkRecognitionDebugEnabled() },
+            {
+              debug: inkRecognitionDebugEnabled(),
+              cooperative: true,
+              isCancelled: runCancelled,
+              onProgress: reportProgress,
+              // Leave cores for the pen, the painting and the rest of the machine.
+              threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
+            },
           )
           if (runId !== recognitionRunRef.current) return
           logInkRecognitionDiagnostics(ink)
@@ -10255,10 +10277,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             }
           }
         } catch (error) {
+          if (error instanceof RecognitionCancelled) throw error
           // The classic glyph result stays; the diagnostics panel shows why.
           console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
       }
+      // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
+      if (inkFirst && !inkConversionRef.current && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10317,13 +10342,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Handschrift konnte nicht analysiert werden.' })
       }
     } finally {
-      if (mountedRef.current && runId === recognitionRunRef.current) setIsRecognizing(false)
+      if (mountedRef.current && runId === recognitionRunRef.current) { setIsRecognizing(false); setRecognitionProgress(null) }
     }
   }, [mode, onSettingsChange, settings.enhancedMathLicenseAccepted, settings.enhancedMathRecognition, settings.experimentalHandwritingToText, settings.lastRecognitionMode, settings.qwenVisionLicenseAccepted, settings.qwenVisionRecognition, recognitionLanguage, sourceHeight, sourceWidth])
 
   useEffect(() => {
     recognizeLatestRef.current = recognize
   }, [recognize])
+
+  // Pressing Cancel ends the run at once: the run counter changes, so the gates stop the work and nothing it still
+  // produces is shown. The ink of the page is never touched by a conversion.
+  const cancelRecognition = useCallback(() => {
+    recognitionRunRef.current += 1
+    setIsRecognizing(false)
+    setRecognitionProgress(null)
+    setNotice({ kind: 'info', text: 'Konvertierung abgebrochen.' })
+  }, [])
+
+  // Closing the board (note switch, app close) ends a running conversion: its result belongs to this note only.
+  useEffect(() => () => { recognitionRunRef.current += 1 }, [])
 
   const recognizePage = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
@@ -12555,7 +12592,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     mathSolver: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: Calculator, label: 'Mathe-Löser', title: 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', active: mathSolverEnabled, onClick: toggleMathSolver } : null,
     mathChecker: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: ListChecks, label: 'Mathe-Korrigierer', title: 'Rechenweg auswählen und den ersten falschen Schritt markieren', active: mathCorrectorEnabled, onClick: toggleMathCorrector } : null,
     convertArea: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: ScanSearch, label: 'Bereich konvertieren', title: 'Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren', active: selectionMode && selectionPurpose === 'conversion', disabled: !handwritingCount || isRecognizing, onClick: beginSelectionRecognition } : null,
-    convertPage: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: isRecognizing ? LoaderCircle : Sparkles, label: 'Seite konvertieren', title: 'Die gesamte Handschrift-Seite konvertieren', active: false, disabled: !handwritingCount || isRecognizing, onClick: recognizePage } : null,
+    convertPage: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: isRecognizing ? LoaderCircle : Sparkles, label: 'Seite konvertieren', title: isRecognizing ? 'Konvertierung abbrechen' : 'Die gesamte Handschrift-Seite konvertieren', active: isRecognizing, disabled: !handwritingCount, onClick: isRecognizing ? cancelRecognition : recognizePage } : null,
     penOnly: {
       icon: Hand,
       label: 'Nur Stift (Finger verschiebt das Blatt)',
@@ -14138,6 +14175,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <button type="button" className={mode === 'math' ? 'is-active' : ''} onClick={() => changeRecognitionMode('math')}>Mathematik</button>
           </div>
 
+          {isRecognizing && <div className="lw-conversion-progress" role="status" data-testid="conversion-progress">
+            <LoaderCircle className="lw-spin" size={14} />
+            <span>{recognitionProgress && recognitionProgress.total > 0
+              ? <><b>{recognitionProgress.done}/{recognitionProgress.total}</b> Zeilen gelesen</>
+              : <>Seite wird vorbereitet …</>}</span>
+            <button type="button" onClick={cancelRecognition}>Abbrechen</button>
+          </div>}
+
           {mode === 'auto' && <div className={`lw-auto-detection ${automaticResult ? 'has-result' : ''}`}>
             <ScanSearch size={16} />
             <span><strong>{automaticResult ? `Automatisch erkannt: ${activeMode === 'math' ? 'Mathematik' : 'Text'}` : 'Automatische Moduserkennung aktiv'}</strong><small>{automaticResult ? `${automaticResult.confidence}% sicher · erkannt durch ${automaticResult.reason}` : (settings.lastRecognitionMode === 'math' ? 'Bei unklaren Eingaben wird der zuletzt erkannte Mathematik-Modus verwendet.' : 'Bei unklaren Eingaben wird der zuletzt erkannte Text-Modus verwendet.')}</small></span>
@@ -14151,30 +14196,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 <strong>{averageConfidence}%</strong>
               </div>
 
-              <div className="lw-token-strip" aria-label="Erkannte Zeichen und Alternativen">
-                {tokens.filter((token) => !token.isLayout).map((token) => (
-                <div
-                  className={`lw-token ${token.context?.changed ? 'is-context' : ''}`}
-                  key={token.id}
-                  title={token.context?.changed ? `Durch Wortkontext „${token.context.word}“ gewählt` : undefined}
-                >
-                  <span className="lw-token-value">{token.char}</span>
-                  <span className={`lw-token-score ${token.confidence < 55 ? 'is-low' : ''}`}>{token.confidence}%</span>
-                  {token.context?.changed && <span className="lw-token-context">Kontext</span>}
-                  {token.alternatives.length > 1 && <div className="lw-token-alternatives">
-                    {token.alternatives.slice(0, 4).map((alternative) => (
-                      <button
-                        type="button"
-                        key={alternative.labelId}
-                        className={alternative.labelId === token.labelId ? 'is-active' : ''}
-                        title={`${alternative.name} · ${alternative.confidence}%`}
-                        onClick={() => updateToken(token.id, alternative.labelId)}
-                      >{alternative.char}</button>
-                    ))}
-                  </div>}
-                </div>
-                ))}
-              </div>
+              <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
 
             <label className="lw-correction-field">
@@ -14203,9 +14225,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <Sparkles size={24} />
             <strong>Bereit für deine Handschrift</strong>
             <p>Schreibe einen Satz oder eine vollständige Formel. Brüche, Wurzeln, Indizes sowie Grenzen von ∫ und ∑ werden räumlich gesetzt.</p>
-            <button type="button" className="lw-primary-action" onClick={() => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current)} disabled={!inkCount || isRecognizing}>
+            <button type="button" className="lw-primary-action" onClick={() => { if (isRecognizing) cancelRecognition(); else void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current) }} disabled={!inkCount}>
               {isRecognizing ? <LoaderCircle className="lw-spin" size={17} /> : <Sparkles size={17} />}
-              Jetzt analysieren
+              {isRecognizing ? 'Konvertierung abbrechen' : 'Jetzt analysieren'}
             </button>
           </div>}
 
@@ -14299,9 +14321,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${selectionMode && selectionPurpose === 'conversion' ? 'is-active' : ''}`} onClick={beginSelectionRecognition} disabled={!handwritingCount || isRecognizing} title="Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren">
             <ScanSearch size={16} /> Bereich konvertieren
           </button>}
-          {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className="lw-convert-action" onClick={recognizePage} disabled={!handwritingCount || isRecognizing} title="Die gesamte Handschrift-Seite konvertieren">
+          {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className="lw-convert-action" onClick={isRecognizing ? cancelRecognition : recognizePage} disabled={!handwritingCount} title={isRecognizing ? 'Konvertierung abbrechen' : 'Die gesamte Handschrift-Seite konvertieren'}>
             {isRecognizing ? <LoaderCircle className="lw-spin" size={16} /> : <Sparkles size={16} />}
-            Seite konvertieren
+            {isRecognizing ? 'Konvertierung abbrechen' : 'Seite konvertieren'}
           </button>}
           {inkMode === 'drawing' && <span className="lw-art-footer-note"><Paintbrush size={14} /> Zeichenstriche und Piktogramme werden nicht als Text interpretiert</span>}
         </div>

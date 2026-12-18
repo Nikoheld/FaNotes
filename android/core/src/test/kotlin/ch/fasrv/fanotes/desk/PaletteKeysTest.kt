@@ -91,8 +91,6 @@ class PaletteKeysTest {
         assertTrue(commands.any { it.id == "trash" && it.group == "Dateien" })
         assertTrue(paletteCommandMatches(commands.first { it.id == "insert-date-time" }, "uhrzeit"))
         assertEquals("Datum einfügen", commands.first { it.id == "insert-date" }.label)
-        assertEquals("Vorherige Tagesnotiz", commands.first { it.id == "daily-previous" }.label)
-        assertEquals("Nächste Tagesnotiz", commands.first { it.id == "daily-next" }.label)
         assertEquals("Wiki-Link kopieren", commands.first { it.id == "copy-wiki-link" }.label)
         assertEquals("Ctrl Enter", commands.first { it.id == "toggle-task" }.shortcut)
         assertEquals("Aufgabe umschalten", commands.first { it.id == "toggle-task" }.label)

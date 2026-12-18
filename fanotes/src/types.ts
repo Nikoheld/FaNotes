@@ -214,7 +214,6 @@ export type AppSettings = {
   toolbarPosition: 'top' | 'side'
   showOutline: boolean
   defaultFolder: string
-  dailyNotesFolder: string
   dateFormat: string
   paperStyle: PaperStyle
   /** 0 keeps the built-in square size. Otherwise the side of Häuschen and Kariert, in millimetres. */
