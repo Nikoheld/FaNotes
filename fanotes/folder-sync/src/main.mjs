@@ -104,7 +104,7 @@ const login = async (config) => {
   checkStateDir(config.stateDir)
   checkAnchor(config)
   if (await isRunning(config) && readJson(config.stateDir, 'status.json')?.state !== 'signed-out') throw new UserError('The service is running and signed in. Run "logout" first.')
-  const who = (await ask('User name or e-mail: ')).trim()
+  const who = (await ask('User name or e-mail: ', { more: true })).trim()
   if (!who) throw new UserError('Cancelled.')
   const password = await ask('Password (not shown): ', { secret: true })
   if (!password) throw new UserError('Cancelled.')

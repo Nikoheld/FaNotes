@@ -14,14 +14,16 @@ export const isOldNote = (relative) => OLD_NOTE.test(relative) && !relative.star
 /**
  * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. `isOpen(path)` says
  * whether a file is still being written; it is asked right before a note is touched, and may throw to end the run.
+ * `accountReady()` is asked at the start of every run and only answers true when the server just said so.
  */
-export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, isOpen, checkFolder }) => {
+export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, accountReady, isOpen, checkFolder, settleMs = 10_000 }) => {
   if (!module) return null
   const importer = module.createImporter({
     appVersion,
     deviceName,
-    // The tracker has looked twice already; this is only the importer's own second look right before it reads.
-    settleMs: 1000,
+    accountReady: async () => await accountReady() === true,
+    // Its own second look, right before it reads. Times on a share are coarse and arrive late.
+    settleMs,
     isBusy: async (relative) => { await checkFolder(); return isOpen(relative) },
   })
   const trouble = (error) => (isShareError(error) ? new FolderTrouble('io-error', error.code) : error)
@@ -34,7 +36,7 @@ export const createConverter = ({ module = bundledImporter, folder, deviceName, 
         await checkFolder()
         let result
         try {
-          result = await importer.run(folder, { exclude, synced: true, maxArchiveBytes, limit: BATCH })
+          result = await importer.run(folder, { exclude, maxArchiveBytes, limit: BATCH })
         } catch (error) {
           onRemoved(error?.partial?.removedPaths ?? [])
           throw trouble(error)

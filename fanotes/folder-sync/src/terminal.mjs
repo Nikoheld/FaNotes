@@ -5,15 +5,20 @@ export const requireTerminal = (input = process.stdin, output = process.stdout) 
   if (!input.isTTY || !output.isTTY) throw new UserError('This command only works in a terminal, where a person types the answers.')
 }
 
-/** Asks one line on the terminal. `secret`: nothing that is typed is shown, not even its length. */
-export const ask = (question, { secret = false, input = process.stdin, output = process.stdout } = {}) => new Promise((resolve, reject) => {
+/**
+ * Asks one line on the terminal. `secret`: nothing that is typed is shown, not even its length. `more`: another question
+ * follows at once, so the terminal's own echo stays off in between; what is typed early would show up otherwise.
+ */
+export const ask = (question, { secret = false, more = false, input = process.stdin, output = process.stdout } = {}) => new Promise((resolve, reject) => {
   const decoder = new StringDecoder('utf8')
   let text = ''
   let escape = false
   const end = (settle, value) => {
     input.off('data', onData)
-    input.setRawMode(false)
-    input.pause()
+    if (!more || settle === reject) {
+      input.setRawMode(false)
+      input.pause()
+    }
     output.write('\n')
     settle(value)
   }
@@ -36,8 +41,9 @@ export const ask = (question, { secret = false, input = process.stdin, output = 
       if (!secret) output.write(character)
     }
   }
-  output.write(question)
+  // Echo off first, then the question.
   input.setRawMode(true)
-  input.resume()
   input.on('data', onData)
+  input.resume()
+  output.write(question)
 })

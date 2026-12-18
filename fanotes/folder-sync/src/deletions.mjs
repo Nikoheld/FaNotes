@@ -21,6 +21,8 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
     recent: (stored.recent ?? []).filter((at) => Number.isFinite(at)),
   }
   let waiting = 0
+  /** Deletes that `review` let through without a question. Only these count for the limit: not what the importer replaced, and not the old names of moved files. */
+  const approved = new Set()
   let saved = JSON.stringify(stored)
   const save = () => {
     const value = { held: Object.fromEntries(state.held), confirmed: [...state.confirmed], restoring: [...state.restoring], recent: state.recent }
@@ -69,7 +71,13 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
       if (open.length && (state.held.size || tooMany)) {
         // Those seen missing only once may still turn out to be moved: nothing happens to them, but they do not count as held.
         for (const relative of open) if (tracker.isGone(relative) && !state.held.has(relative)) state.held.set(relative, now())
-      } else remove.push(...open.filter((relative) => tracker.isGone(relative)))
+      } else {
+        for (const relative of open) {
+          if (!tracker.isGone(relative)) continue
+          approved.add(relative)
+          remove.push(relative)
+        }
+      }
       const really = []
       for (const relative of remove) if (await assertGone(relative)) really.push(relative)
       save()
@@ -78,7 +86,7 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
     /** One delete reached the server. */
     deleted(relative) {
       if (state.confirmed.delete(relative)) return
-      state.recent.push(now())
+      if (approved.delete(relative)) state.recent.push(now())
     },
     save,
     /** `action`: 'delete' on all devices, or 'restore' from the account. Only for exactly the files the caller was told about. */

@@ -8,9 +8,12 @@ export const sharedRoots = async (engine, api) => {
   try {
     const session = engine.getSession()
     if (!session) return null
-    // Shares are between accounts with a username; without one there are none.
+    // Shares are between accounts with a username; without one there are none. Asked fresh: it may be new.
+    const info = await engine.refreshAccount()
+    if (!info || engine.getSession() !== session) return null
+    if (!info.username) return []
     const identity = await engine.sharingIdentity()
-    if (!identity) return []
+    if (!identity) return null
     const { outgoing } = await api.listShares(session)
     const roots = []
     for (const share of outgoing) {

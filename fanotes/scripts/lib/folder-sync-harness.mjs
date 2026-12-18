@@ -192,7 +192,7 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
       bench.context = context
       const service = sync.createService({
         config, anchor: sync.readAnchor(config.stateDir), appVersion: '2026.12.1', safeStorage: { isEncryptionAvailable: () => false },
-        importer, readMounts, folderIo,
+        importer, importerSettleMs: 30, readMounts, folderIo,
         log: (level, event, details) => logs.push(JSON.stringify({ level, event, ...details })),
         ...(['guard', 'all'].includes(unprotected) ? { guard: { check: async () => undefined } } : {}),
         fetchImpl: async (...args) => {

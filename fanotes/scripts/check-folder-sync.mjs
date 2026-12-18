@@ -677,6 +677,7 @@ await check('507, 429 and 426 with Retry-After', async () => {
 const stubImporter = (calls) => ({
   createImporter: (options) => ({
     async run(root, { exclude, maxArchiveBytes }) {
+      if (!await options.accountReady(root)) return { waiting: 'account-not-ready' }
       calls.push({ exclude, maxArchiveBytes })
       const result = { imported: 0, duplicates: 0, left: [], more: false, removedPaths: [] }
       for (const name of fs.readdirSync(root)) {
@@ -725,6 +726,48 @@ await check('old notes are converted when the account allows it', async () => {
   assert.equal(nas.current.counters.converted, 2)
 })
 
+await check('the importer does not use up the limit for deletes, and does not lift it', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account, { importer: sync.bundledImporter ?? stubImporter([]) })
+  // 60 old notes that have synced, and 60 other files.
+  const old = (place, name) => place.write(name, `# ${name}\n`, Date.now() - 60_000)
+  for (let index = 0; index < 60; index += 1) { old(nas, `synced ${index}.md`); nas.write(`files/f${index}.bin`, `file ${index}`) }
+  assert.equal(await nas.turns(2), 'ok')
+  await convertAccount(account)
+  // Offline, refused, an error: the account's state, or what it shares, is not known, and nothing is converted.
+  for (const [what, status] of [[/formats\/fanote/u, 500], [/formats\/fanote/u, 403], [/formats\/fanote/u, 0], [/\/shares$/u, 500]]) {
+    await nas.restart({ fetchImpl: async (url, init) => {
+      if (!what.test(String(url))) return fetch(url, init)
+      if (!status) throw new TypeError('fetch failed')
+      return json(status, { error: 'nein' })
+    } })
+    old(nas, 'copied 0.md')
+    await nas.turns(3)
+    assert.ok(nas.has('copied 0.md') && !nas.list().some((name) => name.endsWith('.fanote')), `not known: ${what} ${status}`)
+  }
+  await nas.restart()
+  // 60 more are copied in, and at the same time 30 files are deleted by hand.
+  for (let index = 0; index < 60; index += 1) old(nas, `copied ${index}.md`)
+  for (let index = 0; index < 30; index += 1) nas.remove(`files/f${index}.bin`)
+  await nas.turns(5)
+  for (let wait = 0; wait < 10 && nas.statusFile().waitingForConversion; wait += 1) await nas.turns(1)
+  await nas.turns(2)
+  let names = await inAccount(account)
+  assert.equal(names.filter((name) => name.endsWith('.fanote')).length, 120)
+  assert.equal(names.filter((name) => name.endsWith('.md')).length, 0, 'the old files are deleted without a question')
+  assert.equal(nas.state(), 'attention:deletions-need-confirmation')
+  assert.equal(nas.statusFile().heldDeletions.count, 30, 'only the files deleted by hand are held')
+  assert.equal(names.filter((name) => name.endsWith('.bin')).length, 60)
+  assert.ok(nas.current.deletions.confirm(nas.statusFile().heldDeletions.token, 'restore').ok)
+  assert.equal(await nas.turns(2), 'ok')
+  // The 60 deletes of the importer were a moment ago; a few by hand still go through.
+  nas.remove('files/f1.bin')
+  nas.remove('files/f2.bin')
+  assert.equal(await nas.turns(3), 'ok')
+  names = await inAccount(account)
+  assert.equal(names.filter((name) => name.endsWith('.bin')).length, 58)
+})
+
 await check('with the real importer', async () => {
   if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
   await convertAccount(converted)
@@ -737,6 +780,23 @@ await check('with the real importer', async () => {
   assert.deepEqual(names, ['Fach/real.fanote', 'Fach/scan.fanote'])
   assert.ok(nas.list({ all: true }).some((name) => name.startsWith('.fanotes/legacy-backup/') && name.endsWith('real.md')))
   assert.equal(nas.state(), 'ok')
+  // Killed after the importer took 30 synced files away, before the sync heard of it: its log says so, and the limit
+  // does not hold them. 30 files deleted by hand at the same time are held.
+  const second = await makeAccount()
+  const other = await folderOf(second, { importer: sync.bundledImporter })
+  for (let index = 0; index < 30; index += 1) { other.write(`old ${index}.md`, `# old ${index}\n`, Date.now() - 60_000); other.write(`files/f${index}.bin`, `file ${index}`) }
+  assert.equal(await other.turns(2), 'ok')
+  await convertAccount(second)
+  const importer = sync.bundledImporter.createImporter({ accountReady: async () => true, settleMs: 10 })
+  assert.equal((await importer.run(other.folder, { exclude: [] })).imported, 30)
+  other.remove('files')
+  await other.restart()
+  await other.turns(4)
+  const left = await inAccount(second)
+  assert.equal(left.filter((name) => name.endsWith('.fanote')).length, 30)
+  assert.equal(left.filter((name) => name.endsWith('.md')).length, 0)
+  assert.equal(left.filter((name) => name.endsWith('.bin')).length, 30)
+  assert.equal(other.statusFile().heldDeletions.count, 30)
 })
 
 await check('another account on the same folder is refused', async () => {
