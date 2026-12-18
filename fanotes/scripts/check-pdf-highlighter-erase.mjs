@@ -222,21 +222,18 @@ try {
     window.getSelection().addRange(range)
   })
   await markButton.click()
-  // The marked word lights up wherever it occurs.
-  await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] .pdf-anchored-mark-part').length === 3)
-  assert.deepEqual(await partTexts(), ['Zeile', 'Zeile', 'Zeile'])
+  // Only the selected word lights up, not every equal word on the page.
+  await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] .pdf-anchored-mark-part').length === 1)
+  assert.deepEqual(await partTexts(), ['Zeile'])
   assert.equal(await page.evaluate(() => window.getSelection().toString()), '', 'marking clears the selection')
   assert.ok(await heldRunsStand(), 'marking keeps the text layer')
-  // A run with a marked word has a child span, which `selectLines` passes over.
-  await page.evaluate(([first, last]) => {
-    const runs = [...document.querySelectorAll('[data-pdf-page="1"] .pdf-note-text-layer span:not(.pdf-anchored-mark-part)')]
+  // "Markieren" on exactly the marked word takes the mark off again.
+  await page.evaluate(() => {
     const range = document.createRange()
-    range.setStartBefore(runs.find((span) => span.textContent.includes(first)).firstChild)
-    const end = runs.find((span) => span.textContent.includes(last))
-    range.setEnd(end, end.childNodes.length)
+    range.selectNodeContents(document.querySelector('[data-pdf-page="1"] .pdf-anchored-mark-part'))
     window.getSelection().removeAllRanges()
     window.getSelection().addRange(range)
-  }, [LINES[0], LINES[2]])
+  })
   await markButton.click()
   await page.waitForFunction(() => !document.querySelector('[data-pdf-page="1"] .pdf-anchored-mark'))
   assert.deepEqual(await partTexts(), [])

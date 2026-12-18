@@ -132,6 +132,8 @@
     "check:desktop-flows:account": "cross-env FANOTES_FLOW_ONLY=account,attachments node scripts/check-desktop-untested-flows.mjs",
     "check:desktop-flows:share": "cross-env FANOTES_FLOW_ONLY=share node scripts/check-desktop-untested-flows.mjs",
     "check:pdf-important-marks": "node scripts/check-pdf-important-marks.mjs",
+    "check:pdf-mark-exact": "node scripts/check-pdf-mark-exact.mjs",
+    "check:pdf-mark-exact-electron": "node scripts/check-pdf-mark-exact-electron.mjs",
     "check:profile": "node scripts/check-profile.mjs",
     "check:snow-theme": "node scripts/check-snow-theme.mjs",
     "check:study-annotations": "node scripts/check-study-annotations.cjs",
