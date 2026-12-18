@@ -151,8 +151,13 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         val normal = normalize(path)
         if (holdsSameDataFile(normal, bytes)) return
         synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
-            val file = locate(normal, create = true) ?: error("Could not create $path")
-            journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))
+            // A cut-off write of this document is completed first: begin() replaces the record, and with it the only
+            // copy of the bytes the truncated document is missing.
+            var file = locate(normal, create = true) ?: error("Could not create $path")
+            journal.beginSettled(normal, bytes, previous = {
+                file = locate(normal, create = true) ?: error("Could not create $path")
+                WriteJournal.Previous(file.length(), file.lastModified())
+            }, settle = ::recoverWrites)
             writeVerified(file.uri, bytes, path)
             journal.finish(normal)
         }
@@ -331,7 +336,10 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         )
     }
 
-    override fun settleInterruptedWrites() = recoverSwaps()
+    override fun settleInterruptedWrites() {
+        recoverWrites()
+        recoverSwaps()
+    }
 
     // A swap not settled yet (its backup could not be renamed back) counts too: the missing file is not a delete.
     override fun hasUnfinishedWrite(path: String): Boolean = normalize(path).let { journal.isPending(it) || swaps.isPending(it) }

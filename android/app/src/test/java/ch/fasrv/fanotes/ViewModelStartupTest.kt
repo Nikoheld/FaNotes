@@ -742,4 +742,42 @@ class ViewModelStartupTest {
         settle("failure notice") { model.message.value != null }
         assertFalse(called)
     }
+
+    @Test
+    fun aSyncReloadDoesNotWipeAPenStrokeInProgress() {
+        // A pen stroke in progress lives only in the ink session's live buffer: it sets neither dirty nor busy.
+        write("N.md", "# N\n\nold\n")
+        val model = started(expectOpen = "N.md")
+        fun remote(text: String) {
+            write("N.md", text)
+            val listeners = synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }
+            listeners.forEach { it(listOf("N.md"), emptyList()) }
+        }
+        // Control: without a stroke the remote change loads.
+        remote("# N\n\nremote one\n")
+        settle("remote change loaded") { model.markdown.value.contains("remote one") }
+        model.session.beginStroke()
+        model.session.replaceLive(listOf(ch.fasrv.fanotes.ink.StrokePoint(1.0, 2.0, 0.0, 0.5, 0.0, 0.0, "stylus")))
+        remote("# N\n\nremote two\n")
+        val end = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < end) { idle(); Thread.sleep(10) }
+        assertEquals(1, model.session.livePoints.size)
+        assertTrue(model.markdown.value.contains("remote one"))
+    }
+
+    @Test
+    fun theRememberedNoteIsReadOnlyAfterInterruptedWritesAreSettled() {
+        // A save killed mid-write left a truncated document; the journal completes it. The start must do that before
+        // it reads the remembered note, or the editor shows (and saves) the truncated text.
+        write("N.md", "# N\n\nSta")
+        graph.writeDesk(mapOf("last-open" to "N.md"))
+        val inner = DirectoryVault(graph.defaultRoot.toPath())
+        val vault = object : VaultIo by inner {
+            override fun settleInterruptedWrites() = inner.write("N.md", "# N\n\nStand komplett\n".toByteArray())
+        }
+        graph.vault = vault
+        graph.store = NoteStore(vault, graph::noteSaved)
+        val model = started(expectOpen = "N.md")
+        assertEquals("# N\n\nStand komplett", model.markdown.value)
+    }
 }

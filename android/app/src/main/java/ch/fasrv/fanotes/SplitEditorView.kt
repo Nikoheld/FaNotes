@@ -115,7 +115,14 @@ class SplitEditorView(context: Context) : EditText(context) {
             } finally {
                 writing = false
             }
-            rememberChange(origin, text?.toString().orEmpty(), cursor)
+            val after = text?.toString().orEmpty()
+            rememberChange(origin, after, cursor)
+            // The insert ran under `writing`, which skips the forward in afterTextChanged; without this the split
+            // model never learns the tag and the next show() overwrites it.
+            if (after != origin) {
+                editBefore = after
+                onVisibleEdit(origin, after)
+            }
         }
         background = null
         setTextColor(0xFF252630.toInt())
