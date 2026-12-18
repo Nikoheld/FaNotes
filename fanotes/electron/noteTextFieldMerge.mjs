@@ -111,6 +111,9 @@ export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
  * The sync AutoMerge of one box both devices changed since `base`: like combineNoteTextFields, but only when no part
  * was changed on both sides to different values (a move here and typing there both survive). A real same-part
  * conflict returns null, so the caller keeps both versions (the conflict copy). Nothing is guessed.
+ * Android's `mergeNoteTextFieldParts` (sync/NoteTextFieldParts.kt) gives the same answers (merge-golden.json).
+ * A field this version does not know is not merged on purpose: `parseFamd` and `serializeFamd` sanitise every box
+ * (on Android as well), so such a field never reaches the merge and never reaches the written file.
  */
 export const mergeNoteTextFieldParts = (base, local, remote) => {
   for (const part of NOTE_TEXT_FIELD_PARTS) {
