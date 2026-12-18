@@ -408,19 +408,46 @@ const classifyOpener = (source, at, version) => {
   return source.startsWith(SCHEMA_LINE, at + lineEnd + 1) || blankFrom(source, at + lineEnd + 1) ? { kind: HEADER_DAMAGED } : { kind: 0 }
 }
 
+const MANGLED_LEAD_MAX = 8
+const isAsciiAlnum = (code) => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
 /**
- * A line that names the token and starts like a (mangled) comment opener, followed by the payload's JSON line:
- * `<!- fanotes-famd:v2 chars=5 crc=...`. The payload is there and its header is damaged. Returns the start of that
- * line, or -1. Plain prose that names the token does not start with `<`.
+ * The `chars=` of a mangled header line, or -1 when the line is not one. After up to `MANGLED_LEAD_MAX` leading
+ * characters that are not ASCII letters or digits (`!--`, `<!-`, a BOM, NBSP, ...) the line must be exactly
+ * `fanotes-famd:vN chars=<digits>[ crc=<8 hex>][ -->]`: prose that merely names the token, or quotes a header in
+ * inline code, does not match. Explicit ASCII sets, so the Android reader decides the same way.
+ */
+const mangledHeaderChars = (line, version) => {
+  let lead = 0
+  while (lead < line.length && !isAsciiAlnum(line.charCodeAt(lead))) lead += 1
+  if (lead > MANGLED_LEAD_MAX) return -1
+  const match = new RegExp(`^fanotes-famd:${version}[ \\t]+chars=([0-9]+)([ \\t]+crc=[0-9a-fA-F]{8})?[ \\t]*(-->)?[ \\t\\r]*$`, 'u').exec(line.slice(lead))
+  if (!match) return -1
+  const length = Number(match[1])
+  return Number.isSafeInteger(length) && length >= 2 ? length : -1
+}
+
+/**
+ * A mangled header line (`<!- fanotes-famd:v2 chars=5 crc=...`, or `!-- ...` with the `<` lost) directly followed by
+ * the payload's JSON line. The payload is there and its header is damaged, however the opener got mangled, so no
+ * particular opener is required. But the line must be a header (`mangledHeaderChars`) AND the next line must be the
+ * payload it announces: exactly `chars=` characters long, or the file ends before that many are there (truncation).
+ * Anything else, prose that names the token above a JSON line included, is text. Returns the start of the line, or -1.
  */
 const mangledOpenerStart = (source, version) => {
-  const token = `fanotes-famd:${version}`
   let at = source.lastIndexOf(`\n${SCHEMA_LINE}`)
   while (at >= 0) {
     const lineStart = source.lastIndexOf('\n', at - 1) + 1
-    const line = source.slice(lineStart, at)
-    const first = line.charCodeAt(0) === BOM ? line.slice(1) : line
-    if (line.length <= HEADER_LINE_MAX && first.trimStart().startsWith('<') && line.includes(token)) return lineStart
+    if (at - lineStart <= HEADER_LINE_MAX) {
+      const length = mangledHeaderChars(source.slice(lineStart, at), version)
+      if (length >= 0) {
+        const jsonStart = at + 1
+        const newline = source.indexOf('\n', jsonStart)
+        const lineEnd = newline < 0 ? source.length : newline
+        const jsonEnd = jsonStart + length
+        if (jsonEnd > source.length || jsonEnd === lineEnd || (jsonEnd === lineEnd - 1 && source[jsonEnd] === '\r')) return lineStart
+      }
+    }
     if (at === 0) break
     at = source.lastIndexOf(`\n${SCHEMA_LINE}`, at - 1)
   }
