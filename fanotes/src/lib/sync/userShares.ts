@@ -61,6 +61,10 @@ type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLo
 export type UserShareHooks = {
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   isPathBusy?: (path: string) => boolean
+  /** The .fanote archive that holds the note the tree shows under `logicalPath` (decided by the tree entry, never by the name); null for a plain file. */
+  archiveOf?: (logicalPath: string) => string | null
+  /** Saves what is typed or drawn and packs the open working copies of these archives. Rejects when that did not work. */
+  prepareFiles?: (paths: string[]) => Promise<void>
   /** A share from somebody arrived and waits for a decision (or was accepted automatically). */
   onIncoming?: (share: UserShareView) => void
   /** A share this device had was revoked or left. */
@@ -111,13 +115,12 @@ const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf|fanote)$/iu, '')
 
 /**
- * `Mathe.md` and `Mathe.famd` (ink companion) and `Mathe.pdf` belong to one note, and so does the archive
- * `Mathe.fanote` that a converted note is stored in: the vault tree names such a note by its logical path
- * (`Mathe.md`), but the files on disk (what a share reads) are the archive.
+ * The files of one plain note: `Mathe.md` or `Mathe.pdf` with its ink companion `Mathe.famd`; a handwriting page
+ * (`Mathe.famd`) alone. `Mathe.md` and `Mathe.pdf` can be two different notes, so neither brings the other along.
  */
 const noteFamily = (notePath: string) => {
-  const stem = stripNoteExtension(notePath)
-  return new Set([notePath, `${stem}.md`, `${stem}.famd`, `${stem}.pdf`, `${stem}.fanote`])
+  if (/\.famd$/iu.test(notePath)) return new Set([notePath])
+  return new Set([notePath, `${stripNoteExtension(notePath)}.famd`])
 }
 
 /** What the editor needs to know to join a shared note live. */
@@ -627,14 +630,19 @@ export class UserShareManager {
     return run.catch(() => undefined)
   }
 
-  private rootFor(entry: Opened): { dir: string; family: Set<string> | null } | null {
+  private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
     if (entry.view.role === 'recipient') {
       const local = this.persisted?.shares[entry.view.id]
       return local?.localRoot ? { dir: local.localRoot, family: null } : null
     }
     const source = entry.view.sourcePath
     if (!source) return null
-    return entry.view.kind === 'folder' ? { dir: source, family: null } : { dir: dirname(source), family: noteFamily(source) }
+    if (entry.view.kind === 'folder') return { dir: source, family: null }
+    // A converted note is stored as its archive; the tree names it by the logical path. The archive is the note's one file:
+    // `X.pdf` or `X.md` next to it can be other notes and are not part of this share.
+    const archive = entry.title?.archivePath
+    if (archive) return { dir: dirname(archive), family: new Set([archive]), logical: new Set([source]) }
+    return { dir: dirname(source), family: noteFamily(source) }
   }
 
   private listLocal(entry: Opened, scan: SyncScanEntry[], maxBytes: number, oversized: string[]): Map<string, SyncScanEntry> {
@@ -838,7 +846,10 @@ export class UserShareManager {
     const onDisk = new Set(scan.map((file) => file.path))
     // A legacy note that a .fanote archive replaced here is not gone for the share: shares stay in the legacy format
     // (docs/FANOTE_FORMAT.md 9), so removing it would delete the note on the other side.
-    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk))
+    // A linked folder or drive that is not reachable right now has no files in the scan: that is not a delete.
+    const offline = await (this.host!.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
+    const unreachable = (path: string) => offline.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`))
+    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && !unreachable(this.pathFor(dir, base.rel)))
     // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
     // last file was deleted and when the note or folder was renamed, moved or its drive unmounted. A rename is not
     // told apart here, so the recipients keep their copy instead of losing it (nothing is lost; a deleted last
@@ -888,7 +899,7 @@ export class UserShareManager {
     if (!root) return null
     const prefix = root.dir ? `${root.dir}/` : ''
     if (prefix && !path.startsWith(prefix)) return null
-    if (root.family && !root.family.has(path)) return null
+    if (root.family && !root.family.has(path) && !root.logical?.has(path)) return null
     const rel = path.slice(prefix.length)
     return relIsSafe(rel) ? rel : null
   }
@@ -907,29 +918,34 @@ export class UserShareManager {
     return null
   }
 
-  /** True when the file changed on this device since it was last synced with the share. */
+  /**
+   * True when the note changed on this device since it was last synced with the share. A note stored as an archive
+   * (the tree names it `X.md`, the share holds `X.fanote`) is judged by its archive, but only once what is typed or
+   * drawn is saved and packed: an archive that still equals its synced state while the editor holds newer text is an
+   * edit made here, never "unchanged" (a live session or a pull would then replace the text).
+   */
   async isLocallyModified(path: string, info: LiveNoteInfo) {
     const local = this.persisted?.shares[info.shareId]
     const entry = this.opened.get(info.shareId)
     if (!local || !entry || !this.host) return true
-    let base = local.files[await fileIdFor(entry.keys, info.rel)]
-    let target = path
-    if (!base) {
-      // A converted note is shared as its archive (`X.fanote`), while the editor knows it as `X.md`: the archive is the
-      // file whose last synced state says whether the note changed here. Without it every open would look "edited
-      // here" and keep a conflict copy of the text next to the note.
-      const archiveRel = info.rel.replace(/\.(md|markdown|famd|pdf)$/iu, '.fanote')
-      const archiveBase = archiveRel === info.rel ? undefined : local.files[await fileIdFor(entry.keys, archiveRel)]
-      if (archiveBase) {
-        base = { ...archiveBase, own: false }
-        target = path.replace(/\.(md|markdown|famd|pdf)$/iu, '.fanote')
+    const archive = this.hooks.archiveOf?.(path) ?? null
+    if (archive && !/\.fanote$/iu.test(archive)) return true
+    if (archive) {
+      const base = local.files[await fileIdFor(entry.keys, basename(archive))]
+      if (!base) return true
+      try {
+        if (this.hooks.prepareFiles) await this.hooks.prepareFiles([archive])
+        else if (this.hooks.isPathBusy?.(archive)) return true
+        if (this.hooks.isPathBusy?.(archive)) return true
+        return await this.hashOf(archive) !== base.sha256
+      } catch {
+        return true
       }
     }
+    const base = local.files[await fileIdFor(entry.keys, info.rel)]
     if (!base) return true
     try {
-      // `own` (this device uploaded the base) only counts for a plain note; an archive is packed after an idle pause, so
-      // a file that still equals its last synced state lags behind the live text without having been edited here.
-      return base.own === true || await this.hashOf(target) !== base.sha256
+      return base.own === true || await this.hashOf(path) !== base.sha256
     } catch {
       return true
     }
@@ -986,7 +1002,8 @@ export class UserShareManager {
     const channels = this.liveChannels.get(info.shareId) ?? new Set<LiveChannel>()
     channels.add(note.channel)
     this.liveChannels.set(info.shareId, channels)
-    const guarded = [...noteFamily(path)].map((member) => `${info.shareId}\n${member}`)
+    const archive = this.hooks.archiveOf?.(path) ?? null
+    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
     for (const guard of guarded) this.livePaths.set(guard, (this.livePaths.get(guard) ?? 0) + 1)
     note.onClosed(() => {
       channels.delete(note.channel)
@@ -1104,7 +1121,7 @@ export class UserShareManager {
    * Shares a vault note or folder with a user. The files go up right away and appear on the other side at once.
    * `replaces`: an ended share (declined, left) that this one takes the place of.
    */
-  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string }) {
+  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string }) {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
@@ -1118,7 +1135,7 @@ export class UserShareManager {
       permission: options.permission,
       keyWrap: await wrapShareKey(shareKey, recipient.publicKey),
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
-      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path }),
+      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path, ...(options.kind === 'note' && options.archivePath ? { archivePath: options.archivePath } : {}) }),
     })
     shareKey.fill(0)
     // Left over when this fails: the old entry stays in the list and can be removed there.

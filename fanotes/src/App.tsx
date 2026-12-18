@@ -324,7 +324,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -4105,6 +4105,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // Shares between users (desktop): the push channel opens once the sync engine has an account.
       userShares.attach(syncApi, {
         isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+        archiveOf: (logicalPath) => { const archive = syncPathOfEntry(treeRef.current, logicalPath); return archive !== logicalPath ? archive : null },
+        prepareFiles: async (paths) => { const result = await syncDepsRef.current.prepareConflictFiles(paths); if (result.failed.length) throw new Error('not packed') },
         onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
         onIncoming: (share) => {
           const text = share.status === 'accepted'
@@ -6402,7 +6404,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       const skippedNotes: string[] = []
-      const loaded = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
+      const loaded = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), relativePath), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
         fontSize: settingsRef.current.editorFontSize,
@@ -6430,6 +6432,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
       setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
+      if (skippedNotes.length > 0) toast(skippedNotes.length === 1 ? uiText('1 Notiz wurde ausgelassen: Sie wurde verschoben oder gelöscht.', '1 note was left out: it was moved or deleted.') : uiFormat('{p1} Notizen wurden ausgelassen: Sie wurden verschoben oder gelöscht.', '{p1} notes were left out: they were moved or deleted.', { p1: skippedNotes.length }), 'info')
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')
@@ -9903,7 +9906,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
                 onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
                 onShare={shareVaultEntry}
-                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => setShareWithUser({ path, kind, name: fileName(path) }) : undefined}
+                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => { const archivePath = syncPathOfEntry(treeRef.current, path); setShareWithUser({ path, kind, name: fileName(path), ...(archivePath !== path ? { archivePath } : {}) }) } : undefined}
                 confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
               />
             </div>

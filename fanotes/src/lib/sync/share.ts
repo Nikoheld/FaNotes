@@ -710,6 +710,28 @@ export const collectShareNotes = (entries: readonly ShareEntry[], rootPath: stri
   return { kind, title, rootPath: root, notes }
 }
 
+/**
+ * The part of the vault tree that a share of `rootPath` is made of: the note itself, or the folder with everything in
+ * it. Reading the whole vault to share one note made any unreadable or vanished note anywhere fail every share
+ * ("Die Datei wurde nicht gefunden."). An empty root (the whole vault) and an unknown path keep the whole tree.
+ */
+export const shareScopeNodes = (nodes: readonly ShareVaultNode[], rootPath: string): ShareVaultNode[] => {
+  const root = normalizePath(rootPath)
+  if (!root) return [...nodes]
+  const find = (list: readonly ShareVaultNode[]): ShareVaultNode | null => {
+    for (const node of list) {
+      if (normalizePath(node.relativePath) === root) return node
+      if (node.kind === 'folder' && node.children?.length && root.startsWith(`${normalizePath(node.relativePath)}/`)) {
+        const found = find(node.children)
+        if (found) return found
+      }
+    }
+    return null
+  }
+  const match = find(nodes)
+  return match ? [match] : [...nodes]
+}
+
 export const flattenShareVault = (nodes: readonly ShareVaultNode[]): Array<{ path: string; kind: 'file' | 'folder'; extension?: string }> => {
   const flat: Array<{ path: string; kind: 'file' | 'folder'; extension?: string }> = []
   const walk = (list: readonly ShareVaultNode[]) => {
@@ -733,11 +755,15 @@ let shareFileHooks: ShareFileHooks | null = null
 /** The desktop registers how PDF notes, handwriting pages and pictures are read and uploaded (shareFiles.ts). */
 export const registerShareFiles = (hooks: ShareFileHooks | null) => { shareFileHooks = hooks }
 
-/** A read that failed because the file is not there (ENOENT, also as the German text the main process turns it into). */
+/**
+ * A read that failed because the file is not there: ENOENT, or the exact text of tree-files.cjs for a path that is no
+ * file. Not a linked folder that is unplugged (EUNAVAILABLE), a permission error or any other text.
+ */
 export const isMissingFileError = (error: unknown) => {
   const record = error as { code?: unknown; message?: unknown } | null
   const message = typeof record?.message === 'string' ? record.message : typeof error === 'string' ? error : ''
-  return record?.code === 'ENOENT' || /ENOENT|no such file|nicht gefunden/iu.test(message)
+  if (record?.code === 'EUNAVAILABLE') return false
+  return record?.code === 'ENOENT' || /\bENOENT\b/u.test(message) || /^(?:Error: )?Die Datei wurde nicht gefunden\.?$/u.test(message.trim())
 }
 
 export const loadShareEntries = async (
@@ -747,7 +773,11 @@ export const loadShareEntries = async (
   layout?: ShareTextLayout,
   /** PDF notes, handwriting pages and pictures (shareFiles.ts describeShareFile); left out, only markdown is shared. */
   describe?: (path: string) => Promise<ShareEntry | null>,
-  /** A note that vanished from the disk since the tree was read (moved, deleted, a drive unplugged) is left out and reported here. */
+  /**
+   * Only the first publish of a share passes this: a note that vanished from the disk since the tree was read is left out and
+   * reported here. Without it any read error fails the call, so a refresh of a published share never drops a note because a
+   * file could not be read for a moment.
+   */
   onSkip?: (path: string, error: unknown) => void,
 ): Promise<ShareEntry[]> => {
   const entries: ShareEntry[] = []
@@ -768,8 +798,8 @@ export const loadShareEntries = async (
     try {
       content = await readFile(node.path)
     } catch (error) {
-      if (!isMissingFileError(error)) throw error
-      onSkip?.(node.path, error)
+      if (!onSkip || !isMissingFileError(error)) throw error
+      onSkip(node.path, error)
       continue
     }
     const companion = readCompanion ? await readCompanion(node.path).catch(() => null) : null

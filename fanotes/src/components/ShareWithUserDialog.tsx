@@ -7,7 +7,7 @@ import { shareLookupName } from '../lib/username'
 import type { SharePermission } from '../lib/sync/api'
 import { userShares } from '../lib/sync/userShares'
 
-export type ShareWithUserTarget = { path: string; kind: 'note' | 'folder'; name: string }
+export type ShareWithUserTarget = { path: string; kind: 'note' | 'folder'; name: string; /** The .fanote archive that holds the note, from the tree entry. */ archivePath?: string }
 
 type Props = {
   target: ShareWithUserTarget
@@ -73,7 +73,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
     setBusy(true)
     setError(null)
     try {
-      await userShares.share({ path: target.path, kind: target.kind, username, permission: withPermission, replaces })
+      await userShares.share({ path: target.path, kind: target.kind, username, permission: withPermission, replaces, archivePath: target.archivePath })
       toast(`„${target.name}“ wurde mit ${username} geteilt.`, 'success')
       return true
     } catch (reason) {

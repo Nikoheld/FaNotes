@@ -113,13 +113,18 @@ const createDevice = (name, hostOptions) => {
   })
   const shares = new UserShareManager(engine, new SyncApi(ORIGIN))
   const events = { incoming: [], gone: [], applied: [], declined: [] }
+  // What the app's tree and editor tell the share manager: logical path -> archive, open unsaved notes, saving + packing.
+  const app = { archives: new Map(), busy: new Set(), prepare: async () => undefined }
   shares.attach(host, {
+    archiveOf: (logical) => app.archives.get(logical) ?? null,
+    isPathBusy: (path) => app.busy.has(path),
+    prepareFiles: (paths) => app.prepare(paths),
     onIncoming: (share) => events.incoming.push(share),
     onGone: (share, why) => events.gone.push({ share, why }),
     onDeclined: (share) => events.declined.push(share),
     onApplied: (change) => events.applied.push(change),
   })
-  const device = { name, host, settings, engine, shares, events }
+  const device = { name, host, settings, engine, shares, events, app }
   devices.push(device)
   return device
 }
@@ -333,8 +338,26 @@ try {
     assert.deepEqual(tolerant.map((entry) => entry.path), ['Ordner/Da.md'])
     assert.deepEqual(skipped, ['Ordner/Weg.md'])
     await assert.rejects(() => loadShareEntries(nodes, async () => { throw new Error('EACCES: permission denied') }), /EACCES/u)
+    // A refresh of a published share passes no onSkip: any read error fails it, so the friend's copy keeps every note.
+    await assert.rejects(() => loadShareEntries(nodes, async (path) => { if (path.endsWith('Weg.md')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return '# Da' }), /ENOENT/u)
+    // Sharing one note reads that note only: a note elsewhere in the vault that cannot be read no longer fails every share.
+    {
+      const { shareScopeNodes } = await vite.ssrLoadModule('/src/lib/sync/share.ts')
+      const tree = [
+        { relativePath: 'Ordner', kind: 'folder', children: [{ relativePath: 'Ordner/Da.md', kind: 'file', extension: 'md' }, { relativePath: 'Ordner/Unter', kind: 'folder', children: [{ relativePath: 'Ordner/Unter/Tief.md', kind: 'file', extension: 'md' }] }] },
+        { relativePath: 'Anders/Weg.md', kind: 'file', extension: 'md' },
+      ]
+      const reading = async (path) => { if (path.startsWith('Anders/')) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }); return '# ok' }
+      await assert.rejects(() => loadShareEntries(tree, reading), /ENOENT/u, 'the whole vault read fails on the unreadable note (old behaviour)')
+      assert.deepEqual((await loadShareEntries(shareScopeNodes(tree, 'Ordner/Da.md'), reading)).map((entry) => entry.path), ['Ordner/Da.md'])
+      assert.deepEqual((await loadShareEntries(shareScopeNodes(tree, 'Ordner/Unter/Tief.md'), reading)).map((entry) => entry.path), ['Ordner/Unter/Tief.md'])
+      assert.deepEqual((await loadShareEntries(shareScopeNodes(tree, 'Ordner'), reading)).map((entry) => entry.path).sort(), ['Ordner', 'Ordner/Da.md', 'Ordner/Unter', 'Ordner/Unter/Tief.md'])
+    }
     assert.equal(isMissingFileError(new Error('Die Datei wurde nicht gefunden.')), true)
+    assert.equal(isMissingFileError(new Error('Error: ENOENT: no such file or directory, open x')), true)
     assert.equal(isMissingFileError(new Error('EACCES')), false)
+    assert.equal(isMissingFileError(Object.assign(new Error('Der verknüpfte Ordner dieser Datei ist gerade nicht erreichbar.'), { code: 'EUNAVAILABLE' })), false, 'an unplugged drive is not a vanished note')
+    assert.equal(isMissingFileError(new Error('Das Bild wurde nicht gefunden, bitte erneut versuchen.')), false, 'only the exact text counts')
   }
 
   // ── A converted note (only X.fanote on disk, the tree names it X.md) is shared with its archive; it used to share
@@ -342,9 +365,15 @@ try {
   {
     const archive = (text) => new Uint8Array([0x50, 0x4b, 3, 4, ...new TextEncoder().encode(text)])
     anna.host.put('Schule/Physik.fanote', archive('Kraft'))
-    const archiveId = await anna.shares.share({ path: 'Schule/Physik.md', kind: 'note', username: '@Ben.K ', permission: 'edit' })
+    // X.pdf is another note with the same stem: sharing the archive of X.md must not hand it over.
+    anna.host.put('Schule/Physik.pdf', 'ANDERE NOTIZ')
+    anna.app.archives.set('Schule/Physik.md', 'Schule/Physik.fanote')
+    const archiveId = await anna.shares.share({ path: 'Schule/Physik.md', archivePath: 'Schule/Physik.fanote', kind: 'note', username: '@Ben.K ', permission: 'edit' })
     await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'the archive of a converted note arrives')
     assert.deepEqual([...ben.host.files.get('Mit mir geteilt/Anna_F/Physik/Physik.fanote').bytes], [...archive('Kraft')])
+    await sleep(1500)
+    assert.equal(ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.pdf'), false, 'the PDF note with the same name stays with its owner')
+    ben.app.archives.set('Mit mir geteilt/Anna_F/Physik/Physik.md', 'Mit mir geteilt/Anna_F/Physik/Physik.fanote')
     assert.equal(ben.shares.firstNotePath(archiveId), 'Mit mir geteilt/Anna_F/Physik/Physik.fanote')
     const tree = [{ kind: 'folder', relativePath: 'Mit mir geteilt', children: [{ kind: 'folder', relativePath: 'Mit mir geteilt/Anna_F/Physik', children: [{ kind: 'file', relativePath: 'Mit mir geteilt/Anna_F/Physik/Physik.md', archivePath: 'Mit mir geteilt/Anna_F/Physik/Physik.fanote' }] }] }]
     assert.equal(logicalPathOfArchive(tree, 'Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'Mit mir geteilt/Anna_F/Physik/Physik.md')
@@ -361,11 +390,32 @@ try {
     assert.equal(await ben.shares.isLocallyModified('Mit mir geteilt/Anna_F/Physik/Physik.md', liveInfo), true, 'a changed archive is')
     ben.engine.notifyLocalChange()
     await until(() => anna.host.files.has('Schule/Physik.fanote') && [...anna.host.files.get('Schule/Physik.fanote').bytes].join() === [...archive('Kraft, Ben')].join(), 'the recipient edit reaches the owner archive')
+    // Typed text that is not packed yet is an edit made here, whatever the archive on disk says (fail-before: it said "unchanged").
+    const logical = 'Mit mir geteilt/Anna_F/Physik/Physik.md'
+    const archivePath = 'Mit mir geteilt/Anna_F/Physik/Physik.fanote'
+    await until(async () => await ben.shares.isLocallyModified(logical, liveInfo) === false, 'the synced archive is unchanged again')
+    ben.app.busy.add(archivePath)
+    assert.equal(await ben.shares.isLocallyModified(logical, liveInfo), true, 'an open note with unsaved text is edited here')
+    ben.app.busy.delete(archivePath)
+    const unpacked = ben.host.files.get(archivePath).bytes
+    ben.app.prepare = async () => { ben.host.put(archivePath, archive('Kraft, Ben, getippt')) }
+    assert.equal(await ben.shares.isLocallyModified(logical, liveInfo), true, 'text that the pack before the check brings to disk is an edit')
+    ben.host.put(archivePath, unpacked)
+    ben.app.prepare = async () => { throw new Error('not packed') }
+    assert.equal(await ben.shares.isLocallyModified(logical, liveInfo), true, 'when the pack fails the note counts as edited')
+    ben.app.prepare = async () => undefined
+    ben.host.put(archivePath, archive('Kraft, Ben'))
     anna.host.put('Schule/Physik.fanote', archive('Kraft, Ben, Anna'))
     anna.engine.notifyLocalChange()
     await until(() => [...ben.host.files.get('Mit mir geteilt/Anna_F/Physik/Physik.fanote').bytes].join() === [...archive('Kraft, Ben, Anna')].join(), 'the owner edit reaches the recipient archive')
     await anna.shares.remove(archiveId)
     await until(() => !ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'revoking removes the archive')
+    // The other direction: sharing the plain PDF note does not hand over the archive of Physik.md.
+    const pdfId = await anna.shares.share({ path: 'Schule/Physik.pdf', kind: 'note', username: 'ben.k', permission: 'read' })
+    await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.pdf'), 'the PDF note arrives')
+    await sleep(1500)
+    assert.equal(ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), false, 'the archive of the other note stays with its owner')
+    await anna.shares.remove(pdfId)
   }
 
   // ── A create that timed out after the server made the account: the retry starts with cloud sync off, like a new account ──
