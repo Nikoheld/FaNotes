@@ -103,7 +103,37 @@ try {
     }
     return count
   })
+  // The ink canvas repaints asynchronously after a stroke: wait until the lit-pixel count stops changing (three equal
+  // reads in a row) instead of a fixed pause, and return that settled count.
+  const settledInkPixels = async (tick) => {
+    let last = -1
+    let equal = 0
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      await tick?.()
+      const now = await inkPixels()
+      equal = now === last ? equal + 1 : 0
+      if (equal >= 3) return now
+      last = now
+      await page.waitForTimeout(60)
+    }
+    throw new Error('the ink canvas never settled')
+  }
   const treeNames = () => page.locator('.file-tree__entry-button').allInnerTexts()
+  // The tree and the tabs fill in asynchronously after a tap or a load: read them once the list stops changing.
+  const settledNames = async (read) => {
+    let last = ''
+    let equal = 0
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      const now = JSON.stringify(await read())
+      equal = now === last ? equal + 1 : 0
+      if (equal >= 3) return JSON.parse(now)
+      last = now
+      await page.waitForTimeout(60)
+    }
+    throw new Error('the list never settled')
+  }
   const tabNames = () => page.locator('.note-tab-main').allInnerTexts()
   const hitSize = (selector) => page.evaluate((target) => {
     const element = document.querySelector(target)
@@ -132,8 +162,9 @@ try {
     await T.tapOn(`.file-tree__entry-button:has-text("${folder}")`); await settle()
     assert.ok(await page.locator(`.file-tree__entry-button:has-text("${child}")`).count(), `a tap expands ${folder}`)
   }
-  await T.tapOn('.file-tree__entry-button:has-text("Welcome")'); await settle(700)
-  assert.deepEqual((await tabNames()).filter((name) => name === 'Welcome'), ['Welcome'], 'one tap opens the note once')
+  await T.tapOn('.file-tree__entry-button:has-text("Welcome")')
+  await page.locator('.note-tab-main:has-text("Welcome")').first().waitFor({ timeout: 15_000 })
+  assert.deepEqual((await settledNames(tabNames)).filter((name) => name === 'Welcome'), ['Welcome'], 'one tap opens the note once')
   await expand('Mathematics', 'Analysis'); await T.tapOn('.file-tree__entry-button:has-text("Analysis")'); await settle(500)
   await expand('German', 'Literature'); await T.tapOn('.file-tree__entry-button:has-text("Literature")'); await settle(500)
   assert.deepEqual((await tabNames()).sort(), ['Analysis', 'Literature', 'Welcome'])
@@ -202,9 +233,9 @@ try {
   await settle()
   assert.ok(await page.locator('.file-tree__entry-button[title^="Physics/Literature"]').count(), 'a finger can drag a note into a folder')
   // A quick swipe over the list still scrolls instead of dragging.
-  const before = await treeNames()
-  await T.drag(source.x, source.y + 60, source.x, source.y, { steps: 8 }); await settle()
-  assert.deepEqual(await treeNames(), before, 'a quick swipe does not move anything')
+  const before = await settledNames(treeNames)
+  await T.drag(source.x, source.y + 60, source.x, source.y, { steps: 8 })
+  assert.deepEqual(await settledNames(treeNames), before, 'a quick swipe does not move anything')
 
   // Markdown editor: tap places the caret; long press selects a word with handles and a menu.
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")'); await settle(700)
@@ -273,21 +304,24 @@ try {
   await T.tap(line.x, line.y + 100); await T.tapOn('button[aria-label="Pen"]'); await settle(800)
   const canvas = await T.center('canvas.lw-tablet-canvas-live')
   const base = await inkPixels()
-  await T.drag(canvas.x - 120, canvas.y - 150, canvas.x + 80, canvas.y - 120, { steps: 16 }); await settle(500)
-  const afterFinger = await inkPixels()
+  await T.drag(canvas.x - 120, canvas.y - 150, canvas.x + 80, canvas.y - 120, { steps: 16 })
+  const afterFinger = await settledInkPixels()
   assert.ok(afterFinger > base + 500, 'a finger draws when finger drawing is on')
   const mouse = (type, x, y, buttons) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, pointerType: 'pen', pressure: 0.5, clickCount: 1 })
   await mouse('mousePressed', canvas.x - 200, canvas.y - 60, 1)
   for (let i = 1; i <= 10; i += 1) await mouse('mouseMoved', canvas.x - 200 + i * 12, canvas.y - 60 + i * 2, 1)
-  await mouse('mouseReleased', canvas.x - 80, canvas.y - 40, 0); await settle(500)
-  const afterPen = await inkPixels()
+  await mouse('mouseReleased', canvas.x - 80, canvas.y - 40, 0)
+  const afterPen = await settledInkPixels()
   assert.ok(afterPen > afterFinger + 300, 'the pen still draws')
   await mouse('mousePressed', canvas.x, canvas.y + 100, 1)
   await mouse('mouseMoved', canvas.x + 6, canvas.y + 100, 1)
-  await settle(300)
-  const beforePalm = await inkPixels()
+  // A resting pen keeps reporting samples (pressure noise, hover); the page treats a pen that stays silent for
+  // INK_POINTER_IDLE_MS (1.6 s) as lifted and lets the next touch ink. Reading the canvas twice can take that long on
+  // a loaded runner, so the pen repeats its last position while the check waits (same point: no new ink).
+  const penRests = () => mouse('mouseMoved', canvas.x + 6, canvas.y + 100, 1)
+  const beforePalm = await settledInkPixels(penRests)
   await T.drag(canvas.x + 100, canvas.y + 200, canvas.x + 250, canvas.y + 230, { steps: 10 })
-  const withPalm = await inkPixels()
+  const withPalm = await settledInkPixels(penRests)
   await mouse('mouseReleased', canvas.x + 6, canvas.y + 100, 0)
   assert.ok(withPalm - beforePalm < 60, 'a palm while the pen is down is rejected')
   // Long press on the page opens no context menu and does not draw a dot menu.

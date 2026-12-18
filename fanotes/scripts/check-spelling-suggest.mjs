@@ -140,7 +140,8 @@ try {
   assert.doesNotMatch(saveBody, /content: tab\.content === content \? visibleContent/u, 'saveContent must not push the trimmed body back into the editor')
   assert.match(saveBody, /savedContent: tab\.content === content \? content : visibleContent/u)
   const editor = readFileSync(new URL('../src/components/MarkdownEditor.tsx', import.meta.url), 'utf8')
-  assert.match(editor, /const repaired = repairInkMarkers\(content\)\s*const span = minimalReplacement\(current, repaired\)/u, 'external content (repaired on the way in) is applied as the smallest change so the selection maps')
+  // Outside text goes through outsideUpdate (a minimal text diff mapped over what was typed), repaired on the way in.
+  assert.match(editor, /outsideUpdate\(view\.state, base, unsent, withOpenEnd\(view\.state, base, unsent, repairInkMarkers\(next\)\)\)/u, 'external content (repaired on the way in) is applied as the smallest change so the selection maps')
   assert.doesNotMatch(editor, /Math\.min\(anchor, nextLength\)/u, 'no more cursor clamping to the new document length')
   assert.match(editor, /spellingCorrections\(\{\s*autocorrectEnabled: \(\) => autocorrectEnabledRef\.current,\s*\}\)/u)
   assert.match(editor, /const autocorrectEnabled = settings\.spellcheck && settings\.autocorrect && !readOnly/u)
