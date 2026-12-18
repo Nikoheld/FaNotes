@@ -987,7 +987,7 @@ const createConverter = (config = {}) => {
     await fsp.rmdir(await at(root, stopAt, relative)).catch(() => {})
   }
 
-  /** The locked part of one note. Returns 'removed' | 'replan' | 'failed'. */
+  /** The locked part of one note. Returns 'removed' | 'replan' | 'gone'. */
   const convertLocked = async (root, journal, item) => {
     const backupId = item.migrationId
     const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
@@ -996,7 +996,15 @@ const createConverter = (config = {}) => {
     if (item.state === 'planned') {
       const loaded = await loadBytes(root, item)
       if (loaded.changed) return 'replan'
-      if (loaded.missing) { item.error = `legacy file missing: ${loaded.missing}`; return 'failed' }
+      if (loaded.missing) {
+        // A legacy file vanished (deleted or moved by the user) before anything was written and it is in no backup:
+        // there is nothing left to convert for this plan. The item is retired (not a failure that blocks the run); any
+        // legacy file still in the vault is planned again by the run's "new notes" pass.
+        item.state = 'superseded'
+        item.error = `legacy file missing: ${loaded.missing}`
+        journal.touch()
+        return 'gone'
+      }
       bytes = loaded.bytes
       // 2. backup before anything is touched
       let renamedBackup = false
@@ -1092,11 +1100,16 @@ const createConverter = (config = {}) => {
       toRemove.push(relative)
     }
     if (renamedBackup) await journal.flush()
+    let keptEdited = false
     for (const relative of toRemove) {
-      await fsp.unlink(await at(root, relative, item.mainPath))
+      const file = await at(root, relative, item.mainPath)
+      // A save may have landed since the check above: look again right before the file goes, keep it when it changed.
+      if (await hashFileStreaming(file).catch(() => null) !== item.legacy[relative]) { keptEdited = true; continue }
+      await fsp.unlink(file)
       removedNow.add(relative)
       if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
     }
+    if (keptEdited) return 'replan'
     item.state = 'removed'
     delete item.error
     journal.touch()

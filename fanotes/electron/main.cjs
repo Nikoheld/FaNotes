@@ -64,6 +64,7 @@ try {
 const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const { decodeHtmlBytes, decodeImportedText } = require('./text-decode.cjs')
 const htmlFile = require('./html-file.cjs')
+const remoteUrlGuard = require('./remote-url-guard.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { writeFileAtomic, writeFileAtomicSync } = require('./atomic-file.cjs')
 const worksheetDocument = require('./worksheet-document.cjs')
@@ -8217,7 +8218,11 @@ function registerIpcHandlers() {
   handle(IPC.readHtmlFile, async (_event, request) => {
     await ensureBootstrap()
     if (!isPlainObject(request)) throw new Error('Ungültige Anfrage.')
-    if (request.op === 'remote') return htmlFile.fetchHtmlRemote(request.items, { fetch: (url, options) => net.fetch(url, options), decodeText: decodeImportedText })
+    if (request.op === 'remote') {
+      // Test harness only, never in a packaged build: the e2e serves its "remote" assets from a loopback server.
+      const allowLoopback = !app.isPackaged && process.env.FANOTES_TEST_ALLOW_LOOPBACK === '1'
+      return htmlFile.fetchHtmlRemote(request.items, { fetch: (url, options) => net.fetch(url, options), decodeText: decodeImportedText, ...(allowLoopback ? { checkUrl: (url) => remoteUrlGuard.assertPublicUrl(url, { allowLoopback: true }) } : {}) })
+    }
     if (typeof request.path !== 'string') throw new Error('Ungültiger Dateipfad.')
     const extension = path.extname(request.path).toLocaleLowerCase('en-US')
     if (request.op === 'read') {

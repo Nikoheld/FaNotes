@@ -50,7 +50,7 @@ test('Einmal laden: a body without Content-Length is cut off at the cap and the 
       { url: `${origin}/style.css`, kind: 'css' },
       { url: 'file:///etc/passwd', kind: 'image' },
       { url: `http://user:pw@127.0.0.1:1/x.png`, kind: 'image' },
-    ], { fetch, limits })
+    ], { fetch, limits, checkUrl: async () => {} })
     assert.deepEqual(results.map((item) => item.ok), [false, true, true, false, false])
     assert.equal(results[1].dataUrl, `data:image/png;base64,${PNG.toString('base64')}`)
     assert.equal(results[2].css, 'h1{color:red}')
@@ -73,7 +73,7 @@ test('Einmal laden: a declared Content-Length over the cap, a wrong type and the
       { url: `${origin}/page.png`, kind: 'image' },
       { url: `${origin}/a.png`, kind: 'image' },
       { url: `${origin}/b.png`, kind: 'image' },
-    ], { fetch, limits })
+    ], { fetch, limits, checkUrl: async () => {} })
     assert.deepEqual(results.map((item) => item.ok), [false, false, true, false], 'the second 3500-byte picture would pass the 6000-byte total')
   })
 })

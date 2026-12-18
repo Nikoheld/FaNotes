@@ -277,7 +277,8 @@ function createRegistry({ persist = () => {}, initial = [], backupDir = '' } = {
     const id = crypto.createHash('sha256').update(process.platform === 'win32' ? key.toLowerCase() : key).digest('hex').slice(0, 16)
     let entry = entries.get(id)
     // The same file opened again (also through a link) keeps its first name, so that the virtual path of its tab does not change.
-    if (entry) { entries.delete(id) } else entry = { id, key, path: file, name: path.basename(file), lastHash: null, lastStat: null }
+    // The path is refreshed to the one just opened: a file first opened through a since-removed link stays readable.
+    if (entry) { entries.delete(id); entry.path = file } else entry = { id, key, path: file, name: path.basename(file), lastHash: null, lastStat: null }
     entries.set(id, entry)
     while (entries.size > MAX_REGISTRY) entries.delete(entries.keys().next().value)
     return entry
