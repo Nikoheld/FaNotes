@@ -1528,7 +1528,13 @@ const createConverter = (config = {}) => {
 
   const physicalPath = (root, relative) => at(root, relative)
 
-  return { physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
+  /** The repair as the first step of an import, which holds the vault already. */
+  const beforeImport = (root) => {
+    locators.delete(root)
+    return repairQuietly(root)
+  }
+
+  return { beforeImport, physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1610,7 +1616,7 @@ const wrapIpc = async (operation) => {
 function registerFanoteConversionIpc({ handle, host }) {
   const converter = host.converter || createConverter(host)
   // The importer takes the same locks, busy checks and folder links (registerFanoteImportIpc).
-  converter.host = host
+  converter.host = { ...host, beforeRun: converter.beforeImport }
   const root = () => host.vaultRoot()
   const enabled = () => Boolean(host.isEnabled())
   handle(CONVERT_CHANNELS.status, () => wrapIpc(async () => ({ enabled: enabled(), ...await converter.status(await root()), backups: await converter.listBackups(await root()) })))

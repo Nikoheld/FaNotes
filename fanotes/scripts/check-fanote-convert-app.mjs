@@ -44,14 +44,16 @@ try {
   fs.mkdirSync(hiddenDir, { recursive: true })
   fs.writeFileSync(path.join(hiddenDir, 'Versteckt.md'), '# Versteckt\n\nalte Kopie\n')
   const mainStore = (await import('../electron/fanote-store.cjs')).default
+  /** The content without the preview: the app renders the missing previews of these archives as soon as it sees them. */
+  const contentHash = async (file) => (await mainStore.readFanoteFile(file)).archive.manifest.contentHash
   const leftover = async (name, text) => {
     const entries = new Map([['note.md', new TextEncoder().encode(text)], ['preview.pdf', mainStore.placeholderPreviewPdf()]])
     const { bytes } = await mainStore.core.writeFanote({ kind: 'markdown', title: name, created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: mainStore.generatorFor('2026.12.1-beta.5'), entries, preview: { source: mainStore.PLACEHOLDER_PREVIEW_SOURCE } })
     fs.writeFileSync(path.join(hiddenDir, `${name}.fanote`), bytes)
-    return sha(path.join(hiddenDir, `${name}.fanote`))
+    return contentHash(path.join(hiddenDir, `${name}.fanote`))
   }
-  const twinSha = await leftover('Kraft', '# Kraft\n\nALT\n')
-  const onlySha = await leftover('Allein', '# Allein\n\nnur hier\n')
+  const twinHash = await leftover('Kraft', '# Kraft\n\nALT\n')
+  const onlyHash = await leftover('Allein', '# Allein\n\nnur hier\n')
   fs.writeFileSync(path.join(profile.userData, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [path.resolve(profile.vault)]: { Physik: [external] } } }))
   profile.answerDialogs({ message: [0] })
 
@@ -73,8 +75,8 @@ try {
   ok('a linked note reads under its old path', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))
   // The repair: another version beside the linked note, the only copy moved in (the vault never synced), one notice.
   const conflictCopy = fs.readdirSync(external).find((name) => /^Kraft \(Konflikt .+\)\.fanote$/u.test(name))
-  ok('a beta.5 archive with other content than the linked note becomes a conflict copy beside it', Boolean(conflictCopy) && sha(path.join(external, conflictCopy)) === twinSha, fs.readdirSync(external).join(','))
-  ok('a beta.5 archive with no twin moves into the linked folder in a vault that never synced', fs.existsSync(path.join(external, 'Allein.fanote')) && sha(path.join(external, 'Allein.fanote')) === onlySha)
+  ok('a beta.5 archive with other content than the linked note becomes a conflict copy beside it', Boolean(conflictCopy) && await contentHash(path.join(external, conflictCopy)) === twinHash, fs.readdirSync(external).join(','))
+  ok('a beta.5 archive with no twin moves into the linked folder in a vault that never synced', fs.existsSync(path.join(external, 'Allein.fanote')) && await contentHash(path.join(external, 'Allein.fanote')) === onlyHash)
   const backupRoot = path.join(profile.vault, '.fanotes', 'legacy-backup')
   ok('nothing of the repair is a backup Settings could restore', fs.readdirSync(backupRoot).every((id) => !fs.existsSync(path.join(backupRoot, id, 'linked-leftovers'))))
   ok('the linked note is the converted linked file, not the twin', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))

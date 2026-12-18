@@ -561,6 +561,7 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *                                 nothing is read or written. A caller without it answers with `synced` (see `run`)
  *   isBusy(path)                  -> boolean: the note is open or being saved
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
+ *   beforeRun(root)               first step of a run that may work on this vault, with the vault held
  *   onImported(root, result)      after a run that imported something or left something
  *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
  *   folderLocations(root)         -> { logicalFolder: [absolute] }; throws when the links cannot be read: no import
@@ -588,6 +589,7 @@ const createImporter = (config = {}) => {
     folderLocations: config.folderLocations || (() => ({})),
     knownSyncPaths: config.knownSyncPaths || null,
     accountReady: config.accountReady || null,
+    beforeRun: config.beforeRun || (async () => {}),
     onImported: config.onImported || (() => {}),
     backupFolder: config.backupFolder || ((root) => abs(root, BACKUP_ROOT)),
     settleMs: config.settleMs ?? SETTLE_MS,
@@ -1243,6 +1245,7 @@ const createImporter = (config = {}) => {
     try {
       const journal = await loadOldJournal(root)
       if (oldRunOpen(journal)) return { waiting: 'conversion-open' }
+      await cfg.beforeRun(root)
       const limit = options.limit > 0 ? options.limit : Infinity
       const ctx = {
         root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),

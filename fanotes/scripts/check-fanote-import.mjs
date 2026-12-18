@@ -365,6 +365,20 @@ await test('linked folders: imported where they live, also on another drive; an 
   assert.deepEqual(await visible(other), ['A.md'])
 })
 
+await test('archives beta.5 wrote into the folder hidden behind a linked one are repaired first, as by the conversion', async () => {
+  const root = await empty({ 'Physik/Kraft.md': 'alt\n', 'Physik/Allein.md': 'nur hier\n' })
+  await importAll(root)
+  const external = await empty({ 'Kraft.md': 'F = m a\n' })
+  const repairs = []
+  const converter = convert.registerFanoteConversionIpc({ handle: () => {}, host: { vaultRoot: async () => root, isEnabled: () => true, deviceName: 'Test', settleMs: 0, folderLocations: () => ({ Physik: [external] }), knownSyncPaths: () => null, onLinkedRepair: (_root, result) => repairs.push(result) } })
+  await createImporter(converter.host).run(root, { exclude: [] })
+  const names = (await walkFiles(external)).sort()
+  assert.equal(names.length, 3, names.join(', '))
+  assert.ok(names.includes('Allein.fanote') && names.includes('Kraft.fanote') && names.some((name) => /^Kraft \(Konflikt .+\)\.fanote$/u.test(name)))
+  assert.equal(await (await archiveOf(external, 'Kraft.fanote')).readText('note.md'), 'F = m a\n')
+  assert.equal(repairs.length, 1)
+})
+
 await test('the copy fallback (a drive without hard links) backs up and imports everything', async () => {
   const root = await full()
   const reference = await full()
