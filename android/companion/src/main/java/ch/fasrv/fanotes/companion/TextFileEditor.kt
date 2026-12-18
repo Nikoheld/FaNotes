@@ -118,8 +118,9 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         scope.launch {
             var saved = true
             do { if (!save().also { saved = it }) break } while (dirty)
-            // The page is gone and so is its banner: keep the text that could not be written and say so.
-            if (!saved && dirty && !keepUnsaved()) return@launch
+            // The page is gone and so is its banner: keep the text that could not be written and say so. When even that
+            // failed there is nothing left to protect, so the file is released to sync either way.
+            if (!saved && dirty && !keepUnsaved()) graph.notices.tryEmit(t(R.string.text_file_unsaved_lost, path.substringAfterLast('/')))
             graph.busy.clear(busyOwner)
         }
     }
