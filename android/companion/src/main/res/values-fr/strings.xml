@@ -1037,8 +1037,13 @@
     <string name="onboarding_skip">Passer</string>
     <string name="onboarding_day_title">Ta journée d’école en un coup d’œil</string>
     <string name="onboarding_day_body">Kanti+ te montre ce qui t’attend : leçons, tests, tâches et notes au même endroit, même hors ligne.</string>
-    <string name="onboarding_school_title">Se connecter à Schulnetz</string>
-    <string name="onboarding_school_body">Tu te connectes directement auprès de ton école. Kanti+ lit l’horaire, les tests, les notes et les absences et ne modifie rien dans Schulnetz.</string>
+    <string name="onboarding_school_title">Connecter ton école</string>
+    <string name="onboarding_school_body">Tu te connectes directement auprès de ton école. Kanti+ lit l’horaire, les tests, les notes et les absences et ne modifie rien auprès de ton école.</string>
+    <string name="onboarding_school_pick">Ton école</string>
+    <string name="onboarding_school_other">Autre</string>
+    <string name="onboarding_school_line">%1$s · %2$s</string>
+    <string name="onboarding_connect_school">Connecter %1$s</string>
+    <string name="onboarding_connect_other">Connecter l’école</string>
     <string name="onboarding_privacy_title">Tes notes restent privées</string>
     <string name="onboarding_privacy_body">Tu peux masquer les nouvelles notes jusqu’à ce que tu les révèles toi-même. Le widget de l’écran d’accueil n’affiche jamais de notes.</string>
     <string name="onboarding_hide_marks">Masquer les nouvelles notes</string>

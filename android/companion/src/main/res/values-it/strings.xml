@@ -1037,8 +1037,13 @@
     <string name="onboarding_skip">Salta</string>
     <string name="onboarding_day_title">La tua giornata scolastica in un colpo d’occhio</string>
     <string name="onboarding_day_body">Kanti+ ti mostra cosa ti aspetta: lezioni, verifiche, compiti e voti in un unico posto, anche offline.</string>
-    <string name="onboarding_school_title">Connetti Schulnetz</string>
-    <string name="onboarding_school_body">Accedi direttamente con la tua scuola. Kanti+ legge orario, verifiche, voti e assenze e non modifica nulla in Schulnetz.</string>
+    <string name="onboarding_school_title">Collega la tua scuola</string>
+    <string name="onboarding_school_body">Accedi direttamente con la tua scuola. Kanti+ legge orario, verifiche, voti e assenze e non modifica nulla presso la tua scuola.</string>
+    <string name="onboarding_school_pick">La tua scuola</string>
+    <string name="onboarding_school_other">Altra</string>
+    <string name="onboarding_school_line">%1$s · %2$s</string>
+    <string name="onboarding_connect_school">Collega %1$s</string>
+    <string name="onboarding_connect_other">Collega la scuola</string>
     <string name="onboarding_privacy_title">I tuoi voti restano privati</string>
     <string name="onboarding_privacy_body">Puoi tenere nascosti i nuovi voti finché non li scopri tu. Il widget nella schermata Home non mostra mai i voti.</string>
     <string name="onboarding_hide_marks">Nascondi nuovi voti</string>

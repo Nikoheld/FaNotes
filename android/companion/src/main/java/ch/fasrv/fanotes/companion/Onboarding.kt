@@ -12,11 +12,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -27,9 +29,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ch.fasrv.fanotes.commute.routeTitle
+import ch.fasrv.fanotes.schulnetz.KnownSchool
+import ch.fasrv.fanotes.schulnetz.SchoolProvider
 import kotlinx.coroutines.launch
 
 const val ONBOARDING_VERSION = 1
@@ -46,6 +51,9 @@ fun needsOnboarding(storedVersion: Int, localAccess: Boolean, hasAccount: Boolea
 
 private const val PAGES = 5
 
+/** The school picker's choice for a school that is not listed by name ([KnownSchool]). */
+private const val OTHER_SCHOOL = "other"
+
 @Composable
 fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -58,6 +66,11 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
         allowed = CompanionAlerts.notificationsAllowed(context)
         if (granted) model.onNotificationsAllowed()
     }
+    // The school to sign in at: AKSA unless another one is picked. Only offered before any school is listed.
+    var school by rememberSaveable { mutableStateOf(KnownSchool.DEFAULT.code) }
+    var otherProvider by rememberSaveable { mutableStateOf(SchoolProvider.SCHULNETZ.wire) }
+    var otherAddress by rememberSaveable { mutableStateOf("") }
+    val choosing = model.connections.connections.isEmpty() && !model.link.linked
     fun go(page: Int) {
         scope.launch { if (motion.reduced) pager.scrollToPage(page) else pager.animateScrollToPage(page) }
     }
@@ -101,6 +114,10 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
                         }
                         1 -> {
                             Spacer(Modifier.height(Space.lg))
+                            if (choosing) {
+                                SchoolPicker(school, { school = it }, SchoolProvider.of(otherProvider), { otherProvider = it.wire }, otherAddress, { otherAddress = it })
+                                Spacer(Modifier.height(Space.md))
+                            }
                             StatusLine(
                                 when {
                                     model.link.needsReauth -> t(R.string.sign_in_again_to_refresh)
@@ -131,7 +148,13 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
                 val linked = model.link.linked && !model.link.needsReauth
                 when (page) {
                     1 -> if (!linked) {
-                        PrimaryButton(t(R.string.connect_schulnetz), { model.continueLocally(); model.requestVisibleLogin("onboarding") }, Modifier.fillMaxWidth(), enabled = !model.busy, icon = Icons.Outlined.School)
+                        val known = KnownSchool.of(school)
+                        when {
+                            !choosing -> PrimaryButton(t(R.string.connect_schulnetz), { model.continueLocally(); model.requestVisibleLogin("onboarding") }, Modifier.fillMaxWidth(), enabled = !model.busy, icon = Icons.Outlined.School)
+                            known != null -> PrimaryButton(t(R.string.onboarding_connect_school, known.code), { model.connectSchool(known.provider, known.baseUrl) }, Modifier.fillMaxWidth(), enabled = !model.busy, icon = Icons.Outlined.School)
+                            else -> PrimaryButton(t(R.string.onboarding_connect_other), { model.connectSchool(SchoolProvider.of(otherProvider), otherAddress) }, Modifier.fillMaxWidth(),
+                                enabled = !model.busy && otherAddress.isNotBlank(), icon = Icons.Outlined.School)
+                        }
                         TextButton(onClick = { go(2) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(t(R.string.onboarding_later)) }
                         // For app review and trying Kanti+ without Schulnetz: invented data only.
                         if (model.canStartDemo()) TextButton(onClick = { model.startDemo() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(t(R.string.demo_view)) }
@@ -168,6 +191,29 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+/** AKSA, BMZ, TBZ or another school by address (Schulnetz or TAM). The chosen school's full name shows below. */
+@Composable
+internal fun SchoolPicker(
+    school: String, onSchool: (String) -> Unit,
+    provider: SchoolProvider, onProvider: (SchoolProvider) -> Unit,
+    address: String, onAddress: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Text(t(R.string.onboarding_school_pick), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+    ChoiceRow(KnownSchool.entries.map { it.code to it.code } + (OTHER_SCHOOL to t(R.string.onboarding_school_other)), school, onSchool, Modifier.padding(top = Space.sm))
+    val known = KnownSchool.of(school)
+    if (known != null) {
+        val platform = if (known.provider == SchoolProvider.TAM) t(R.string.connection_provider_tam) else t(R.string.connection_provider_schulnetz)
+        Text(t(R.string.onboarding_school_line, known.fullName, platform), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.xs))
+    } else {
+        SegmentedTabs(listOf(SchoolProvider.SCHULNETZ.wire to t(R.string.connection_provider_schulnetz), SchoolProvider.TAM.wire to t(R.string.connection_provider_tam)),
+            provider.wire, { onProvider(SchoolProvider.of(it)) }, Modifier.fillMaxWidth().padding(top = Space.sm))
+        OutlinedTextField(address, onAddress, Modifier.fillMaxWidth().padding(top = Space.sm), singleLine = true, shape = MaterialTheme.shapes.small,
+            label = { Text(if (provider == SchoolProvider.TAM) t(R.string.connection_address_tam_hint) else t(R.string.connection_address_schulnetz_hint)) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
     }
 }
 

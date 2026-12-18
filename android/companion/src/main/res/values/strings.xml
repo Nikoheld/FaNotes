@@ -1017,8 +1017,13 @@
     <string name="onboarding_skip">Skip</string>
     <string name="onboarding_day_title">Your school day at a glance</string>
     <string name="onboarding_day_body">Kanti+ shows what comes next: lessons, exams, tasks and grades in one place, even offline.</string>
-    <string name="onboarding_school_title">Connect Schulnetz</string>
-    <string name="onboarding_school_body">You sign in with your school directly. Kanti+ reads your timetable, exams, grades and absences and never changes anything in Schulnetz.</string>
+    <string name="onboarding_school_title">Connect your school</string>
+    <string name="onboarding_school_body">You sign in with your school directly. Kanti+ reads your timetable, exams, grades and absences and never changes anything at your school.</string>
+    <string name="onboarding_school_pick">Your school</string>
+    <string name="onboarding_school_other">Other</string>
+    <string name="onboarding_school_line">%1$s · %2$s</string>
+    <string name="onboarding_connect_school">Connect %1$s</string>
+    <string name="onboarding_connect_other">Connect school</string>
     <string name="onboarding_privacy_title">Your grades stay private</string>
     <string name="onboarding_privacy_body">You can keep new marks covered until you reveal them yourself. The home screen widget never shows grades.</string>
     <string name="onboarding_hide_marks">Cover new marks</string>

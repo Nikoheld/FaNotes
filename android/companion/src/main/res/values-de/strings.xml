@@ -1017,8 +1017,13 @@
     <string name="onboarding_skip">Überspringen</string>
     <string name="onboarding_day_title">Dein Schultag auf einen Blick</string>
     <string name="onboarding_day_body">Kanti+ zeigt dir, was als Nächstes ansteht: Lektionen, Prüfungen, Aufgaben und Noten an einem Ort, auch offline.</string>
-    <string name="onboarding_school_title">Mit Schulnetz verbinden</string>
-    <string name="onboarding_school_body">Du meldest dich direkt bei deiner Schule an. Kanti+ liest Stundenplan, Prüfungen, Noten und Absenzen und ändert nichts in Schulnetz.</string>
+    <string name="onboarding_school_title">Mit deiner Schule verbinden</string>
+    <string name="onboarding_school_body">Du meldest dich direkt bei deiner Schule an. Kanti+ liest Stundenplan, Prüfungen, Noten und Absenzen und ändert nichts bei deiner Schule.</string>
+    <string name="onboarding_school_pick">Deine Schule</string>
+    <string name="onboarding_school_other">Andere</string>
+    <string name="onboarding_school_line">%1$s · %2$s</string>
+    <string name="onboarding_connect_school">%1$s verbinden</string>
+    <string name="onboarding_connect_other">Schule verbinden</string>
     <string name="onboarding_privacy_title">Deine Noten bleiben privat</string>
     <string name="onboarding_privacy_body">Neue Noten kannst du verdeckt lassen, bis du sie selbst aufdeckst. Das Widget auf dem Startbildschirm zeigt nie Noten.</string>
     <string name="onboarding_hide_marks">Neue Noten verdecken</string>

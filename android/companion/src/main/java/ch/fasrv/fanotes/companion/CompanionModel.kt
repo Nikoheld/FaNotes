@@ -990,6 +990,22 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         connections = graph.connections.value
     }
 
+    /**
+     * Onboarding: signs in at the school chosen there (AKSA by default, or one entered by address). The first
+     * Schulnetz school signs in like before; a TAM school is added as the first connection. With a school already
+     * listed, it is that school's sign-in again.
+     */
+    fun connectSchool(provider: SchoolProvider, address: String) {
+        continueLocally()
+        if (connections.connections.isNotEmpty()) { requestVisibleLogin("onboarding"); return }
+        if (provider == SchoolProvider.TAM) { addConnection(SchoolProvider.TAM, address); return }
+        val base = normalizeSchoolBase(address)?.takeIf { usesWebsiteSession(it) }
+        if (base == null) { message = t(R.string.school_address_unsupported); return }
+        graph.setBaseUrl(base)
+        baseUrl = graph.baseUrl()
+        requestVisibleLogin("onboarding")
+    }
+
     /** Adds a Schulnetz or TAM connection: its own sign-in, listed once that worked. */
     fun addConnection(provider: SchoolProvider, address: String) {
         graph.trail.action("add-connection")
