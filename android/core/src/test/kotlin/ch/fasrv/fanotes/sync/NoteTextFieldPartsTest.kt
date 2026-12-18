@@ -41,4 +41,37 @@ class NoteTextFieldPartsTest {
         assertEquals(0.4, (merged.fields["x"] as JsonValue.Num).value)
         assertEquals(stable(parseJson("""{"b":2,"a":[1]}""")), stable(merged.fields["link"]))
     }
+
+    private fun form(extra: String = "") = ""","form":{"kind":"line","x":0.1,"y":0.2,"w":0.3,"h":0.05,"size":12,"baseline":0.8$extra}"""
+
+    @Test
+    fun unknownKeyInsideFormChangedOnOneSideRefusesInBothOrders() {
+        val base = box(100, extra = form(""","extra":1"""))
+        val older = box(200, extra = form(""","extra":2"""))
+        val newer = box(300, text = "hello world", extra = form(""","extra":1"""))
+        assertNull(mergeNoteTextFieldParts(base, older, newer))
+        assertNull(mergeNoteTextFieldParts(base, newer, older))
+    }
+
+    @Test
+    fun sameUnknownKeyInsideFormMergesAndStays() {
+        val base = box(100, extra = form(""","extra":{"b":1,"a":2}"""))
+        val moved = box(200, x = 0.4, extra = form(""","extra":{"a":2,"b":1}"""))
+        val typed = box(300, text = "hello world", extra = form(""","extra":{"b":1,"a":2}"""))
+        for ((l, r) in listOf(moved to typed, typed to moved)) {
+            val merged = assertNotNull(mergeNoteTextFieldParts(base, l, r))
+            assertEquals("hello world", (merged.fields["text"] as JsonValue.Str).value)
+            assertEquals(0.4, (merged.fields["x"] as JsonValue.Num).value)
+            assertEquals(stable(parseJson("""{"a":2,"b":1}""")), stable((merged.fields["form"] as JsonValue.Obj).fields["extra"]))
+        }
+    }
+
+    @Test
+    fun formThatIsNoObjectAndDiffersRefuses() {
+        val base = box(100, extra = ""","form":"a"""")
+        val older = box(200, extra = ""","form":"b"""")
+        val newer = box(300, text = "hello world", extra = ""","form":"a"""")
+        assertNull(mergeNoteTextFieldParts(base, older, newer))
+        assertNull(mergeNoteTextFieldParts(base, newer, older))
+    }
 }
