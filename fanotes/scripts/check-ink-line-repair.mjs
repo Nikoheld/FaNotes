@@ -14,7 +14,9 @@ const at = process.argv.indexOf('--source')
 const source = at < 0 ? appRoot : path.resolve(process.argv[at + 1])
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', name), 'utf8'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines } from './src/lib/inkRecognition'
-export { loadRecogWasm } from './src/lib/recogCore'` })
+export { loadRecogWasm } from './src/lib/recogCore'
+import * as repair from './src/lib/inkLineRepair'
+export { repair }`.split('\n').filter((line) => fs.existsSync(path.join(source, 'src', 'lib', 'inkLineRepair.ts')) || !/repair/u.test(line)).join('\n') })
 await runtime.app.loadRecogWasm()
 
 const pages = benchPages('tune', fixture('recognition-bench-ink.json'), fixture('ink-recognition-cases.json'))
@@ -40,10 +42,11 @@ check('tightly written lines stay apart', () => { expectLines('tune-dense-a'); e
 check('a large heading over small text is one line', () => { expectLines('tune-heading'); expectLines('tune-heading-note') })
 check('a drawing joins no line and is not read', () => { expectLines('tune-beside-a'); expectLines('tune-beside-b') })
 check('lines written in many pieces are whole', () => { expectLines('tune-traced-0'); expectLines('tune-traced-1') })
-check('ordinary pages, two columns and slanted lines are unchanged', () => {
+check('columns are read one after the other, a word list row by row', () => {
+  for (const id of ['tune-columns-a', 'tune-columns-b', 'tune-table']) expectLines(id)
+})
+check('ordinary pages and slanted lines are unchanged', () => {
   for (const id of ['tune-german-0', 'tune-german-3', 'tune-formula-a', 'tune-rising', 'tune-falling', 'tune-small', 'tune-large']) expectLines(id)
-  // Rows of two columns are read left to right.
-  assert.equal(linesOf(pages.find((page) => page.id === 'tune-columns-a')), '0,4,1,5,2,6,3,7')
 })
 check('every stroke of the writing is in exactly one line, and no stroke is changed', () => {
   for (const page of pages) {
@@ -53,6 +56,22 @@ check('every stroke of the writing is in exactly one line, and no stroke is chan
     const missing = page.strokeLines.filter((line, index) => line >= 0 && !seen.includes(index)).length
     assert.equal(missing, 0, `${page.id}: ${missing} strokes of the writing are in no line`)
     assert.equal(JSON.stringify(page.strokes), before, `${page.id}: the ink changed`)
+  }
+})
+check('crossed-out words are found, and bars, formulas and lists are not', () => {
+  assert.ok(runtime.app.repair, 'this build does not know crossed-out words')
+  for (const page of pages) {
+    const words = page.id.startsWith('tune-crossed') ? page.lines.length : 0
+    let found = 0
+    for (const line of runtime.app.groupInkLines(page.strokes, page.width, page.height)) {
+      const paths = line.strokes.map((index) => page.strokes[index].points.map((point) => ({ x: point.x * page.width, y: point.y * page.height })))
+      const boxes = paths.map((path) => ({
+        left: Math.min(...path.map((point) => point.x)), right: Math.max(...path.map((point) => point.x)),
+        top: Math.min(...path.map((point) => point.y)), bottom: Math.max(...path.map((point) => point.y)),
+      }))
+      if (runtime.app.repair.crossedOutStrokes(paths, boxes, { ...line, strokes: line.strokes.map((_, index) => index) }).length) found += 1
+    }
+    assert.equal(found, words, `${page.id}: lines with a crossed-out word`)
   }
 })
 check('large writing alone on a page is writing, not a drawing', () => {

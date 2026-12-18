@@ -19,14 +19,14 @@ import {
   inkLineImage,
   inkSpanBoxes,
   setInkLanguageModel,
-  setInkExactWords,
+  addInkExactWords,
   setInkLexicon,
   setInkPersonalWords,
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
-import { figureStrokes, repairInkLines, typicalLineHeight, wholeFigures, type InkBox } from './inkLineRepair'
+import { crossedOutStrokes, figureStrokes, repairInkLines, typicalLineHeight, wholeFigures, type InkBox } from './inkLineRepair'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
@@ -331,6 +331,8 @@ const MAX_LM_BYTES = 24 * 1024 * 1024
 /** Per page. A page is read in bands (see recognitionBands), so these only bound memory, not the length of one task. */
 const MAX_STROKES = 24_000
 const MAX_POINTS = 2_000_000
+/** Words folded and handed to the decoder between two turns of the event loop (a few milliseconds). */
+const WORD_SLICE = 8_000
 /** Strokes grouped in one call of the grouping code (about 90 ms). Its text-size estimate is per call, so a page that fits is grouped exactly as before. */
 const GROUP_BAND_STROKES = 2_000
 const SHA256 = /^[a-f0-9]{64}$/u
@@ -472,14 +474,15 @@ const ensureLanguage = (engine: Engine, language: InkLanguage, gate?: Recognitio
       if (candidates?.bytes?.byteLength) {
         const text = new TextDecoder().decode(candidates.bytes)
         const words = text.split('\n').filter((word) => word.length > 0)
-        // Folding a hundred thousand words in one go is a long task of its own: do it in slices.
+        // Folding a hundred thousand words, or handing them to the decoder, is a long task of its own: do both in slices.
         const folded = new Set<string>()
-        for (let from = 0; from < words.length; from += 15_000) {
-          for (let index = from; index < Math.min(words.length, from + 15_000); index += 1) folded.add(foldInkWord(words[index]))
+        for (let from = 0; from < words.length; from += WORD_SLICE) {
+          const slice = words.slice(from, from + WORD_SLICE)
+          for (const word of slice) folded.add(foldInkWord(word))
+          addInkExactWords(language, slice.join('\n'), from === 0)
           await gate?.()
         }
         exactWords[language] = folded
-        setInkExactWords(language, words)
       }
       setInkPersonalWords(language, personalWords[language] ?? [])
     })().catch((error) => {
@@ -879,7 +882,15 @@ export async function recognizeInk(
     await gate()
     options.onProgress?.(doneLines, grouped.length)
     doneLines += 1
-    const packed = packStrokes(strokes, line.strokes, sourceWidth, sourceHeight)
+    // Crossed-out words stay in the line (its strokes, its box) and are not read.
+    const struck = new Set(crossedOutStrokes(
+      line.strokes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)),
+      line.strokes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight)),
+      { ...line, strokes: line.strokes.map((_, at) => at) },
+    ))
+    const readable = struck.size ? line.strokes.filter((_, at) => !struck.has(at)) : line.strokes
+    if (!readable.length) continue
+    const packed = packStrokes(strokes, readable, sourceWidth, sourceHeight)
     const cacheKey = options.debug ? '' : `${settingsKey}|${inkLineFingerprint(packed)}`
     const cached = cacheKey ? lineCache.get(cacheKey) : undefined
     if (cached) {

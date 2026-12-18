@@ -167,6 +167,7 @@ const TEXT = {
     right: ['Nachteile', 'geht oft kaputt', 'nicht sehr schön', 'macht viel Lärm'],
     beside: ['Die Kurve steigt zuerst', 'und sinkt am Ende wieder', 'Der höchste Punkt liegt', 'genau in der Mitte'],
     dense: ['Typische Fehler beim Lesen', 'liegen häufig am Zeilenabstand', 'Jeder Bogen hängt nach unten', 'und berührt die nächste Zeile', 'Trotzdem soll alles stimmen'],
+    table: [['Hund', 'dog'], ['Katze', 'cat'], ['Vogel', 'bird'], ['Baum', 'tree']],
     list: ['1. Milch und Brot kaufen', '2. Oma anrufen', '3. Velo reparieren', '4. Um 18:15 Training'],
   },
   held: {
@@ -181,6 +182,7 @@ const TEXT = {
     right: ['Winter', 'frühe Nacht', 'Schlitten fahren', 'warme Suppe'],
     beside: ['Das Gebäude hat vier Türme', 'und einen grossen Hof', 'Links wohnte der Wächter', 'rechts lagen die Ställe'],
     dense: ['Zwischen engen Zeilen gibt es', 'kaum Platz für lange Bögen', 'Giraffen fressen junge Zweige', 'ganz oben an hohen Bäumen', 'Löwen liegen lieber darunter'],
+    table: [['Fenster', 'window'], ['Stuhl', 'chair'], ['Tisch', 'table'], ['Boden', 'floor']],
     list: ['1. Zimmer aufräumen', '2. Brief an Jakob schreiben', '3. Pflanzen giessen', '4. Zug um 16:42 nehmen'],
   },
 }
@@ -193,7 +195,7 @@ export const benchPages = (set, ink, traced) => {
   const writer = (index) => ink.writers[names[index % names.length]]
   const pages = []
   const add = (id, kind, language, build) => {
-    const page = new Page(seed + pages.length * 37)
+    const page = new Page(seed + (kind === 'table' ? 900 : pages.filter((entry) => entry.kind !== 'table').length) * 37)
     build(page)
     pages.push(page.done(`${set}-${id}`, kind, language))
   }
@@ -238,6 +240,12 @@ export const benchPages = (set, ink, traced) => {
   })
   add('dense-a', 'dense', 'de', (page) => block(page, writer(1), texts.dense, { leading: 2.7 }))
   add('dense-b', 'dense', 'de', (page) => block(page, writer(3), texts.dense, { leading: 2.5, slant: 0.15 }))
+
+  // A word list looks like two columns but is written, and read, row by row.
+  add('table', 'table', 'de', (page) => texts.table.forEach(([left, right], index) => {
+    page.write(writer(4), left, { x: 90, y: 160 + index * 64, size: 15 })
+    page.write(writer(4), right, { x: 520, y: 163 + index * 64, size: 15 })
+  }))
 
   // Real German handwriting, traced from scans: single lines as they are used in a note, and pages of them.
   const german = traced.filter((entry) => entry.name.startsWith('scads-test-'))

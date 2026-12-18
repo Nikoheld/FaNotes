@@ -7,6 +7,8 @@
  *  - two tightly written lines joined by a descender are read as one (`splitStackedLines`),
  *  - a line whose level wanders, or a heading far larger than the rest, falls apart into neighbours (`joinPieces`),
  *  - single pen pieces inside a line stay behind as a "line" of their own (`joinPieces`).
+ * Two more keep text out of the reading or in its order: crossed-out words (`crossedOutStrokes`) and columns
+ * (`inReadingOrder`).
  * Every rule compares a line with the ink right beside it, never with the page. A line none of them applies to is returned
  * as it came. Only indexes are regrouped: no stroke is changed, added or dropped.
  */
@@ -271,17 +273,98 @@ const joinPieces = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] =
   }
 }
 
-/** Reading order: top to bottom, parts of one row left to right. */
-const inReadingOrder = (lines: LineGroup[]) => [...lines].sort((first, second) => {
-  const [a, b] = [(first.minY + first.maxY) / 2, (second.minY + second.maxY) / 2]
-  return Math.abs(a - b) < Math.min(first.bodyHeight, second.bodyHeight) * 0.5 ? first.minX - second.minX : a - b
-})
+// ---- Crossed-out words ---------------------------------------------------------------------------
+
+/** A line through a word crosses its letters at least this often (the bar of `tt` crosses twice). */
+const STRIKE_CROSSINGS = 4
+
+const crossings = (bar: Path, other: Path) => {
+  let found = 0
+  const side = (a: Path[number], b: Path[number], c: Path[number]) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+  for (let at = 1; at < other.length; at += 1) {
+    const [from, to] = [other[at - 1], other[at]]
+    for (let index = 1; index < bar.length; index += 1) {
+      const [left, right] = [bar[index - 1], bar[index]]
+      if (Math.max(from.x, to.x) < Math.min(left.x, right.x) || Math.min(from.x, to.x) > Math.max(left.x, right.x)) continue
+      if (side(left, right, from) * side(left, right, to) < 0 && side(from, to, left) * side(from, to, right) <= 0) { found += 1; break }
+    }
+  }
+  return found
+}
+
+/**
+ * The strokes of crossed-out words in `line`, with the bars through them: a long flat stroke that crosses several letters
+ * at half their height. An underline crosses at most descenders, a hyphen or a fraction bar crosses nothing.
+ */
+export const crossedOutStrokes = (paths: readonly Path[], boxes: readonly InkBox[], line: LineGroup): number[] => {
+  const unit = strokeUnit(line.strokes.map((index) => boxes[index]))
+  const struck = new Set<number>()
+  for (const bar of line.strokes) {
+    const box = boxes[bar]
+    if (width(box) < unit * 1.5 || height(box) > width(box) * 0.35 || height(box) > unit) continue
+    const word = line.strokes.filter((index) => {
+      const letter = boxes[index]
+      const inside = Math.min(letter.right, box.right) - Math.max(letter.left, box.left)
+      return index !== bar && inside >= Math.max(0.1, width(letter) * 0.6)
+    })
+    const letters = word.filter((index) => height(boxes[index]) >= unit * 0.5 && height(boxes[index]) > width(boxes[index]) * 0.25)
+    const crossed = letters.map((index) => ({ index, times: crossings(paths[bar], paths[index]) })).filter((entry) => entry.times > 0)
+    if (crossed.reduce((sum, entry) => sum + entry.times, 0) < STRIKE_CROSSINGS || crossed.length * 2 < letters.length) continue
+    // Half their height: the bar runs through the middle of the crossed letters, not along their top or foot.
+    const depth = quantile(crossed.map((entry) => (centerY(box) - boxes[entry.index].top) / Math.max(1, height(boxes[entry.index]))), 0.5)
+    if (depth < 0.2 || depth > 0.85) continue
+    struck.add(bar)
+    for (const index of word) struck.add(index)
+  }
+  return [...struck]
+}
+
+// ---- Reading order -------------------------------------------------------------------------------
+
+/**
+ * Top to bottom, parts of one row left to right. Parts are in one row when they stand side by side and share half of their
+ * height; their centres say little, a single descender moves them.
+ */
+const byRows = (lines: LineGroup[]) => {
+  const rows: LineGroup[][] = []
+  for (const line of [...lines].sort((first, second) => first.minY + first.maxY - second.minY - second.maxY)) {
+    const row = rows.at(-1)
+    const beside = row?.every((other) => {
+      const shared = Math.min(line.maxY, other.maxY) - Math.max(line.minY, other.minY)
+      return (line.minX > other.maxX || other.minX > line.maxX) && shared >= Math.min(line.maxY - line.minY, other.maxY - other.minY) * 0.5
+    })
+    if (row && beside) row.push(line)
+    else rows.push([line])
+  }
+  return rows.flatMap((row) => row.sort((first, second) => first.minX - second.minX))
+}
+
+/**
+ * Two columns are read one after the other, a table row by row. Both look the same on the page; the pen knows: whoever
+ * writes columns finishes one before the other. Columns need two lines each and a gap no line reaches across.
+ */
+export const inReadingOrder = (lines: LineGroup[]): LineGroup[] => {
+  if (lines.length < 4) return byRows(lines)
+  const byLeft = [...lines].sort((first, second) => first.minX - second.minX)
+  let right = byLeft[0].maxX
+  for (let at = 1; at < byLeft.length; at += 1) {
+    const next = byLeft[at]
+    const [left, rest] = [byLeft.slice(0, at), byLeft.slice(at)]
+    if (next.minX > right && left.length >= 2 && rest.length >= 2) {
+      const written = (side: LineGroup[]) => side.map((line) => quantile(line.strokes, 0.5))
+      const apart = Math.max(...written(left)) < Math.min(...written(rest)) || Math.max(...written(rest)) < Math.min(...written(left))
+      // Side by side, not a paragraph at the left and another one further down at the right.
+      const overlap = Math.min(Math.max(...left.map((line) => line.maxY)), Math.max(...rest.map((line) => line.maxY)))
+        - Math.max(Math.min(...left.map((line) => line.minY)), Math.min(...rest.map((line) => line.minY)))
+      if (apart && overlap > 0) return [...inReadingOrder(left), ...inReadingOrder(rest)]
+    }
+    right = Math.max(right, next.maxX)
+  }
+  return byRows(lines)
+}
 
 export const repairInkLines = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] => {
   const lineHeight = typicalLineHeight(lines)
   const split = lines.flatMap((line) => splitStacked(boxes, line, lineHeight))
-  const joined = joinPieces(boxes, split)
-  const settled = settleMarks(boxes, joined)
-  const same = settled.length === lines.length && settled.every((line, at) => line === lines[at])
-  return same ? lines : inReadingOrder(settled)
+  return inReadingOrder(settleMarks(boxes, joinPieces(boxes, split)))
 }

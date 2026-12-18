@@ -240,6 +240,26 @@ pub fn set_ink_exact_words(language: &str, words: Vec<String>) {
     });
 }
 
+/// Adds a slice of the exact dictionary, one word per line. The whole list in one call blocks the
+/// page for about 100 ms; slices let it take a turn in between. `first` starts the list anew.
+/// Until the last slice is in, a missing word only counts as unknown.
+#[wasm_bindgen(js_name = addInkExactWords)]
+pub fn add_ink_exact_words(language: &str, lines: &str, first: bool) {
+    if first {
+        set_ink_exact_words(language, Vec::new());
+    }
+    INK_EXACT_WORDS.with(|exact| {
+        if let Some(known) = exact.borrow_mut().get_mut(language) {
+            known.base.extend(
+                lines
+                    .split('\n')
+                    .filter(|word| !word.is_empty())
+                    .map(fold_word),
+            );
+        }
+    });
+}
+
 /// Replaces the personal vocabulary (lower-case words) of `language`.
 #[wasm_bindgen(js_name = setInkPersonalWords)]
 pub fn set_ink_personal_words(language: &str, words: Vec<String>) {
@@ -445,7 +465,10 @@ fn unpack_strokes(packed: &[f64]) -> Result<Vec<LineStroke>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fold_word, unpack_strokes, ExactWords, InkLexicon, Lexicon};
+    use super::{
+        add_ink_exact_words, fold_word, set_ink_personal_words, unpack_strokes, ExactWords,
+        InkLexicon, Lexicon, INK_EXACT_WORDS,
+    };
 
     #[test]
     fn the_ink_lexicon_folds_case_and_eszett_like_the_exact_words() {
@@ -494,5 +517,21 @@ mod tests {
         assert!(!known.contains("straße"));
         assert!(known.contains("chudleigh"));
         assert!(known.contains("personen"));
+    }
+
+    #[test]
+    fn slices_of_the_word_list_equal_the_whole_list_and_keep_personal_words() {
+        let known = |language: &str, word: &str| {
+            INK_EXACT_WORDS.with(|exact| exact.borrow()[language].contains(word))
+        };
+        set_ink_personal_words("xx", vec!["musegg".to_owned()]);
+        add_ink_exact_words("xx", "Haus\nStraße\n", true);
+        add_ink_exact_words("xx", "Baum\n\nÄste", false);
+        for word in ["haus", "Strasse", "Straße", "baum", "äste", "Musegg"] {
+            assert!(known("xx", word), "{word}");
+        }
+        assert!(!known("xx", ""));
+        add_ink_exact_words("xx", "neu", true);
+        assert!(known("xx", "neu") && known("xx", "Musegg") && !known("xx", "haus"));
     }
 }
