@@ -284,8 +284,8 @@ try {
     const env = JSON.parse(fs.readFileSync(displayFile, 'utf8'))
     const drag = (to) => {
       const [x, y] = [Math.round(box.x + 40), Math.round(box.y + box.height / 2)]
-      const steps = Array.from({ length: 12 }, (_, index) => `move ${Math.round(x + (to[0] - x) * (index + 1) / 12)} ${Math.round(y + (to[1] - y) * (index + 1) / 12)}\nsleep 40`)
-      const done = spawnSync('python3', [path.join(appRoot, 'scripts', 'lib', 'x-mouse.py')], { env: { ...process.env, ...env }, input: [`move ${x} ${y}`, 'sleep 100', 'down', 'sleep 150', `move ${x + 6} ${y}`, 'sleep 60', ...steps, 'sleep 200', 'up', ''].join('\n'), encoding: 'utf8' })
+      const steps = Array.from({ length: 12 }, (_, index) => `move ${Math.round(x + (to[0] - x) * (index + 1) / 12)} ${Math.round(y + (to[1] - y) * (index + 1) / 12)}\nsleep 60`)
+      const done = spawnSync('python3', [path.join(appRoot, 'scripts', 'lib', 'x-mouse.py')], { env: { ...process.env, ...env }, input: [`move ${x} ${y}`, 'sleep 100', 'down', 'sleep 150', `move ${x + 6} ${y}`, 'sleep 60', ...steps, 'sleep 600', 'up', ''].join('\n'), encoding: 'utf8' })
       assert.equal(done.status, 0, done.stderr)
     }
     // Let go inside the window nothing happens.
@@ -400,6 +400,20 @@ try {
     await popout('Ordner/Anders.md')
     await sleep(1500)
     fs.renameSync(inVault('Ordner/Anders.md'), inVault('Ordner/Gelesen.md'))
+    await popout('Ordner/Gelesen.md')
+    // Moved outside in the moment the app refreshes its own list: the watcher then never reports the move.
+    await sleep(1500)
+    await page.locator('.file-tree__row', { hasText: 'Dritte' }).first().click({ button: 'right' })
+    await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.type('Vierte')
+    fs.renameSync(inVault('Ordner/Gelesen.md'), inVault('Ordner/Unbemerkt.md'))
+    const movedAt = Date.now()
+    await page.keyboard.press('Enter')
+    await popout('Ordner/Unbemerkt.md')
+    console.log(`  a move during the app's own refresh is followed after ${Date.now() - movedAt} ms`)
+    await sleep(1500)
+    fs.renameSync(inVault('Ordner/Unbemerkt.md'), inVault('Ordner/Gelesen.md'))
     await popout('Ordner/Gelesen.md')
     noConflictCopies()
   })

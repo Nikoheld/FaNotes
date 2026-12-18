@@ -147,6 +147,10 @@ const snapshotTree = async (): Promise<TreeSnapshot | null> => {
   }
 }
 
+/** How long the watcher and the app's own rename, move or trash get before a vanished note is looked at. */
+const TREE_SETTLE_MS = 2000
+const pathsIn = (entries: VaultEntry[]): string[] => entries.flatMap((entry) => (entry.kind === 'folder' ? pathsIn(entry.children ?? []) : [entry.relativePath]))
+
 const signaturesIn = (entries: VaultEntry[], wanted: ReadonlySet<string>) => {
   const found = new Map<string, FileSignature>()
   const walk = (list: VaultEntry[]) => {
@@ -393,6 +397,28 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     })
   }, [enqueue])
 
+  /**
+   * The tree the app shows now. Its own refresh becomes the watcher's baseline, so an outside move in the second before
+   * it is never reported. A tab notices when the window gets the focus; a note in a window of its own is looked at
+   * here, once the app's own moves and the watcher are through (then there is usually nothing left to do).
+   */
+  const shownTreeRef = useRef<VaultEntry[]>([])
+  const treeShown = useCallback((tree: VaultEntry[]) => {
+    const earlier = shownTreeRef.current
+    shownTreeRef.current = tree
+    if (!earlier.length || !tree.length) return
+    const open = depsRef.current.tabsRef.current.filter((tab) => tab.popout && !isExternalNotePath(tab.path)).map((tab) => tab.path)
+    if (!open.length) return
+    const now = new Set(pathsIn(tree))
+    const known = new Set(pathsIn(earlier))
+    const gone = new Set(open.filter((path) => known.has(path) && !now.has(path)))
+    if (!gone.size) return
+    const before = signaturesIn(earlier, gone)
+    const change = normalizeVaultChange({ added: [...now].filter((path) => !known.has(path)), removed: [...gone], changed: [] })
+    const session = depsRef.current.vaultSessionGenerationRef.current
+    window.setTimeout(() => { if (session === depsRef.current.vaultSessionGenerationRef.current) void enqueue({ change, before }) }, TREE_SETTLE_MS)
+  }, [enqueue])
+
   // Back in the window: the watcher may still be a second behind, and the first keystroke must not save over an outside edit.
   useEffect(() => {
     if (!window.fanotes?.onVaultChanged) return undefined
@@ -605,5 +631,5 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
   ), [])
 
-  return { busyPath, checkPath, settlePath, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
+  return { busyPath, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
 }

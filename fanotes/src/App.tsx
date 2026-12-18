@@ -5960,6 +5960,8 @@ export default function App({ startupBootstrap }: AppProps) {
   checkTabPathRef.current = externalTabs.checkPath
   settleTabPathRef.current = externalTabs.settlePath
   useExternalFilePolling(tabsRef, externalTabs.checkPath)
+  const { treeShown } = externalTabs
+  useEffect(() => treeShown(tree), [tree, treeShown])
 
   const moveEntry = useCallback(async (path: string, destFolder = ''): Promise<string | undefined> => {
     const session = vaultSessionGenerationRef.current
