@@ -1058,10 +1058,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 lines = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                     PdfTextLayer.read(api, descriptor, maxPages, ::openNotePdf)?.map { ch.fasrv.fanotes.study.linesFromRuns(it) }
                 }
-            } catch (_: LinkageError) {
-                // The system does not have the class or method after all (a build without the extension). Remember it.
-                PdfTextLayer.markMissing()
-                api = ch.fasrv.fanotes.study.PdfTextApi.NONE
+            } catch (error: LinkageError) {
+                // The system does not have the class or method after all (a build without the extension).
+                if (PdfTextLayer.notice(error)) api = ch.fasrv.fanotes.study.PdfTextApi.NONE
             } catch (_: Exception) {
                 lines = null
             } finally {
