@@ -160,10 +160,26 @@ class FamdStreamingTest {
         val payload = emptyFamdPayload(now)
         assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, document, "v2") }
         assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, document, "v1") }
-        // Under the cap in points, but past it in v1 chars (300k points of about 130 chars): refused as the payload grows.
         val wide = SyntheticInk.document(strokes = 3_000, pointsPerStroke = 100)
-        assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, wide, "v1") }
         assertTrue(writeFamdFile("", payload, wide, "v2").bytes.size < MAX_FAMD_PAYLOAD_CHARS)
+    }
+
+    @Test
+    fun aV1PageThatOutgrewV1IsWrittenAsV2LikeOnTheDesktop() {
+        // Under the cap in points, but past it in v1 chars (300k points of about 130 chars): as on the desktop
+        // (famd-limit.test.cjs "a v1 note whose page outgrew v1 is written as v2") it becomes a v2 note, not a refusal.
+        val wide = SyntheticInk.document(strokes = 3_000, pointsPerStroke = 100)
+        val payload = emptyFamdPayload(now)
+        val written = writeFamdFile("note", payload, wide, "v1")
+        assertEquals("v2", written.encoding)
+        val text = written.bytes.decodeToString()
+        assertTrue(text.contains("<!-- fanotes-famd:v2 "))
+        assertEquals(FamdIntegrity.INTACT, famdIntegrity(written.bytes))
+        assertEquals("v2", famdEncodingForSave(text))
+        assertEquals(wide.strokes.size, readFamdForEdit(written.bytes, "note", null).document.strokes.size)
+        // An ordinary v1 page stays v1.
+        val small = SyntheticInk.document(strokes = 5, pointsPerStroke = 10)
+        assertEquals("v1", writeFamdFile("note", payload, small, "v1").encoding)
     }
 
     @Test

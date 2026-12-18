@@ -215,9 +215,10 @@ internal class HeaderHit(val at: Int, strengthOf: () -> Int) {
 private fun outranks(a: HeaderHit, b: HeaderHit) = a.at >= 0 && b.at >= 0 && a.strength > b.strength
 
 /**
- * A line that names the token and starts like a (mangled) comment opener, followed by the payload's JSON line:
- * `<!- fanotes-famd:v2 chars=5 crc=...`. The payload is there and its header is damaged. Returns the start of that
- * line, or -1. Plain prose that names the token does not start with `<`.
+ * A line that names the token, directly followed by the payload's JSON line: `<!- fanotes-famd:v2 chars=5 crc=...`
+ * or `!-- fanotes-famd:v2 ...` (the `<` lost). The payload is there and its header is damaged, however the opener
+ * got mangled, so no character of the line is tested (the same rule as the desktop). Returns the start of that
+ * line, or -1. Prose that names the token with no payload line below it is text.
  */
 private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int): Int {
     val token = "fanotes-famd:v$version"
@@ -226,11 +227,7 @@ private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int
     while (at >= 0) {
         var lineStart = at
         while (lineStart > 0 && source[lineStart - 1] != '\n') lineStart--
-        if (at - lineStart <= HEADER_LINE_MAX) {
-            var first = lineStart + bomLength(source, lineStart, bomUnits)
-            while (first < at && source[first].let { it == ' ' || it in '\t'..'\r' }) first++
-            if (first < at && source[first] == '<' && source.subSequence(lineStart, at).contains(token)) return lineStart
-        }
+        if (at - lineStart <= HEADER_LINE_MAX && source.subSequence(lineStart, at).contains(token)) return lineStart
         if (at == 0) break
         at = source.lastIndexOf(marker, at - 1)
     }

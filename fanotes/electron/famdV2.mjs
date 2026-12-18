@@ -409,9 +409,10 @@ const classifyOpener = (source, at, version) => {
 }
 
 /**
- * A line that names the token and starts like a (mangled) comment opener, followed by the payload's JSON line:
- * `<!- fanotes-famd:v2 chars=5 crc=...`. The payload is there and its header is damaged. Returns the start of that
- * line, or -1. Plain prose that names the token does not start with `<`.
+ * A line that names the token, directly followed by the payload's JSON line: `<!- fanotes-famd:v2 chars=5 crc=...`
+ * or `!-- fanotes-famd:v2 ...` (the `<` lost). The payload is there and its header is damaged, however the opener
+ * got mangled, so no character of the line is tested (no whitespace rule to keep in step with Android). Returns the
+ * start of that line, or -1. Prose that names the token with no payload line below it is text.
  */
 const mangledOpenerStart = (source, version) => {
   const token = `fanotes-famd:${version}`
@@ -419,8 +420,7 @@ const mangledOpenerStart = (source, version) => {
   while (at >= 0) {
     const lineStart = source.lastIndexOf('\n', at - 1) + 1
     const line = source.slice(lineStart, at)
-    const first = line.charCodeAt(0) === BOM ? line.slice(1) : line
-    if (line.length <= HEADER_LINE_MAX && first.trimStart().startsWith('<') && line.includes(token)) return lineStart
+    if (line.length <= HEADER_LINE_MAX && line.includes(token)) return lineStart
     if (at === 0) break
     at = source.lastIndexOf(`\n${SCHEMA_LINE}`, at - 1)
   }

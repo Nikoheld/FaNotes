@@ -106,6 +106,30 @@
     "damaged-v1-mangled-opener.famd": {
       "outcome": "damaged",
       "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-lost-lt-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-nbsp-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-bare-token-line.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-lost-lt-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-nbsp-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-bare-token-line.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
     }
   }
 }

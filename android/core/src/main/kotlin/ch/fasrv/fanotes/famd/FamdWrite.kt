@@ -64,6 +64,28 @@ fun writeFamdFile(
     previous: ByteArray? = null,
     previousSha: String? = null,
 ): WrittenFamd {
+    try {
+        return writeFamdFileAs(markdown, payload, document, encoding, previous, previousSha)
+    } catch (tooLarge: FamdTooLargeException) {
+        // A v1 note whose page outgrew the v1 text (about 100 chars a point against 45 packed) becomes a v2 note
+        // instead of refusing to save, as on the desktop. Over the cap in v2 as well, the v1 error stands.
+        if (encoding == "v2" || !inkPacksLosslessly(document)) throw tooLarge
+        try {
+            return writeFamdFileAs(markdown, payload, document, "v2", previous, previousSha)
+        } catch (_: FamdTooLargeException) {
+            throw tooLarge
+        }
+    }
+}
+
+private fun writeFamdFileAs(
+    markdown: String,
+    payload: JsonValue.Obj,
+    document: InkDocument,
+    encoding: String,
+    previous: ByteArray?,
+    previousSha: String?,
+): WrittenFamd {
     val body = stripFamdPayload(markdown)
     val withInk = JsonValue.Obj(LinkedHashMap(payload.fields)).put("ink", JsonValue.Obj())
     val next = famdPayloadFor(body, withInk)
