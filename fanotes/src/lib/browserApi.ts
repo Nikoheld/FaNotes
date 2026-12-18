@@ -5,7 +5,7 @@ import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, Pa
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd } from './famd'
-import { noteContentLinkedToInk } from './noteInkLink'
+import { noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
   sanitizePdfOcrCache,
@@ -1834,9 +1834,21 @@ export function createBrowserApi(): FaNotesApi {
       if (!document) throw new Error('Die gespeicherte Handschriftseite wurde nicht gefunden.')
       return clone(document)
     },
-    readFamdInk: async () => {
+    // The note's handwriting record: the browser vault keeps it in the drawing store and the note names it with its
+    // `fanotes-ink:` marker (noteInkLink.ts). A note without a marker has no ink yet (null); a marker whose record is
+    // gone rejects, so an add-on's append never starts an empty drawing beside the lost one (add-on ink.write).
+    readFamdInk: async (rawPath) => {
       await ready
-      return null
+      const logical = normalizePath(rawPath)
+      const stored = resolveStored(logical, true)
+      const target = isPdfNotePath(logical) ? companionNotePath(logical, '.famd') : stored
+      const content = files.get(target)?.content ?? await archives.readText(target)
+      if (content === null || content === undefined) return null
+      const id = noteInkMarkerId(parseFamd(content).markdown)
+      if (!id) return null
+      const record = drawings.get(id) ?? await archivedDrawing(id)
+      if (!record) throw new Error('Die Handschriftseite der Notiz wurde nicht gefunden.')
+      return clone(record)
     },
     readNoteCompanion: async (rawPath) => {
       await ready

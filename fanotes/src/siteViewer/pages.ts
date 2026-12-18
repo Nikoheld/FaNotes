@@ -202,7 +202,7 @@ export const buildSheet = async (ctx: PageContext): Promise<PageItem> => {
         ? [{ id: info.id, top: info.placement.y, bottom: info.placement.y + (info.aspect ? info.placement.width * info.aspect : 0) }]
         : []
     ))
-    ink = payload?.ink ? buildViewInk(payload.ink, payload.paperStyle, spans) : null
+    ink = payload?.ink ? buildViewInk(payload.ink, payload.paperStyle, spans, payload.textFields ?? []) : null
   } catch (error) {
     ctx.problem(error instanceof Error ? error.message : 'Tinte')
   }
@@ -294,7 +294,7 @@ export const buildSheet = async (ctx: PageContext): Promise<PageItem> => {
         overlay.append(node)
       }
     }
-    if (payload?.textFields?.length) overlay.append(...buildTextFields(payload.textFields, geometry, ctx.renderInline, (field) => !field.side))
+    if (payload?.textFields?.length) overlay.append(...buildTextFields(ink?.textFields ?? payload.textFields, geometry, ctx.renderInline, (field) => !field.side))
     if (payload?.noteLinks?.length) overlay.append(...buildNoteLinks(payload.noteLinks, geometry, (link) => !link.side))
     if (payload?.annotations?.length) {
       const layer = buildAnnotations(payload.annotations as never, 1, geometry)

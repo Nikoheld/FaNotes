@@ -369,6 +369,26 @@ const githubRelease = async () => {
   }
 }
 
+/**
+ * The versions /api/health reports: the GitHub release the download routes lead to, else the share's listing (as
+ * discoverRelease does). The whole lookup is bound to two seconds; a slow source gives nulls, never a slow health check.
+ */
+const healthVersions = async () => {
+  const lookup = (async () => {
+    try {
+      const version = describeGithubRelease(await loadGithubReleases())?.version
+      // describeGithubRelease only answers for a release with every Linux and Windows package.
+      if (version) return { version, windowsVersion: version }
+    } catch { /* the share below */ }
+    const releases = await releaseCache.get('stable', 2_000)
+    return { version: releases?.linux?.version ?? null, windowsVersion: releases?.windows?.version ?? null }
+  })().catch(() => null)
+  let timer
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2_000) })
+  const found = await Promise.race([lookup, limit]).finally(() => clearTimeout(timer))
+  return found ?? { version: null, windowsVersion: null }
+}
+
 const discoverRelease = async () => {
   const { linux, windows } = await githubRelease() ?? await releaseCache.get()
   return {
@@ -755,7 +775,7 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === '/api/health') {
       // The release share can stop answering. Health must still return the grade promise.
-      const releases = await releaseCache.get('stable', 2_000)
+      const { version, windowsVersion } = await healthVersions()
       const kanti = await Promise.race([
         schulnetz.health().catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 2_000)),
@@ -769,8 +789,8 @@ const server = createServer(async (request, response) => {
       const viaProxy = Boolean(request.headers['x-real-ip'] || request.headers['x-forwarded-for'] || request.headers['cf-connecting-ip'])
       json(response, 200, {
         status: 'ok',
-        version: releases?.linux?.version ?? null,
-        windowsVersion: releases?.windows?.version ?? null,
+        version,
+        windowsVersion,
         ...(viaProxy ? {} : { backup }),
         ...(kanti && !viaProxy ? { schulnetz: { status: kanti.status, reason: kanti.reason, needsReauth: kanti.gradeChecks.needsReauth, gradeCheckMaxAgeSeconds: kanti.gradeChecks.maxAgeSeconds, overdue: kanti.gradeChecks.overdue, slaSeconds: kanti.slaSeconds, pollErrors: kanti.pollErrors, push: { p50LatencyMs: kanti.pushes24h.p50LatencyMs, p95LatencyMs: kanti.pushes24h.p95LatencyMs, maxLatencyMs: kanti.pushes24h.maxLatencyMs, overdue: kanti.pushes24h.overdue } } } : {}),
       })
