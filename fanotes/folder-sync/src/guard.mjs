@@ -42,7 +42,8 @@ const parseMarker = (text) => {
 /**
  * Answers one question, before every cycle and again right before anything is written, removed, uploaded or deleted:
  * is this still the folder that was set up? It has to lie on the expected file system and hold the marker with the id
- * recorded at setup, and name this state directory as the one that syncs it. An empty mount point, another share or an empty new folder fails. Nothing is ever created here.
+ * recorded at setup, and the marker has to name this state directory as the one that syncs the folder. An empty mount
+ * point, another share or an empty new folder fails. Nothing is ever created here.
  */
 export const createGuard = ({ config, anchor, io, readMounts = () => fsp.readFile('/proc/self/mountinfo', 'utf8') }) => {
   const marker = path.join(config.folder, MARKER_PATH)
