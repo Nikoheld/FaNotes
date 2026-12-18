@@ -69,7 +69,9 @@
 .tbd-ghost { position: fixed; z-index: 100000; display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel-strong); color: var(--text); font: 12px/1.2 var(--font-ui, inherit); box-shadow: 0 8px 22px rgba(0, 0, 0, .3); pointer-events: none; transform: translate(10px, 10px); opacity: .95; }
 .tbd-ghost.is-hide { opacity: .7; border-style: dashed; }
 .tbd-ghost.is-denied { border-color: var(--danger, #d14343); }
+.tbd-ghost.is-cancel { opacity: .45; border-style: dotted; }
 @media (prefers-reduced-motion: reduce) { .tbd-line, .tbd-bar-shell, .tbd-menu-shell, .tbd-palette { transition: none; } }
+.motion-off .tbd-line, .motion-off .tbd-bar-shell, .motion-off .tbd-menu-shell, .motion-off .tbd-palette { transition: none; }
 
 .tbd-lower { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 10px; align-items: start; }
 .tbd-menu-col { display: grid; gap: 6px; }
@@ -82,3 +84,7 @@
 .tbd-ghost span { font-size: 12px; font-weight: 400; }
 .tbd-selected-name { flex: 1 1 110px; }
 .toolbar-dialog .tbd-act { padding: 4px 8px; white-space: nowrap; }
+
+/* The status row keeps one line while a drag starts and ends, so nothing below it moves under the pointer. */
+.tbd-selected { min-height: 30px; }
+.tbd-selected-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
