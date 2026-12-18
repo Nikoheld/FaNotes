@@ -67,6 +67,7 @@ export const syncErrorWord = (error: unknown): string => {
   if (error.throttled) return 'throttled'
   if (error.formatRejected) return 'format'
   if (error.tooLarge) return 'too-large'
+  if (error.serverFull) return 'server-full'
   if (error.status === 507) return 'quota'
   if (error.conflict) return 'conflict'
   return error.status >= 500 ? 'server' : 'request'
