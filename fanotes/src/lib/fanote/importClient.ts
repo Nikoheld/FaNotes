@@ -68,7 +68,9 @@ export class OldNotesImporter {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** The loose notes as the last pass left them, when nothing but a change to them can make a difference. */
   private settled: string | null = null
+  /** Passes in a row that only the retry timer started. Any other trigger starts again with the short wait. */
   private tries = 0
+  private retrying = false
   private incomplete = new Map<string, number>()
   private readonly announced = new Set<string>()
   private left: FanoteImportLeft[] = []
@@ -111,6 +113,8 @@ export class OldNotesImporter {
     const engine = this.engine
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
     this.clearTimer()
+    this.tries = this.retrying ? this.tries + 1 : 0
+    this.retrying = false
     let permission = await oldNotesMayBeImported(engine)
     if (!permission.allowed) return { ...outcome, waiting: 'not-allowed' }
     await this.markKilledRun(host, engine)
@@ -166,8 +170,13 @@ export class OldNotesImporter {
       this.setLeft(outcome.left)
       const after = await host.pending({ exclude: shared })
       this.settled = !passing && 'stamp' in after ? after.stamp : null
-      this.tries = passing && !outcome.imported ? this.tries + 1 : 0
-      if (passing && this.tries <= TRIES) this.timer = setTimeout(() => { this.timer = null; void this.run().catch(() => undefined) }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
+      if (passing && this.tries < TRIES) {
+        this.timer = setTimeout(() => {
+          this.timer = null
+          this.retrying = this.running === null
+          void this.run().catch(() => undefined)
+        }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
+      }
       ;(this.timer as { unref?: () => void } | null)?.unref?.()
     }
     this.announce(outcome)

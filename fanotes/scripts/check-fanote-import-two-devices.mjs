@@ -385,6 +385,14 @@ await test('a note that stays locked is tried a few times, not for ever; one the
     for (let quiet = 0, last = runs; quiet < 5; quiet = runs === last ? quiet + 1 : 0, last = runs) await pause(40)
     assert.equal(runs, passes, reason)
     assert.deepEqual([notices, importer.getLeft()], [[], []], reason)
+    if (reason !== 'locked') continue
+    // Other triggers never lengthen the wait: a file copied in just now is looked at again after the short one.
+    importer.attach(host, engine, { busyAgainMs: 60 })
+    for (let trigger = 0; trigger < 5; trigger += 1) await importer.run()
+    const before = runs
+    await pause(110)
+    assert.equal(runs, before + 1, 'the first retry comes after the short wait')
+    importer.attach(undefined, null)
   }
 })
 
