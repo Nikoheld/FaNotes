@@ -152,6 +152,12 @@ for (const [name, expected] of Object.entries(OUTCOMES)) {
       assert.ok(famd.parseFamd(saved).payload)
       return
     }
+    if (expected.outcome === 'text') {
+      // Prose that names the token above a JSON line: the note is text, no payload, nothing thrown.
+      assert.equal(error, null)
+      assert.equal(payload, null)
+      return
+    }
     // damaged: the old v2 reader threw, the v1 reader gave no payload; neither returns the payload as text.
     if (name.includes('-v2-')) assert.ok(error instanceof famd.FamdCorruptError, 'a damaged v2 header is corrupt')
     else assert.equal(payload, null)

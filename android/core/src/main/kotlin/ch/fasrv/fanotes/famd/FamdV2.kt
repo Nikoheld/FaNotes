@@ -215,10 +215,22 @@ internal class HeaderHit(val at: Int, strengthOf: () -> Int) {
 private fun outranks(a: HeaderHit, b: HeaderHit) = a.at >= 0 && b.at >= 0 && a.strength > b.strength
 
 /**
+ * A damaged header line still has a header sign: `chars=`, or a closing `-->` at its end (trailing ASCII whitespace and
+ * a byte order mark ignored, the same set as the desktop `blankFrom`). Prose naming the token has neither.
+ */
+private fun carriesHeaderSign(line: CharSequence): Boolean {
+    if (line.contains("chars=")) return true
+    var end = line.length
+    while (end > 0 && (line[end - 1] == ' ' || line[end - 1] in '\t'..'\r' || line[end - 1] == '\uFEFF')) end--
+    return end >= 3 && line[end - 3] == '-' && line[end - 2] == '-' && line[end - 1] == '>'
+}
+
+/**
  * A line that names the token, directly followed by the payload's JSON line: `<!- fanotes-famd:v2 chars=5 crc=...`
  * or `!-- fanotes-famd:v2 ...` (the `<` lost). The payload is there and its header is damaged, however the opener
- * got mangled, so no character of the line is tested (the same rule as the desktop). Returns the start of that
- * line, or -1. Prose that names the token with no payload line below it is text.
+ * got mangled, so no leading character of the line is tested (the same rule as the desktop), but it must carry a
+ * header sign (`chars=` or a closing `-->`). Returns the start of that line, or -1. Prose that names the token, with
+ * or without a JSON line below it, is text.
  */
 private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int): Int {
     val token = "fanotes-famd:v$version"
@@ -227,7 +239,10 @@ private fun mangledOpenerStart(source: CharSequence, version: Int, bomUnits: Int
     while (at >= 0) {
         var lineStart = at
         while (lineStart > 0 && source[lineStart - 1] != '\n') lineStart--
-        if (at - lineStart <= HEADER_LINE_MAX && source.subSequence(lineStart, at).contains(token)) return lineStart
+        if (at - lineStart <= HEADER_LINE_MAX) {
+            val line = source.subSequence(lineStart, at)
+            if (line.contains(token) && carriesHeaderSign(line)) return lineStart
+        }
         if (at == 0) break
         at = source.lastIndexOf(marker, at - 1)
     }

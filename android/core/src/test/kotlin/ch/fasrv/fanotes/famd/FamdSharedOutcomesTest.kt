@@ -43,6 +43,15 @@ class FamdSharedOutcomesTest {
                 assertEquals(1, Regex("""<!--\s*fanotes-famd:""").findAll(saved).count(), name)
                 continue
             }
+            if (expected.string("outcome") == "text") {
+                // Prose that names the token above a JSON line: the note is text, no payload, nothing thrown.
+                val parsed = parseFamd(text)
+                assertEquals(markdown, parsed.markdown, name)
+                assertNull(parsed.payload, name)
+                assertNotEquals(FamdIntegrity.CORRUPT, famdIntegrity(bytes), name)
+                assertNotEquals(NoteSyncKind.UNREADABLE, noteSyncKind("n.famd", bytes), name)
+                continue
+            }
             if (name.contains("-v2-")) {
                 assertFailsWith<FamdCorruptException>(name) { parseFamd(text) }
             } else {

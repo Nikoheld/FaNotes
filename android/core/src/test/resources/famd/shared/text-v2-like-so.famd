@@ -1,0 +1,3 @@
+The payload starts with fanotes-famd:v2 like so:
+{"schema":"fanotes-famd-v2","ink":null}
+end

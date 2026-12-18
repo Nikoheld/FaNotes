@@ -130,6 +130,26 @@
     "damaged-v2-bare-token-line.famd": {
       "outcome": "damaged",
       "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "text-v1-format-token.famd": {
+      "outcome": "text",
+      "markdown": "Format fanotes-famd:v1"
+    },
+    "text-v1-title-token.famd": {
+      "outcome": "text",
+      "markdown": "Title fanotes-famd:v1\n{\"schema\":\"fanotes-famd-v1\",\"x\":1}\n\nMore user text here that matters"
+    },
+    "text-v2-fenced.famd": {
+      "outcome": "text",
+      "markdown": "Beispiel:\n\n```fanotes-famd:v2\n{\"schema\":\"fanotes-famd-v2\",\"ink\":null}\n```"
+    },
+    "text-v2-like-so.famd": {
+      "outcome": "text",
+      "markdown": "The payload starts with fanotes-famd:v2 like so:\n{\"schema\":\"fanotes-famd-v2\",\"ink\":null}\nend"
+    },
+    "text-v2-see.famd": {
+      "outcome": "text",
+      "markdown": "See fanotes-famd:v2\n{\"schema\":\"fanotes-famd-v2\"}"
     }
   }
 }
