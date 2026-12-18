@@ -946,7 +946,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /** Always by school, also when the average is one. */
     fun schoolGroups(courses: List<CourseSummary>): List<GradeGroup> =
         if (!showsAll) listOf(GradeGroup("", courses, shownRule))
-        else graph.bySchool(courses) { it.courseId }.map { GradeGroup(it.label, it.items, connections.bySlot(it.slot)?.promotionRule() ?: PromotionRule.POINTS) }
+        else graph.bySchool(courses) { it.courseId }.map { GradeGroup(it.label, it.items, connections.bySlot(it.slot)?.promotionRule() ?: PromotionRule.POINTS, key = "slot:${it.slot}") }
 
     /** The promotion rule of the one shown school. */
     val shownRule: PromotionRule get() = if (demo) PromotionRule.POINTS else connections.active?.promotionRule() ?: PromotionRule.POINTS

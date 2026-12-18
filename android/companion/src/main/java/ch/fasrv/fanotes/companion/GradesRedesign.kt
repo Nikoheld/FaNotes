@@ -179,7 +179,7 @@ fun GradesScreen(model: CompanionModel) {
         if (courses.isEmpty() && waitingOnly.isEmpty() && query.isBlank() && model.busy && model.snapshot.fetchedAt.isBlank()) item(key = "loading") { SkeletonRows(4, t(R.string.loading_grades)) }
         else if (courses.isEmpty() && waitingOnly.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.Insights, if (query.isBlank()) t(R.string.no_grades_yet) else t(R.string.no_matching_subjects), if (query.isBlank()) t(R.string.your_available_marks_appear_after_connecting_and) else t(R.string.try_a_different_subject_name)) }
         lists.forEach { group ->
-        if (group.label.isNotBlank()) item(key = "school:${group.label}") { SectionLabel(group.label, topPadding = 12.dp) }
+        if (group.label.isNotBlank()) item(key = "school:${group.key}") { SectionLabel(group.label, topPadding = 12.dp) }
         itemsIndexed(group.courses, key = { _, it -> it.courseId }) { index, course ->
             val highlighted = course.marks.any { it.targetId in model.highlightIds }
             val waiting = course.marks.any { model.isUnrevealed(it.targetId) }
@@ -390,7 +390,7 @@ fun CourseScreen(model: CompanionModel) {
             }
         }
         if (schoolMarks.isEmpty()) item(key = "school-empty") { Text(t(R.string.no_school_marks_yet), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        itemsIndexed(schoolMarks, key = { _, it -> "${it.targetId}:${it.label}:${it.displayMark}" }) { index, mark ->
+        itemsIndexed(schoolMarks, key = { index, it -> schoolMarkKey(index, it) }) { index, mark ->
             GroupItem(index, schoolMarks.size) {
                 SchoolMarkRow(
                     mark = mark,
@@ -512,3 +512,6 @@ fun CourseScreen(model: CompanionModel) {
         model.back()
     }
 }
+
+/** A school mark row's list key. Schools do list the very same mark twice, so the position makes it unique. */
+internal fun schoolMarkKey(index: Int, mark: WeightedMark): String = "$index:${mark.targetId}:${mark.label}:${mark.displayMark}"

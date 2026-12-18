@@ -21,7 +21,8 @@ import androidx.compose.ui.unit.dp
 import ch.fasrv.fanotes.schulnetz.*
 
 /** One grade list: the courses of a school with its promotion rule, or of all schools counted together ([rule] null). */
-data class GradeGroup(val label: String, val courses: List<CourseSummary>, val rule: PromotionRule?)
+/** [key] is unique per list (the school's slot): two connections may carry the same label. */
+data class GradeGroup(val label: String, val courses: List<CourseSummary>, val rule: PromotionRule?, val key: String = label)
 
 /** "Promotion erfüllt · Gesamtnote 4,5", or what is missing. Null where the school gives no verdict by marks. */
 internal fun promotionText(state: PromotionState): String? {

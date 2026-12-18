@@ -565,6 +565,7 @@ private fun PdfPageView(
         if (shown != null) delay(250)
         suspend fun draw(width: Int): PdfPageRender = renderPdfPage(source, index, width, words, mark, ink, inkPage, turn, boxes)
         var result: PdfPageRender? = null
+        var reduced = false
         try {
             result = draw(target)
         } catch (cancelled: CancellationException) {
@@ -573,13 +574,15 @@ private fun PdfPageView(
             // Free what the cache holds, then try once more at half the width.
             PdfPageCache.clear()
             PdfBitmapPool.clear()
+            reduced = true
             result = try { draw((target / 2).coerceAtLeast(1)) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null }
         } catch (_: Throwable) {
             result = null
         }
         if (result == null) { failed = true; return@LaunchedEffect }
         failed = false
-        PdfPageCache.put(key(target), result.bitmap)
+        // A half-width retry is shown but not cached under the full width, so the page renders sharp again later.
+        if (!reduced) PdfPageCache.put(key(target), result.bitmap)
         shown = result.bitmap
         onMatches(result.matches)
     }
