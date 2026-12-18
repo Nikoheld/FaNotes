@@ -284,6 +284,9 @@ fun linkedPageUrl(html: String, pageId: String, baseUrl: String, sessionId: Stri
 }
 
 /** Cookie values, OAuth codes, bearer tokens, and session ids are removed before anything is logged. */
+/** Keys ending in "id" whose values are no secret and help reading a log: Schulnetz page numbers and icon names. */
+private val PLAIN_ID_KEYS = setOf("pageid", "symbolid")
+
 fun redactSchulnetzSecrets(value: String): String {
     var text = value
     text = Regex("""(?i)(Cookie\s*:\s*)([^\r\n]+)""").replace(text) { match ->
@@ -296,8 +299,11 @@ fun redactSchulnetzSecrets(value: String): String {
         .replace(text) { "\"${it.groupValues[1]}\":\"[redacted]\"" }
     text = Regex("""(?i)\b(PHPSESSID|ESTSAUTH[A-Z0-9]*|SignInStateCookie|esctx|buid|fpc|x-ms-RefreshTokenCredential)=([^;\s,]+)""")
         .replace(text) { "${it.groupValues[1]}=[redacted]" }
-    text = Regex("""(?i)([?&#\s]|^)(transid|id)=([^&\s#"'<>]+)""")
-        .replace(text) { "${it.groupValues[1]}${it.groupValues[2]}=[redacted]" }
+    // Session ids under any name ("id=", "transid=", "previousId=", "newId=", "sessionId="); only known harmless keys keep their value.
+    text = Regex("""(?i)\b([A-Za-z_]*?)(transid|id)=([^&\s#"'<>]+)""").replace(text) { match ->
+        val key = match.groupValues[1] + match.groupValues[2]
+        if (key.lowercase() in PLAIN_ID_KEYS) match.value else "$key=[redacted]"
+    }
     // Scheme and credential are two words ("Bearer <token>", "Basic <credentials>"): a one-word match left the secret behind.
     text = Regex("""(?i)((?:Proxy-)?Authorization\s*:\s*)(?:(?:Bearer|Basic|Digest|Negotiate|NTLM|Token)\s+)?\S+""").replace(text) { "${it.groupValues[1]}[redacted]" }
     text = Regex("""(?i)\bBearer\s+\S+""").replace(text, "Bearer [redacted]")
