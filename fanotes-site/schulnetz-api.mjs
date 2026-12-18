@@ -599,7 +599,13 @@ export const createSchulnetzRuntime = (options = {}) => {
     // The reader refuses a stored snapshot of another shape, so an upload like that would leave the account unreadable.
     if (!snapshotShapeKnown(snapshot)) fail(400, 'Der Schnappschuss ist ungültig.')
     const uploadedGrades = snapshot.grades
-    const keptGrades = keepLoadedGrades(previous?.grades, uploadedGrades, trustedGradeRead(snapshot))
+    // A delayed upload older than the server's own grade read must not replace it (the newer grade would
+    // read as removed). Only when both stamps are valid; a missing or unreadable stamp behaves as before.
+    const uploadStamp = Date.parse(String(body.gradesFetchedAt || ''))
+    const storedStamp = Date.parse(String(previous?.gradesFetchedAt || ''))
+    const gradesOlder = Number.isFinite(uploadStamp) && Number.isFinite(storedStamp) && uploadStamp < storedStamp
+    if (gradesOlder) snapshot.gradesFetchedAt = previous.gradesFetchedAt
+    const keptGrades = gradesOlder ? previous.grades : keepLoadedGrades(previous?.grades, uploadedGrades, trustedGradeRead(snapshot))
     const gradesTaken = keptGrades === uploadedGrades
     snapshot.grades = preserveExplicitZeroWeight(previous?.grades, keptGrades)
     // The unreleased grades go with the grades: whoever's grades are taken, theirs are. An upload without the
