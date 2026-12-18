@@ -232,9 +232,8 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
                 layer = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                     PdfTextLayer.read(api, descriptor, PDF_PAGES, { PdfRenderer(it) })?.map { linesFromRuns(it) }
                 }
-            } catch (_: LinkageError) {
-                PdfTextLayer.markMissing()
-                api = PdfTextApi.NONE
+            } catch (error: LinkageError) {
+                if (PdfTextLayer.notice(error)) api = PdfTextApi.NONE
             } catch (_: Exception) {
                 layer = null
             } finally {

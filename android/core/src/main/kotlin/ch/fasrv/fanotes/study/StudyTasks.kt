@@ -4,6 +4,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonBool
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.text.unicodeRegex
 
 /**
  * Assignment ("Auftrag") detection for worksheets and the per-PDF task list.
@@ -28,31 +29,31 @@ data class StudyTask(
 
 data class StudyTaskList(val tasks: List<StudyTask>, val removed: List<String>)
 
-// (?U) makes \s and \b Unicode aware like the JavaScript `u` flag does for \s.
+// unicodeRegex makes \s and \b Unicode aware like the JavaScript `u` flag does for \s.
 private const val KEYWORDS = "Auftrag|Aufgabe|Task|Exercise|Übung|Uebung|Arbeitsauftrag"
-private val HEAD = Regex(
-    "(?U)^\\s*(?:$KEYWORDS)\\s*(?:(\\d{1,3})\\s*[a-z]?\\b|(?=\\s*[:.]))\\s*(?:\\(([^)]{0,60})\\))?\\s*[:.\\-–—)]?\\s*(.*)$",
+private val HEAD = unicodeRegex(
+    "^\\s*(?:$KEYWORDS)\\s*(?:(\\d{1,3})\\s*[a-z]?\\b|(?=\\s*[:.]))\\s*(?:\\(([^)]{0,60})\\))?\\s*[:.\\-–—)]?\\s*(.*)$",
     RegexOption.IGNORE_CASE,
 )
 private const val UNIT_MIN = "Minuten|Minute|Min\\.?|min|'|′"
 private const val UNIT_LESSON = "Lektionen|Lektion|Lekt\\.?|Doppellektion(?:en)?"
 private const val UNIT_HOUR = "Stunden|Stunde|Std\\.?|h"
 private const val AMOUNT = "(\\d+(?:[.,]\\d+)?)(?:\\s*[-–]\\s*(\\d+(?:[.,]\\d+)?))?\\s*($UNIT_MIN|$UNIT_LESSON|$UNIT_HOUR)(?![\\p{L}])"
-private val TIME = Regex("(?U)$AMOUNT", RegexOption.IGNORE_CASE)
+private val TIME = unicodeRegex("$AMOUNT", RegexOption.IGNORE_CASE)
 /** Outside parentheses a hint needs "ca." so "Abb. 9 h" is not read as nine hours. */
-private val TIME_LOOSE = Regex("(?U)(?:ca\\.?|circa|ungefähr|etwa)\\s*$AMOUNT", RegexOption.IGNORE_CASE)
+private val TIME_LOOSE = unicodeRegex("(?:ca\\.?|circa|ungefähr|etwa)\\s*$AMOUNT", RegexOption.IGNORE_CASE)
 private val TIME_IN_PARENS = Regex("""\(([^()]*?)\)""")
-private val SPACES = Regex("(?U)\\s+")
-private val STRIP_TIME = Regex(
-    "(?U)\\(\\s*(?:ca\\.?|circa)?\\s*\\d+(?:[.,]\\d+)?(?:\\s*[-–]\\s*\\d+)?\\s*(?:Minuten|Minute|Min\\.?|min|Lektionen|Lektion|Std\\.?|Stunden|Stunde|h)\\s*\\)",
+private val SPACES = unicodeRegex("\\s+")
+private val STRIP_TIME = unicodeRegex(
+    "\\(\\s*(?:ca\\.?|circa)?\\s*\\d+(?:[.,]\\d+)?(?:\\s*[-–]\\s*\\d+)?\\s*(?:Minuten|Minute|Min\\.?|min|Lektionen|Lektion|Std\\.?|Stunden|Stunde|h)\\s*\\)",
     RegexOption.IGNORE_CASE,
 )
-private val SPLIT_COLLAPSED = Regex("(?U)(?<=\\S)\\s+(?=(?:$KEYWORDS)\\s*\\d{1,3}\\s*[:.(])", RegexOption.IGNORE_CASE)
+private val SPLIT_COLLAPSED = unicodeRegex("(?<=\\S)\\s+(?=(?:$KEYWORDS)\\s*\\d{1,3}\\s*[:.(])", RegexOption.IGNORE_CASE)
 private val HYPHEN_END = Regex("\\p{L}-$")
 private val LOWER_START = Regex("^\\p{Ll}")
 private val CONNECTOR = Regex("^(?:und|oder|bzw|sowie)\\b", RegexOption.IGNORE_CASE)
-private val NUMBERED_SECTION = Regex("(?U)^\\d+(?:\\.\\d+)+\\s")
-private val UNNUMBERED_PROSE = Regex("(?U)^\\s*(?:\\p{L}+)\\s*[:.]")
+private val NUMBERED_SECTION = unicodeRegex("^\\d+(?:\\.\\d+)+\\s")
+private val UNNUMBERED_PROSE = unicodeRegex("^\\s*(?:\\p{L}+)\\s*[:.]")
 
 /** Joins hyphenated line ends: "Hor-\nmonen" -> "Hormonen", keeps "Hemi- und". */
 fun dehyphenate(lines: List<String>): List<String> {
@@ -103,10 +104,10 @@ private fun clip(value: String, max: Int): String {
     val cut = text.substring(0, max)
     val space = cut.lastIndexOf(' ')
     val kept = if (space > max * 0.6) cut.substring(0, space) else cut
-    return kept.replace(Regex("(?U)[\\s,;:]+$"), "") + " …"
+    return kept.replace(unicodeRegex("[\\s,;:]+$"), "") + " …"
 }
 
-private fun stripTime(value: String) = value.replace(STRIP_TIME, "").replace(Regex("(?U)\\s{2,}"), " ").trim()
+private fun stripTime(value: String) = value.replace(STRIP_TIME, "").replace(unicodeRegex("\\s{2,}"), " ").trim()
 
 /** A page whose text arrived as one long line gets a break before each "Auftrag 7". */
 private fun splitCollapsed(lines: List<String>) = lines.flatMap { line ->
@@ -301,7 +302,7 @@ fun writeTaskList(markdown: String, list: StudyTaskList): String {
         "removed" to JsonValue.Arr(list.removed.map { jsonString(it) as JsonValue }.toMutableList()),
     )
     val block = "\n$TASKS_START\n${prettyJson(json)}\n$TASKS_END\n"
-    return text.replace(Regex("(?U)\\s*$"), "") + block
+    return text.replace(unicodeRegex("\\s*$"), "") + block
 }
 
 /** Cuts [start, end); blank lines around the cut collapse to one, the rest of the note is untouched. */
