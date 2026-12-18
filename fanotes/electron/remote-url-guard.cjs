@@ -68,12 +68,14 @@ function isBlockedAddress(address) {
  * Throws unless `value` is an http(s) URL whose host (an IP literal, or every address the name resolves to) is public.
  * `lookup` (tests) has the shape of dns.lookup(host, { all: true }).
  */
-async function assertPublicUrl(value, { lookup = (host) => dns.lookup(host, { all: true, verbatim: true }) } = {}) {
+async function assertPublicUrl(value, { lookup = (host) => dns.lookup(host, { all: true, verbatim: true }), allowLoopback = false } = {}) {
   let parsed
   try { parsed = new URL(value) } catch { throw new Error('blocked: invalid URL') }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('blocked: protocol')
   const host = parsed.hostname.replace(/^\[|\]$/gu, '').replace(/\.$/u, '')
   if (!host) throw new Error('blocked: no host')
+  // Test harness only (main.cjs passes it in unpackaged runs): a loopback test server stands in for the web.
+  if (allowLoopback && (host === 'localhost' || (net.isIP(host) && /^(127\.|::1$)/u.test(host)))) return
   if (net.isIP(host)) {
     if (isBlockedAddress(host)) throw new Error('blocked: address')
     return

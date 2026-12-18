@@ -63,6 +63,9 @@ const external = path.join(profile.temporary, 'outside', 'Extern.htm')
 fs.mkdirSync(path.dirname(external), { recursive: true })
 fs.writeFileSync(external, '<html><body><h2>Importierte Seite</h2></body></html>')
 
+// Test-only switch (ignored by packaged builds): the guard for remote fetches lets this loopback server through.
+process.env.FANOTES_TEST_ALLOW_LOOPBACK = '1'
+
 const { ok, failed } = createReporter()
 let app = null
 let browser = null

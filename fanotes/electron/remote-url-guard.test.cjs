@@ -68,3 +68,10 @@ test('fetchHtmlRemote refuses loopback, metadata and redirects into them without
   assert.equal(direct[0].ok, false)
   assert.equal(requested.length, 2)
 })
+
+test('allowLoopback (test harness) lets only loopback through', async () => {
+  await assertPublicUrl('http://127.0.0.1:8080/x', { allowLoopback: true })
+  await assertPublicUrl('http://localhost:8080/x', { allowLoopback: true })
+  await assert.rejects(assertPublicUrl('http://169.254.169.254/x', { allowLoopback: true }))
+  await assert.rejects(assertPublicUrl('http://10.0.0.1/x', { allowLoopback: true }))
+})
