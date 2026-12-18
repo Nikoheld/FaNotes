@@ -4640,7 +4640,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         bridge = { aiEditor },
         readsPictures = { job, key, user -> aiReadsPictures(job, key, user) },
         stop = { aiActionCall.getAndSet(null)?.cancel() },
-        placeBox = { field -> storePlacedTextField(field).let { noteTextFields.value.any { it.id == field.id } } },
+        placeBox = { field ->
+            storePlacedTextField(field)
+            // The answer is read, not typed: its editor stays closed, so it shows formatted from its first line.
+            if (noteTextFieldFocus.value == field.id) noteTextFieldFocus.value = null
+            noteTextFields.value.any { it.id == field.id }
+        },
         removeBox = { id -> removeNoteTextField(id) },
     )
     private val aiActionCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)

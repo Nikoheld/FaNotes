@@ -49,3 +49,9 @@ fun aiAnswerParts(markdown: String): List<AiAnswerPart> {
     flush()
     return parts
 }
+
+/** [text] with the source of each formula in place of its character; null when it holds none. */
+fun aiAnswerSpoken(text: CharSequence, formulas: List<String>): String? {
+    if (text.none { formulas.getOrNull(it - AI_FORMULA_BASE) != null }) return null
+    return buildString { for (char in text) append(formulas.getOrNull(char - AI_FORMULA_BASE) ?: char) }
+}

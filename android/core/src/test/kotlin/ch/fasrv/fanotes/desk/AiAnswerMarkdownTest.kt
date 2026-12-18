@@ -22,4 +22,10 @@ class AiAnswerMarkdownTest {
         assertTrue((aiAnswerParts("`\$PATH\$` und\n```\n\$\$a\$\$\n```").single() as AiAnswerPart.Text).formulas.isEmpty())
         assertEquals(emptyList(), aiAnswerParts("  \n"))
     }
+
+    @Test fun aScreenReaderGetsTheFormulaNotItsPlaceholder() {
+        val part = aiAnswerParts("Die Lösung ist \$x = 2\$ und \$y\$.").single() as AiAnswerPart.Text
+        assertEquals("Die Lösung ist x = 2 und y.", aiAnswerSpoken(part.markdown, part.formulas))
+        assertEquals(null, aiAnswerSpoken("Ohne Formel.", emptyList()))
+    }
 }

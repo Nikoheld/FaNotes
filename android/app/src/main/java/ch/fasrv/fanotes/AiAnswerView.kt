@@ -26,6 +26,7 @@ import ch.fasrv.fanotes.desk.NoteTextBlock
 import ch.fasrv.fanotes.desk.NoteTextInline
 import ch.fasrv.fanotes.desk.NoteTextInlineStyle
 import ch.fasrv.fanotes.desk.aiAnswerParts
+import ch.fasrv.fanotes.desk.aiAnswerSpoken
 import ch.fasrv.fanotes.desk.layoutDisplayMath
 import kotlin.math.ceil
 
@@ -46,17 +47,19 @@ internal class AiAnswerView(context: Context) : LinearLayout(context) {
                 HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(FormulaView(context, part.source, color, size * 1.1f)) },
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (4 * unit).toInt(); bottomMargin = (8 * unit).toInt() },
             )
-            is AiAnswerPart.Text -> ch.fasrv.fanotes.desk.parseNoteTextMarkdown(part.markdown).forEach { block -> addView(textView(render(block, part.formulas, color), color)) }
+            is AiAnswerPart.Text -> ch.fasrv.fanotes.desk.parseNoteTextMarkdown(part.markdown).forEach { block -> addView(textView(render(block, part.formulas, color), part.formulas, color)) }
         }
     }
 
-    private fun textView(content: CharSequence, color: Int) = TextView(context).apply {
+    private fun textView(content: CharSequence, formulas: List<String>, color: Int) = TextView(context).apply {
         setTextColor(color)
         setLinkTextColor(color)
         setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, this@AiAnswerView.size)
         setLineSpacing(0f, 1.25f)
         setTextIsSelectable(true)
         text = content
+        // A formula inside a sentence stands as one character with a drawing over it: read its source aloud instead.
+        aiAnswerSpoken(content, formulas)?.let { contentDescription = it }
         if ((content as? Spanned)?.getSpans(0, content.length, URLSpan::class.java)?.isNotEmpty() == true) movementMethod = LinkMovementMethod.getInstance()
         setPadding(0, 0, 0, (6 * unit).toInt())
     }
