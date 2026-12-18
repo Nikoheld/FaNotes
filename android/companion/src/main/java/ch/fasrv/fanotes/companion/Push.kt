@@ -238,9 +238,6 @@ object CompanionAlerts {
      * run after this fix record every grade currently on file without telling
      * anyone again. [gradeKeysSettled] on the following [showAll] must be true.
      */
-    fun settledChanges(context: Context, changes: List<SchulnetzChange>, grades: List<SchoolGrade>): List<SchulnetzChange> =
-        settledChanges(AlertScope.PRIMARY, context, changes, grades)
-
     fun settledChanges(scope: AlertScope, context: Context, changes: List<SchulnetzChange>, grades: List<SchoolGrade>): List<SchulnetzChange> = synchronized(SEEN_LOCK) {
         val ledger = readGradeLedger(context, scope.slot)
         val settled = settleGradeNotifications(changes, grades, ledger)

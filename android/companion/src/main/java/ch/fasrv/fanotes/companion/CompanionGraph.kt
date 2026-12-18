@@ -3180,6 +3180,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val guess = settings.guessGrades
             // Foreground and background delivery both arrive here. The filter runs before show.
             val visible = CompanionAlerts.settledChanges(
+                alerts,
                 context,
                 items.filter { schoolAlertGate(settings, it, notificationsPermitted = true) == AlertGate.DELIVER }
                     .filterNot { changeIsHidden(it, hiddenLessons()) },
