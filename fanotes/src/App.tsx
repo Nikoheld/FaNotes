@@ -4687,12 +4687,15 @@ export default function App({ startupBootstrap }: AppProps) {
       return Promise.resolve(true)
     }
     // Captured now: the open note and its boxes are swapped as soon as another note opens.
-    const fields = noteTextFieldsRef.current
+    const captured = noteTextFieldsRef.current
     const session = textFieldSessionRef.current
     textFieldDirtyRef.current = false
     const job = async () => {
       try {
         const base = textFieldBasesRef.current.get(path) ?? []
+        // A re-read queued before this save may have brought in boxes that are in `base` but not in `captured`:
+        // they would count as deleted here. While the note is open, its boxes as they are now are the right ones.
+        const fields = session === textFieldSessionRef.current && textFieldSavePathRef.current === path ? noteTextFieldsRef.current : captured
         const persist = persistableNoteTextFields(fields, base)
         let stored: NoteTextField[]
         if (typeof api.mergeNoteTextFields === 'function') {

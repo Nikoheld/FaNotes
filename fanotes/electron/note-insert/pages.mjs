@@ -282,8 +282,11 @@ export const pagesFromNote = (source, textBlocks, fontSize = 16) => {
   }
 }
 
-/** Left edge and width of the block a PDF has on a typed sheet, the space between its pages (styles.css .worksheet-layer). */
-const blockGeometry = (pane) => ({ left: 18, width: Math.min(PAPER, Math.max(200, pane - 36)), gap: 24, border: 1 })
+/**
+ * Left edge (from the text origin) and width of the block a PDF has on a typed sheet, the space between its pages
+ * (styles.css .worksheet-layer). The 18 px inset is only for a sheet without an ink page; what is written on the PDF brings one.
+ */
+const blockGeometry = (pane) => ({ left: 0, width: Math.min(PAPER, Math.max(200, pane - 36)), gap: 24, border: 1 })
 
 /**
  * A PDF note as a part of a typed note: the PDF as one block below the text (`documentId`), everything written on its
