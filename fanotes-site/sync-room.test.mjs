@@ -85,7 +85,9 @@ test('a new account starts with the smaller quota and gets the full one later', 
   const session = await signUp()
   assert.equal((await call('GET', '/api/v1/sync/account', session)).json.usage.quotaBytes, 3000)
   assert.equal((await put(session, fileId(), randomBytes(2500), 0)).status, 200)
-  assert.equal((await put(session, fileId(), randomBytes(1000), 0)).status, 507)
+  const full = await put(session, fileId(), randomBytes(1000), 0)
+  assert.equal(full.status, 507)
+  assert.equal(full.json.reason, 'quota', 'the account being full is told apart from the server being full')
   setCreated(session, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString())
   assert.equal((await call('GET', '/api/v1/sync/account', session)).json.usage.quotaBytes, 6000)
   assert.equal((await put(session, fileId(), randomBytes(1000), 0)).status, 200)
@@ -123,6 +125,7 @@ test('the server keeps a free-disk reserve: growth is refused, deleting and read
     const refused = await put(session, fileId(), randomBytes(500), 0)
     assert.equal(refused.status, 507)
     assert.match(refused.json.error, /Server/u)
+    assert.equal(refused.json.reason, 'server-full', 'a short server disk says so, so clients do not call the account full')
     assert.equal((await call('GET', `/api/v1/sync/files/${id}`, session)).status, 200)
     assert.equal((await put(session, id, randomBytes(400), first.json.revision)).status, 200, 'a smaller replacement is no growth')
   } finally {

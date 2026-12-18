@@ -1185,6 +1185,7 @@
     <string name="upload_state_signed_out">Nicht hochgeladen: abgemeldet</string>
     <string name="upload_state_too_large">Nicht hochgeladen: zu gross für den Server</string>
     <string name="upload_state_account_full">Nicht hochgeladen: Speicher des Kontos voll</string>
+    <string name="upload_state_server_full">Noch nicht hochgeladen: Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.</string>
     <string name="upload_state_failed">Nicht hochgeladen</string>
     <string name="upload_state_paused">Noch nicht hochgeladen: Sync ist pausiert</string>
     <string name="upload_state_waiting_other">Wartet auf die Synchronisierung</string>

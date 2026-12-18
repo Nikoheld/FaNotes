@@ -612,6 +612,85 @@ export const neuralTextPhysicalWordGroupsForTests = (
   }))
 ))
 
+const LINE_BUCKET_PIXELS = 32
+const LINE_BUCKET_MAX_SPAN = 256
+
+/**
+ * Buckets the lines by vertical extent so a stroke only looks at lines near it instead of every line.
+ * A line is listed in every bucket its extent has ever covered (extents only grow), so a query returns a
+ * superset of the lines the exact tests below accept; those tests stay the deciding code.
+ */
+const createLineIndex = (extent: (line: StrokeLine) => [number, number]) => {
+  const buckets = new Map<number, number[]>()
+  const registered: Array<[number, number] | null> = []
+  const wide: number[] = []
+  const lines: StrokeLine[] = []
+  const stamps: number[] = []
+  let stamp = 0
+  const bucketOf = (value: number) => Math.floor(value / LINE_BUCKET_PIXELS)
+  const spanOf = (low: number, high: number): [number, number] | null => {
+    if (!Number.isFinite(low) || !Number.isFinite(high)) return null
+    const first = bucketOf(low)
+    const last = bucketOf(high)
+    return last - first > LINE_BUCKET_MAX_SPAN ? null : [first, last]
+  }
+  const addBuckets = (id: number, first: number, last: number) => {
+    for (let bucket = first; bucket <= last; bucket += 1) {
+      const list = buckets.get(bucket)
+      if (list) list.push(id)
+      else buckets.set(bucket, [id])
+    }
+  }
+  const refresh = (id: number) => {
+    if (registered[id] === null) return
+    const [low, high] = extent(lines[id])
+    const next = spanOf(low, high)
+    if (!next) {
+      registered[id] = null
+      wide.push(id)
+      return
+    }
+    const previous = registered[id]
+    if (!previous) {
+      addBuckets(id, next[0], next[1])
+    } else {
+      if (next[0] < previous[0]) addBuckets(id, next[0], previous[0] - 1)
+      if (next[1] > previous[1]) addBuckets(id, previous[1] + 1, next[1])
+    }
+    registered[id] = [Math.min(next[0], previous ? previous[0] : next[0]), Math.max(next[1], previous ? previous[1] : next[1])]
+  }
+  return {
+    add(line: StrokeLine) {
+      const id = lines.length
+      lines.push(line)
+      stamps.push(0)
+      registered.push(undefined as unknown as [number, number])
+      refresh(id)
+      return id
+    },
+    update: refresh,
+    /** Visits each line that may lie within [low, high] once; an unbounded query visits all of them. */
+    forEachNear(low: number, high: number, visit: (line: StrokeLine, id: number) => void) {
+      const span = spanOf(low, high)
+      if (!span) {
+        lines.forEach(visit)
+        return
+      }
+      stamp += 1
+      const seen = (id: number) => {
+        if (stamps[id] === stamp) return true
+        stamps[id] = stamp
+        return false
+      }
+      for (let bucket = span[0]; bucket <= span[1]; bucket += 1) {
+        const list = buckets.get(bucket)
+        if (list) for (const id of list) if (!seen(id)) visit(lines[id], id)
+      }
+      for (const id of wide) if (!seen(id)) visit(lines[id], id)
+    },
+  }
+}
+
 /** Groups pen strokes into complete text lines before neural recognition. */
 export const groupNeuralTextLines = (
   strokes: Stroke[],
@@ -627,70 +706,87 @@ export const groupNeuralTextLines = (
   const substantialSet = new Set(substantial)
   const tiny = entries.filter((entry) => !substantialSet.has(entry))
   const lines: StrokeLine[] = []
-
-  substantial.forEach((entry) => {
-    const matching = lines
-      .map((line) => {
-        const height = Math.max(MIN_LINE_PIXELS, line.maxY - line.minY)
-        const overlap = Math.min(line.maxY, entry.maxY) - Math.max(line.minY, entry.minY)
-        const centerDistance = Math.abs(line.centerY - entry.centerY)
-        const tolerance = Math.max(10, Math.min(34, Math.max(height, entry.height) * 0.62))
-        return { line, overlap, centerDistance, tolerance }
-      })
-      .filter(({ overlap, centerDistance, tolerance }) => overlap >= -3 || centerDistance <= tolerance)
-      .sort((first, second) => first.centerDistance - second.centerDistance)[0]
-    if (matching) addToLine(matching.line, entry)
-    else lines.push({
-      entries: [entry],
-      minX: entry.minX,
-      minY: entry.minY,
-      maxX: entry.maxX,
-      maxY: entry.maxY,
-      centerY: entry.centerY,
-    })
+  const newLine = (entry: PhysicalStroke): StrokeLine => ({
+    entries: [entry],
+    minX: entry.minX,
+    minY: entry.minY,
+    maxX: entry.maxX,
+    maxY: entry.maxY,
+    centerY: entry.centerY,
   })
 
-  tiny.forEach((entry) => {
-    const matching = lines
-      .map((line) => {
-        const height = Math.max(MIN_LINE_PIXELS, line.maxY - line.minY)
-        const entryCenterX = (entry.minX + entry.maxX) / 2
-        const verticalDistance = entry.centerY < line.minY
-          ? line.minY - entry.centerY
-          : entry.centerY > line.maxY ? entry.centerY - line.maxY : 0
-        const verticallyNear = entry.centerY >= line.minY - height * 1.1 && entry.centerY <= line.maxY + height * 0.9
-        // The walk over the line's strokes only matters for a line the dot sits next to.
-        let nearestGlyphDistance = 0
-        let horizontalDistance = 0
-        if (verticallyNear) {
-          nearestGlyphDistance = Number.POSITIVE_INFINITY
-          for (const candidate of line.entries) {
-            const distance = entryCenterX < candidate.minX
-              ? candidate.minX - entryCenterX
-              : entryCenterX > candidate.maxX ? entryCenterX - candidate.maxX : 0
-            if (distance < nearestGlyphDistance) nearestGlyphDistance = distance
-          }
-          horizontalDistance = Math.max(0, Math.max(line.minX - entry.maxX, entry.minX - line.maxX))
-        }
-        return {
-          line,
-          score: verticallyNear
-            ? verticalDistance + nearestGlyphDistance * 0.24 + horizontalDistance * 0.08
-            : Number.POSITIVE_INFINITY,
-          tolerance: Math.max(18, height * 0.95),
-        }
-      })
-      .filter(({ score, tolerance }) => score <= tolerance)
-      .sort((first, second) => first.score - second.score)[0]
-    if (matching) addToLine(matching.line, entry)
-    else lines.push({
-      entries: [entry],
-      minX: entry.minX,
-      minY: entry.minY,
-      maxX: entry.maxX,
-      maxY: entry.maxY,
-      centerY: entry.centerY,
+  // A line takes a stroke only when their vertical extents are within 3 px or their centres within 34 px.
+  const lineIndex = createLineIndex((line) => [line.minY, line.maxY])
+  substantial.forEach((entry) => {
+    const best: { line: StrokeLine | null } = { line: null }
+    let bestId = -1
+    let bestDistance = 0
+    lineIndex.forEachNear(entry.minY - 40, entry.maxY + 40, (line, id) => {
+      const height = Math.max(MIN_LINE_PIXELS, line.maxY - line.minY)
+      const overlap = Math.min(line.maxY, entry.maxY) - Math.max(line.minY, entry.minY)
+      const centerDistance = Math.abs(line.centerY - entry.centerY)
+      const tolerance = Math.max(10, Math.min(34, Math.max(height, entry.height) * 0.62))
+      if (!(overlap >= -3 || centerDistance <= tolerance)) return
+      // Nearest centre wins; on a tie the earlier line (the stable sort of the original code).
+      if (best.line === null || centerDistance < bestDistance || (centerDistance === bestDistance && id < bestId)) {
+        best.line = line
+        bestId = id
+        bestDistance = centerDistance
+      }
     })
+    if (best.line) {
+      addToLine(best.line, entry)
+      lineIndex.update(bestId)
+    } else {
+      lines.push(newLine(entry))
+      lineIndex.add(lines[lines.length - 1])
+    }
+  })
+
+  // A dot only reaches lines whose extent, widened by 1.1 / 0.9 line heights, holds its centre.
+  const dotIndex = createLineIndex((line) => {
+    const height = Math.max(MIN_LINE_PIXELS, line.maxY - line.minY)
+    return [line.minY - height * 1.1 - 2, line.maxY + height * 0.9 + 2]
+  })
+  lines.forEach((line) => dotIndex.add(line))
+  tiny.forEach((entry) => {
+    const best: { line: StrokeLine | null } = { line: null }
+    let bestId = -1
+    let bestScore = 0
+    dotIndex.forEachNear(entry.centerY - 1, entry.centerY + 1, (line, id) => {
+      const height = Math.max(MIN_LINE_PIXELS, line.maxY - line.minY)
+      const entryCenterX = (entry.minX + entry.maxX) / 2
+      const verticalDistance = entry.centerY < line.minY
+        ? line.minY - entry.centerY
+        : entry.centerY > line.maxY ? entry.centerY - line.maxY : 0
+      const verticallyNear = entry.centerY >= line.minY - height * 1.1 && entry.centerY <= line.maxY + height * 0.9
+      if (!verticallyNear) return
+      // The walk over the line's strokes only matters for a line the dot sits next to.
+      let nearestGlyphDistance = Number.POSITIVE_INFINITY
+      for (const candidate of line.entries) {
+        const distance = entryCenterX < candidate.minX
+          ? candidate.minX - entryCenterX
+          : entryCenterX > candidate.maxX ? entryCenterX - candidate.maxX : 0
+        if (distance < nearestGlyphDistance) nearestGlyphDistance = distance
+        if (distance === 0) break
+      }
+      const horizontalDistance = Math.max(0, Math.max(line.minX - entry.maxX, entry.minX - line.maxX))
+      const score = verticalDistance + nearestGlyphDistance * 0.24 + horizontalDistance * 0.08
+      const tolerance = Math.max(18, height * 0.95)
+      if (!(score <= tolerance)) return
+      if (best.line === null || score < bestScore || (score === bestScore && id < bestId)) {
+        best.line = line
+        bestId = id
+        bestScore = score
+      }
+    })
+    if (best.line) {
+      addToLine(best.line, entry)
+      dotIndex.update(bestId)
+    } else {
+      lines.push(newLine(entry))
+      dotIndex.add(lines[lines.length - 1])
+    }
   })
 
   return lines

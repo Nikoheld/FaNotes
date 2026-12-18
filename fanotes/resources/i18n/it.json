@@ -1998,6 +1998,7 @@
   "Der Server hat unbrauchbare Schlüsselparameter geliefert.": "Il server ha fornito parametri della chiave inutilizzabili.",
   "Der Server ist erreichbar, aber es wurde kein Sprachmodell gefunden. Lade zuerst ein Modell herunter.": "Il server è raggiungibile, ma non è stato trovato nessun modello linguistico. Scarica prima un modello.",
   "Der Server ist nicht erreichbar.": "Il server non è raggiungibile.",
+  "Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.": "Il server è temporaneamente pieno. La nota è al sicuro su questo dispositivo e verrà caricata più tardi.",
   "Der Server konnte das Modell nicht laden. Prüfe, ob genug Arbeitsspeicher frei ist.": "Il server non è riuscito a caricare il modello. Controlla che ci sia abbastanza memoria libera.",
   "Der Server konnte nicht starten.": "Impossibile avviare il server.",
   "Der Server läuft.": "Il server è in esecuzione.",

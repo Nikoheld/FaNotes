@@ -161,6 +161,15 @@ export class SyncApiError extends Error {
   proxied = false
   /** Chunked uploads: the server's offset in a 409 `offset` / `incomplete` answer. */
   offset: number | null = null
+  /**
+   * 507 because the SERVER's disk is inside its reserve, not because the account is full. Newer servers say so with
+   * `reason: 'server-full'`; an older one sends none, but its sentence is distinct from the account's.
+   */
+  get serverFull() {
+    if (this.status !== 507) return false
+    const reason = this.body?.reason
+    return reason === 'server-full' || (reason === undefined && this.message.startsWith('Der Speicher des Servers ist voll'))
+  }
   /** 404: the upload (or file) is unknown, expired, or belongs to another device. */
   get notFound() { return this.status === 404 }
 }

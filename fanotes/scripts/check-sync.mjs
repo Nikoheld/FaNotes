@@ -884,6 +884,29 @@ try {
     assert.equal(hostA.text(group.copyPath), '# Block\n\nTablet.', 'and so is the copy')
     await A.engine.syncNow()
   }
+  // The server's disk is short (not the account's quota): the note is reported as waiting, not as an account that is full,
+  // and it goes up by itself in a later cycle once the server has room again, without an edit.
+  {
+    const previousReserve = process.env.FANOTES_MIN_FREE_BYTES
+    process.env.FANOTES_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER)
+    hostA.put('Voll/Neu.md', '# Neu\n\nSchreibt der Server voll.')
+    try {
+      await A.engine.syncNow()
+      const waiting = A.engine.getState().failed.find((item) => item.path === 'Voll/Neu.md')
+      assert.ok(waiting, 'the refused note is listed')
+      assert.match(waiting.reason, /^Der Server ist vorübergehend voll\./u)
+      assert.doesNotMatch(waiting.reason, /Konto/u, 'a full server disk is not the account being full')
+      assert.ok(!A.engine.getState().failed.some((item) => item.reason.startsWith('Der Speicher des Kontos ist voll')))
+      assert.equal(hostA.text('Voll/Neu.md'), '# Neu\n\nSchreibt der Server voll.', 'the note stays here')
+    } finally {
+      if (previousReserve === undefined) delete process.env.FANOTES_MIN_FREE_BYTES
+      else process.env.FANOTES_MIN_FREE_BYTES = previousReserve
+    }
+    await A.engine.syncNow()
+    assert.ok(!A.engine.getState().failed.some((item) => item.path === 'Voll/Neu.md'), 'uploaded once the server has room, without an edit')
+    const uploaded = [...hostA.store.state.values()].map((value) => JSON.parse(value)).find((state) => state.files?.['Voll/Neu.md'])
+    assert.ok(uploaded?.files['Voll/Neu.md'].revision > 0, 'recorded as uploaded')
+  }
   // A note being edited is not replaced underneath the editor.
   {
     const group = (await A.engine.listConflicts()).find((candidate) => candidate.title === 'Brief')

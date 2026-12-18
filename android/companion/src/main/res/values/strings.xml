@@ -1185,6 +1185,7 @@
     <string name="upload_state_signed_out">Not uploaded: signed out</string>
     <string name="upload_state_too_large">Not uploaded: too large for the server</string>
     <string name="upload_state_account_full">Not uploaded: account storage is full</string>
+    <string name="upload_state_server_full">Not uploaded yet: the server is temporarily full. The note is safe on this device and will be uploaded later.</string>
     <string name="upload_state_failed">Not uploaded</string>
     <string name="upload_state_paused">Not uploaded yet: sync is paused</string>
     <string name="upload_state_waiting_other">Waiting to be synced</string>

@@ -89,6 +89,7 @@
   {"name": "Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)", "run": "npm run check:qol-night-settings || { echo \"::warning::settings polish check failed once; retrying\"; npm run check:qol-night-settings; }", "seconds": 11},
   {"name": "Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)", "run": "npm run check:settings-nav || { echo \"::warning::settings nav check failed once; retrying\"; npm run check:settings-nav; }", "seconds": 17},
   {"name": "Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)", "run": "npm run check:account-sync-panel || { echo \"::warning::account sync panel check failed once; retrying\"; npm run check:account-sync-panel; }", "seconds": 21},
+  {"name": "Share client against the real site server (copy, live and editable shares, owner key, folders, ink, open flow, identity, two editors, stop)", "run": "npm run check:share", "seconds": 12},
   {"name": "Share presence avatars", "run": "npm run check:share-presence", "seconds": 6},
   {"name": "Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)", "run": "npm run check:qol-shell", "seconds": 1},
   {"name": "Snow theme (palette, snow layer guard, appearance rows)", "run": "npm run check:snow-theme", "seconds": 1},
