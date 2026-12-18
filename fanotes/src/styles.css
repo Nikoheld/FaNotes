@@ -945,7 +945,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .note-text-field-render pre { padding: 0; background: none; white-space: pre-wrap; }
 .note-text-field-render pre code { padding: 0; border: 0; background: transparent; color: inherit; font-family: inherit; font-size: 1em; }
 .note-text-field-render .note-text-md-fence { color: var(--text-muted); opacity: .8; }
-.note-text-field-render .cm-table-shell { margin-block: calc(.55em + .3em) calc(1.1em + .3em); }
+/* Measured against the note editor's table line (widget margins plus the line around it) so a box keeps its height when it opens. */
+.note-text-field-render .cm-table-shell { margin-block: 2em 2.47em; }
 .note-text-field-render .cm-table-add { visibility: hidden; }
 .note-text-field-render a { color: var(--tf-accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--tf-accent) 38%, transparent); text-underline-offset: 3px; cursor: pointer; }
 .note-text-field-render a:not([href]) { color: inherit; text-decoration: none; cursor: text; }

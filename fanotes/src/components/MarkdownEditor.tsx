@@ -2481,17 +2481,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       view.focus()
       if (box.table) {
         const table = box.table
-        const block = tableBlocksOf(view.state).find((entry) => table.offset >= entry.from && table.offset <= entry.to)
-        if (block && focusTableCell(view, block.from, table.row, table.column)) {
-          // The same spot the click was on (the table looks the same in the box as at rest): put the caret there.
-          const cell = view.dom.ownerDocument.elementFromPoint(table.x, table.y)?.closest('td, th')
-          const range = cell && view.dom.contains(cell) ? view.dom.ownerDocument.caretRangeFromPoint?.(table.x, table.y) : null
-          if (range && cell?.contains(range.startContainer)) {
-            const selection = view.dom.ownerDocument.getSelection()
-            selection?.removeAllRanges()
-            selection?.addRange(range)
+        // The widget is drawn by the editor's first measure: try again for a few frames until the cell exists.
+        const enterCell = (attempt: number) => {
+          if (view.dom.isConnected === false) return
+          const blocks = tableBlocksOf(view.state)
+          const block = blocks.find((entry) => table.offset >= entry.from && table.offset <= entry.to) ?? (Number.isFinite(table.offset) ? undefined : blocks[0])
+          if (block && focusTableCell(view, block.from, table.row, table.column)) {
+            // The same spot the click was on (the table looks the same in the box as at rest): put the caret there.
+            const cell = view.dom.ownerDocument.elementFromPoint(table.x, table.y)?.closest('td, th')
+            const range = cell && view.dom.contains(cell) ? view.dom.ownerDocument.caretRangeFromPoint?.(table.x, table.y) : null
+            if (range && cell?.contains(range.startContainer)) {
+              const selection = view.dom.ownerDocument.getSelection()
+              selection?.removeAllRanges()
+              selection?.addRange(range)
+            }
+            return
           }
+          if (attempt < 6) window.requestAnimationFrame(() => enterCell(attempt + 1))
         }
+        enterCell(0)
       }
     } else {
       bindPaperNoteText(resolvePaperCaretScroller(host), state.doc.toString())
