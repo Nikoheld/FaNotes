@@ -152,7 +152,8 @@ class AiActionsControllerTest {
         waitFor<AiActPhase.Answer>()
         assertNull(sent.single().picture)
         controller.accept()
-        assertEquals("Löse 2x + 3 = 7.\n\nDie Lösung ist \$x = 2\$.\n\nEnde.", document)
+        // The spacing is the desktop's (spacedInsertion in flow.ts).
+        assertEquals("Löse 2x + 3 = 7.\n\nDie Lösung ist \$x = 2\$.\n\n\nEnde.", document)
     }
 
     @Test fun moreHoldsEveryOtherAction() {
