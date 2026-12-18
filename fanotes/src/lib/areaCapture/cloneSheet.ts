@@ -91,7 +91,13 @@ const boxOf = (element: Element, map: PlaneMap): Box => {
 
 const hasSize = (value: string) => value !== '' && value !== 'auto'
 
-const writeStyle = (target: HTMLElement | SVGElement, style: CSSStyleDeclaration, parent: CSSStyleDeclaration | null, base: CSSStyleDeclaration, plain: CSSStyleDeclaration) => {
+/** The sides whose margin is `auto` (a centred column, for one). The computed style reports those as 0px. */
+const autoMargins = (element: Element) => {
+  const map = element.computedStyleMap()
+  return SIDES.filter((side) => map.get(`margin-${side}`)?.toString() === 'auto')
+}
+
+const writeStyle = (target: HTMLElement | SVGElement, style: CSSStyleDeclaration, parent: CSSStyleDeclaration | null, base: CSSStyleDeclaration, plain: CSSStyleDeclaration, auto: readonly string[] = []) => {
   const out: string[] = []
   for (const name of INHERITED) {
     const value = style.getPropertyValue(name)
@@ -116,7 +122,11 @@ const writeStyle = (target: HTMLElement | SVGElement, style: CSSStyleDeclaration
     else if (hasSize(right)) out.push(`right:${right}`)
     if (hasSize(top)) out.push(`top:${top}`)
     else if (hasSize(bottom)) out.push(`bottom:${bottom}`)
+    // A box centred between its two sides needs both of them.
+    if (style.position === 'absolute' && auto.includes('left') && hasSize(left) && hasSize(right)) out.push(`right:${right}`)
+    if (style.position === 'absolute' && auto.includes('top') && hasSize(top) && hasSize(bottom)) out.push(`bottom:${bottom}`)
   }
+  for (const side of auto) out.push(`margin-${side}:auto`)
   if (style.transform !== 'none' || style.rotate !== 'none' || style.scale !== 'none') out.push(`transform-origin:${style.transformOrigin}`)
   if (style.textDecorationLine !== 'none') out.push(`text-decoration-color:${style.textDecorationColor}`, `text-decoration-style:${style.textDecorationStyle}`, `text-decoration-thickness:${style.getPropertyValue('text-decoration-thickness')}`)
   // The used sizes are final: nothing may grow or shrink a second time.
@@ -301,7 +311,7 @@ const cloneElement = (element: Element, parent: CSSStyleDeclaration | null, cont
   if (element instanceof HTMLImageElement) {
     const image = outside ? context.doc.createElement('div') : cloneImage(element, style, context) ?? context.doc.createElement('div')
     const base = context.base('div')
-    writeStyle(image, style, parent, base, base)
+    writeStyle(image, style, parent, base, base, autoMargins(element))
     if (image.localName === 'div' && inline) image.style.display = 'inline-block'
     if (inline) { image.style.width = `${element.offsetWidth}px`; image.style.height = `${element.offsetHeight}px` }
     return image
@@ -311,7 +321,7 @@ const cloneElement = (element: Element, parent: CSSStyleDeclaration | null, cont
   const name = kept ? tag : inline ? 'span' : 'div'
   const clone = context.doc.createElement(name)
   if (kept) for (const attribute of KEPT_ATTRIBUTES) { const value = element.getAttribute(attribute); if (value !== null) clone.setAttribute(attribute, value) }
-  writeStyle(clone, style, parent, context.base(name), context.base('div'))
+  writeStyle(clone, style, parent, context.base(name), context.base('div'), autoMargins(element))
   if (shownForCopy && style.display === 'none') clone.style.display = 'block'
 
   if (element instanceof HTMLCanvasElement) return cloneCanvas(element, style, clone, context) ? clone : null

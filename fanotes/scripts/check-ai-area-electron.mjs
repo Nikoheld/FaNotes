@@ -165,9 +165,23 @@ const compare = (page, picture, screen) => page.evaluate(async ([sent, shown]) =
     for (const key of Object.keys(found)) found[key] = found[key] / (data.length / 4)
     return found
   }
+  // Dark parts of the window that have no dark part at the same place (2 px around) in the picture, and the other way round.
+  const isDark = (data, x, y, limit) => { const i = (y * b.width + x) * 4; return x >= 0 && y >= 0 && x < b.width && y < b.height && data[i] + data[i + 1] + data[i + 2] < limit }
+  const lost = (from, to) => {
+    let dark = 0; let gone = 0
+    for (let y = 2; y < b.height - 2; y += 1) for (let x = 2; x < b.width - 2; x += 1) {
+      if (!isDark(from, x, y, 240)) continue
+      dark += 1
+      let found = false
+      for (let dy = -2; dy <= 2 && !found; dy += 1) for (let dx = -2; dx <= 2 && !found; dx += 1) found = isDark(to, x + dx, y + dy, 480)
+      if (!found) gone += 1
+    }
+    return dark ? gone / dark : 0
+  }
+  const missing = lost(screenData.data, small.data); const extra = lost(small.data, screenData.data)
   let clear = 0
   for (let i = 3; i < full.data.length; i += 4) if (full.data[i] < 255) clear += 1
-  return { width: a.width, height: a.height, clear, difference: mean(small.data, screenData.data), detail: mean(full.data, blurred.data), sent: colours(full.data), shown: colours(screenData.data), paper: [...full.data.slice(0, 3)], screenPaper: [...screenData.data.slice(0, 3)] }
+  return { width: a.width, height: a.height, clear, missing, extra, difference: mean(small.data, screenData.data), detail: mean(full.data, blurred.data), sent: colours(full.data), shown: colours(screenData.data), paper: [...full.data.slice(0, 3)], screenPaper: [...screenData.data.slice(0, 3)] }
 }, [picture, screen])
 
 /** Drags the rectangle, presses an action and checks the picture the server got against the window. */
@@ -188,6 +202,8 @@ const sendArea = async (page, label, box, { action = 'explain', tolerance = 9, s
   await page.waitForSelector(PREVIEW, { timeout: 20_000 })
   if (shot) await page.screenshot({ path: path.join(shots, `${shot}-panel.png`) })
   await sleep(300)
+  const panel = await page.locator('.ai-actions-menu').first().evaluate((element) => { const rect = element.getBoundingClientRect(); return [rect.left, rect.top, innerWidth - rect.right, innerHeight - rect.bottom].map(Math.round) })
+  ok(`${label}: the panel with the preview is inside the window`, panel.every((space) => space >= 0), panel)
   ok(`${label}: nothing is sent before an action is pressed`, requests.length === before, requests.length - before)
   const preview = await page.locator(PREVIEW).getAttribute('src')
   await page.locator(`[data-ai-front="${action}"]`).click()
@@ -197,6 +213,7 @@ const sendArea = async (page, label, box, { action = 'explain', tolerance = 9, s
   fs.writeFileSync(path.join(shots, `sent-${label.replace(/\W+/gu, '-')}.png`), Buffer.from(got.images[0].split(',')[1], 'base64'))
   const result = await compare(page, got.images[0], screen)
   ok(`${label}: the picture shows the rectangle as the window does`, result.difference < tolerance && Math.abs(result.width / result.height - rounded.width / rounded.height) < 0.03, `difference ${result.difference.toFixed(2)}, ${result.width}x${result.height} for ${rounded.width}x${rounded.height}`)
+  ok(`${label}: everything dark in the window is at the same place in the picture, and nothing else`, result.missing < 0.05 && result.extra < 0.05, `missing ${(result.missing * 100).toFixed(1)} %, extra ${(result.extra * 100).toFixed(1)} %`)
   ok(`${label}: the paper fills the picture to its edges`, result.clear === 0, `${result.clear} transparent pixels`)
   if (ends) { await page.waitForSelector('.ai-actions-answer', { timeout: 15_000 }); await closePanel(page) }
   return { ...result, request: got, box: rounded }
