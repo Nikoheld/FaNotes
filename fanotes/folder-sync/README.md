@@ -67,7 +67,7 @@ are in a file of their own in the private state directory.
 | `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. |
 | `link` | A link, or a folder that a link or a file has replaced. Links are never followed, and what was behind one is not deleted from the account. |
 | `incomplete` | The end of the file is missing. A PDF goes up after an hour, others after ten minutes, a `.fanote` never: copy it again. |
-| `unreadable` | Input/output errors when it is read or written, or no right to read it. `sync-now` tries again at once. |
+| `unreadable` | Input/output errors when it is read or written. `sync-now` tries again at once. |
 | `open-elsewhere` | Another program has it open, or the service may not read it. |
 
 Two things to know:
@@ -112,7 +112,7 @@ which follow those of the system. With an automounted share that is unmounted wh
 - `ReadWritePaths=` can name the mount point of the share or a folder below it. With the mount point the service sees
   every unmount and mount, but may write to the whole share. With a folder below it nothing else on the share can be
   written, and the share stays mounted for the service while it runs, also when the system has unmounted it.
-- `exitAfterPausedMinutes` (15 in the example) is the way out if these mounts are ever stale: systemd starts the service
+- `exitAfterPausedMinutes` (10 in the example) is the way out if these mounts are ever stale: systemd starts the service
   anew, with the mounts of that moment.
 - On a CIFS mount that belongs to root, `noperm` lets the service's own user read and write.
 

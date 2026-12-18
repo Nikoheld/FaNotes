@@ -51,7 +51,7 @@ const folderOf = (account, options = {}) => makeFolder(account, { unprotected, .
 /** Names in the account, as the desktop has them after a sync. */
 const inAccount = async (account) => { await account.desktop.sync(); return account.desktop.list() }
 /** Turns until `test` holds. Files that were not ready are only looked at again after a pause. */
-const until = async (nas, test, what) => { for (let turn = 0; turn < 60; turn += 1) { if (await test()) return; await nas.turns(1) } assert.fail(what) }
+const until = async (nas, test, what) => { for (const end = Date.now() + 15_000; Date.now() < end;) { if (await test()) return; await nas.turns(1) } assert.fail(what) }
 const fill = (place, count, prefix = 'notes') => { for (let index = 0; index < count; index += 1) place.write(`${prefix}/n${index}.md`, `# Note ${index}\n\nText ${index}\n`) }
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
@@ -694,7 +694,8 @@ const stubImporter = (calls) => ({
         try { text = await fs.promises.readFile(path.join(root, name)) } catch { result.left.push({ path: name, reason: 'unreadable' }); continue }
         const created = '2026-12-01T08:00:00.000Z'
         const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: path.basename(name), created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': text } })
-        await fs.promises.writeFile(path.join(root, name.replace(/\.\w+$/u, '.fanote')), archive)
+        fs.writeFileSync(path.join(root, '.stub.tmp'), archive)
+        await fs.promises.rename(path.join(root, '.stub.tmp'), path.join(root, name.replace(/\.\w+$/u, '.fanote')))
         fs.rmSync(path.join(root, name))
         result.imported += 1
         result.removedPaths.push(name)
