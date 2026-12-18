@@ -43,7 +43,6 @@ class FamdMarkerInTextTest {
         for (text in listOf(
             "a\nuses fanotes-famd:v2 as marker.\nTail",
             "a\n<!-- see fanotes-famd:v2 -->\nTail",
-            "a\n<!-- fanotes-famd:v2 chars=5 crc=00000000 -->\nTail",
             "a\n<!-- fanotes-famd:v1 chars=5 -->\nTail",
             "a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\nTail",
         )) {

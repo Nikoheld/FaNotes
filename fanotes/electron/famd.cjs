@@ -9,7 +9,7 @@ const noteAnnotation = require('./noteAnnotation.mjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 
 const FAMD_SCHEMA = 'fanotes-famd-v1'
-const FAMD_HEADER = /(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u
+const FAMD_HEADER_AT = /^<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u
 const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 const MARKDOWN_NOTE_EXTENSIONS = Object.freeze(['.md', '.markdown', '.famd'])
 const NOTE_FILE_EXTENSIONS = Object.freeze(['.md', '.markdown', '.famd', '.pdf'])
@@ -408,13 +408,16 @@ function parseFamd(source, options = {}) {
     if (!payload) throw new v2codec.FamdCorruptError('famd v2 payload')
     return { markdown, payload }
   }
-  const match = [...source.matchAll(new RegExp(FAMD_HEADER.source, 'gu'))].at(-1)
-  if (!match || match.index === undefined) return { markdown, payload: null }
+  // The same header strip cuts at: one rule for where the payload starts.
+  const headerAt = v2codec.lastHeaderStart(source, 'v1')
+  if (headerAt < 0) return { markdown, payload: null }
+  const match = FAMD_HEADER_AT.exec(source.slice(headerAt, headerAt + 1024))
+  if (!match) return { markdown, payload: null }
   const length = Number(match[1])
   if (!Number.isSafeInteger(length) || length < 2 || length > MAX_FAMD_JSON_CHARS) {
     return { markdown, payload: null }
   }
-  const start = match.index + match[0].length
+  const start = headerAt + match[0].length
   const json = source.slice(start, start + length)
   if (json.length !== length) return { markdown, payload: null }
   try {

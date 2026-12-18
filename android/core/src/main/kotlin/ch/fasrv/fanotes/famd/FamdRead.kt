@@ -134,6 +134,7 @@ internal fun byteProbe(bytes: ByteArray) = HeaderProbe(
             jsonHasSchema(String(bytes, start, end - start, Charsets.UTF_8), FAMD_SCHEMA)
         }
     },
+    bomUnits = 3,
 )
 
 internal val V2_TOKEN_BYTES = "fanotes-famd:v2".encodeToByteArray()
@@ -215,7 +216,7 @@ private class FastFamdReader(
             length = matcher.group(1).toIntOrNull() ?: return null
             if (length < 2 || length > MAX_FAMD_PAYLOAD_CHARS) return null
             jsonStart = matcher.end()
-            cut = if (v1At > 0) v1At - 1 else v1At
+            cut = if (v1At > 0 && bytes[v1At - 1] == '\n'.code.toByte()) v1At - 1 else v1At
         }
         val end = utf16End(bytes, jsonStart, length) ?: return null
         if (v2) {

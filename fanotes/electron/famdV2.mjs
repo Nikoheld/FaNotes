@@ -349,42 +349,71 @@ const payloadVouches = (version, json, crc) => {
   }
 }
 
+const BOM = 0xfeff
+const SCHEMA_LINE = '{"schema":"fanotes-famd-v'
+
 /**
- * Index of the `<!--` that opens the real trailing header of this version, or -1.
- * Only the exact shape the writers emit counts: a header at a line start, then `chars` characters of a JSON object,
- * then nothing but whitespace. A payload that is cut short still counts, so a damaged note is not shown as text.
- * Prose naming the token, or a typed header line inside the note, is user text and never cuts it.
+ * Only ASCII whitespace and a byte order mark count as blank after a header or a payload. An explicit rule (not
+ * `\s`), so the Android reader, which cannot share a regex dialect, decides the same way.
+ */
+const blankFrom = (source, from) => {
+  for (let index = from; index < source.length; index += 1) {
+    const code = source.charCodeAt(index)
+    if (code === 32 || (code >= 9 && code <= 13) || code === BOM) continue
+    return false
+  }
+  return true
+}
+
+/** A header starts a line; a byte order mark in front of the file does not hide the first line. */
+const startsLine = (source, at) => at === 0 || source[at - 1] === '\n' || (at === 1 && source.charCodeAt(0) === BOM)
+
+/**
+ * Whether the line-start opener at `at` (already known to be `<!-- fanotes-famd:vN`) belongs to a payload: a
+ * complete one, one cut short, or a DAMAGED header. A damaged header is not text: reading it must fail (or hide it)
+ * so an autosave never writes the payload into the note body. A header that is not valid is still damaged when
+ * the next line starts the payload JSON, when a v2 line names `crc=`/`chars=` (only a writer or its damage does), or
+ * when nothing but whitespace follows it. Anything else is text the user typed.
+ */
+const openerBelongsToPayload = (source, at, version) => {
+  const head = source.slice(at, at + HEADER_LINE_MAX)
+  const match = HEADER_LINES[version].exec(head)
+  if (match) {
+    const length = Number(match[1])
+    const jsonStart = at + match[0].length
+    if (Number.isSafeInteger(length) && length >= 2 && source[jsonStart] === '{') {
+      const jsonEnd = jsonStart + length
+      if (jsonEnd > source.length || blankFrom(source, jsonEnd)) return true
+      // Text after the payload: an outside tool appended it (the payload still checks out), or the payload is
+      // damaged. The payload is one line, so a header followed by one line is a damaged payload, not prose.
+      const newline = source.indexOf('\n', jsonStart)
+      if (newline < 0 || blankFrom(source, newline)) return true
+      if (payloadVouches(version, source.slice(jsonStart, jsonEnd), match[2])) return true
+    }
+  }
+  const lineEnd = head.indexOf('\n')
+  if (lineEnd < 0) {
+    if (at + head.length === source.length) return true // the file ends inside the header line
+    return version === 'v2' && (head.includes('crc=') || head.includes('chars='))
+  }
+  const line = head.slice(0, lineEnd)
+  if (version === 'v2' && (line.includes('crc=') || line.includes('chars='))) return true
+  return source.startsWith(SCHEMA_LINE, at + lineEnd + 1) || blankFrom(source, at + lineEnd + 1)
+}
+
+/**
+ * Index of the `<!--` that opens the trailing header of this version, or -1: the last line-start opener that
+ * belongs to a payload (see `openerBelongsToPayload`). Prose naming the token, or a header-looking line typed into
+ * the note, is user text and never cuts it.
  */
 const lastHeaderStart = (source, version) => {
   if (typeof source !== 'string') return -1
   const opener = HEADER_OPENERS[version]
   let at = source.lastIndexOf('<!--')
   while (at >= 0) {
-    if (at === 0 || source[at - 1] === '\n') {
+    if (startsLine(source, at)) {
       opener.lastIndex = at
-      if (opener.test(source)) {
-        const head = source.slice(at, at + HEADER_LINE_MAX)
-        const match = HEADER_LINES[version].exec(head)
-        let real = false
-        if (match) {
-          const length = Number(match[1])
-          const jsonStart = at + match[0].length
-          const jsonEnd = jsonStart + length
-          if (Number.isSafeInteger(length) && length >= 2 && source[jsonStart] === '{') {
-            if (jsonEnd > source.length) real = true
-            else if (/^\s*$/u.test(source.slice(jsonEnd))) real = source[jsonEnd - 1] === '}'
-            else {
-              // Text after the payload: an outside tool appended it (the payload still checks out), or the payload
-              // is damaged. The payload is one line, so a header followed by one line is a damaged payload, not prose.
-              const newline = source.indexOf('\n', jsonStart)
-              real = (newline < 0 || /^\s*$/u.test(source.slice(newline))) || payloadVouches(version, source.slice(jsonStart, jsonEnd), match[2])
-            }
-          }
-        } else if (at + head.length === source.length && !head.includes('\n')) {
-          real = true // the file ends inside the header line
-        }
-        if (real) return at
-      }
+      if (opener.test(source) && openerBelongsToPayload(source, at, version)) return at
     }
     if (at === 0) break
     at = source.lastIndexOf('<!--', at - 1)
@@ -395,7 +424,7 @@ const lastHeaderStart = (source, version) => {
 const payloadCutIndex = (source, version) => {
   if (typeof source !== 'string') return -1
   const at = lastHeaderStart(source, version)
-  return at > 0 ? at - 1 : at
+  return at > 0 && source[at - 1] === '\n' ? at - 1 : at
 }
 
 /**
@@ -446,7 +475,7 @@ const locateV2 = (source) => {
     start = source.lastIndexOf('<!--', tokenAt)
     if (start < 0) throw new FamdCorruptError('truncated famd v2 header')
   }
-  const slice = source.slice(start)
+  const slice = source.slice(start, start + HEADER_LINE_MAX)
   const match = /^<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n/u.exec(slice)
   if (!match) throw new FamdCorruptError('truncated famd v2 header')
   const length = Number(match[1])
@@ -529,4 +558,5 @@ export {
   readV2Payload,
   v2CutIndex,
   payloadCutIndex,
+  lastHeaderStart,
 }

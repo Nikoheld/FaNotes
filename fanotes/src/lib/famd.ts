@@ -17,6 +17,7 @@ import {
   famdEncodingForSave,
   isActiveV2,
   readV2Payload,
+  lastHeaderStart,
   payloadCutIndex,
 } from '../../electron/famdV2.mjs'
 
@@ -28,7 +29,7 @@ export const MARKDOWN_NOTE_EXTENSIONS = ['.md', '.markdown', '.famd'] as const
 export const NOTE_FILE_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf'] as const
 
 const V1_MARKER_TEXT = 'fanotes-famd:v1'
-const FAMD_HEADER = /(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u
+const FAMD_HEADER_AT = /^<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n/u
 const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 
 export type FamdPayload = {
@@ -154,13 +155,16 @@ export const parseFamd = (source: string): { markdown: string; payload: FamdPayl
     if (!payload) throw new Error('famd v2 payload')
     return { markdown, payload }
   }
-  const match = source.includes(V1_MARKER_TEXT) ? [...source.matchAll(new RegExp(FAMD_HEADER.source, 'gu'))].at(-1) : undefined
-  if (!match || match.index === undefined) return { markdown, payload: null }
+  // The same header strip cuts at: one rule for where the payload starts.
+  const headerAt = source.includes(V1_MARKER_TEXT) ? lastHeaderStart(source, 'v1') : -1
+  if (headerAt < 0) return { markdown, payload: null }
+  const match = FAMD_HEADER_AT.exec(source.slice(headerAt, headerAt + 1024))
+  if (!match) return { markdown, payload: null }
   const length = Number(match[1])
   if (!Number.isSafeInteger(length) || length < 2 || length > MAX_PAYLOAD_CHARS) {
     return { markdown, payload: null }
   }
-  const start = match.index + match[0].length
+  const start = headerAt + match[0].length
   const json = source.slice(start, start + length)
   if (json.length !== length) return { markdown, payload: null }
   try {

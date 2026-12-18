@@ -99,7 +99,6 @@ test('typed marker text in a plain note survives every shape of the marker', () 
   for (const text of [
     'a\nuses fanotes-famd:v2 as marker.\nTail',
     'a\n<!-- see fanotes-famd:v2 -->\nTail',
-    'a\n<!-- fanotes-famd:v2 chars=5 crc=00000000 -->\nTail',
     'a\n<!-- fanotes-famd:v1 chars=5 -->\nTail',
     'a\n<!-- fanotes-famd:v1 chars=2 -->\n{}\nTail',
   ]) {
@@ -123,4 +122,82 @@ test('a real payload with text appended by an outside tool still reads and strip
     assert.equal(famd.stripFamdPayload(appended), 'hello')
     assert.deepEqual(famd.parseFamd(appended).payload.worksheets, ['w1'])
   }
+})
+
+// Shared outcomes (android FamdSharedOutcomesTest reads the same file): a damaged header is not text, so the payload
+// is never shown in (and autosaved into) the note body; a BOM at either end of a real payload changes nothing.
+const OUTCOMES = JSON.parse(fs.readFileSync(path.join(SHARED, 'outcomes.json'), 'utf8')).files
+
+for (const [name, expected] of Object.entries(OUTCOMES)) {
+  test(`shared outcome ${name}: ${expected.outcome}`, () => {
+    const source = fs.readFileSync(path.join(SHARED, name), 'utf8')
+    assert.equal(famd.stripFamdPayload(source), expected.markdown)
+    let payload = null
+    let error = null
+    try {
+      const parsed = famd.parseFamd(source)
+      assert.equal(parsed.markdown, expected.markdown)
+      payload = parsed.payload
+    } catch (caught) {
+      error = caught
+    }
+    if (expected.outcome === 'payload') {
+      assert.equal(error, null)
+      assert.ok(payload, 'the payload reads')
+      if (expected.worksheets) assert.deepEqual(payload.worksheets, expected.worksheets)
+      return
+    }
+    // damaged: the old v2 reader threw, the v1 reader gave no payload; neither returns the payload as text.
+    if (name.includes('-v2-')) assert.ok(error instanceof famd.FamdCorruptError, 'a damaged v2 header is corrupt')
+    else assert.equal(payload, null)
+    assert.ok(!famd.stripFamdPayload(source).includes('"schema"'))
+  })
+}
+
+test('a header-looking line stays text unless it carries a damage sign', () => {
+  for (const text of [
+    'a\n<!-- fanotes-famd:v1 chars=5 -->\nTail',
+    'a\n<!-- fanotes-famd:v1 chars=5 -->\n{abc}\nTail',
+    'a\n<!-- fanotes-famd:v1 chars=x -->\nTail',
+    '<!-- fanotes-famd:v1 chars=5 -->\n{"schema" is how it starts}\nTail',
+  ]) assert.equal(famd.stripFamdPayload(text), text, text)
+  // Damage signs: the schema line next, `crc=`/`chars=` on a v2 line, or the header ending the file.
+  assert.equal(famd.stripFamdPayload('a\n<!-- fanotes-famd:v2 chars=5 crc=00000000 -->\nTail'), 'a')
+  assert.equal(famd.stripFamdPayload('a\n<!-- fanotes-famd:v1 chars=5 -->\n'), 'a')
+  assert.equal(famd.stripFamdPayload('a\n<!-- fanotes-famd:v1 chars=x -->\n{"schema":"fanotes-famd-v1"}'), 'a')
+})
+
+test('parse and strip choose the same v1 header', () => {
+  // An earlier real-looking payload, then a typed header with prose: the typed one is text, the earlier is the payload.
+  const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: ['w1'] }, 'v1')
+  const source = `${good}\n<!-- fanotes-famd:v1 chars=5 -->\n{abc}\ntyped after`
+  assert.equal(famd.stripFamdPayload(source), 'hello')
+  assert.deepEqual(famd.parseFamd(source).payload.worksheets, ['w1'])
+})
+
+test('a byte order mark in front of an empty-body payload does not hide its header', () => {
+  for (const encoding of ['v1', 'v2']) {
+    const good = famd.serializeFamd('', { updatedAt: STAMP, ink: null, worksheets: ['w1'] }, encoding)
+    const source = `\uFEFF${good}`
+    assert.equal(famd.stripFamdPayload(source), '', encoding)
+    assert.deepEqual(famd.parseFamd(source).payload.worksheets, ['w1'], encoding)
+  }
+})
+
+test('header scanning is linear in the number of typed header lines', () => {
+  const build = (size) => {
+    const line = '<!-- fanotes-famd:v1 chars=5 -->\n{abc}\ntext text text\n'
+    return line.repeat(Math.ceil(size / line.length))
+  }
+  const time = (source) => {
+    const started = process.hrtime.bigint()
+    assert.equal(famd.stripFamdPayload(source), source.trimEnd())
+    famd.parseFamd(source)
+    return Number(process.hrtime.bigint() - started) / 1e6
+  }
+  time(build(100000))
+  const half = time(build(1000000))
+  const full = time(build(2000000))
+  assert.ok(full < 4 * Math.max(half, 20) + 200, `2 MB took ${full} ms against ${half} ms for 1 MB`)
+  assert.ok(full < 5000, `2 MB took ${full} ms`)
 })

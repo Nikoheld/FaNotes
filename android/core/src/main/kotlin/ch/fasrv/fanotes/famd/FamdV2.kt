@@ -68,7 +68,7 @@ fun v2CutIndex(source: String): Int {
 /** Where the trailing payload of [version] (1 or 2) starts (the newline before its header, if any), or -1. */
 internal fun payloadCutIndex(source: String, version: Int): Int {
     val at = lastRealHeader(source, version, stringProbe(source))
-    return if (at > 0) at - 1 else at
+    return if (at > 0 && source[at - 1] == '\n') at - 1 else at
 }
 
 private val HEADER_OPENERS = arrayOf(
@@ -80,14 +80,18 @@ private val HEADER_LINES = arrayOf(
     V2_HEADER_PATTERN,
 )
 private const val HEADER_LINE_MAX = 1024
+private const val SCHEMA_LINE = "{\"schema\":\"fanotes-famd-v"
 
 /**
  * How [lastRealHeader] reads a file: [unitsEnd] is where `length` UTF-16 units of payload starting at `start` end, or
  * null when the file ends first; [vouches] decides, for a payload that has text after it, whether it still is one.
+ * [bomUnits] is how many characters a UTF-8 byte order mark takes in the view (1 for a String, 3 for the Latin-1 view
+ * of raw bytes).
  */
 internal class HeaderProbe(
     val unitsEnd: (start: Int, length: Int) -> Int?,
     val vouches: (version: Int, start: Int, end: Int, crc: String?) -> Boolean,
+    val bomUnits: Int = 1,
 )
 
 internal fun stringProbe(source: String) = HeaderProbe(
@@ -104,59 +108,94 @@ internal fun jsonHasSchema(json: String, schema: String): Boolean = try {
     false
 }
 
+/** Length of a byte order mark that starts at [at] (0 when there is none). */
+private fun bomLength(source: CharSequence, at: Int, bomUnits: Int): Int = when {
+    bomUnits == 1 -> if (at < source.length && source[at] == '\uFEFF') 1 else 0
+    at + 2 < source.length && source[at] == '\u00EF' && source[at + 1] == '\u00BB' && source[at + 2] == '\u00BF' -> 3
+    else -> 0
+}
+
 /**
- * Index of the `<!--` that opens the last real header of [version] (1 or 2), or -1. Real means the shape the writers
- * emit: a header at a line start, then `chars` units of a JSON object, then only whitespace. A payload cut short
- * still counts, so a damaged note is not shown as text. Prose that names the token, or a header line typed into the
+ * Only ASCII whitespace and a byte order mark count as blank after a header or a payload (the same rule as the
+ * desktop `blankFrom`; `isWhitespace` and the JS `\s` differ on a few characters). Stops at the first other character.
+ */
+private fun blankFrom(source: CharSequence, from: Int, bomUnits: Int): Boolean {
+    var index = from
+    while (index < source.length) {
+        val c = source[index]
+        if (c == ' ' || c in '\t'..'\r') {
+            index++
+            continue
+        }
+        val bom = bomLength(source, index, bomUnits)
+        if (bom == 0) return false
+        index += bom
+    }
+    return true
+}
+
+private fun oneLineFrom(source: CharSequence, from: Int, bomUnits: Int): Boolean {
+    var index = from
+    while (index < source.length && source[index] != '\n') index++
+    return blankFrom(source, index, bomUnits)
+}
+
+/** A header starts a line; a byte order mark in front of the file does not hide the first line. */
+private fun startsLine(source: CharSequence, at: Int, bomUnits: Int): Boolean =
+    at == 0 || source[at - 1] == '\n' || (at == bomUnits && bomLength(source, 0, bomUnits) == bomUnits)
+
+/**
+ * Whether the line-start opener at [at] (already known to be `<!-- fanotes-famd:vN`) belongs to a payload: a complete
+ * one, one cut short, or a DAMAGED header. A damaged header is not text: reading it must fail (or hide it) so a save
+ * never writes the payload into the note body. A header that is not valid is still damaged when the next line starts
+ * the payload JSON, when a v2 line names `crc=`/`chars=` (only a writer or its damage does), or when nothing but
+ * whitespace follows it. Anything else is text the user typed. Same rule as the desktop `openerBelongsToPayload`.
+ */
+private fun openerBelongsToPayload(source: CharSequence, at: Int, version: Int, probe: HeaderProbe): Boolean {
+    val limit = minOf(source.length, at + HEADER_LINE_MAX)
+    val matcher = HEADER_LINES[version - 1].matcher(source).region(at, limit)
+    if (matcher.lookingAt()) {
+        val length = matcher.group(1).toLongOrNull()
+        val jsonStart = matcher.end()
+        if (length != null && length >= 2 && length <= Int.MAX_VALUE && jsonStart < source.length && source[jsonStart] == '{') {
+            val end = probe.unitsEnd(jsonStart, length.toInt())
+            if (end == null || blankFrom(source, end, probe.bomUnits)) return true
+            // Text after the payload: appended by an outside tool (the payload still checks out), or the payload is
+            // damaged. The payload is one line, so a header followed by one line is damage, not prose.
+            if (oneLineFrom(source, jsonStart, probe.bomUnits)) return true
+            if (probe.vouches(version, jsonStart, end, if (version == 2) matcher.group(2) else null)) return true
+        }
+    }
+    var lineEnd = at
+    while (lineEnd < limit && source[lineEnd] != '\n') lineEnd++
+    val line = source.subSequence(at, lineEnd).toString()
+    val named = version == 2 && (line.contains("crc=") || line.contains("chars="))
+    if (lineEnd == limit) {
+        // No line end within the window: the file ends inside the header line, or the line is not one.
+        return limit == source.length || named
+    }
+    if (named) return true
+    val next = lineEnd + 1
+    return source.regionMatches(next, SCHEMA_LINE, 0, SCHEMA_LINE.length) || blankFrom(source, next, probe.bomUnits)
+}
+
+/**
+ * Index of the `<!--` that opens the trailing header of [version] (1 or 2), or -1: the last line-start opener that
+ * belongs to a payload (see [openerBelongsToPayload]). Prose that names the token, or a header line typed into the
  * note, is user text. The payload JSON never holds a raw newline, so a header inside a text box is not one either.
  */
 internal fun lastRealHeader(source: CharSequence, version: Int, probe: HeaderProbe): Int {
     val opener = HEADER_OPENERS[version - 1]
-    val line = HEADER_LINES[version - 1]
     var at = source.lastIndexOf("<!--")
     while (at >= 0) {
-        if (at == 0 || source[at - 1] == '\n') {
+        if (startsLine(source, at, probe.bomUnits)) {
             val limit = minOf(source.length, at + HEADER_LINE_MAX)
-            if (opener.matcher(source).region(at, limit).lookingAt()) {
-                val matcher = line.matcher(source).region(at, limit)
-                val real = if (matcher.lookingAt()) {
-                    val length = matcher.group(1).toLongOrNull()
-                    val jsonStart = matcher.end()
-                    if (length == null || length < 2 || length > Int.MAX_VALUE || jsonStart >= source.length || source[jsonStart] != '{') {
-                        false
-                    } else {
-                        val end = probe.unitsEnd(jsonStart, length.toInt())
-                        when {
-                            end == null -> true
-                            blankFrom(source, end) -> source[end - 1] == '}'
-                            // Text after the payload: appended by an outside tool (the payload still checks out), or the
-                            // payload is damaged. The payload is one line, so a header followed by one line is damage.
-                            oneLineFrom(source, jsonStart) -> true
-                            else -> probe.vouches(version, jsonStart, end, if (version == 2) matcher.group(2) else null)
-                        }
-                    }
-                } else {
-                    // The file ends inside the header line.
-                    limit == source.length && (at until limit).none { source[it] == '\n' }
-                }
-                if (real) return at
-            }
+            if (opener.matcher(source).region(at, limit).lookingAt() && openerBelongsToPayload(source, at, version, probe)) return at
         }
         if (at == 0) break
         at = source.lastIndexOf("<!--", at - 1)
     }
     return -1
-}
-
-private fun oneLineFrom(source: CharSequence, from: Int): Boolean {
-    var index = from
-    while (index < source.length && source[index] != '\n') index++
-    return blankFrom(source, index)
-}
-
-private fun blankFrom(source: CharSequence, from: Int): Boolean {
-    for (index in from until source.length) if (!source[index].isWhitespace()) return false
-    return true
 }
 
 /** The last `<!-- fanotes-famd:vN` opener that does not start its line (a damaged header), as the token index. */
