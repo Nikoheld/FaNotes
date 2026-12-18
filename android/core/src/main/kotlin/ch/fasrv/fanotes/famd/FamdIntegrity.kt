@@ -35,7 +35,7 @@ enum class FamdIntegrity {
 }
 
 private val V2_TOKEN = "fanotes-famd:v2".encodeToByteArray()
-private val V1_TOKEN = "fanotes-famd:v1".encodeToByteArray()
+
 private val COMMENT_OPEN = "<!--".encodeToByteArray()
 
 /**
@@ -45,15 +45,22 @@ private val COMMENT_OPEN = "<!--".encodeToByteArray()
  * a note too large to parse is uploaded.
  */
 fun famdIntegrity(bytes: ByteArray): FamdIntegrity {
-    val v2 = lastIndexOfBytes(bytes, V2_TOKEN)
-    val v1 = lastIndexOfBytes(bytes, V1_TOKEN)
+    val view = Latin1(bytes)
+    val (v1, v2) = markerRank(view, byteProbe(bytes))
     if (v2 < 0 && v1 < 0) return FamdIntegrity.NO_PAYLOAD
-    return if (v2 > v1) checkV2(bytes, v2) else checkV1(bytes)
+    if (v2 > v1) {
+        // A real header starts at [v2]; a damaged mid-line opener is found from its token.
+        val start = if (lastRealHeader(view, 2, byteProbe(bytes)) == v2) v2 else lastIndexOfBytes(bytes, COMMENT_OPEN, v2)
+        return if (start < 0) FamdIntegrity.CORRUPT else checkV2(bytes, start)
+    }
+    // A v1 payload is only ever read from a real header; a damaged opener elsewhere is a cut-off header.
+    return if (lastRealHeader(view, 1, byteProbe(bytes)) == v1) checkV1(bytes, v1) else FamdIntegrity.CORRUPT
 }
 
-private fun checkV2(bytes: ByteArray, tokenAt: Int): FamdIntegrity {
-    val start = lastIndexOfBytes(bytes, COMMENT_OPEN, tokenAt) .takeIf { it >= 0 } ?: return FamdIntegrity.CORRUPT
+private fun checkV2(bytes: ByteArray, start: Int): FamdIntegrity {
     // `<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n`, read from [start].
+    // A mangled opener (`<!- fanotes-famd:v2 ...`) is a damaged header, not a shorter comment start.
+    if (!matchesAt(bytes, start, COMMENT_OPEN)) return FamdIntegrity.CORRUPT
     var index = start + COMMENT_OPEN.size
     index = skipSpace(bytes, index)
     if (!matchesAt(bytes, index, V2_TOKEN)) return FamdIntegrity.CORRUPT
@@ -81,8 +88,11 @@ private fun checkV2(bytes: ByteArray, tokenAt: Int): FamdIntegrity {
     val expected = crcText.toLongOrNull(16) ?: return FamdIntegrity.CORRUPT
     if (!crcText.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return FamdIntegrity.CORRUPT
     index = skipSpace(bytes, index + 8)
-    if (!matchesAt(bytes, index, "-->\n".encodeToByteArray())) return FamdIntegrity.CORRUPT
-    index += 4
+    if (!matchesAt(bytes, index, "-->".encodeToByteArray())) return FamdIntegrity.CORRUPT
+    index += 3
+    if (index < bytes.size && bytes[index] == '\r'.code.toByte()) index++
+    if (!matchesAt(bytes, index, "\n".encodeToByteArray())) return FamdIntegrity.CORRUPT
+    index++
     if (length < 2 || length > MAX_FAMD_PAYLOAD_CHARS) return FamdIntegrity.CORRUPT
     val end = utf16End(bytes, index, length.toInt()) ?: return FamdIntegrity.CORRUPT
     val crc = CRC32()
@@ -92,18 +102,18 @@ private fun checkV2(bytes: ByteArray, tokenAt: Int): FamdIntegrity {
     return FamdIntegrity.INTACT
 }
 
-private val V1_HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n""")
+private val V1_HEADER = Regex("""<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n""")
 
-private fun checkV1(bytes: ByteArray): FamdIntegrity {
-    // The header is ASCII; only its neighbourhood is decoded, never the payload.
-    val tokenAt = lastIndexOfBytes(bytes, V1_TOKEN)
-    val from = maxOf(0, tokenAt - 64)
-    val to = minOf(bytes.size, tokenAt + 64)
+private fun checkV1(bytes: ByteArray, headerAt: Int): FamdIntegrity {
+    // The header is ASCII; only its line is decoded, never the payload. [headerAt] is a real header or the opener of a
+    // damaged one.
+    val from = headerAt.coerceAtLeast(0)
+    val to = minOf(bytes.size, from + 1024)
     val window = String(bytes, from, to - from, Charsets.ISO_8859_1)
-    val match = V1_HEADER.findAll(window).lastOrNull() ?: return FamdIntegrity.CORRUPT
-    val length = match.groupValues[1].toLongOrNull() ?: return FamdIntegrity.CORRUPT
+    val match = V1_HEADER.toPattern().matcher(window).also { if (!it.lookingAt()) return FamdIntegrity.CORRUPT }
+    val length = match.group(1).toLongOrNull() ?: return FamdIntegrity.CORRUPT
     if (length < 2 || length > MAX_FAMD_PAYLOAD_CHARS) return FamdIntegrity.CORRUPT
-    val start = from + match.range.last + 1
+    val start = from + match.end()
     val end = utf16End(bytes, start, length.toInt()) ?: return FamdIntegrity.CORRUPT
     if (bytes[start] != '{'.code.toByte() || bytes[end - 1] != '}'.code.toByte()) return FamdIntegrity.CORRUPT
     return FamdIntegrity.INTACT

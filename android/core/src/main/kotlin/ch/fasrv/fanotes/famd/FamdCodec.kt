@@ -20,7 +20,7 @@ import ch.fasrv.fanotes.json.stringify
 const val FAMD_SCHEMA = "fanotes-famd-v1"
 const val FAMD_EXTENSION = ".famd"
 private val PAPER_STYLES = setOf("blank", "dots", "squares", "grid", "lines", "millimeter")
-private val HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n""")
+private val HEADER = Regex("""<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n""")
 private val WORKSHEET_MARKER = Regex("""<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private val INK_MARKER = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private const val MAX_JSON_CHARS = MAX_FAMD_PAYLOAD_CHARS
@@ -71,10 +71,9 @@ fun safeWorksheetSource(id: String, relative: String?): String? {
 /** Removes one worksheet marker and collapses the blank lines it left behind. */
 fun detachWorksheet(content: String, id: String): String {
     if (!WORKSHEET_ID.matches(id)) return content
+    // Only the marker goes: blank lines elsewhere stay as written (the desktop `detachWorksheet` does the same).
     return Regex("""(?:\r?\n)*<!--\s*fanotes-worksheet:$id\s*-->\s*""")
-        .replace(content, "\n")
-        .replace(Regex("""\n{3,}"""), "\n\n")
-        .replace(Regex("""^\n+"""), "")
+        .replace(content) { if (it.range.first == 0) "" else "\n" }
 }
 
 /**
@@ -127,17 +126,15 @@ fun attachNoteInk(content: String, id: String): String {
 fun stripFamdPayload(source: String): String {
     if (source.isEmpty()) return ""
     var text = source
-    val match = HEADER.findAll(text).lastOrNull()
-    var cut = match?.range?.first ?: -1
-    val v2Cut = v2CutIndex(text)
-    if (v2Cut >= 0 && v2Cut > cut) cut = v2Cut
+    val cut = if (text.contains("fanotes-famd:")) payloadCutIndexAny(text) else -1
     if (cut >= 0) text = text.substring(0, cut)
     return finishFamdStrip(text)
 }
 
 /** The note text in front of a payload cut ([text] ends where the payload header began). */
 internal fun finishFamdStrip(cutText: String): String {
-    val text = cutText.trimEnd()
+    // A byte order mark counts as trailing whitespace here, as it does for the desktop `\s`.
+    val text = cutText.trimEnd { it.isWhitespace() || it == '\uFEFF' }
     if (isFamdSidecarJson(text)) return ""
     // The legacy sidecar is the last JSON object that starts a line. Earlier lines of the prose may start with `{` too,
     // so the candidates are tried from the end (at most 64), as the desktop `stripFamdPayload` does. Each try parses
@@ -171,10 +168,14 @@ fun parseFamd(
     val markdown = stripFamdPayload(source)
     if (source.isEmpty()) return FamdDocument("", null)
     if (isActiveV2(source)) return FamdDocument(markdown, readV2Payload(source, unpackPoints, limits))
-    val match = HEADER.findAll(source).lastOrNull() ?: return FamdDocument(markdown, null)
-    val length = match.groupValues[1].toIntOrNull() ?: return FamdDocument(markdown, null)
+    // The header strip cuts at: one rule for where the payload starts.
+    val headerAt = lastRealHeader(source, 1, stringProbe(source))
+    if (headerAt < 0) return FamdDocument(markdown, null)
+    val match = HEADER.toPattern().matcher(source).region(headerAt, minOf(source.length, headerAt + 1024))
+    if (!match.lookingAt()) return FamdDocument(markdown, null)
+    val length = match.group(1).toIntOrNull() ?: return FamdDocument(markdown, null)
     if (length < 2 || length > MAX_JSON_CHARS) return FamdDocument(markdown, null)
-    val start = match.range.last + 1
+    val start = match.end()
     if (start + length > source.length) return FamdDocument(markdown, null)
     val json = source.substring(start, start + length)
     if (json.length != length) return FamdDocument(markdown, null)

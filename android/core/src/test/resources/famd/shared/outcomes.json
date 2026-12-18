@@ -1,0 +1,111 @@
+{
+  "about": "Shared by the desktop (famd-format.test.cjs) and Android (FamdSharedOutcomesTest) suites. damaged: the payload is unreadable and the note text is `markdown` (the payload never leaks into the body); payload: the payload reads and the note text is `markdown`.",
+  "files": {
+    "damaged-v2-crc-garbage.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-chars-garbage.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-chars-missing.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-header-zero-filled.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-chars-one.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-header-trailing-space.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-cut-after-header.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-last-brace.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-chars-garbage.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-chars-missing.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-header-zero-filled.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-chars-one.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-header-trailing-space.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-cut-after-header.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-last-brace.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "bom-v2-empty-body.famd": {
+      "outcome": "payload",
+      "markdown": "",
+      "worksheets": [
+        "w1"
+      ]
+    },
+    "bom-v1-empty-body.famd": {
+      "outcome": "payload",
+      "markdown": "",
+      "worksheets": [
+        "w1"
+      ]
+    },
+    "bom-trailing-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "bom-trailing-v1.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v1.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "appended-damaged-line-v2-after-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "midline-header-v2.famd": {
+      "outcome": "payload",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v2-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    },
+    "damaged-v1-mangled-opener.famd": {
+      "outcome": "damaged",
+      "markdown": "# Arbeitsblatt\n\nText der Notiz."
+    }
+  }
+}

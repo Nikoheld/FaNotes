@@ -296,7 +296,10 @@ fun fanoteIdentityBytes(bytes: ByteArray): ByteArray? = try {
     null
 }
 
-// A real header starts a line with the comment opener. Prose that only names the marker is not a damaged document.
-private val FAMD_HEADER_START = Regex("""(?:^|\n)<!--\s*fanotes-famd:v[12]\b""")
-
-internal fun hasFamdHeaderStart(text: String): Boolean = FAMD_HEADER_START.containsMatchIn(text)
+// A real header starts a line with the comment opener and is followed by its payload. Prose that only names the marker,
+// or a header line typed into the note, is user text and not a damaged document.
+internal fun hasFamdHeaderStart(text: String): Boolean {
+    if (!text.contains("fanotes-famd:")) return false
+    val probe = stringProbe(text)
+    return lastRealHeader(text, 1, probe) >= 0 || lastRealHeader(text, 2, probe) >= 0
+}

@@ -116,12 +116,26 @@ fun readFamdPayloadWithoutInk(bytes: ByteArray): JsonValue.Obj? {
 /** [famdEncodingForSave] for the bytes of the file on disk. */
 fun famdEncodingForSaveBytes(existing: ByteArray?): String {
     if (existing == null || existing.isEmpty()) return "v2"
-    val v2 = lastIndexOf(existing, V2_TOKEN_BYTES)
-    val v1 = lastIndexOf(existing, V1_TOKEN_BYTES)
+    val (v1, v2) = markerRank(Latin1(existing), byteProbe(existing))
     if (v2 >= 0 && v2 > v1) return "v2"
     if (v1 >= 0) return "v1"
     return "v2"
 }
+
+/** [lastRealHeader] over raw bytes: the payload is measured in UTF-16 units of its strict UTF-8, never decoded. */
+internal fun byteProbe(bytes: ByteArray) = HeaderProbe(
+    unitsEnd = { start, length -> utf16End(bytes, start, length) },
+    vouches = { version, start, end, crc ->
+        if (version == 2) {
+            val check = CRC32()
+            check.update(bytes, start, end - start)
+            "%08x".format(check.value).equals(crc, ignoreCase = true)
+        } else {
+            jsonHasSchema(String(bytes, start, end - start, Charsets.UTF_8), FAMD_SCHEMA)
+        }
+    },
+    bomUnits = 3,
+)
 
 internal val V2_TOKEN_BYTES = "fanotes-famd:v2".encodeToByteArray()
 internal val V1_TOKEN_BYTES = "fanotes-famd:v1".encodeToByteArray()
@@ -141,15 +155,15 @@ internal fun lastIndexOf(bytes: ByteArray, token: ByteArray, before: Int = bytes
 }
 
 /** A view of bytes as ISO-8859-1 characters, so the header regexes run on the file without decoding it. */
-private class Latin1(private val bytes: ByteArray) : CharSequence {
+internal class Latin1(private val bytes: ByteArray) : CharSequence {
     override val length: Int get() = bytes.size
     override fun get(index: Int): Char = (bytes[index].toInt() and 0xFF).toChar()
     override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = String(bytes, startIndex, endIndex - startIndex, Charsets.ISO_8859_1)
     override fun toString(): String = String(bytes, Charsets.ISO_8859_1)
 }
 
-private val V2_HEADER_AT = Regex("""<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n""").toPattern()
-private val V1_HEADER_ANY = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n""").toPattern()
+private val V2_HEADER_AT = Regex("""<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\r?\n""").toPattern()
+private val V1_HEADER_AT = Regex("""<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\r?\n""").toPattern()
 
 /** Not handled here; the caller reads the file the old way. */
 private class Unsupported(message: String) : Exception(message)
@@ -175,8 +189,11 @@ private class FastFamdReader(
 
     fun read(): EditableFamd? {
         if (bytes.isEmpty()) return null
-        val v2At = lastIndexOf(bytes, V2_TOKEN_BYTES)
-        val v1At = lastIndexOf(bytes, V1_TOKEN_BYTES)
+        val view = Latin1(bytes)
+        val probe = byteProbe(bytes)
+        val v2At = lastRealHeader(view, 2, probe)
+        val v1At = lastRealHeader(view, 1, probe)
+        // No real header: prose, or a damaged header the old reader judges.
         if (v2At < 0 && v1At < 0) return null
         val cut: Int
         val jsonStart: Int
@@ -184,9 +201,8 @@ private class FastFamdReader(
         var crc: Long = -1
         if (v2At > v1At) {
             v2 = true
-            val start = lastIndexOf(bytes, "<!--".encodeToByteArray(), v2At)
-            if (start < 0) return null
-            val matcher = V2_HEADER_AT.matcher(Latin1(bytes)).region(start, minOf(bytes.size, start + 256))
+            val start = v2At
+            val matcher = V2_HEADER_AT.matcher(view).region(start, minOf(bytes.size, start + 256))
             if (!matcher.lookingAt()) return null
             length = matcher.group(1).toIntOrNull() ?: return null
             if (length < 2 || length > MAX_FAMD_PAYLOAD_CHARS) return null
@@ -195,21 +211,12 @@ private class FastFamdReader(
             cut = if (start > 0 && bytes[start - 1] == '\n'.code.toByte()) start - 1 else start
         } else {
             if (v2At >= 0) return null // Both formats in one file: the old reader decides.
-            // The last header the v1 regex finds: the last token with a valid header around it.
-            var found: java.util.regex.MatchResult? = null
-            var token = v1At
-            while (token >= 0 && found == null) {
-                val matcher = V1_HEADER_ANY.matcher(Latin1(bytes)).region(maxOf(0, token - 256), minOf(bytes.size, token + 256))
-                matcher.useAnchoringBounds(false)
-                matcher.useTransparentBounds(true)
-                while (matcher.find()) if (matcher.start() <= token && matcher.end() > token) found = matcher.toMatchResult()
-                if (found == null) token = if (token == 0) -1 else lastIndexOf(bytes, V1_TOKEN_BYTES, token - 1)
-            }
-            val match = found ?: return null
-            length = match.group(1).toIntOrNull() ?: return null
+            val matcher = V1_HEADER_AT.matcher(view).region(v1At, minOf(bytes.size, v1At + 256))
+            if (!matcher.lookingAt()) return null
+            length = matcher.group(1).toIntOrNull() ?: return null
             if (length < 2 || length > MAX_FAMD_PAYLOAD_CHARS) return null
-            jsonStart = match.end()
-            cut = match.start()
+            jsonStart = matcher.end()
+            cut = if (v1At > 0 && bytes[v1At - 1] == '\n'.code.toByte()) v1At - 1 else v1At
         }
         val end = utf16End(bytes, jsonStart, length) ?: return null
         if (v2) {
