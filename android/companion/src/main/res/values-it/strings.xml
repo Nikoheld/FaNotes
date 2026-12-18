@@ -23,7 +23,7 @@
     <string name="add_a_local_mark">Aggiungi un voto personale</string>
     <string name="add_a_mark">Aggiungi un voto</string>
     <string name="add_at_least_two_partial_tests_before_this_count">Aggiungi almeno due verifiche parziali perché conti</string>
-    <string name="add_homework_with_new_task_or_review_assignments">Registra i compiti con Nuova attività o guarda i compiti assegnati dalla scuola.</string>
+    <string name="add_homework_with_new_task_or_review_assignments">Registra i compiti con Nuova attività o guarda gli incarichi della scuola.</string>
     <string name="add_partial_test">Aggiungi verifica parziale</string>
     <string name="add_to_my_calendar">Nel mio calendario</string>
     <string name="add_to_my_tasks">Nelle mie attività</string>
@@ -57,7 +57,7 @@
     <string name="archived_hidden_from_your_list_overall_average_a">Archiviata. Nascosta dall’elenco, dalla media generale e dai punti di promozione.</string>
     <string name="archived_subjects">Materie archiviate</string>
     <string name="arrived_damaged">«%1$s» è arrivato danneggiato.</string>
-    <string name="assignments_appear_after_a_school_refresh_when_y">I compiti assegnati appaiono non appena Kanti+ li ha caricati da Schulnetz e la tua scuola li mette a disposizione.</string>
+    <string name="assignments_appear_after_a_school_refresh_when_y">Gli incarichi appaiono non appena Kanti+ li ha caricati da Schulnetz e la tua scuola li mette a disposizione.</string>
     <string name="aurora">Aurora</string>
     <string name="available_exam_dates_appear_after_your_school_is">Le date delle verifiche appaiono dopo l’aggiornamento dei dati scolastici.</string>
     <string name="average">Media</string>
@@ -79,7 +79,7 @@
     <string name="channel_exam">Verifiche</string>
     <string name="channel_grade">Voti</string>
     <string name="channel_timetable">Orario</string>
-    <string name="check_guess">Verifica risposta</string>
+    <string name="check_guess">Verifica l\'ipotesi</string>
     <string name="checksum_mismatch">Il checksum di «%1$s» non corrisponde.</string>
     <string name="choose">Scegli</string>
     <string name="choose_2_to_5_destinations_settings_stays_availa">Scegli da 2 a 5 destinazioni. Le impostazioni restano accessibili dalla barra superiore.</string>
@@ -122,7 +122,7 @@
     <string name="connection_notifications_and_this_device">Connessione, notifiche e questo dispositivo</string>
     <string name="continue_action">Continua</string>
     <string name="continue_on_this_device">Continua su questo dispositivo</string>
-    <string name="copy_assignments_into_your_own_task_list">Copia i compiti assegnati nella tua lista di attività</string>
+    <string name="copy_assignments_into_your_own_task_list">Copia gli incarichi nella tua lista di attività</string>
     <string name="could_not_open_schulnetz">Impossibile aprire Schulnetz</string>
     <string name="could_not_share">Condivisione non riuscita: %1$s</string>
     <string name="could_not_share_that_file">Impossibile condividere questo file.</string>
@@ -315,7 +315,7 @@
     <string name="library_continue">Continua a scrivere</string>
     <string name="library_folders">Cartelle</string>
     <string name="library_no_pdfs_title">Ancora nessun PDF</string>
-    <string name="library_no_pdfs_body">I PDF che importi compaiono qui.</string>
+    <string name="library_no_pdfs_body">I PDF che carichi o importi compaiono qui.</string>
     <string name="library_lesson_strip">Per la prossima lezione: %1$s</string>
     <string name="school_status_current">aggiornato</string>
     <string name="school_status_sign_in">accedi</string>
@@ -749,7 +749,7 @@
     <string name="hidden_in_schulnetz_title">Nascosto in Schulnetz</string>
     <string name="hidden_in_schulnetz_timetable">L’orario è nascosto in Schulnetz. Kanti+ mostra le ultime lezioni note. Mostralo di nuovo in Schulnetz sotto Agenda.</string>
     <string name="hidden_in_schulnetz_events">Gli appuntamenti sono nascosti in Schulnetz. Kanti+ mostra gli ultimi appuntamenti noti. Mostrali di nuovo in Schulnetz sotto Agenda.</string>
-    <string name="hidden_in_schulnetz_exams">Gli esami sono nascosti in Schulnetz. Kanti+ mostra gli esami dal piano degli esami. Mostrali di nuovo in Schulnetz sotto Agenda.</string>
+    <string name="hidden_in_schulnetz_exams">Le verifiche sono nascoste in Schulnetz. Kanti+ mostra le verifiche dal piano delle verifiche. Mostrale di nuovo in Schulnetz sotto Agenda.</string>
     <string name="to_dos">Compiti</string>
     <string name="today">Oggi</string>
     <string name="today_timetable_and_grade_display">Oggi, orario e visualizzazione dei voti</string>
@@ -2082,7 +2082,7 @@
     </plurals>
     <string name="fanote_format">Nuovo formato note (.fanote)</string>
     <string name="fanote_format_body">Ogni nota diventa un file con testo, scrittura a mano, PDF e immagini. Prima viene salvato tutto; la conversione si può annullare.</string>
-    <string name="fanote_format_off">Off: le note .fanote si possono vedere ma non modificare.</string>
+    <string name="fanote_format_off">Disattivato: le note .fanote si possono vedere ma non modificare.</string>
     <string name="fanote_format_done">Tutte le note usano il nuovo formato.</string>
     <string name="fanote_format_waiting">Il server di sincronizzazione non consente ancora la conversione.</string>
     <string name="fanote_format_blocked">In attesa di dispositivi da aggiornare o disconnettere: %1$s</string>
