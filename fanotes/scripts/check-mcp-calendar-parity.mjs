@@ -9,6 +9,8 @@ const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const model = await vite.ssrLoadModule('/src/lib/calendarModel.ts')
+const homework = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
+const cards = await vite.ssrLoadModule('/src/lib/flashcards.ts')
 await vite.close()
 const mcp = require('../electron/local-mcp-vault.cjs')
 
@@ -31,6 +33,7 @@ for (let round = 0; round < 400; round += 1) {
     exceptionDates: recurrence !== 'none' && random() < 0.3 ? [date] : [],
     ...(recurrence !== 'none' && random() < 0.4 ? { recurrenceInterval: 2 + Math.floor(random() * 4) } : {}),
     ...(recurrence === 'weekly' && random() < 0.5 ? { recurrenceDays: subset(0, 6, 1 + Math.floor(random() * 3)) } : {}),
+    ...(recurrence === 'monthly' && random() < 0.4 ? { recurrenceNthWeekdays: Array.from({ length: 1 + Math.floor(random() * 2) }, () => ({ n: pick([-2, -1, 1, 2, 3, 4, 5]), weekday: Math.floor(random() * 7) })) } : {}),
     ...(recurrence === 'monthly' && random() < 0.5 ? { recurrenceMonthDays: subset(1, 31, 1 + Math.floor(random() * 3)) } : {}),
   }
   const calendars = [{ id: 'personal', name: 'P', color: '#3d8bfd', visible: true }]
@@ -42,4 +45,23 @@ for (let round = 0; round < 400; round += 1) {
   assert.deepEqual(shape(mcp.expandOccurrences(mcpDoc, from, to)), shape(model.expandOccurrences(modelDoc, from, to)), `round ${round}: ${JSON.stringify(event)}`)
   compared += 1
 }
+// The reader keeps the nth-weekday rule (it used to drop it, so such a series fell back to the start's day).
+const nth = mcp.sanitizeCalendarDocument({ calendars: [{ id: 'personal', name: 'P' }], events: [{ id: 'n', calendarId: 'personal', title: 'Zweiter Montag', allDay: true, start: '2026-01-12', end: '2026-01-12', recurrence: 'monthly', recurrenceNthWeekdays: [{ n: 2, weekday: 1 }, { n: 9, weekday: 1 }] }] })
+assert.deepEqual(nth.events[0].recurrenceNthWeekdays, [{ n: 2, weekday: 1 }])
+const days = mcp.expandOccurrences(nth, new Date(2026, 1, 1), new Date(2026, 4, 1)).map((item) => item.key)
+assert.deepEqual(days, ['n@2026-02-09', 'n@2026-03-09', 'n@2026-04-13'])
+// A note text with "-->" must not close the managed comment early: the writers escape ">" (Android's homework writer does too).
+const arrow = 'Bus --> Schule, "x" \\ y'
+const closers = (text) => text.split('-->').length - 1
+const calendarText = model.serializeCalendarMarkdown({ version: 1, calendars: [{ id: 'personal', name: 'P', color: '#3d8bfd', visible: true }], events: [{ id: 'a', calendarId: 'personal', title: 'A --> B', allDay: true, start: '2026-01-12', end: '2026-01-12', location: 'x-->y', notes: arrow, notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [] }] })
+assert.equal(closers(calendarText), 1, 'calendar writer')
+assert.equal(model.parseCalendarMarkdown(calendarText).events[0].notes, arrow)
+const task = { id: 't', title: 'K 1 --> 2', notes: arrow, subject: 'a-->b', dueDate: null, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '', updatedAt: '' }
+const homeworkText = homework.serializeHomeworkMarkdown({ version: 1, tasks: [task] })
+assert.equal(closers(homeworkText), 1, 'homework writer')
+assert.equal(homework.parseHomeworkMarkdown(homeworkText).tasks[0].notes, arrow)
+const mcpHomework = mcp.serializeHomework({ tasks: [task] })
+assert.equal(closers(mcpHomework), 1, 'mcp homework writer')
+assert.equal(mcp.loadHomework(mcpHomework).tasks[0].notes, arrow)
+assert.equal(closers(cards.embedCards('# n\n', [{ id: 'c', front: 'a --> b', back: 'c', ease: 2.5, intervalDays: 0, due: '2026-01-01', reps: 0, lapses: 0 }])), 1, 'cards writer')
 console.log(`mcp calendar parity ok (${compared} series)`)

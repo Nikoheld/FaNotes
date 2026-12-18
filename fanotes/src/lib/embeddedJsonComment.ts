@@ -53,3 +53,10 @@ export const locateEmbeddedJsonComment = (source: string, startMarker: string): 
   }
   return null
 }
+
+/**
+ * JSON for the inside of such a block. `>` is written as `>`, so a note text with `-->` can never end the
+ * comment early for readers that look for the first closer (other FaNotes apps, Markdown renderers, comment
+ * strippers). `>` only occurs inside JSON strings, so this is the same JSON value.
+ */
+export const stringifyForComment = (value: unknown, space: number = 2): string => JSON.stringify(value, null, space).replace(/>/gu, '\\u003e')

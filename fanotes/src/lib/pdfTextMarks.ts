@@ -1,6 +1,6 @@
 /** Highlights anchored to a PDF text quote and page, stored in the note. */
 
-import { locateEmbeddedJsonComment } from './embeddedJsonComment'
+import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
 
 export const PDF_MARKS_START = '<!-- fanotes-pdf-marks-v1'
 export const PDF_MARKS_END = '-->'
@@ -88,7 +88,7 @@ export const writePdfMarks = (markdown: string, marks: readonly PdfTextMark[]) =
     })).filter((mark) => mark.quote),
   }
   if (!payload.marks.length) return seam < 0 ? without : collapseBlankLinesAt(without, seam)
-  const block = `\n${PDF_MARKS_START}\n${JSON.stringify(payload, null, 2)}\n${PDF_MARKS_END}\n`
+  const block = `\n${PDF_MARKS_START}\n${stringifyForComment(payload)}\n${PDF_MARKS_END}\n`
   return `${without.replace(/\s*$/u, '')}${block}`
 }
 

@@ -55,6 +55,17 @@ try {
   await test('Tab outside lists is not a list move', () => {
     assert.equal(tab('text|'), null)
   })
+  await test('list-looking lines inside a fenced code block are not list items (Tab keeps CodeMirror indent)', () => {
+    assert.equal(tab('```\n1. a\n2. b|\n```'), '```\n1. a\n  2. b|\n```')
+    // A fenced "item" above is not an anchor for the real item below it.
+    assert.equal(tab('- a\n```\n- x\n```\n- b|'), '- a\n```\n- x\n```\n  - b|')
+  })
+  await test('Tab and Shift+Tab renumber the numbered siblings below the moved item', () => {
+    assert.equal(tab('1. a\n2. b|\n3. c'), '1. a\n   1. b|\n2. c')
+    assert.equal(tab('1. a\n   1. x|\n2. c\n3. d', true), '1. a\n2. x|\n3. c\n4. d')
+    // A list that never counted (1. 1. 1.) stays as written.
+    assert.equal(tab('1. a\n1. b|\n1. c'), '1. a\n   1. b|\n1. c')
+  })
 
   const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
   const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'

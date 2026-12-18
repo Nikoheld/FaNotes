@@ -217,7 +217,8 @@ const serializeHomework = (document) => {
     'Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.',
     '',
     HOMEWORK_MARKER,
-    JSON.stringify(payload, null, 2),
+    // ">" is written as \u003e: a "-->" in a note text must not end the comment early.
+    JSON.stringify(payload, null, 2).replace(/>/gu, '\\u003e'),
     '-->',
     '',
   ].join('\n')
@@ -234,6 +235,18 @@ const intList = (value, min, max) => (
     ? [...new Set(value.filter((entry) => Number.isInteger(entry) && entry >= min && entry <= max))].sort((a, b) => a - b)
     : []
 )
+
+// Mirrors cleanNthWeekdays in calendarModel.ts: `{ n: 2, weekday: 1 }` is the second Monday, `{ n: -1, weekday: 5 }` the last Friday.
+const cleanNthWeekdays = (value) => {
+  if (!Array.isArray(value)) return []
+  const seen = new Map()
+  for (const item of value) {
+    if (!item || !Number.isInteger(item.n) || !Number.isInteger(item.weekday)) continue
+    if (item.n === 0 || item.n < -5 || item.n > 5 || item.weekday < 0 || item.weekday > 6) continue
+    seen.set(`${item.n}:${item.weekday}`, { n: item.n, weekday: item.weekday })
+  }
+  return [...seen.values()].sort((a, b) => a.weekday - b.weekday || a.n - b.n)
+}
 
 const sanitizeCalendarDocument = (raw) => {
   const source = raw && typeof raw === 'object' ? raw : {}
@@ -264,6 +277,7 @@ const sanitizeCalendarDocument = (raw) => {
     const interval = Number.isInteger(raw.recurrenceInterval) && raw.recurrenceInterval >= 2 && raw.recurrenceInterval <= 999 ? raw.recurrenceInterval : 0
     const weekdays = recurrence === 'weekly' ? intList(raw.recurrenceDays, 0, 6) : []
     const monthDays = recurrence === 'monthly' ? intList(raw.recurrenceMonthDays, 1, 31) : []
+    const nthWeekdays = recurrence === 'monthly' ? cleanNthWeekdays(raw.recurrenceNthWeekdays) : []
     events.push({
       id: cleanText(raw.id, 80) || crypto.randomUUID(),
       calendarId,
@@ -278,6 +292,7 @@ const sanitizeCalendarDocument = (raw) => {
       ...(recurrence !== 'none' && interval ? { recurrenceInterval: interval } : {}),
       ...(weekdays.length ? { recurrenceDays: weekdays } : {}),
       ...(monthDays.length ? { recurrenceMonthDays: monthDays } : {}),
+      ...(nthWeekdays.length ? { recurrenceNthWeekdays: nthWeekdays } : {}),
       recurrenceUntil: recurrence !== 'none' && typeof raw.recurrenceUntil === 'string' && DATE_RE.test(raw.recurrenceUntil) ? raw.recurrenceUntil : null,
       exceptionDates: recurrence === 'none' || !Array.isArray(raw.exceptionDates)
         ? []
@@ -339,6 +354,25 @@ const monthDayAt = (anchor, monthDay, months) => {
   return first
 }
 
+// Day of the month of the nth weekday (n > 0 from the start, n < 0 from the end), clamped into the month.
+const nthWeekdayDay = (year, month, entry) => {
+  const length = new Date(year, month + 1, 0).getDate()
+  if (entry.n > 0) {
+    let day = 1 + ((entry.weekday - new Date(year, month, 1).getDay() + 7) % 7) + (entry.n - 1) * 7
+    while (day > length) day -= 7
+    return day
+  }
+  let day = length - ((new Date(year, month, length).getDay() - entry.weekday + 7) % 7) + (entry.n + 1) * 7
+  while (day < 1) day += 7
+  return day
+}
+
+const nthWeekdayAt = (anchor, entry, months) => {
+  const first = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1, anchor.getHours(), anchor.getMinutes())
+  first.setDate(nthWeekdayDay(first.getFullYear(), first.getMonth(), entry))
+  return first
+}
+
 // The start sequences of one event: a plain series is one sequence, weekly weekdays and monthly month days one each.
 const seriesFor = (event, start) => {
   const interval = event.recurrenceInterval > 1 ? event.recurrenceInterval : 1
@@ -350,6 +384,18 @@ const seriesFor = (event, start) => {
       if (origin.getTime() < start.getTime()) origin = addDays(origin, 7 * interval)
       const fixed = origin
       return { origin: fixed, at: (step) => addDays(fixed, step * 7 * interval) }
+    })
+  }
+  if (event.recurrence === 'monthly' && event.recurrenceNthWeekdays?.length) {
+    return event.recurrenceNthWeekdays.map((entry) => {
+      let months = 0
+      let origin = nthWeekdayAt(start, entry, 0)
+      if (origin.getTime() < start.getTime()) {
+        months = interval
+        origin = nthWeekdayAt(start, entry, months)
+      }
+      const baseMonths = months
+      return { origin, at: (step) => nthWeekdayAt(start, entry, baseMonths + step * interval) }
     })
   }
   if (event.recurrence === 'monthly' && event.recurrenceMonthDays?.length) {
