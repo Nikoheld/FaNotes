@@ -371,6 +371,8 @@ What differs from the app, all of it outside the engine except the options named
   downloaded version takes the place of a file.
 - `isPathBusy` covers files that are still being copied: they are neither read nor replaced nor counted as missing. A
   file whose contents are not complete yet (no end of the PDF, a run of zeros) is hidden from the scan in the same way.
+- EIO on one file is not an error of the share when the marker and a new listing are fine: that path is busy for a
+  growing pause and the cycle goes on. For the engine it is present, never missing.
 - Deletes are written to the state directory before the first request goes out, so a crash does not reset the limit.
 - `windowsVolume` applies the name rules of Windows on Linux, since the share is used from Windows and macOS too.
 - It is a device of its own with the normal client header, it never claims the account's `.fanote` conversion, and it

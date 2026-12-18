@@ -6,20 +6,21 @@ import { createFolderApi } from './api.mjs'
 import { createClock } from './clock.mjs'
 import { createConverter, familyOf, isOldNote } from './converter.mjs'
 import { createDeletions } from './deletions.mjs'
-import { errorWord, FolderTrouble, isShareError } from './errors.mjs'
+import { errorWord, FolderTrouble, isFileFault, isShareError, shareTrouble, stateTrouble } from './errors.mjs'
 import { createGuard, createLatch } from './guard.mjs'
 import { createFolderHost, createStateView } from './host.mjs'
 import { createFolderIo } from './io.mjs'
 import { createReadiness } from './readiness.mjs'
 import { createIgnore, createTracker } from './scan.mjs'
 import { sharedRoots } from './shares.mjs'
-import { readJson, takeRequests, writeJson } from './state-dir.mjs'
+import { probeState, readJson, takeRequests, writeJson } from './state-dir.mjs'
 import { createTrash, emptyKept } from './trash.mjs'
 
 /** How long a copied-in old note is kept back from the sync while it cannot be converted yet. */
 const CONVERT_WAIT_MS = 10 * 60_000
 const STOP_MS = 6_000
-const DAY_MS = 24 * 60 * 60_000
+const HOUR_MS = 60 * 60_000
+const DAY_MS = 24 * HOUR_MS
 const FULL = /^Der Speicher des Kontos ist voll|^Der Server ist vorübergehend voll/u
 
 /** The engine's reasons name files; the status only says what kind of problem it is. */
@@ -32,15 +33,17 @@ const failureKind = (reason) => {
   if (/server|fassung/iu.test(reason)) return 'refused'
   return 'other'
 }
+/** Names kept for `status --names`; the status itself only counts. */
+const MAX_NAMES = 500
 const tally = (words) => words.reduce((sum, word) => ({ ...sum, [word]: (sum[word] ?? 0) + 1 }), {})
 
 /**
  * One folder in two-way sync: looks at the folder, lets the engine run a cycle when something changed or the account
  * has to be asked, and stays out of the way while the folder, the server or the sign-in is not right.
  * `importer`, `importerSettleMs`, `fetchImpl`, `readMounts`, `folderIo`, `guard`,
- * `longWaitMs` and `wallClock` are for the checks. `isOwner` answers whether this process still holds the lock.
+ * `longWaitMs`, `pdfWaitMs` and `wallClock` are for the checks. `isOwner` answers whether this process still holds the lock.
  */
-export const createService = ({ config, anchor, appVersion, safeStorage, log = () => undefined, importer, fetchImpl, importerSettleMs, readMounts, folderIo, guard: givenGuard, longWaitMs, wallClock = () => Date.now(), isOwner = () => true }) => {
+export const createService = ({ config, anchor, appVersion, safeStorage, log = () => undefined, importer, fetchImpl, importerSettleMs, readMounts, folderIo, guard: givenGuard, longWaitMs, pdfWaitMs, wallClock = () => Date.now(), isOwner = () => true }) => {
   const counters = { lookMs: 0, files: 0, uploads: 0, uploadedBytes: 0, downloads: 0, downloadedBytes: 0, deletes: 0, written: 0, removed: 0, converted: 0 }
   const io = folderIo ?? createFolderIo()
   const guard = createLatch(givenGuard ?? createGuard({ config, anchor, io, ...(readMounts ? { readMounts } : {}) }))
@@ -48,10 +51,11 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   const ignore = createIgnore(config.ignore)
   const tracker = createTracker({ settleMs: config.settleSeconds * 1000, tracked: state.tracked })
   const trash = createTrash({ folder: config.folder, io, days: config.trashDays, now: wallClock })
-  const readiness = createReadiness({ folder: config.folder, io, settleMs: config.settleSeconds * 1000, ...(longWaitMs === undefined ? {} : { longWaitMs }) })
-  const stateFiles = { readJson: (name) => readJson(config.stateDir, name), writeJson: (name, value) => writeJson(config.stateDir, name, value) }
+  const readiness = createReadiness({ folder: config.folder, io, settleMs: config.settleSeconds * 1000, ...(longWaitMs === undefined ? {} : { longWaitMs }), ...(pdfWaitMs === undefined ? {} : { pdfWaitMs }) })
+  const inState = (operation) => (...args) => { try { return operation(config.stateDir, ...args) } catch (error) { throw stateTrouble(error) } }
+  const stateFiles = { readJson: inState(readJson), writeJson: inState(writeJson) }
   const clock = createClock({ ...stateFiles, now: wallClock })
-  const { host, look, withheld, blocked, isBusy, assertGone, removeStaleTemporary } = createFolderHost({ config, guard, io, tracker, trash, ignore, readiness, safeStorage, state, counters })
+  const { host, look, withheld, blocked, spare, confirmShare, newRound, isBusy, assertGone, removeStaleTemporary } = createFolderHost({ config, guard, io, tracker, trash, ignore, readiness, safeStorage, state, counters })
   const converter = config.convert ? createConverter({
     ...(importer === undefined ? {} : { module: importer }),
     folder: config.folder, deviceName: config.deviceName, appVersion,
@@ -105,6 +109,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   let alsoSynced = false
   /** Files the account has no room for: not read again before this time, unless they change. */
   const noRoom = new Map()
+  /** Conversions that ended with EIO although the share is fine: so many in a row, and when the next one may start. */
+  const conversionRest = { tries: 0, until: 0 }
 
   engine.attach(host, {
     platform: 'linux',
@@ -119,7 +125,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     appVersion: () => appVersion,
     reviewMissing: async (missing, trackedFiles) => {
       try { return await deletions.review(missing, trackedFiles) } catch (error) {
-        throw guard.trip(isShareError(error) || typeof error?.code === 'string' ? new FolderTrouble('io-error', error.code) : error)
+        throw guard.trip(isShareError(error) || typeof error?.code === 'string' ? shareTrouble(error) : error)
       }
     },
   })
@@ -127,18 +133,22 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   // ── Status ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   let written = ''
+  let writtenNames = ''
+  let statusLost = false
   const publish = () => {
     const snapshot = engine.getState()
     const held = deletions.summary()
     const { progress } = snapshot
     const listing = tracker.listing()
-    const listed = new Set(snapshot.failed.map(({ path: relative }) => relative))
-    const problems = snapshot.failed.filter(({ path: relative }) => !readiness.kindOf(relative)).map(({ reason }) => failureKind(reason))
-    problems.push(...readiness.kinds().map((kind) => (kind === 'open' ? 'open-elsewhere' : 'incomplete')))
+    const problems = new Map()
+    const add = (relative, kind) => { if (!problems.has(relative)) problems.set(relative, kind) }
+    for (const { path: relative, kind } of readiness.list()) add(relative, kind === 'open' ? 'open-elsewhere' : kind)
+    for (const relative of listing?.unreadable ?? []) add(relative, 'unreadable')
+    for (const { path: relative, reason } of snapshot.failed) add(relative, failureKind(reason))
     if (listing) {
-      for (const relative of listing.files.keys()) if (!listed.has(relative) && !isLocal(relative) && hasBadName(relative)) problems.push('name')
-      for (let index = 0; index < listing.unsupported; index += 1) problems.push('name')
-      for (let index = 0; index < listing.links.size + [...blocked].filter((relative) => !tracker.underLink(relative)).length; index += 1) problems.push('link')
+      for (const relative of listing.files.keys()) if (!isLocal(relative) && hasBadName(relative)) add(relative, 'name')
+      for (const relative of listing.unsupported) add(relative, 'name')
+      for (const relative of [...listing.links, ...[...blocked].filter((relative) => !tracker.underLink(relative))]) add(relative, 'link')
     }
     const value = {
       // A first sync can take hours; `ok` is only said when a round is through.
@@ -153,17 +163,25 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       stillBeingWritten: tracker.unsettled().length,
       waitingForConversion: [...withheld.values()].filter((why) => why === 'convert').length,
       heldDeletions: { count: held.held, since: held.heldSince, token: held.token },
-      notSynced: tally(problems),
+      notSynced: tally([...problems.values()]),
       waitingChangesFromOtherDevices: snapshot.heldRemote,
       conflictCopies: snapshot.openConflicts,
       progress: progress ? { phase: progress.phase, done: progress.done, total: progress.total } : null,
       serverPauseUntil: server.pause() ? new Date(server.pause().until).toISOString() : null,
       sinceStart: { ...counters },
     }
+    const names = [...problems].slice(0, MAX_NAMES).map(([name, kind]) => ({ kind, name }))
+    const namesText = JSON.stringify(names)
+    if (namesText !== writtenNames) {
+      writtenNames = namesText
+      // In a private file of its own: status.json and the log hold no names.
+      try { writeJson(config.stateDir, 'not-synced.json', names) } catch { writtenNames = '' }
+    }
     const text = JSON.stringify(value)
     if (text === written) return
     written = text
-    try { writeJson(config.stateDir, 'status.json', { updatedAt: new Date().toISOString(), ...value }) } catch (error) { log('error', 'status-not-written', { kind: errorWord(error) }) }
+    try { writeJson(config.stateDir, 'status.json', { updatedAt: new Date().toISOString(), ...value }) } catch (error) { written = ''; if (!statusLost) log('error', 'status-not-written', { kind: errorWord(error) }); statusLost = true; return }
+    statusLost = false
   }
   const setState = (next, reason = null) => {
     if (status.state !== next || status.reason !== reason) {
@@ -256,11 +274,15 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     for (const entry of found) {
       let note = oldNotes.get(entry.path)
       if (!note || note.size !== entry.size || note.mtimeMs !== entry.mtimeMs) oldNotes.set(entry.path, note = { since: now, size: entry.size, mtimeMs: entry.mtimeMs, done: false })
+      // A damaged PDF syncs as it is.
+      if (readiness.isDamaged(entry.path)) note.done = true
       if (note.done || now - note.since > CONVERT_WAIT_MS) continue
       if (withheld.has(entry.path)) { note.since = now; continue }
       if (!(entry.path in tracked)) withheld.set(entry.path, 'convert')
       converting = true
-      if (converted === true && tracker.isSettled(entry) && !stopping && await readiness.vet(entry)) due = true
+      if (converted === true && tracker.isSettled(entry) && !stopping) {
+        try { if (await readiness.vet(entry)) due = performance.now() >= conversionRest.until } catch (error) { await spare(entry.path, error) }
+      }
       if (readiness.kindOf(entry.path)) withheld.set(entry.path, 'not-ready')
     }
     if (!converting) alsoSynced = false
@@ -294,16 +316,26 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     try {
       result = await converter.run({ exclude: [...exclude, ...localFolders, ...skipped, ...unchecked, ...missing], maxArchiveBytes, onRemoved, stopped: () => stopping })
     } catch (error) {
-      if (error instanceof FolderTrouble) throw guard.trip(error)
+      if (error instanceof FolderTrouble) {
+        // EIO, on one note it seems: which one, the next full reads tell. The originals are where they were.
+        try { await confirmShare('conversion', error) } catch (worse) { throw guard.trip(worse) }
+        readiness.forgetVetted()
+        conversionRest.tries += 1
+        conversionRest.until = performance.now() + Math.min(HOUR_MS, config.settleSeconds * 1000 * 2 ** conversionRest.tries)
+      }
       // No free space, a copy that did not compare equal: the originals are where they were, and it is tried again.
       if (!stopping) log('warn', 'conversion-failed', { kind: errorWord(error) })
       return
     }
+    conversionRest.tries = 0
     counters.converted += result.converted
     if (result.converted || result.waiting) log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
     if (result.waiting) return
     for (const [relative, note] of oldNotes) {
       const left = result.left.get(familyOf(relative))
+      // The importer could not read what could be read before: tried again after a pause, like any such file.
+      if (left?.reason === 'unreadable' && !readiness.kindOf(relative)) readiness.unreadable(relative, tracker.entry(relative))
+      if (readiness.kindOf(relative)) continue
       // Cannot be converted (damaged, shared, too large): it syncs as it is. Passing reasons are tried again.
       if ((!left || !left.passing) && tracker.isSettled(tracker.entry(relative) ?? { path: relative })) note.done = true
     }
@@ -323,14 +355,18 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   /** Looks, and syncs when there is a reason to. Returns how long to rest, in milliseconds. */
   const turn = async (force = false) => {
     const poll = config.pollSeconds * 1000
-    clock.tick()
-    if (engine.getState().status === 'signed-out') {
+    const { status: engineState, account } = engine.getState()
+    if (engineState === 'signed-out' || (engineState === 'error' && !account)) {
       // Signed in again by the `login` command in another process?
       if (!fs.existsSync(path.join(config.stateDir, 'sync', 'account.secret'))) { settle(engine.getState()); return Math.min(poll, 10_000) }
       await engine.start()
       if (!engine.getState().account) { settle(engine.getState()); return poll }
     }
     try {
+      newRound()
+      // What cannot be recorded is not done: after such trouble the first step is to see whether there is room again.
+      if (guard.trouble()?.kind.startsWith('state-')) inState(probeState)(state.bytes() + 64 * 1024)
+      clock.tick()
       await look()
       deletions.looked()
       await removeStaleTemporary()
@@ -364,9 +400,13 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     return Math.max(soon ? Math.min(poll, config.settleSeconds * 1000 + 50) : poll, counters.lookMs * 5)
   }
 
+  let requestsLost = false
   const answerRequests = () => {
     let requests = []
-    try { requests = takeRequests(config.stateDir) } catch (error) { log('error', 'requests-not-read', { kind: errorWord(error) }) }
+    try { requests = takeRequests(config.stateDir); requestsLost = false } catch (error) {
+      if (!requestsLost) log('error', 'requests-not-read', { kind: errorWord(error) })
+      requestsLost = true
+    }
     for (const request of requests) {
       log('info', 'request', { kind: request.kind })
       if (request.kind === 'confirm-deletions') {

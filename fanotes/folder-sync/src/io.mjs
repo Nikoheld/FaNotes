@@ -1,5 +1,5 @@
 import fsp from 'node:fs/promises'
-import { FolderTrouble, isShareError } from './errors.mjs'
+import { FolderTrouble, isShareError, shareTrouble } from './errors.mjs'
 
 const CALL_MS = 30_000
 
@@ -25,7 +25,7 @@ export const createFolderIo = ({ callMs = CALL_MS } = {}) => {
     try {
       return await Promise.race([work, deadline])
     } catch (error) {
-      if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+      if (isShareError(error)) throw shareTrouble(error)
       throw error
     } finally {
       clearTimeout(timer)

@@ -168,7 +168,7 @@ export const signIn = async (folder, stateDir, username) => {
  * The service on a folder of its own. `mounted` plays the mount table. `restart()` is a new process on the same folder
  * and state. Its `turns(n)` are looks far enough apart for a file to count as settled.
  */
-export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null, folder: givenFolder = null, adopt = false, longWaitMs = 100 } = {}) => {
+export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null, folder: givenFolder = null, adopt = false, longWaitMs = 100, pdfWaitMs } = {}) => {
   const root = path.join(scratch, `nas-${counter += 1}`)
   const folder = givenFolder ?? path.join(root, 'notes')
   fs.mkdirSync(folder, { recursive: true })
@@ -194,7 +194,7 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
       bench.context = context
       const service = sync.createService({
         config, anchor: sync.readAnchor(config.stateDir), appVersion: '2026.12.1', safeStorage: { isEncryptionAvailable: () => false },
-        importer, importerSettleMs: 30, readMounts, folderIo, longWaitMs, wallClock: () => Date.now() + bench.clockAhead,
+        importer, importerSettleMs: 30, readMounts, folderIo, longWaitMs, pdfWaitMs, wallClock: () => Date.now() + bench.clockAhead,
         log: (level, event, details) => logs.push(JSON.stringify({ level, event, ...details })),
         ...(['guard', 'all'].includes(unprotected) ? { guard: { check: async () => undefined } } : {}),
         fetchImpl: async (...args) => {

@@ -58,6 +58,15 @@ export const writeJson = (stateDir, name, value) => {
   try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
 }
 
+/** Fails when nothing of this size can be stored in the state directory. */
+export const probeState = (stateDir, bytes = 4096) => {
+  const target = path.join(stateDir, `probe.${process.pid}.tmp`)
+  try {
+    const handle = fs.openSync(target, 'w', 0o600)
+    try { fs.writeFileSync(handle, Buffer.alloc(bytes, 1)); fs.fsyncSync(handle) } finally { fs.closeSync(handle) }
+  } finally { fs.rmSync(target, { force: true }) }
+}
+
 export const readJson = (stateDir, name) => {
   try { return JSON.parse(fs.readFileSync(path.join(stateDir, name), 'utf8')) } catch (error) {
     if (error.code === 'ENOENT' || error instanceof SyntaxError) return null
@@ -161,7 +170,7 @@ export const takeRequests = (stateDir) => {
     }
     const value = readJson(directory, name)
     fs.rmSync(path.join(directory, name), { force: true })
-    if (value && REQUEST_KINDS.has(value.kind)) found.push({ ...value, answer: (result) => writeJson(directory, `${match[1]}.answer.json`, result) })
+    if (value && REQUEST_KINDS.has(value.kind)) found.push({ ...value, answer: (result) => { try { writeJson(directory, `${match[1]}.answer.json`, result) } catch { /* no room: the command gives up by itself */ } } })
   }
   return found
 }

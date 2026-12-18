@@ -1,7 +1,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import hostModule from '../../electron/sync.cjs'
-import { FolderTrouble, isShareError } from './errors.mjs'
+import { FolderTrouble, isFileFault, isShareError, MAX_FAULTY, shareTrouble, stateTrouble } from './errors.mjs'
 import { OPEN_ELSEWHERE } from './readiness.mjs'
 import { listFolder } from './scan.mjs'
 import { strictSecrets } from './secrets.mjs'
@@ -12,6 +12,8 @@ const MAX_REFUSED_WRITES = 20
 /** A listing this old is made again when the engine asks for one. */
 const LISTING_MS = 60_000
 
+/** Not an error code of the file system: the file is there, and only this one cannot be reached. */
+const unreadable = () => Object.assign(new Error('The file cannot be read or written (input/output error).'), { code: 'unreadable' })
 const stale = (relative) => new Error(`SYNC_STALE: ${relative} changed since it was read.`)
 
 /**
@@ -29,6 +31,8 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
 
   /** Synced files that cannot be reached because a folder above them was replaced by a link or a file. */
   const blocked = new Set()
+  /** Files that answered EIO since `newRound`. */
+  const faulty = new Set()
 
   const inner = strictSecrets(createSyncHost({
     vaultRoot: async () => config.folder,
@@ -63,18 +67,44 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
     }
   }
 
-  /** One look at the whole folder, between two looks at the marker: a share that went away during it ends it. */
-  const look = async () => {
-    tracker.forget()
-    guard.reset()
-    await guard.check()
+  const list = () => {
     const tracked = state.tracked()
     const ignored = (relative) => {
       const segments = relative.split('/')
       return ignore.file(segments.at(-1)) || segments.slice(0, -1).some((segment) => ignore.folder(segment))
     }
+    return listFolder({ folder: config.folder, io, ignore, keep: Object.keys(tracked).filter(ignored) })
+  }
+
+  /** After EIO on one file or one step: fails unless the marker and a whole new listing are fine. */
+  const confirmShare = async (name, error) => {
+    if (!isFileFault(error) || guard.trouble()) throw error
+    faulty.add(name)
+    if (faulty.size >= MAX_FAULTY) throw error
+    await guard.check()
+    await list()
+    await guard.check()
+  }
+
+  /**
+   * EIO on one file: the share is fine, so the file is left alone for a growing pause and the rest goes on. It counts
+   * as there but busy: never gone, never replaced, never converted. Throws when it is the share after all.
+   */
+  const spare = async (relative, error) => {
+    await confirmShare(relative, error)
+    readiness.unreadable(relative, tracker.entry(relative))
+    withheld.set(relative, 'not-ready')
+  }
+
+  /** One look at the whole folder, between two looks at the marker: a share that went away during it ends it. */
+  const look = async () => {
+    tracker.forget()
+    guard.reset()
+    await guard.check()
     const started = performance.now()
-    const result = await listFolder({ folder: config.folder, io, ignore, keep: Object.keys(tracked).filter(ignored) })
+    const result = await list()
+    for (const relative of result.unreadable) faulty.add(relative)
+    if (faulty.size >= MAX_FAULTY) throw guard.trip(new FolderTrouble('io-error', 'EIO'))
     await guard.check()
     tracker.record(result)
     blocked.clear()
@@ -96,7 +126,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
       entry = await io.transfer(bytes.byteLength * 2, () => inner.write(relative, bytes, mtimeMs, vault, expect))
     } catch (error) {
       if (error instanceof FolderTrouble || String(error?.message).startsWith('SYNC_STALE')) throw error
-      if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+      if (isShareError(error)) throw shareTrouble(error)
       await guard.check()
       // No error of the file system: the path leads through a link, or the name is not allowed. That says nothing about the share.
       if (typeof error?.code === 'string') refused += 1
@@ -136,7 +166,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
       let bytes
       try { bytes = await io.transfer(first.size, () => inner.read(relative, vault)) } catch (error) {
         if (OPEN_ELSEWHERE.has(error?.code)) { readiness.open(relative, known); withheld.set(relative, 'not-ready') }
-        if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+        if (isShareError(error)) throw shareTrouble(error)
         await guard.check()
         throw error
       }
@@ -162,7 +192,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
       try {
         await io.transfer(size * 2, () => inner.remove(relative, vault, expect))
       } catch (error) {
-        if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+        if (isShareError(error)) throw shareTrouble(error)
         throw error
       } finally { removing.delete(relative) }
       await guard.check()
@@ -187,7 +217,23 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
     const original = host[name]
     host[name] = async (...args) => {
       if (guard.trouble()) throw guard.trouble()
-      try { return await original(...args) } catch (error) { throw guard.trip(error) }
+      const [relative] = args
+      // `expect`: the bytes the engine wants to replace. Without them the file is new here.
+      const refusal = () => (name === 'remove' || (name === 'write' && args[4]?.sha256) ? stale(relative) : unreadable())
+      if (!['scan', 'stat'].includes(name) && readiness.isUnreadable(relative)) throw refusal()
+      try { return await original(...args) } catch (error) {
+        if (name === 'scan' || !isFileFault(error)) throw guard.trip(error)
+        try { await spare(relative, error) } catch (worse) { throw guard.trip(worse) }
+        // The engine takes a `stat` that fails for "not there". It is there, and equal to nothing.
+        if (name === 'stat') return { size: -1, mtimeMs: 0 }
+        throw refusal()
+      }
+    }
+  }
+  for (const name of ['readState', 'writeState', 'readSecrets', 'writeSecrets']) {
+    const original = host[name]
+    host[name] = async (...args) => {
+      try { return await original(...args) } catch (error) { throw guard.trip(stateTrouble(error)) }
     }
   }
 
@@ -196,15 +242,19 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
     look,
     withheld,
     blocked,
+    spare,
+    confirmShare,
+    newRound: () => faulty.clear(),
     statOf,
     isBusy: (relative) => withheld.has(relative) || tracker.underLink(relative) || tracker.listing()?.unclear.has(relative) || (tracker.entry(relative) !== null && !tracker.isSettled(tracker.entry(relative))),
     /** Fails unless the file is really not there: the last look before a delete leaves for the other devices. */
     async assertGone(relative) {
       await guard.check()
-      if (await statOf(relative)) return false
+      const spared = async (error) => { try { await spare(relative, error) } catch (worse) { throw guard.trip(worse) } return false }
+      try { if (await statOf(relative)) return false } catch (error) { return spared(error) }
       // A path through a folder that cannot be opened would look the same.
       try { await resolveInside(config.folder, relative, { allowMissing: true }) } catch (error) {
-        if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+        if (isShareError(error)) return spared(shareTrouble(error))
         // A link or a file where a folder was: the note may still exist. Not gone, and no reason to stop the rest.
         blocked.add(relative)
         return false
@@ -223,6 +273,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
 /** The engine's own state of this folder, as it was last read or written: which files are synced, with their ids and sizes. */
 export const createStateView = () => {
   let json = null
+  let bytes = 0
   let files = {}
   let ids = null
   const tracked = () => {
@@ -236,9 +287,12 @@ export const createStateView = () => {
   return {
     remember(text) {
       json = text
+      bytes = text?.length ?? 0
       if (text === null) { files = Object.create(null); ids = null }
     },
     tracked,
+    /** About the size of the state on disk. */
+    bytes: () => bytes,
     pathOf(id) {
       const now = tracked()
       ids ??= new Map(Object.entries(now).map(([relative, base]) => [base.id, relative]))

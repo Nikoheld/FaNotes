@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const PARTS = 4
@@ -30,7 +30,7 @@ if (!only && !part && !large) {
   console.log(`folder sync: ${codes.every((code) => code === 0) ? 'all checks passed' : 'FAILED'} (${Math.round((Date.now() - started) / 1000)} s)`)
   process.exit(codes.every((code) => code === 0) ? 0 : 1)
 }
-const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, ORIGIN, PASSWORD, requests, scratch, signIn, sleep, sync } = await import('./lib/folder-sync-harness.mjs')
+const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, ORIGIN, PASSWORD, requests, scratch, signIn, sleep, sync, world } = await import('./lib/folder-sync-harness.mjs')
 
 const results = { passed: 0, failed: [] }
 let position = 0
@@ -305,7 +305,7 @@ await check('input/output errors and half listings', async () => {
   const nas = await filled()
   const failing = (code, ops, ending) => ({ op, target }) => { if (ops.includes(op) && target.endsWith(ending)) throw Object.assign(new Error(`${code}: ${target}`), { code }) }
   for (const [code, op, ending, expected] of [
-    ['EIO', 'lstat', 'n4.md', 'paused:io-error'], ['EIO', 'readdir', '/notes', 'paused:io-error'], ['ENOENT', 'readdir', '/notes', 'paused:listing-incomplete'],
+    ['EIO', 'readdir', '/notes', 'paused:io-error'], ['ENOENT', 'readdir', '/notes', 'paused:listing-incomplete'],
     ['EACCES', 'readdir', '/notes', 'paused:listing-incomplete'], ['ESTALE', 'lstat', 'notes', 'paused:io-error'], ['EHOSTDOWN', 'readFile', 'marker.json', 'paused:io-error'],
   ]) {
     nas.context.fault = failing(code, [op], ending)
@@ -690,9 +690,11 @@ const stubImporter = (calls) => ({
         if (!/\.(?:md|pdf)$/u.test(name) || exclude.some((prefix) => name === prefix || name.startsWith(`${prefix}/`))) continue
         if (name.startsWith('damaged')) { result.left.push({ path: name, reason: 'damaged' }); continue }
         if (await options.isBusy(name)) { result.left.push({ path: name, reason: 'busy' }); continue }
+        let text
+        try { text = await fs.promises.readFile(path.join(root, name)) } catch { result.left.push({ path: name, reason: 'unreadable' }); continue }
         const created = '2026-12-01T08:00:00.000Z'
-        const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: path.basename(name), created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': fs.readFileSync(path.join(root, name)) } })
-        fs.writeFileSync(path.join(root, name.replace(/\.\w+$/u, '.fanote')), archive)
+        const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: path.basename(name), created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': text } })
+        await fs.promises.writeFile(path.join(root, name.replace(/\.\w+$/u, '.fanote')), archive)
         fs.rmSync(path.join(root, name))
         result.imported += 1
         result.removedPaths.push(name)
@@ -1163,6 +1165,239 @@ await check('a sign-in that cannot be sealed is not stored', async () => {
   await sync.createSyncHost({ vaultRoot: async () => stateDir, userDataDirectory: stateDir, safeStorage: { isEncryptionAvailable: () => false } }).writeSecrets('{"token":"t"}')
   await assert.rejects(host(storage).readSecrets(), /without the key/u)
   assert.match(fs.readFileSync(new URL('../folder-sync/fanotes-folder-sync.service', import.meta.url), 'utf8'), /^LimitCORE=0$/mu)
+})
+
+// ── Trouble with one file, with a PDF, with the state directory ───────────────────────────────────────────────────────
+
+const errorOf = (code) => Object.assign(new Error(`${code}: i/o error`), { code })
+/** EIO for these files, as from a damaged sector. */
+const unreadableFiles = (nas, ...names) => ({ op, target }) => { if (['open', 'readFile'].includes(op) && names.some((name) => target === nas.at(name))) throw errorOf('EIO') }
+
+await check('one file with input/output errors does not stop the rest', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 8)
+  assert.equal(await nas.turns(), 'ok')
+  await account.desktop.sync()
+  nas.write('bad.pdf', '%PDF-1.4\nbad\n%%EOF\n')
+  nas.write('good.md', '# good\n')
+  nas.write('notes/n3.md', '# edited here\n')
+  let reads = 0
+  const bad = unreadableFiles(nas, 'bad.pdf', 'notes/n1.md', 'notes/n2.md', 'notes/n3.md')
+  nas.context.fault = (call) => { if (call.op !== 'lstat' && call.target === nas.at('bad.pdf')) reads += 1; return bad(call) }
+  account.desktop.write('notes/n1.md', '# from the laptop\n')
+  await account.desktop.removeNote('notes/n2.md')
+  account.desktop.write('from-laptop.md', '# laptop\n')
+  await account.desktop.sync()
+  await until(nas, async () => (await inAccount(account)).includes('good.md') && nas.has('from-laptop.md'), 'the other files sync in both directions')
+  await nas.turns(20)
+  assert.equal(nas.state(), 'ok')
+  assert.ok(nas.statusFile().notSynced.unreadable >= 2, 'the status counts it')
+  assert.ok(reads <= 8, `${reads} reads in more than 20 looks`)
+  // Present, so nothing about it is decided: not gone, not replaced, not uploaded.
+  assert.equal(nas.read('notes/n1.md'), '# Note 1\n\nText 1\n')
+  assert.ok(nas.has('notes/n2.md') && nas.has('bad.pdf'))
+  const there = await inAccount(account)
+  assert.ok(!there.includes('bad.pdf') && there.includes('notes/n3.md'))
+  assert.equal(nas.current.counters.deletes, 0)
+  // Names only in the private list, for `status --names`.
+  const names = JSON.parse(fs.readFileSync(path.join(nas.config.stateDir, 'not-synced.json'), 'utf8'))
+  assert.ok(names.some(({ kind, name }) => kind === 'unreadable' && name === 'bad.pdf'))
+  assert.equal(fs.statSync(path.join(nas.config.stateDir, 'not-synced.json')).mode & 0o777, 0o600)
+  assert.ok(!/bad\.pdf|n1\.md/u.test(fs.readFileSync(path.join(nas.config.stateDir, 'status.json'), 'utf8') + nas.logs.join('')))
+  nas.context.fault = null
+  await world.run(nas.context, () => nas.current.syncOnce())
+  await nas.turns(3)
+  assert.equal(nas.read('notes/n1.md'), '# from the laptop\n')
+  assert.ok(!nas.has('notes/n2.md'))
+  assert.ok((await inAccount(account)).includes('bad.pdf'))
+  assert.equal(account.desktop.read('notes/n3.md'), '# edited here\n')
+  assert.deepEqual(nas.statusFile().notSynced, {})
+
+  // A file that cannot even be looked at: listed, so there.
+  nas.context.fault = ({ op, target }) => { if (op === 'lstat' && target === nas.at('notes/n4.md')) throw errorOf('EIO') }
+  nas.write('after.md', '# after\n')
+  assert.equal(await nas.turns(4), 'ok')
+  assert.ok((await inAccount(account)).includes('after.md') && account.desktop.has('notes/n4.md'))
+  assert.deepEqual(nas.statusFile().notSynced, { unreadable: 1 })
+  assert.equal(nas.statusFile().stillBeingWritten, 0)
+})
+
+await check('one file that cannot be written does not stop the rest', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 5)
+  assert.equal(await nas.turns(), 'ok')
+  await account.desktop.sync()
+  account.desktop.write('new.md', '# new\n')
+  account.desktop.write('notes/n1.md', '# n1 from the laptop\n')
+  account.desktop.write('other.md', '# other\n')
+  await account.desktop.sync()
+  nas.context.fault = ({ op, to }) => { if (op === 'rename' && [nas.at('new.md'), nas.at('notes/n1.md')].includes(to)) throw errorOf('EIO') }
+  nas.write('mine.md', '# mine\n')
+  await until(nas, async () => nas.has('other.md') && (await inAccount(account)).includes('mine.md'), 'the other files sync')
+  assert.equal(await nas.turns(3), 'ok')
+  assert.deepEqual(nas.statusFile().notSynced, { unreadable: 2 })
+  assert.ok(!nas.has('new.md'))
+  assert.equal(nas.read('notes/n1.md'), '# Note 1\n\nText 1\n')
+  assert.ok(!nas.list({ all: true }).some((name) => name.endsWith('.tmp')), 'no temporary files are left')
+  nas.context.fault = null
+  await world.run(nas.context, () => nas.current.syncOnce())
+  await nas.turns(3)
+  assert.equal(nas.read('new.md'), '# new\n')
+  assert.equal(nas.read('notes/n1.md'), '# n1 from the laptop\n')
+  assert.deepEqual(nas.statusFile().notSynced, {})
+})
+
+await check('input/output errors that are about the share still pause', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 12)
+  assert.equal(await nas.turns(), 'ok')
+  // Five different files in one round.
+  const five = [0, 1, 2, 3, 4].map((index) => `bad${index}.bin`)
+  for (const name of five) nas.write(name, `bytes of ${name}`)
+  nas.context.fault = unreadableFiles(nas, ...five)
+  const states = []
+  for (let turn = 0; turn < 3; turn += 1) states.push(await nas.turns(1))
+  assert.ok(states.includes('paused:io-error'), states.join(' '))
+  // Five bad files for ever do not stop the rest for ever.
+  nas.write('good.md', '# good\n')
+  await until(nas, async () => (await inAccount(account)).includes('good.md'), 'the good file arrives')
+  assert.equal((await inAccount(account)).length, 13)
+  nas.context.fault = null
+  await world.run(nas.context, () => nas.current.syncOnce())
+  await nas.turns(2)
+  assert.equal((await inAccount(account)).length, 18)
+  // One file, and then the marker or the listing fails as well.
+  for (const [op, at] of [['readFile', path.join('.fanotes', '.folder-sync-marker.json')], ['readdir', 'notes']]) {
+    nas.write('once.bin', `once ${op}`)
+    let hit = false
+    nas.context.fault = (call) => {
+      if (!call.write && ['open', 'readFile'].includes(call.op) && call.target === nas.at('once.bin')) { hit = true; throw errorOf('EIO') }
+      if (hit && call.op === op && call.target === path.join(nas.folder, at)) throw errorOf('EIO')
+    }
+    const { uploads } = nas.current.counters
+    for (let turn = 0; turn < 5 && !hit; turn += 1) await nas.turns(1)
+    assert.ok(hit)
+    assert.equal(nas.state(), 'paused:io-error', op)
+    assert.equal(nas.current.counters.uploads, uploads)
+    nas.context.fault = null
+    assert.equal(await nas.turns(2), 'ok')
+  }
+  assert.equal(nas.current.counters.deletes, 0)
+})
+
+await check('a note with input/output errors is not converted', async () => {
+  await convertAccount(converted)
+  const nas = await folderOf(converted, { importer: anyImporter() })
+  const at = Date.now() - 60_000
+  for (const name of ['sick.md', 'pale.md', 'well.md']) nas.write(name, `# ${name}\n`, at)
+  // The second one fails only when the importer reads it, after the service has read it twice.
+  const sick = unreadableFiles(nas, 'sick.md')
+  const pale = unreadableFiles(nas, 'pale.md')
+  nas.context.fault = (call) => { sick(call); if (!call.write) pale(call) }
+  await until(nas, async () => nas.has('well.fanote'), 'the other one is converted')
+  await nas.turns(5)
+  assert.equal(nas.state(), 'ok')
+  assert.ok(nas.has('sick.md') && nas.has('pale.md') && !nas.has('sick.fanote') && !nas.has('pale.fanote'))
+  assert.ok(!(await inAccount(converted)).some((name) => /^(?:sick|pale)/u.test(name)))
+  assert.ok(nas.statusFile().notSynced.unreadable >= 1)
+  nas.context.fault = null
+  await world.run(nas.context, () => nas.current.syncOnce())
+  await until(nas, async () => nas.has('sick.fanote') && nas.has('pale.fanote'), 'and these later')
+  // The archive cannot be written: the note stays, the rest syncs, and the importer is not started again at once.
+  nas.write('stuck.md', '# stuck\n', at)
+  let tries = 0
+  nas.context.fault = ({ op, target, to, write }) => {
+    if (op === 'open' && write && /\/\.fanotes-[^/]*\.tmp$/u.test(target) && path.dirname(target) === nas.folder) { tries += 1; throw errorOf('EIO') }
+    if (to === nas.at('stuck.fanote')) { tries += 1; throw errorOf('EIO') }
+  }
+  nas.write('beside.bin', 'beside')
+  await until(nas, async () => (await inAccount(converted)).includes('beside.bin'), 'the rest syncs')
+  await nas.turns(20)
+  assert.ok(nas.has('stuck.md') && !nas.has('stuck.fanote'))
+  assert.ok(tries <= 12, `${tries} tries`)
+})
+
+await check('PDFs with more behind their end, and damaged ones', async () => {
+  await convertAccount(converted)
+  const account = await makeAccount()
+  const nas = await folderOf(account, { pdfWaitMs: 2500 })
+  const at = Date.now() - 60_000
+  const body = `%PDF-1.4\n${'x'.repeat(3000)}\n`
+  const long = `${body}%%EOF\n${'<!-- added by a server -->\n'.repeat(4000)}`
+  nas.write('long tail.pdf', long, at)
+  nas.write('damaged.pdf', body, at)
+  nas.write('half update.pdf', `${body}%%EOF\n12 0 obj\n<< /Length 5000 >>\nstream\nabc`, at)
+  const started = Date.now()
+  await until(nas, async () => (await inAccount(account)).includes('long tail.pdf'), 'bytes behind the end mark do not matter')
+  assert.equal(account.desktop.read('long tail.pdf'), long)
+  if (Date.now() - started < 2000) assert.deepEqual(await inAccount(account), ['long tail.pdf'], 'the others wait')
+  assert.equal(nas.statusFile().notSynced.incomplete, 2)
+  await until(nas, async () => (await inAccount(account)).length === 3, 'after the long wait they go as they are')
+  assert.ok(Date.now() - started >= 2400, 'not early')
+  assert.equal(account.desktop.read('damaged.pdf'), body)
+  assert.deepEqual(nas.statusFile().notSynced, {})
+
+  // While its bytes still change, the wait starts over, even when size and times look frozen.
+  nas.write('moving.pdf', body, at)
+  freeze(nas, 'moving.pdf')
+  for (const until = Date.now() + 4000; Date.now() < until;) { nas.write('moving.pdf', `%PDF-1.4\n${String(Date.now()).padStart(3000, 'y')}\n`, at); await nas.turns(1) }
+  assert.ok(!(await inAccount(account)).includes('moving.pdf'))
+
+  // A damaged one is not converted: it goes as it is.
+  const other = await folderOf(converted, { importer: anyImporter(), pdfWaitMs: 1500 })
+  other.write('sick.pdf', body, at)
+  await until(other, async () => (await inAccount(converted)).includes('sick.pdf'), 'it arrives')
+  await other.turns(5)
+  assert.equal(other.read('sick.pdf'), body)
+  assert.ok(!other.has('sick.fanote'))
+})
+
+await check('a full disk and a state directory that cannot be written have their own words', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 5)
+  assert.equal(await nas.turns(), 'ok')
+  const { stateDir } = nas.config
+  // Full while the state is written; then full for everything.
+  nas.context.fault = ({ op, target }) => { if (op === 'writeFile' && target.startsWith(`${stateDir}/`)) throw errorOf('ENOSPC') }
+  nas.write('one.md', '# one\n')
+  assert.equal(await nas.turns(3), 'paused:state-full')
+  assert.equal(nas.statusFile().reason, 'state-full')
+  nas.context.fault = null
+  assert.equal(await nas.turns(2), 'ok')
+  assert.ok((await inAccount(account)).includes('one.md'))
+  // Rights taken away.
+  fs.chmodSync(path.join(stateDir, 'sync'), 0o500)
+  fs.chmodSync(stateDir, 0o500)
+  try {
+    nas.write('two.md', '# two\n')
+    assert.equal(await nas.turns(3), 'paused:state-not-writable')
+    const { uploads } = nas.current.counters
+    for (let index = 0; index < 4; index += 1) { nas.write(`more${index}.md`, '# more\n'); await nas.turns(1) }
+    assert.equal(nas.current.counters.uploads, uploads, 'what cannot be recorded is not done')
+    // The status file could not be written either: the command finds out by itself.
+    const file = path.join(nas.root, 'config.json')
+    fs.writeFileSync(file, JSON.stringify({ folder: nas.folder, stateDir }))
+    const command = await buildCommand()
+    const answer = await new Promise((resolve) => { execFile(process.execPath, [command, 'status', '--config', file], (_error, stdout, stderr) => resolve(stdout + stderr)) })
+    assert.match(answer, /paused - the state directory cannot be read or written/u)
+  } finally {
+    fs.chmodSync(stateDir, 0o700)
+    fs.chmodSync(path.join(stateDir, 'sync'), 0o700)
+  }
+  assert.equal(await nas.turns(3), 'ok')
+  assert.equal((await inAccount(account)).length, 11)
+  // The share itself is full.
+  account.desktop.write('big.md', '# big\n')
+  await account.desktop.sync()
+  nas.context.fault = ({ op, target }) => { if (op === 'writeFile' && target.startsWith(`${nas.folder}/`)) throw errorOf('ENOSPC') }
+  assert.equal(await nas.turns(3), 'paused:folder-full')
+  nas.context.fault = null
+  assert.equal(await nas.turns(2), 'ok')
+  assert.equal(nas.read('big.md'), '# big\n')
 })
 
 // ── The hooks in the engine and the host ──────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 import importerModule from 'fanotes-importer'
-import { FolderTrouble, isShareError } from './errors.mjs'
+import { isShareError, shareTrouble } from './errors.mjs'
 
 /** electron/fanote-import.cjs (docs/FANOTE_FORMAT.md 11.6), or null in a build without it (see build.mjs). */
 export const bundledImporter = typeof importerModule?.createImporter === 'function' ? importerModule : null
@@ -30,7 +30,7 @@ export const createConverter = ({ module = bundledImporter, folder, deviceName, 
     settleMs,
     isBusy: async (relative) => { await checkFolder(); return !mayConvert(relative) },
   })
-  const trouble = (error) => (isShareError(error) ? new FolderTrouble('io-error', error.code) : error)
+  const trouble = (error) => (isShareError(error) ? shareTrouble(error) : error)
   return {
     /** Converts until nothing is left to do. `onRemoved` gets the old files that are gone, also when the run fails later. */
     async run({ exclude, maxArchiveBytes, onRemoved, stopped }) {

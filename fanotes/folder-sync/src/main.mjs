@@ -3,11 +3,11 @@ import { SyncApi, SyncApiError } from '../../src/lib/sync/api.ts'
 import { SyncEngine } from '../../src/lib/sync/engine.ts'
 import hostModule from '../../electron/sync.cjs'
 import { DEFAULT_CONFIG_FILE, readConfig } from './config.mjs'
-import { errorWord, UserError } from './errors.mjs'
+import { errorWord, FolderTrouble, stateTrouble, UserError } from './errors.mjs'
 import { readAnchor, setUpFolder } from './guard.mjs'
 import { createSafeStorage, requireSealed, strictSecrets } from './secrets.mjs'
 import { createService } from './service.mjs'
-import { checkStateDir, isLocked, makeStateDir, readJson, sendRequest, takeLock, writeJson } from './state-dir.mjs'
+import { checkStateDir, isLocked, makeStateDir, probeState, readJson, sendRequest, takeLock, writeJson } from './state-dir.mjs'
 import { ask, requireTerminal } from './terminal.mjs'
 
 /* global __APP_VERSION__ */
@@ -20,7 +20,8 @@ Usage: fanotes-folder-sync <command> [--config <file>]
   setup                   mark the folder and create the state directory (once; --adopt takes over a marked folder)
   login                   sign in to the FaNotes account (asks in the terminal)
   run                     keep the folder in sync until stopped
-  status                  show what the service is doing (--json for programs)
+  status                  show what the service is doing (--json for programs,
+                          --names lists the files that are not synced)
   sync-now                look at the folder and the account now
   confirm-deletions       decide about many files that are missing from the folder:
                           delete them on all devices, or bring them back with --restore
@@ -29,7 +30,7 @@ Usage: fanotes-folder-sync <command> [--config <file>]
 Config file: ${DEFAULT_CONFIG_FILE} unless --config names another one.
 `
 
-const COMMANDS = { setup: ['--adopt'], login: [], run: [], status: ['--json'], 'sync-now': [], 'confirm-deletions': ['--restore'], logout: [], help: [] }
+const COMMANDS = { setup: ['--adopt'], login: [], run: [], status: ['--json', '--names'], 'sync-now': [], 'confirm-deletions': ['--restore'], logout: [], help: [] }
 
 const parseArguments = (argv) => {
   const [command = 'help', ...rest] = argv
@@ -54,6 +55,7 @@ const checkAnchor = (config) => {
   if (anchor.folder !== config.folder) throw new UserError('The config file names another folder than the one that was set up. Use a new state directory for a new folder, or run "setup --adopt" if the folder moved.')
   return anchor
 }
+const lock = async (config) => { try { return await takeLock(config.stateDir) } catch (error) { throw stateTrouble(error) } }
 const isRunning = async (config) => isLocked(config.stateDir)
 
 const setup = async (config, flags) => {
@@ -116,7 +118,7 @@ const makeService = (config, logTo, isOwner) => {
 const run = async (config) => {
   checkStateDir(config.stateDir)
   checkAnchor(config)
-  const release = await takeLock(config.stateDir)
+  const release = await lock(config)
   if (!release) throw new UserError('Another folder sync is running with this state directory.')
   process.once('exit', release)
   const service = makeService(config, log, release.held)
@@ -140,7 +142,8 @@ const EXPLAIN = {
   'folder-missing': 'the folder cannot be opened', 'not-mounted': 'the share is not mounted', 'wrong-file-system': 'the folder lies on another file system than at setup',
   'marker-missing': 'the marker of the setup is missing: this may be the wrong folder or an empty one', 'marker-mismatch': 'the marker belongs to another setup', 'folder-taken-over': 'another state directory or computer took this folder over with "setup --adopt"',
   'io-error': 'the share reports input/output errors', 'not-answering': 'the share does not answer', 'listing-incomplete': 'the folder cannot be listed completely',
-  'not-writable': 'the folder cannot be written', 'too-many-files': 'more than 100000 files', 'too-deep': 'folders nested too deeply',
+  'not-writable': 'the folder cannot be written', 'folder-full': 'the share is full',
+  'state-full': 'the disk with the state directory is full', 'state-not-writable': 'the state directory cannot be read or written', 'too-many-files': 'more than 100000 files', 'too-deep': 'folders nested too deeply',
   'session-ended': 'the sign-in expired or was ended on another device: run "login"', 'not-signed-in': 'run "login"', 'folder-of-another-account': 'the folder was synced with another account',
   'update-required': 'the server asks for a newer version of this service', 'server-busy': 'the server asked for a pause', offline: 'the server cannot be reached',
   'deletions-need-confirmation': 'many files are missing: run "confirm-deletions"', 'no-room-in-account': 'the account is full', 'server-full': 'the server has no room at the moment; uploads are tried again', 'sync-failed': 'the last round failed and is repeated',
@@ -148,13 +151,15 @@ const EXPLAIN = {
 
 const NOT_SYNCED = {
   name: 'the name is not possible on Windows, or differs only in case from another', incomplete: 'the end of the file is missing', 'open-elsewhere': 'open in another program',
-  link: 'a link, or behind one', 'no-room': 'no room in the account', 'too-large': 'too large', damaged: 'damaged', unreadable: 'cannot be read', refused: 'refused by the server',
+  link: 'a link, or behind one', 'no-room': 'no room in the account', 'too-large': 'too large', damaged: 'damaged', unreadable: 'cannot be read or written (input/output error); tried again', refused: 'refused by the server',
 }
 
 const status = async (config, flags) => {
   checkStateDir(config.stateDir)
   const running = await isRunning(config)
   const value = readJson(config.stateDir, 'status.json')
+  // The service cannot write this down by itself when the disk is full.
+  try { probeState(config.stateDir) } catch (error) { if (value) Object.assign(value, { state: 'paused', reason: stateTrouble(error).kind ?? 'state-not-writable' }) }
   if (flags.has('--json')) print(JSON.stringify({ running, ...value }, null, 2))
   else if (!value) print(running ? 'The service is starting.' : 'The service has not run yet.')
   else {
@@ -169,6 +174,8 @@ const status = async (config, flags) => {
     if (value.waitingChangesFromOtherDevices) print(`From others:   ${value.waitingChangesFromOtherDevices} changes wait for a file that is in use here`)
     if (value.conflictCopies) print(`Conflicts:     ${value.conflictCopies} notes with a conflict copy`)
     for (const [kind, count] of Object.entries(value.notSynced)) print(`Not synced:    ${count} (${NOT_SYNCED[kind] ?? kind})`)
+    // JSON strings: a name may hold characters that a terminal would act on.
+    if (flags.has('--names')) for (const { kind, name } of readJson(config.stateDir, 'not-synced.json') ?? []) print(`  ${kind}: ${JSON.stringify(name)}`)
     if (value.serverPauseUntil) print(`Server pause:  until ${value.serverPauseUntil}`)
     const { uploads, uploadedBytes, downloads, downloadedBytes, deletes, converted } = value.sinceStart
     print(`Since start:   ${uploads} uploads (${size(uploadedBytes)}), ${downloads} downloads (${size(downloadedBytes)}), ${deletes} deletes sent, ${converted} notes converted`)
@@ -178,7 +185,7 @@ const status = async (config, flags) => {
 
 /** Asks the running service, or does it here while none runs. */
 const request = async (config, kind, data = {}) => {
-  const answer = await sendRequest(config.stateDir, kind, data, { alive: () => isRunning(config) })
+  const answer = await sendRequest(config.stateDir, kind, data, { alive: () => isRunning(config) }).catch((error) => { throw stateTrouble(error) })
   if (!answer) throw new UserError('The service did not answer.')
   return answer
 }
@@ -191,7 +198,7 @@ const outcome = (result) => {
 const syncNow = async (config) => {
   checkStateDir(config.stateDir)
   checkAnchor(config)
-  const release = await takeLock(config.stateDir)
+  const release = await lock(config)
   if (!release) return outcome(await request(config, 'sync-now'))
   const service = makeService(config, () => undefined)
   const stop = () => { void service.stop() }
@@ -215,7 +222,7 @@ const confirmDeletions = async (config, flags) => {
   const answer = await ask(restore ? 'Bring them back into the folder? Type yes: ' : 'Delete them in the account and on ALL devices? Type yes: ')
   if (answer.trim().toLowerCase() !== 'yes') { print('Nothing was changed.'); return 1 }
   const data = { token: held.token, action: restore ? 'restore' : 'delete' }
-  const release = await takeLock(config.stateDir)
+  const release = await lock(config)
   let result
   if (release) {
     const service = makeService(config, () => undefined)
@@ -230,7 +237,7 @@ const confirmDeletions = async (config, flags) => {
 const logout = async (config) => {
   checkStateDir(config.stateDir)
   checkAnchor(config)
-  const release = await takeLock(config.stateDir)
+  const release = await lock(config)
   if (!release) await request(config, 'logout')
   else {
     const service = makeService(config, () => undefined)
@@ -255,7 +262,7 @@ const main = async () => {
 }
 
 const fail = (error) => {
-  process.stderr.write(error instanceof UserError ? `${error.message}\n` : `Unexpected error (${errorWord(error)}).\n`)
+  process.stderr.write(error instanceof UserError ? `${error.message}\n` : error instanceof FolderTrouble ? `Stopped: ${EXPLAIN[error.kind] ?? error.kind}.\n` : `Unexpected error (${errorWord(error)}).\n`)
   process.exit(error instanceof UserError ? 2 : 70)
 }
 process.on('uncaughtException', fail)

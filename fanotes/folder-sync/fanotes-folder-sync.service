@@ -2,8 +2,9 @@
 # the user with one of your own. See README.md.
 [Unit]
 Description=FaNotes folder sync
+# Wants, not Requires or RequiresMountsFor: an automount that unmounts the share when idle would stop the service too.
 Wants=network-online.target mnt-notes.mount
-After=network-online.target mnt-notes.mount
+After=network-online.target mnt-notes.automount mnt-notes.mount
 StartLimitIntervalSec=0
 
 [Service]
@@ -26,6 +27,7 @@ UMask=0077
 
 # Only the state directory and the synced folder can be written.
 ProtectSystem=strict
+# The folder may lie below the mount point of the share; then name the folder here and the mount point's units above.
 ReadWritePaths=/mnt/notes
 ProtectHome=yes
 PrivateTmp=yes

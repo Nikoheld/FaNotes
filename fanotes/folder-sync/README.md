@@ -24,19 +24,23 @@ node fanotes-folder-sync.mjs run       # or the example unit fanotes-folder-sync
 | `setup` | Writes a marker with a random id into `.fanotes/` of the folder and creates the state directory. `--adopt`: the folder has a marker already (new state directory, moved folder). The service that used the folder before then pauses for good. |
 | `login` | Only in a terminal. The password is never an argument or an environment variable, and is not shown or stored. |
 | `run` | Until SIGTERM or SIGINT. Log lines are JSON on standard output. |
-| `status` | Exit code 0: all is well, 1: look at the text, 3: not running. `--json` for programs. |
+| `status` | Exit code 0: all is well, 1: look at the text, 3: not running. `--json` for programs, `--names` lists the files that are not synced. |
 | `sync-now` | Through the running service, or one round without it. |
 | `confirm-deletions` | See below. `--restore` brings the files back instead. |
 | `logout` | Ends the sign-in. All files stay. |
 
-Logs and status hold counts, sizes and kinds of errors, never names or contents.
+Log lines and `status.json` hold counts, sizes and kinds of errors, never names or contents. The names for `status --names`
+are in a file of their own in the private state directory.
 
 ## What it protects against
 
 - **The share is away, empty or another one.** Before every round, and again before anything is written, uploaded or
   deleted, the folder must lie on the expected file system and hold the marker. Otherwise the service pauses, changes
   nothing and looks again. It never creates the folder or the marker itself. Never copy the marker to another folder.
-- **Errors and half listings.** An input/output error, a timeout or a folder that cannot be listed ends the round. A
+- **Errors and half listings.** A timeout or a folder that cannot be listed ends the round, and the service pauses until
+  it works again. After an input/output error on one file the marker and the whole listing are checked again: if both are
+  fine, only this file is left alone and tried again with growing pauses, up to an hour; it counts as there, so it is not
+  deleted, replaced or converted. Five such files in one round are taken for trouble with the share: pause. A
   file only counts as deleted when two looks missed it and a third one, right before the delete, finds nothing.
 - **Many deletes at once.** More than `maxDeletes` files, or more than `maxDeletePercent` of them, within ten minutes
   are not deleted anywhere until `confirm-deletions`. Everything else keeps syncing. In a small folder the percentage
@@ -47,8 +51,8 @@ Logs and status hold counts, sizes and kinds of errors, never names or contents.
   day.
 - **Files that are still being copied.** A file is left alone until its size and times were the same in two looks
   `settleSeconds` apart, and while another program has it open for itself. Since a share can show the final size and
-  times early, the contents count too: a PDF must have its end mark and a `.fanote` its directory, and a file that is
-  empty, has a long run of zeros, or is an Office file without its end goes up only after ten minutes without a change.
+  times early, the contents count too: a `.fanote` must have its directory, a PDF its end mark (one that stays without it
+  is damaged and goes up as it is after an hour without a change, but is not converted), and a file that is empty, has a long run of zeros, or is an Office file without its end goes up only after ten minutes without a change.
   Before an old note is converted, which moves the original, two full reads must also be equal. A file that is never
   complete is not read again and again; `status` counts it, and it is never changed or deleted. Temporary and system files (`~$*`, `*.part`, `*.tmp`, `.DS_Store`, `Thumbs.db`, recycle
   folders and others) stay out.
@@ -62,8 +66,16 @@ Logs and status hold counts, sizes and kinds of errors, never names or contents.
 | --- | --- |
 | `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. |
 | `link` | A link, or a folder that a link or a file has replaced. Links are never followed, and what was behind one is not deleted from the account. |
-| `incomplete` | The end of the file is missing. Copy it again, or use `sync-now` to have it looked at once more. |
+| `incomplete` | The end of the file is missing. A PDF goes up after an hour, others after ten minutes, a `.fanote` never: copy it again. |
+| `unreadable` | Input/output errors when it is read or written, or no right to read it. `sync-now` tries again at once. |
 | `open-elsewhere` | Another program has it open, or the service may not read it. |
+
+Two things to know:
+
+- A file that you delete within seconds after the service wrote it may come back once: the service cannot tell that from a
+  write that the share lost. Delete it again.
+- If the folder and the account hold different files of the same name at the first start, the account's version keeps the
+  name, and the one from the folder stays beside it as a conflict copy.
 
 This is a sync, not a backup. Keep backups of the share. After restoring an older state of the share, stop the service
 first: old contents look like new edits.
@@ -91,8 +103,18 @@ first: old contents look like new edits.
 
 ## With systemd
 
-The example unit lets the service write to its state directory and the folder only. With an automounted share, keep the
-idle timeout longer than `pollSeconds`; the looks then keep the share mounted.
+The example unit lets the service write to its state directory and the folder only. It gives the service mounts of its own,
+which follow those of the system. With an automounted share that is unmounted when idle:
+
+- The share may go away between two looks. Every look starts by opening the marker, which mounts it again.
+- Order the service after the mount, but do not use `RequiresMountsFor=` or `Requires=`: the idle unmount would stop the
+  service with it.
+- `ReadWritePaths=` can name the mount point of the share or a folder below it. With the mount point the service sees
+  every unmount and mount, but may write to the whole share. With a folder below it nothing else on the share can be
+  written, and the share stays mounted for the service while it runs, also when the system has unmounted it.
+- `exitAfterPausedMinutes` (15 in the example) is the way out if these mounts are ever stale: systemd starts the service
+  anew, with the mounts of that moment.
+- On a CIFS mount that belongs to root, `noperm` lets the service's own user read and write.
 
 To seal the sign-in with a key outside the state directory:
 

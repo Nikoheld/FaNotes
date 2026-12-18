@@ -22,6 +22,22 @@ const ONE_FILE = new Set(['ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EACCES', 'EP
 
 export const isShareError = (error) => typeof error?.code === 'string' && /^E[A-Z0-9]+$/u.test(error.code) && !ONE_FILE.has(error.code)
 
+/** The trouble an error about the share stands for. */
+export const shareTrouble = (error) => {
+  if (['ENOSPC', 'EDQUOT'].includes(error.code)) return new FolderTrouble('folder-full', error.code)
+  return new FolderTrouble(error.code === 'EROFS' ? 'not-writable' : 'io-error', error.code)
+}
+
+/** The state directory cannot be read or written: nothing could be recorded, so nothing more is done. */
+export const stateTrouble = (error) => (typeof error?.code === 'string' && /^E[A-Z0-9]+$/u.test(error.code)
+  ? new FolderTrouble(['ENOSPC', 'EDQUOT'].includes(error.code) ? 'state-full' : 'state-not-writable', error.code)
+  : error)
+
+/** EIO can come from one bad file (a damaged sector) or from the whole share; host.mjs finds out which. */
+export const isFileFault = (error) => error instanceof FolderTrouble && error.kind === 'io-error' && error.detail === 'EIO'
+/** So many different files with EIO in one round: that is the share. */
+export const MAX_FAULTY = 5
+
 /** The word for a log line: an error code or class, never a message (those hold paths). */
 export const errorWord = (error) => {
   if (error instanceof FolderTrouble) return error.kind

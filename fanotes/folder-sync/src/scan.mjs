@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { FolderTrouble } from './errors.mjs'
+import { FolderTrouble, isFileFault, MAX_FAULTY } from './errors.mjs'
 
 const INTERNAL = '.fanotes'
 /** Folders in `.fanotes/` that never sync. As SKIPPED_INTERNAL in electron/sync.cjs; not walked to save time. */
@@ -27,16 +27,18 @@ export const createIgnore = (extra = []) => {
 /**
  * Lists the folder: names, sizes and times, never contents. All or nothing: a directory that cannot be listed, for
  * whatever reason, ends the look with a FolderTrouble. A file that is listed but cannot be looked at (removed or
- * replaced at this very moment) is reported in `unclear`: present, but not settled. `keep`: synced files whose names are
+ * replaced at this very moment) is reported in `unclear`: present, but not settled; one that answers EIO is also in
+ * `unreadable`, unless there are too many. `unsupported`: names that cannot be written down. `keep`: synced files whose names are
  * on the ignore list. `links`: symbolic links, which are never followed; `skipped`: what the ignore list left out.
  */
 export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
   const files = new Map()
   const unclear = new Set()
+  const unreadable = new Set()
   const temporary = []
   const links = new Set()
   const skipped = []
-  let unsupported = 0
+  const unsupported = []
   let sawInternal = false
   const queue = [{ absolute: folder, logical: '', depth: 0 }]
   const pending = new Set()
@@ -45,7 +47,8 @@ export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
   const visitFile = async (absolute, relative) => {
     let info
     try { info = await io.lstat(absolute) } catch (error) {
-      if (error instanceof FolderTrouble) throw error
+      if (isFileFault(error) && unreadable.size + 1 < MAX_FAULTY) unreadable.add(relative)
+      else if (error instanceof FolderTrouble) throw error
       unclear.add(relative)
       return
     }
@@ -64,7 +67,7 @@ export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
       const { name } = entry
       const relative = logical ? `${logical}/${name}` : name
       // A backslash is a separator for the sync; control characters cannot be shown. Such a file stays local.
-      if (/[\\\0-\x1f]/u.test(name)) { unsupported += 1; continue }
+      if (/[\\\0-\x1f]/u.test(name)) { unsupported.push(relative); continue }
       if (entry.isSymbolicLink()) { if (!name.startsWith('.') && !ignore.file(name) && !ignore.folder(name)) links.add(relative); continue }
       if (entry.isDirectory()) {
         if (name.startsWith('.') && !(depth === 0 && name === INTERNAL)) continue
@@ -105,7 +108,7 @@ export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
     // A missing one ends up in `unclear`, never as gone.
     await visitFile(path.join(folder, ...segments), relative)
   }
-  return { files, unclear, temporary, unsupported, links, skipped }
+  return { files, unclear, unreadable, temporary, unsupported, links, skipped }
 }
 
 /**
@@ -163,7 +166,7 @@ export const createTracker = ({ settleMs, now = () => performance.now(), tracked
     isSettled,
     unsettled() {
       if (!listing) return []
-      return [...listing.unclear, ...[...listing.files.values()].filter((entry) => !isSettled(entry)).map((entry) => entry.path)]
+      return [...[...listing.unclear].filter((relative) => !listing.unreadable.has(relative)), ...[...listing.files.values()].filter((entry) => !isSettled(entry)).map((entry) => entry.path)]
     },
     /** The sync wrote this file itself: it is known, whatever the next look says about its times. */
     wrote(entry) {
