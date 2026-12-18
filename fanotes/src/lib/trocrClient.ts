@@ -34,6 +34,12 @@ let idleTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 export const EXTRA_WORKER_IDLE_MS = 10_000
 let retireTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 const lastDone = new Map<Worker, number>()
+/**
+ * The thread count each worker was started with. The worker refuses a request whose runtime configuration differs
+ * from its own, so a changed setting needs a fresh worker; the old one only finishes what it already accepted.
+ */
+const workerThreads = new Map<Worker, number>()
+const draining = new Set<Worker>()
 let unavailableUntil = 0
 let desktopRuntimeModuleSourcePromise: Promise<string> | null = null
 const pending = new Map<string, PendingRequest>()
@@ -58,9 +64,11 @@ const stopWorker = (reason?: Error) => {
   idleTimer = null
   if (retireTimer !== null) globalThis.clearTimeout(retireTimer)
   retireTimer = null
-  for (const entry of workers.splice(0)) entry.terminate()
+  for (const entry of [...workers.splice(0), ...draining]) entry.terminate()
+  draining.clear()
   inFlight.clear()
   lastDone.clear()
+  workerThreads.clear()
   pending.forEach((request) => {
     globalThis.clearTimeout(request.timeout)
     request.reject(reason ?? new Error('Die lokale TrOCR-Laufzeit wurde beendet.'))
@@ -75,7 +83,7 @@ const scheduleIdleShutdown = () => {
   idleTimer = globalThis.setTimeout(() => stopWorker(), ocrWorkerKeepAliveMilliseconds())
 }
 
-const spawnWorker = () => {
+const spawnWorker = (threads: number) => {
   // Electron cannot reliably start an ES-module worker directly from inside
   // app.asar/file://. Vite's inline worker is still loaded only with this lazy
   // OCR module, but runs from a CSP-approved blob URL on Desktop and Web.
@@ -90,6 +98,13 @@ const spawnWorker = () => {
     pending.delete(id)
     inFlight.set(next, Math.max(0, (inFlight.get(next) ?? 1) - 1))
     lastDone.set(next, Date.now())
+    if (draining.has(next) && (inFlight.get(next) ?? 0) === 0) {
+      draining.delete(next)
+      inFlight.delete(next)
+      lastDone.delete(next)
+      workerThreads.delete(next)
+      next.terminate()
+    }
     if (workers.length > 1 && retireTimer === null) retireTimer = globalThis.setTimeout(retireIdleExtras, EXTRA_WORKER_IDLE_MS)
     globalThis.clearTimeout(request.timeout)
     if (typeof event.data.text === 'string') {
@@ -112,14 +127,31 @@ const spawnWorker = () => {
   }
   workers.push(next)
   inFlight.set(next, 0)
+  workerThreads.set(next, threads)
   return next
 }
 
+/** Takes workers started with another thread count out of rotation; busy ones are stopped once they are done. */
+const retireStaleWorkers = (threads: number) => {
+  for (let index = workers.length - 1; index >= 0; index -= 1) {
+    const entry = workers[index]!
+    if (workerThreads.get(entry) === threads) continue
+    workers.splice(index, 1)
+    if ((inFlight.get(entry) ?? 0) === 0) {
+      inFlight.delete(entry)
+      lastDone.delete(entry)
+      workerThreads.delete(entry)
+      entry.terminate()
+    } else draining.add(entry)
+  }
+}
+
 /** The least busy worker; another one is started while all are busy and the limit allows it. */
-const createWorker = () => {
+const createWorker = (threads: number) => {
+  retireStaleWorkers(threads)
   const idle = workers.find((entry) => (inFlight.get(entry) ?? 0) === 0)
   if (idle) return idle
-  if (workers.length < maxWorkers) return spawnWorker()
+  if (workers.length < maxWorkers) return spawnWorker(threads)
   return workers.reduce((best, entry) => ((inFlight.get(entry) ?? 0) < (inFlight.get(best) ?? 0) ? entry : best))
 }
 
@@ -197,7 +229,8 @@ export const recognizeTrocrLineCandidates = async (
     let counted: Worker | null = null
     try {
       if (idleTimer !== null) { globalThis.clearTimeout(idleTimer); idleTimer = null }
-      const target = createWorker()
+      const threads = effectiveOcrThreadCount(window.fanotes.platform === 'web' ? 2 : 4)
+      const target = createWorker(threads)
       // A worker reads its lines one after the other: a line queued behind k others only starts after them,
       // so it gets k + 1 budgets. Otherwise a healthy but busy worker would time out (and, as a timeout
       // restarts the worker, fail every other pending line with it).
@@ -221,7 +254,7 @@ export const recognizeTrocrLineCandidates = async (
         runtimeWasmUrl: new URL('trocr-runtime/ort-wasm-simd-threaded.wasm', root).href,
         runtimeModuleUrl: new URL('trocr-runtime/ort-wasm-simd-threaded.mjs', root).href,
         runtimeModuleSource,
-        threads: effectiveOcrThreadCount(window.fanotes.platform === 'web' ? 2 : 4),
+        threads,
       }, [transferable])
     } catch (error) {
       pending.delete(id)
