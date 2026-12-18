@@ -34,6 +34,8 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { c
 const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
 const reporter = createReporter()
 const measureOnly = process.env.CONVERT_MEASURE === '1'
+// CONVERT_FULL_ONLY=1: only the whole-page conversion (also runs on a build without progress and Cancel).
+const fullOnly = process.env.CONVERT_FULL_ONLY === '1'
 const check = (name, pass, detail = '') => { if (measureOnly) console.log(`${pass ? 'ok  ' : 'note'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 200)}` : ''}`); else reporter.ok(name, pass, detail) }
 const at = '2026-12-01T00:00:00.000Z'
 const target = Number(process.env.CONVERT_STROKES) || 600
@@ -102,6 +104,7 @@ try {
   await sleep(1500)
 
   // ── 1. Cancel ──
+  if (!fullOnly) {
   await startConversion({ measure: true })
   let seen = null
   for (let tries = 0; tries < 400 && !seen; tries += 1) {
@@ -139,6 +142,8 @@ try {
     await sleep(1200)
   }
 
+  }
+
   // ── 3. The whole page ──
   await startConversion({ measure: true })
   const started = report.t0
@@ -165,7 +170,7 @@ try {
   console.log(JSON.stringify({ ...report, text: undefined, textSample: text.slice(0, 120) }))
   if (process.env.CONVERT_REPORT) fs.writeFileSync(process.env.CONVERT_REPORT, JSON.stringify(report, null, 2))
   check('the page converted to text', text.length > 10, text.length)
-  check('progress was shown during the conversion', sawProgress)
+  if (!fullOnly) check('progress was shown during the conversion', sawProgress)
   const expected = family === 'dense' ? /Williams/u : /\p{L}{3}/u
   const good = text.split('\n').filter((entry) => expected.test(entry)).length
   check('the text reads like the ink (most lines recognized)', good >= Math.floor(sheet.lines * 0.8), `${good}/${sheet.lines} lines`)
@@ -173,6 +178,7 @@ try {
   check('the page ink was not changed by the conversion', inkOf() === originalInk)
 
   // ── 4. Converting the same page again reads nothing twice ──
+  if (!fullOnly) {
   await startConversion({ measure: true })
   const againStarted = report.t0
   delete report.cpuBefore
@@ -182,6 +188,7 @@ try {
   report.againMonitor = await readBlockMonitor(page)
   check(`the same page converts again from what was read before (${report.againMs} ms, first time ${report.convertMs} ms)`, report.againMs < Math.max(4_000 * slowdown, report.convertMs * 0.4))
   check('and the text is the same', (await panelText()) === text)
+  }
 } finally {
   await stop(app, browser)
   profile.dispose()
