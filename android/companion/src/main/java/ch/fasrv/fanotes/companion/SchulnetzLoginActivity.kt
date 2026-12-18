@@ -480,10 +480,7 @@ class SchulnetzLoginActivity : ComponentActivity() {
             showProblem(LoginProblem.AppMissing(webView?.url?.takeIf { browserOpenable(it) }))
             return
         }
-        // Only an app that opens browsable links, never one of ours by component or selector.
-        intent.addCategory(Intent.CATEGORY_BROWSABLE)
-        intent.component = null
-        intent.selector = null
+        safeLoginHandOff(intent)
         val fallback = intent.getStringExtra("browser_fallback_url")
         try {
             startActivity(intent)
@@ -725,4 +722,17 @@ internal fun decodeJsString(raw: String?): String {
     if (raw.isNullOrBlank() || raw == "null") return ""
     val parsed = runCatching { parseJson(raw) }.getOrNull()
     return (parsed as? JsonValue.Str)?.value ?: raw.trim().trim('"')
+}
+
+/**
+ * Narrows an app hand-off from a sign-in page (an intent:// or app link) the way browsers do: only an app that opens
+ * browsable links, never one of ours by component or selector, and no URI permission grants a page could ask for.
+ * The package stays: it limits the hand-off to the one app the sign-in names (such as an authenticator).
+ */
+internal fun safeLoginHandOff(intent: Intent): Intent = intent.apply {
+    addCategory(Intent.CATEGORY_BROWSABLE)
+    component = null
+    selector = null
+    flags = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION).inv()
 }
