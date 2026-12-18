@@ -1213,6 +1213,7 @@
     <string name="upload_state_signed_out">Non envoyé : déconnecté</string>
     <string name="upload_state_too_large">Non envoyé : trop volumineux pour le serveur</string>
     <string name="upload_state_account_full">Non envoyé : stockage du compte plein</string>
+    <string name="upload_state_server_full">Pas encore envoyé : le serveur est temporairement plein. La note est en sécurité sur cet appareil et sera envoyée plus tard.</string>
     <string name="upload_state_failed">Non envoyé</string>
     <string name="upload_state_paused">Pas encore envoyé : synchro en pause</string>
     <string name="upload_state_waiting_other">En attente de synchronisation</string>

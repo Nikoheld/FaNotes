@@ -180,8 +180,8 @@ const usageChange = (table, reserved, { previousBytes = 0, size = 0, historyDelt
  */
 const requireRoom = async (account, { before, after, liveBefore, liveAfter }) => {
   const quota = quotaFor(account)
-  if (after > quota && !(before > quota && liveAfter <= liveBefore)) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
-  if (liveAfter > liveBefore && !await diskHasRoom(syncRoot(), after - before)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+  if (after > quota && !(before > quota && liveAfter <= liveBefore)) fail(507, 'Der Speicherplatz dieses Kontos ist voll.', { reason: 'quota' })
+  if (liveAfter > liveBefore && !await diskHasRoom(syncRoot(), after - before)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.', { reason: 'server-full' })
 }
 
 const rateWindows = new Map()
@@ -330,7 +330,7 @@ const spoolUpload = async (directory, request, limit) => {
   if (!Number.isInteger(declared) || declared < 0) fail(400, 'Die Datei kam unvollständig an.')
   if (declared > limit) fail(413, 'Die Datei ist zu groß für den Sync.')
   const release = await reserveSpool(syncRoot(), declared)
-  if (!release) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+  if (!release) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.', { reason: 'server-full' })
   try {
     return await spoolBody(directory, request, declared)
   } finally {
@@ -2275,7 +2275,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const reserved = await reservedPartialBytes(auth.account.id)
     await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: incoming.size, historyDelta }))
     // A partial that will become a different note already holds that slot.
-    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
     if (current && !current.deleted && current.sha256 !== declaredSha) {
       table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(auth.account.id, fileId, current, incoming.size, false)
     }
@@ -2430,7 +2430,7 @@ const handleRestoreFile = async (request, response, auth, fileId) => {
     const historyDelta = replaces ? await unarchivedBytes(auth.account.id, fileId, current, info.size) : 0
     const reserved = await reservedPartialBytes(auth.account.id)
     await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: info.size, historyDelta }))
-    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
     if (replaces) {
       table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(auth.account.id, fileId, current, info.size, false)
     }
@@ -2763,7 +2763,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
     const table = await loadTable(auth.account.id)
     await sweepStalePartials(auth.account.id)
     const existing = await listPartialMetas(auth.account.id)
-    if (existing.length >= MAX_PARTIALS) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+    if (existing.length >= MAX_PARTIALS) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
     const reserved = await reservedPartialBytes(auth.account.id)
     const current = table.entries.get(fileId) ?? null
     const archivedSize = current?.deleted
@@ -2779,7 +2779,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
       : 0
     await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size, historyDelta }))
     // A refused upload is not stored, so it cannot reserve bytes the notes still need.
-    if (decision === 'accept' && !await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+    if (decision === 'accept' && !await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
     const uploadId = randomBytes(16).toString('hex')
     const meta = {
       fileId,
@@ -2889,7 +2889,7 @@ const finishRenamedUpload = async (request, response, auth, fileId, uploadId, ba
   // would reserve the previous note twice.
   const reserved = await reservedPartialBytes(auth.account.id)
   await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: stat.size }))
-  if (!await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+  if (!await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
   const entry = { id: fileId, revision: table.revision + 1, deleted: false, size: stat.size, sha256: declaredSha, meta: metaHeader, updatedAt: nowIso(), deviceId: auth.deviceId }
   await recordLiveBlob(auth.account.id, table, entry)
   sendJson(request, response, 200, { revision: entry.revision, tableRevision: table.revision, uploadId }, { ETag: `"${entry.revision}"` })
@@ -2970,7 +2970,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
       : 0
     const reserved = await reservedPartialBytes(auth.account.id, uploadId)
     await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: Number(meta.size) || 0, historyDelta }))
-    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
+    if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.', { reason: 'files' })
     if (current && !current.deleted && current.sha256 !== declaredSha) {
       table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(auth.account.id, fileId, current, meta.size, false)
     }

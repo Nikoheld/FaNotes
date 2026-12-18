@@ -35,4 +35,13 @@ tasks.test {
     // The note-integrity tests build files past the 32 Mi-char famd cap on purpose; the default 512 MB test
     // heap left them at the edge and CI failed with OutOfMemoryError on some runs.
     maxHeapSize = "2g"
+    // The tests create vaults and work folders with createTempDirectory and leave them behind (up to 51 MB each, some
+    // 800 filled /tmp on the build host). They go into the build folder, emptied before and after every run.
+    val testTmp = layout.buildDirectory.dir("tmp/test-files").get().asFile
+    doFirst {
+        testTmp.deleteRecursively()
+        testTmp.mkdirs()
+        systemProperty("java.io.tmpdir", testTmp.absolutePath)
+    }
+    doLast { testTmp.deleteRecursively() }
 }

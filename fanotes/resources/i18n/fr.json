@@ -2001,6 +2001,7 @@
   "Der Server hat unbrauchbare Schlüsselparameter geliefert.": "Le serveur a fourni des paramètres de clé inutilisables.",
   "Der Server ist erreichbar, aber es wurde kein Sprachmodell gefunden. Lade zuerst ein Modell herunter.": "Le serveur est accessible, mais aucun modèle de langage n’a été trouvé. Télécharge d’abord un modèle.",
   "Der Server ist nicht erreichbar.": "Le serveur est inaccessible.",
+  "Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.": "Le serveur est temporairement plein. La note est en sécurité sur cet appareil et sera envoyée plus tard.",
   "Der Server konnte das Modell nicht laden. Prüfe, ob genug Arbeitsspeicher frei ist.": "Le serveur n’a pas pu charger le modèle. Vérifie qu’il y a assez de mémoire libre.",
   "Der Server konnte nicht starten.": "Le serveur n’a pas pu démarrer.",
   "Der Server läuft.": "Le serveur est en marche.",

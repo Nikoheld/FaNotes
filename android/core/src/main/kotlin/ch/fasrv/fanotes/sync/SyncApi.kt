@@ -209,6 +209,12 @@ class SyncApiError(
      */
     val tooLarge get() = status == 413
     val conflict get() = status == 409
+
+    /**
+     * HTTP 507 because the SERVER's disk is inside its reserve, not because the account is full. Newer servers say so with
+     * the reason `server-full`; an older one sends none, but its sentence is distinct from the account's.
+     */
+    val serverFull get() = status == 507 && (reason == "server-full" || (reason == null && message.orEmpty().startsWith("Der Speicher des Servers ist voll")))
     val offline get() = status == 0
 
     /** Cancelled here (a logout or vault switch gave up on it), not refused by the server. */
