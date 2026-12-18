@@ -1,0 +1,97 @@
+import crypto from 'node:crypto'
+
+const WINDOW_MS = 10 * 60_000
+const FILE = 'deletions.json'
+
+/**
+ * Decides about synced files that are no longer in the folder.
+ * - Missing in fewer than two looks: wait. Programs delete and write again when they save.
+ * - Few: the user deleted them; the delete goes to the other devices.
+ * - More than `maxDeletes`, or more than `maxDeletePercent` of the synced files (both with what was deleted in the last
+ *   ten minutes, so a mass delete that runs across several looks counts as one): nothing is deleted on the server
+ *   until the owner confirms. Once held, later missing files are held with them.
+ * The files stay tracked meanwhile: nothing is put back, nothing is deleted, everything else syncs.
+ */
+export const createDeletions = ({ config, tracker, readJson, writeJson, assertGone, converted = async () => [], now = () => Date.now() }) => {
+  const stored = readJson(FILE) ?? {}
+  const state = {
+    held: new Map(Object.entries(stored.held ?? {})),
+    confirmed: new Set(stored.confirmed ?? []),
+    restoring: new Set(stored.restoring ?? []),
+    recent: (stored.recent ?? []).filter((at) => Number.isFinite(at)),
+  }
+  let waiting = 0
+  let saved = JSON.stringify(stored)
+  const save = () => {
+    const value = { held: Object.fromEntries(state.held), confirmed: [...state.confirmed], restoring: [...state.restoring], recent: state.recent }
+    const text = JSON.stringify(value)
+    if (text === saved) return
+    writeJson(FILE, value)
+    saved = text
+  }
+  const token = () => (state.held.size ? crypto.createHash('sha256').update([...state.held.keys()].sort().join('\n')).digest('hex').slice(0, 16) : null)
+  const recent = () => {
+    const at = now()
+    // A clock that was set back does not keep old entries forever.
+    state.recent = state.recent.filter((time) => time <= at && at - time < WINDOW_MS)
+    return state.recent.length
+  }
+
+  const prune = (isMissing) => {
+    for (const list of [state.held, state.confirmed, state.restoring]) for (const relative of [...list.keys()]) if (!isMissing(relative)) list.delete(relative)
+  }
+
+  return {
+    /** After a look: what is back in the folder, or no longer synced, needs no decision any more. */
+    looked() {
+      prune((relative) => tracker.isMissing(relative))
+      if (!tracker.missingCount()) waiting = 0
+    },
+    /** The engine's `reviewMissing`. */
+    async review(missing, trackedFiles) {
+      const present = new Set(missing)
+      prune((relative) => present.has(relative))
+      const imported = new Set(await converted(missing))
+      const open = []
+      const remove = [...imported]
+      const restore = []
+      waiting = 0
+      for (const relative of missing) {
+        if (imported.has(relative)) continue
+        if (state.restoring.has(relative)) restore.push(relative)
+        else if (!tracker.isGone(relative)) { waiting += 1; open.push(relative) }
+        else if (state.confirmed.has(relative)) remove.push(relative)
+        else open.push(relative)
+      }
+      const before = recent()
+      const count = open.length + before
+      const tooMany = count > config.maxDeletes || count * 100 > config.maxDeletePercent * (trackedFiles + before)
+      if (open.length && (state.held.size || tooMany)) {
+        // Those seen missing only once may still turn out to be moved: nothing happens to them, but they do not count as held.
+        for (const relative of open) if (tracker.isGone(relative) && !state.held.has(relative)) state.held.set(relative, now())
+      } else remove.push(...open.filter((relative) => tracker.isGone(relative)))
+      const really = []
+      for (const relative of remove) if (await assertGone(relative)) really.push(relative)
+      save()
+      return { delete: really, restore }
+    },
+    /** One delete reached the server. */
+    deleted(relative) {
+      if (state.confirmed.delete(relative)) return
+      state.recent.push(now())
+    },
+    save,
+    /** `action`: 'delete' on all devices, or 'restore' from the account. Only for exactly the files the caller was told about. */
+    confirm(expected, action) {
+      if (!state.held.size) return { ok: false, reason: 'nothing-held' }
+      if (expected !== token()) return { ok: false, reason: 'changed', count: state.held.size, token: token() }
+      const count = state.held.size
+      for (const relative of state.held.keys()) (action === 'restore' ? state.restoring : state.confirmed).add(relative)
+      state.held.clear()
+      save()
+      return { ok: true, count }
+    },
+    summary: () => ({ held: state.held.size, heldSince: state.held.size ? new Date(Math.min(...state.held.values())).toISOString() : null, token: token(), waiting }),
+    pending: () => waiting > 0 || state.confirmed.size > 0 || state.restoring.size > 0,
+  }
+}

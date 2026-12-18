@@ -1,0 +1,385 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { SyncEngine } from '../../src/lib/sync/engine.ts'
+import { createFolderApi } from './api.mjs'
+import { createConverter, isOldNote } from './converter.mjs'
+import { createDeletions } from './deletions.mjs'
+import { errorWord, FolderTrouble, isShareError } from './errors.mjs'
+import { createGuard, createLatch } from './guard.mjs'
+import { createFolderHost, createStateView } from './host.mjs'
+import { createFolderIo } from './io.mjs'
+import { createIgnore, createTracker } from './scan.mjs'
+import { sharedRoots } from './shares.mjs'
+import { readJson, takeRequests, writeJson } from './state-dir.mjs'
+import { createTrash, emptyKept } from './trash.mjs'
+
+/** How long a copied-in old note is kept back from the sync while it cannot be converted yet. */
+const CONVERT_WAIT_MS = 10 * 60_000
+const STOP_MS = 6_000
+const DAY_MS = 24 * 60 * 60_000
+const FULL = /^Der Speicher des Kontos ist voll/u
+
+/** The engine's reasons name files; the status only says what kind of problem it is. */
+const failureKind = (reason) => {
+  if (FULL.test(reason)) return 'no-room-in-account'
+  if (/limit|zu groß|größer als/iu.test(reason)) return 'too-large'
+  if (/beschädigt|unvollständig/iu.test(reason)) return 'damaged'
+  if (/gelesen/iu.test(reason)) return 'unreadable'
+  if (/name|schreib/iu.test(reason)) return 'name'
+  if (/server|fassung/iu.test(reason)) return 'refused'
+  return 'other'
+}
+const tally = (words) => words.reduce((sum, word) => ({ ...sum, [word]: (sum[word] ?? 0) + 1 }), {})
+
+/**
+ * One folder in two-way sync: looks at the folder, lets the engine run a cycle when something changed or the account
+ * has to be asked, and stays out of the way while the folder, the server or the sign-in is not right.
+ * `importer`, `fetchImpl`, `readMounts`, `folderIo` and `guard` are for the checks.
+ */
+export const createService = ({ config, anchor, appVersion, safeStorage, log = () => undefined, importer, fetchImpl, readMounts, folderIo, guard: givenGuard }) => {
+  const counters = { lookMs: 0, files: 0, uploads: 0, uploadedBytes: 0, downloads: 0, downloadedBytes: 0, deletes: 0, written: 0, removed: 0, converted: 0 }
+  const io = folderIo ?? createFolderIo()
+  const guard = createLatch(givenGuard ?? createGuard({ config, anchor, io, ...(readMounts ? { readMounts } : {}) }))
+  const state = createStateView()
+  const ignore = createIgnore(config.ignore)
+  const tracker = createTracker({ settleMs: config.settleSeconds * 1000, tracked: state.tracked })
+  const trash = createTrash({ folder: config.folder, io, days: config.trashDays })
+  const { host, look, withheld, isBusy, assertGone, removeStaleTemporary } = createFolderHost({ config, guard, io, tracker, trash, ignore, safeStorage, state, counters })
+  const converter = config.convert ? createConverter({
+    ...(importer === undefined ? {} : { module: importer }),
+    folder: config.folder, deviceName: config.deviceName, appVersion,
+    isOpen: (relative) => { const entry = tracker.entry(relative); return !entry || !tracker.isSettled(entry) },
+    checkFolder: () => guard.check(),
+  }) : null
+  const deletions = createDeletions({
+    config, tracker, assertGone,
+    readJson: (name) => readJson(config.stateDir, name),
+    writeJson: (name, value) => writeJson(config.stateDir, name, value),
+    converted: async (missing) => (converter && missing.some(isOldNote) ? converter.removed(missing.filter(isOldNote)) : []),
+  })
+  const server = createFolderApi({ server: config.server, guard, assertGone, pathOf: state.pathOf, onDeleted: deletions.deleted, counters, ...(fetchImpl ? { fetchImpl } : {}) })
+  const engine = new SyncEngine(server.api)
+
+  /** The engine's own timers find this closed: a cycle runs only when this service starts it. */
+  let open = false
+  let stopping = false
+  let cycle = null
+  let wake = () => undefined
+  let asked = []
+  let lastCycle = 0
+  let lastTidy = 0
+  let troubleSince = null
+  const status = { state: 'starting', reason: null, since: new Date().toISOString(), lastSyncAt: null }
+  /** Old notes copied in: path -> when they were first kept back, and how the importer left them. */
+  const oldNotes = new Map()
+  /** Files the account has no room for: not read again before this time, unless they change. */
+  const noRoom = new Map()
+
+  engine.attach(host, {
+    platform: 'linux',
+    deviceName: () => config.deviceName,
+    automatic: () => false,
+    vaultSync: () => open,
+    isPathBusy: isBusy,
+    excludedPrefixes: () => config.localFolders,
+    includeAttachments: () => config.attachments,
+    mergeBases: config.mergeBases,
+    windowsVolume: config.windowsNames,
+    appVersion: () => appVersion,
+    reviewMissing: async (missing, trackedFiles) => {
+      try { return await deletions.review(missing, trackedFiles) } catch (error) {
+        throw guard.trip(isShareError(error) || typeof error?.code === 'string' ? new FolderTrouble('io-error', error.code) : error)
+      }
+    },
+  })
+
+  // ── Status ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  let written = ''
+  const publish = () => {
+    const snapshot = engine.getState()
+    const held = deletions.summary()
+    const { progress } = snapshot
+    const value = {
+      state: status.state,
+      reason: status.reason,
+      since: status.since,
+      pid: process.pid,
+      version: appVersion,
+      lastSyncAt: status.lastSyncAt ?? snapshot.lastSyncAt,
+      syncedFiles: Object.keys(state.tracked()).length,
+      filesInFolder: counters.files,
+      stillBeingWritten: tracker.unsettled().length,
+      waitingForConversion: [...withheld.values()].filter((why) => why === 'convert').length,
+      heldDeletions: { count: held.held, since: held.heldSince, token: held.token },
+      notSynced: tally(snapshot.failed.map(({ reason }) => failureKind(reason))),
+      unsupportedNames: tracker.listing()?.unsupported ?? 0,
+      waitingChangesFromOtherDevices: snapshot.heldRemote,
+      conflictCopies: snapshot.openConflicts,
+      progress: progress ? { phase: progress.phase, done: progress.done, total: progress.total } : null,
+      serverPauseUntil: server.pause() ? new Date(server.pause().until).toISOString() : null,
+      sinceStart: { ...counters },
+    }
+    const text = JSON.stringify(value)
+    if (text === written) return
+    written = text
+    try { writeJson(config.stateDir, 'status.json', { updatedAt: new Date().toISOString(), ...value }) } catch (error) { log('error', 'status-not-written', { kind: errorWord(error) }) }
+  }
+  const setState = (next, reason = null) => {
+    if (status.state !== next || status.reason !== reason) {
+      status.state = next
+      status.reason = reason
+      status.since = new Date().toISOString()
+      log(['ok', 'starting', 'stopped'].includes(next) ? 'info' : 'warn', 'state', { state: next, ...(reason ? { reason } : {}) })
+    }
+    if (next === 'paused') troubleSince ??= performance.now()
+    else troubleSince = null
+    publish()
+  }
+
+  // ── One turn ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  const sleep = (ms) => new Promise((resolve) => {
+    const timer = setTimeout(done, ms)
+    function done() { clearTimeout(timer); wake = () => undefined; resolve() }
+    wake = done
+  })
+
+  const runCycle = async () => {
+    const before = { ...counters }
+    open = true
+    try {
+      cycle = engine.syncNow('manual')
+      await cycle
+      await engine.flushMergeBases()
+    } finally {
+      open = false
+      cycle = null
+      deletions.save()
+    }
+    lastCycle = performance.now()
+    const snapshot = engine.getState()
+    const until = server.fullUntil()
+    if (until) {
+      for (const { path: relative, reason } of snapshot.failed) {
+        const entry = tracker.entry(relative)
+        if (entry && FULL.test(reason)) noRoom.set(relative, { until, size: entry.size, mtimeMs: entry.mtimeMs })
+      }
+    }
+    const moved = Object.fromEntries(['uploads', 'uploadedBytes', 'downloads', 'downloadedBytes', 'deletes', 'written', 'removed'].map((key) => [key, counters[key] - before[key]]).filter(([, amount]) => amount))
+    if (Object.keys(moved).length) log('info', 'synced', moved)
+    return snapshot
+  }
+
+  /** Reads the outcome of a cycle (or of a failed step) into the status. True when the cycle went through. */
+  const settle = (snapshot) => {
+    if (snapshot.status === 'signed-out') { setState('signed-out', snapshot.error ? 'session-ended' : 'not-signed-in'); return false }
+    if (snapshot.foreignVault !== null && snapshot.foreignVault !== undefined) { setState('paused', 'folder-of-another-account'); return false }
+    if (guard.trouble()) { setState('paused', guard.trouble().kind); return false }
+    const pause = server.pause()
+    if (pause) { setState('waiting', pause.status === 426 ? 'update-required' : 'server-busy'); return false }
+    if (snapshot.status === 'offline') { setState('waiting', 'offline'); return false }
+    if (snapshot.status === 'paused') { setState('waiting', 'server-busy'); return false }
+    if (snapshot.status === 'error') { setState('error', 'sync-failed'); return false }
+    status.lastSyncAt = snapshot.lastSyncAt
+    if (deletions.summary().held) setState('attention', 'deletions-need-confirmation')
+    else if (server.fullUntil()) setState('attention', 'no-room-in-account')
+    else setState('ok')
+    return true
+  }
+
+  const accountConverted = async () => {
+    try { return (await engine.fanoteFormatState({ maxAgeMs: 60_000 })).state === 'converted' } catch { return false }
+  }
+
+  /** Decides which files the engine does not see in the coming cycle. Returns whether old notes wait for the importer. */
+  const holdBack = async () => {
+    withheld.clear()
+    const now = Date.now()
+    for (const [relative, wait] of noRoom) {
+      const entry = tracker.entry(relative)
+      if (!server.fullUntil() || wait.until <= now || !entry || entry.size !== wait.size || entry.mtimeMs !== wait.mtimeMs) noRoom.delete(relative)
+      else withheld.set(relative, 'no-room')
+    }
+    const tracked = state.tracked()
+    const found = [...tracker.listing().files.values()].filter((entry) => !(entry.path in tracked) && isOldNote(entry.path))
+    for (const relative of oldNotes.keys()) if (!tracker.entry(relative)) oldNotes.delete(relative)
+    if (!converter || !found.length || !await accountConverted()) return false
+    let due = false
+    for (const entry of found) {
+      let note = oldNotes.get(entry.path)
+      if (!note || note.size !== entry.size || note.mtimeMs !== entry.mtimeMs) oldNotes.set(entry.path, note = { since: now, size: entry.size, mtimeMs: entry.mtimeMs, done: false })
+      if (note.done || now - note.since > CONVERT_WAIT_MS) continue
+      withheld.set(entry.path, 'convert')
+      due ||= tracker.isSettled(entry)
+    }
+    return due
+  }
+
+  /** The old notes that were copied in become archives. Runs between cycles, after one that went through. */
+  const convert = async () => {
+    const exclude = await sharedRoots(engine, server.api)
+    if (!exclude) return
+    const missing = engine.getState().failed.map(({ path: relative }) => relative)
+    const maxArchiveBytes = await engine.uploadLimitBytes()
+    const onRemoved = (paths) => {
+      const tracked = state.tracked()
+      for (const relative of paths) {
+        tracker.removed(relative)
+        // An old note that had synced: a delete like one in the app, not one that counts as missing.
+        if (relative in tracked) engine.markDeleted(relative)
+      }
+    }
+    const result = await converter.run({ exclude: [...exclude, ...missing], maxArchiveBytes, onRemoved, stopped: () => stopping })
+    counters.converted += result.converted
+    if (result.converted || result.waiting) log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
+    if (result.waiting) return
+    for (const [relative, note] of oldNotes) {
+      const left = result.left.get(relative)
+      // Cannot be converted (damaged, shared, too large): it syncs as it is. Passing reasons are tried again.
+      if (withheld.get(relative) === 'convert' && (!left || !left.passing) && tracker.isSettled(tracker.entry(relative) ?? { path: relative })) note.done = true
+    }
+  }
+
+  const changedHere = () => {
+    const tracked = state.tracked()
+    const failed = new Set(engine.getState().failed.map(({ path: relative }) => relative))
+    for (const entry of tracker.listing().files.values()) {
+      if (!tracker.isSettled(entry) || withheld.has(entry.path) || failed.has(entry.path)) continue
+      const base = tracked[entry.path]
+      if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs) return true
+    }
+    return false
+  }
+
+  /** Looks, and syncs when there is a reason to. Returns how long to rest, in milliseconds. */
+  const turn = async (force = false) => {
+    const poll = config.pollSeconds * 1000
+    if (engine.getState().status === 'signed-out') {
+      // Signed in again by the `login` command in another process?
+      if (!fs.existsSync(path.join(config.stateDir, 'sync', 'account.secret'))) { settle(engine.getState()); return Math.min(poll, 10_000) }
+      await engine.start()
+      if (!engine.getState().account) { settle(engine.getState()); return poll }
+    }
+    try {
+      await look()
+      deletions.looked()
+      await removeStaleTemporary()
+      const pause = server.pause()
+      if (pause) { settle(engine.getState()); return Math.min(poll, pause.until - Date.now() + 100) }
+      const conversion = await holdBack()
+      const missing = tracker.missingCount() > deletions.summary().held || deletions.pending()
+      const due = force || conversion || missing || changedHere() || !lastCycle || performance.now() - lastCycle >= config.remoteSeconds * 1000
+      if (due && !stopping) {
+        publish()
+        if (!settle(await runCycle())) lastCycle = 0
+        else if (conversion && !stopping) {
+          await convert()
+          await look()
+        }
+        if (status.state === 'ok' && Date.now() - lastTidy > DAY_MS) {
+          lastTidy = Date.now()
+          await trash.empty(() => guard.check())
+          await emptyKept(config.stateDir, config.trashDays)
+        }
+      }
+    } catch (error) {
+      if (error instanceof FolderTrouble) setState('paused', error.kind)
+      else { setState('error', 'sync-failed'); log('error', 'turn-failed', { kind: errorWord(error) }) }
+      // After trouble the account is asked again at once, not at the end of the usual pause.
+      lastCycle = 0
+    }
+    publish()
+    // Files that still move, or that just went missing, get their second look soon. A slow share gets more rest.
+    const soon = tracker.listing() && (tracker.unsettled().length > 0 || deletions.pending() || tracker.missingCount() > deletions.summary().held)
+    return Math.max(soon ? Math.min(poll, config.settleSeconds * 1000 + 50) : poll, counters.lookMs * 5)
+  }
+
+  const answerRequests = () => {
+    let requests = []
+    try { requests = takeRequests(config.stateDir) } catch (error) { log('error', 'requests-not-read', { kind: errorWord(error) }) }
+    for (const request of requests) {
+      log('info', 'request', { kind: request.kind })
+      if (request.kind === 'confirm-deletions') {
+        request.answer(deletions.confirm(request.token, request.action === 'restore' ? 'restore' : 'delete'))
+        publish()
+        wake()
+      } else {
+        asked.push(request)
+        if (request.kind === 'logout') engine.logout().catch((error) => log('warn', 'logout-failed', { kind: errorWord(error) })).finally(() => wake())
+        wake()
+      }
+    }
+  }
+
+  const summary = () => ({ state: status.state, reason: status.reason, syncedFiles: Object.keys(state.tracked()).length, heldDeletions: deletions.summary().held })
+
+  /** Looks twice, so files are known to rest, and runs one cycle. */
+  const syncOnce = async () => {
+    server.retryUploads()
+    noRoom.clear()
+    const conversionsBefore = counters.converted
+    await turn(true)
+    if (!stopping && (tracker.unsettled().length || deletions.pending())) {
+      await sleep(config.settleSeconds * 1000 + 50)
+      await turn(true)
+      if (counters.converted > conversionsBefore && !stopping) {
+        await sleep(config.settleSeconds * 1000 + 50)
+        await turn(true)
+      }
+    }
+    return summary()
+  }
+
+  const begin = async () => {
+    await engine.start()
+    publish()
+  }
+
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    wake()
+    const running = cycle
+    engine.dispose()
+    // Nothing is waited for on the network: an upload that did not finish goes on from its last part next time.
+    server.api.abortInFlight()
+    if (running) await Promise.race([running, new Promise((resolve) => { setTimeout(resolve, STOP_MS).unref() })])
+    deletions.save()
+  }
+
+  return {
+    config, engine, host, guard, tracker, deletions, counters, server, status, begin, turn, syncOnce, stop, summary, publish, settle, sleep,
+    /** Runs until `stop`. Resolves to the exit code. */
+    async run() {
+      await begin()
+      const requests = setInterval(answerRequests, 1000)
+      const progress = setInterval(() => { if (cycle) publish() }, 5000)
+      try {
+        while (!stopping) {
+          let rest
+          if (asked.length) {
+            const now = asked
+            asked = []
+            const manual = now.some(({ kind }) => kind === 'sync-now')
+            const result = manual ? await syncOnce() : (settle(engine.getState()), summary())
+            for (const request of now) request.answer({ ok: true, ...result })
+            rest = 0
+          } else rest = await turn()
+          if (stopping) break
+          if (config.exitAfterPausedMinutes && troubleSince !== null && performance.now() - troubleSince > config.exitAfterPausedMinutes * 60_000) {
+            log('warn', 'exit-after-pause', { minutes: config.exitAfterPausedMinutes })
+            return 75
+          }
+          if (!asked.length) await sleep(rest)
+        }
+        return 0
+      } finally {
+        clearInterval(requests)
+        clearInterval(progress)
+        for (const request of asked) request.answer({ ok: false, reason: 'stopped' })
+        if (stopping) setState('stopped')
+      }
+    },
+  }
+}

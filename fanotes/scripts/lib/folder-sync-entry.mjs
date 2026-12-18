@@ -1,0 +1,16 @@
+// What check-folder-sync.mjs needs from the folder sync, bundled as in the real build.
+import '../../folder-sync/src/runtime.mjs'
+export { SyncApi, SyncApiError } from '../../src/lib/sync/api.ts'
+export { SyncEngine } from '../../src/lib/sync/engine.ts'
+export { createService } from '../../folder-sync/src/service.mjs'
+export { checkConfig } from '../../folder-sync/src/config.mjs'
+export { createFolderIo } from '../../folder-sync/src/io.mjs'
+export { MARKER_PATH, mountOf, readAnchor, setUpFolder } from '../../folder-sync/src/guard.mjs'
+export { checkStateDir, makeStateDir, takeLock, writeJson } from '../../folder-sync/src/state-dir.mjs'
+export { createSafeStorage } from '../../folder-sync/src/secrets.mjs'
+export { createTrash, TRASH_PATH } from '../../folder-sync/src/trash.mjs'
+export { createIgnore } from '../../folder-sync/src/scan.mjs'
+export { bundledImporter } from '../../folder-sync/src/converter.mjs'
+export { retryAfterMs } from '../../folder-sync/src/api.mjs'
+import host from '../../electron/sync.cjs'
+export const { createSyncHost } = host

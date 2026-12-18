@@ -1,0 +1,52 @@
+import importerModule from 'fanotes-importer'
+import { FolderTrouble, isShareError } from './errors.mjs'
+
+/** electron/fanote-import.cjs (docs/FANOTE_FORMAT.md 11.6), or null in a build without it (see build.mjs). */
+export const bundledImporter = typeof importerModule?.createImporter === 'function' ? importerModule : null
+
+const OLD_NOTE = /[^/]\.(?:md|markdown|famd|pdf)$|[^/]\.story\//iu
+const PASSING = new Set(['busy', 'changed', 'locked', 'offline'])
+const BATCH = 50
+const SHARED_INBOX = 'Mit mir geteilt/'
+
+export const isOldNote = (relative) => OLD_NOTE.test(relative) && !relative.startsWith('.fanotes/') && !relative.startsWith(SHARED_INBOX)
+
+/**
+ * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. `isOpen(path)` says
+ * whether a file is still being written; it is asked right before a note is touched, and may throw to end the run.
+ */
+export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, isOpen, checkFolder }) => {
+  if (!module) return null
+  const importer = module.createImporter({
+    appVersion,
+    deviceName,
+    // The tracker has looked twice already; this is only the importer's own second look right before it reads.
+    settleMs: 1000,
+    isBusy: async (relative) => { await checkFolder(); return isOpen(relative) },
+  })
+  const trouble = (error) => (isShareError(error) ? new FolderTrouble('io-error', error.code) : error)
+  return {
+    /** Converts until nothing is left to do. `onRemoved` gets the old files that are gone, also when the run fails later. */
+    async run({ exclude, maxArchiveBytes, onRemoved, stopped }) {
+      const total = { converted: 0, left: new Map(), waiting: null }
+      for (;;) {
+        if (stopped()) return total
+        await checkFolder()
+        let result
+        try {
+          result = await importer.run(folder, { exclude, synced: true, maxArchiveBytes, limit: BATCH })
+        } catch (error) {
+          onRemoved(error?.partial?.removedPaths ?? [])
+          throw trouble(error)
+        }
+        if (result.waiting) return { ...total, waiting: result.waiting }
+        onRemoved(result.removedPaths)
+        total.converted += result.imported + (result.duplicates ?? 0)
+        total.left = new Map(result.left.map(({ path: relative, reason }) => [relative, { reason, passing: PASSING.has(reason) }]))
+        if (!result.more) return total
+      }
+    },
+    /** Which of these missing files the importer took away (a run that was killed before it could say so). */
+    removed: async (paths) => (importer.removedByImport ? importer.removedByImport(folder, paths) : []),
+  }
+}
