@@ -4094,7 +4094,10 @@ class SyncEngineTest {
         val server = MemorySyncServer()
         val large = manyLargeFiles(240)
         val tablet = seedLargeFiles(server, large, notes = 3)
-        val tabletEngine = engine(SyncApi(server), tablet, "Tablet")
+        // The tablet only syncs when this test says so. With its 60 s timer on, a slow machine let the tablet pull the
+        // phone's three uploaded notes (n0, Gone, Later) in the middle of the phone's cycle, and `server.callsSince(mark)`
+        // counted those three GETs as phone downloads (233 instead of 230).
+        val tabletEngine = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { false })).also { it.attach(tablet) }
         val link = PhoneLink(server, memoryBudget = 1_000_000)
         val passed = java.util.concurrent.atomic.AtomicInteger()
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
