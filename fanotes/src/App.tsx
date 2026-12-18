@@ -392,8 +392,9 @@ import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocum
 import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
-import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
-import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
+import { readPdfMarks } from './lib/pdfTextMarks'
+import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
+import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
@@ -10423,14 +10424,10 @@ export default function App({ startupBootstrap }: AppProps) {
                           title={activeTab.title}
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
                           quotes={readPdfMarks(activeTab.content)}
-                          onMarkSelection={(quote, page) => {
-                            const marks = addPdfMark(readPdfMarks(activeTab.content), { page, quote, kind: 'highlight' })
-                            updateContentFor(activeTab.path, writePdfMarks(activeTab.content, marks))
-                          }}
-                          onUnmarkSpans={(hit) => {
-                            const content = latestNoteContent(activeTab.path)
-                            const result = content === null ? null : unmarkPdfNote(content, [hit])
-                            if (result) updateContentFor(activeTab.path, result.content)
+                          onEditMarks={(edit) => {
+                            const content = latestNoteContent(activeTab.path) ?? activeTab.content
+                            const next = applyPdfMarkEdit(content, edit)
+                            if (next !== null) updateContentFor(activeTab.path, next)
                           }}
                           sidePages={pdfSide.shown}
                           onPagesOrganized={isWeb ? undefined : (created) => { void (async () => { try { await refreshTree() } catch { /* tree refresh is best effort */ } await openNote(created); toast('Neue PDF-Notiz mit den gewählten Seiten angelegt.', 'success') })() }}
@@ -10626,14 +10623,10 @@ export default function App({ startupBootstrap }: AppProps) {
                             onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, splitTab.path) }}
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
-                            onMarkSelection={(quote, page) => {
-                              const marks = addPdfMark(readPdfMarks(splitTab.content), { page, quote, kind: 'highlight' })
-                              updateContentFor(splitTab.path, writePdfMarks(splitTab.content, marks))
-                            }}
-                            onUnmarkSpans={(hit) => {
-                              const content = latestNoteContent(splitTab.path)
-                              const result = content === null ? null : unmarkPdfNote(content, [hit])
-                              if (result) updateContentFor(splitTab.path, result.content)
+                            onEditMarks={(edit) => {
+                              const content = latestNoteContent(splitTab.path) ?? splitTab.content
+                              const next = applyPdfMarkEdit(content, edit)
+                              if (next !== null) updateContentFor(splitTab.path, next)
                             }}
                           />
                         </SafeBoundary>
