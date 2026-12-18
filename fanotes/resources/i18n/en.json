@@ -2003,6 +2003,7 @@
   "Der Server hat unbrauchbare Schlüsselparameter geliefert.": "The server returned unusable key parameters.",
   "Der Server ist erreichbar, aber es wurde kein Sprachmodell gefunden. Lade zuerst ein Modell herunter.": "The server is reachable, but no language model was found. Download a model first.",
   "Der Server ist nicht erreichbar.": "The server cannot be reached.",
+  "Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.": "The server is temporarily full. The note is safe on this device and will be uploaded later.",
   "Der Server konnte das Modell nicht laden. Prüfe, ob genug Arbeitsspeicher frei ist.": "The server could not load the model. Check that enough memory is free.",
   "Der Server konnte nicht starten.": "The server could not start.",
   "Der Server läuft.": "The server is running.",

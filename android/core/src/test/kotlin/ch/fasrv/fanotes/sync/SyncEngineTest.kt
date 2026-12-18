@@ -3612,6 +3612,44 @@ class SyncEngineTest {
         assertTrue(a.fileSyncStatus(voll) is FileSyncStatus.Done)
     }
 
+    /**
+     * A 507 means two things: the account is full, or the server's disk is short. The server says which with `reason`
+     * (an older one only by its sentence). A short server disk must not read as a full account, and the files go up by
+     * themselves once the server has room, without an edit.
+     */
+    @Test
+    fun aFullServerDiskIsToldApartFromAFullAccountAndRetriedWithoutAnEdit() = chunkedPair {
+        val photos = (1..6).map { "Fotos/Bild $it.jpg" }
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        val serverFull = "Fotos/Bild 1.jpg"
+        val olderServer = "Fotos/Bild 2.jpg"
+        val accountFull = "Fotos/Bild 3.jpg"
+        server.answerWith = { request ->
+            fun answer(text: String, reason: String?) = SyncHttpResponse(
+                507,
+                mapOf("content-type" to "application/json"),
+                (if (reason == null) """{"error":"$text"}""" else """{"error":"$text","reason":"$reason"}""").toByteArray(),
+            )
+            when (if (request.method == "PUT") request.body?.size else null) {
+                600 + 28 -> answer("Der Speicher des Servers ist voll. Bitte später erneut versuchen.", "server-full")
+                601 + 28 -> answer("Der Speicher des Servers ist voll. Bitte später erneut versuchen.", null)
+                602 + 28 -> answer("Der Speicherplatz dieses Kontos ist voll.", "quota")
+                else -> null
+            }
+        }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(FileSyncProblem.SERVER_FULL, (a.fileSyncStatus(serverFull) as FileSyncStatus.Failed).problem)
+        assertEquals(FileSyncProblem.SERVER_FULL, (a.fileSyncStatus(olderServer) as FileSyncStatus.Failed).problem)
+        assertEquals(FileSyncProblem.QUOTA, (a.fileSyncStatus(accountFull) as FileSyncStatus.Failed).problem)
+        // The server has room again: the next cycle uploads the files, nobody edited them.
+        server.answerWith = { null }
+        a.syncNow()
+        for (path in photos) assertTrue(a.fileSyncStatus(path) is FileSyncStatus.Done, path)
+        b.syncNow()
+        assertEquals(6, hostB.files.keys.count { it.startsWith("Fotos/") })
+    }
+
     @Test
     fun aSecondSpellingOfTheSameNameIsReportedAndNotSilentlyKeptBack() = chunkedPair {
         val composed = "Bio/\u00dcbung.pdf"

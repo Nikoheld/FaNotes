@@ -126,13 +126,14 @@ private fun UploadStateLine(status: FileSyncStatus, onRetry: () -> Unit) {
         is FileSyncStatus.Failed -> when (status.problem) {
             FileSyncProblem.TOO_LARGE -> t(R.string.upload_state_too_large)
             FileSyncProblem.QUOTA -> t(R.string.upload_state_account_full)
+            FileSyncProblem.SERVER_FULL -> t(R.string.upload_state_server_full)
             FileSyncProblem.DUPLICATE_NAME -> t(R.string.upload_state_duplicate)
             FileSyncProblem.UNREADABLE -> t(R.string.upload_state_unreadable)
             FileSyncProblem.NOT_SYNCED -> t(R.string.upload_state_local_only)
             FileSyncProblem.MISSING, FileSyncProblem.REFUSED -> t(R.string.upload_state_failed)
         }
     }
-    val failed = status is FileSyncStatus.Failed || (status is FileSyncStatus.Waiting && (status.reason == FileSyncWait.PAUSED || status.reason == FileSyncWait.SIGNED_OUT))
+    val failed = (status is FileSyncStatus.Failed && status.problem != FileSyncProblem.SERVER_FULL) || (status is FileSyncStatus.Waiting && (status.reason == FileSyncWait.PAUSED || status.reason == FileSyncWait.SIGNED_OUT))
     val retry = (status is FileSyncStatus.Waiting && (status.reason == FileSyncWait.OFFLINE || status.reason == FileSyncWait.PAUSED)) ||
         (status is FileSyncStatus.Failed && status.problem == FileSyncProblem.REFUSED)
     val color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
