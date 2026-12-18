@@ -220,9 +220,9 @@ internal class PdfTextPages(private val tempDir: () -> File) {
             if (picked.isBlank() || rects.isEmpty()) return null
             var start = minOf(selection.start.index, selection.stop.index)
             var end = maxOf(selection.start.index, selection.stop.index)
-            // The indexes should cover the picked text; when the system counts differently, find the text near them.
+            // A selection by points comes back without usable indexes (-1 on Android 15): find the text at its place.
             if (start < 0 || end > text.length || !sameText(text.substring(start, end), picked)) {
-                val located = locate(text, picked, start) ?: return null
+                val located = locate(page, text, picked, rects.first()) ?: return null
                 start = located.first
                 end = located.last + 1
             }
@@ -260,19 +260,17 @@ internal class PdfTextPages(private val tempDir: () -> File) {
 
         private fun sameText(left: String, right: String) = compact(left) == compact(right)
 
-        /** Raw range of [picked] in [text] whose start lies nearest to [near]. */
-        private fun locate(text: String, picked: String, near: Int): IntRange? {
-            val index = ch.fasrv.fanotes.desk.PdfPageTextIndex(text)
-            val needle = compact(picked)
-            if (needle.isEmpty()) return null
-            var best: Int? = null
-            var at = index.compact.indexOf(needle)
-            val target = index.compactAtOrAfter(near.coerceAtLeast(0))
-            while (at >= 0) {
-                if (best == null || kotlin.math.abs(at - target) < kotlin.math.abs(best - target)) best = at
-                at = index.compact.indexOf(needle, at + 1)
+        private fun box(rect: RectF) = ch.fasrv.fanotes.desk.PdfTextBox(rect.left, rect.top, rect.right, rect.bottom)
+
+        /** Raw range of the [picked] that stands at [place], not just the first one on the page. */
+        private fun locate(page: Int, text: String, picked: String, place: RectF): IntRange? {
+            val candidates = ch.fasrv.fanotes.desk.pdfOccurrences(text, picked)
+            val hints = if (candidates.size < 2) emptyList() else runCatching {
+                search(page - 1, picked.trim()).mapNotNull { (start, rects) -> rects.firstOrNull()?.let { start to box(it) } }
+            }.getOrDefault(emptyList())
+            return ch.fasrv.fanotes.desk.pdfSelectedOccurrence(candidates, box(place), hints) { range ->
+                rangeBoxes(page, listOf(range), text).firstOrNull()?.rects?.firstOrNull()?.let(::box)
             }
-            return best?.let { index.rawRange(it, it + needle.length) }
         }
     }
 
