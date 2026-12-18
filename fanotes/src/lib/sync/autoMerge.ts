@@ -28,6 +28,7 @@
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
+import { mergeNoteTextFieldParts } from '../../../electron/noteTextFieldMerge.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
 
 const MAX_MERGE_CHARS = 8 * 1024 * 1024
@@ -369,7 +370,7 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
  * one side and edited on the other, is refused (the whole note is kept twice, as before). Nothing is guessed.
  * `ignore` names keys that are not content (the edit time of a text box).
  */
-const mergeItemsById = (base: unknown, local: unknown, remote: unknown, ignore: readonly string[] = []): unknown[] | typeof NO_MERGE => {
+const mergeItemsById = (base: unknown, local: unknown, remote: unknown, ignore: readonly string[] = [], both?: (base: Record<string, unknown>, local: Record<string, unknown>, remote: Record<string, unknown>) => Record<string, unknown> | null): unknown[] | typeof NO_MERGE => {
   const asList = (value: unknown) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : null)
   const [b, l, r] = [asList(base), asList(local), asList(remote)]
   if (!b || !l || !r) return NO_MERGE
@@ -399,7 +400,12 @@ const mergeItemsById = (base: unknown, local: unknown, remote: unknown, ignore: 
     if (lc === rc) item = stampOf(ri) > stampOf(li) ? ri : li
     else if (lc === bc) item = ri
     else if (rc === bc) item = li
-    else return NO_MERGE
+    else if (both && bi && li && ri) {
+      // Both sides changed an item that is on all three sides: the caller may keep both edits part by part.
+      const combined = both(bi, li, ri)
+      if (!combined) return NO_MERGE
+      item = combined
+    } else return NO_MERGE
     if (item) out.push(item)
   }
   return out
@@ -449,7 +455,7 @@ const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload
     else if (key === 'ink') value = mergeInk(b[key], l[key], r[key])
     else value = mergeValue(b[key], l[key], r[key])
     // Boxes and annotations that both sides changed differently may still be different items.
-    if (value === NO_MERGE && key === 'textFields') value = mergeItemsById(b[key], l[key], r[key], ['updatedAt'])
+    if (value === NO_MERGE && key === 'textFields') value = mergeItemsById(b[key], l[key], r[key], ['updatedAt'], (bi, li, ri) => mergeNoteTextFieldParts(bi as never, li as never, ri as never) as Record<string, unknown> | null)
     else if (value === NO_MERGE && key === 'textFieldTombstones') value = mergeTombstones(l[key], r[key])
     else if (value === NO_MERGE && key === 'annotations') value = mergeAnnotations(b[key], l[key], r[key])
     if (value === NO_MERGE) {
