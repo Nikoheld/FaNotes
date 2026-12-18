@@ -710,6 +710,18 @@ try {
     assert.equal(state.loading, false)
   }
 
+  // ── Panel submit ──────────────────────────────────────────────────────────
+  // Enter in a text input commits the value and fires submit:<id> in the same tick; the action must carry the new value.
+  {
+    const { createPanelEvents } = await server.ssrLoadModule('/src/lib/addons/panelEvents.ts')
+    const calls = []
+    const runtime = { panelAction: (...args) => calls.push(['action', ...args]), panelInput: (...args) => calls.push(['input', ...args]) }
+    const latest = { current: { q: 'old' } }
+    const { events, setValue } = createPanelEvents(runtime, 'a', 'p', latest)
+    setValue('q', 'new'); events.onInput('q', 'new'); events.onAction('submit:q')
+    assert.deepEqual(calls[1].slice(-1)[0], { q: 'new' }, 'submit carries the just-typed value, not the render-time snapshot')
+  }
+
   console.log('check-addons ok')
 } finally {
   await server.close()

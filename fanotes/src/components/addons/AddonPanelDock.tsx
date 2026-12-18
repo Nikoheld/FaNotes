@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { AddonPanelState, AddonRuntime } from '../../lib/addons/runtime'
 import { SafeBoundary } from '../SafeBoundary'
+import { createPanelEvents } from '../../lib/addons/panelEvents'
 import { AddonBlocks } from './AddonBlocks'
 
 // Side dock that hosts add-on panels. One tab per open panel; the active one
@@ -11,11 +12,12 @@ const keyOf = (panel: AddonPanelState) => `${panel.addonId}/${panel.id}`
 
 function PanelBody({ panel, runtime }: { panel: AddonPanelState; runtime: AddonRuntime }) {
   const [values, setValues] = useState<Record<string, unknown>>({})
-  const onValue = useCallback((id: string, value: unknown) => setValues((current) => ({ ...current, [id]: value })), [])
-  const events = useMemo(() => ({
-    onAction: (actionId: string, itemId?: string) => runtime.panelAction(panel.addonId, panel.id, actionId, itemId, values),
-    onInput: (inputId: string, value: unknown) => runtime.panelInput(panel.addonId, panel.id, inputId, value),
-  }), [panel.addonId, panel.id, runtime, values])
+  const latest = useRef(values)
+  const { events, setValue } = useMemo(
+    () => createPanelEvents(runtime, panel.addonId, panel.id, latest),
+    [panel.addonId, panel.id, runtime],
+  )
+  const onValue = useCallback((id: string, value: unknown) => setValues(setValue(id, value)), [setValue])
   return <AddonBlocks blocks={panel.blocks} events={events} values={values} onValue={onValue} />
 }
 
